@@ -563,6 +563,81 @@ fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
     assert!(start.contains("1 more owner item belongs to other sessions"), "{start}");
 }
 
+/// A git commit on `work`, as the post-tool hook records it for a session's run.
+fn commit_on(b: &Bin, sid: &str, work: &str, sha: &str) {
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    let cfg = loom::config::Config::parse(TEST_CONFIG, "test").unwrap();
+    db.write(|tx| {
+        let ctx = session(sid).resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Hook)?;
+        let ev = ctx.event(ty::GIT_COMMIT).work(Some(work)).subject(sha).data(json!({"branch": "cer-1-pricing"}));
+        ops::emit(tx, &ctx, ev).map(|_| ())
+    })
+    .unwrap();
+}
+
+/// A note older than the item's last commit: PreCompact and SessionEnd draft one from what loom saw, the brief shows
+/// the draft, and Stop nudges once per commit until the session writes the real note.
+#[test]
+fn a_stale_handoff_gets_a_draft_and_one_nudge() {
+    let b = Bin::new("orch-handoff-draft");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    let s1 = [("CLAUDE_CODE_SESSION_ID", "s1")];
+    let made = b.json(&["work", "new", "Pricing table", "--repo", "landing", "--type", "feature"], &s1);
+    let id = made.pointer("/work/id").or(made.get("id")).and_then(Value::as_str).unwrap().to_string();
+    b.json(&["session", "claim", "work", &id], &s1);
+    b.json(&["work", "handoff", &id, "-m", "Started: layout only."], &s1);
+    let stop = || {
+        b.hook(
+            "stop",
+            json!({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": false,
+                   "last_assistant_message": "done"}),
+        )
+    };
+    assert_eq!(stop(), Value::Null, "the note is newer than any commit");
+    commit_on(&b, "s1", &id, "abc1234");
+    let nudged = stop();
+    assert_eq!(nudged["decision"], "block", "{nudged}");
+    assert!(nudged["reason"].as_str().unwrap().contains(&format!("handoff note of {id}")), "{nudged}");
+    assert_eq!(stop(), Value::Null, "once per commit");
+
+    b.hook("pre-compact", json!({"session_id": "s1", "hook_event_name": "PreCompact", "trigger": "auto"}));
+    b.hook("pre-compact", json!({"session_id": "s1", "hook_event_name": "PreCompact", "trigger": "auto"}));
+    let drafts = b.json(
+        &["db", "query", &format!("select count(*) as n from event where type = 'work.handoff_draft' and work_id = '{id}'")],
+        &[],
+    );
+    assert_eq!(drafts["rows"][0]["n"], 1, "one draft per stale commit: {drafts}");
+    let shown = b.json(&["brief", "--session", "s1"], &[]);
+    assert!(shown.to_string().contains("draft by loom, newer than the note"), "{shown}");
+    assert!(shown.to_string().contains("Branch: cer-1-pricing"), "{shown}");
+
+    b.json(&["work", "handoff", &id, "-m", "Table done; next: tests."], &s1);
+    let shown = b.json(&["brief", "--session", "s1"], &[]);
+    assert!(!shown.to_string().contains("draft by loom"), "the real note replaces the draft: {shown}");
+    commit_on(&b, "s1", &id, "def5678");
+    assert_eq!(stop()["decision"], "block", "a newer commit nudges again");
+}
+
+/// `room ask --about` reaches whoever knows: the live holder, else the session that wrote the handoff, else the owner.
+#[test]
+fn ask_about_routes_to_who_knows_the_item() {
+    let mut env = Env::new("orch-ask-about");
+    env.start_session("s1");
+    env.start_session("s2");
+    let w = env.work("Pricing table");
+    let about = |env: &mut Env, id: &str| {
+        read(env, &session("s2"), |r, ctx| ops::msg::about(r, ctx, id))
+    };
+    assert_eq!(about(&mut env, &w).to, "owner");
+    env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, "where it stands", false));
+    let a = about(&mut env, &w);
+    assert_eq!((a.to.as_str(), a.handoff.as_deref()), ("s1", Some("where it stands")));
+    assert!(a.why.contains("wrote"), "{a:?}");
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Explicit, None).map(|_| ()));
+    assert_eq!(about(&mut env, &w).to, "s2", "the live holder first");
+}
+
 #[test]
 fn hooks_brief_at_start_deliver_messages_once_and_warn_in_claimed_areas() {
     let b = Bin::new("orch-hooks");

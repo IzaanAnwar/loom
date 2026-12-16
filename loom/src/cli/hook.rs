@@ -61,6 +61,7 @@ pub enum HookCmd {
     Stop,
     StopFailure,
     SessionEnd,
+    PreCompact,
     InstructionsLoaded,
     PermissionDenied,
 }
@@ -115,6 +116,7 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
         HookCmd::Stop => stop(app, &input),
         HookCmd::StopFailure => stop_failure(app, &input),
         HookCmd::SessionEnd => session_end(app, &input),
+        HookCmd::PreCompact => draft_handoffs(app, &input, "a compaction").map(|_| silent()),
         HookCmd::InstructionsLoaded => mistake::instructions_loaded(app, &input).map(|_| silent()),
         HookCmd::PermissionDenied => {
             let reason = input.reason.as_deref().unwrap_or("denied");
@@ -159,6 +161,7 @@ fn hook_name(cmd: &HookCmd) -> &'static str {
         HookCmd::Stop => "stop",
         HookCmd::StopFailure => "stop-failure",
         HookCmd::SessionEnd => "session-end",
+        HookCmd::PreCompact => "pre-compact",
         HookCmd::InstructionsLoaded => "instructions-loaded",
         HookCmd::PermissionDenied => "permission-denied",
     }
@@ -1516,13 +1519,22 @@ fn stop(app: &mut App, input: &Input) -> Result<Out> {
     Ok(out)
 }
 
-/// D-1647: a reply must carry the "Needs you" block when the owner items this session presents changed since its
-/// last reply that ended (the first reply included); the list it ends with is remembered.
 fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     if input.stop_hook_active {
         return Ok(silent());
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
+    let reason = match needs_you(app, input, sid)? {
+        Some(r) => Some(r),
+        None if input.agent_id.is_none() => handoff_nudge(app, sid)?,
+        None => None,
+    };
+    Ok(reason.map_or_else(silent, |r| reply(json!({"decision": "block", "reason": r}))))
+}
+
+/// D-1647: a reply must carry the "Needs you" block when the owner items this session presents changed since its
+/// last reply that ended (the first reply included); the list it ends with is remembered. Why it must, or `None`.
+fn needs_you(app: &mut App, input: &Input, sid: &str) -> Result<Option<String>> {
     let key = format!("{NEEDS_YOU}{sid}");
     let (open, briefs, last_shown) = app.read(|r, ctx| {
         let s = shown(r, ctx.now, Some(sid))?;
@@ -1531,21 +1543,52 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     let now_shown = text::fingerprint(&open);
     if last_shown.as_deref() == Some(now_shown.as_str()) {
-        return Ok(silent());
+        return Ok(None);
     }
     if !open.is_empty() {
         let last = match &input.last_assistant_message {
             Some(m) => Some(m.clone()),
             None => input.transcript_path.as_deref().and_then(system::last_assistant_text),
         };
-        let Some(last) = last.filter(|m| !m.is_empty()) else { return Ok(silent()) };
+        let Some(last) = last.filter(|m| !m.is_empty()) else { return Ok(None) };
         if !last.to_ascii_lowercase().contains("needs you") {
-            return Ok(reply(json!({"decision": "block", "reason": text::stop_reason_for(&open, &briefs)})));
+            return Ok(Some(text::stop_reason_for(&open, &briefs)));
         }
     }
     app.write(Source::Hook, |tx, _| tx.set_meta(&key, &now_shown))?;
-    Ok(silent())
+    Ok(None)
 }
+
+/// Once per item and commit: an item the session owns whose handoff note is older than its last commit.
+fn handoff_nudge(app: &mut App, sid: &str) -> Result<Option<String>> {
+    let key = format!("{HANDOFF_NUDGED}{sid}");
+    app.write(Source::Hook, |tx, _| {
+        let told = tx.meta(&key)?.unwrap_or_default();
+        let mut marks: Vec<String> = told.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect();
+        let mut new = Vec::new();
+        for (id, commit) in stale_handoffs(&*tx, sid)? {
+            let mark = format!("{id}:{commit}");
+            if !marks.contains(&mark) {
+                marks.push(mark);
+                new.push(id);
+            }
+        }
+        if new.is_empty() {
+            return Ok(None);
+        }
+        let keep = marks.len().saturating_sub(NUDGES_KEPT);
+        tx.set_meta(&key, &marks[keep..].join(","))?;
+        Ok(Some(format!(
+            "loom: the handoff note of {} is older than its last commit. Update it before you stop: `loom work \
+             handoff <ID> -m \"where it stands, the next step, branch and worktree, how to resume\"`.",
+            new.join(", ")
+        )))
+    })
+}
+
+/// The items and commits a session was nudged about (`handoff_nudge`), the newest this many.
+const NUDGES_KEPT: usize = 50;
+const HANDOFF_NUDGED: &str = "handoff.nudged.";
 
 /// The owner items a session's last reply presented (`text::fingerprint`): a reply needs a "Needs you" block only
 /// when the list differs from it.
@@ -1570,9 +1613,52 @@ fn stop_failure(app: &mut App, input: &Input) -> Result<Out> {
     Ok(silent())
 }
 
+/// The items a session owns that are not finished, and the seq of the commit their note is older than.
+fn stale_handoffs(r: &dyn Reader, sid: &str) -> Result<Vec<(String, i64)>> {
+    let mut out = Vec::new();
+    for id in ops::briefing::owned_items(r, sid)?.0 {
+        if r.work(&id)?.is_some_and(|w| !w.stage.is_terminal())
+            && let Some(commit) = ops::handoff::stale_since(r, &id)?
+        {
+            out.push((id, commit));
+        }
+    }
+    Ok(out)
+}
+
+/// PreCompact and SessionEnd: a draft handoff, from what loom saw, on each item the session owns whose note is older
+/// than its last commit: the branch, its newest events and the session's last reply.
+fn draft_handoffs(app: &mut App, input: &Input, at: &str) -> Result<()> {
+    let Some(sid) = input.session_id.as_deref().filter(|_| input.agent_id.is_none()) else { return Ok(()) };
+    let summary = input.transcript_path.as_deref().and_then(system::last_assistant_text).map(|t| {
+        let t: String = t.chars().take(DRAFT_SUMMARY).collect();
+        t.trim().to_string()
+    });
+    app.write(Source::Hook, |tx, ctx| {
+        for (id, _) in stale_handoffs(&*tx, sid)? {
+            let branch = ops::handoff::last_branch(&*tx, &id)?;
+            let mut body = vec![format!(
+                "Drafted by loom at {at}: the note was older than the last commit. Check it and write the real one \
+                 with `loom work handoff {id} -m \"...\"`."
+            )];
+            body.extend(branch.map(|b| format!("Branch: {b}")));
+            body.extend(ops::handoff::recent_lines(&*tx, &id, 3)?.into_iter().map(|l| format!("Last: {l}")));
+            body.extend(summary.as_ref().map(|s| format!("The session's last reply: {s}")));
+            ops::handoff::save_draft(tx, ctx, &id, &body.join("\n\n"))?;
+        }
+        Ok(())
+    })
+}
+
+/// How much of the session's last reply a draft handoff keeps.
+const DRAFT_SUMMARY: usize = 600;
+
 fn session_end(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let reason = input.reason.as_deref().unwrap_or("other");
+    if let Err(e) = draft_handoffs(app, input, "the session's end") {
+        eprintln!("loom hook: handoff drafts: {}", e.message);
+    }
     let mut unpolled = Vec::new();
     app.write(Source::Hook, |tx, ctx| {
         if tx.session(sid)?.is_some_and(|s| s.ended_at.is_none()) {

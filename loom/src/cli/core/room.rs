@@ -59,8 +59,12 @@ pub enum RoomCmd {
   loom room reply --to M-41 \"yes, push\"   (the answer side)")]
     Ask {
         /// As for `say`; a subagent without it asks its parent session.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "about")]
         to: Option<String>,
+        /// Ask whoever knows about this item or decision (CER-n, D-n): the live session that holds it, else the last
+        /// session that wrote its handoff, else the owner.
+        #[arg(long)]
+        about: Option<String>,
         /// The question, in plain words.
         text: Option<String>,
         /// The work item it is about (its thread).
@@ -900,17 +904,25 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 None => Out::new(&s, line),
             }
         }
-        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout, covered_by, confirm_public: confirmed } => {
+        RoomCmd::Ask { to, about, text, work, by: deadline, wait: wait_arg, timeout, covered_by, confirm_public: confirmed } => {
             confirm_public(app, confirmed)?;
             let (text, block, timeout) = ask_wait(text, wait_arg, &timeout)?;
-            let s = app.write(Source::Cli, |tx, ctx| {
+            let (s, routed) = app.write(Source::Cli, |tx, ctx| {
                 let by = by(deadline.as_deref(), ctx.now)?;
+                let routed = about.as_deref().map(|id| msg::about(&*tx, ctx, id)).transpose()?;
+                let to = routed.as_ref().map(|a| a.to.clone()).or(to);
+                let work = work.or_else(|| about.as_ref().filter(|id| !id.to_uppercase().starts_with("D-")).cloned());
                 let p = Post { kind: Kind::Request, to, text, work, by, covered_by, confirm_public: confirmed, ..Default::default() };
-                msg::post(tx, ctx, &p)
+                Ok((msg::post(tx, ctx, &p)?, routed))
             })?;
             sync_send(app, &s);
+            let via = routed.as_ref().map(|a| {
+                let handoff = a.handoff.as_deref().map(|h| format!("\nits handoff: {h}")).unwrap_or_default();
+                format!(" (to {}: {}){handoff}", a.to, a.why)
+            });
+            let via = via.unwrap_or_default();
             if !block {
-                let line = format!("{}; `loom room wait {}` blocks for the reply", sent_line(&s), s.id);
+                let line = format!("{}{via}; `loom room wait {}` blocks for the reply", sent_line(&s), s.id);
                 return Out::new(&s, line);
             }
             let reply = wait(app, &s.id, timeout)?;

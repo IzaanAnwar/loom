@@ -121,7 +121,7 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// The items a session owns: its work claims, the items of its unfinished runs, the items of its PRs.
-fn owned_items(r: &dyn Reader, session: &str) -> Result<(Vec<String>, Vec<Pr>)> {
+pub fn owned_items(r: &dyn Reader, session: &str) -> Result<(Vec<String>, Vec<Pr>)> {
     let mut ids: Vec<String> = Vec::new();
     let push = |id: String, ids: &mut Vec<String>| {
         if !ids.contains(&id) {
@@ -173,7 +173,10 @@ fn item_line(r: &dyn Reader, id: &str, after: &EventQuery, next: Option<&Next>) 
         }
         _ => None,
     };
-    let handoff = handoff::get(r, id)?.map(|h| handoff::excerpt(&h, HANDOFF_CHARS));
+    let handoff = match handoff::draft(r, id)? {
+        Some(d) => Some(format!("draft by loom, newer than the note: {}", handoff::excerpt(&d, HANDOFF_CHARS))),
+        None => handoff::get(r, id)?.map(|h| handoff::excerpt(&h, HANDOFF_CHARS)),
+    };
     let standing = match next {
         Some(n) => super::standing::of(r, n.ctx.cfg, n.ctx.now, &w)?,
         None => super::standing::plain(r, &w)?,

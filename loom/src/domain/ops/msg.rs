@@ -1506,6 +1506,50 @@ fn render(m: &Message, text: &str, notice: bool) -> String {
     format!("{}{kind} from {} ({}{notice}): {text}{files}{hint}", m.id, who(m), tags(m))
 }
 
+/// Who to ask about an item or a decision (`room ask --about`), and why: the live session that holds the item (or
+/// that asked the decision), else the last session that wrote the item's handoff (a session that ended gets it when
+/// it is back), else the owner. The item's handoff, when it has one, goes with the answer.
+pub fn about(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<About> {
+    let id = id.trim().to_uppercase();
+    let work = match r.decision(&id)? {
+        Some(d) => {
+            if let Some(s) = d.asked_by_session.as_deref()
+                && super::claim::session_live(r, s, ctx.now)?.is_some()
+            {
+                return Ok(About { to: s.to_string(), why: format!("the live session that asked {id}"), handoff: None });
+            }
+            d.work_id
+        }
+        None if r.work(&id)?.is_some() => Some(id.clone()),
+        None => return Err(Error::usage(format!("--about takes a work item or a decision: {id} is neither"))),
+    };
+    let Some(work) = work else {
+        return Ok(About { to: "owner".into(), why: format!("nobody here holds {id}"), handoff: None });
+    };
+    let handoff = super::handoff::get(r, &work)?.map(|h| super::handoff::excerpt(&h, 400));
+    if let Some(o) = super::claim::owner(r, ctx.now, ClaimKind::Work, &work)? {
+        return Ok(About { to: o.claim.session_id, why: format!("the live session that holds {work}"), handoff });
+    }
+    let q = EventQuery {
+        kinds: vec![ty::WORK_HANDOFF.to_string()],
+        work_id: Some(work.clone()),
+        newest_first: true,
+        ..Default::default()
+    };
+    if let Some(s) = r.events(&q)?.into_iter().find_map(|e| e.session_id) {
+        return Ok(About { to: s, why: format!("the last session that wrote {work}'s handoff"), handoff });
+    }
+    Ok(About { to: "owner".into(), why: format!("no session holds {work} or wrote its handoff"), handoff })
+}
+
+/// Where `about` sends a question, why, and the item's handoff.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct About {
+    pub to: String,
+    pub why: String,
+    pub handoff: Option<String>,
+}
+
 /// A message to every session (`all`) or to a repo's (`repo:NAME`), not to this member by name.
 pub fn is_broadcast(m: &Message) -> bool {
     m.to == "all" || m.to.starts_with("repo:")

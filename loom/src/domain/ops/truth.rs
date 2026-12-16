@@ -91,7 +91,12 @@ pub fn is_fact(kind: &str) -> bool {
     FACT_PREFIXES.iter().any(|p| kind.starts_with(p))
         && !matches!(
             kind,
-            ty::RUN_USAGE | ty::WORK_CHECKED | ty::WORK_STALE | ty::RELEASE_UNCHECKED | ty::RELEASE_KEY_RENAMED
+            ty::RUN_USAGE
+                | ty::WORK_CHECKED
+                | ty::WORK_STALE
+                | ty::WORK_HANDOFF_DRAFT
+                | ty::RELEASE_UNCHECKED
+                | ty::RELEASE_KEY_RENAMED
         )
 }
 
