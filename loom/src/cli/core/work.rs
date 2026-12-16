@@ -870,9 +870,24 @@ fn show_text(d: &WorkDetail, full: bool) -> String {
     }
     if !w.body_md.is_empty() {
         t.push(String::new());
-        t.push(w.body_md.trim_end().to_string());
+        t.push(body_shown(w.body_md.trim_end(), full, &w.id));
     }
     t.join("\n")
+}
+
+/// The body `work show` prints whole up to this; longer, it stops at a line before it unless --full.
+const BODY_SHOWN: usize = 1200;
+
+fn body_shown(body: &str, full: bool, id: &str) -> String {
+    if full || body.len() <= BODY_SHOWN {
+        return body.to_string();
+    }
+    let mut end = BODY_SHOWN;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = body[..end].rfind('\n').unwrap_or(end);
+    format!("{}\n… (`loom work show {id} --full` shows the whole body)", body[..cut].trim_end())
 }
 
 fn decomposition_text(d: &Decomposition) -> String {
@@ -1091,5 +1106,21 @@ mod some_if_given_tests {
         assert_eq!(some_if_given(vec![]), None);
         assert_eq!(some_if_given(vec![String::new()]), Some(vec![]));
         assert_eq!(some_if_given(vec!["CER-12".into()]), Some(vec!["CER-12".to_string()]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_body_stops_at_a_line_unless_full() {
+        let body = (0..100).map(|i| format!("line {i} of the plan")).collect::<Vec<_>>().join("\n");
+        let short = body_shown(&body, false, "CER-7");
+        assert!(short.len() < BODY_SHOWN + 80, "{}", short.len());
+        assert!(short.ends_with("… (`loom work show CER-7 --full` shows the whole body)"), "{short}");
+        assert!(short.lines().rev().nth(1).is_some_and(|l| l.ends_with("of the plan")), "whole lines: {short}");
+        assert_eq!(body_shown(&body, true, "CER-7"), body);
+        assert_eq!(body_shown("short", false, "CER-7"), "short");
     }
 }

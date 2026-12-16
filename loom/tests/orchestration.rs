@@ -1362,6 +1362,34 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
     );
 }
 
+/// Parts that wait on the same item are one line on their parent, naming the first ids and how many more; parts with
+/// a blocker of their own keep their line.
+#[test]
+fn parts_waiting_on_the_same_thing_are_one_line() {
+    let mut env = Env::new("orch-grouped-waits");
+    let parent = env.work("Renewal counters");
+    let blocker = env.work("The platform's metrics port");
+    let mut waiting = Vec::new();
+    for n in 0..7 {
+        waiting.push(env.work_with(WorkCreate {
+            title: format!("Chart counter {n}"),
+            parent_id: Some(parent.clone()),
+            blocked_by: vec![blocker.clone()],
+            ..Default::default()
+        }));
+    }
+    let own = env.work_with(WorkCreate { title: "Docs".into(), parent_id: Some(parent.clone()), ..Default::default() });
+    env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &own, "the writer is away"));
+    let waits = read(&mut env, &human(), |r, ctx| {
+        let w = ops::need_work(r, &parent)?;
+        ops::standing::waits(r, ctx.cfg, ctx.now, &w)
+    });
+    assert_eq!(waits.len(), 2, "{waits:?}");
+    let ids = waiting[..5].join(", ");
+    assert!(waits[0].starts_with(&format!("7 sub-items ({ids} and 2 more) waits on \"The platform")), "{waits:?}");
+    assert!(waits[1].contains(&format!("({own}) blocked: the writer is away")), "{waits:?}");
+}
+
 /// CER-507: one verdict per item. A part blocked by a note and a part waiting on its sibling read the same on the
 /// parent's standing (the item page's Facts), its progress row, `today` and the report's Blocked list: never "waits
 /// on nothing" beside a blocked part, never "Blocked: Nothing" beside "W7 waits on W6".

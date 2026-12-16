@@ -50,17 +50,27 @@ fn pass_now(runs: &[Event]) -> bool {
     !newest.is_empty() && newest.values().all(|e| e.outcome.as_deref() != Some("fail"))
 }
 
-/// Whether the run's tests pass after its last edit (a file change or a commit), as loom recorded them: the newest
-/// run of each command since the edit passed.
+/// Folders whose files are notes, reports and logs, never what the tests test: temporary folders (a session's
+/// scratchpad among them) and the agent runtime's own.
+const NOT_SOURCE: &[&str] =
+    &["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/", "/scratchpad/", "/.claude/", "/AppData/Local/Temp/"];
+
+/// An edit that can change what the tests test: a commit, or a file written outside `NOT_SOURCE`.
+fn is_source_edit(e: &Event) -> bool {
+    let path = e.subject.as_deref().unwrap_or("").replace('\\', "/");
+    e.kind != ty::FILE_CHANGED || !NOT_SOURCE.iter().any(|d| path.starts_with(d) || path.contains(d))
+}
+
+/// Whether the run's tests pass after its last edit to source (a commit, or a file outside temporary folders), as
+/// loom recorded them: the newest run of each command since the edit passed.
 pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
-    let q = |kinds: &[&str]| EventQuery {
+    let edits = EventQuery {
         run_id: Some(run_id.to_string()),
-        kinds: kinds.iter().map(|k| k.to_string()).collect(),
+        kinds: vec![ty::FILE_CHANGED.into(), ty::GIT_COMMIT.into()],
         newest_first: true,
-        limit: Some(1),
         ..Default::default()
     };
-    let last_edit = r.events(&q(&[ty::FILE_CHANGED, ty::GIT_COMMIT]))?.first().map(|e| e.seq).unwrap_or(0);
+    let last_edit = r.events(&edits)?.into_iter().find(is_source_edit).map(|e| e.seq).unwrap_or(0);
     let after = r.events(&EventQuery {
         run_id: Some(run_id.to_string()),
         kinds: vec![ty::TEST_RAN.into()],
