@@ -8,9 +8,10 @@ const PR_WRITES: &[&str] = &["comment", "review", "close", "edit", "reopen", "re
 const ISSUE_WRITES: &[&str] = &["comment", "close", "edit", "reopen"];
 const VAR_SETTERS: &[&str] = &["export", "unset", "declare", "typeset", "readonly", "local"];
 const LOOM_VAR: &str = "LOOM_";
-/// `loom serve`'s default port (WI-3); with the token in the data directory it lets a command act as the owner.
-/// The Keychain item's service (WI-3's `server::token::SERVICE`); its account is the database path.
-const KEYCHAIN_SERVICE: &str = "loom";
+/// The service of every item of loom's own secrets (`system_store::SERVICE`); each account starts with the
+/// database path.
+const KEYCHAIN_SERVICE: &str = crate::system_store::SERVICE;
+/// `loom serve`'s default port (WI-3): the board acts as the owner.
 const SERVE_PORT: &str = "7878";
 const LOOPBACK: &[&str] = &["localhost", "::1", "0.0.0.0"];
 const NET_TOOLS: &[&str] =

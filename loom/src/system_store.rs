@@ -1,0 +1,610 @@
+//! loom's own secrets in the system's credential store (CER-647, CER-748): the board token, the hub token and the
+//! laptop's team key.
+//! - macOS: the Keychain (generic password, service "loom"); macOS asks before any other program reads an item, so
+//!   an agent can't just `cat` it.
+//! - Windows: the Credential Manager (generic credential `loom:<account>`).
+//! - Linux: the Secret Service (GNOME Keyring, KWallet) through `/usr/bin/secret-tool`, attributes service=loom and
+//!   account=<account>.
+//!
+//! The account is the database path for the board token and `<database path>#<file name>` for the other secrets, so
+//! every database keeps its own. A secret's old file next to the database is moved into the store the first time it
+//! is read, then deleted.
+//!
+//! Only the Keychain asks before another program reads an item. Any program running as the user reads the
+//! Credential Manager entry or the Secret Service item without a prompt: no weaker than a 0600 file, but no barrier
+//! to a script an agent writes and runs (kept as built, D-1102; CONTRACT's threat model says so).
+
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::error::{Error, Result};
+
+pub const SERVICE: &str = "loom";
+pub use system::UNAVAILABLE;
+/// Held while a secret is read, moved or made, so two first uses never make or keep two different values.
+const LOCK_FILE: &str = "secrets.lock";
+
+/// `Err(None)`: the store can't be used here; `Err(Some(e))`: it failed.
+pub type Reply<T> = std::result::Result<T, Option<Error>>;
+
+/// A credential store: one value per account under loom's service.
+pub trait Store {
+    fn read(&self, account: &str) -> Reply<Option<String>>;
+    /// Adds or replaces the account's value; `label` is what the store shows for it.
+    fn write(&self, account: &str, label: &str, value: &str) -> Reply<()>;
+    /// Removes the account's value; nothing there is fine.
+    fn delete(&self, account: &str) -> Reply<()>;
+}
+
+/// This system's store.
+pub struct System;
+
+impl Store for System {
+    fn read(&self, account: &str) -> Reply<Option<String>> {
+        system::read(account)
+    }
+
+    fn write(&self, account: &str, label: &str, value: &str) -> Reply<()> {
+        system::write(account, label, value)
+    }
+
+    fn delete(&self, account: &str) -> Reply<()> {
+        system::delete(account)
+    }
+}
+
+/// The system's store for a real database; none for a test database (born with `LOOM_OWNER_PROOF=off`, D-648),
+/// which keeps its secrets in files, so the test suites never touch the user's store.
+pub fn for_this_db() -> Option<&'static dyn Store> {
+    (crate::owner::mode() == crate::owner::Mode::Required).then_some(&System)
+}
+
+/// One secret of one database: its item in the store, and its file next to the database, which held it before and
+/// still holds it where no store is used.
+pub struct Secret {
+    /// What it is, for messages: "the hub token".
+    pub what: &'static str,
+    pub file: PathBuf,
+    account: String,
+    valid: fn(&str) -> bool,
+}
+
+impl Secret {
+    /// A secret whose account is `<database path>#<file>`.
+    pub fn new(db: &Path, file: &str, what: &'static str, valid: fn(&str) -> bool) -> Secret {
+        let file_path = db.parent().map(|d| d.join(file)).unwrap_or_else(|| PathBuf::from(file));
+        Secret { what, file: file_path, account: format!("{}#{file}", db_account(db)), valid }
+    }
+
+    /// The board token, whose account is the database path alone.
+    pub fn board(db: &Path, file: &str, what: &'static str, valid: fn(&str) -> bool) -> Secret {
+        Secret { account: db_account(db), ..Secret::new(db, file, what, valid) }
+    }
+
+    /// The value in its file, trimmed, when the file holds a valid one.
+    pub fn read_file(&self) -> Result<Option<String>> {
+        match fs::read_to_string(&self.file) {
+            Ok(s) if (self.valid)(s.trim()) => Ok(Some(s.trim().to_string())),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Writes `value` to its file, which only its owner can read (0600).
+    pub fn write_file(&self, value: &str) -> Result<()> {
+        if let Some(dir) = self.file.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir)?;
+        }
+        let mut f = crate::sys::open_private(OpenOptions::new().write(true).create(true).truncate(true), &self.file)?;
+        crate::sys::make_private(&self.file)?;
+        f.write_all(value.as_bytes())?;
+        Ok(())
+    }
+}
+
+/// The database's path with its folder resolved, so every spelling of it names one account.
+fn db_account(db: &Path) -> String {
+    let dir = db.parent().and_then(|d| fs::canonicalize(d).ok());
+    match (dir, db.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name).display().to_string(),
+        _ => db.display().to_string(),
+    }
+}
+
+/// What the store holds for a secret.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Held {
+    Value(String),
+    /// Neither the store nor the old file has it.
+    Missing,
+    /// The store can't be used here.
+    NoStore,
+}
+
+/// The secret in `store`; when the store has none, its old file's value moved in and the file deleted.
+pub fn load(store: &dyn Store, s: &Secret) -> Result<Held> {
+    locked(s, || load_unlocked(store, s))
+}
+
+/// The secret, or a new one from `make` put in the store; `None` when the store can't be used.
+pub fn load_or_create(store: &dyn Store, s: &Secret, make: impl FnOnce() -> Result<String>) -> Result<Option<String>> {
+    locked(s, || match load_unlocked(store, s)? {
+        Held::Value(v) => Ok(Some(v)),
+        Held::NoStore => Ok(None),
+        Held::Missing => match put(store, s, &make()?)? {
+            Held::Value(v) => Ok(Some(v)),
+            _ => Ok(None),
+        },
+    })
+}
+
+/// Puts `value` in the store and deletes the old file; false when the store can't be used.
+pub fn keep(store: &dyn Store, s: &Secret, value: &str) -> Result<bool> {
+    locked(s, || Ok(matches!(put(store, s, value)?, Held::Value(_))))
+}
+
+/// Removes the secret from the store (when one is used) and its file.
+pub fn delete(store: Option<&dyn Store>, s: &Secret) -> Result<()> {
+    if let Some(store) = store {
+        match store.delete(&s.account) {
+            Ok(()) | Err(None) => {}
+            Err(Some(e)) => return Err(e),
+        }
+    }
+    remove(&s.file)
+}
+
+/// Says once per process and secret that the secret stays in its file because the store can't be used.
+pub fn warn_file(s: &Secret) {
+    static WARNED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    if WARNED.lock().map(|mut w| w.insert(s.what)).unwrap_or(true) {
+        eprintln!(
+            "loom: the system's credential store can't be used here, so {} stays in {} (0600)",
+            s.what,
+            s.file.display()
+        );
+    }
+}
+
+fn load_unlocked(store: &dyn Store, s: &Secret) -> Result<Held> {
+    match store.read(&s.account) {
+        Ok(Some(v)) if (s.valid)(&v) => {
+            remove(&s.file)?;
+            return Ok(Held::Value(v));
+        }
+        Ok(_) => {}
+        Err(None) => return Ok(Held::NoStore),
+        Err(Some(e)) => return Err(e),
+    }
+    match s.read_file()? {
+        Some(v) => put(store, s, &v),
+        None => Ok(Held::Missing),
+    }
+}
+
+/// Writes `value`, reads it back and only then deletes the old file.
+fn put(store: &dyn Store, s: &Secret, value: &str) -> Result<Held> {
+    match store.write(&s.account, &format!("loom: {}", s.what), value) {
+        Ok(()) => {}
+        Err(None) => return Ok(Held::NoStore),
+        Err(Some(e)) => return Err(e),
+    }
+    match store.read(&s.account) {
+        Ok(Some(stored)) if stored == value => {
+            remove(&s.file)?;
+            Ok(Held::Value(stored))
+        }
+        Ok(_) => Err(Error::internal(format!("the system's store did not keep {}", s.what))),
+        Err(None) => Ok(Held::NoStore),
+        Err(Some(e)) => Err(e),
+    }
+}
+
+fn locked<T>(s: &Secret, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let path = s.file.with_file_name(LOCK_FILE);
+    let lock = crate::sys::open_private(OpenOptions::new().write(true).create(true).truncate(false), &path)?;
+    lock.lock()?;
+    f()
+}
+
+fn remove(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+use credentials as system;
+#[cfg(target_os = "macos")]
+use keychain as system;
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+use none as system;
+#[cfg(target_os = "linux")]
+use secret_service as system;
+
+#[cfg(target_os = "macos")]
+mod keychain {
+    use security_framework::base::Error as SecError;
+    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+
+    use super::{Reply, SERVICE};
+    use crate::error::Error;
+
+    pub const UNAVAILABLE: &str = "the Keychain is locked or unavailable (unlock it with `security unlock-keychain`, \
+        or sign in to this Mac in its own window) and start the board again";
+    const NOT_FOUND: i32 = -25300;
+    /// No such keychain, not available, no default keychain, user interaction not allowed (a locked
+    /// keychain in an ssh session): this Mac has no Keychain loom can use.
+    const UNUSABLE: [i32; 4] = [-25294, -25291, -25307, -25308];
+
+    fn failed(what: &str, e: SecError) -> Option<Error> {
+        (!UNUSABLE.contains(&e.code())).then(|| {
+            Error::internal(format!("Keychain {what}: {}", e.message().unwrap_or_else(|| e.code().to_string())))
+        })
+    }
+
+    pub fn read(account: &str) -> Reply<Option<String>> {
+        match get_generic_password(SERVICE, account) {
+            Ok(bytes) => Ok(String::from_utf8(bytes).ok()),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) => Err(failed("read", e)),
+        }
+    }
+
+    pub fn write(account: &str, _label: &str, value: &str) -> Reply<()> {
+        set_generic_password(SERVICE, account, value.as_bytes()).map_err(|e| failed("store", e))
+    }
+
+    pub fn delete(account: &str) -> Reply<()> {
+        match delete_generic_password(SERVICE, account) {
+            Err(e) if e.code() != NOT_FOUND => Err(failed("delete", e)),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::{Secret, System, load_or_create};
+        use super::*;
+
+        struct Item(String);
+
+        impl Drop for Item {
+            fn drop(&mut self) {
+                let _ = delete_generic_password(SERVICE, &self.0);
+            }
+        }
+
+        fn hex(t: &str) -> bool {
+            t.len() >= 32 && t.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+
+        #[test]
+        fn migrates_a_token_file_once_then_reads_the_keychain() {
+            let dir = std::env::temp_dir().join(format!("loom-keychain-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = dir.join(format!("loom-test-{}.db", std::process::id()));
+            let secret = Secret::board(&db, "serve.token", "the board's token", hex);
+            let item = Item(secret.account.clone());
+            let old = "ab".repeat(32);
+            std::fs::write(&secret.file, &old).unwrap();
+
+            let Some(first) = load_or_create(&System, &secret, || Ok("cd".repeat(32))).unwrap() else {
+                eprintln!("no usable Keychain here; skipping");
+                return;
+            };
+            assert_eq!(first, old, "the file's token moved into the Keychain");
+            assert!(!secret.file.exists(), "the token file is deleted after the move");
+            assert_eq!(get_generic_password(SERVICE, &item.0).unwrap(), old.as_bytes());
+
+            let again = load_or_create(&System, &secret, || Ok("cd".repeat(32))).unwrap().unwrap();
+            assert_eq!(again, old, "later calls read the Keychain");
+            assert!(!secret.file.exists(), "and create no file");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn creates_a_token_when_there_is_none() {
+            let dir = std::env::temp_dir().join(format!("loom-keychain-new-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = dir.join(format!("loom-test-new-{}.db", std::process::id()));
+            let secret = Secret::board(&db, "serve.token", "the board's token", hex);
+            let _item = Item(secret.account.clone());
+            let made = "ef".repeat(32);
+            let Some(token) = load_or_create(&System, &secret, || Ok(made.clone())).unwrap() else { return };
+            assert_eq!(token, made);
+            assert_eq!(load_or_create(&System, &secret, || Ok("00".repeat(32))).unwrap().unwrap(), token);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Linux: the Secret Service through `secret-tool` (libsecret), at its fixed path with a clean environment apart
+/// from the session bus it must reach.
+#[cfg(target_os = "linux")]
+mod secret_service {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    use super::{Reply, SERVICE};
+
+    pub const SECRET_TOOL: &str = "/usr/bin/secret-tool";
+    pub const UNAVAILABLE: &str = "this Linux has no Secret Service loom can use (install libsecret-tools and a \
+        keyring such as GNOME Keyring or KWallet, and run the board from your desktop session)";
+
+    fn tool(args: &[&str]) -> Command {
+        let mut c = Command::new(SECRET_TOOL);
+        c.args(args).env_clear();
+        for k in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG"] {
+            if let Ok(v) = std::env::var(k) {
+                c.env(k, v);
+            }
+        }
+        c
+    }
+
+    /// `lookup` and `clear` exit 1 both for no such secret (silently) and for no Secret Service (saying why).
+    fn quiet(args: &[&str]) -> Reply<Option<String>> {
+        if !Path::new(SECRET_TOOL).is_file() {
+            return Err(None);
+        }
+        let out = tool(args).stdin(Stdio::null()).output().map_err(|_| None)?;
+        match (out.status.success(), out.stderr.is_empty()) {
+            (true, _) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_string())),
+            (false, true) => Ok(None),
+            (false, false) => Err(None),
+        }
+    }
+
+    pub fn read(account: &str) -> Reply<Option<String>> {
+        quiet(&["lookup", "service", SERVICE, "account", account])
+    }
+
+    pub fn write(account: &str, label: &str, value: &str) -> Reply<()> {
+        let mut child = tool(&["store", "--label", label, "service", SERVICE, "account", account])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| None)?;
+        let wrote = child.stdin.take().map(|mut i| i.write_all(value.as_bytes()));
+        let ok = child.wait().map_err(|_| None)?.success();
+        if ok && matches!(wrote, Some(Ok(()))) { Ok(()) } else { Err(None) }
+    }
+
+    pub fn delete(account: &str) -> Reply<()> {
+        quiet(&["clear", "service", SERVICE, "account", account]).map(|_| ())
+    }
+}
+
+/// Windows: a generic credential in the Credential Manager.
+#[cfg(windows)]
+mod credentials {
+    use windows::Win32::Foundation::{ERROR_NOT_FOUND, FILETIME};
+    use windows::Win32::Security::Credentials::{
+        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
+        CredWriteW,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    use super::{Reply, SERVICE};
+
+    pub const UNAVAILABLE: &str = "the Windows Credential Manager can't be used in this session (sign in to Windows \
+        and start the board from your own desktop)";
+
+    fn target(account: &str) -> String {
+        format!("{SERVICE}:{account}")
+    }
+
+    pub fn read(account: &str) -> Reply<Option<String>> {
+        let name = HSTRING::from(target(account));
+        let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: CredReadW fills `cred` with a buffer we free with CredFree once its blob is copied.
+        match unsafe { CredReadW(&name, CRED_TYPE_GENERIC, None, &mut cred) } {
+            Ok(()) => {
+                let value = unsafe {
+                    let c = &*cred;
+                    let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+                    let v = String::from_utf8_lossy(blob).to_string();
+                    CredFree(cred as *const _);
+                    v
+                };
+                Ok(Some(value))
+            }
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(None),
+            Err(_) => Err(None),
+        }
+    }
+
+    pub fn write(account: &str, _label: &str, value: &str) -> Reply<()> {
+        let mut name: Vec<u16> = target(account).encode_utf16().chain([0]).collect();
+        let mut user: Vec<u16> = SERVICE.encode_utf16().chain([0]).collect();
+        let mut blob = value.as_bytes().to_vec();
+        let cred = CREDENTIALW {
+            Flags: CRED_FLAGS(0),
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(name.as_mut_ptr()),
+            Comment: PWSTR::null(),
+            LastWritten: FILETIME::default(),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: std::ptr::null_mut(),
+            TargetAlias: PWSTR::null(),
+            UserName: PWSTR(user.as_mut_ptr()),
+        };
+        // SAFETY: every pointer in `cred` points into a buffer alive for this call.
+        unsafe { CredWriteW(&cred, 0) }.map_err(|_| None)
+    }
+
+    pub fn delete(account: &str) -> Reply<()> {
+        let name = HSTRING::from(target(account));
+        match unsafe { CredDeleteW(&name, CRED_TYPE_GENERIC, None) } {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
+            Err(_) => Err(None),
+        }
+    }
+}
+
+/// Any other system: no store loom knows.
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+mod none {
+    use super::Reply;
+
+    pub const UNAVAILABLE: &str = "this system has no secure store loom knows";
+
+    pub fn read(_account: &str) -> Reply<Option<String>> {
+        Err(None)
+    }
+
+    pub fn write(_account: &str, _label: &str, _value: &str) -> Reply<()> {
+        Err(None)
+    }
+
+    pub fn delete(_account: &str) -> Reply<()> {
+        Ok(())
+    }
+}
+
+/// A store in memory for tests: `usable` false answers as a system with no store does.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    use super::{Reply, Store};
+
+    #[derive(Default)]
+    pub struct Fake {
+        pub items: RefCell<BTreeMap<String, String>>,
+        pub unusable: bool,
+    }
+
+    impl Fake {
+        pub fn unusable() -> Fake {
+            Fake { unusable: true, ..Fake::default() }
+        }
+
+        /// The one value it holds, whatever its account.
+        pub fn only(&self) -> Option<String> {
+            let items = self.items.borrow();
+            assert!(items.len() <= 1, "{items:?}");
+            items.values().next().cloned()
+        }
+    }
+
+    impl Store for Fake {
+        fn read(&self, account: &str) -> Reply<Option<String>> {
+            if self.unusable {
+                return Err(None);
+            }
+            Ok(self.items.borrow().get(account).cloned())
+        }
+
+        fn write(&self, account: &str, _label: &str, value: &str) -> Reply<()> {
+            if self.unusable {
+                return Err(None);
+            }
+            self.items.borrow_mut().insert(account.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn delete(&self, account: &str) -> Reply<()> {
+            self.items.borrow_mut().remove(account);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::Fake;
+    use super::*;
+
+    fn hex(t: &str) -> bool {
+        t.len() >= 32 && t.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("loom-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_board_token_keeps_the_database_path_and_other_secrets_add_their_file() {
+        let dir = scratch("accounts");
+        let db = dir.join("loom.db");
+        let real = fs::canonicalize(&dir).unwrap().join("loom.db").display().to_string();
+        assert_eq!(Secret::board(&db, "serve.token", "the board's token", hex).account, real);
+        assert_eq!(Secret::new(&db, "hub.token", "the hub token", hex).account, format!("{real}#hub.token"));
+        assert_eq!(Secret::new(&db, "team.key", "the team key", hex).file, dir.join("team.key"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_file_moves_into_the_store_once_and_is_deleted() {
+        let dir = scratch("move");
+        let s = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex);
+        let old = "ab".repeat(32);
+        fs::write(&s.file, &old).unwrap();
+        let store = Fake::default();
+        assert_eq!(load(&store, &s).unwrap(), Held::Value(old.clone()));
+        assert!(!s.file.exists(), "the old file is gone");
+        assert_eq!(store.only().as_deref(), Some(old.as_str()));
+        assert_eq!(load(&store, &s).unwrap(), Held::Value(old.clone()), "later: read from the store");
+        fs::write(&s.file, "cd".repeat(32)).unwrap();
+        assert_eq!(load(&store, &s).unwrap(), Held::Value(old), "the store wins over a file that came back");
+        assert!(!s.file.exists(), "and that file goes too");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unusable_store_says_so_and_keeps_the_old_file() {
+        let dir = scratch("none");
+        let s = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex);
+        fs::write(&s.file, "cd".repeat(32)).unwrap();
+        assert_eq!(load(&Fake::unusable(), &s).unwrap(), Held::NoStore);
+        assert_eq!(load_or_create(&Fake::unusable(), &s, || Ok("ef".repeat(32))).unwrap(), None);
+        assert!(!keep(&Fake::unusable(), &s, &"ef".repeat(32)).unwrap());
+        assert!(s.file.exists(), "nothing is lost while the store is away");
+        fs::remove_file(&s.file).unwrap();
+        assert_eq!(load(&Fake::default(), &s).unwrap(), Held::Missing, "neither holds one");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_or_create_makes_one_value_and_keeps_it() {
+        let dir = scratch("create");
+        let s = Secret::new(&dir.join("loom.db"), "team.key", "the team key", hex);
+        let store = Fake::default();
+        let made = load_or_create(&store, &s, || Ok("ab".repeat(32))).unwrap();
+        assert_eq!(made, Some("ab".repeat(32)));
+        let again = load_or_create(&store, &s, || panic!("made a second value")).unwrap();
+        assert_eq!(again, made);
+        assert!(!s.file.exists(), "made in the store, never in a file");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_clears_the_store_and_the_file() {
+        let dir = scratch("delete");
+        let s = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex);
+        let store = Fake::default();
+        assert!(keep(&store, &s, &"ab".repeat(32)).unwrap());
+        s.write_file(&"cd".repeat(32)).unwrap();
+        delete(Some(&store), &s).unwrap();
+        assert_eq!(store.only(), None);
+        assert!(!s.file.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

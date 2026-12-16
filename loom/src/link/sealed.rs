@@ -58,8 +58,7 @@ impl HttpTransport {
 }
 
 pub(crate) fn key(app: &App) -> Result<LaptopKey> {
-    let dir = app.db.path().parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    LaptopKey::load_or_create(&dir)
+    LaptopKey::load_or_create(app.db.path())
 }
 
 pub(crate) fn hub(app: &mut App) -> Result<HttpTransport> {

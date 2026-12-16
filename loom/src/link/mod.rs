@@ -28,6 +28,7 @@ use crate::error::{Error, Result};
 use crate::hub::http;
 use crate::hub::model::{Fact, Outcome};
 use crate::store::{EventQuery, Reader, Tx};
+use crate::system_store::{self, Held, Secret, Store};
 
 const URL: &str = "link.hub";
 const PERSON: &str = "link.person";
@@ -58,7 +59,8 @@ struct Batch {
     #[serde(default)]
     snaps: std::collections::BTreeMap<String, String>,
 }
-/// The token file next to loom.db (0600): the hooks keep agents out of that directory.
+/// The hub token lives in the system's credential store (`system_store`). This file next to loom.db (0600) holds it
+/// on a test database or where the store can't be used; an old one is moved into the store and deleted.
 pub const TOKEN_FILE: &str = "hub.token";
 /// Events read per pass; a long offline spell catches up over several passes.
 const BATCH: usize = 1_000;
@@ -87,21 +89,38 @@ pub fn set_linked(tx: &mut dyn Tx, l: &Linked) -> Result<()> {
     tx.set_meta(PREFIX, &l.prefix)
 }
 
-fn token_path(app: &App) -> PathBuf {
-    app.db.path().parent().map(|d| d.join(TOKEN_FILE)).unwrap_or_else(|| PathBuf::from(TOKEN_FILE))
+fn token_secret(db: &std::path::Path) -> Secret {
+    Secret::new(db, TOKEN_FILE, "the hub token", |t| {
+        t.starts_with(crate::hub::TOKEN_PREFIX) && !t.contains(char::is_whitespace)
+    })
 }
 
 fn read_token(app: &App) -> Result<String> {
-    let t = std::fs::read_to_string(token_path(app))
-        .map_err(|_| Error::usage("this laptop has no hub token: the owner runs `loom link join <hub url>`"))?;
-    Ok(t.trim().to_string())
+    read_token_in(system_store::for_this_db(), &token_secret(app.db.path()))
 }
 
-fn write_token(path: &std::path::Path, token: &str) -> Result<()> {
-    use std::io::Write;
-    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create(true).truncate(true), path)?;
-    f.write_all(token.as_bytes())?;
-    Ok(())
+/// The hub token from `store`, or from its file without a store (a test database) or, with a warning, where the
+/// store can't be used.
+fn read_token_in(store: Option<&dyn Store>, secret: &Secret) -> Result<String> {
+    let none = || Error::usage("this laptop has no hub token: the owner runs `loom link join <hub url>`");
+    if let Some(store) = store {
+        match system_store::load(store, secret)? {
+            Held::Value(t) => return Ok(t),
+            Held::Missing => return Err(none()),
+            Held::NoStore => system_store::warn_file(secret),
+        }
+    }
+    secret.read_file()?.ok_or_else(none)
+}
+
+fn write_token_in(store: Option<&dyn Store>, secret: &Secret, token: &str) -> Result<()> {
+    if let Some(store) = store {
+        if system_store::keep(store, secret, token)? {
+            return Ok(());
+        }
+        system_store::warn_file(secret);
+    }
+    secret.write_file(token)
 }
 
 /// The hub's client for one laptop: its envelopes, facts and outcomes over HTTPS.
@@ -1075,7 +1094,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             }
             let hub = HttpTransport::new(&url, &token);
             let (person, prefix) = hub.whoami()?;
-            write_token(&token_path(app), &token)?;
+            write_token_in(system_store::for_this_db(), &token_secret(app.db.path()), &token)?;
             let l = Linked { url: hub.url.clone(), person: person.clone(), prefix: prefix.clone() };
             app.write(Source::Cli, |tx, _| set_linked(tx, &l))?;
             sealed::register(app, &hub)?;
@@ -1170,7 +1189,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
         }
         LinkCmd::Leave => {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
-            let _ = std::fs::remove_file(token_path(app));
+            system_store::delete(system_store::for_this_db(), &token_secret(app.db.path()))?;
             app.write(Source::Cli, |tx, _| {
                 for k in [URL, PERSON, PREFIX] {
                     tx.delete_meta(k)?;
@@ -1179,6 +1198,52 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             })?;
             Out::new(&json!({"linked": false}), "unlinked")
         }
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+    use crate::system_store::fake::Fake;
+
+    fn secret(name: &str) -> Secret {
+        let dir = std::env::temp_dir().join(format!("loom-hub-token-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        token_secret(&dir.join("loom.db"))
+    }
+
+    /// CER-748: an old `hub.token` moves into the system's store on first use and is deleted; `link join` keeps a
+    /// new token in the store only.
+    #[test]
+    fn an_old_hub_token_file_moves_into_the_store_once() {
+        let s = secret("move");
+        std::fs::write(&s.file, "lhub_old\n").unwrap();
+        let store = Fake::default();
+        assert_eq!(read_token_in(Some(&store), &s).unwrap(), "lhub_old");
+        assert!(!s.file.exists(), "the old file is gone");
+        assert_eq!(store.only().as_deref(), Some("lhub_old"));
+        assert_eq!(read_token_in(Some(&store), &s).unwrap(), "lhub_old", "later reads use the store");
+        write_token_in(Some(&store), &s, "lhub_new").unwrap();
+        assert_eq!((store.only().as_deref(), s.file.exists()), (Some("lhub_new"), false));
+        system_store::delete(Some(&store), &s).unwrap();
+        assert!(read_token_in(Some(&store), &s).is_err(), "`link leave` removes it");
+        let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
+    }
+
+    /// CER-748: with no usable store the token stays in its 0600 file; a test database uses the file and no store.
+    #[test]
+    fn without_a_store_the_hub_token_stays_in_its_0600_file() {
+        let s = secret("file");
+        let none = Fake::unusable();
+        write_token_in(Some(&none), &s, "lhub_kept").unwrap();
+        assert_eq!(read_token_in(Some(&none), &s).unwrap(), "lhub_kept");
+        if cfg!(unix) {
+            assert_eq!(crate::sys::mode(&std::fs::metadata(&s.file).unwrap()), Some(0o600));
+        }
+        write_token_in(None, &s, "lhub_test").unwrap();
+        assert_eq!(read_token_in(None, &s).unwrap(), "lhub_test");
+        let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
     }
 }
 
