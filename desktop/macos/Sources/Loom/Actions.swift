@@ -102,11 +102,11 @@ extension TodayModel {
                 shell.moduleFilter = item.id
                 page = .board
             },
-            AppAction(id: "item.copy", menu: .item, title: shared ? "Copy Link" : "Copy ID", symbol: "link", key: "c",
+            AppAction(id: "item.copy", menu: .item, title: "Copy Link", symbol: "link", key: "c",
                       modifiers: [.command, .shift], isEnabled: item != nil) {
                 guard let item else { return }
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(shared ? "loom://item/\(item.id)" : item.id, forType: .string)
+                NSPasteboard.general.setString(item.link, forType: .string)
             },
             AppAction(id: "item.archive", menu: .item, title: item?.isArchived == true ? "Restore" : "Archive",
                       symbol: "archivebox", key: "a", modifiers: [.command, .control], isEnabled: shared) { [self] in

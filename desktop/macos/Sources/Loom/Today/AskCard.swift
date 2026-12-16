@@ -209,7 +209,7 @@ struct AskCard: View {
                     Task { await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation") }
                 }
                 .buttonStyle(.loomPlain)
-                .help("Ask the session to explain this in plainer words. Same as: loom decide explain \(ask.id)")
+                .help("Ask the session to explain this in plainer words")
             }
             Button(replying ? "Cancel" : "Reply") {
                 withAnimation(.easeOut(duration: 0.16)) { replying.toggle() }
@@ -222,10 +222,10 @@ struct AskCard: View {
                     .help(url.absoluteString)
             }
             Menu {
-                Button("Done, nothing to answer") {
+                Button("Done, nothing to answer (loom decide done \(ask.id))") {
                     Task { await model.act("decision.done", ["id": .string(ask.id)], done: "\(ask.id) done") }
                 }
-                Button("Drop this ask", role: .destructive) {
+                Button("Drop this ask (loom decide drop \(ask.id))", role: .destructive) {
                     Task { await model.act("decision.drop", ["id": .string(ask.id)], done: "\(ask.id) dropped") }
                 }
                 Divider()

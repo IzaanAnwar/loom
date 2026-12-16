@@ -39,10 +39,11 @@ actor DesktopClient {
 }
 
 /// `--config <path>` and `--db <path>` (or `--db=<path>`): a test run opens only these files. A flag without a path
-/// stops the app rather than fall back to the live database.
+/// stops the app rather than fall back to the live database. `--open <loom://…>` opens a link once loaded.
 struct LaunchPaths {
     private(set) var config: String?
     private(set) var database: String?
+    private(set) var open: URL?
 
     init(_ arguments: [String]) throws {
         var index = 1
@@ -50,7 +51,7 @@ struct LaunchPaths {
             let argument = arguments[index]
             index += 1
             let parts = argument.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            guard let flag = parts.first, flag == "--config" || flag == "--db" else { continue }
+            guard let flag = parts.first, flag == "--config" || flag == "--db" || flag == "--open" else { continue }
             var path = parts.count == 2 ? parts[1] : nil
             if path == nil, index < arguments.count {
                 path = arguments[index]
@@ -58,6 +59,11 @@ struct LaunchPaths {
             }
             guard let path, !path.isEmpty, !path.hasPrefix("--") else {
                 throw ClientError.message("\(flag) needs a path.")
+            }
+            if flag == "--open" {
+                guard let url = URL(string: path), url.scheme == "loom" else { throw ClientError.message("--open takes a loom:// link.") }
+                open = url
+                continue
             }
             let absolute = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path
             if flag == "--config" { config = absolute } else { database = absolute }

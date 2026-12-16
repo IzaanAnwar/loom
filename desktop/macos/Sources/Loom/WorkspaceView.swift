@@ -80,15 +80,7 @@ struct WorkspaceView: View {
                     }
             }
         }
-        .onOpenURL { url in
-            guard url.scheme == "loom", url.host == "item",
-                  let id = url.pathComponents.last, id.hasPrefix("shared:") else { return }
-            Task {
-                await model.reloadShared()
-                model.page = .board
-                model.select(.shared(id))
-            }
-        }
+        .onOpenURL { url in Task { await model.open(url) } }
         // Done today ends at local midnight even while the window stays open.
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             Task { await model.refresh() }

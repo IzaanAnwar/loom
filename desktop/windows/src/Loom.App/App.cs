@@ -101,10 +101,40 @@ public sealed class App : Application, IXamlMetadataProvider
         }));
     }
 
+    /// <summary>Opens a loom link: an item (shared or local), a decision (on Today), a session (the room), a place or
+    /// Settings.</summary>
     private void OpenLink(IReadOnlyList<string> args)
     {
-        if (window is null || ItemLink.FromArguments(args) is not { } shared) return;
-        window.Navigate(Destination.Shared);
-        window.Open(new AppModel.Selection.Shared(shared));
+        if (window is null || ItemLink.TargetFromArguments(args) is not { } target) return;
+        switch (target.Kind)
+        {
+            case ItemLink.Kinds.Shared:
+                window.Navigate(Destination.Shared);
+                window.Open(new AppModel.Selection.Shared(target.Value));
+                break;
+            case ItemLink.Kinds.Work:
+                window.Navigate(Destination.Agent);
+                window.Open(new AppModel.Selection.Agent(target.Value));
+                break;
+            case ItemLink.Kinds.Decision:
+                window.Navigate(Destination.Today);
+                break;
+            case ItemLink.Kinds.Session:
+                window.Navigate(Destination.Room);
+                break;
+            case ItemLink.Kinds.Settings:
+                window.Navigate(Destination.Settings);
+                break;
+            default:
+                window.Navigate(target.Value switch
+                {
+                    "board" => Destination.Shared,
+                    "agents" => Destination.Agent,
+                    "room" => Destination.Room,
+                    "insights" => Destination.Insights,
+                    _ => Destination.Today,
+                });
+                break;
+        }
     }
 }

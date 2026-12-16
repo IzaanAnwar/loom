@@ -232,6 +232,7 @@ final class TodayModel {
             var cursor = try await client.poll(after: -1).nextSeq
             await loadSpaces()
             await refresh()
+            if let url = (try? LaunchPaths(CommandLine.arguments))?.open { await open(url) }
             while !Task.isCancelled {
                 try await Task.sleep(for: .milliseconds(350))
                 var change: ChangePage
@@ -305,6 +306,31 @@ final class TodayModel {
         if self.selection != selection { shell.renaming = nil }
         if let selection { lastSelection = selection }
         self.selection = selection
+    }
+
+    /// Opens a loom link: `loom://work/<id>` (a local item, or `shared:<id>` on the board), `loom://item/shared:<id>`,
+    /// `loom://decision/<D-n>`, `loom://session/<name>`, a place (`loom://today`, `board`, `agents`, `room`,
+    /// `insights`) or `loom://settings`.
+    func open(_ url: URL) async {
+        guard url.scheme == "loom", let host = url.host() else { return }
+        let id = url.pathComponents.dropFirst().joined(separator: "/")
+        switch host {
+        case "work", "item":
+            guard !id.isEmpty else { return }
+            if id.hasPrefix("shared:") {
+                await reloadShared()
+                page = .board
+                select(.shared(id))
+            } else {
+                page = .agents
+                select(.agent(id))
+            }
+        case "decision": page = .today
+        case "session": page = .room
+        case "settings": SettingsLink.open()
+        default:
+            if let place = Destination(rawValue: host) { page = place }
+        }
     }
 
     /// ⌥⌘I: hides the item panel, or shows the item it showed last.

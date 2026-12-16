@@ -331,15 +331,15 @@ public static class AskCard
         if (card.Field("explain_asked") is null or { ValueKind: JsonValueKind.Null })
         {
             quiet.Children.Add(Plain("Explain more", () => _ = model.ActAsync("decision.explain", new { id }, "Asked for a plainer explanation"))
-                .Id($"explain-{id}").Tip($"Same as: loom decide explain {id}"));
+                .Id($"explain-{id}").Tip("Ask the session to explain this in plainer words"));
         }
         quiet.Children.Add(Plain("Reply", () => _ = Reply(shell, id)).Id($"reply-{id}").Tip("Answer in your own words"));
         if (card.Field("gate")?.Str("pr_url") is { } url) quiet.Children.Add(Plain("Open PR", () => Ui.Open(url)).Tip(url));
         var more = new DropDownButton { Content = Ui.Icon("", 14), Background = Ui.Transparent, BorderBrush = Ui.Transparent }
             .Id($"more-{id}", $"More actions for {id}");
         more.Flyout = Ui.Menu(
-            Ui.Item("Done, nothing to answer", () => _ = model.ActAsync("decision.done", new { id }, $"{id} done"), null, $"done-{id}"),
-            Ui.Item("Drop this ask", () => _ = model.ActAsync("decision.drop", new { id }, $"{id} dropped"), null, $"drop-{id}"),
+            Ui.Item($"Done, nothing to answer (loom decide done {id})", () => _ = model.ActAsync("decision.done", new { id }, $"{id} done"), null, $"done-{id}"),
+            Ui.Item($"Drop this ask (loom decide drop {id})", () => _ = model.ActAsync("decision.drop", new { id }, $"{id} dropped"), null, $"drop-{id}"),
             Ui.Item("Copy ID", () => BoardPage.Copy(id), ""));
         quiet.Children.Add(more);
         column.Children.Add(Ui.Columns("auto, *, auto", actions, new Grid(), quiet));

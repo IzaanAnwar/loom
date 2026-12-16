@@ -354,7 +354,7 @@ private struct Properties: View {
                     PillLabel(title: item.lane.title, symbol: "chevron.down")
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .help("Plan: moves it between Now, Next and Later (⌘] and ⌘[). Its stage stays what the facts say.")
+                .help("Plan: moves it between Now, Next and Later (⌘] and ⌘[); its stage stays what the facts say. Same as: loom work plan \(item.id) <now|next|later>")
             }
             if let card {
                 row("Module") {
