@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use loom::cli::app::App;
 use loom::clock::Ts;
-use loom::contract::{HistoryEntry, SharedId};
+use loom::contract::{AgentLinkArgs, HistoryEntry};
 use loom::domain::event::ty;
 use loom::domain::model::{DecisionKind, DecisionState, Event, LimitStatus, Stage};
 use loom::domain::ops::feed::{FeedFilter, FeedLine};
@@ -40,14 +40,6 @@ pub(crate) struct TodayArgs {
     /// Days merged work waits before the ship nudge; 2 when left out.
     #[serde(default)]
     pub ship_days: Option<u32>,
-}
-
-/// `agent.link`: carries out the shared item `shared` with this laptop's item `id`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LinkArgs {
-    pub id: String,
-    pub shared: SharedId,
 }
 
 /// The session on an item and how it is doing: working, quiet for a while, or waiting on the owner.
@@ -546,7 +538,7 @@ fn words(value: &Value) -> String {
 }
 
 /// Links this laptop's item to a shared item, as the owner.
-pub(crate) fn link(app: &mut App, args: LinkArgs) -> Result<Value> {
+pub(crate) fn link(app: &mut App, args: AgentLinkArgs) -> Result<Value> {
     app.write(loom::domain::model::Source::Ui, |tx, ctx| {
         crate::runtime::require_owner(ctx)?;
         today_board::link(tx, ctx, &args.id, args.shared)?;

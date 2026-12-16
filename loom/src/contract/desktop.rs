@@ -176,6 +176,14 @@ pub struct AgentEdit {
     pub title: String,
 }
 
+/// `agent.link`: this laptop's item `id` carries out the shared item `shared` on the hub it is linked to. Owner only.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLinkArgs {
+    pub id: String,
+    pub shared: super::board::SharedId,
+}
+
 /// A space in the desktop app: one configured repo (`[gh.repos] key = "owner/name"`). An item belongs to it when
 /// its repo is the key, the bare name or the `owner/name` slug.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

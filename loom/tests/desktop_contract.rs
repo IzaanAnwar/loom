@@ -27,6 +27,8 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("changes-page", ChangesPage);
     fixture!("item-args", ItemArgs);
     fixture!("agent-list", AgentListArgs);
+    let linking = fixture!("agent-link-args", AgentLinkArgs);
+    assert_eq!((linking.id.as_str(), linking.shared), (link.local_id.as_str(), link.shared_id));
     fixture!("teammates", Vec<Teammate>);
     fixture!("decision-answer", DecisionAnswerArgs);
     fixture!("setting", SettingArgs);

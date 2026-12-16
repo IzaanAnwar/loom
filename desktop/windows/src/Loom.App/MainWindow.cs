@@ -32,6 +32,7 @@ public sealed class MainWindow : Window
         VerticalContentAlignment = VerticalAlignment.Stretch,
     };
     private readonly ColumnDefinition panelColumn = new() { Width = new GridLength(0) };
+    private readonly Border openedBy = new() { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
     private readonly InfoBar errorBar = new() { Severity = InfoBarSeverity.Error, IsClosable = true };
     private readonly Dictionary<Destination, Page> pages = [];
     private readonly Dictionary<Destination, NavigationViewItem> items = [];
@@ -134,6 +135,7 @@ public sealed class MainWindow : Window
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+
         var mark = new Image
         {
             Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "loom-mark.png"))),
@@ -143,8 +145,9 @@ public sealed class MainWindow : Window
         titleBar.Children.Add(Ui.Row(10, mark, Ui.Caption("Loom")).Margin(16, 0, 0, 0));
         Grid.SetColumn(search, 1);
         titleBar.Children.Add(search);
-        Grid.SetColumn(newItem, 2);
-        titleBar.Children.Add(newItem);
+        var trailing = Ui.Row(0, openedBy, newItem);
+        Grid.SetColumn(trailing, 2);
+        titleBar.Children.Add(trailing);
         root.Children.Add(titleBar);
         SetTitleBar(titleBar);
         titleBar.SizeChanged += (_, _) => UpdateTitleBarRegions(search, newItem);
@@ -253,6 +256,32 @@ public sealed class MainWindow : Window
     /// <summary>Opens an item in the panel, from any page.</summary>
     public void Open(AppModel.Selection selection) => Model.Select(selection);
 
+    /// <summary>The Today item's badge (the needs-you count, or a lock in a window an agent opened) and the title bar's
+    /// "Opened by" pill.</summary>
+    private void RenderNeedsYou()
+    {
+        var today = Model.Today;
+        if (items.TryGetValue(Destination.Today, out var item))
+        {
+            item.InfoBadge = today switch
+            {
+                { Hidden: not null } => new InfoBadge { IconSource = new FontIconSource { Glyph = Ui.GlyphLock, FontFamily = Ui.Icons }, Background = Ui.TextTertiary },
+                { NeedsYouCount: > 0 } => new InfoBadge { Value = today.NeedsYouCount, Background = Ui.Badge, Foreground = Ui.OnBadge },
+                _ => null,
+            };
+        }
+        if (today?.Hidden is { Reason: "agent_session" } hidden)
+        {
+            var name = hidden.Session ?? "an agent";
+            openedBy.Child = Ui.ToneChip($"Opened by {name}", Ui.Tone.Ask).Tip($"{name} started this copy of Loom from a terminal. Your decisions are hidden here.");
+            openedBy.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            openedBy.Visibility = Visibility.Collapsed;
+        }
+    }
+
     public void ShowError(string message)
     {
         Model.Error = message;
@@ -307,6 +336,7 @@ public sealed class MainWindow : Window
         if (showingWork) workPage?.Render();
         else pages[Showing].Render();
         panel.Render();
+        RenderNeedsYou();
         panelColumn.Width = new GridLength(Model.Selected is null ? 0 : 340);
         errorBar.Message = Model.Error ?? "";
         errorBar.IsOpen = Model.Error is not null && Model.Today is not null;

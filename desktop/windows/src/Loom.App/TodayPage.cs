@@ -85,9 +85,9 @@ public sealed class TodayPage(MainWindow shell) : Page(shell)
             foreach (var ask in board.Asks) column.Children.Add(QuestionCard.Build(Shell, ask));
             if (board.Reviews.Count > 0) column.Children.Add(Reviews(board.Reviews));
         }
-        else
+        else if (board.Hidden is { } hidden)
         {
-            column.Children.Add(Ui.Row(8, Ui.Icon(Ui.GlyphLock, 14, Ui.TextSecondary), Ui.Prose("Your decisions are hidden in this window.", Ui.TextSecondary)));
+            column.Children.Add(HiddenCard.Build(hidden));
         }
         if (board.Blocked.Count > 0)
         {
@@ -125,6 +125,52 @@ public sealed class TodayPage(MainWindow shell) : Page(shell)
             Rows.Section("Done today", board.DoneToday, Shell, "done-today"));
         foreach (var warning in board.Warnings) column.Children.Add(Ui.Banner(warning, null));
         return column;
+    }
+}
+
+/// <summary>Why this window shows no decisions, in the Needs-you slot: the session that opened it and why the rule
+/// exists, or the config that hides them.</summary>
+public static class HiddenCard
+{
+    public const string Command = "loom config set self.id <your id>";
+
+    public static FrameworkElement Build(HiddenReason hidden)
+    {
+        if (hidden.Reason == "agent_session")
+        {
+            var session = hidden.Session ?? "An agent session";
+            var quit = Ui.Button("Quit this window", () => Application.Current.Exit()).Id("hidden-quit");
+            var why = AskCard.Plain("Why this rule", () => { }).Id("hidden-why");
+            why.Flyout = new Flyout
+            {
+                Content = Ui.Prose("An agent that could see your decisions could also answer them, and approve its own merge. Loom tells the windows apart by who started them: a window an agent session started reads the board, the room and insights, but never your asks.").Width(300),
+            };
+            var lockMark = new Border
+            {
+                Width = 36,
+                Height = 36,
+                CornerRadius = new CornerRadius(18),
+                Background = Ui.CautionSoft,
+                Child = Ui.Icon(Ui.GlyphLock, 15, Ui.Caution).Center(),
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            return Ui.Card(Ui.Column(12,
+                lockMark,
+                Ui.Subtitle("Your decisions are hidden in this window"),
+                Ui.Prose($"{session}, one of your agent sessions, opened this copy of Loom. Loom never shows or answers your decisions in a window an agent opened, so no agent can approve its own work.", Ui.TextSecondary),
+                Ui.Prose("To see them, close this window and open Loom from Start."),
+                Ui.Row(8, quit, why),
+                new Border { Height = 1, Background = Ui.Divider },
+                Ui.Caption("Boards, the room and insights work here as usual.", Ui.TextTertiary)), 20, 12).Id("hidden-card");
+        }
+        var text = hidden.Reason == "not_owner"
+            ? $"Loom here belongs to {hidden.Me}. Open Loom as {hidden.Me} to answer their decisions."
+            : $"Loom on this PC has no owner set, so it can’t tell your decisions apart. In a terminal, run {Command}, then reopen Loom.";
+        var copy = hidden.Reason == "not_owner" ? null : Ui.IconButton("\uE8C8", "Copy the command", () => BoardPage.Copy(Command), 12);
+        return Ui.Card(Ui.Columns("auto, *, auto",
+            Ui.Icon(Ui.GlyphPerson, 15, Ui.Caution),
+            Ui.Column(4, Ui.BodyStrong("Decisions show only to this PC’s owner"), Ui.Prose(text, Ui.TextSecondary, 12)),
+            copy), 16, 12).Id("hidden-config");
     }
 }
 

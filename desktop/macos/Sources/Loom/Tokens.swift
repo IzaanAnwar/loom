@@ -517,6 +517,7 @@ struct PageToolbar<Controls: View>: View {
             Text(title).font(TextStyle.title).foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
             if let subtitle { Text(subtitle).font(TextStyle.body).foregroundStyle(Ink.tertiary).lineLimit(1) }
             controls()
+            OpenedByPill(model: model)
         }
         .padding(.horizontal, Gap.xl)
         .frame(minHeight: 52)

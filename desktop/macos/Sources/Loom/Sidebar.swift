@@ -28,6 +28,7 @@ struct SidebarView: View {
                             ForEach(pages) { page in
                                 SidebarRow(
                                     title: page.title, symbol: page.symbol, detail: detail(for: page),
+                                    isLocked: page == .today && model.snapshot?.hidden != nil,
                                     isSelected: model.page == page
                                 ) { model.page = page }
                             }
@@ -110,6 +111,8 @@ struct SidebarRow: View {
     let title: String
     let symbol: String
     var detail: String?
+    /// A lock instead of the count: this window hides the owner's decisions.
+    var isLocked = false
     /// Colors the icon, for labels.
     var tint: Color?
     let isSelected: Bool
@@ -124,7 +127,10 @@ struct SidebarRow: View {
                 .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? (isSelected ? AnyShapeStyle(Ink.accent) : AnyShapeStyle(Ink.secondary)))
             Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
             Spacer(minLength: 4)
-            if let detail {
+            if isLocked {
+                Image(systemName: "lock.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                    .help("Your decisions are hidden in this window")
+            } else if let detail {
                 Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }

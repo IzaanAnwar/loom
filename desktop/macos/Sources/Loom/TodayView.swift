@@ -104,9 +104,8 @@ private struct NeedsYouColumn: View {
                 }
                 ForEach(board.asks) { message in QuestionCard(message: message, model: model) }
                 if !board.reviews.isEmpty { ReviewsGroup(reviews: board.reviews) }
-            } else {
-                Label("Your decisions are hidden in this window.", systemImage: "lock")
-                    .font(TextStyle.body).foregroundStyle(Ink.secondary)
+            } else if let hidden = board.hidden {
+                HiddenCard(hidden: hidden)
             }
             if !board.blocked.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
