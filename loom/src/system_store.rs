@@ -309,6 +309,18 @@ fn remove(path: &Path) -> Result<()> {
     }
 }
 
+/// A lookup's answer, checked on a miss against a listing that never unlocks: an item that is there but was not
+/// returned (a keyring whose unlock prompt was dismissed answers as if it had none) means the store can't be used
+/// now, so `load_or_create` never makes a value over an existing item.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn looked_up(found: Option<String>, listed: impl FnOnce() -> Reply<bool>) -> Reply<Option<String>> {
+    match found {
+        Some(value) => Ok(Some(value)),
+        None if listed()? => Err(None),
+        None => Ok(None),
+    }
+}
+
 #[cfg(windows)]
 use credentials as system;
 #[cfg(target_os = "macos")]
@@ -454,7 +466,13 @@ mod secret_service {
     }
 
     pub fn read(account: &str) -> Reply<Option<String>> {
-        quiet(&["lookup", "service", SERVICE, "account", account])
+        super::looked_up(quiet(&["lookup", "service", SERVICE, "account", account])?, || listed(account))
+    }
+
+    /// Whether `search` lists an item for the account. Without `--unlock` it never asks to unlock, and it lists a
+    /// locked item without its value.
+    fn listed(account: &str) -> Reply<bool> {
+        Ok(quiet(&["search", "service", SERVICE, "account", account])?.is_some_and(|out| !out.is_empty()))
     }
 
     pub fn write(account: &str, label: &str, value: &str) -> Reply<()> {
@@ -673,6 +691,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Linux's Secret Service answers a dismissed unlock prompt as it answers "no such item": a miss is checked
+    /// against a listing, and an item that is there means the store can't be used now, never that there is none.
+    #[test]
+    fn a_miss_with_an_item_listed_is_a_store_that_cant_be_used_now() {
+        assert!(matches!(looked_up(None, || Ok(true)), Err(None)), "listed but not returned");
+        assert!(matches!(looked_up(None, || Ok(false)), Ok(None)), "no item at all");
+        assert!(matches!(looked_up(None, || Err(None)), Err(None)), "no listing either");
+        let found = looked_up(Some("ab".into()), || panic!("a value needs no listing"));
+        assert!(matches!(found.as_ref().map(Option::as_deref), Ok(Some("ab"))));
     }
 
     #[test]
