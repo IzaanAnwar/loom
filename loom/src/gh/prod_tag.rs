@@ -153,8 +153,8 @@ pub fn page_seen(watches: &[Watch], repo: &str, names: &[String], deploy: &Deplo
     (new, old)
 }
 
-/// Reads each tag's range from the clone, oldest first: a later tag's range starts at the one before it. With no
-/// earlier tag, only a key that has no release at all takes the tag's whole history.
+/// Reads each tag's range from the clone, oldest first: a later tag's range starts at the one before it. A key that
+/// has no release at all takes its first tag's whole history (an older tag in the clone may never have deployed).
 pub fn ranges(w: &Watch, tags: &[String]) -> Vec<(String, std::result::Result<Detected, String>)> {
     let mut released = w.released.clone();
     let mut out = Vec::new();

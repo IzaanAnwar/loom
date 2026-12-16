@@ -205,12 +205,14 @@ pub(super) fn read_tag_range(dir: &Path, arg: &TagArg, released: &[&str], allow_
             ensure_tag(dir, &p)?;
             p
         }
+        // A service's first release, recorded by the sync: an older tag in the clone may never have deployed, so the
+        // range is the tag's whole history.
+        None if allow_first => String::new(),
         None => {
             let list = git(dir, &["tag", "--list"])?;
             let tags: Vec<&str> = list.lines().collect();
             match prev_tag(&tags, &arg.tag) {
                 Some(prev) => prev,
-                None if allow_first => String::new(),
                 None => {
                     return Err(Error::usage(format!(
                         "no earlier tag than {} in {}; pass {}=<prev>..{}",
@@ -824,6 +826,14 @@ mod tests {
         assert_eq!((prev.as_str(), range.commits, range.prs.as_slice()), ("", 2, &[12][..]));
         let refused = read_tag_range(&dir, &arg, &["edge.v0.1.0"], false).unwrap_err();
         assert!(refused.message.contains("no earlier tag than rel-v0.1.0"), "{}", refused.message);
+        // An older local tag that never deployed doesn't start a service's first release; a manual record uses it.
+        git(&["commit", "-q", "--allow-empty", "-m", "feat: search (#13)"]);
+        git(&["tag", "rel-v0.2.0"]);
+        let arg = TagArg { tag: "rel-v0.2.0".into(), ..arg };
+        let (prev, range) = read_tag_range(&dir, &arg, &[], true).unwrap();
+        assert_eq!((prev.as_str(), range.prs.as_slice()), ("", &[12, 13][..]), "the whole history");
+        let (prev, range) = read_tag_range(&dir, &arg, &[], false).unwrap();
+        assert_eq!((prev.as_str(), range.prs.as_slice()), ("rel-v0.1.0", &[13][..]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
