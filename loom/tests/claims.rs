@@ -465,6 +465,38 @@ mod through_the_hooks {
         assert!(refused.contains("the newest run of `go test ./...` failed"), "{refused}");
     }
 
+    /// A job launched before the last edit never proves it, however late it is read back.
+    #[test]
+    fn a_test_job_launched_before_the_last_edit_proves_nothing() {
+        let b = Bin::new("claims-job-before-edit");
+        b.builder("a1");
+        let job = json!({"command": "cargo test -p loom", "run_in_background": true});
+        b.post("a1", "c1", "Bash", job, json!({"backgroundTaskId": "job-1"}));
+        b.edit("a1", "e1");
+        let done = json!({"task": {"status": "completed", "exitCode": 0}});
+        b.post("a1", "c2", "TaskOutput", json!({"task_id": "job-1"}), done);
+        assert_eq!(b.count("test.ran"), 1, "the job's run is recorded");
+        let refused = denial(&b.hand_back("a1", "h1", REPORT)).expect("the run started before the edit");
+        assert!(refused.contains("no test run after your last edit"), "{refused}");
+    }
+
+    /// The builder that launched a test job keeps its proof when its parent reads the job back.
+    #[test]
+    fn a_job_read_back_by_the_parent_proves_the_builder_that_launched_it() {
+        let b = Bin::new("claims-job-parent");
+        b.builder("a1");
+        b.edit("a1", "e1");
+        let job = json!({"command": "cargo test -p loom", "run_in_background": true});
+        b.post("a1", "c1", "Bash", job, json!({"backgroundTaskId": "job-1"}));
+        b.hook(
+            "post-tool",
+            json!({"session_id": SID, "cwd": b.dir, "hook_event_name": "PostToolUse", "tool_name": "TaskOutput",
+                   "tool_use_id": "p1", "tool_input": {"task_id": "job-1"},
+                   "tool_response": {"task": {"status": "completed", "exitCode": 0}}}),
+        );
+        assert_eq!(b.hand_back("a1", "h1", REPORT), Value::Null, "the builder's own run is proven");
+    }
+
     #[test]
     fn a_plain_text_final_report_is_kept_going_once_then_recorded() {
         let b = Bin::new("claims-stop");

@@ -1278,11 +1278,20 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             tx.set_meta(crate::gh::pipeline::REQUESTED_KEY, &ctx.now.to_string())?;
         }
         sync_due = crate::gh::pipeline::claim_for_hook(tx, ctx)?;
-        let mut facts = facts;
+        // The job's test run goes to the run and item that launched it, whoever read it back.
         if let Some(ended) = facts.iter().find(|f| f.kind == ty::JOB_ENDED)
-            && let Some(test) = job_test(&*tx, ctx.session_id.as_deref(), ended)?
+            && let Some((test, started)) = job_test(&*tx, ctx.session_id.as_deref(), ended)?
         {
-            facts.push(test);
+            let mut ev = ctx
+                .event(test.kind)
+                .run(started.run_id.as_deref())
+                .work(started.work_id.as_deref())
+                .subject(test.subject)
+                .data(test.data);
+            if let Some(o) = test.outcome {
+                ev = ev.outcome(o);
+            }
+            ops::emit(tx, ctx, ev.dedupe(format!("{}:job:{}", ty::TEST_RAN, started.seq)))?;
         }
         if ctx.session_id.is_some() {
             for (kind, target) in &claims {
@@ -1392,9 +1401,10 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
     Ok(text::mid_turn(shown, more))
 }
 
-/// CER-856: the test run a background test job's read-back proves, once per job: its `job.started` in this session
-/// marked it a test, and no earlier read or stop ended it.
-fn job_test(r: &dyn Reader, session: Option<&str>, ended: &tools::Fact) -> Result<Option<tools::Fact>> {
+/// The test run a background test job's read-back proves, once per job, with the `job.started` it came from: that
+/// event in this session marked it a test, and no earlier read or stop ended it. The run counts from its launch
+/// (`launched`), so an edit made while it ran is never covered by it.
+fn job_test(r: &dyn Reader, session: Option<&str>, ended: &tools::Fact) -> Result<Option<(tools::Fact, Event)>> {
     let q = |kind: &str| EventQuery {
         kinds: vec![kind.to_string()],
         subject: Some(ended.subject.clone()),
@@ -1407,7 +1417,10 @@ fn job_test(r: &dyn Reader, session: Option<&str>, ended: &tools::Fact) -> Resul
         return Ok(None);
     }
     let Some(started) = r.events(&q(ty::JOB_STARTED))?.into_iter().next() else { return Ok(None) };
-    Ok(tools::job_test_ran(&started.data, ended))
+    Ok(tools::job_test_ran(&started.data, ended).map(|mut test| {
+        test.data["launched"] = json!(started.seq);
+        (test, started)
+    }))
 }
 
 fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::Fact>, input: &Input) -> Result<()> {

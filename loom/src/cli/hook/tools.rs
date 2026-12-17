@@ -115,6 +115,12 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
     let output = format!("{}\n{}\n{}", text("stdout"), text("stderr"), call.failure.unwrap_or(""));
     let simples = shell::expand(command);
     let first = out.len();
+    // A runner's summary in the output is the script's only when nothing else in the line printed it: every other
+    // command only filters the script's output (`| tail -40`).
+    let script = match simples.iter().filter(|s| !is_filter(&s.words)).collect::<Vec<_>>().as_slice() {
+        [one] => script_run(&one.words),
+        _ => None,
+    };
     match call.cwd {
         Some(cwd) => {
             let walked = super::coord::walk(&simples, cwd);
@@ -130,6 +136,13 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
                 command_facts(cfg, &simple.words, ok, &output, None, &masked, &mut out);
             }
         }
+    }
+    // A script that runs the tests (a wrapper around a lock or a target dir) shows a runner's summary.
+    if let Some(script) = &script
+        && !out[first..].iter().any(|f| f.kind == ty::TEST_RAN)
+        && let Some(passed) = runner_summary(&output)
+    {
+        out.push(Fact::new(ty::TEST_RAN, &masked, json!({"program": script, "via": "summary"})).outcome(ok && passed));
     }
     let id = ["backgroundTaskId", "shellId", "bash_id", "task_id"]
         .iter()
@@ -154,30 +167,41 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
         let mut data = json!({"command": clip(masked)});
         if test {
             data["test"] = json!(true);
+        } else if let Some(script) = script {
+            // A script's run is known by the runner's summary it prints, read back when the job ends.
+            data["script"] = json!(script);
         }
         out.push(Fact::new(ty::JOB_STARTED, id, data).outcome(true));
     }
     out
 }
 
-/// CER-856: a background test command read back finished (`started` its `job.started` fact's data, `ended` the
-/// `job.ended` fact of the read): its test run, with the job's command and the outcome the read reported. None when
-/// the job ran no tests, or was stopped before it ended.
+/// A background test command read back finished (`started` its `job.started` fact's data, `ended` the `job.ended`
+/// fact of the read): its test run, with the job's command and the outcome the read reported. A script's job counts
+/// by the runner's summary its read-back showed. None when the job ran no tests, was stopped before it ended, or
+/// exited with no exit code.
 pub fn job_test_ran(started: &Value, ended: &Fact) -> Option<Fact> {
-    if started.get("test").and_then(Value::as_bool) != Some(true) || ended.kind != ty::JOB_ENDED {
+    if ended.kind != ty::JOB_ENDED {
         return None;
     }
     let command = started.get("command").and_then(Value::as_str)?;
     let how = ended.data.get("how").and_then(Value::as_str).unwrap_or_default();
     let exit = ended.data.get("exit").and_then(Value::as_i64);
-    let ok = match how {
-        "completed" | "exited" => exit.is_none_or(|e| e == 0),
-        "failed" => false,
+    let ok = match (how, exit) {
+        ("completed", e) => e.is_none_or(|e| e == 0),
+        ("exited", Some(e)) => e == 0,
+        ("failed", _) => false,
         _ => return None,
     };
-    let words = shell::expand(command).into_iter().next().map(|s| s.words).unwrap_or_default();
-    let program = shell::split_program(&words).map(|(p, _)| p.to_string());
-    Some(Fact::new(ty::TEST_RAN, command, json!({"program": program, "job": ended.subject})).outcome(ok))
+    if started.get("test").and_then(Value::as_bool) == Some(true) {
+        let words = shell::expand(command).into_iter().next().map(|s| s.words).unwrap_or_default();
+        let program = shell::split_program(&words).map(|(p, _)| p.to_string());
+        return Some(Fact::new(ty::TEST_RAN, command, json!({"program": program, "job": ended.subject})).outcome(ok));
+    }
+    let script = started.get("script").and_then(Value::as_str)?;
+    let passed = ended.data.get("summary").and_then(Value::as_bool)?;
+    let data = json!({"program": script, "via": "summary", "job": ended.subject});
+    Some(Fact::new(ty::TEST_RAN, command, data).outcome(ok && passed))
 }
 
 /// A skill invoked, or an instruction file (AGENTS.md, CLAUDE.md, a SKILL.md, MEMORY.md) read: what the session had
@@ -221,7 +245,9 @@ fn job_fact(call: &Call) -> Option<Fact> {
                 .flatten()
                 .map(|id| {
                     let exit = ["exitCode", "exit_code"].iter().find_map(|k| task.get(*k).and_then(Value::as_i64));
-                    Fact::new(ty::JOB_ENDED, id, json!({"how": status, "exit": exit})).outcome(true)
+                    let text = ["output", "stdout", "stderr"].map(|k| task.get(k).and_then(Value::as_str).unwrap_or(""));
+                    let summary = runner_summary(&text.join("\n"));
+                    Fact::new(ty::JOB_ENDED, id, json!({"how": status, "exit": exit, "summary": summary})).outcome(true)
                 })
         }
         _ => None,
@@ -241,11 +267,6 @@ fn command_facts(
         out.push(
             Fact::new(ty::TEST_RAN, masked, json!({"program": shell::split_program(cmd).map(|(p, _)| p)})).outcome(ok),
         );
-    } else if let Some(script) = script_run(cmd)
-        && let Some(passed) = runner_summary(output)
-    {
-        // CER-856: a script that runs the tests (a wrapper around a lock or a target dir) shows a runner's summary.
-        out.push(Fact::new(ty::TEST_RAN, masked, json!({"program": script, "via": "summary"})).outcome(ok && passed));
     }
     if let Some((sub, args)) = shell::git_sub(cmd) {
         if !ok {
@@ -310,7 +331,8 @@ fn is_test(cfg: &Config, cmd: &[String]) -> bool {
 }
 
 /// The script a command runs (`./x.sh`, `/path/x.sh`, `bash x.sh`, `sh -e x.sh`). A program that only reads a log
-/// back (`cat`, `grep`, `tail`) is no script, so its output never counts.
+/// back (`cat`, `grep`, `tail`) is no script, so its output never counts, and neither does a shell that only parses
+/// the script (`bash -n`).
 fn script_run(cmd: &[String]) -> Option<String> {
     let (prog, args) = shell::split_program(cmd)?;
     let head = shell::program(cmd).first()?;
@@ -318,10 +340,33 @@ fn script_run(cmd: &[String]) -> Option<String> {
         return Some(prog.to_string());
     }
     if ["bash", "sh", "zsh", "dash", "ksh"].contains(&prog) {
+        let flags: Vec<&String> = args.iter().take_while(|a| a.starts_with('-')).collect();
+        if flags.iter().any(|f| !f.starts_with("--") && f.contains('n')) {
+            return None;
+        }
         let script = args.iter().find(|a| !a.starts_with('-'))?;
         return script.ends_with(".sh").then(|| shell::basename(script).to_string());
     }
     None
+}
+
+/// A command that only passes on the output piped into it: `tail` or `head` with no file, `tee`, or `grep` with
+/// just its pattern. A bare file descriptor is no command either: the splitter cuts `2>&1` at its `&`.
+fn is_filter(cmd: &[String]) -> bool {
+    if let [fd] = cmd
+        && !fd.is_empty()
+        && fd.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    let Some((prog, args)) = shell::split_program(cmd) else { return false };
+    let operands = args.iter().filter(|a| !a.starts_with('-') && a.parse::<i64>().is_err()).count();
+    match prog {
+        "tail" | "head" => operands == 0,
+        "tee" => true,
+        "grep" | "egrep" | "rg" => operands <= 1,
+        _ => false,
+    }
 }
 
 /// What a test runner's summary in `output` says: `Some(true)` when it reports passing tests and no failure,
@@ -631,7 +676,25 @@ mod tests {
         assert!(running.is_empty(), "a job still running ends nothing");
         let old = call("BashOutput", json!({"bash_id": "b7x"}), json!({"status": "completed", "exitCode": 0}));
         assert_eq!(job_test_ran(&launched[1].data, &old[0]).unwrap().outcome, Some("ok"), "the older BashOutput");
+        let no_code = call("BashOutput", json!({"bash_id": "b7x"}), json!({"status": "exited"}));
+        assert!(job_test_ran(&launched[1].data, &no_code[0]).is_none(), "an exit with no code proves nothing");
         assert!(job_test_ran(&quiet[1].data, &done[0]).is_none());
+    }
+
+    /// A script sent to the background is known as a test run by the runner's summary its read-back shows.
+    #[test]
+    fn a_background_script_counts_by_the_summary_it_ends_with() {
+        let launched =
+            call("Bash", json!({"command": "bash scripts/check.sh", "run_in_background": true}), json!({"bash_id": "s1"}));
+        assert_eq!(launched[1].data["script"], json!("check.sh"));
+        let read = |task: Value| call("TaskOutput", json!({"task_id": "s1"}), json!({"task": task}));
+        let passed = read(json!({"status": "completed", "exitCode": 0, "output": "test result: ok. 8 passed; 0 failed"}));
+        let ran = job_test_ran(&launched[1].data, &passed[0]).expect("a script job with a summary is a run");
+        assert_eq!((ran.subject.as_str(), ran.outcome), ("bash scripts/check.sh", Some("ok")));
+        let failed = read(json!({"status": "completed", "exitCode": 0, "output": "test result: FAILED. 1 passed; 1 failed"}));
+        assert_eq!(job_test_ran(&launched[1].data, &failed[0]).unwrap().outcome, Some("fail"));
+        let quiet = read(json!({"status": "completed", "exitCode": 0, "output": "deployed"}));
+        assert!(job_test_ran(&launched[1].data, &quiet[0]).is_none(), "no summary, no run");
     }
 
     #[test]
@@ -679,6 +742,13 @@ mod tests {
             assert_eq!(kinds(&bash(reader, cargo, None)), ["tool.bash"], "reading a log back is no run: {reader}");
         }
         assert_eq!(kinds(&bash("./deploy.sh", "deployed\n", None)), ["tool.bash"], "no summary, no run");
+        for line in ["bash -n hooks/loom-hook.sh && cat old-test.log", "./t.sh; cat yesterday.log", "sh -n ci/test-all.sh"]
+        {
+            assert_eq!(kinds(&bash(line, cargo, None)), ["tool.bash"], "the summary isn't the script's: {line}");
+        }
+        for line in ["./t.sh 2>&1 | tail -40", "bash scripts/check.sh | grep 'test result'", "./t.sh | tee run.log"] {
+            assert_eq!(kinds(&bash(line, cargo, None)), ["tool.bash", "test.ran"], "a filtered script run: {line}");
+        }
         assert_eq!(kinds(&bash("echo ok", cargo, None)), ["tool.bash"], "not a script");
     }
 

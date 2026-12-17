@@ -97,9 +97,14 @@ fn one_spelling(path: &str) -> String {
     text
 }
 
-/// Whether the run's tests pass after its last edit to source (a commit, or a file outside temporary folders), as
-/// loom recorded them: the newest run of each command since the edit passed.
-pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
+/// The run's last edit to source (a commit, or a file outside temporary folders) and the test runs that started
+/// after it: a background run counts from its launch (`launched`), not from when it was read back.
+struct Proof {
+    last_edit: Option<Event>,
+    runs: Vec<Event>,
+}
+
+fn proof(r: &dyn Reader, run_id: &str) -> Result<Proof> {
     let edits = EventQuery {
         run_id: Some(run_id.to_string()),
         kinds: vec![ty::FILE_CHANGED.into(), ty::GIT_COMMIT.into()],
@@ -107,15 +112,25 @@ pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
         ..Default::default()
     };
     let checkout = r.run(run_id)?.and_then(|run| run.cwd);
-    let last_edit =
-        r.events(&edits)?.into_iter().find(|e| is_source_edit(e, checkout.as_deref())).map(|e| e.seq).unwrap_or(0);
-    let after = r.events(&EventQuery {
-        run_id: Some(run_id.to_string()),
-        kinds: vec![ty::TEST_RAN.into()],
-        after_seq: Some(last_edit),
-        ..Default::default()
-    })?;
-    Ok(pass_now(&after))
+    let last_edit = r.events(&edits)?.into_iter().find(|e| is_source_edit(e, checkout.as_deref()));
+    let since = last_edit.as_ref().map_or(0, |e| e.seq);
+    let runs = r
+        .events(&EventQuery {
+            run_id: Some(run_id.to_string()),
+            kinds: vec![ty::TEST_RAN.into()],
+            after_seq: Some(since),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter(|e| e.data.get("launched").and_then(serde_json::Value::as_i64).is_none_or(|at| at > since))
+        .collect();
+    Ok(Proof { last_edit, runs })
+}
+
+/// Whether the run's tests pass after its last edit to source, as loom recorded them: the newest run of each command
+/// started since the edit passed.
+pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
+    Ok(pass_now(&proof(r, run_id)?.runs))
 }
 
 /// Why a hand-back can't say its tests pass yet: the claim it makes, the run's last edit, and its newest test runs
@@ -123,25 +138,11 @@ pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
 pub fn unproven(r: &dyn Reader, run_id: &str, report: &str) -> Result<Option<String>> {
     let claims = test_claims(report);
     let Some(claim) = claims.first() else { return Ok(None) };
-    if tests_proven(r, run_id)? {
+    let Proof { last_edit, runs } = proof(r, run_id)?;
+    if pass_now(&runs) {
         return Ok(None);
     }
-    let edits = EventQuery {
-        run_id: Some(run_id.to_string()),
-        kinds: vec![ty::FILE_CHANGED.into(), ty::GIT_COMMIT.into()],
-        newest_first: true,
-        ..Default::default()
-    };
-    let checkout = r.run(run_id)?.and_then(|run| run.cwd);
-    let last = r.events(&edits)?.into_iter().find(|e| is_source_edit(e, checkout.as_deref()));
-    let since = last.as_ref().map(|e| e.seq).unwrap_or(0);
-    let runs = r.events(&EventQuery {
-        run_id: Some(run_id.to_string()),
-        kinds: vec![ty::TEST_RAN.into()],
-        after_seq: Some(since),
-        ..Default::default()
-    })?;
-    let edit = match &last {
+    let edit = match &last_edit {
         Some(e) if e.kind == ty::GIT_COMMIT => format!("your last commit, {}", e.subject.as_deref().unwrap_or("")),
         Some(e) => format!("your last edit, {}", e.subject.as_deref().unwrap_or("")),
         None => "the start of this run".to_string(),
