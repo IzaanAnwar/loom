@@ -669,3 +669,41 @@ items age out of Today and remain in the agent board’s history. Use
 `loom work snooze ENG-42 --until 2026-01-02` to hide an item until that date
 or `loom work link-shared ENG-42 shared:01ARZ3NDEKTSV4RRFFQ69G5FAV` to link
 it to the shared board.
+
+## Weft 1: the hub fold (CER-859, A0)
+
+`src/weft/` is the reference implementation of Weft 1's record and verdict contract (the spec and
+`week1-contracts.md` §2 of the CER-859 brief). It is a library inside loom; nothing in the CLI, the board or the
+database uses it yet.
+
+- **Bytes** (`weft::jcs`, `weft::id`): RFC 8785 canonical JSON; `cid` = `sha256-` + 52 lowercase unpadded base32
+  characters of SHA-256 over the submission without `cid`, `sig` and `uv`; `rid` the same over the whole submission;
+  `sig.value` padded base64 Ed25519 over `"weft/1 op\n" + cid`; the uv challenges `SHA-256("weft/1 uv\n" || cid)` and
+  `SHA-256("weft/1 approve\n" || JCS(intent))` for an intent of exactly seven string fields in their one-byte-form
+  shapes. A submission carrying a stamp key (`rid`, `hub_seq`, `hub_at`, `writer_epoch`, `verdict`) is refused.
+- **HLC** (`weft::hlc`): `YYYY-MM-DDTHH:MM:SS.mmmZ.cccccc`, a display hint; no decision reads it.
+- **Registry** (`weft::registry`): each op's author kinds, uv need and fold version; every timer and executor op
+  (`ask.default`, `wait.timeout`, `grant.expire`, `action.lapsed`, ...) is the active writer's alone.
+- **The hub** (`weft::hub::Hub::submit`): checks in the spec's order: cid and signature (refused, never stored);
+  one submission per op id (an identical retry returns the original stamp; another `rid` is
+  `duplicate_id_conflict`); device enrolled, not revoked, bound to the author's person; `prerequisite_lost` for a
+  `deps` entry naming the same device's op that was not accepted; op type, fold version and fields in the pinned
+  version; author kind; the object's own authority (addressee, asker, holder, grantor, lease holder at its epoch
+  before `lease_until`); uv from the author's key bound to that device; `provenance_used`; `prerequisite_joined`;
+  `missing_head` and `conflict` over every object the op changes; then the fold's legality, invariants and gating
+  checks at `hub_at`. All objects change or none. `hub_at = max(previous + 1 ms, clock)`.
+- **Folds** (`weft::fold`): Ask (vetting, the one delivery predicate, the urgent-gate and vetting-timeout paths with
+  R3+ effects waiting for vetting, default, supersede from `defaulted` and from `closed` on a default with a
+  follow-up), Fact, Claim and handoff, Wait leases and fires, Grant, Approval and the attempt state machine
+  (`authorize` consumes the approval and reserves budget; `start` once, by the executor, before `start_by`, not after
+  a revocation; `action.lapsed` releases the budget), devices and read scopes.
+- **Delivery and cache** (`Hub::deliver`, `weft::cache::Cache`): per reader, records it may read with
+  `scope_refresh` and `forget` at each access change in order, a `through_seq` watermark as the cursor, conflicts
+  whose winner the reader can't read shown as "lost to a change you cannot see", read-checked `get_blob`; the device
+  outbox sends tentative ops in `author_seq` order.
+
+`src/vcs/` mirrors loom vcs's seven extension traits (`ext`) and its shared ids (`ids`: `wc_<ULID>`, jj change ids,
+128-hex op ids, `ResumeRef {working_copy, change, op}`) until `loom-vcs-core` is a dependency.
+
+The contract fixtures A0-F1 to A0-F13 are `tests/weft_a0.rs`; A0-F0's byte vectors are unit tests in `weft::jcs` and
+`weft::id`.

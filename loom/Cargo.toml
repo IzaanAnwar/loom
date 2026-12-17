@@ -18,17 +18,20 @@ base64 = "0.22.1"
 clap = { version = "4.6.7", features = ["derive"] }
 crypto_box = "0.9.1"
 csv = "1.4.0"
-getrandom = "0.4.3"
+data-encoding = "2.11.1"
+ed25519-dalek = "2.2.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+getrandom = "0.4.3"
 mime_guess = "2.0.5"
-owner-proof = { path = "owner-proof" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
+owner-proof = { path = "owner-proof" }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
 rusqlite = { version = "0.41.1", features = ["bundled", "hooks"] }
 rust-embed = { version = "8.13.0", features = ["debug-embed"] }
+ryu-js = "1.0.4"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = { version = "0.11.1", default-features = false }
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "time"] }
