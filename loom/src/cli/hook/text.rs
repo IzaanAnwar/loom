@@ -324,7 +324,7 @@ fn kept_len(text: &str, cap: usize) -> usize {
 }
 
 /// The ids of `rows` (each the span of its row in `text`) that `capped` keeps whole: what a capped brief showed.
-/// Review of #8 round 2, S7: by place, never by searching the text, so a kept line that quotes an id never counts
+/// By place, never by searching the text, so a kept line that quotes an id never counts
 /// for a row the cap cut.
 pub fn rows_kept(text: &str, cap: usize, rows: &[(String, std::ops::Range<usize>)]) -> Vec<String> {
     let kept = kept_len(text, cap);
@@ -335,7 +335,7 @@ pub fn rows_kept(text: &str, cap: usize, rows: &[(String, std::ops::Range<usize>
 mod tests {
     use super::*;
 
-    /// Review of #8 round 2, S7: only rows the cap kept whole count as shown, even when a kept line quotes the id of
+    /// Only rows the cap kept whole count as shown, even when a kept line quotes the id of
     /// a row the cap cut.
     #[test]
     fn a_capped_brief_shows_only_the_rows_it_kept_whole() {
