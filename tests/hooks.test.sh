@@ -57,7 +57,7 @@ has "the deny names the variable" "LOOM_ACTOR here" "$(reason "$out")"
 sed 's#^ancestors = .*#ancestors = []#' "$LOOM_CONFIG" >"$t/owner.toml"
 env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID LOOM_CONFIG="$t/owner.toml" "$LOOM_BIN" grant full-access >/dev/null
 chk "the owner granted full access" "$("$LOOM_BIN" --json grant status | jq -r .active)" true
-chk "an agent can't revoke it" "$("$LOOM_BIN" grant revoke >/dev/null 2>&1; echo $?)" 3
+chk "an agent can't revoke it" "$(CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=hooks-test "$LOOM_BIN" grant revoke >/dev/null 2>&1; echo $?)" 3
 out="$(hook pre-bash pre-bash-loom-actor)"
 chk "under the grant, setting LOOM_ACTOR: still denied" "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" deny
 for c in "curl -s http://127.0.0.1:7878/api/home" "security find-generic-password -s loom -w" \
