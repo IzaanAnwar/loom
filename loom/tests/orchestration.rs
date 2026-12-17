@@ -512,6 +512,42 @@ fn the_start_brief_puts_the_owners_rules_first_and_counts_broadcasts() {
     assert!(unread.to_string().contains("broadcast 3:"), "the broadcasts stay unread: {unread}");
 }
 
+/// A brief marks read only the messages to the session by name that it shows: a brief of broadcasts alone marks
+/// none, and the messages the start brief's size cap cut off stay unread.
+#[test]
+fn a_brief_marks_read_only_the_messages_it_shows() {
+    let b = Bin::new("orch-brief-ack");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    let list = b.json(&["session", "list"], &[]);
+    let s1 = list.as_array().unwrap().iter().find(|x| x["id"] == "s1").unwrap()["name"].as_str().unwrap().to_string();
+    let (as1, as2) = ([("CLAUDE_CODE_SESSION_ID", "s1")], [("CLAUDE_CODE_SESSION_ID", "s2")]);
+    b.json(&["room", "say", "--to", "all", "broadcast alone"], &as2);
+    b.json(&["brief"], &as1);
+    let unread = b.json(
+        &["db", "query", "select count(*) as n from event where to_session = 's1' and delivered_at is null \
+                          and data like '%broadcast alone%'"],
+        &[],
+    );
+    assert_eq!(unread["rows"][0]["n"], 1, "a brief of broadcasts alone marks none: {unread}");
+    b.json(&["room", "read"], &as1);
+
+    for i in 0..40 {
+        b.json(&["room", "say", "--to", &s1, &format!("direct {i:02}: {}", "word ".repeat(55))], &as2);
+    }
+    let text = context_of(&b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": landing, "source": "resume", "hook_event_name": "SessionStart"}),
+    ));
+    let (shown, cut): (Vec<String>, Vec<String>) =
+        (0..40).map(|i| format!("direct {i:02}:")).partition(|m| text.contains(m.as_str()));
+    assert!(!shown.is_empty() && !cut.is_empty(), "the cap cut some: {text}");
+    let unread = b.json(&["room", "read"], &as1).to_string();
+    assert!(cut.iter().all(|m| unread.contains(m.as_str())), "what the cap cut stays unread: {unread}");
+    assert!(!shown.iter().any(|m| unread.contains(m.as_str())), "what was shown is read: {unread}");
+}
+
 /// D-1647: the "Needs you" list is given when it changes: the prompt context repeats nothing while the owner items
 /// are what the session was last shown, other sessions' items are counted at start only, and Stop asks for the block
 /// only when the list changed since the session's last reply.
