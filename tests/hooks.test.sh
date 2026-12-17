@@ -202,6 +202,9 @@ LOOM_ACTOR=service:gh "$LOOM_BIN" decide ask "Merge gate: w#12 changes billing p
 out="$(hook context user-prompt-submit | jq -r .hookSpecificOutput.additionalContext)"
 has "a gate nobody holds falls to the one live session, counted while it waits on review" "1 approval waiting on review" "$out"
 chk "nothing is listed for the owner yet" "$(grep -c 'These items need the owner' <<<"$out" || true)" 0
+# CER-851 F10: the script's commit on CER-1 above left its handoff note stale: the first Stop nudges it, once.
+has "the first Stop nudges a stale handoff note" "the handoff note of CER-1 is older than its last commit" \
+  "$(hook stop stop-without-block | jq -r .reason)"
 chk "Stop doesn't ask to list a gate waiting on review" "$(hook stop stop-without-block)" ""
 chk "an agent's question without its context is refused" "$(LOOM_SESSION=$S1 "$LOOM_BIN" decide ask "Approve it" "yes or no" "CER merge" --option Yes --option No >/dev/null 2>&1; echo $?)" 2
 LOOM_SESSION=$S1 "$LOOM_BIN" decide ask "From Kaze, CER-7: approve it" "yes or no" "CER merge" --situation "CI is green" \
@@ -263,7 +266,7 @@ ask_in() { jq -nc --arg s "$1" --arg tu "$2" --arg q "${3:-$Q}" '{session_id: $s
 hook session-start session-start-next >/dev/null
 out="$(ask_in "$S2" tu-ask-0 "Clean the Go cache?" | "$H" pre-ask)"
 chk "a question without its context is sent back" "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" deny
-has "naming what is missing" "where it comes from" "$(reason "$out")"
+has "naming what is missing" "the question has 5 words" "$(reason "$out")"
 chk "and nothing is recorded" "$(db "select count(*) from decision where ask = 'Clean the Go cache?'")" 0
 out="$(ask_in "$S2" tu-ask-1 | "$H" pre-ask | jq -r .hookSpecificOutput.additionalContext)"
 qid="$(db "select id from decision where ask like 'From Kaze, CER-7: free disk%' order by num desc limit 1")"
