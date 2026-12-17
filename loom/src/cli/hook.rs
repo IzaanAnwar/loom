@@ -1634,13 +1634,9 @@ fn stale_handoffs(r: &dyn Reader, sid: &str) -> Result<Vec<(String, i64)>> {
 }
 
 /// PreCompact and SessionEnd: a draft handoff, from what loom saw, on each item the session owns whose note is older
-/// than its last commit: the branch, its newest events and the session's last reply.
+/// than its last commit: the branch and its newest events. Never transcript text, which other sessions would read.
 fn draft_handoffs(app: &mut App, input: &Input, at: &str) -> Result<()> {
     let Some(sid) = input.session_id.as_deref().filter(|_| input.agent_id.is_none()) else { return Ok(()) };
-    let summary = input.transcript_path.as_deref().and_then(system::last_assistant_text).map(|t| {
-        let t: String = t.chars().take(DRAFT_SUMMARY).collect();
-        t.trim().to_string()
-    });
     app.write(Source::Hook, |tx, ctx| {
         for (id, _) in stale_handoffs(&*tx, sid)? {
             let branch = ops::handoff::last_branch(&*tx, &id)?;
@@ -1650,15 +1646,11 @@ fn draft_handoffs(app: &mut App, input: &Input, at: &str) -> Result<()> {
             )];
             body.extend(branch.map(|b| format!("Branch: {b}")));
             body.extend(ops::handoff::recent_lines(&*tx, &id, 3)?.into_iter().map(|l| format!("Last: {l}")));
-            body.extend(summary.as_ref().map(|s| format!("The session's last reply: {s}")));
             ops::handoff::save_draft(tx, ctx, &id, &body.join("\n\n"))?;
         }
         Ok(())
     })
 }
-
-/// How much of the session's last reply a draft handoff keeps.
-const DRAFT_SUMMARY: usize = 600;
 
 fn session_end(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };

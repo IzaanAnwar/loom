@@ -601,16 +601,29 @@ fn a_stale_handoff_gets_a_draft_and_one_nudge() {
     assert!(nudged["reason"].as_str().unwrap().contains(&format!("handoff note of {id}")), "{nudged}");
     assert_eq!(stop(), Value::Null, "once per commit");
 
-    b.hook("pre-compact", json!({"session_id": "s1", "hook_event_name": "PreCompact", "trigger": "auto"}));
-    b.hook("pre-compact", json!({"session_id": "s1", "hook_event_name": "PreCompact", "trigger": "auto"}));
+    // The session's last reply repeats a credential: the draft, which other sessions read, never holds it.
+    let transcript = b.dir.join("s1.jsonl");
+    std::fs::write(
+        &transcript,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Deployed with token lhub_secret_in_reply"}]}}"#,
+    )
+    .unwrap();
+    let compact = json!({"session_id": "s1", "hook_event_name": "PreCompact", "trigger": "auto",
+                         "transcript_path": transcript});
+    b.hook("pre-compact", compact.clone());
+    b.hook("pre-compact", compact);
     let drafts = b.json(
         &["db", "query", &format!("select count(*) as n from event where type = 'work.handoff_draft' and work_id = '{id}'")],
         &[],
     );
     assert_eq!(drafts["rows"][0]["n"], 1, "one draft per stale commit: {drafts}");
+    let body = b.json(&["db", "query", "select data from event where type = 'work.handoff_draft'"], &[]);
+    assert!(body.to_string().contains("Branch: cer-1-pricing"), "{body}");
+    assert!(!body.to_string().contains("lhub_secret_in_reply"), "no transcript text in the draft: {body}");
     let shown = b.json(&["brief", "--session", "s1"], &[]);
     assert!(shown.to_string().contains("draft by loom, newer than the note"), "{shown}");
     assert!(shown.to_string().contains("Branch: cer-1-pricing"), "{shown}");
+    assert!(!shown.to_string().contains("lhub_secret_in_reply"), "no transcript text in the draft: {shown}");
 
     b.json(&["work", "handoff", &id, "-m", "Table done; next: tests."], &s1);
     let shown = b.json(&["brief", "--session", "s1"], &[]);
