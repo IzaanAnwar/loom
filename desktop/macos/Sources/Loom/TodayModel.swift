@@ -410,8 +410,10 @@ final class TodayModel {
     /// one on the same thing waits for the first.
     @discardableResult
     func act(_ operation: String, _ args: JSON, done: String? = nil) async -> Bool {
-        guard let client, acting.insert(args["id"].string ?? args["reply_to"].string ?? operation).inserted else { return false }
-        defer { acting.remove(args["id"].string ?? args["reply_to"].string ?? operation) }
+        // A plan is approved by its item's id; its card is the decision.
+        let on = args["decision"].string ?? args["id"].string ?? args["reply_to"].string
+        guard let client, acting.insert(on ?? operation).inserted else { return false }
+        defer { acting.remove(on ?? operation) }
         do {
             let _: JSON = try await client.call(operation, arguments: args)
             failure = nil
@@ -419,7 +421,7 @@ final class TodayModel {
             await refresh()
             return true
         } catch {
-            failure = Failure(on: args["id"].string ?? args["reply_to"].string, text: error.localizedDescription)
+            failure = Failure(on: on, text: error.localizedDescription)
             await refresh()
             return false
         }

@@ -75,7 +75,7 @@ private struct TodayHeader: View {
             if !board.reviews.isEmpty { parts.append(plural(board.reviews.count, "review")) }
         }
         var line = parts.isEmpty ? "" : parts.joined(separator: " and ") + ". "
-        let moved = board.lastMoves.count
+        let moved = board.movedToday.count
         line += moved == 0 ? "Nothing moved yet today" : "\(plural(moved, "item")) moved today"
         let flying = board.inFlight.count
         line += ", and \(flying) \(flying == 1 ? "is" : "are") in flight"
@@ -132,7 +132,7 @@ private struct TodaySide: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            MovedToday(moves: board.lastMoves, model: model)
+            MovedToday(moves: board.movedToday, model: model)
             InFlightSection(board: board, model: model)
             if !board.today.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -146,14 +146,6 @@ private struct TodaySide: View {
                 }
             }
         }
-    }
-}
-
-extension TodaySnapshot {
-    /// The day's moves with each item once, at its latest.
-    var lastMoves: [Moved] {
-        var seen: Set<String> = []
-        return movedToday.filter { seen.insert($0.work).inserted }
     }
 }
 

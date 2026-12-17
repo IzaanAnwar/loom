@@ -119,6 +119,15 @@ private struct InsightsChart: View {
     let data: [InsightsPoint]
     var bars = true
 
+    /// The series in the order they first show, so each keeps its colour as data comes in.
+    private var series: [String] { data.reduce(into: []) { seen, point in if !seen.contains(point.series) { seen.append(point.series) } } }
+
+    /// Failures are red; the rest take calm colours in turn, never the orange that means something waits on you.
+    private static func color(_ series: String, _ index: Int) -> Color {
+        if ["runs failed", "reverts", "mistakes escaped", "red after merge"].contains(series) { return Ink.bad }
+        return [Color.blue, .teal, .purple, .green, .indigo, .brown, .cyan, .gray][index % 8]
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline)
@@ -136,6 +145,13 @@ private struct InsightsChart: View {
                             .foregroundStyle(by: .value("Who", point.series))
                         PointMark(x: .value("Week", point.week, unit: .weekOfYear), y: .value(title, point.value))
                             .foregroundStyle(by: .value("Who", point.series))
+                    }
+                }
+                .chartForegroundStyleScale(domain: series, range: series.enumerated().map { Self.color($1, $0) })
+                .chartYAxis {
+                    AxisMarks { value in
+                        AxisGridLine()
+                        AxisValueLabel { if let n = value.as(Double.self) { Text(n, format: .number.notation(.compactName)) } }
                     }
                 }
                 .frame(height: 170)

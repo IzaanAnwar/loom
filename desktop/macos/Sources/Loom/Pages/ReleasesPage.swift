@@ -34,7 +34,7 @@ struct ReleasesStatus: View {
                             Text(service["key"].text).font(.headline)
                             if let repo = service["repo"].string { Text(repo).foregroundStyle(.secondary) }
                             Spacer()
-                            Text(service["tag"].string ?? "never released").monospaced()
+                            Text(service["tag"].string ?? "Never released").foregroundStyle(service["tag"].isNull ? .secondary : .primary)
                             if !service["verified_at"].isNull { ToneChip("Prod checked", tone: .ok) }
                             else if !service["tag"].isNull { ToneChip("Prod check missing", tone: .neutral) }
                         }
@@ -66,7 +66,8 @@ struct ReleasesStatus: View {
                 ForEach(view["releases"].array.prefix(40), id: \.["id"]) { release in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text(release["id"].text).font(.headline.monospaced())
+                            Text(release["tags"].entries.map { "\($0.key) \($0.value.text)" }.joined(separator: ", ")).font(.headline)
+                            Text(release["id"].text).font(TextStyle.mono).foregroundStyle(.secondary)
                             if release["detected"].bool { ToneChip("Found from its deploy") }
                             Spacer()
                             if release["checked"].bool { ToneChip("Checked in prod", tone: .ok) }
@@ -74,7 +75,6 @@ struct ReleasesStatus: View {
                             else { ToneChip("Checks due", tone: .neutral) }
                             Ago(value: release["recorded_at"])
                         }
-                        Text(release["tags"].entries.map { "\($0.key) \($0.value.text)" }.joined(separator: " · ")).font(.caption.monospaced()).foregroundStyle(.secondary)
                         ForEach(Array(release["work"].array.enumerated()), id: \.offset) { _, work in
                             ItemLink(id: work["id"].text, title: work["title"].string)
                         }
