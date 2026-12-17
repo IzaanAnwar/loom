@@ -89,8 +89,13 @@ pub fn run(app: &mut App, cmd: PrCmd) -> Result<Out> {
 }
 
 /// `loom pr merge`: the built-in merge-when-green.sh on `<owner/name> <N>`, its output and exit code passed through.
+/// The script works on github.com, so a GitHub Enterprise host is refused before it runs.
 fn merge(app: &App, pr: &str, args: &[String]) -> Result<Out> {
-    let (owner, name, n) = crate::gh::parse_pr_url(&app.cfg.gh.pr_url(pr)?)?;
+    let url = app.cfg.gh.pr_url(pr)?;
+    if !url.starts_with("https://github.com/") {
+        return Err(Error::usage(format!("`loom pr merge` merges github.com PRs only; {url} is on another host")));
+    }
+    let (owner, name, n) = crate::gh::parse_pr_url(&url)?;
     let status = std::process::Command::new("bash")
         .arg("-c")
         .arg(MERGE_WHEN_GREEN)
