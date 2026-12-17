@@ -244,8 +244,8 @@ extension TodayModel {
 
     func item(_ selection: Selection) -> BoardItem? {
         switch selection {
-        case .shared(let id): sharedItems.first { $0.id == id }
-        case .agent(let id): agentItems.first { $0.id == id }
+        case .shared(let id): shared.first { $0.id == id }.map(BoardItem.init)
+        case .agent(let id): agents.first { $0.id == id }.map(BoardItem.init)
         }
     }
 

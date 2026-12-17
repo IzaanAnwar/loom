@@ -22,7 +22,7 @@ struct TodayView: View {
                         } else if let hidden = board.hidden {
                             HiddenCard(hidden: hidden)
                         }
-                        ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
+                        ItemSection(model: model, title: "Being worked on", items: model.agents.filter { $0.place == .workedOn }.map(BoardItem.init),
                                     none: "No agent is on an item right now.")
                         ItemSection(model: model, title: "Finished today", items: board.doneToday.map(BoardItem.init),
                                     none: "Nothing has finished yet today.", finished: true)
@@ -122,24 +122,60 @@ struct Need: Identifiable {
     }
 }
 
-/// The asks, one open at a time. One loom accepted fades out, the rest close up, and the next one opens.
+/// The asks, one open at a time. One loom accepted fades out and folds shut where it was, the rest close up, and the
+/// next one opens; the page under them moves with them.
 struct NeedList: View {
     let model: TodayModel
     let needs: [Need]
+    /// What the list draws: the open asks, plus those just answered while they fold away.
+    @State private var shown: [Need] = []
+    @State private var leaving: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(needs) { need in
+            ForEach(shown) { need in
+                let isLeaving = leaving.contains(need.id)
                 NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id)
+                    .opacity(isLeaving ? 0 : 1)
+                    .animation(Motion.of(Motion.leave), value: isLeaving)
+                    .frame(height: isLeaving ? 0 : nil, alignment: .top)
+                    .clipped()
+                    .allowsHitTesting(!isLeaving)
                     .id(need.id)
-                    .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(Motion.leave)))
+                    .transition(.opacity)
             }
         }
-        .motion(Motion.fold, value: needs.map(\.id))
-        .onChange(of: needs.map(\.id), initial: true) { old, ids in
-            guard model.openNeed.map(ids.contains) != true else { return }
-            // The first look opens the oldest at once; after an answer the next one opens as the list closes up.
-            if old == ids { model.openNeed = ids.first } else { withMotion(Motion.fold) { model.openNeed = ids.first } }
+        .onChange(of: needs.map(\.id), initial: true) { _, ids in update(ids) }
+    }
+
+    private func update(_ ids: [String]) {
+        let gone = shown.map(\.id).filter { !ids.contains($0) }
+        let next = model.openNeed.map(ids.contains) == true ? model.openNeed : ids.first
+        guard !shown.isEmpty else {
+            // The first look: everything is simply there.
+            shown = needs
+            model.openNeed = next
+            return
+        }
+        guard !gone.isEmpty else {
+            withMotion(Motion.fold) {
+                shown = needs
+                model.openNeed = next
+            }
+            return
+        }
+        // Keep each answered ask where it was while it folds away.
+        var merged = needs
+        for (index, need) in shown.enumerated() where gone.contains(need.id) { merged.insert(need, at: min(index, merged.count)) }
+        shown = merged
+        withMotion(Motion.fold) {
+            leaving.formUnion(gone)
+            model.openNeed = next
+        }
+        Task {
+            try? await Task.sleep(for: .milliseconds(320))
+            shown = needs
+            leaving.subtract(gone)
         }
     }
 }

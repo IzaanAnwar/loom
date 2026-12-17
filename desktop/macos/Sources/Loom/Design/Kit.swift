@@ -236,21 +236,33 @@ struct ErrorState: View {
     }
 }
 
-/// Long text shown to `lines` lines with a soft fade, then "Show more"; the rest unfolds in place.
-struct ClampedText<Content: View>: View {
+/// Long text shown to `lines` lines with a soft fade, then "Show more"; the rest unfolds in place. Only the opening
+/// is laid out while it is folded, so a 15,000-character ask costs no more than a short one.
+struct ClampedText: View {
+    let text: String
     var lines: CGFloat = 4
-    @ViewBuilder var content: () -> Content
-    @State private var full: CGFloat = 0
+    @State private var shown: CGFloat = 0
     @State private var isOpen = false
 
+    init(_ text: String, lines: CGFloat = 4) {
+        self.text = text
+        self.lines = lines
+    }
+
     private var limit: CGFloat { lines * 18.5 }
-    private var isLong: Bool { full > limit + 4 }
+    /// Enough of the text to fill the folded lines several times over, cut at a line's end.
+    private var opening: String {
+        guard text.count > 900 else { return text }
+        let cut = text.prefix(900)
+        return String(cut.range(of: "\n", options: .backwards).map { cut[..<$0.lowerBound] } ?? cut)
+    }
+    private var isLong: Bool { opening.count < text.count || shown > limit + 4 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            content()
+            MarkdownText(isOpen ? text : opening)
                 .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !isOpen { shown = $0 } }
                 .frame(maxHeight: isLong && !isOpen ? limit : nil, alignment: .top)
                 .clipped()
                 .mask {

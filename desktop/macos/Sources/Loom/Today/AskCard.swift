@@ -120,16 +120,11 @@ struct AskCard: View {
                 PlanLine(model: model, ask: ask, plan: plan)
             } else {
                 if ask.card["kind"].string == "command" {
-                    if let situation = ask.situation { ClampedText { MarkdownText(situation) }.foregroundStyle(Ink.secondary) }
+                    if let situation = ask.situation { ClampedText(situation).foregroundStyle(Ink.secondary) }
                     CommandBlock(command: ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask)
                 } else if ask.situation != nil || ask.ask != ask.headline {
-                    ClampedText {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let situation = ask.situation { MarkdownText(situation) }
-                            if ask.ask != ask.headline { MarkdownText(ask.ask) }
-                        }
-                    }
-                    .foregroundStyle(Ink.secondary)
+                    ClampedText([ask.situation, ask.ask != ask.headline ? ask.ask : nil].compactMap { $0 }.joined(separator: "\n\n"))
+                        .foregroundStyle(Ink.secondary)
                 }
                 if let why = ask.why {
                     Text("Why now: \(why)").font(TextStyle.body).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
@@ -571,7 +566,7 @@ struct QuestionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !inList { head }
-            ClampedText { MarkdownText(message.text) }.font(TextStyle.body).foregroundStyle(inList ? Ink.secondary : Ink.label)
+            ClampedText(message.text).font(TextStyle.body).foregroundStyle(inList ? Ink.secondary : Ink.label)
             replyBox
             InPlaceFailure(model: model, id: message.id)
         }

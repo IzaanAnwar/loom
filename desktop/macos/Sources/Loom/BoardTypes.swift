@@ -151,10 +151,19 @@ extension String {
 
     /// loom's timestamps ("2026-12-08T08:15:44.830Z").
     var loomDate: Date? {
+        LoomDates.fractional.date(from: self) ?? LoomDates.whole.date(from: self)
+    }
+}
+
+/// The two shapes loom writes times in. A formatter costs far more to make than to use, and every row reads a date,
+/// so they are made once; parsing with them is safe from any thread.
+private enum LoomDates {
+    nonisolated(unsafe) static let fractional: ISO8601DateFormatter = {
         let format = ISO8601DateFormatter()
         format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return format.date(from: self) ?? ISO8601DateFormatter().date(from: self)
-    }
+        return format
+    }()
+    nonisolated(unsafe) static let whole = ISO8601DateFormatter()
 }
 
 struct AgentDetail: Decodable {

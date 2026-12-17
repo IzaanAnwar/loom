@@ -66,7 +66,7 @@ struct WorkspaceView: View {
         .onChange(of: model.settingsRequests) { openSettings() }
     }
 
-    /// The page showing. A new one rises into place; the old one leaves at once.
+    /// The page showing. A new one rises into place as the old one fades out.
     private var page: some View {
         ZStack {
             model.page.view(model: model)

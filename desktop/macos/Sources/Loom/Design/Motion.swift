@@ -36,11 +36,12 @@ enum Motion {
 }
 
 extension AnyTransition {
-    /// A new page or result list: it rises 5 pt as it fades in, and leaves at once. Reduce Motion: a fade.
+    /// A new page or result list: it rises 5 pt as it fades in while the old one fades out quicker, so the window is
+    /// never blank between them. Reduce Motion: a cross-fade.
     static var pageEnter: AnyTransition {
         .asymmetric(insertion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                         ? .opacity : .opacity.combined(with: .offset(y: 5)),
-                    removal: .identity)
+                    removal: .opacity.animation(Motion.leave))
     }
 }
 
