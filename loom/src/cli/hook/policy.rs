@@ -1,6 +1,6 @@
 //! PreToolUse for Bash: what is denied, and the attribution prefix for `loom` calls.
 
-use super::paths::Paths;
+use super::paths::{Paths, Reach};
 use super::shell::{self, PrRef, Simple};
 use crate::config::Config;
 
@@ -220,7 +220,7 @@ fn loom_env_write(simples: &[Simple], paths: &Paths, cwd: &str) -> Option<String
         if p.clears_env {
             return Some("env -i".to_string());
         }
-        let located = |n: &str| !runs_installed && scratch_location(&p, n, paths, cwd);
+        let located = |n: &str| !runs_installed && scratch_location(&p, n, paths);
         let assigned = p.assigned.iter().map(|(n, _)| *n).find(|n| protected(n) && !located(n));
         if let Some(name) = assigned.or_else(|| p.unset.iter().copied().find(|n| protected(n))) {
             return Some(name.to_string());
@@ -242,10 +242,10 @@ fn loom_env_write(simples: &[Simple], paths: &Paths, cwd: &str) -> Option<String
 /// `name`, set before this one command's program, only says where a loom built from source works: `LOOM_DB` is a
 /// file in a temporary folder, and `LOOM_CONFIG` is one beside such a `LOOM_DB` on the same command (a config alone
 /// could name the real database). An exported one outlives its command, so it never counts.
-fn scratch_location(p: &shell::Prefix, name: &str, paths: &Paths, cwd: &str) -> bool {
+fn scratch_location(p: &shell::Prefix, name: &str, paths: &Paths) -> bool {
     let scratch = |var: &str| {
         let set: Vec<_> = p.assigned.iter().filter(|(n, _)| *n == var).collect();
-        !set.is_empty() && set.iter().all(|(_, v)| v.is_some_and(|v| paths.is_scratch(cwd, v)))
+        !set.is_empty() && set.iter().all(|(_, v)| v.is_some_and(|v| paths.is_scratch(v)))
     };
     !p.program.is_empty()
         && match name {
@@ -257,38 +257,56 @@ fn scratch_location(p: &shell::Prefix, name: &str, paths: &Paths, cwd: &str) -> 
 
 pub const DATA_DIR_DENIED: &str = "That reaches loom's data directory, or its user config directory, which sets who \
      the owner is. This check is a tripwire that steers agents to loom's own commands, not a security boundary: \
-     loom's secrets live in the system's credential store. A shell command may not name them; the Read, Grep and Glob \
-     tools read the files there, and changes go through `loom` commands: `loom db query \"select ...\"` reads \
+     loom's secrets live in the system's credential store. A shell command may not name them, and the file tools write \
+     nothing there. The Read, Grep and Glob tools read the files loom keeps (`artefacts/` in the data directory, or a \
+     folder in it) and the user's `loom.toml`, by a path that exists and a pattern that stays inside. The rest goes \
+     through `loom` commands: `loom db query \"select ...\"` reads \
      loom.db, `loom db backup <file>` copies it, `loom config show` reads the config (`loom config path` names it and \
      every loom database), `loom doctor` checks the setup, and the owner edits it. On Windows a drive-relative path \
      on another drive (`C:x` from D:) counts as reaching them when that drive holds them: the hook can't know that \
      drive's own working directory.";
 
-pub const VAULT_DENIED: &str = "That reads the secrets vault (`vault/` in loom's data directory) or a file a secret \
-     falls back to there (`serve.token`, `hub.token`, `team.key`, or a temporary copy of one such as \
-     `hub.token.new.*`), or searches a folder that holds them: search a \
-     folder inside loom's data directory instead. A granted session runs a command with a secret through `loom \
-     secret exec NAME -- <command>`; the owner puts and grants them.";
-
 const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
-/// Why a file tool call (Read, Grep, Glob, Write, Edit, the notebook tools) is refused, or `None`: a write tool that
-/// reaches loom's data or config directory, any that reaches a secret (`Paths::is_secret`), or a Grep, which walks
-/// every folder below its own, rooted where it would walk into one. The paths are the file or directory it names,
-/// and a Glob pattern or Grep glob taken from that directory (or `cwd`).
+/// Why a file tool call (Read, Grep, Glob, Write, Edit, the notebook tools) is refused, or `None`: a write that lands
+/// in loom's data or config directory, or a read or a search there outside the places `Paths::reach` lets it into.
+/// The paths are the file or directory it names, else `cwd`, and a Glob pattern or Grep glob taken from that.
 pub fn file_tool_denied(tool: &str, input: &serde_json::Value, paths: &Paths, cwd: &str) -> Option<&'static str> {
     let field = |k: &str| input.get(k).and_then(serde_json::Value::as_str);
-    let base = field("path").map_or_else(|| cwd.to_string(), |p| paths.resolve(cwd, p));
-    let mut targets = vec![base.clone()];
-    targets.extend(["file_path", "notebook_path"].iter().filter_map(|k| field(k)).map(|p| paths.resolve(cwd, p)));
-    let pattern = if tool == "Glob" { field("pattern") } else { field("glob") };
-    targets.extend(pattern.map(|p| paths.resolve(&base, p)));
-    if WRITE_TOOLS.contains(&tool) && targets.iter().any(|t| paths.is_guarded(t)) {
-        return Some(DATA_DIR_DENIED);
+    let root = field("path").unwrap_or(".");
+    let mut named = [Some(root), field("file_path"), field("notebook_path")].into_iter().flatten();
+    let denied = if WRITE_TOOLS.contains(&tool) {
+        !named.all(|p| paths.may_write(cwd, p))
+    } else {
+        let pattern = if tool == "Glob" { field("pattern") } else { field("glob") };
+        named.any(|p| paths.reach(cwd, p) == Reach::Refused)
+            || (tool == "Grep" && paths.walks_in(cwd, root))
+            || pattern.is_some_and(|p| pattern_denied(tool, p, paths, cwd, root))
+    };
+    denied.then_some(DATA_DIR_DENIED)
+}
+
+/// Whether `pattern`, taken from the folder `root`, could match in loom's folders anything but the kept files. From a
+/// folder of kept files it stays inside: relative, with no `..`. From any other it stays out.
+fn pattern_denied(tool: &str, pattern: &str, paths: &Paths, cwd: &str, root: &str) -> bool {
+    let from = paths.named(cwd, root).display().to_string();
+    let lead = match pattern.find(['*', '?', '[', '{', '!', '(']) {
+        Some(at) => &pattern[..pattern[..at].rfind(['/', '\\']).map_or(0, |slash| slash + 1)],
+        None => pattern,
+    };
+    let root = paths.reach(cwd, root);
+    // Where a Glob starts to search: its pattern's own folders may be links. A Grep glob only filters what it found.
+    let starts = match tool {
+        "Glob" => paths.reach(&from, if lead.is_empty() { "." } else { lead }),
+        _ => root,
+    };
+    if root == Reach::Kept {
+        let leaves = pattern.contains("..") || pattern.contains(':') || pattern.starts_with(['/', '\\', '~', '$']);
+        return leaves || starts != Reach::Kept;
     }
-    let walks_in = tool == "Grep" && paths.holds_secrets(&base);
-    let secret = |t: &String| paths.is_secret(t) || paths.linked(t).is_some_and(|real| paths.is_secret(&real));
-    (walks_in || targets.iter().any(secret)).then_some(VAULT_DENIED)
+    let resolved = std::fs::canonicalize(&from).map(|p| p.display().to_string());
+    starts != Reach::Outside
+        || [Some(from), resolved.ok()].iter().flatten().any(|from| paths.is_guarded(&paths.resolve(from, pattern)))
 }
 
 /// A word of any command that names loom's data or config directory or a path in it other than the database, from
@@ -1045,39 +1063,40 @@ mod tests {
     /// set before that one command. Anything else that moves loom stays refused.
     #[test]
     fn loom_development_on_a_scratch_database_is_allowed() {
+        // Where a path lands is looked up on disk, so the names have to be free; nothing is made there.
         let c = cfg();
         for cmd in [
-            "LOOM_DB=/tmp/x/loom.db ./target/debug/loom work new t --repo r --type chore",
-            "LOOM_DB=/tmp/x/loom.db LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom work list",
-            "cd loom && env LOOM_DB=/tmp/x.db LOOM_CONFIG=/tmp/x.toml cargo run -- status",
+            "LOOM_DB=/tmp/loom-absent/loom.db ./target/debug/loom work new t --repo r --type chore",
+            "LOOM_DB=/tmp/loom-absent/loom.db LOOM_CONFIG=/tmp/loom-absent/loom.toml ./target/debug/loom work list",
+            "cd loom && env LOOM_DB=/tmp/loom-absent.db LOOM_CONFIG=/tmp/loom-absent.toml cargo run -- status",
         ] {
             assert!(deny(&c, cmd, &Fixed(None)).is_none(), "{cmd} denied");
         }
         for cmd in [
-            "LOOM_DB=/tmp/x/loom.db loom work new t",
-            "LOOM_DB=/tmp/x/loom.db /Users/me/.local/bin/loom status",
-            "LOOM_DB=/tmp/x/loom.db nohup loom status",
-            "LOOM_DB=/tmp/x/loom.db sh -c 'loom status'",
-            "LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom status",
+            "LOOM_DB=/tmp/loom-absent/loom.db loom work new t",
+            "LOOM_DB=/tmp/loom-absent/loom.db /Users/me/.local/bin/loom status",
+            "LOOM_DB=/tmp/loom-absent/loom.db nohup loom status",
+            "LOOM_DB=/tmp/loom-absent/loom.db sh -c 'loom status'",
+            "LOOM_CONFIG=/tmp/loom-absent/loom.toml ./target/debug/loom status",
             "LOOM_DB=/Users/me/.local/share/acme/loom.db ./target/debug/loom status",
             "LOOM_DB=/tmp/../Users/me/.local/share/acme/loom.db ./target/debug/loom status",
             "cd ~/.local/share/acme && LOOM_DB=loom.db ~/w/target/debug/loom status",
             "LOOM_DB=$T/loom.db ./target/debug/loom status",
             "LOOM_DB= ./target/debug/loom status",
-            "LOOM_DB=/tmp/x.db LOOM_DB=/Users/me/x.db ./target/debug/loom status",
+            "LOOM_DB=/tmp/loom-absent.db LOOM_DB=/Users/me/x.db ./target/debug/loom status",
             "unset LOOM_DB; ./target/debug/loom status",
-            "LOOM_DB=/tmp/x.db LOOM_SESSION=s ./target/debug/loom status",
-            "LOOM_DB=/tmp/x.db LOOM_CONFIG=/Users/me/.config/loom/loom.toml ./target/debug/loom status",
-            "LOOM_NOW=2030-01-01T00:00:00Z LOOM_DB=/tmp/x/loom.db ./target/debug/loom grant status",
+            "LOOM_DB=/tmp/loom-absent.db LOOM_SESSION=s ./target/debug/loom status",
+            "LOOM_DB=/tmp/loom-absent.db LOOM_CONFIG=/Users/me/.config/loom/loom.toml ./target/debug/loom status",
+            "LOOM_NOW=2030-01-01T00:00:00Z LOOM_DB=/tmp/loom-absent/loom.db ./target/debug/loom grant status",
             "LOOM_BIN=./target/debug/loom bash tests/hooks.test.sh",
             // The database goes with one command: the next one would open the live database under the scratch config.
-            "LOOM_DB=/tmp/x/loom.db LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom work list; \
-             LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom work new t",
-            "LOOM_DB=/tmp/x/loom.db sh -c 'LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom status'",
+            "LOOM_DB=/tmp/loom-absent/loom.db LOOM_CONFIG=/tmp/loom-absent/loom.toml ./target/debug/loom work list; \
+             LOOM_CONFIG=/tmp/loom-absent/loom.toml ./target/debug/loom work new t",
+            "LOOM_DB=/tmp/loom-absent/loom.db sh -c 'LOOM_CONFIG=/tmp/loom-absent/loom.toml ./target/debug/loom status'",
             // A variable that outlives its command.
-            "export LOOM_DB=/tmp/s/loom.db LOOM_CONFIG=/tmp/s/loom.toml; ./target/debug/loom work list",
-            "export LOOM_DB=/tmp/s/loom.db; ./target/debug/loom work list",
-            "LOOM_DB=/tmp/s/loom.db; ./target/debug/loom work list",
+            "export LOOM_DB=/tmp/loom-absent/loom.db LOOM_CONFIG=/tmp/loom-absent/loom.toml; ./target/debug/loom work list",
+            "export LOOM_DB=/tmp/loom-absent/loom.db; ./target/debug/loom work list",
+            "LOOM_DB=/tmp/loom-absent/loom.db; ./target/debug/loom work list",
         ] {
             assert!(deny(&c, cmd, &Fixed(None)).is_some(), "{cmd} allowed");
         }
@@ -1305,51 +1324,40 @@ mod tests {
         }
     }
 
+    /// What is refused whether or not it is there (`paths::tests` has the places on disk the file tools may read).
     #[test]
-    fn file_tools_read_the_data_and_config_dirs_and_never_write_there() {
+    fn file_tools_stay_out_of_the_data_and_config_dirs() {
         let paths = Paths::new("/Users/me/.local/share/acme", "/Users/me").with_config_dir("/Users/me/.config/loom");
         let cwd = "/Users/me/Work/acme-engineering";
-        let denied = |tool: &str, input: serde_json::Value| file_tool_denied(tool, &input, &paths, cwd);
+        let denied = |tool: &str, input: serde_json::Value| file_tool_denied(tool, &input, &paths, cwd).is_some();
         for (tool, input) in [
-            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/artefacts/x.md"})),
-            ("Read", serde_json::json!({"file_path": "~/.config/loom/loom.toml"})),
-            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme/artefacts"})),
+            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/loom.db"})),
+            ("Read", serde_json::json!({"file_path": "/Users/me/Work/acme-engineering/loom/src/server/auth.rs"})),
             ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me"})),
-            ("Glob", serde_json::json!({"pattern": "*.md", "path": "/Users/me/.local/share/acme/artefacts"})),
-            ("Glob", serde_json::json!({"pattern": "*.toml", "path": "/Users/me/.config/loom"})),
+            ("Grep", serde_json::json!({"pattern": "serve.token", "path": "loom/src"})),
+            ("Glob", serde_json::json!({"pattern": "**/*.rs"})),
             ("Write", serde_json::json!({"file_path": "/Users/me/.local/share/acme/loom.db"})),
             ("Edit", serde_json::json!({"file_path": "/Users/me/Work/acme-engineering/loom/src/server/auth.rs"})),
         ] {
-            assert_eq!(denied(tool, input.clone()), None, "{tool} {input}");
+            assert!(!denied(tool, input.clone()), "{tool} {input}");
         }
         for (tool, input) in [
+            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/vault/API_KEY"})),
+            ("Read", serde_json::json!({"file_path": "~/.local/share/acme/serve.token"})),
+            ("Read", serde_json::json!({"file_path": "/Users/me/.config/loom/loom.toml.bak"})),
+            ("NotebookRead", serde_json::json!({"notebook_path": "/Users/me/.local/share/acme/x.ipynb"})),
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme"})),
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share"})),
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local", "glob": "**/serve.token"})),
+            ("Glob", serde_json::json!({"pattern": "/Users/me/.local/share/acme/*"})),
+            ("Glob", serde_json::json!({"pattern": "*.token", "path": "/Users/me/.local/share/acme"})),
             ("Write", serde_json::json!({"file_path": "/Users/me/.config/loom/loom.toml"})),
             ("Edit", serde_json::json!({"file_path": "~/.local/share/acme/notes.md"})),
             ("NotebookEdit", serde_json::json!({"notebook_path": "/Users/me/.local/share/acme/x.ipynb"})),
         ] {
-            assert_eq!(denied(tool, input.clone()), Some(DATA_DIR_DENIED), "{tool} {input}");
+            assert!(denied(tool, input.clone()), "{tool} {input}");
         }
-        assert_eq!(
-            denied("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/vault/API_KEY"})),
-            Some(VAULT_DENIED)
-        );
-        assert_eq!(
-            denied("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local", "glob": "**/vault/*"})),
-            Some(VAULT_DENIED)
-        );
-        for (tool, input) in [
-            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme/vault"})),
-            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme"})),
-            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share"})),
-            ("Glob", serde_json::json!({"pattern": "*", "path": "/Users/me/.local/share/acme/vault"})),
-            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/hub.token"})),
-            ("Read", serde_json::json!({"file_path": "~/.local/share/acme/team.key"})),
-            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/serve.token"})),
-            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/hub.token.new.4242.ab12"})),
-            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme/artefacts", "glob": "../*.token"})),
-        ] {
-            assert_eq!(denied(tool, input.clone()), Some(VAULT_DENIED), "{tool} {input}");
-        }
+        assert!(DATA_DIR_DENIED.contains("`artefacts/`") && DATA_DIR_DENIED.contains("`loom.toml`"));
     }
 
     #[test]

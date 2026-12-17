@@ -6,7 +6,7 @@
   "hook_event_name": "PreToolUse",
   "tool_name": "Read",
   "tool_input": {
-    "file_path": "DATA_DIR/notes.md"
+    "file_path": "DATA_DIR/artefacts/notes.md"
   },
   "tool_use_id": "toolu_read_1"
 }

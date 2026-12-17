@@ -706,11 +706,9 @@ fn guard_block(app: &mut App, input: &Input, reason: String) -> Out {
 fn data_paths(app: &App) -> paths::Paths {
     let dir = app.db.path().parent().map(|d| d.display().to_string()).unwrap_or_default();
     let file = app.db.path().file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = std::env::temp_dir();
-    let mut scratch = vec![tmp.display().to_string()];
-    scratch.extend(std::fs::canonicalize(&tmp).ok().map(|t| t.display().to_string()));
+    let mut scratch = vec![std::env::temp_dir().display().to_string()];
     if cfg!(unix) {
-        scratch.extend(["/tmp".to_string(), "/private/tmp".to_string()]);
+        scratch.push("/tmp".to_string());
     }
     let on_path = std::env::var_os("PATH")
         .map(|p| {
@@ -738,8 +736,8 @@ fn data_paths(app: &App) -> paths::Paths {
 }
 
 /// PreToolUse for the file tools: no writes in loom's data directory or user config directory (a file there would
-/// replace the config), no reads of the secrets vault's files. Also for a tool that creates a Jira issue: cards in loom's project come from
-/// loom (CER-511).
+/// replace the config), and reads there only of what holds no secret. Also for a tool that creates a Jira issue:
+/// cards in loom's project come from loom (CER-511).
 fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     let cwd = input.cwd.clone().unwrap_or_else(|| "/".to_string());
     let tool = input.tool_name.as_deref().unwrap_or("");

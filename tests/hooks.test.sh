@@ -70,12 +70,15 @@ read_as() { jq --arg t "$1" --argjson i "$2" '.tool_name = $t | .tool_input = $i
 decision() { local o; o="$(cat)"; if [[ -z "$o" ]]; then echo allow; else jq -r .hookSpecificOutput.permissionDecision <<<"$o"; fi; }
 glob_in="$(jq -nc --arg p "$t" '{pattern: "*.tok*", path: $p}')"
 chk "the Glob input names the data dir" "$(jq -r .path <<<"$glob_in")" "$t"
-chk "Read in the data dir: allowed" "$(read_as Read "$(jq -nc --arg p "$t/notes.md" '{file_path: $p}')" | decision)" allow
+mkdir -p "$t/artefacts"
+echo x | tee "$t/artefacts/notes.md" "$t/notes.md" >/dev/null
+chk "Read of a kept file: allowed" "$(read_as Read "$(jq -nc --arg p "$t/artefacts/notes.md" '{file_path: $p}')" | decision)" allow
+chk "Read of another file in the data dir: denied" "$(read_as Read "$(jq -nc --arg p "$t/notes.md" '{file_path: $p}')" | decision)" deny
 chk "Read of a vault file: denied" "$(read_as Read "$(jq -nc --arg p "$t/vault/API_KEY" '{file_path: $p}')" | decision)" deny
 chk "Read of the board's token: denied" "$(read_as Read "$(jq -nc --arg p "$t/serve.token" '{file_path: $p}')" | decision)" deny
 chk "Write in the data dir: denied" "$(read_as Write "$(jq -nc --arg p "$t/notes.md" '{file_path: $p, content: "x"}')" | decision)" deny
 chk "Glob for tokens in the data dir: denied" "$(read_as Glob "$glob_in" | decision)" deny
-chk "Glob for notes in the data dir: allowed" "$(read_as Glob "$(jq -nc --arg p "$t" '{pattern: "*.md", path: $p}')" | decision)" allow
+chk "Glob in the kept files: allowed" "$(read_as Glob "$(jq -nc --arg p "$t/artefacts" '{pattern: "*.md", path: $p}')" | decision)" allow
 chk "Glob elsewhere: allowed" "$(read_as Glob "$(jq -nc '{pattern: "*.tok*", path: "/repo/loom/src"}')" | decision)" allow
 chk "Read of loom.db: allowed" "$(read_as Read "$(jq -nc --arg p "$t/loom.db" '{file_path: $p}')" | decision)" allow
 chk "Read elsewhere: allowed" "$(read_as Read "$(jq -nc '{file_path: "/repo/loom/src/server/auth.rs"}')" | decision)" allow
