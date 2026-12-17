@@ -62,7 +62,6 @@ command -v loom >/dev/null || { echo 'loom is required (make -C loom install)' >
 url="https://github.com/$repo/pull/$pr"
 ignored_json="$(printf '%s\n' ${ignored[@]+"${ignored[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')"
 
-# A failed delete only warns: the merge already happened, and a re-run tries again.
 # Some repos allow only squash or rebase, so a fixed --merge is refused there.
 merge_method() {
   local allowed
@@ -75,6 +74,7 @@ merge_method() {
   else echo "--merge"; fi
 }
 
+# A failed delete only warns: the merge already happened, and a re-run tries again.
 delete_branch() {
   local branch=$1 fork=$2 merged_head=$3 default path tip based
   $keep_branch && { echo "Keeping branch $branch (--keep-branch)."; return; }
