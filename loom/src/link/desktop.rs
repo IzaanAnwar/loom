@@ -254,14 +254,17 @@ fn publish_if_changed(app: &mut App, hub: &HttpTransport, meta: &str, key: &str,
 /// The background link; dropping it stops it.
 pub struct LiveLink {
     stopped: Arc<AtomicBool>,
+    /// The hub token's refusal, from reading the link.
     denied: Denied,
+    /// The team key's refusal, from the full and room passes that use it.
+    key_denied: Denied,
 }
 
 impl LiveLink {
     /// Why the link can't reach the hub when the person refused loom a secret it needs (Deny on macOS's Keychain
     /// prompt): the loop has no one to tell, so the desktop shows it.
     pub fn denied(&self) -> Option<Error> {
-        self.denied.get()
+        self.denied.get().or_else(|| self.key_denied.get())
     }
 }
 
@@ -295,13 +298,14 @@ impl Denied {
 pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Result<LiveLink> {
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
-    let denied = Denied::default();
+    let (denied, key_denied) = (Denied::default(), Denied::default());
     let noted = denied.clone();
     let watch = ConfigWatch::new(config_file);
+    let key_noted = key_denied.clone();
     std::thread::Builder::new().name("loom-shared-link".into()).spawn(move || {
         let Ok(mut app) = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)) else { return };
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        let mut live = Live { config: watch, ..Default::default() };
+        let mut live = Live { config: watch, key_denied: key_noted, ..Default::default() };
         while !stop.load(Ordering::Relaxed) {
             // An error while `link join` is between storing a new hub's token and committing its URL: wait, never connect.
             let linked = linked_hub(&mut app);
@@ -317,7 +321,7 @@ pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Re
             std::thread::sleep(PAUSE);
         }
     })?;
-    Ok(LiveLink { stopped, denied })
+    Ok(LiveLink { stopped, denied, key_denied })
 }
 
 /// The background link's timers: parts and presence every couple of seconds, a full pass every minute, and a room
@@ -330,6 +334,8 @@ struct Live {
     /// A room pass that could not finish runs again no sooner than this.
     room_after: Option<Instant>,
     config: ConfigWatch,
+    /// The team key's refusal: set where a full or room pass that ran returns it, cleared when one gets past it.
+    key_denied: Denied,
 }
 
 /// The config file the link runs on, read again before each send: what it holds now is what may leave. It is
@@ -374,9 +380,7 @@ impl Live {
             self.exchange = Some(Instant::now());
         }
         if self.fact_pass.is_none_or(|at| at.elapsed() >= super::EVERY) {
-            if super::pass(app, hub, &super::rules::AllowList).is_ok_and(|p| !p.joined_existing && !p.room_owed) {
-                self.wake = false;
-            }
+            self.full(super::pass(app, hub, &super::rules::AllowList));
             self.fact_pass = Some(Instant::now());
         }
         if self.wake && self.room_after.is_none_or(|at| Instant::now() >= at) {
@@ -384,9 +388,23 @@ impl Live {
         }
     }
 
+    /// A full pass that ran through clears the wake. One that ran notes its refusal of the team key, or clears it.
+    fn full(&mut self, pass: Result<super::Pass>) {
+        if pass.as_ref().is_ok_and(|p| p.joined_existing) {
+            return;
+        }
+        self.key_denied.note(&pass);
+        if pass.is_ok_and(|p| !p.room_owed) {
+            self.wake = false;
+        }
+    }
+
     /// The wake stays until a room pass runs through: a backoff or an outage retries at the hub's deadline, or after
-    /// a short pause.
+    /// a short pause. One that ran notes its refusal of the team key, or clears it.
     fn room(&mut self, left: Result<super::RoomLeft>, now: crate::clock::Ts) {
+        if !matches!(left, Ok(super::RoomLeft::Held)) {
+            self.key_denied.note(&left);
+        }
         let wait = match left {
             Ok(super::RoomLeft::Done) => {
                 self.wake = false;
@@ -433,6 +451,25 @@ mod tests {
         assert!(denied.get().is_some(), "an outage doesn't hide the refusal");
         denied.note(&Ok(()));
         assert!(denied.get().is_none(), "a pass that got through clears it");
+    }
+
+    /// A team-key Deny in a full or room pass reaches the desktop even while reading the link (the hub token) goes
+    /// through; a pass another process ran says nothing about it, and the next pass that gets past it clears it.
+    #[test]
+    fn a_team_key_refusal_in_a_pass_reaches_the_desktop() {
+        let mut live = Live::default();
+        let link = LiveLink { stopped: Arc::default(), denied: Denied::default(), key_denied: live.key_denied.clone() };
+        let now: crate::clock::Ts = "2026-01-01T12:00:00Z".parse().unwrap();
+        live.full(Err(system_store::denied()));
+        link.denied.note(&Ok(()));
+        assert!(link.denied().is_some_and(|e| system_store::is_denied(&e)), "the full pass's refusal is shown");
+        live.full(Ok(super::super::Pass { joined_existing: true, ..Default::default() }));
+        live.room(Ok(super::super::RoomLeft::Held), now);
+        assert!(link.denied().is_some(), "a pass that didn't run leaves it");
+        live.room(Ok(super::super::RoomLeft::Done), now);
+        assert!(link.denied().is_none(), "a room pass that got past the key clears it");
+        live.room(Err(system_store::denied()), now);
+        assert!(link.denied().is_some(), "the room pass's refusal is shown");
     }
 
     /// A room backoff keeps the wake and retries at the hub's deadline; only a pass that ran
