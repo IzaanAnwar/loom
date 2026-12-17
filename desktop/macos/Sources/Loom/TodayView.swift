@@ -6,6 +6,10 @@ struct TodayView: View {
     let model: TodayModel
 
     var body: some View {
+        PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) { page }
+    }
+
+    private var page: some View {
         Group {
             if let board = model.snapshot {
                 ScrollViewReader { reader in
@@ -48,8 +52,6 @@ struct TodayView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Today")
-        .navigationSubtitle(Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
     }
 
     private func headline(_ board: TodaySnapshot) -> String {

@@ -9,6 +9,9 @@ enum SettingKey {
     static let workLayout = "workLayout"
     static let workGrouping = "workGrouping"
     static let lastSpace = "lastSpace"
+    static let sidebarShown = "sidebarShown"
+    static let sidebarWidth = "sidebarWidth"
+    static let panelWidth = "panelWidth"
 }
 
 extension UserDefaults {
@@ -72,21 +75,6 @@ struct Themed: ViewModifier {
         content
             .tint(accent.color)
             .onChange(of: appearance, initial: true) { _, value in NSApp.appearance = value.nsAppearance }
-    }
-}
-
-/// A native segmented control over a few choices.
-struct Segments<Value: Hashable>: View {
-    @Binding var selection: Value
-    let options: [(value: Value, title: String)]
-
-    var body: some View {
-        Picker("View", selection: $selection) {
-            ForEach(options, id: \.value) { option in Text(option.title).tag(option.value) }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .fixedSize()
     }
 }
 

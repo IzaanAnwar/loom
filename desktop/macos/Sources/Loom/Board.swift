@@ -126,7 +126,12 @@ final class Shell {
     var spaceKey: String? {
         didSet { UserDefaults.standard.set(spaceKey, forKey: SettingKey.lastSpace) }
     }
-    var columns = NavigationSplitViewVisibility.automatic
+    /// Whether the sidebar shows; ⌃⌘S and the bar's button hide and show it.
+    var sidebarShown = UserDefaults.standard.object(forKey: SettingKey.sidebarShown) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(sidebarShown, forKey: SettingKey.sidebarShown) }
+    }
+    /// The window fills the screen: the traffic lights are gone, so nothing makes room for them.
+    var fullScreen = false
     /// How Work groups its items, and whether as a list or as columns.
     var grouping: Grouping = .status {
         didSet { UserDefaults.standard.set(grouping.rawValue, forKey: SettingKey.workGrouping) }

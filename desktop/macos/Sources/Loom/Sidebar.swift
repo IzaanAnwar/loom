@@ -1,96 +1,142 @@
 import SwiftUI
 
-/// The places; the agents, each with what it waits for or is on; then who this is and Settings at the foot.
+/// The places; the agents, each with what it waits for or is on; then who this is and Settings at the foot. An opaque
+/// column with grey icons and a grey fill on the current row: no accent anywhere in it.
 struct SidebarView: View {
     let model: TodayModel
 
-    private enum Row: Hashable {
-        case page(Destination)
-        case agent(String)
-    }
-
     var body: some View {
-        List(selection: Binding<Row?>(get: { model.page == .agent ? model.shownAgent.map(Row.agent) : .page(model.page) }, set: pick)) {
-            ForEach(Destination.places) { page in
-                Label(page.title, systemImage: page.symbol)
-                    .badge(badge(for: page))
-                    .help("\(page.title) (⌘\(String(page.shortcut.character)))")
-                    .tag(Row.page(page))
-                    .listRowSeparator(.hidden)
-            }
-            if !model.liveSessions.isEmpty {
-                Section("Agents") {
-                    ForEach(model.liveSessions) { session in
-                        AgentLine(session: session)
-                            .tag(Row.agent(session.id))
-                            .listRowSeparator(.hidden)
-                            .contextMenu {
-                                Button("Open Its Page") { model.showAgent(session.id) }
-                                Button("Open Its Chat in Room") { model.showSession(session.id) }
-                                if let ask = session.askID { Button("Show What It Asks") { model.showAsk(ask) } }
-                                if let work = session.work { Button("Open \(work.short)") { openWork(work.id) } }
-                            }
+        VStack(spacing: 0) {
+            SidebarHead(model: model)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(Destination.places) { place in PlaceRow(model: model, place: place) }
+                    if !model.liveSessions.isEmpty {
+                        Text("Agents")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Ink.tertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 18)
+                            .padding(.bottom, 6)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(model.liveSessions) { session in AgentRow(model: model, session: session) }
                     }
                 }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+                .motion(Motion.fold, value: model.liveSessions.map(\.id))
             }
+            .scrollIndicators(.never)
+            SidebarFoot(model: model)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFoot(model: model) }
+        .background(Ink.side)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sidebar")
     }
+}
 
-    private func pick(_ row: Row?) {
-        switch row {
-        case .page(let page)?: model.page = page
-        case .agent(let id)?: model.showAgent(id)
-        case nil: break
+/// The top of the sidebar: room for the traffic lights, then hide the sidebar and search.
+private struct SidebarHead: View {
+    let model: TodayModel
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Spacer(minLength: 0)
+            IconButton("sidebar.left", help: "Hide the sidebar (⌃⌘S)") { model.toggleSidebar() }
+            IconButton("magnifyingglass", help: "Search (⌘K)") { model.search = true }
         }
+        .padding(.horizontal, 10)
+        .frame(height: 52)
+        .background(WindowDragArea())
     }
+}
 
-    private func openWork(_ id: String) {
-        model.page = .work
-        model.select(.agent(id))
-    }
+/// A place: a grey icon, its name, and how many things wait in it.
+private struct PlaceRow: View {
+    let model: TodayModel
+    let place: Destination
 
-    private func badge(for page: Destination) -> Text? {
-        switch page {
-        case .today:
-            if model.snapshot?.hidden != nil {
-                return Text(Image(systemName: "lock.fill")).accessibilityLabel("Your decisions are hidden in this window")
+    private var isCurrent: Bool { model.page == place }
+
+    var body: some View {
+        Button { model.page = place } label: {
+            HStack(spacing: 9) {
+                Image(systemName: place.symbol)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Ink.secondary)
+                    .frame(width: 18)
+                Text(place.title).foregroundStyle(Ink.label)
+                Spacer(minLength: 4)
+                if let count { Text("\(count)").font(.system(size: 12)).foregroundStyle(Ink.tertiary).monospacedDigit() }
+                if place == .today, model.snapshot?.hidden != nil {
+                    Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
+                        .help("Your decisions are hidden in this window")
+                }
             }
-            guard let count = model.snapshot?.needsYouCount, count > 0 else { return nil }
-            return Text("\(count)").accessibilityLabel("\(count) need you")
-        case .room:
-            guard let count = model.snapshot?.asks.count, count > 0 else { return nil }
-            return Text("\(count)").accessibilityLabel("\(plural(count, "question")) to you")
-        default:
-            return nil
+            .font(.system(size: 13))
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.row(selected: isCurrent, scale: 0.985))
+        .help("\(place.title) (⌘\(String(place.shortcut.character)))")
+        .accessibilityLabel(count.map { "\(place.title), \($0) \(place == .today ? "need you" : "questions to you")" } ?? place.title)
+        .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
+    }
+
+    private var count: Int? {
+        switch place {
+        case .today: model.snapshot?.hidden == nil ? model.snapshot?.needsYouCount.nonZero : nil
+        case .room: model.snapshot?.asks.count.nonZero
+        default: nil
         }
     }
 }
 
-/// One agent: its name, one line on what it waits for or is on, and a spinner while it works, an orange dot while it
-/// waits on you, or a ring while it is quiet.
-private struct AgentLine: View {
+/// One agent: a spinner while it works, an orange dot while it waits on you, a ring while it is quiet; its name, and
+/// one line on what it waits for or is on, fading out at the end.
+private struct AgentRow: View {
+    let model: TodayModel
     let session: AgentBoard.LiveSession
 
+    private var isCurrent: Bool { model.page == .agent && model.shownAgent == session.id }
+
     var body: some View {
-        HStack(spacing: 9) {
-            Group {
-                switch session.state {
-                case "waits": Circle().fill(Ink.ask).frame(width: 7, height: 7)
-                case "working": ProgressView().controlSize(.mini)
-                default: Circle().strokeBorder(Ink.tertiary, lineWidth: 1.4).frame(width: 9, height: 9)
+        Button { model.showAgent(session.id) } label: {
+            HStack(spacing: 9) {
+                ZStack {
+                    switch session.state {
+                    case "waits": Circle().fill(Ink.ask).frame(width: 7, height: 7)
+                    case "working": Spinner(size: 12)
+                    default: Circle().strokeBorder(Ink.tertiary, lineWidth: 1.4).frame(width: 8, height: 8)
+                    }
+                }
+                .frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(session.name).font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(1)
+                    Text(session.line).font(.system(size: 11.5)).foregroundStyle(isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
                 }
             }
-            .frame(width: 16)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(session.name).lineLimit(1)
-                Text(session.line).font(.system(size: 11.5)).foregroundStyle(.secondary).fadesOut()
+            .padding(.horizontal, 8)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.row(selected: isCurrent, scale: 0.985))
+        .help("\(session.name): \(state). \(session.line)")
+        .accessibilityLabel("\(session.name), \(state), \(session.line)")
+        .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
+        .contextMenu {
+            Button("Open Its Page") { model.showAgent(session.id) }
+            Button("Open Its Chat in Room") { model.showSession(session.id) }
+            if let ask = session.askID { Button("Show What It Asks") { model.showAsk(ask) } }
+            if let work = session.work {
+                Button("Open \(work.short)") {
+                    model.page = .work
+                    model.select(.agent(work.id))
+                }
             }
         }
-        .padding(.vertical, 2)
-        .help("\(session.name): \(state). \(session.line)")
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(session.name), \(state), \(session.line)")
+        .transition(.opacity)
     }
 
     private var state: String {
@@ -109,15 +155,22 @@ private struct SidebarFoot: View {
     var body: some View {
         HStack(spacing: 9) {
             Avatar(name: model.me.name, size: 22)
-            Text(model.me.name).lineLimit(1).help(model.hub.detail ?? model.hub.words)
+            Text(model.me.name).font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(1)
+                .help(model.hub.detail ?? model.hub.words)
             Spacer(minLength: 4)
-            SettingsLink { Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly) }
-                .buttonStyle(.borderless)
+            SettingsLink { Label("Settings", systemImage: "gearshape") }
+                .buttonStyle(.icon)
                 .help("Settings (⌘,)")
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .frame(height: 52)
     }
+}
+
+extension Int {
+    /// Nil for zero: a count worth showing.
+    var nonZero: Int? { self == 0 ? nil : self }
 }
 
 extension TodayModel {
@@ -146,7 +199,7 @@ extension TodayModel {
     }
 
     func toggleSidebar() {
-        withAnimation { shell.columns = shell.columns == .detailOnly ? .all : .detailOnly }
+        withMotion(Motion.sidebar) { shell.sidebarShown.toggle() }
     }
 
     /// The next or previous repo, with all of them first.

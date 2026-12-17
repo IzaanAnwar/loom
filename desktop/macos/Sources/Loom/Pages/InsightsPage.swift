@@ -32,6 +32,17 @@ struct InsightsPage: View {
     }
 
     var body: some View {
+        PageFrame(title: "Insights", subtitle: tab.rawValue) {
+            Picker("Report", selection: $tab) {
+                Section("Progress") { options([.team, .mac, .prs, .kpis]) }
+                Section("Shipping") { options([.releases, .train]) }
+                Section("Quality") { options([.findings, .profiles, .mistakes, .rules, .learning]) }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .fixedSize()
+            .help("Pick a report")
+        } content: {
         ItemHost(model: model) {
             Group {
                 switch tab {
@@ -53,17 +64,6 @@ struct InsightsPage: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .navigationTitle("Insights")
-        .toolbar {
-            ToolbarItem {
-                Picker("Report", selection: $tab) {
-                    Section("Progress") { options([.team, .mac, .prs, .kpis]) }
-                    Section("Shipping") { options([.releases, .train]) }
-                    Section("Quality") { options([.findings, .profiles, .mistakes, .rules, .learning]) }
-                }
-                .pickerStyle(.menu)
-                .help("Pick a report")
-            }
         }
         .onChange(of: model.insightsTab, initial: true) { _, wanted in
             guard let wanted else { return }
@@ -77,19 +77,19 @@ struct InsightsPage: View {
     }
 }
 
-/// The time a report covers, in the toolbar beside the report.
-private struct WindowPicker<Value: Hashable>: ToolbarContent {
+/// The time a report covers, in the bar beside the report.
+private struct WindowPicker<Value: Hashable>: View {
     @Binding var window: Value
     let options: [(Value, String)]
 
-    var body: some ToolbarContent {
-        ToolbarItem {
-            Picker("Over", selection: $window) {
-                ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
-            }
-            .pickerStyle(.menu)
-            .help("The time it covers")
+    var body: some View {
+        Picker("Over", selection: $window) {
+            ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
         }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .fixedSize()
+        .help("The time it covers")
     }
 }
 
@@ -188,7 +188,7 @@ private struct InsightsTeam: View {
                 PageBody(data: data, title: "Insights") { value in content(value) }
             }
         }
-        .toolbar { WindowPicker(window: $days, options: [(7, "7 days"), (30, "30 days"), (90, "90 days")]) }
+        .barTools { WindowPicker(window: $days, options: [(7, "7 days"), (30, "30 days"), (90, "90 days")]) }
         .onChange(of: days) { _, value in data.args = ["days": .number(Double(value)), "weeks": 12] }
         .keepsFresh(data, model, every: 60, key: "\(days)")
     }
@@ -357,7 +357,7 @@ private struct InsightsLocal: View {
                     }
             }
         }
-        .toolbar { WindowPicker(window: $window, options: [("30d", "30 days"), ("90d", "90 days"), ("365d", "1 year")]) }
+        .barTools { WindowPicker(window: $window, options: [("30d", "30 days"), ("90d", "90 days"), ("365d", "1 year")]) }
         .onChange(of: window) { _, value in data.args = ["window": .string(value)] }
         .keepsFresh(data, model, every: 60, key: window)
     }
@@ -405,17 +405,17 @@ private struct InsightsKpi: View {
                     }
             }
         }
-        .toolbar {
+        .barTools {
             WindowPicker(window: $window, options: [("7d", "7 days"), ("30d", "30 days"), ("90d", "90 days")])
-            ToolbarItem {
-                Picker("Split by", selection: $by) {
-                    Text("Not split").tag("")
-                    Text("By repo").tag("repo")
-                    Text("By kind").tag("kind")
-                }
-                .pickerStyle(.menu)
-                .help("Split each number by repo or kind")
+            Picker("Split by", selection: $by) {
+                Text("Not split").tag("")
+                Text("By repo").tag("repo")
+                Text("By kind").tag("kind")
             }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .fixedSize()
+            .help("Split each number by repo or kind")
         }
         .onChange(of: [window, by]) { data.args = JSON.args(["window": .string(window), "by": by.isEmpty ? nil : .string(by)]) }
         .keepsFresh(data, model, every: 60, key: "\(window)|\(by)")

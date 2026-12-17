@@ -1,38 +1,51 @@
 import SwiftUI
 
-/// The window: the places in the sidebar, the page beside it, and the selected item in the inspector. The toolbar
-/// holds each page's own controls and the search field, whose results cover the page while there is a query.
+/// The window: the sidebar, the page beside it, and the open item in a panel on the right, all drawn by the app in one
+/// row under a transparent title bar. The sidebar and the panel slide in and out and keep the widths they are
+/// dragged to; ⌘K lays the search palette over everything.
 struct WorkspaceView: View {
     @Bindable var model: TodayModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @AppStorage(SettingKey.sidebarWidth) private var sidebarWidth = 236.0
+    @AppStorage(SettingKey.panelWidth) private var panelWidth = 372.0
+
+    private var shell: Shell { model.shell }
+    private var panelShown: Bool { model.selection != nil }
 
     var body: some View {
-        @Bindable var shell = model.shell
-        NavigationSplitView(columnVisibility: $shell.columns) {
-            SidebarView(model: model)
-                .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
-        } detail: {
-            model.page.view(model: model)
+        HStack(spacing: 0) {
+            if shell.sidebarShown {
+                SidebarView(model: model)
+                    .frame(width: sidebarWidth)
+                    .overlay(alignment: .trailing) {
+                        Rectangle().fill(Ink.line).frame(width: 1)
+                            .overlay { ResizeHandle(width: $sidebarWidth, range: 200...320, growsRight: true) }
+                    }
+                    .transition(.move(edge: .leading))
+            }
+            page
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                .overlay {
-                    if !model.query.trimmed.isEmpty { SearchResults(model: model) }
-                }
-                .overlay(alignment: .bottom) { ActionResult(model: model) }
-                .toolbar {
-                    if let hidden = model.snapshot?.hidden, hidden["reason"].string == "agent_session" {
-                        ToolbarItem(placement: .status) { OpenedByAgent(session: hidden["session"].string ?? "an agent") }
+                .environment(\.barLead, BarLead(showsSidebarButton: !shell.sidebarShown,
+                                                trafficLights: shell.fullScreen ? 0 : 66,
+                                                toggleSidebar: { model.toggleSidebar() }))
+            if panelShown {
+                ItemPanelColumn(model: model)
+                    .frame(width: panelWidth)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(Ink.line).frame(width: 1)
+                            .overlay { ResizeHandle(width: $panelWidth, range: 320...560, growsRight: false) }
                     }
-                }
-                .searchable(text: $model.query, isPresented: $model.search, placement: .toolbar, prompt: "Search")
-                // Last: outside it, the search field makes the page's toolbar show twice.
-                .inspector(isPresented: Binding(get: { model.selection != nil }, set: { if !$0 { model.select(nil) } })) {
-                    Group {
-                        if let selection = model.selection { ItemDetail(model: model, selection: selection, isPanel: true).id(selection) }
-                    }
-                    .inspectorColumnWidth(min: 320, ideal: 380, max: 520)
-                }
+                    .transition(.move(edge: .trailing))
+            }
         }
+        .motion(Motion.panel, value: panelShown)
+        .motion(Motion.sidebar, value: shell.sidebarShown)
+        .background(Ink.window)
+        .overlay { SearchPalette(model: model) }
+        .overlay(alignment: .bottom) { ActionResult(model: model) }
+        .background(WindowChrome(shell: shell))
+        .ignoresSafeArea()
         // The first click on the window, coming from another app, also works the control under it.
         .allowsWindowActivationEvents(true)
         .sheet(isPresented: $model.create) { NewItemView(model: model) }
@@ -52,9 +65,43 @@ struct WorkspaceView: View {
         }
         .onChange(of: model.settingsRequests) { openSettings() }
     }
+
+    /// The page showing. A new one rises into place; the old one leaves at once.
+    private var page: some View {
+        ZStack {
+            model.page.view(model: model)
+                .id(model.page == .agent ? "agent:\(model.shownAgent ?? "")" : model.page.rawValue)
+                .transition(.pageEnter)
+        }
+        .motion(Motion.page, value: model.page == .agent ? "agent:\(model.shownAgent ?? "")" : model.page.rawValue)
+        .overlay(alignment: .topTrailing) {
+            if let hidden = model.snapshot?.hidden, hidden["reason"].string == "agent_session" {
+                OpenedByAgent(session: hidden["session"].string ?? "an agent").padding(.top, 14).padding(.trailing, 16)
+            }
+        }
+        .clipped()
+    }
 }
 
-/// In the toolbar of a window an agent session opened: says so on every page.
+/// The item panel: the open item; another item cross-fades in while the panel stays where it is.
+private struct ItemPanelColumn: View {
+    let model: TodayModel
+
+    var body: some View {
+        ZStack {
+            if let selection = model.selection {
+                ItemDetail(model: model, selection: selection, isPanel: true)
+                    .id(selection)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.swap, value: model.selection)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Ink.window)
+    }
+}
+
+/// In a window an agent session opened: says so on every page.
 private struct OpenedByAgent: View {
     let session: String
 
@@ -87,7 +134,7 @@ private struct ActionResult: View {
     let model: TodayModel
 
     var body: some View {
-        Group {
+        ZStack {
             if let failure = model.failure, !model.showsInPlace(failure) {
                 FloatingNote(text: failure.text, isError: true) { model.failure = nil }
             } else if let notice = model.notice {
@@ -100,31 +147,36 @@ private struct ActionResult: View {
                 FloatingNote(text: "Not up to date: \(error)", isError: true) { model.error = nil }
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.failure?.text ?? model.notice)
+        .motion(Motion.panel, value: model.failure?.text ?? model.notice ?? (model.snapshot != nil ? model.error : nil))
     }
 }
 
-/// One line of feedback on glass, with a way to dismiss it.
+/// One line of feedback on a raised card at the foot of the window, with a way to dismiss it. It rises in and fades
+/// out.
 struct FloatingNote: View {
     let text: String
     let isError: Bool
     let dismiss: () -> Void
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         HStack(spacing: 10) {
             Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                 .foregroundStyle(isError ? Ink.bad : Ink.ok)
-            Text(text).lineLimit(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            Button("Dismiss", systemImage: "xmark", action: dismiss)
-                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Dismiss")
+            Text(text).foregroundStyle(Ink.label).lineLimit(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            IconButton("xmark", help: "Dismiss", action: dismiss).padding(.trailing, -6)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .font(TextStyle.body)
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: 42)
         .frame(maxWidth: 560)
         .fixedSize(horizontal: false, vertical: true)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
-        .padding(16)
-        .transition(.opacity)
+        .background(shape.fill(Ink.card).shadow(color: .black.opacity(0.16), radius: 18, y: 8))
+        .overlay(shape.strokeBorder(Ink.line))
+        .padding(26)
+        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 18)), removal: .opacity))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.updatesFrequently)
     }

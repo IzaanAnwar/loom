@@ -11,7 +11,8 @@ struct LoomApp: App {
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(Themed())
         }
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1280, height: 800)
+        .windowStyle(.hiddenTitleBar)
         .commands { LoomCommands(model: model) }
 
         WindowGroup("Item", id: "item", for: String.self) { $id in

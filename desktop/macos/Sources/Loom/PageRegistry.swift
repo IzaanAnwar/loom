@@ -30,10 +30,10 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
     var symbol: String {
         switch self {
         case .today: "sun.max"
-        case .work: "list.bullet"
+        case .work: "text.alignleft"
         case .room: "bubble.left"
         case .insights: "chart.bar"
-        case .docs: "doc.text"
+        case .docs: "doc"
         case .agent: "person"
         }
     }

@@ -16,6 +16,10 @@ struct RoomPage: View {
     @State private var writes = false
 
     var body: some View {
+        PageFrame(title: "Room") { page }
+    }
+
+    private var page: some View {
         ItemHost(model: model) {
             HSplitView {
                 RoomList(model: model, who: who, channels: channels, waiting: waiting, target: $target)
@@ -26,18 +30,17 @@ struct RoomPage: View {
                     .layoutPriority(1)
             }
         }
-        .navigationTitle("Room")
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("Send a Secret", systemImage: "lock.shield") { sendingSecret = true }
-                    .help("Send a teammate secret text: encrypted, opened once")
-                    .off(model.teammates.isEmpty ? "Link this Mac to a hub to send a teammate a secret" : nil)
-                Button("Message Everyone", systemImage: "square.and.pencil") {
-                    target = .channel("all")
-                    writes = true
-                }
-                    .help("Write to everyone in the room")
+        .barTools {
+            Button("Send a Secret", systemImage: "lock.shield") { sendingSecret = true }
+                .buttonStyle(.secondary)
+                .help("Send a teammate secret text: encrypted, opened once")
+                .off(model.teammates.isEmpty ? "Link this Mac to a hub to send a teammate a secret" : nil)
+            Button("Message Everyone", systemImage: "square.and.pencil") {
+                target = .channel("all")
+                writes = true
             }
+            .buttonStyle(.secondary)
+            .help("Write to everyone in the room")
         }
         .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model) }
         .task(id: "\(model.wantedSession ?? "")|\(who.value != nil)") {

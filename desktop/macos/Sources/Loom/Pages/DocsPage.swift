@@ -10,6 +10,10 @@ struct DocsPage: View {
     @State private var path: String?
 
     var body: some View {
+        PageFrame(title: "Docs") { page }
+    }
+
+    private var page: some View {
         HSplitView {
             PageBody(data: recent, title: "the documents") { value in
                 List(selection: $path) {
@@ -44,11 +48,8 @@ struct DocsPage: View {
             .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
         }
-        .navigationTitle("Docs")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Open File", systemImage: "folder", action: choose).help(folders)
-            }
+        .barTools {
+            Button("Open File", systemImage: "folder", action: choose).buttonStyle(.secondary).help(folders)
         }
         .keepsFresh(recent, model, every: 30)
     }

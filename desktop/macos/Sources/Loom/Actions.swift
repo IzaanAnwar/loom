@@ -51,7 +51,7 @@ extension TodayModel {
             AppAction(id: "search", menu: .view, title: "Search or Run a Command…", symbol: "magnifyingglass", key: "k") { [self] in
                 search = true
             },
-            AppAction(id: "sidebar", menu: .view, title: shell.columns == .detailOnly ? "Show Sidebar" : "Hide Sidebar",
+            AppAction(id: "sidebar", menu: .view, title: shell.sidebarShown ? "Hide Sidebar" : "Show Sidebar",
                       symbol: "sidebar.left", key: "s", modifiers: [.command, .control]) { [self] in toggleSidebar() },
             AppAction(id: "panel", menu: .view, title: selection == nil ? "Show Item Panel" : "Hide Item Panel",
                       symbol: "sidebar.right", key: "i", modifiers: [.command, .option],

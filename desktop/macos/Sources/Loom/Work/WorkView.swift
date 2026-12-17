@@ -10,11 +10,11 @@ struct WorkView: View {
     private var shell: Shell { model.shell }
 
     var body: some View {
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle("Work")
-            .navigationSubtitle(subtitle)
-            .toolbar { WorkTools(model: model) }
+        PageFrame(title: "Work", subtitle: subtitle) {
+            WorkTools(model: model)
+        } content: {
+            content
+        }
             .onChange(of: shell.grouping, initial: true) { _, grouping in
                 model.showAgents(grouping == .finished ? .done : .active)
             }
@@ -47,18 +47,19 @@ struct WorkView: View {
     }
 }
 
-/// Work's toolbar: list or board, the Group menu, and New Item on the shared items.
-private struct WorkTools: ToolbarContent {
+/// Work's bar: list or board, the Group menu, and New Item on the shared items.
+private struct WorkTools: View {
     let model: TodayModel
 
-    var body: some ToolbarContent {
+    var body: some View {
         @Bindable var shell = model.shell
-        ToolbarItemGroup {
+        HStack(spacing: 8) {
             Segments(selection: $shell.layout, options: WorkLayout.allCases.map { ($0, $0.title) })
                 .help("List or board (⇧⌘L)")
             GroupMenu(model: model)
             if shell.grouping == .shared {
                 Button("New Item", systemImage: "plus") { model.create = true }
+                    .buttonStyle(.secondary)
                     .help("New shared item (⌘N)")
                     .off(model.canShare ? nil : "Link this Mac to a hub to share items")
             }
@@ -562,14 +563,6 @@ private struct WorkEmpty: View {
             }
         }
     }
-}
-
-/// The app's timings: press 80 ms, hover 120 ms, a fold 260 ms, a page change 200 ms; none bounces.
-enum Motion {
-    static let press = Animation.easeOut(duration: 0.08)
-    static let hover = Animation.easeOut(duration: 0.12)
-    static let fold = Animation.timingCurve(0.2, 0, 0, 1, duration: 0.26)
-    static let page = Animation.easeOut(duration: 0.2)
 }
 
 extension TodayModel {

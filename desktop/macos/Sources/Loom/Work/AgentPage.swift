@@ -17,6 +17,10 @@ struct AgentPage: View {
     private var session: AgentBoard.LiveSession? { model.liveSessions.first { $0.id == id } }
 
     var body: some View {
+        PageFrame(title: session?.name ?? "Agent", subtitle: session.map(state)) { page }
+    }
+
+    private var page: some View {
         Group {
             if let session {
                 VStack(spacing: 0) {
@@ -35,12 +39,9 @@ struct AgentPage: View {
                     }
                     .frame(maxWidth: 780)
                 }
-                .navigationTitle(session.name)
-                .navigationSubtitle(state(session))
             } else {
-                ContentUnavailableView("This agent has stopped", systemImage: "person",
-                                       description: Text("It is no longer running and nothing of it waits on you."))
-                    .navigationTitle("Agent")
+                EmptyState(symbol: "person", title: "This agent has stopped",
+                           detail: "It is no longer running and nothing of it waits on you.")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

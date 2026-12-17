@@ -220,7 +220,7 @@ struct PageBody<Content: View>: View {
             if let value = data.value {
                 content(value)
             } else if let error = data.loadError {
-                ContentUnavailableView("Can’t load \(title)", systemImage: "exclamationmark.triangle", description: Text(error))
+                ErrorState(title: "Can’t load \(title)", reason: error)
             } else {
                 LoadingMark()
             }
