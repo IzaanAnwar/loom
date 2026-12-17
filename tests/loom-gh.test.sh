@@ -14,8 +14,11 @@ mkdir -p "$t/bin" "$t/clones"
 ln -s "$LOOM_BIN" "$t/bin/loom"
 # The owner merges from this script, which runs under Claude Code: no agent ancestry here.
 sed -e "s#^clones = .*#clones = \"$t/clones\"#" -e 's#^ancestors = .*#ancestors = []#' "$r/loom/fixtures/test-loom.toml" >"$t/loom.toml"
+source "$r/tests/scratch-store.sh"
 export PATH="$t/bin:$PATH" LOOM_DB="$t/loom.db" LOOM_CONFIG="$t/loom.toml" LOOM_NOW="2026-11-03T12:00:00Z"
 unset LOOM_SESSION LOOM_AGENT LOOM_RUN LOOM_ACTOR CLAUDE_CODE_SESSION_ID CLAUDECODE
+loom doctor >/dev/null || true
+never_asks_the_owner "$LOOM_DB"
 export FAKE_LOG="$t/gh.log" FAKE_DIR="$t" MWG_TIMEOUT_SEC=4 MWG_POLL_SEC=1
 ok() { echo "ok   $1"; }; bad() { echo "FAIL $1" >&2; exit 1; }
 chk() { [[ "$2" == "$3" ]] && ok "$1" || bad "$1 (got '$2', want '$3')"; }
@@ -129,10 +132,14 @@ touch "$FAKE_DIR/green-560"
 loom sync gh --pr "$app/560" >/dev/null
 loom evidence add --work "$w_alerts" --kind review --pass --ref "$app/560" --revision 3f9a2c1d0e --note "two reviewers" >/dev/null
 chk "ready: one line for the owner, no approval" "$(q "select count(*) from decision where state = 'open' and what like 'Ready to merge: app#560%'")" 1
-# The owner's "merge it", relayed: the same command merges it whoever runs this script.
-code=0; loom pr merge "$app/560" --relayed --context "the owner in this test: merge it" >"$t/out" 2>"$t/err" || code=$?
-chk "a handed-over PR merges once it is ready" "$code" 0
-chk "and its Ready line is gone" "$(q "select count(*) from decision where state = 'open' and what like 'Ready to merge: app#560%'")" 0
+# Relayed words alone hand nothing over: this database asks no owner proof, so an agent's handover is refused.
+code=0; CLAUDE_CODE_SESSION_ID=agent-1 loom pr merge "$app/560" --relayed --context "merge it" >/dev/null 2>"$t/err" || code=$?
+chk "a relayed handover without the owner's confirmation is refused" "$code" 3
+chk "and merges nothing" "$(grep -c 'gh pr merge' "$FAKE_LOG" || true)" 0
+# The owner merges a ready PR himself (run from his own terminal).
+code=0; "$r/scripts/merge-when-green.sh" acme/acme-app 560 >"$t/out" 2>"$t/err" || code=$?
+chk "merge-when-green merges once it is ready" "$code" 0
+chk "the Ready line goes with the merge" "$(q "select state from decision where what like 'Ready to merge: app#560%'")" done
 chk "pr.merged once" "$(q "select count(*) from event where type = 'pr.merged' and subject = '$app/560'")" 1
 LOOM_NOW="2026-11-03T12:10:00Z" loom sync gh >/dev/null
 chk "the minute sync adds no second pr.merged" "$(q "select count(*) from event where type = 'pr.merged' and subject = '$app/560'")" 1

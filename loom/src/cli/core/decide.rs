@@ -7,7 +7,7 @@ use crate::cli::app::{App, Out};
 use crate::clock::parse_duration;
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
-use crate::domain::ops::{artefact, cockpit, decide, proven, question, run};
+use crate::domain::ops::{artefact, cockpit, decide, merge, proven, question, run};
 use crate::error::{Error, ErrorCode, Result};
 use crate::store::DecisionQuery;
 
@@ -389,6 +389,18 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
             }
             (Some(answer), None) => {
+                // An agent's yes to the owner's look takes his proof, showing loom's words for the PR.
+                let look = app.read(|r, ctx| {
+                    let d = crate::domain::ops::need_decision(r, &id)?;
+                    match merge::look_needs_proof(ctx, &d, &answer) {
+                        true => merge::look_prompt(r, ctx, &d).map(Some),
+                        false => Ok(None),
+                    }
+                })?;
+                if let Some(prompt) = look {
+                    let p = proven::Proven::by(prompt, None, &crate::owner::prove_fresh)?;
+                    return one(app.write(Source::Cli, |tx, ctx| merge::answer_look(tx, ctx, &id, &answer, &p))??);
+                }
                 let how = decide::How { relayed, context, head: None };
                 // An agent's yes to a gate asks the owner's proof, showing loom's own words for the act.
                 let ask = app.read(|r, ctx| {

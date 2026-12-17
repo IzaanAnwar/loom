@@ -727,7 +727,7 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     let ctx = &guard_gate(ctx, &d, "answer")?;
     super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
-    super::merge::guard_look(ctx, &d, how.relayed, how.context.as_deref())?;
+    super::merge::guard_look(ctx, &d, answer, how.relayed, how.context.as_deref())?;
     guard_agent_gate(ctx, &d, how, gate_approves(d.kind, &d.options, answer))?;
     if asks_more_on_gate(&d, answer) {
         let text = format!(
@@ -981,7 +981,7 @@ pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &st
     let ctx = &guard_gate(ctx, &d, "supersede")?;
     super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
-    super::merge::guard_look(ctx, &d, how.relayed, how.context.as_deref())?;
+    super::merge::guard_look(ctx, &d, answer, how.relayed, how.context.as_deref())?;
     guard_agent_gate(ctx, &d, how, gate_approves(d.kind, &d.options, answer))?;
     match d.state {
         DecisionState::Open => return Err(Error::usage(format!("{id} is open: answer it with `loom decide answer`"))),

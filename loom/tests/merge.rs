@@ -248,18 +248,51 @@ fn agent_mode_merges_and_asks_the_owner_nothing() {
     assert_eq!(lines(&mut env, READY, DecisionState::Open).len(), 1);
 }
 
+/// The owner's proof an agent's command got, for `words`.
+fn confirmed(words: String) -> ops::proven::Proven {
+    ops::proven::Proven::by(words, None, &|_| Ok(())).unwrap()
+}
+
+fn handover_words(env: &mut Env, who: &Caller, url: &str) -> String {
+    let (cfg, now, who, url) = (env.cfg.clone(), env.now(), who.clone(), url.to_string());
+    env.db.read(|r| ops::merge::handover_prompt(r, &who.resolve(r, &cfg, now, Source::Cli)?, &url)).unwrap()
+}
+
 #[test]
-fn a_one_pr_handover_merges_only_that_pr_whatever_comes_after() {
+fn a_relayed_handover_without_the_owners_confirmation_merges_nothing() {
+    let mut env = Env::new("merge-handover-unconfirmed");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    ready_pr(&mut env, &w);
+    let words = "owner in chat 14:02: merge it";
+    let relayed = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, words, None));
+    let err = relayed.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused, "relayed words alone never hand a PR over");
+    assert!(err.message.contains("never relayed words alone"), "{}", err.message);
+    let other = confirmed("Let s1 merge app#561 when its checks pass".into());
+    let wrong =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, words, Some(&other)));
+    assert_eq!(wrong.unwrap_err().code, ErrorCode::Refused, "a confirmation of other words counts for nothing");
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(!c.ok && c.refused.is_some(), "still the owner's to merge: {c:?}");
+    assert_eq!(lines(&mut env, READY, DecisionState::Open).len(), 1, "his Ready line stays");
+}
+
+#[test]
+fn a_confirmed_handover_merges_only_that_pr_whatever_comes_after() {
     let mut env = Env::new("merge-handover");
     env.start_session("s1");
     let w = env.work("Invoices");
     ready_pr(&mut env, &w);
     sync(&mut env, &w, Pull { url: OTHER, ..Pull::default() });
 
-    let unrelayed =
-        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, false, "merge it"));
-    assert_eq!(unrelayed.unwrap_err().code, ErrorCode::Refused, "an agent's own word hands nothing over");
-    env.as_(&session("s1"), |tx, ctx| ops::merge::hand_over(tx, ctx, PR, true, "owner in chat 14:02: merge it"));
+    let words = handover_words(&mut env, &session("s1"), PR);
+    assert_eq!(words, "Let s1 merge app#560 when its checks pass", "who asks and which PR");
+    let p = confirmed(words);
+    env.as_(&session("s1"), |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "owner in chat 14:02: merge it", Some(&p)));
+    let q = EventQuery { kinds: vec!["pr.handed_over".into()], ..Default::default() };
+    let fact = env.db.read(|r| r.events(&q)).unwrap().remove(0);
+    assert_eq!(fact.actor_id, "owner", "his confirmed act, not the agent's");
 
     assert!(check_as(&mut env, &session("s1"), PR).ok, "that PR merges by its agent");
     assert!(check_as(&mut env, &session("s1"), OTHER).refused.is_some(), "the other stays the owner's");
@@ -286,9 +319,10 @@ fn someone_elses_pr_is_refused_in_both_modes() {
             assert!(!c.ok && c.refused.as_deref().is_some_and(|r| r.contains("read-only here")), "{c:?}");
         }
     }
+    let p = confirmed(handover_words(&mut env, &session("s1"), PR));
     let handed =
-        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, true, "owner: merge it"));
-    assert_eq!(handed.unwrap_err().code, ErrorCode::Refused);
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "merge it", Some(&p)));
+    assert_eq!(handed.unwrap_err().code, ErrorCode::Refused, "his confirmation never makes another's PR his");
     assert!(lines(&mut env, READY, DecisionState::Open).is_empty());
 }
 
@@ -358,13 +392,33 @@ fn customer_ui_waits_for_the_owners_look_only_when_an_agent_merges() {
     let c = check_as(&mut env, &session("s1"), PR);
     assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("UI customers see")));
 
-    let quiet = ops::decide::How::default();
+    let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: looks good".into()), head: None };
     let own = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
-        ops::decide::answer_with(tx, ctx, &look.id, "Looks good", &quiet)
+        ops::decide::answer_with(tx, ctx, &look.id, "Looks good", &relayed)
     });
-    assert_eq!(own.unwrap_err().code, ErrorCode::Refused, "the look is the owner's");
+    assert_eq!(own.unwrap_err().code, ErrorCode::Refused, "relayed words alone never pass the look");
+    assert_eq!(env.db_decision(&look.id).state, DecisionState::Open);
+    let words = {
+        let (cfg, now, d) = (env.cfg.clone(), env.now(), env.db_decision(&look.id));
+        env.db.read(|r| ops::merge::look_prompt(r, &session("s1").resolve(r, &cfg, now, Source::Cli)?, &d)).unwrap()
+    };
+    let p = confirmed(words);
+    env.as_(&session("s1"), |tx, ctx| ops::merge::answer_look(tx, ctx, &look.id, "Looks good", &p)).unwrap();
+    assert!(check_as(&mut env, &session("s1"), PR).ok, "his confirmed look passes it once, for any head");
+}
+
+#[test]
+fn the_owners_own_look_on_the_board_or_terminal_counts_without_a_proof_prompt() {
+    let mut env = Env::new("merge-ui-look-owner");
+    env.start_session("s1");
+    let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    agents_merge(&mut env, "app");
+    sync(&mut env, &w, Pull { files: &["web/src/Pricing.svelte"], ..Pull::default() });
+    evidence(&mut env, &w, HEAD, &[]);
+    evidence(&mut env, &w, HEAD, &["ui_rubric"]);
+    let look = lines(&mut env, LOOK, DecisionState::Open).remove(0);
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &look.id, "Looks good"));
-    assert!(check_as(&mut env, &session("s1"), PR).ok, "his look passes it once, for any head");
+    assert!(check_as(&mut env, &session("s1"), PR).ok);
 }
 
 #[test]
@@ -390,4 +444,27 @@ fn an_agent_changes_who_merges_only_with_the_owners_proof_of_those_words() {
     cfg.settings.insert(key.into(), "*".into());
     let v = env.db.read(|r| ops::settings::get(r, &cfg, key)).unwrap();
     assert_eq!(v, "app", "a config file never sets it");
+}
+
+/// The owner is never shown words that don't say who asks: an unknown session gets no prompt at all.
+#[test]
+fn a_handover_prompt_names_who_asks_or_is_not_shown() {
+    let mut env = Env::new("merge-handover-words");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    ready_pr(&mut env, &w);
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let unknown = env.db.read(|r| {
+        let ctx = session("ghost").resolve(r, &cfg, now, Source::Cli)?;
+        ops::merge::handover_prompt(r, &ctx, PR)
+    });
+    let err = unknown.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused);
+    assert!(err.message.contains("can't tell which session asks"), "{}", err.message);
+    let missing = env.db.read(|r| {
+        let ctx = session("s1").resolve(r, &cfg, now, Source::Cli)?;
+        ops::merge::handover_prompt(r, &ctx, "https://github.com/acme/acme-app/pull/999")
+    });
+    assert!(missing.is_err(), "no PR, no words");
+    assert_eq!(handover_words(&mut env, &human(), PR), "Let the agent that owns app#560 merge it when its checks pass");
 }

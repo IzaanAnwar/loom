@@ -5,6 +5,7 @@ use clap::{Subcommand, ValueEnum};
 use crate::cli::app::{App, Out};
 use crate::cli::hook;
 use crate::domain::model::{PrState, Source};
+use crate::domain::ops::{merge, proven};
 use crate::error::{Error, Result};
 use crate::gh::SyncedPr;
 use crate::store::PrQuery;
@@ -27,7 +28,8 @@ pub enum PrCmd {
     },
     /// Merge a PR once it is ready (its checks pass on a head that has the current base) and you may merge it:
     /// runs loom's merge-when-green.sh with the PR's repo and number, from any folder. Its flags go after `--`.
-    /// `--relayed --context` records the owner's "merge it" for this one PR first: its agent merges it once ready.
+    /// `--relayed --context` records the owner's "merge it" for this one PR first, once he confirms it with his
+    /// system check: its agent merges it once ready.
     #[command(after_help = "Examples:
   loom pr merge app#41
   loom pr merge app#41 --relayed --context \"owner in chat, 14:02: merge it\"
@@ -112,7 +114,17 @@ fn merge(app: &mut App, pr: &str, handover: Option<&str>, args: &[String]) -> Re
         if app.read(|r, _| r.pr(&url))?.is_none() {
             crate::cli::sync::sync_pr(app, &url)?;
         }
-        app.write(Source::Cli, |tx, ctx| crate::domain::ops::merge::hand_over(tx, ctx, &url, true, words))?;
+        // The owner confirms with his system check, which shows loom's words for this PR; relayed words alone never do.
+        let (prompt, human) =
+            app.read(|r, ctx| Ok((merge::handover_prompt(r, ctx, &url)?, ctx.is_human())))?;
+        let proven = match human {
+            true => {
+                crate::owner::prove_act(&prompt)?;
+                None
+            }
+            false => Some(proven::Proven::by(prompt, None, &crate::owner::prove_fresh)?),
+        };
+        app.write(Source::Cli, |tx, ctx| merge::hand_over(tx, ctx, &url, words, proven.as_ref()))?;
         eprintln!("Recorded the owner's word: {url} merges once ready.");
     }
     let (owner, name, n) = crate::gh::parse_pr_url(&url)?;

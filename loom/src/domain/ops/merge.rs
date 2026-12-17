@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::council::{self, CheckKind, Mark, Verdict, When};
-use super::{Ctx, emit};
+use super::proven::Proven;
+use super::{Ctx, Outcome, emit};
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::input::DecisionAsk;
@@ -70,15 +71,42 @@ pub fn handover(r: &dyn Reader, url: &str) -> Result<Option<Event>> {
     Ok(r.events(&q)?.into_iter().next())
 }
 
-/// Records the owner's "merge it" for the PR at `url`: its agent merges it once ready, whatever new commits come.
-/// An agent records it only relaying his words with where he said them.
-pub fn hand_over(tx: &mut dyn Tx, ctx: &Ctx, url: &str, relayed: bool, context: &str) -> Result<Option<Event>> {
-    let context = context.trim();
-    if !ctx.is_human() && (!relayed || context.is_empty()) {
-        return Err(Error::refused(
-            "only the owner hands a PR over: relay his words with where he said them (`--relayed --context \"...\"`)",
-        ));
+/// loom's words for the owner's proof of a handover, naming who asks and which PR: "Let Kaze merge app#41 when its
+/// checks pass". Refused when loom can't tell which session asks: the owner is never shown words that don't say.
+pub fn handover_prompt(r: &dyn Reader, ctx: &Ctx, url: &str) -> Result<String> {
+    let pr = r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?;
+    let label = super::proof::label(ctx.cfg, &pr);
+    if ctx.is_human() {
+        return Ok(format!("Let the agent that owns {label} merge it when its checks pass"));
     }
+    let known = match ctx.session_id.as_deref() {
+        Some(sid) => r.session(sid)?.is_some(),
+        None => false,
+    };
+    let who = match (known, super::msg::me(r, ctx)?) {
+        (true, Some(m)) => super::msg::handle(r, &m)?,
+        _ => String::new(),
+    };
+    if who.trim().is_empty() {
+        return Err(Error::refused(format!(
+            "loom can't tell which session asks to merge {label}, so it shows the owner nothing to confirm: run it \
+             from a session loom knows (`loom room who`)"
+        )));
+    }
+    Ok(format!("Let {who} merge {label} when its checks pass"))
+}
+
+/// Records the owner's "merge it" for the PR at `url`: its agent merges it once ready, whatever new commits come.
+/// An agent's handover counts only with the owner's proof of `handover_prompt` (`proven`), recorded as his act; his
+/// words (`context`) go with it.
+pub fn hand_over(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    url: &str,
+    context: &str,
+    proven: Option<&Proven>,
+) -> Result<Option<Event>> {
+    let context = context.trim();
     if context.chars().count() > CONTEXT_CHARS {
         return Err(Error::usage(format!("--context is at most {CONTEXT_CHARS} characters")));
     }
@@ -87,11 +115,33 @@ pub fn hand_over(tx: &mut dyn Tx, ctx: &Ctx, url: &str, relayed: bool, context: 
         return Err(Error::refused(format!("{url} is {}: nothing to hand over", pr.state)));
     }
     refuse_others(ctx.cfg, &pr)?;
-    let ev = ctx.event(ty::PR_HANDED_OVER).work(pr.work_id.as_deref()).subject(url.to_string());
-    let ev = ev.dedupe(format!("{}:{url}", ty::PR_HANDED_OVER)).data(json!({"context": context, "relayed": relayed}));
-    let recorded = emit(tx, ctx, ev)?;
+    let owner = owner_proved(ctx, proven, &handover_prompt(&*tx, ctx, url)?)?;
+    let ev = owner.event(ty::PR_HANDED_OVER).work(pr.work_id.as_deref()).subject(url.to_string());
+    let data = json!({"context": context, "proof": proven.map(Proven::prompt)});
+    let recorded = emit(tx, &owner, ev.dedupe(format!("{}:{url}", ty::PR_HANDED_OVER)).data(data))?;
     settle(tx, ctx, url)?;
     Ok(recorded)
+}
+
+/// The owner's context for an act he confirmed: the owner himself, or an agent's command with his proof of
+/// `words`. Relayed words alone never stand in for him.
+fn owner_proved<'a>(ctx: &Ctx<'a>, proven: Option<&Proven>, words: &str) -> Result<Ctx<'a>> {
+    if ctx.is_human() {
+        return Ok(ctx.clone());
+    }
+    match proven {
+        Some(p) if p.prompt() == words => {
+            Ok(Ctx { actor: super::self_actor(ctx.cfg), grant: None, on_behalf_of: None, ..ctx.clone() })
+        }
+        Some(p) => Err(Error::refused(format!(
+            "the owner confirmed \"{}\", not \"{words}\": nothing was recorded",
+            p.prompt()
+        ))),
+        None => Err(Error::refused(format!(
+            "only the owner's own confirmation counts here, never relayed words alone: run the command where he can \
+             confirm \"{words}\" with his system check, or he does it on the board"
+        ))),
+    }
 }
 
 /// Someone else's PR is theirs to merge, in every mode.
@@ -110,21 +160,63 @@ fn refuse_others(cfg: &Config, pr: &Pr) -> Result<()> {
 /// his words with where he said them.
 pub fn looked(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
     let yes = |d: &Decision| {
-        let owners = d.answer_from.as_ref().is_some_and(|f| match f.via {
-            AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt => true,
-            AnswerVia::Session => f.relayed && f.context.as_deref().is_some_and(|c| !c.trim().is_empty()),
-            _ => false,
-        });
+        let owners = d
+            .answer_from
+            .as_ref()
+            .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt));
         let approves = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
         matches!(d.state, DecisionState::Answered | DecisionState::Done) && owners && approves
     };
     Ok(lines(r, &pr.url, LOOK, &[DecisionState::Answered, DecisionState::Done])?.into_iter().find(yes).map(|d| d.id))
 }
 
-/// The look is the owner's: an agent answers it only relaying his words with where he said them.
-pub fn guard_look(ctx: &Ctx, d: &Decision, relayed: bool, context: Option<&str>) -> Result<()> {
-    let said = relayed && context.is_some_and(|c| !c.trim().is_empty());
-    if ctx.actor.kind != ActorKind::Agent || d.gate_for.is_some() || !d.what.starts_with(LOOK) || said {
+fn is_look(d: &Decision) -> bool {
+    d.gate_for.is_none() && d.what.starts_with(LOOK)
+}
+
+/// An agent's yes to the owner's look, which counts only with his proof (`answer_look`).
+pub fn look_needs_proof(ctx: &Ctx, d: &Decision, answer: &str) -> bool {
+    ctx.actor.kind == ActorKind::Agent && is_look(d) && super::decide::gate_approves(d.kind, &d.options, answer)
+}
+
+/// loom's words for the owner's proof of his look, from the PR and the asking session.
+pub fn look_prompt(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<String> {
+    let url = super::gate::pr_of(&d.unblocks).ok_or_else(|| Error::usage(format!("{} names no PR", d.id)))?;
+    Ok(format!("It looks good: {}", handover_prompt(r, ctx, url)?))
+}
+
+/// The owner's look, answered at an agent's command with his proof of `look_prompt`: recorded as his own answer.
+pub fn answer_look(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, proven: &Proven) -> Result<Outcome<Decision>> {
+    let d = super::need_decision(&*tx, id)?;
+    if !is_look(&d) {
+        return Err(Error::usage(format!("{id} is not the owner's look at a PR")));
+    }
+    let owner = owner_proved(ctx, Some(proven), &look_prompt(&*tx, ctx, &d)?)?;
+    let how = super::decide::How {
+        relayed: false,
+        context: Some(format!("the owner's proof at an agent's command: {}", proven.prompt())),
+        head: None,
+    };
+    super::decide::answer_with(tx, &owner, id, answer, &how)
+}
+
+/// The look is the owner's. An agent's yes counts only with his proof (`answer_look`); any other answer it records
+/// relays his words with where he said them.
+pub fn guard_look(ctx: &Ctx, d: &Decision, answer: &str, relayed: bool, context: Option<&str>) -> Result<()> {
+    if ctx.actor.kind != ActorKind::Agent || !is_look(d) {
+        return Ok(());
+    }
+    if look_needs_proof(ctx, d, answer) {
+        return Err(Error::refused(format!(
+            "{} is the owner's look: an agent's yes counts only with his own confirmation, never relayed words. Run \
+             `loom decide answer {} \"{}\"` (no --relayed) where he can confirm it with his system check, or he answers on \
+             the board",
+            d.id,
+            d.id,
+            answer.trim()
+        )));
+    }
+    if relayed && context.is_some_and(|c| !c.trim().is_empty()) {
         return Ok(());
     }
     Err(Error::refused(format!(
@@ -189,7 +281,8 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr) -> Result<std::result::Result<R
         let label = super::proof::label(ctx.cfg, pr);
         return Ok(Err(format!(
             "the owner merges {label} ({AGENT_REPOS}): once ready it waits on Needs you as \"{READY}{label}\". If he \
-             said to merge it, record his words: `loom pr merge {label} --relayed --context \"<his words, where>\"`"
+             said to merge it: `loom pr merge {label} --relayed --context \"<his words, where>\"`, which he confirms \
+             with his system check"
         )));
     }
     let as_merger = if ctx.is_human() { Merger::Owner } else { Merger::Agent };
