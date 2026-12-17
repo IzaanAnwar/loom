@@ -12,6 +12,7 @@ struct SidebarView: View {
                         Label(page.title, systemImage: page.symbol)
                             .badge(badge(for: page))
                             .help("\(page.title) (⌘\(String(page.shortcut.character)))")
+                            .tag(page)
                     }
                 }
             }
