@@ -168,7 +168,7 @@ impl LaptopKey {
     /// This laptop's key for the database `db`, from `store` (`App::secret_store`): made there the first time.
     /// Without a store (a test database) it is in `team.key` next to `db`. Where the store can't be used it is in that
     /// file too, with a warning, unless `mark` says the key is in the store: then the store is needed and this laptop
-    /// never makes a second key. A new key is marked under the secrets lock before it is put, and the
+    /// never makes a second key. A new key is marked under its lock before it is put, and the
     /// mark is read again after the store answered, so a process that waited on the lock while another made the key
     /// sees its mark.
     pub fn load_or_create(store: Option<&dyn Store>, db: &Path, mark: &mut dyn KeyMark) -> Result<LaptopKey> {
@@ -437,7 +437,7 @@ mod tests {
     }
 
     /// A process that finds the store unusable decides from the mark as it is after the store answered, never from a
-    /// value read before it waited on the secrets lock: another process that made the key while it waited marked it,
+    /// value read before it waited on the key's lock: another process that made the key while it waited marked it,
     /// so it refuses instead of making a second key in a file.
     #[test]
     fn a_key_marked_while_waiting_on_the_lock_is_never_made_again_in_a_file() {

@@ -25,9 +25,6 @@ use crate::error::{Error, Result};
 
 pub const SERVICE: &str = "loom";
 pub use system::UNAVAILABLE;
-/// Held while a secret is read, moved or made, so two first uses never make or keep two different values.
-const LOCK_FILE: &str = "secrets.lock";
-
 /// `Err(None)`: the store can't be used here; `Err(Some(e))`: it failed.
 pub type Reply<T> = std::result::Result<T, Option<Error>>;
 
@@ -236,6 +233,13 @@ pub fn forget(s: &Secret) {
     }
 }
 
+/// Drops this process's copy and any refusal it remembers, as a process that starts now would have neither.
+#[cfg(test)]
+pub fn start_over(s: &Secret) {
+    forget(s);
+    refusals().lock().unwrap().remove(&s.account);
+}
+
 fn remembered(s: &Secret) -> Option<String> {
     let values = read_once().lock().ok()?;
     values.get(&s.account).filter(|(under, _)| *under == s.under).map(|(_, value)| value.clone())
@@ -251,7 +255,7 @@ fn known(s: &Secret) -> Result<Option<String>> {
     refused(s).map_or(Ok(None), Err)
 }
 
-/// The secret as this process knows it, else as `ask` gets it from the store under the secrets lock. A thread that
+/// The secret as this process knows it, else as `ask` gets it from the store under its lock. A thread that
 /// waited for the lock while another one asked takes that answer, so the person is asked once however many threads
 /// want the secret.
 fn ask_once(s: &Secret, ask: impl FnOnce() -> Result<Held>) -> Result<Held> {
@@ -277,7 +281,7 @@ pub fn load(store: &dyn Store, s: &Secret) -> Result<Held> {
 }
 
 /// The secret, or a new one from `make` put in the store; `None` when the store can't be used. `make` runs under
-/// the secrets lock, before the new value is put, so what it records lands before any other process can see the
+/// the secret's lock, before the new value is put, so what it records lands before any other process can see the
 /// new value.
 pub fn load_or_create(store: &dyn Store, s: &Secret, make: impl FnOnce() -> Result<String>) -> Result<Option<String>> {
     let held = ask_once(s, || match load_unlocked(store, s)? {
@@ -370,8 +374,12 @@ fn put(store: &dyn Store, s: &Secret, value: &str) -> Result<Held> {
     }
 }
 
+/// Runs `f` holding this secret's own lock, so two first uses never make or keep two different values. Each secret has
+/// its own: a prompt the person hasn't answered for one never holds up another.
 fn locked<T>(s: &Secret, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    let path = s.file.with_file_name(LOCK_FILE);
+    let mut name = s.file.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let path = s.file.with_file_name(name);
     let lock = crate::sys::open_private(OpenOptions::new().write(true).create(true).truncate(false), &path)?;
     lock.lock()?;
     f()
@@ -841,8 +849,49 @@ mod tests {
         }
     }
 
+    /// A prompt the person hasn't answered for one secret holds up that secret only: the board token is read while the
+    /// link's team key waits (`loom ui` beside a running `loom serve`).
+    #[test]
+    fn a_prompt_for_one_secret_holds_up_no_other() {
+        use std::sync::mpsc::{Receiver, Sender, channel};
+
+        /// The team key's read waits for the person; every other secret is there at once.
+        struct Asks(Sender<()>, Mutex<Receiver<()>>);
+        impl Store for Asks {
+            fn read(&self, account: &str) -> Reply<Option<String>> {
+                if account.ends_with("#team.key") {
+                    self.0.send(()).unwrap();
+                    let _ = self.1.lock().unwrap().recv();
+                }
+                Ok(Some("ab".repeat(32)))
+            }
+            fn write(&self, _: &str, _: &str, _: &str) -> Reply<()> {
+                unreachable!("nothing is written")
+            }
+            fn delete(&self, _: &str) -> Reply<bool> {
+                unreachable!("nothing is deleted")
+            }
+        }
+
+        let dir = scratch("own-locks");
+        let db = dir.join("loom.db");
+        let (asked, was_asked) = channel();
+        let (person, answer) = channel();
+        let store = Asks(asked, Mutex::new(answer));
+        let (got, read) = channel();
+        std::thread::scope(|threads| {
+            threads.spawn(|| load(&store, &Secret::new(&db, "team.key", "the team key", hex)).unwrap());
+            was_asked.recv().unwrap();
+            threads.spawn(|| got.send(load(&store, &Secret::board(&db, "serve.token", "the board's token", hex)).unwrap()));
+            let board = read.recv_timeout(std::time::Duration::from_secs(10));
+            person.send(()).unwrap();
+            assert_eq!(board.expect("the board token waits for no other secret"), Held::Value("ab".repeat(32)));
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// The person answered Deny on macOS's prompt. The refusal stands for this process and secret: later uses
-    /// answer it at once and never ask the store again (no prompt every pass, no secrets.lock held behind one), and
+    /// answer it at once and never ask the store again (no prompt every pass, no lock held behind one), and
     /// nothing is made in its place. A new link (another `under`) asks once more.
     #[test]
     fn a_refused_read_is_asked_once_not_on_every_pass() {

@@ -1496,7 +1496,7 @@ mod token_tests {
 
     /// The person answered Deny to macOS's prompt for the hub token. The desktop's link loop and every other
     /// use in this process get that refusal back without asking again, so no prompt comes back every 500 ms and no
-    /// command waits on secrets.lock behind one; the refusal says what to do.
+    /// command waits on the token's lock behind one; the refusal says what to do.
     #[test]
     fn a_denied_hub_token_is_asked_for_once() {
         let dir = secret("denied").file.parent().unwrap().to_path_buf();
