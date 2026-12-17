@@ -56,7 +56,7 @@ pub struct ConfigDir {
     pub version: Option<String>,
     /// An older name of the plugin (`[plugin] legacy`) still installed there.
     pub legacy: Option<String>,
-    /// Older than this binary's plugin, or only under an older name.
+    /// Older than this binary's plugin, only under an older name, or (Codex) from another source than Claude's.
     pub stale: bool,
     /// The runtime the dir belongs to, by its process name (`claude`, `codex`).
     pub runtime: &'static str,
@@ -132,7 +132,8 @@ pub fn status(legacy: &[String]) -> Vec<ConfigDir> {
         .collect();
     dirs.extend(codex_home().map(|h| {
         let version = codex_installed(&h);
-        let stale = version.as_deref().is_some_and(|v| older(v, &want));
+        let moved = || claude_source().zip(codex_source(&h)).is_some_and(|(want, have)| !same_source(&have, &want));
+        let stale = version.as_deref().is_some_and(|v| older(v, &want) || moved());
         ConfigDir { dir: h.display().to_string(), version, legacy: None, stale, runtime: runtime::CODEX.process }
     }));
     dirs
@@ -147,6 +148,23 @@ fn marketplace_source(dir: &Path, marketplace: &str) -> Option<String> {
         "directory" => field("path"),
         _ => field("url"),
     }
+}
+
+/// Where the Claude config dirs have the marketplace from.
+fn claude_source() -> Option<String> {
+    config_dirs().iter().find_map(|d| marketplace_source(d, &marketplace()))
+}
+
+/// Where Codex has the marketplace from, as its config records it.
+fn codex_source(home: &Path) -> Option<String> {
+    let config: toml::Value = toml::from_str(&std::fs::read_to_string(home.join("config.toml")).ok()?).ok()?;
+    config.get("marketplaces")?.get(marketplace())?.get("source")?.as_str().map(str::to_string)
+}
+
+/// Claude names a GitHub repo `owner/repo`; Codex may keep its URL.
+fn same_source(a: &str, b: &str) -> bool {
+    let plain = |s: &str| s.trim_start_matches("https://github.com/").trim_end_matches(".git").to_string();
+    plain(a) == plain(b)
 }
 
 fn remove_legacy_hint(key: &str) -> String {
@@ -195,7 +213,10 @@ pub fn run(app: &mut App, cmd: PluginCmd) -> Result<Out> {
                             format!("{}: only under its old name: `loom plugin update`", d.dir)
                         }
                         (None, _) => format!("{}: not installed", d.dir),
-                        (Some(v), true) => format!("{}: {v}, older than {want}: `loom plugin update`", d.dir),
+                        (Some(v), true) if older(v, &want) => {
+                            format!("{}: {v}, older than {want}: `loom plugin update`", d.dir)
+                        }
+                        (Some(v), true) => format!("{}: {v}, from another source than Claude's: `loom plugin update`", d.dir),
                         (Some(v), false) => format!("{}: {v} ✓", d.dir),
                     };
                     match (&d.version, &d.legacy) {
@@ -271,13 +292,21 @@ fn switched_off(dir: &Path, key: &str) -> bool {
 
 /// Codex installs the plugin from the same marketplace the Claude config dirs know (a GitHub repo or a path): the
 /// marketplace is added (a no-op when it is there), refreshed when it is a Git one, and the plugin installed anew.
-/// Codex refuses to add a marketplace it has from another source, so that one is removed first.
+/// Codex refuses to add a marketplace it has from another source, so that one is removed first, and put back when the
+/// new one can't be added.
 /// Codex runs a new or changed plugin's hooks only once they are trusted in it (`/hooks`).
 fn update_codex(home: &Path, plugin: &str) -> bool {
-    let Some(src) = config_dirs().iter().find_map(|d| marketplace_source(d, &marketplace())) else { return false };
+    let Some(src) = claude_source() else { return false };
     let codex = |args: &[&str]| cli(runtime::CODEX.process, home, args);
-    let add = || codex(&["plugin", "marketplace", "add", &src]);
-    if !add() && !(codex(&["plugin", "marketplace", "remove", &marketplace()]) && add()) {
+    let add = |src: &str| codex(&["plugin", "marketplace", "add", src]);
+    let old = codex_source(home).filter(|have| !same_source(have, &src));
+    if old.is_some() && !codex(&["plugin", "marketplace", "remove", &marketplace()]) {
+        return false;
+    }
+    if !add(&src) {
+        if let Some(old) = &old {
+            add(old);
+        }
         return false;
     }
     codex(&["plugin", "marketplace", "upgrade", &marketplace()]);

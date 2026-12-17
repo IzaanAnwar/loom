@@ -297,45 +297,48 @@ fn agent_db_query_temp_copy_cost() {
 }
 
 /// A plugin update in a home where the old plugin is already switched off and Codex knows the marketplace under
-/// another source: both end up current, and the report says so.
+/// another source: both end up current, whatever version Codex has, and a source Codex can't reach changes nothing.
 #[cfg(unix)]
 #[test]
 fn a_plugin_update_moves_codex_to_the_new_source_and_accepts_an_old_plugin_already_off() {
     use std::os::unix::fs::PermissionsExt as _;
-    let b = Bin::new("plugin-update");
-    let cfg = std::fs::read_to_string(b.dir.join("loom.toml")).unwrap();
-    std::fs::write(b.dir.join("loom.toml"), cfg.replace(r#"legacy = ["acme-engineering@acme-internal"]"#, r#"legacy = ["old@old"]"#)).unwrap();
-    let claude = b.folder(".claude", "0.0.1");
-    let installed = json!({"plugins": {"loom@loom": [{"version": "0.0.1"}], "old@old": [{"version": "0.0.1"}]}});
-    std::fs::write(claude.join("plugins/installed_plugins.json"), installed.to_string()).unwrap();
-    let markets = json!({"loom": {"source": {"source": "directory", "path": "/srv/new"}}});
-    std::fs::write(claude.join("plugins/known_marketplaces.json"), markets.to_string()).unwrap();
-    std::fs::write(claude.join("settings.json"), json!({"enabledPlugins": {"old@old": false}}).to_string()).unwrap();
-    let codex = b.home().join(".codex");
-    let stale = codex.join("plugins/cache/loom/loom/0.0.1/.codex-plugin");
-    std::fs::create_dir_all(&stale).unwrap();
-    std::fs::write(stale.join("plugin.json"), "{}").unwrap();
-    std::fs::write(codex.join("source"), "/srv/old").unwrap();
+    for (name, version, reachable) in [("older", "0.0.1", true), ("same", "99.0.0", true), ("unreachable", "0.0.1", false)] {
+        let b = Bin::new(&format!("plugin-update-{name}"));
+        let cfg = std::fs::read_to_string(b.dir.join("loom.toml")).unwrap();
+        let legacy = cfg.replace(r#"legacy = ["acme-engineering@acme-internal"]"#, r#"legacy = ["old@old"]"#);
+        std::fs::write(b.dir.join("loom.toml"), legacy).unwrap();
+        let claude = b.folder(".claude", "0.0.1");
+        let installed = json!({"plugins": {"loom@loom": [{"version": "0.0.1"}], "old@old": [{"version": "0.0.1"}]}});
+        std::fs::write(claude.join("plugins/installed_plugins.json"), installed.to_string()).unwrap();
+        let markets = json!({"loom": {"source": {"source": "directory", "path": "/srv/new"}}});
+        std::fs::write(claude.join("plugins/known_marketplaces.json"), markets.to_string()).unwrap();
+        std::fs::write(claude.join("settings.json"), json!({"enabledPlugins": {"old@old": false}}).to_string()).unwrap();
+        let codex = b.home().join(".codex");
+        let cached = codex.join(format!("plugins/cache/loom/loom/{version}/.codex-plugin"));
+        std::fs::create_dir_all(&cached).unwrap();
+        std::fs::write(cached.join("plugin.json"), "{}").unwrap();
+        let source = |path: &str| format!("[marketplaces.loom]\nsource = \"{path}\"\n");
+        std::fs::write(codex.join("config.toml"), source("/srv/old")).unwrap();
 
-    // Both refuse what the real ones refuse: switching off a plugin that is off, adding a name from another source.
-    let bin = b.dir.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let fakes = [
-        ("claude", "[ \"$2\" != disable ]"),
-        (
-            "codex",
-            "s=\"$CODEX_HOME/source\"\ncase \"$2 $3\" in\n  \
-             'marketplace add') [ ! -e \"$s\" ] || [ \"$(cat \"$s\")\" = \"$4\" ] || exit 1; printf %s \"$4\" >\"$s\";;\n  \
-             'marketplace remove') rm \"$s\";;\nesac",
-        ),
-    ];
-    for (name, body) in fakes {
-        std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Both refuse what the real ones refuse: switching off a plugin that is off, adding a name from another source.
+        let refused = if reachable { "none" } else { "/srv/new" };
+        let fake_codex = format!(
+            "c=\"$CODEX_HOME/config.toml\"\ncase \"$2 $3\" in\n  \
+             'marketplace add') [ \"$4\" != {refused} ] || exit 1; [ ! -e \"$c\" ] || grep -q \"\\\"$4\\\"\" \"$c\" || exit 1\n    \
+             printf '[marketplaces.loom]\\nsource = \"%s\"\\n' \"$4\" >\"$c\";;\n  \
+             'marketplace remove') rm \"$c\";;\nesac"
+        );
+        let bin = b.dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (tool, body) in [("claude", "[ \"$2\" != disable ]"), ("codex", fake_codex.as_str())] {
+            std::fs::write(bin.join(tool), format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(bin.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let out = b.cmd(&["plugin", "update"]).env("PATH", path).env_remove("CODEX_HOME").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let (report, now) = if reachable { ("updated; in Codex", "/srv/new") } else { ("update failed", "/srv/old") };
+        assert!(said.contains("loom@loom installed") && said.contains(report), "{name}: {said}");
+        assert_eq!(std::fs::read_to_string(codex.join("config.toml")).unwrap(), source(now), "{name}");
     }
-    let path = format!("{}:/usr/bin:/bin", bin.display());
-    let out = b.cmd(&["plugin", "update"]).env("PATH", path).env_remove("CODEX_HOME").output().unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains("loom@loom installed") && said.contains("updated; in Codex"), "{said}");
-    assert_eq!(std::fs::read_to_string(codex.join("source")).unwrap(), "/srv/new");
 }
