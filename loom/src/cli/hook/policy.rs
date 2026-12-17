@@ -8,9 +8,10 @@ const PR_WRITES: &[&str] = &["comment", "review", "close", "edit", "reopen", "re
 const ISSUE_WRITES: &[&str] = &["comment", "close", "edit", "reopen"];
 const VAR_SETTERS: &[&str] = &["export", "unset", "declare", "typeset", "readonly", "local"];
 const LOOM_VAR: &str = "LOOM_";
-/// `loom serve`'s default port (WI-3); with the token in the data directory it lets a command act as the owner.
-/// The Keychain item's service (WI-3's `server::token::SERVICE`); its account is the database path.
-const KEYCHAIN_SERVICE: &str = "loom";
+/// The service of every item of loom's own secrets (`system_store::SERVICE`); each account starts with the
+/// database path.
+const KEYCHAIN_SERVICE: &str = crate::system_store::SERVICE;
+/// `loom serve`'s default port (WI-3): the board acts as the owner.
 const SERVE_PORT: &str = "7878";
 const LOOPBACK: &[&str] = &["localhost", "::1", "0.0.0.0"];
 const NET_TOOLS: &[&str] =
@@ -38,7 +39,7 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     }
     if simples.iter().any(|s| reads_the_keychain_item(&s.words)) {
         return Some(
-            "That reads the Keychain or the Secret Service, where loom keeps the board's token (the board acts as \
+            "That reads the Keychain or the Secret Service, where loom keeps its secrets (the board's token acts as \
              the owner). Agents act through `loom` commands; the owner answers on the board."
                 .to_string(),
         );
@@ -207,11 +208,13 @@ fn loom_env_write(simples: &[Simple]) -> Option<String> {
     None
 }
 
-pub const DATA_DIR_DENIED: &str = "That reaches loom's data directory, where the board's token lives (the board acts \
-     as the owner), or loom's user config directory, which sets who the owner is. Agents act through `loom` \
-     commands: `loom db query \"select ...\"` reads loom.db, `loom db backup <file>` copies it, `loom config show` \
-     reads the config (`loom config path` names it and every loom database), `loom doctor` checks the setup, and the \
-     owner edits it.";
+pub const DATA_DIR_DENIED: &str = "That reaches loom's data directory, or its user config directory, which sets who \
+     the owner is. This check is a tripwire that steers agents to loom's own commands, not a security boundary: \
+     loom's secrets live in the system's credential store. Agents act through `loom` commands: `loom db query \
+     \"select ...\"` reads loom.db, `loom db backup <file>` copies it, `loom config show` reads the config (`loom \
+     config path` names it and every loom database), `loom doctor` checks the setup, and the owner edits it. On \
+     Windows a drive-relative path on another drive (`C:x` from D:) counts as reaching them when that drive holds \
+     them: the hook can't know that drive's own working directory.";
 
 /// Whether a file tool call (Read, Grep, Glob, Write, Edit, the notebook tools) reaches a guarded directory: the file
 /// or directory it names, and a Glob pattern or Grep glob taken from that directory (or `cwd`).
@@ -1115,6 +1118,7 @@ mod tests {
         ] {
             assert_eq!(deny(&c, cmd, &Fixed(None)).as_deref(), Some(DATA_DIR_DENIED), "{cmd}");
         }
+        assert!(DATA_DIR_DENIED.contains("tripwire") && DATA_DIR_DENIED.contains("not a security boundary"));
         for cmd in [
             "grep -rn serve.token loom/src",
             "git commit -m \"web: read serve.token once\"",

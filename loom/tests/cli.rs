@@ -1560,3 +1560,28 @@ fn a_codex_session_joins_the_room_gets_mail_mid_turn_and_acts_as_itself() {
     let codex = who["members"].as_array().unwrap().iter().find(|m| m["session_id"] == thread).unwrap().clone();
     assert_eq!(codex["status"], "idle", "{codex}");
 }
+
+#[test]
+fn evidence_shows_the_revision_and_work_list_filters_by_accountable() {
+    let cli = Cli::new("evidence-revision-and-accountable");
+    let id = cli.work("First change", "medium");
+    let other = cli.work("Second change", "medium");
+    // A new item is accountable to the configured self person ("owner") by default; give the second one to someone else.
+    cli.ok(T0, &["work", "edit", &other, "--accountable", "ana"]);
+    let cards = cli.ok(T0, &["work", "list", "--accountable", "owner"]);
+    assert_eq!(cards.as_array().unwrap().len(), 1);
+    assert!(cards.to_string().contains(&id));
+    let theirs = cli.ok(T0, &["work", "list", "--accountable", "ana"]);
+    assert_eq!(theirs.as_array().unwrap().len(), 1);
+    assert!(theirs.to_string().contains(&other));
+
+    let sha = "3f9a2c1";
+    let evidence = cli.ok(T0, &["evidence", "add", "--work", &id, "--kind", "review", "--revision", sha]);
+    let evidence_id = evidence["id"].as_str().unwrap();
+    let shown = cli.run(T0, &["evidence", "show", evidence_id]);
+    assert!(shown.status.success());
+    assert!(String::from_utf8_lossy(&shown.stdout).contains(&format!("Revision: {sha}")));
+    let listed = cli.run(T0, &["evidence", "list", "--work", &id]);
+    assert!(listed.status.success());
+    assert!(String::from_utf8_lossy(&listed.stdout).contains(sha));
+}

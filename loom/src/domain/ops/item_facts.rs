@@ -214,10 +214,8 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
         .map(|x| DeployRow { revision: x.revision, reference: x.reference, ok: x.ok, at: x.created_at })
         .collect();
     let verified = crate::domain::project::checked_releases(r, i64::MAX - 1)?;
-    let releases: Vec<ReleaseRow> = r
-        .events(&EventQuery { kinds: vec![ty::RELEASE_RECORDED.into(), ty::RELEASE_AMENDED.into()], ..Default::default() })?
+    let releases: Vec<ReleaseRow> = crate::domain::project::releases_naming(r, id)?
         .into_iter()
-        .filter(|e| e.data.get("work_ids").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|x| x == id)))
         .map(|e| {
             let rel = e.subject.clone().unwrap_or_default();
             ReleaseRow { checked: verified.contains(&rel), id: rel, tags: e.data.get("tags").cloned().unwrap_or_default(), at: e.ts }

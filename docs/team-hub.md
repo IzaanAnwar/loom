@@ -86,7 +86,7 @@ areas = ["internal"]
 3. **Link the laptop:**
 
    ```sh
-   loom link join https://<hub address>     # paste the token, then Enter and Ctrl-D
+   loom link join https://<hub address>     # asks for the token: paste it, then Enter
    loom link sync                           # one pass now; the desktop app and loom's local server sync by themselves
    loom link status                         # the hub, facts queued, the last pass
    ```
@@ -175,8 +175,10 @@ Download once). Switch: `team.files`.
 
 ### How secrets and files are protected
 
-- Each laptop makes an X25519 key pair on its first link (`team.key`, mode 0600, next to loom's database and the
-  laptop token); only the public key goes to the hub, beside the laptop token, with the laptop's switches.
+- Each laptop makes an X25519 key pair on its first link. The private key and the laptop token live in the
+  system's credential store (the macOS Keychain, the Windows Credential Manager or the Linux Secret Service); where
+  there is none, each stays in a 0600 file next to loom's database (`team.key`, `hub.token`) and loom says so. Only
+  the public key goes to the hub, beside the laptop token, with the laptop's switches.
 - The sender seals one copy for every linked laptop of the recipient that takes it, with NaCl's `crypto_box`
   (X25519 + XSalsa20-Poly1305, the `crypto_box` crate), from its own laptop key. The label and file name are
   inside the box too, so the hub can't swap them.

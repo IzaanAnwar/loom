@@ -654,6 +654,72 @@ impl Bin {
     }
 }
 
+/// The hooks keep a resumed subagent's process current: SubagentStart for a run loom already has, and a tool call of
+/// one whose recorded process is gone.
+#[cfg(unix)]
+#[test]
+fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
+    let b = Bin::new("coord-resumed-process", 3);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let mut exited = Command::new("true").spawn().unwrap();
+    let old = exited.id();
+    exited.wait().unwrap();
+    let now = std::process::id();
+    let start = |agent: &str, pid: u32| {
+        b.hook(
+            "subagent-start",
+            json!({"session_id": "s1", "agent_id": agent, "agent_pid": pid, "agent_type": "general-purpose",
+                   "hook_event_name": "SubagentStart"}),
+        )
+    };
+    let state = |agent: &str| {
+        let runs = b.json(&["run", "list"], &[]).1;
+        let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == agent).cloned();
+        run.unwrap()["exec_state"].as_str().unwrap().to_string()
+    };
+    let tracked = |agent: &str| {
+        let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+        db.read(|r| r.meta(&format!("run.agent_pid.{}", r.run_by_agent(agent)?.unwrap().id))).unwrap()
+    };
+    start("ag-1", old);
+    start("ag-2", old);
+    assert_eq!((state("ag-1"), state("ag-2")), ("lost".into(), "lost".into()));
+    start("ag-1", now);
+    assert_eq!(tracked("ag-1"), Some(now.to_string()), "SubagentStart of a run loom already has");
+    assert_eq!(state("ag-1"), "running", "and it is back before any tool call");
+    for agent in ["ag-1", "ag-2"] {
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": "/w", "agent_id": agent, "agent_pid": now, "hook_event_name": "PostToolUse",
+                   "tool_name": "Read", "tool_use_id": format!("t-{agent}"), "tool_input": {}, "tool_response": {}}),
+        );
+        assert_eq!(tracked(agent), Some(now.to_string()), "{agent}");
+        assert_eq!(state(agent), "running", "{agent}");
+    }
+}
+
+/// `loom session name` from a subagent renames only that subagent's handle; it cannot
+/// rename its session with `--session`, an agent with no run is refused, and the session itself still renames.
+#[test]
+fn session_name_routes_to_the_calling_subagent_or_its_session() {
+    let b = Bin::new("session-name-routing", 2);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.subagent("ag-1", "general-purpose");
+    assert_eq!(b.json(&["session", "name", "Parent"], &[("LOOM_SESSION", "s1")]).0, 0);
+    let agent = [("LOOM_SESSION", "s1"), ("LOOM_AGENT", "ag-1")];
+    let (code, out, err) = b.json(&["session", "name", "History"], &agent);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out["handle"], "Parent/History", "{out}");
+    let (code, _, err) = b.json(&["session", "name", "Other", "--session", "s1"], &agent);
+    assert_ne!(code, 0, "a subagent cannot rename its session: {err}");
+    let (code, _, err) = b.json(&["session", "name", "Ghost"], &[("LOOM_SESSION", "s1"), ("LOOM_AGENT", "ag-none")]);
+    assert_ne!(code, 0, "an agent with no run renames nothing: {err}");
+    let who = b.json(&["room", "who"], &[("LOOM_SESSION", "s1")]).1;
+    let handles: Vec<&str> = who["members"].as_array().unwrap().iter().filter_map(|m| m["handle"].as_str()).collect();
+    assert!(handles.contains(&"Parent") && handles.contains(&"Parent/History"), "{who}");
+    assert!(!handles.iter().any(|h| h.starts_with("Other") || h.starts_with("Ghost")), "{who}");
+}
+
 #[test]
 fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
     let b = Bin::new("review-scope", 2);
@@ -1386,7 +1452,7 @@ fn a_resumed_subagent_works_again_and_follows_its_new_item() {
     assert!(moved.is_some());
     env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
     assert_eq!(env.run(&run.id).exec_state, ExecState::Completed, "a lease renewer's heartbeat reopens nothing");
-    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa")));
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa"), None, || None));
     let r = env.run(&run.id);
     assert_eq!((r.exec_state, r.work_id.as_deref()), (ExecState::Running, Some(second.as_str())));
     let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));

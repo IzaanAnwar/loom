@@ -525,7 +525,7 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
         HubCmd::Token(TokenCmd::New { db, person, name }) => {
             let h = SqliteHub::open(&db)?;
             let (row, raw) = issue_token(&h, &person, &name, clock.now())?;
-            Out::new(&json!({"id": row.id, "token": raw}), format!("{raw}\n(shown once; `loom link join` takes it on stdin)"))
+            Out::new(&json!({"id": row.id, "token": raw}), format!("{raw}\n(shown once; `loom link join <hub url>` asks for it)"))
         }
         HubCmd::Token(TokenCmd::List { db, person }) => {
             let rows = SqliteHub::open(&db)?.tokens_of(&person)?;

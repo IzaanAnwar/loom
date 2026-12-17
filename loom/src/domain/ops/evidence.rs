@@ -15,7 +15,8 @@ const E2E_FIELDS: [&str; 6] = ["Revision", "PR", "Image", "Specs", "Result", "Ru
 /// A qa_verified body must be a filled-in templates/verification.md (exit 3 with the reasons);
 /// `ok: false` records verified QA that failed, which sends the item back to in_progress.
 /// The merged PRs on `work_id` that must reach QA (`needs_qa_deploy`) and whose merge commit has no passing
-/// qa_deploy evidence: QA can't be verified on a revision that never reached QA.
+/// qa_deploy evidence: QA can't be verified on a revision that never reached QA. A PR a release took to prod, whose
+/// prod checks passed, is past QA (CER-742).
 fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
     let evidence = r.evidence(work_id)?;
     let mut out = Vec::new();
@@ -27,10 +28,14 @@ fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> 
     for pr in r.prs(&q)? {
         let Some(sha) = pr.merge_sha.as_deref() else { continue };
         if needs_qa_deploy(ctx.cfg, &pr) && !has_qa_deploy(&evidence, sha) && !super::proof::carrier(r, ctx.cfg, &pr)? {
-            out.push(format!("{}#{}", pr.repo.rsplit('/').next().unwrap_or(&pr.repo), pr.number));
+            out.push(pr);
         }
     }
-    Ok(out)
+    if !out.is_empty() {
+        let past = crate::domain::project::past_qa(r, ctx.cfg, &need_work(r, work_id)?)?;
+        out.retain(|pr| !past.contains(&pr.url));
+    }
+    Ok(out.iter().map(|pr| format!("{}#{}", pr.repo.rsplit('/').next().unwrap_or(&pr.repo), pr.number)).collect())
 }
 
 /// Whether a merged `pr` must reach QA before QA verified: its repo deploys to QA (`[deploy.repos]`) and it
@@ -136,7 +141,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
             let undeployed = undeployed_merges(tx, ctx, &input.work_id)?;
             if !undeployed.is_empty() {
                 let msg = format!(
-                    "Done refused: no passing QA deploy yet for {} (loom records it from the deploy workflow on the \
+                    "qa_verified evidence was not stored: no passing QA deploy yet for {} (loom records it from the deploy workflow on the \
                      merge commit; run `loom sync gh` once it has passed)",
                     undeployed.join(", ")
                 );
@@ -245,7 +250,11 @@ pub fn e2e_problems(body_md: &str) -> Vec<String> {
 
 /// The SHA-looking words of a Revision value, lowercased: `abc1234`, `ABC1234`, `` `abc1234` (merge of #12) ``.
 fn sha_words(v: &str) -> Vec<String> {
-    v.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '=' | '(' | ')' | '`' | '"' | '\''))
+    v.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '`' | '"' | '\''))
+        // A path (`/tmp/0123…`, `/tmp/run=3f9a2c1`) is never a revision, however hex its parts look: it is dropped
+        // whole before `key=sha` words are split.
+        .filter(|w| !w.contains('/'))
+        .flat_map(|w| w.split('='))
         .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase())
         .filter(|w| is_sha(w))
         .collect()
@@ -365,7 +374,7 @@ const E2E_TEMPLATE: &str = include_str!("../../../../templates/pre-merge-e2e.md"
 /// A refusal of a templated evidence body that lists the problems and prints the template to fill in.
 fn template_refusal(what: &str, file: &str, template: &str, problems: Vec<String>) -> Error {
     let msg = format!(
-        "{what} refused: {}.\nFill in {file} (every field; a field may run over several lines):\n{template}",
+        "{what} evidence was not stored: {}.\nFill in {file} (every field; a field may run over several lines):\n{template}",
         problems.join("; ")
     );
     Error::refused(msg).with_details(json!({"problems": problems, "template": file}))

@@ -130,7 +130,13 @@ impl PrClone {
         has(&self.dir, sha) && ancestor(&self.dir, sha, &self.head) && !ancestor(&self.dir, sha, &self.base)
     }
 
-    /// A review of `reviewed` still holds on the head: every commit since is a merge that only brought the base in
+    /// Whether both commits have the same tracked content.
+    pub fn same_tree(&self, reviewed: &str) -> bool {
+        let tree = |sha: &str| git(&self.dir, &["rev-parse", "--verify", &format!("{sha}^{{tree}}")]);
+        matches!((tree(reviewed), tree(&self.head)), (Ok(old), Ok(head)) if old == head)
+    }
+
+    /// A review of `reviewed` still holds on the head when the tree is unchanged, or every commit since is a merge that only brought the base in
     /// (no commit of its own after the review), and the head's tree is exactly a clean merge of the base it holds
     /// into the reviewed head (review S2: a patch id ignores whitespace and positions; a tree doesn't). A merge git
     /// can't redo cleanly doesn't carry.
@@ -138,6 +144,9 @@ impl PrClone {
         let d = &self.dir;
         if !has(d, reviewed) || !ancestor(d, reviewed, &self.head) {
             return false;
+        }
+        if self.same_tree(reviewed) {
+            return true;
         }
         let since =
             git(d, &["rev-list", "--no-merges", &self.head, &format!("^{reviewed}"), &format!("^{}", self.base)]);

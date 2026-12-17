@@ -334,9 +334,14 @@ pub fn bind(
     Ok(Some(need_run(tx, &run.id)?))
 }
 
-/// Liveness: updates `last_seen_at`, and revives a lost or stalled run.
+/// Liveness: updates `last_seen_at`, and revives a lost or stalled run. A lock's renewer thread sends it too and can
+/// outlive its agent, so a lost run whose recorded process is gone stays lost; only the agent itself brings it back:
+/// its start (`resumed`) or its own tool call (`heartbeat_from_agent`).
 pub fn heartbeat(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     let r = need_run(tx, id)?;
+    if r.exec_state == ExecState::Lost && dead_agent_process(tx, &r)?.is_some() {
+        return Ok(());
+    }
     tx.touch_run(id, ctx.now)?;
     if let Some(s) = &r.session_id {
         tx.touch_session(s, ctx.now)?;
@@ -350,17 +355,46 @@ pub fn heartbeat(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
 
 /// `heartbeat` from a tool call the agent itself made. CER-447: a subagent its parent resumed with SendMessage after
 /// it completed works again, and its run says so; a renewer thread outliving the agent never reopens it.
-pub fn heartbeat_from_agent(tx: &mut dyn Tx, ctx: &Ctx, id: &str, agent: Option<&str>) -> Result<()> {
-    heartbeat(tx, ctx, id)?;
+///
+/// A session reopened after its runtime exited resumes its subagents under a new process: see `retrack` for `named`
+/// and `host`.
+pub fn heartbeat_from_agent(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    id: &str,
+    agent: Option<&str>,
+    named: Option<u32>,
+    host: impl FnOnce() -> Option<u32>,
+) -> Result<()> {
     let r = need_run(tx, id)?;
-    if r.exec_state == ExecState::Completed
-        && r.kind != RunKind::Session
-        && agent.is_some_and(|a| r.agent_id.as_deref() == Some(a))
-    {
+    let own = agent.is_some_and(|a| r.agent_id.as_deref() == Some(a));
+    if own {
+        retrack(tx, &r, named.filter(is_pid), host)?;
+    }
+    heartbeat(tx, ctx, id)?;
+    if own && r.exec_state == ExecState::Completed && r.kind != RunKind::Session {
         let ev = ctx.event(ty::RUN_REOPENED).session(r.session_id.as_deref()).run(Some(id)).work(r.work_id.as_deref());
         emit(tx, ctx, ev)?;
     }
     Ok(())
+}
+
+/// SubagentStart for a run loom already has: the agent works again, so its run is tracked under the process it runs in
+/// now and revived when it was lost.
+pub fn resumed(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    run: &Run,
+    named: Option<u32>,
+    host: impl FnOnce() -> Option<u32>,
+) -> Result<()> {
+    let named = named.filter(is_pid);
+    if agent_process(tx, run)?.is_some() {
+        retrack(tx, run, named, host)?;
+    } else if let Some(pid) = named.or_else(host) {
+        track_agent_process(tx, run, pid)?;
+    }
+    heartbeat(tx, ctx, &run.id)
 }
 
 /// CER-447: a parent's SendMessage that hands a subagent a new `Work: <PREFIX>-n` line moves its run to that item.
@@ -398,12 +432,52 @@ pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, started: bool, subject: &str)
     need_run(tx, id)
 }
 
-/// Marks live runs with no heartbeat for `runs.lost_after` as lost. Session runs are exempt: an idle session sends
-/// no heartbeat; so is a run with a Bash call in flight (`runs.call_alive`, CER-308).
+fn agent_pid_key(run: &Run) -> String {
+    format!("run.agent_pid.{}", run.id)
+}
+
+fn is_pid(pid: &u32) -> bool {
+    (1..=i32::MAX as u32).contains(pid)
+}
+
+/// Track the agent process, or the runtime process that hosts the subagent.
+pub fn track_agent_process(tx: &mut dyn Tx, run: &Run, pid: u32) -> Result<()> {
+    if run.agent_id.is_none() || !is_pid(&pid) {
+        return Err(Error::usage("a tracked subagent needs a valid process id"));
+    }
+    tx.set_meta(&agent_pid_key(run), &pid.to_string())
+}
+
+/// Keeps the recorded process current from the agent's own hook: the one the runtime names for the agent (`named`)
+/// always replaces it; the runtime hosting the agent (`host`, looked up only then) replaces it only once it is gone,
+/// as that one can outlive the agent. With none found the run goes by its heartbeats alone.
+fn retrack(tx: &mut dyn Tx, run: &Run, named: Option<u32>, host: impl FnOnce() -> Option<u32>) -> Result<()> {
+    if let Some(pid) = named {
+        return if agent_process(tx, run)? == named { Ok(()) } else { track_agent_process(tx, run, pid) };
+    }
+    if dead_agent_process(tx, run)?.is_none() {
+        return Ok(());
+    }
+    match host() {
+        Some(pid) => track_agent_process(tx, run, pid),
+        None => tx.delete_meta(&agent_pid_key(run)),
+    }
+}
+
+fn agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
+    Ok(r.meta(&agent_pid_key(run))?.and_then(|value| value.parse().ok()))
+}
+
+fn dead_agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
+    Ok(agent_process(r, run)?.filter(|pid| !crate::host::alive(*pid)))
+}
+
+/// Marks live runs as lost whose recorded process exited, or with no heartbeat for `runs.lost_after`. Session runs are
+/// exempt: an idle session sends no heartbeat. A run with a Bash call in flight (`runs.call_alive`, CER-308) is exempt
+/// from the second.
 pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     let after = ctx.cfg.lost_after()?;
-    let stale =
-        tx.runs(&RunQuery { states: live_states(), seen_before: Some(ctx.now.minus(after)), ..Default::default() })?;
+    let live = tx.runs(&RunQuery { states: live_states(), ..Default::default() })?;
     let alive_for = ctx.cfg.call_alive()?;
     let calls: Vec<super::call::Call> =
         super::call::in_flight(&*tx, None)?.into_iter().filter(|c| c.at > ctx.now.minus(alive_for)).collect();
@@ -414,8 +488,14 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
         })
     };
     let mut lost = Vec::new();
-    for r in stale.into_iter().filter(|r| r.kind != RunKind::Session && !calling(r)) {
-        let reason = format!("no heartbeat for {}", ctx.cfg.lost_after_label());
+    for r in live.into_iter().filter(|r| r.kind != RunKind::Session) {
+        let reason = match dead_agent_process(tx, &r)? {
+            Some(pid) => format!("agent process {pid} exited"),
+            None if r.last_seen_at < ctx.now.minus(after) && !calling(&r) => {
+                format!("no heartbeat for {}", ctx.cfg.lost_after_label())
+            }
+            None => continue,
+        };
         let ev = ctx.event(ty::RUN_LOST).session(r.session_id.as_deref()).run(Some(&r.id)).work(r.work_id.as_deref());
         emit(tx, ctx, ev.data(json!({"reason": reason, "last_seen_at": r.last_seen_at})))?;
         lost.push(need_run(tx, &r.id)?);

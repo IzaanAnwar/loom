@@ -1064,6 +1064,26 @@ fn a_gated_item_stays_on_accept_and_the_owner_is_told_why() {
     assert!(told.iter().any(|t| t.contains(&format!("{wa} stays on this board")) && t.contains(url)), "{told:?}");
 }
 
+/// CER-847: a confirmed false positive (`--confirm-public`) is for a message that stays on this laptop: a teammate's
+/// laptop checks the text again, so the refusal says to reword it rather than offering the confirmation.
+#[test]
+fn a_guess_to_a_teammate_is_refused_with_a_reword_even_when_confirmed() {
+    let (mut a, _b, _hub) = two_laptops("not-secret");
+    for confirm_public in [false, true] {
+        let p = Post {
+            kind: Kind::Fyi,
+            to: Some("bo".into()),
+            text: "the QA admin's new login is Upd4ted!2025".into(),
+            confirm_public,
+            ..Default::default()
+        };
+        let err = a.try_as(&human(), Source::Cli, |tx, ctx| msg::post(tx, ctx, &p)).unwrap_err();
+        assert_eq!(err.exit, 3);
+        let m = &err.message;
+        assert!(m.contains("teammate's laptop") && !m.contains("send it with"), "confirmed {confirm_public}: {m}");
+    }
+}
+
 #[test]
 fn a_person_can_reach_a_named_session_and_keep_a_shared_item_thread() {
     let (mut a, mut b, hub) = two_laptops("shared-chat");

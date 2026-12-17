@@ -31,3 +31,22 @@ fn an_item_ordered_after_another_waits_until_it_is_out_of_the_way() {
     assert!(!w.blocked && w.blocked_reasons.is_empty(), "--clear: {:?}", w.blocked_reasons);
     assert!(env.db.read(|r| r.deps(&then)).unwrap().is_empty());
 }
+
+#[test]
+fn build_dependencies_do_not_require_a_prod_release() {
+    let mut env = Env::new("build-dependency-rollout");
+    let dependency = env.work("Build shared types");
+    let work = env.work_with(loom::domain::input::WorkCreate {
+        title: "Use shared types".into(),
+        blocked_by: vec![dependency.clone()],
+        body_md: format!("Deploy after: {}", "acme-app#42"),
+        ..Default::default()
+    });
+    let deps = env.as_(&human(), |tx, ctx| {
+        let facts = ops::proof::Facts::read(tx, ctx.cfg)?;
+        let work = tx.work(&work)?.unwrap();
+        ops::proof::deps(tx, ctx.cfg, &facts, &work)
+    });
+    assert_eq!(deps.len(), 1);
+    assert_eq!(deps[0].label, "acme-app#42");
+}

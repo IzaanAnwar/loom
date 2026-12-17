@@ -93,9 +93,14 @@ fn serve(dir: PathBuf, now: &str, env: &[(&str, &str)]) -> Server {
     let mut child = cmd.spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let port = line.split("127.0.0.1:").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).unwrap();
     let token = std::fs::read_to_string(dir.join("serve.token")).unwrap();
-    Server { child, port: port.parse().unwrap(), token, dir }
+    Server { child, port: port_of(&line), token, dir }
+}
+
+/// The port in `loom serve`'s first line.
+fn port_of(line: &str) -> u16 {
+    let port = line.split("127.0.0.1:").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next());
+    port.unwrap().parse().unwrap()
 }
 
 struct Reply {
@@ -166,6 +171,54 @@ fn auth_checks() {
     let login = request(&s, "GET", &path_of(&ui_url(&s.dir, s.port, T0)), &[], "");
     assert_eq!(login.status, 303);
     assert!(login.head.contains(&format!("set-cookie: loom_token={}; path=/; httponly; samesite=strict", s.token)));
+}
+
+/// On a linked laptop the background link reads the hub token when the board starts, and that read can wait on a
+/// person (macOS's Keychain prompt after an upgrade). The board answers meanwhile. A test database keeps the token in
+/// a file: here a named pipe nobody has written to, so the read waits as it would on the prompt.
+#[cfg(unix)]
+#[test]
+fn the_board_answers_while_the_links_secret_waits_on_a_person() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use loom::store::Store;
+    let dir = temp_dir("waiting-secret");
+    let link = loom::link::Linked { url: "http://127.0.0.1:9".into(), person: "acme-ana".into(), prefix: "TEAM".into() };
+    loom::store::Db::open(&dir.join("loom.db")).unwrap().write(|tx| loom::link::set_linked(tx, &link)).unwrap();
+    let fifo = dir.join("hub.token");
+    let path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: mkfifo reads a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+
+    let mut cmd = loom(&dir, T0);
+    // The link runs only with the syncs on: no GitHub sync, and a home with nothing for search to index.
+    let cfg = std::fs::read_to_string(dir.join("loom.toml")).unwrap().replacen("interval = \"2m\"", "interval = \"0s\"", 1);
+    std::fs::write(dir.join("loom.toml"), cfg).unwrap();
+    cmd.args(["serve", "--port", "0"]).env("HOME", &dir).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut s = Server { child, port: 0, token: String::new(), dir };
+
+    // A pipe opens for writing without waiting only once someone is reading it.
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let waiting = loop {
+        match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo) {
+            Ok(writer) => break writer,
+            Err(_) if std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("the link never read its token: {e}"),
+        }
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = stdout.read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    s.port = port_of(&rx.recv_timeout(Duration::from_secs(30)).expect("the board starts while the read waits"));
+    s.token = std::fs::read_to_string(s.dir.join("serve.token")).unwrap();
+    let board = request(&s, "GET", "/api/board", &[("Cookie", &format!("loom_token={}", s.token))], "");
+    assert_eq!(board.status, 200, "{}", board.body);
+    drop(waiting);
 }
 
 #[test]

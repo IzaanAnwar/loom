@@ -2,7 +2,7 @@ use clap::Subcommand;
 
 use crate::cli::app::{App, Out};
 use crate::domain::model::{ClaimHow, ClaimKind, Source};
-use crate::domain::ops::{area, claim, session};
+use crate::domain::ops::{area, claim, names, session};
 use crate::error::{Error, Result};
 
 fn kind_target(what: &str, target: Option<String>) -> Result<(ClaimKind, String)> {
@@ -120,8 +120,21 @@ pub fn run(app: &mut App, cmd: SessionCmd) -> Result<Out> {
             Out::new(&s, format!("{spec} is awake; its held broadcasts arrive as one digest."))
         }
         SessionCmd::Name { name, session: flag } => {
-            let s = app.write(Source::Cli, |tx, ctx| claim::name_session(tx, ctx, flag.as_deref(), &name))?;
-            Out::new(&s, format!("{} is \"{}\"", s.id, s.name.as_deref().unwrap_or_default()))
+            let is_agent = app.caller.agent_id.is_some();
+            app.write(Source::Cli, |tx, ctx| {
+                if let Some(run) = names::caller_agent(tx, ctx)? {
+                    if flag.is_some() {
+                        return Err(Error::refused("a subagent can only rename its own handle"));
+                    }
+                    let handle = names::name_agent(tx, ctx, &run, &name)?;
+                    return Out::new(&serde_json::json!({"run": run.id, "handle": handle}), format!("Now called {handle}"));
+                }
+                if is_agent {
+                    return Err(Error::refused("no subagent run is registered for this caller"));
+                }
+                let s = claim::name_session(tx, ctx, flag.as_deref(), &name)?;
+                Out::new(&s, format!("{} is \"{}\"", s.id, s.name.as_deref().unwrap_or_default()))
+            })
         }
         SessionCmd::Claim { what, target, session: flag } if what.starts_with("repo:") => {
             let c =

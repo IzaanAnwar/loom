@@ -131,6 +131,9 @@ pub fn check_session_name(name: &str) -> Result<()> {
 
 /// Names the caller's session (or `session`) for the board.
 pub fn name_session(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, name: &str) -> Result<Session> {
+    if super::names::caller_agent(tx, ctx)?.is_some() {
+        return Err(Error::refused("a subagent can only rename its own handle"));
+    }
     if session.is_none() {
         super::session::ensure(tx, ctx)?;
     }
@@ -177,6 +180,15 @@ pub fn transfer(
         if !seen.insert((kind.as_str(), target.clone()))
             || (*kind == ClaimKind::Branch && SHARED_BRANCHES.contains(&target.as_str()))
         {
+            continue;
+        }
+        // A PR is also held through its branch: a third live session's branch claim keeps it there.
+        if *kind == ClaimKind::Pr
+            && let Some(o) = owner(&*tx, ctx.now, ClaimKind::Pr, target)?
+            && o.claim.session_id != to
+            && Some(o.claim.session_id.as_str()) != from
+        {
+            out.kept.push(o);
             continue;
         }
         let held = tx.claim(*kind, target)?;

@@ -295,26 +295,11 @@ fn waiting_text(app: &mut App) -> Result<Out> {
     Out::new(&list, text)
 }
 
-/// The value on stdin; typed at a terminal, one line with echo off so it stays out of the scrollback.
-fn read_secret() -> Result<String> {
-    use std::io::{IsTerminal, Read};
-    let stdin = std::io::stdin();
-    if !stdin.is_terminal() {
-        let mut value = String::new();
-        stdin.lock().read_to_string(&mut value)?;
-        return Ok(value.trim_end_matches(['\n', '\r']).to_string());
-    }
-    eprint!("The value (not shown, Enter ends it): ");
-    let read = crate::sys::read_hidden_line();
-    eprintln!();
-    Ok(read?.trim_end_matches(['\n', '\r']).to_string())
-}
-
 fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
     use crate::domain::team::sealed::SealedKind;
     match cmd {
         SecretCmd::Send { to, label } => {
-            let value = read_secret()?;
+            let value = crate::sys::read_secret("The value")?;
             let s = crate::link::sealed::send(app, Source::Cli, SealedKind::Secret, &to, &label, None, value.into_bytes())?;
             let line = format!(
                 "{}: \"{}\" sent to {}, end-to-end encrypted to {} laptop(s); it waits 24h for them",
@@ -324,10 +309,11 @@ fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
         }
         SecretCmd::List => waiting_text(app),
         SecretCmd::Show { id } => {
-            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
-            if o.waiting.kind != SealedKind::Secret {
+            let now = app.clock.now();
+            if app.read(|r, _| crate::link::sealed::find(r, now, &id))?.kind != SealedKind::Secret {
                 return Err(Error::usage(format!("{id} is a file: `loom room file get {id}`")));
             }
+            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
             let value = String::from_utf8_lossy(&o.bytes).to_string();
             let text = format!(
                 "\"{}\" from {} (shown once; the hub no longer has it):\n{value}",
@@ -363,21 +349,11 @@ fn sealed_file(app: &mut App, cmd: FileCmd) -> Result<Out> {
                 None => std::env::current_dir()?,
             };
             let now = app.clock.now();
-            let w = app
-                .read(|r, _| crate::link::sealed::waiting(r, now))?
-                .into_iter()
-                .find(|w| w.id == id.trim())
-                .ok_or_else(|| Error::not_found("file waiting for you", &id))?;
+            let w = app.read(|r, _| crate::link::sealed::find(r, now, &id))?;
             if w.kind != SealedKind::File {
                 return Err(Error::usage(format!("{id} is a secret: `loom room secret show {id}`")));
             }
-            // Checked before the hub hands it out: a file that can't be saved here would be lost.
-            let name = w.name.clone().unwrap_or_else(|| format!("{}.bin", w.id));
-            if dir.join(&name).exists() || !dir.is_dir() {
-                return Err(Error::usage(format!("{} exists or {} is no folder: pick another --out", name, dir.display())));
-            }
-            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
-            let path = crate::link::sealed::save(&o, &dir)?;
+            let (o, path) = crate::link::sealed::take_into(app, Source::Cli, &w, &dir)?;
             let line = format!("\"{}\" from {} saved to {} (the hub no longer has it)", o.waiting.label, o.waiting.from, path.display());
             Out::new(&json!({"id": o.waiting.id, "path": path, "from": o.waiting.from}), line)
         }

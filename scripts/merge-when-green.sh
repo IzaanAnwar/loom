@@ -62,6 +62,18 @@ command -v loom >/dev/null || { echo 'loom is required (make -C loom install)' >
 url="https://github.com/$repo/pull/$pr"
 ignored_json="$(printf '%s\n' ${ignored[@]+"${ignored[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')"
 
+# Some repos allow only squash or rebase, so a fixed --merge is refused there.
+merge_method() {
+  local allowed
+  allowed=$(gh api "repos/$repo" -q '[.allow_merge_commit, .allow_squash_merge, .allow_rebase_merge] | @tsv' 2>/dev/null) \
+    || { echo "--merge"; return; }
+  read -r merge squash rebase <<<"$allowed"
+  if [[ "$merge" == true ]]; then echo "--merge"
+  elif [[ "$squash" == true ]]; then echo "--squash"
+  elif [[ "$rebase" == true ]]; then echo "--rebase"
+  else echo "--merge"; fi
+}
+
 # A failed delete only warns: the merge already happened, and a re-run tries again.
 delete_branch() {
   local branch=$1 fork=$2 merged_head=$3 default path tip based
@@ -114,6 +126,7 @@ gate() {
     stale_head=true
     return
   fi
+  scope_checks "$synced"
   own="$(jq -r '.pr.own' <<<"$synced")"
   [[ "$own" == true ]] || { echo "$repo#$pr was written by $(jq -r '.pr.author_id // "someone else"' <<<"$synced"): read-only here; not merging." >&2; exit 4; }
   # Gates hang off the work item, so a PR without one would pass them unchecked.
@@ -157,13 +170,22 @@ finish() {
   echo "Merged $repo#$pr into $base as $sha; $issue is closed."
 }
 
+# Filter external-ref checks by their links, never by a possibly shared job name.
+scope_checks() {
+  scoped_head="$(jq -r '.pr.head_sha // empty' <<<"$1")"
+  unrelated_check_urls="$(jq -c '.pr.detail.unrelated_check_urls // []' <<<"$1")"
+}
+
 # The checks as gh reports them (a JSON array; [] for none).
 read_checks() {
-  checks="$(gh pr checks "$pr" -R "$repo" --json name,bucket 2>&1)" || true
+  checks="$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>&1)" || true
   if [[ "$checks" == *'no checks reported'* ]]; then
     checks='[]'
   elif ! jq -e 'type == "array"' <<<"$checks" >/dev/null 2>&1; then
     echo "gh pr checks failed: $checks" >&2; exit 1
+  fi
+  if [[ "$scoped_head" == "$head" && "$unrelated_check_urls" != '[]' ]]; then
+    checks="$(jq -c --argjson urls "$unrelated_check_urls" 'map(select(.link as $link | $urls | index($link) | not))' <<<"$checks")"
   fi
 }
 
@@ -200,6 +222,7 @@ check_behind() {
 
 gated=false gate_open=false stale_head=false shown_gate='' shown_notice=''
 skip_ok=false skip_head='' skip_named='' asked_open=false shown_ask=''
+scoped_head='' unrelated_check_urls='[]'
 poll="${MWG_POLL_SEC:-30}"
 deadline=$(( $(date +%s) + ${MWG_TIMEOUT_SEC:-$(( ${MWG_TIMEOUT_MIN:-90} * 60 ))} ))
 while (( $(date +%s) < deadline )); do
@@ -213,7 +236,8 @@ while (( $(date +%s) < deadline )); do
   [[ "$draft" == false ]] || { echo "$repo#$pr is a draft; not merging." >&2; exit 1; }
   [[ "$skip_head" == "$head" ]] || skip_ok=false
   if $owner_skip && ! $skip_ok; then
-    loom sync gh --pr "$url" >/dev/null || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
+    synced_for_ci="$(loom --json sync gh --pr "$url")" || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
+    scope_checks "$synced_for_ci"
     ask_skip
     if $asked_open; then sleep "$poll"; continue; fi
     $skip_ok && gated=false
@@ -269,7 +293,7 @@ while (( $(date +%s) < deadline )); do
   # pins only the PR's head, not its base; GitHub then merges the head into the newer base, unchecked against it.
   # Only branch protection's "Require branches to be up to date before merging" closes that window (GitHub refuses
   # the merge while the PR is behind); without it a base push in these few seconds lands untested beside this PR.
-  gh pr merge "$pr" -R "$repo" --merge --match-head-commit "$head" >/dev/null
+  gh pr merge "$pr" -R "$repo" "$(merge_method)" --match-head-commit "$head" >/dev/null
   if $skip_ok; then
     loom gate skip-ci --pr "$url" --head "$head" --merged >/dev/null \
       || echo "Could not record the early merge on the item; record it: loom gate skip-ci --pr $url --head $head --merged" >&2

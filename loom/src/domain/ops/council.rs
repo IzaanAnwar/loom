@@ -243,6 +243,9 @@ pub fn review_on(
         }),
     };
     let at = |carried: Option<&str>| match carried {
+        Some(old) if clone().is_some_and(|c| c.same_tree(old)) => {
+            format!("{} (head {} has the same tree)", short(old), short(head))
+        }
         Some(old) => {
             format!("{} (head {} only merges {} in)", short(old), short(head), pr.base.as_deref().unwrap_or("its base"))
         }

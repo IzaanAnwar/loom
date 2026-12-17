@@ -74,7 +74,7 @@ fn an_observability_tag_line_does_not_claim_an_infra_item_and_unlink_takes_one_o
         work_ids: vec![],
     };
     let rec = env.as_(&human(), |tx, ctx| {
-        release::record(tx, ctx, vec![shipped], &[Range { commits: 2, prs: vec![1, 2], ..Default::default() }])
+        release::record(tx, ctx, vec![shipped.clone()], &[Range { commits: 2, prs: vec![1, 2], ..Default::default() }])
     });
     assert!(rec.release.work_ids.contains(&front_door));
     assert_eq!(env.state(&front_door).released_in.as_deref(), Some(rec.release.id.as_str()));
@@ -89,6 +89,14 @@ fn an_observability_tag_line_does_not_claim_an_infra_item_and_unlink_takes_one_o
     let w = env.state(&front_door);
     assert_eq!(w.released_in, None, "the item is off the release");
     assert_ne!(w.stage, Stage::InProd, "and its stage is derived without it: {:?}", w.stage);
+    env.as_(&human(), |tx, ctx| release::verify(tx, ctx, &rid, "Prod checks passed"));
+    assert_eq!(env.state(&fd).released_in, None);
+    let stored = env.db_read(|r| r.release(&rid)).unwrap();
+    assert!(!stored.work_ids.contains(&fd), "the unlink is stored, not only returned: {stored:?}");
+    let rerecorded = env.as_(&human(), |tx, ctx| {
+        release::record(tx, ctx, vec![shipped], &[Range { commits: 2, prs: vec![1, 2], ..Default::default() }])
+    });
+    assert!(!rerecorded.release.work_ids.contains(&fd));
 }
 
 /// Review PR #106 r1 A-S5: the tag line's paths decide every source of shipped ids: a PR it does not deploy can't
@@ -126,6 +134,106 @@ fn r1_a_s5_an_excluded_pr_does_not_return_through_its_branch_or_commit_text() {
     };
     let rec = env.as_(&human(), |tx, ctx| release::record(tx, ctx, vec![shipped], &[range.clone()]));
     assert_eq!(rec.release.work_ids, vec![dashboards.clone()], "only what the obs line deploys");
+}
+
+#[test]
+fn a_foreign_prs_copied_work_id_does_not_attach_its_release_to_local_work() {
+    let mut env = Env::new("releases-foreign-id");
+    let id = env.work("Local DNS work");
+    let mut foreign = pr(&id, 1, "aaaa1111", &["src/mail.rs"], env.now());
+    foreign.work_id = None;
+    foreign.detail.named = vec![id.clone()];
+    env.as_(&human(), |tx, _| tx.upsert_pr(&foreign));
+    let range = Range {
+        branches: vec![format!("{}-foreign-mail-work", id.to_lowercase())],
+        text: format!("Work: {id}"),
+        ..Default::default()
+    };
+    let shipped = env.db_read(|r| release::shipped_work(r, "CER", &[foreign.url.clone()], &range));
+    assert!(shipped.is_empty());
+}
+
+/// Folding a duplicate release into the one holding its tags never brings back an item unlinked
+/// from the survivor: neither onto its work list nor as the item's release.
+#[test]
+fn merging_a_duplicate_keeps_the_survivors_unlink() {
+    let mut env = Env::new("releases-merge-unlink");
+    let carried = env.work("Carried");
+    let wrong = env.work("Claimed wrongly");
+    let both = vec![carried.clone(), wrong.clone()];
+    for num in [1, 2] {
+        let id = format!("REL-{num}");
+        let rel = Release {
+            id: id.clone(),
+            tags: [("app".to_string(), "rel-v0.3.9".to_string())].into(),
+            recorded_at: env.now(),
+            verified_at: None,
+            work_ids: both.clone(),
+            merged_into: None,
+            rollback: Default::default(),
+        };
+        env.as_(&human(), |tx, ctx| {
+            tx.insert_release(&rel, num)?;
+            let ev = ctx.event(loom::domain::event::ty::RELEASE_RECORDED).subject(id.as_str());
+            loom::domain::ops::emit(tx, ctx, ev.data(serde_json::json!({"tags": rel.tags, "work_ids": both})))
+        });
+    }
+    assert_eq!(env.state(&wrong).released_in.as_deref(), Some("REL-2"), "recorded last into the duplicate");
+    env.as_(&human(), |tx, ctx| release::unlink(tx, ctx, "REL-1", &wrong, "this tag does not carry it"));
+
+    let keep = env.as_(&human(), |tx, ctx| release::merge(tx, ctx, "REL-2", "REL-1"));
+    assert_eq!(keep.work_ids, vec![carried.clone()], "the unlink holds on the survivor");
+    let stored = env.db_read(|r| r.release("REL-1")).unwrap();
+    assert_eq!(stored.work_ids, vec![carried.clone()]);
+    assert_ne!(env.state(&wrong).released_in.as_deref(), Some("REL-1"), "the merge does not move it there");
+    assert_eq!(env.state(&carried).released_in.as_deref(), Some("REL-1"));
+}
+
+/// CER-790: each unlink sticks: a second one reports only what the release still claims, the stored release and its
+/// listing agree, and unlinking the first item again is refused as nothing to unlink.
+#[test]
+fn unlinks_one_after_another_each_stay_off_the_release() {
+    let mut env = Env::new("releases-unlink-twice");
+    env.cfg.gh.repos.insert("infra".into(), "acme-infra".into());
+    let registry = env.work("Delete the unused registry");
+    let first = env.work("Unrelated dashboards");
+    let second = env.work("Unrelated rules");
+    let now = env.now();
+    env.as_(&human(), |tx, _| {
+        tx.upsert_pr(&pr(&registry, 1, "aaaa1111", &["ent-prod/registry.tf"], now))?;
+        tx.upsert_pr(&pr(&first, 2, "bbbb2222", &["observability/x.json"], now))?;
+        tx.upsert_pr(&pr(&second, 3, "cccc3333", &["frontdoor/rules.tf"], now))
+    });
+    let shipped = Shipped {
+        key: "infra".into(),
+        repo: "acme-infra".into(),
+        tag: "ent.v0.2.18".into(),
+        prev: "ent.v0.2.17".into(),
+        commits: 3,
+        prs: vec![1, 2, 3],
+        work_ids: vec![],
+    };
+    let rec = env.as_(&human(), |tx, ctx| {
+        release::record(tx, ctx, vec![shipped], &[Range { commits: 3, prs: vec![1, 2, 3], ..Default::default() }])
+    });
+    let rid = rec.release.id.clone();
+    assert_eq!(rec.release.work_ids.len(), 3);
+    let (r, f, s) = (rid.clone(), first.clone(), second.clone());
+    env.as_(&human(), |tx, ctx| release::unlink(tx, ctx, &r, &f, "it ships nothing here"));
+    let after = env.as_(&human(), |tx, ctx| release::unlink(tx, ctx, &r, &s, "it ships nothing here"));
+    assert_eq!(after.work_ids, vec![registry.clone()], "the second unlink sees the first one");
+    let stored = env.db_read(|rd| rd.release(&rid)).unwrap();
+    assert_eq!(stored.work_ids, vec![registry.clone()]);
+    let listed = env.db_read(|rd| rd.releases()).into_iter().find(|x| x.id == rid).unwrap();
+    assert_eq!(listed.work_ids, vec![registry.clone()]);
+    let again = env.try_as(&human(), Source::Cli, |tx, ctx| release::unlink(tx, ctx, &r, &f, "again")).unwrap_err();
+    assert_eq!(again.exit, 3, "{}", again.message);
+    // `work show --full` agrees with the stage: an unlinked release is not the item's.
+    for (id, listed) in [(&first, false), (&registry, true)] {
+        let facts = env.try_as(&human(), Source::Cli, |tx, ctx| loom::domain::ops::item_facts::for_work(&*tx, ctx, id)).unwrap();
+        assert_eq!(facts.releases.iter().any(|x| x.id == rid), listed, "{id}");
+        assert_eq!(env.state(id).released_in.as_deref() == Some(rid.as_str()), listed, "{id}");
+    }
 }
 
 /// CER-784: a `[gh.repos]` key renamed in the config carries its releases and their rollback steps.

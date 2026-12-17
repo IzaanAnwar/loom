@@ -51,11 +51,13 @@ pub struct Ask {
     pub tags: Vec<TagAsk>,
 }
 
-/// The newest `TAGS_PER_FAMILY` tags of `repo` (owner/name) whose name holds `family` (`rel-v`, `obs.v`).
-#[derive(Clone, Debug, PartialEq)]
+/// The newest `TAGS_PER_FAMILY` tags of `repo` (owner/name) whose name holds `family` (`rel-v`, `obs.v`), or the
+/// next ones after the page cursor `after`.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TagAsk {
     pub repo: String,
     pub family: String,
+    pub after: Option<String>,
 }
 
 pub const TAGS_PER_FAMILY: u32 = 5;
@@ -98,6 +100,11 @@ fn split_ref(r: &str) -> Option<(&str, &str, i64)> {
 
 fn is_sha(s: &str) -> bool {
     (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// A GraphQL page cursor as GitHub writes them (base64 text), so one never carries a quote into the query.
+fn is_cursor(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | ':' | '_' | '-'))
 }
 
 /// The query, or None when there is nothing to ask. Logins, repos and shas are checked, so no config value or
@@ -163,14 +170,20 @@ pub fn query(cfg: &GhConfig, ask: &Ask) -> Result<Option<String>> {
     }
     for (i, t) in ask.tags.iter().enumerate() {
         let Some((owner, name)) = t.repo.split_once('/').filter(|(o, n)| is_slug(o) && is_slug(n)) else { continue };
-        if !is_branch(&t.family) {
+        // A tag prefix follows tag-name rules (`app+v` is one), not a branch's.
+        if !t.family.is_empty() && !super::release::is_tag_name(&t.family) {
             continue;
         }
+        if t.after.as_deref().is_some_and(|c| !is_cursor(c)) {
+            continue;
+        }
+        let filter = if t.family.is_empty() { String::new() } else { format!("query: \"{}\", ", t.family) };
+        let after = t.after.as_deref().map(|c| format!("after: \"{c}\", ")).unwrap_or_default();
         parts.push(format!(
-            "t{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ refs(refPrefix: \"refs/tags/\", query: \"{}\", \
-             first: {TAGS_PER_FAMILY}, orderBy: {{field: TAG_COMMIT_DATE, direction: DESC}}) {{ nodes {{ name target {{ \
-             ... on Commit {{ oid {suites} }} ... on Tag {{ target {{ ... on Commit {{ oid {suites} }} }} }} }} }} }} }}",
-            t.family
+            "t{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ refs(refPrefix: \"refs/tags/\", {filter}{after}\
+             first: {TAGS_PER_FAMILY}, orderBy: {{field: TAG_COMMIT_DATE, direction: DESC}}) {{ pageInfo {{ hasNextPage \
+             endCursor }} nodes {{ name target {{ ... on Commit {{ oid {suites} }} ... on Tag {{ target {{ ... on Commit \
+             {{ oid {suites} }} }} }} }} }} }} }}",
         ));
     }
     if parts.is_empty() {
@@ -409,6 +422,38 @@ pub fn parse(resp: &Response, ask: &Ask, now: Ts) -> Rows {
     rows
 }
 
+/// One tag ask's page in a lineage answer: the names it listed, newest first, and the cursor of the next page.
+#[derive(Debug, Default, PartialEq)]
+pub struct TagPage {
+    /// The ask's index in `Ask::tags`.
+    pub ask: usize,
+    pub names: Vec<String>,
+    pub next: Option<String>,
+}
+
+pub fn tag_pages(resp: &Response, ask: &Ask) -> Vec<TagPage> {
+    let Some(data) = &resp.data else { return Vec::new() };
+    let mut out: Vec<TagPage> = data
+        .iter()
+        .filter_map(|(key, v)| {
+            let i = key.strip_prefix('t')?.parse::<usize>().ok().filter(|i| *i < ask.tags.len())?;
+            let refs = v.get("refs")?;
+            let names = refs
+                .pointer("/nodes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|n| n.get("name").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            let more = refs.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool).unwrap_or(false);
+            let next = refs.pointer("/pageInfo/endCursor").and_then(Value::as_str).filter(|_| more).map(str::to_string);
+            Some(TagPage { ask: i, names, next })
+        })
+        .collect();
+    out.sort_by_key(|p| p.ask);
+    out
+}
+
 pub fn run(query: &str, deadline: std::time::Duration) -> Result<Response> {
     let body = super::host::graphql(query, deadline).map_err(Error::internal)?;
     match serde_json::from_slice::<Response>(&body) {
@@ -508,13 +553,19 @@ mod tests {
             ],
             jobs: vec![],
             tags: vec![
-                TagAsk { repo: "acme/acme-app".into(), family: "rel-v".into() },
-                TagAsk { repo: "acme/acme-app".into(), family: "v\" evil".into() },
+                TagAsk { repo: "acme/acme-app".into(), family: "rel-v".into(), after: None },
+                TagAsk { repo: "acme/acme-app".into(), family: "v\" evil".into(), after: None },
+                TagAsk { repo: "acme/acme-app".into(), family: "app+v".into(), after: Some("Y3Vyc29yOnYyOpHOAA==".into()) },
+                TagAsk { repo: "acme/acme-app".into(), family: "app+v".into(), after: Some("x\" evil".into()) },
             ],
         };
         let q = query(&cfg(), &ask).unwrap().unwrap();
         assert!(q.contains("t0: repository(owner: \"acme\", name: \"acme-app\") { refs(refPrefix: \"refs/tags/\", query: \"rel-v\", first: 5, orderBy: {field: TAG_COMMIT_DATE, direction: DESC})"));
         assert!(!q.contains("t1:"));
+        // A `+` tag prefix is asked for, and a next page after its cursor.
+        assert!(q.contains("t2: repository(owner: \"acme\", name: \"acme-app\") { refs(refPrefix: \"refs/tags/\", query: \"app+v\", after: \"Y3Vyc29yOnYyOpHOAA==\", first: 5,"), "{q}");
+        assert!(q.contains("pageInfo { hasNextPage endCursor }"));
+        assert!(!q.contains("t3:"), "a cursor is checked like any other value");
         assert!(!q.contains("checkRuns"), "jobs are read only when a config entry names one");
         assert!(q.contains(
             "p0a: search(query: \"is:issue updated:>=2026-11-04T10:00:00Z author:owner-login repo:acme/acme-app\""
@@ -596,7 +647,7 @@ mod tests {
     #[test]
     fn tags_of_a_family_are_read_with_their_runs() {
         let now: Ts = "2026-11-25T10:00:00Z".parse().unwrap();
-        let ask = Ask { tags: vec![TagAsk { repo: "o/r".into(), family: "rel-v".into() }], ..Default::default() };
+        let ask = Ask { tags: vec![TagAsk { repo: "o/r".into(), family: "rel-v".into(), after: None }], ..Default::default() };
         let suites = serde_json::json!({"nodes": [{"id": "s1", "status": "COMPLETED", "conclusion": "SUCCESS",
             "branch": {"name": "rel-v0.3.46"},
             "workflowRun": {"url": "https://x/1", "event": "push", "workflow": {"name": "Deploy"}}}]});
@@ -609,6 +660,8 @@ mod tests {
         let names: Vec<(&str, &str)> = rows.tags.iter().map(|t| (t.name.as_str(), t.sha.as_str())).collect();
         assert_eq!(names, vec![("rel-v0.3.46", "aaa1111"), ("rel-v0.3.45", "bbb2222")]);
         assert!(rows.tags[0].runs[0].passed() && rows.tags[0].runs[0].branch.as_deref() == Some("rel-v0.3.46"));
+        let pages = tag_pages(&resp, &ask);
+        assert_eq!(pages, vec![TagPage { ask: 0, names: vec!["rel-v0.3.46".into(), "rel-v0.3.45".into()], next: None }]);
     }
 
     #[test]

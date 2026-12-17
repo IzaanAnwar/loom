@@ -74,6 +74,7 @@ struct Input {
     cwd: Option<String>,
     hook_event_name: Option<String>,
     agent_id: Option<String>,
+    agent_pid: Option<u32>,
     agent_type: Option<String>,
     source: Option<String>,
     tool_name: Option<String>,
@@ -1153,7 +1154,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             }
         }
         let Some(run) = ctx.run_id.clone() else { return emit_facts(tx, ctx, None, facts, input).map(|_| repeated) };
-        ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref())?;
+        ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref(), input.agent_pid, host_pid)?;
         let work = tx.run(&run)?.and_then(|r| r.work_id);
         emit_facts(tx, ctx, work.as_deref(), facts, input).map(|_| repeated)
     })?;
@@ -1269,6 +1270,11 @@ fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::
     Ok(())
 }
 
+/// The runtime hosting this hook's subagent: what stands for the subagent's process when the runtime names none.
+fn host_pid() -> Option<u32> {
+    system::agent_process().and_then(|(pid, _)| u32::try_from(pid).ok())
+}
+
 fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.clone() else { return Ok(silent()) };
     app.caller.agent_id = None;
@@ -1276,8 +1282,8 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     let transcript = input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, &agent));
     let prefix = app.cfg.work.prefix.clone();
     app.write(Source::Hook, |tx, ctx| {
-        if tx.run_by_agent(&agent)?.is_some() {
-            return Ok(());
+        if let Some(known) = tx.run_by_agent(&agent)? {
+            return ops::run::resumed(tx, ctx, &known, input.agent_pid, host_pid);
         }
         let spawn = match input.session_id.as_deref() {
             Some(s) => ops::queue::take(tx, ctx.now, s, input.agent_type.as_deref())?,
@@ -1307,6 +1313,9 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
             Ok(run) => run,
             Err(e) => return Err(e),
         };
+        if let Some(pid) = input.agent_pid.or_else(host_pid) {
+            ops::run::track_agent_process(tx, &run, pid)?;
+        }
         if let Some(topic) = spawn.and_then(|s| s.headline) {
             let ctx = Ctx { session_id: input.session_id.clone(), run_id: Some(run.id.clone()), ..ctx.clone() };
             if let Err(e) = ops::topic::claim(tx, &ctx, &topic, run.work_id.as_deref(), Some(&run.id), &|_, _| None) {
