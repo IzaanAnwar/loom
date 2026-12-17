@@ -62,6 +62,12 @@ pub struct ConfigDir {
     pub runtime: &'static str,
 }
 
+/// What is wrong with an installed version that needs an update.
+pub fn why_stale(version: &str) -> String {
+    let want = built();
+    if older(version, &want) { format!("older than {want}") } else { "from another source than Claude's".into() }
+}
+
 /// `~/.claude` and every `~/.claude-*` that has an installed-plugins list.
 pub fn config_dirs() -> Vec<PathBuf> {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
@@ -213,10 +219,7 @@ pub fn run(app: &mut App, cmd: PluginCmd) -> Result<Out> {
                             format!("{}: only under its old name: `loom plugin update`", d.dir)
                         }
                         (None, _) => format!("{}: not installed", d.dir),
-                        (Some(v), true) if older(v, &want) => {
-                            format!("{}: {v}, older than {want}: `loom plugin update`", d.dir)
-                        }
-                        (Some(v), true) => format!("{}: {v}, from another source than Claude's: `loom plugin update`", d.dir),
+                        (Some(v), true) => format!("{}: {v}, {}: `loom plugin update`", d.dir, why_stale(v)),
                         (Some(v), false) => format!("{}: {v} ✓", d.dir),
                     };
                     match (&d.version, &d.legacy) {
