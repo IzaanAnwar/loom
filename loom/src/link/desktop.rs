@@ -310,6 +310,7 @@ pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Re
             // An error while `link join` is between storing a new hub's token and committing its URL: wait, never connect.
             let linked = linked_hub(&mut app);
             noted.note(&linked);
+            live.linked(&linked);
             if let Ok(Some(hub)) = linked {
                 let pass = connected(&mut app, &hub, &runtime, &stop, &mut live);
                 noted.note(&pass);
@@ -385,6 +386,13 @@ impl Live {
         }
         if self.wake && self.room_after.is_none_or(|at| Instant::now() >= at) {
             self.room(super::room_pass(app, hub), app.clock.now());
+        }
+    }
+
+    /// Without a hub (left, or never joined) no pass uses the team key, so its refusal goes with the link.
+    fn linked(&mut self, linked: &Result<Option<HttpTransport>>) {
+        if matches!(linked, Ok(None)) {
+            self.key_denied.note(&Ok(()));
         }
     }
 
@@ -470,6 +478,19 @@ mod tests {
         assert!(link.denied().is_none(), "a room pass that got past the key clears it");
         live.room(Err(system_store::denied()), now);
         assert!(link.denied().is_some(), "the room pass's refusal is shown");
+    }
+
+    /// Review of #7 round 9, S5: `loom link leave` after a team-key Deny clears the warning, so `shared.list` is
+    /// empty again without a restart.
+    #[test]
+    fn leaving_the_hub_clears_a_team_key_refusal() {
+        let mut live = Live::default();
+        let link = LiveLink { stopped: Arc::default(), denied: Denied::default(), key_denied: live.key_denied.clone() };
+        live.full(Err(system_store::denied()));
+        live.linked(&Err(Error::internal("the store is busy")));
+        assert!(link.denied().is_some(), "an unread link leaves it");
+        live.linked(&Ok(None));
+        assert!(link.denied().is_none(), "no hub, no team-key refusal");
     }
 
     /// A room backoff keeps the wake and retries at the hub's deadline; only a pass that ran

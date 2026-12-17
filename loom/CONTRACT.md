@@ -36,7 +36,7 @@ structured error. These are the named operations for the first desktop app.
 | `agent.list` | `{done?}` | Local agent cards still going, or with `done` the newest finished |
 | `team.list` | `{}` | The hub's people `{id, name}` |
 | `agent.get` | `{id}` | Local item, its whole history, handoff note and links |
-| `shared.list` | `{}` | Shared cards; while the background link stands refused a secret (Deny on macOS's Keychain prompt), that refusal instead, until a pass gets past it |
+| `shared.list` | `{}` | Shared cards; while the background link stands refused a secret (Deny on macOS's Keychain prompt), that refusal instead, until a pass gets past it or the link is left |
 | `shared.create` | `{title, body, parent, assignee, labels, horizon?}` | Created shared card |
 | `shared.order` | `{id, before, horizon}` | Updated shared card |
 | `shared.jira` | `{id, story?, key?, expect_key?}` | Shared card after asking for, taking back or linking its Jira story |

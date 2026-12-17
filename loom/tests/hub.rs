@@ -2062,8 +2062,18 @@ fn cer632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_swit
 
 /// A sealed copy made by hand, as a teammate's modified client could: `box_name` inside, `hub_name` on the hub.
 fn hand_sealed(h: &Hub, from: &str, token: &str, to: &str, box_name: &str, hub_name: &str) -> String {
-    use loom::domain::team::sealed::{LaptopKey, Payload, SealedKind};
-    let (k, _) = LaptopKey::load_or_create(None, &h.dir.join(from).join("loom.db"), false).unwrap();
+    use loom::domain::team::sealed::{KeyMark, LaptopKey, Payload, SealedKind};
+    /// A test database keeps its key in a file, so the store's mark is never asked.
+    struct NoMark;
+    impl KeyMark for NoMark {
+        fn is_set(&mut self) -> loom::error::Result<bool> {
+            Ok(false)
+        }
+        fn set(&mut self) -> loom::error::Result<()> {
+            Ok(())
+        }
+    }
+    let k = LaptopKey::load_or_create(None, &h.dir.join(from).join("loom.db"), &mut NoMark).unwrap();
     let dest = h.db.keys_of(to).unwrap().remove(0);
     let p = Payload { kind: SealedKind::File, label: "logs".into(), name: Some(box_name.into()), session: None, bytes: b"x".to_vec() };
     let b = k.seal(&dest.public_key, &p).unwrap();
