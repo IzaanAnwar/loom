@@ -453,7 +453,14 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 proofs: a.proofs,
                 ..Default::default()
             };
-            let created = app.write(Source::Cli, |tx, ctx| work::create(tx, ctx, &input))?;
+            // Made and marked in one transaction: a mark refused (a bad `--jira-parent`) leaves nothing to retry around.
+            let created = app.write(Source::Cli, |tx, ctx| {
+                let created = work::create(tx, ctx, &input)?;
+                if jira {
+                    crate::jira::map::mark(tx, ctx, &created.work.id, jira_parent.as_deref())?;
+                }
+                Ok(created)
+            })?;
             let dups = possible_duplicates(app, &created.work).filter(|d| !d.is_empty());
             match &dups {
                 Some(found) => {
@@ -473,8 +480,6 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             }
             let mut text = format!("{} created ({}, {})", created.work.id, created.work.state, created.work.horizon);
             if jira {
-                let id = created.work.id.clone();
-                app.write(Source::Cli, |tx, ctx| crate::jira::map::mark(tx, ctx, &id, jira_parent.as_deref()))?;
                 let sync = crate::cli::sync::SyncCmd::Jira {
                     dry_run: false,
                     project: None,
