@@ -11,7 +11,7 @@ struct WorkspaceView: View {
     @AppStorage(SettingKey.panelWidth) private var panelWidth = 372.0
 
     private var shell: Shell { model.shell }
-    private var panelShown: Bool { model.selection != nil }
+    private var panelShown: Bool { model.selection != nil || model.shownPlan != nil }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -93,9 +93,13 @@ private struct ItemPanelColumn: View {
                 ItemDetail(model: model, selection: selection, isPanel: true)
                     .id(selection)
                     .transition(.opacity)
+            } else if let plan = model.shownPlan {
+                PlanPanel(model: model, ask: model.snapshot?.cards.first { $0["id"].string == plan }.map(Ask.init) ?? Ask(card: .null))
+                    .id(plan)
+                    .transition(.opacity)
             }
         }
-        .animation(Motion.swap, value: model.selection)
+        .animation(Motion.swap, value: "\(String(describing: model.selection))|\(model.shownPlan ?? "")")
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Ink.window)
     }

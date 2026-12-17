@@ -116,42 +116,32 @@ struct AskCard: View {
                     .foregroundStyle(inList ? Ink.secondary : Ink.label)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let situation = ask.situation {
-                MarkdownText(situation).font(TextStyle.body).foregroundStyle(Ink.secondary)
-            }
             if let plan = ask.plan {
-                PlanSummary(plan: plan)
+                PlanLine(model: model, ask: ask, plan: plan)
             } else {
                 if ask.card["kind"].string == "command" {
-                    Text(ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(Ink.label)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill.opacity(0.6)))
-                        .overlay(alignment: .topTrailing) {
-                            CopyButton(help: "Copy the command") { ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask }.padding(6)
+                    if let situation = ask.situation { ClampedText { MarkdownText(situation) }.foregroundStyle(Ink.secondary) }
+                    CommandBlock(command: ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask)
+                } else if ask.situation != nil || ask.ask != ask.headline {
+                    ClampedText {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let situation = ask.situation { MarkdownText(situation) }
+                            if ask.ask != ask.headline { MarkdownText(ask.ask) }
                         }
-                } else if ask.ask != ask.headline {
-                    MarkdownText(showsAll ? ask.ask : ask.lead).font(TextStyle.body).foregroundStyle(Ink.label)
-                    if ask.lead != ask.ask {
-                        Button(showsAll ? "Show Less" : "Show the Full Text") { showsAll.toggle() }
-                            .buttonStyle(.link)
-                            .help("A long text: its opening shows first")
                     }
+                    .foregroundStyle(Ink.secondary)
                 }
                 if let why = ask.why {
-                    MarkdownText("Why it matters: \(why)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                    Text("Why now: \(why)").font(TextStyle.body).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             AskFacts(card: ask.card)
             if ask.gate == nil && ask.plan == nil && ask.options.count > 1 { options }
-            if replying { replyField }
-            actions.off(model.acting.contains(ask.id) ? "Sending your answer" : nil)
+            if replying { replyField.transition(.opacity) }
+            actions.off(model.acting.contains(ask.id) ? "Sending your answer" : nil).padding(.top, 2)
             InPlaceFailure(model: model, id: ask.id)
         }
+        .font(TextStyle.body)
         .textSelection(.enabled)
         .padding(.horizontal, inList ? 0 : 18)
         .padding(.vertical, inList ? 0 : 16)
@@ -184,43 +174,38 @@ struct AskCard: View {
         }
     }
 
-    /// The options as radio rows, the recommended one first and marked.
+    /// The options as plain radio rows, the recommended one first and picked.
     private var options: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(ask.options.enumerated()), id: \.offset) { index, option in
                 let isOn = (picked ?? 0) == index
                 Button {
-                    picked = index
+                    withMotion(Motion.hover) { picked = index }
                 } label: {
-                    HStack(alignment: .top, spacing: 12) {
-                        Circle()
-                            .strokeBorder(isOn ? Ink.accent : Ink.tertiary, lineWidth: isOn ? 5 : 1.5)
-                            .frame(width: 16, height: 16)
-                            .padding(.top, 1)
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Radio(isOn: isOn).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(option.replacingOccurrences(of: " (Recommended)", with: "")).font(TextStyle.headline).foregroundStyle(Ink.label)
-                                if index == 0 { ToneChip("Recommended", tone: .accent) }
+                                Text(option.replacingOccurrences(of: " (Recommended)", with: "")).foregroundStyle(Ink.label)
+                                if index == 0 { Text("Recommended").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
                             }
                             if ask.descriptions.indices.contains(index), !ask.descriptions[index].isEmpty {
-                                Text(ask.descriptions[index]).font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                                Text(ask.descriptions[index]).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isOn ? Ink.accentFill : .clear))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isOn ? Ink.accent : Ink.strongLine, lineWidth: isOn ? 1.5 : 1))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.row())
                 .accessibilityAddTraits(isOn ? [.isSelected] : [])
                 .accessibilityHint(index == 0 ? "Recommended" : "")
             }
         }
+        .padding(.leading, -10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Options")
     }
@@ -234,13 +219,15 @@ struct AskCard: View {
                 .onSubmit(sendReply)
             SendButton(help: "Send this answer (↩)", isEnabled: !reply.trimmed.isEmpty, action: sendReply)
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Ink.window))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(replyFocused ? Ink.accent.opacity(0.6) : Ink.strongLine))
         .onAppear { replyFocused = true }
     }
 
+    /// One primary answer, then at most two quiet ones; the rest is in the ••• menu.
     private var actions: some View {
         HStack(spacing: 8) {
             if let plan = ask.plan {
@@ -250,38 +237,40 @@ struct AskCard: View {
                 }
                 .help("Asks for Touch ID, then creates the items")
             } else if ask.isChore {
-                primary("Done", symbol: "checkmark") { await finish() }
+                primary("Done", symbol: nil) { await finish() }
                     .help("Tells the session you did it")
             } else if ask.gate != nil || ask.options.count <= 1 {
                 let approve = ask.gate != nil ? ask.approveTitle : (ask.options.first ?? "Approve")
-                primary(approve, symbol: ask.gate != nil ? "touchid" : "checkmark") { await answer(ask.gate != nil ? "Approve" : approve) }
+                primary(approve, symbol: ask.gate != nil ? "touchid" : nil) { await answer(ask.gate != nil ? "Approve" : approve) }
                     .help(ask.gate != nil ? "Asks for Touch ID" : "Sends this answer to the session")
                 Button("Reject…") { rejecting = true }
+                    .buttonStyle(.secondary)
                     .help("Turn it down, with a reason the session reads")
                     .popover(isPresented: $rejecting, arrowEdge: .bottom) { rejectForm }
             } else {
-                primary("Answer", symbol: "checkmark") { await answer(ask.options[picked ?? 0]) }
+                primary("Send answer", symbol: nil) { await answer(ask.options[picked ?? 0]) }
                     .help("Sends the picked option to the session")
             }
-            Spacer(minLength: 8)
-            if ask.card["explain_asked"].isNull {
-                ActionButton("Explain") {
-                    await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation")
-                }
-                .buttonStyle(.link)
-                .help("Ask the session to explain this in plainer words")
-            }
             Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for changes") {
-                replying.toggle()
+                withMotion(Motion.fold) { replying.toggle() }
             }
-            .buttonStyle(.link)
+            .buttonStyle(.secondary)
             .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")
             if let url = ask.prURL {
-                Link(destination: url) { Label("Open PR", systemImage: "arrow.up.right") }
-                    .buttonStyle(.link)
+                Link(destination: url) { Text("Open PR") }
+                    .buttonStyle(.secondary)
                     .help(url.absoluteString)
             }
+            Spacer(minLength: 8)
             Menu {
+                if ask.card["explain_asked"].isNull {
+                    Button("Explain in Plainer Words") {
+                        Task { await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation") }
+                    }
+                }
+                if let asker = ask.asker, let session = model.liveSessions.first(where: { $0.name == asker }) {
+                    Button("Open \(asker)’s Page") { model.showAgent(session.id) }
+                }
                 if ask.gate == nil && !ask.isChore { Button("Already Done") { Task { await finish() } } }
                 Button("Drop This Ask", role: .destructive) {
                     Task { await model.act("decision.drop", ["id": .string(ask.id)], done: "Ask dropped") }
@@ -291,19 +280,22 @@ struct AskCard: View {
                 let commands = ask.card["for_agents"].array.compactMap(\.string)
                 if !commands.isEmpty { Button("Copy Commands for an Agent") { copy(commands.joined(separator: "\n")) } }
             } label: {
-                Label("More actions for \(ask.id)", systemImage: "ellipsis").labelStyle(.iconOnly)
+                Label("More actions for \(ask.id)", systemImage: "ellipsis")
             }
             .menuStyle(.button)
-            .buttonStyle(.borderless)
+            .buttonStyle(.icon)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Done, drop and copy")
+            .help("Explain, drop and copy")
         }
     }
 
     @ViewBuilder
-    private func primary(_ title: String, symbol: String, action: @escaping () async -> Void) -> some View {
-        let button = ActionButton(action: action) { Label(title, systemImage: symbol) }.buttonStyle(.borderedProminent)
+    private func primary(_ title: String, symbol: String?, action: @escaping () async -> Void) -> some View {
+        let button = ActionButton(action: action) {
+            if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
+        }
+        .buttonStyle(.primary)
         if isFirst { button.keyboardShortcut(.return, modifiers: .command) } else { button }
     }
 
@@ -319,12 +311,12 @@ struct AskCard: View {
                 .frame(width: 280)
             HStack {
                 Spacer()
-                Button("Cancel") { rejecting = false }.buttonStyle(.bordered).keyboardShortcut(.cancelAction)
+                Button("Cancel") { rejecting = false }.buttonStyle(.secondary).keyboardShortcut(.cancelAction)
                 Button("Reject") {
                     rejecting = false
                     Task { await answer(reason.trimmed.isEmpty ? "Reject" : "Reject: \(reason.trimmed)") }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -385,38 +377,120 @@ private struct InPlaceFailure: View {
     }
 }
 
-/// A plan on its card: each item with what it comes after, the forecast, and what to know before saying yes.
-private struct PlanSummary: View {
+/// A plan on its card, in one line: how many items and how long, and how many notes; the plan itself opens in the
+/// item panel.
+private struct PlanLine: View {
+    let model: TodayModel
+    let ask: Ask
     let plan: AskPlan
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             if let by = plan.relayedBy {
                 Text("\(by) told loom you said yes. The items are created once you approve here.")
-                    .font(TextStyle.body).foregroundStyle(Ink.ask).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(Ink.ask).fixedSize(horizontal: false, vertical: true)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(plan.items.enumerated()), id: \.offset) { index, item in
-                    if index > 0 { Rectangle().fill(Ink.line).frame(height: 1) }
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(TextStyle.body).foregroundStyle(Ink.label)
-                            Text(item.facts).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                    }
-                    .padding(.vertical, 8)
+            HStack(spacing: 10) {
+                Text([plural(plan.items.count, "item"), plan.forecast.nilIfEmpty].compactMap { $0 }.joined(separator: ", "))
+                    .foregroundStyle(Ink.label)
+                if !plan.notes.isEmpty {
+                    Text(plural(plan.notes.count, "note") + " on this plan").foregroundStyle(Ink.tertiary)
                 }
-            }
-            .padding(.horizontal, 12)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.grouped))
-            Label(plan.forecast, systemImage: "calendar").font(TextStyle.callout).foregroundStyle(Ink.secondary)
-            ForEach(plan.notes, id: \.self) { note in
-                Label(note, systemImage: "exclamationmark.triangle").font(TextStyle.callout).foregroundStyle(Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("Open the plan") { model.showPlan(ask.id) }
+                    .buttonStyle(.quietLink)
+                    .help("Shows every item, what it comes after, and the notes, beside the page")
             }
         }
+    }
+}
+
+/// The whole plan, in the item panel: each item with what it comes after, the forecast, and the notes to read before
+/// saying yes.
+struct PlanPanel: View {
+    let model: TodayModel
+    let ask: Ask
+
+    var body: some View {
+        if let plan = ask.plan {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("Plan").foregroundStyle(Ink.tertiary)
+                    Spacer()
+                    IconButton("xmark", help: "Close (Esc)") { model.select(nil) }
+                }
+                .frame(height: 52)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(ask.short).font(.system(size: 17, weight: .semibold)).tracking(-0.17).foregroundStyle(Ink.label)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text([plural(plan.items.count, "item"), plan.forecast.nilIfEmpty].compactMap { $0 }.joined(separator: ", "))
+                            .foregroundStyle(Ink.secondary)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(plan.items.enumerated()), id: \.offset) { index, item in
+                                if index > 0 { Rectangle().fill(Ink.line).frame(height: 1) }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title).foregroundStyle(Ink.label)
+                                    Text(item.facts).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.vertical, 8)
+                            }
+                        }
+                        if !plan.notes.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                SectionLabel(plural(plan.notes.count, "note"), top: 4).padding(.horizontal, -10).padding(.bottom, -6)
+                                ForEach(plan.notes, id: \.self) { note in
+                                    Text(note).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+                    .font(TextStyle.body)
+                    .textSelection(.enabled)
+                    .padding(.bottom, 30)
+                }
+            }
+            .padding(.horizontal, 20)
+            .onExitCommand { model.select(nil) }
+        } else {
+            EmptyState(symbol: "checkmark.circle", title: "This plan is answered", detail: "It is no longer waiting on you.")
+        }
+    }
+}
+
+/// A command to run, in a quiet monospaced block with a copy button.
+private struct CommandBlock: View {
+    let command: String
+
+    var body: some View {
+        Text(command)
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(Ink.label)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 12)
+            .padding(.trailing, 36)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
+            .overlay(alignment: .topTrailing) { CopyButton(help: "Copy the command") { command }.padding(4) }
+    }
+}
+
+/// A round choice: a ring, filled in the accent with a dot when picked.
+struct Radio: View {
+    let isOn: Bool
+
+    var body: some View {
+        Circle()
+            .strokeBorder(isOn ? Ink.accent : Ink.tertiary, lineWidth: 1.5)
+            .frame(width: 15, height: 15)
+            .overlay {
+                Circle().fill(Ink.accent).frame(width: 7, height: 7)
+                    .scaleEffect(isOn ? 1 : 0.4)
+                    .opacity(isOn ? 1 : 0)
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -452,7 +526,7 @@ struct AskFacts: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.grouped))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
         }
     }
 
@@ -497,7 +571,7 @@ struct QuestionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !inList { head }
-            MarkdownText(message.text).font(TextStyle.body).foregroundStyle(inList ? Ink.secondary : Ink.label)
+            ClampedText { MarkdownText(message.text) }.font(TextStyle.body).foregroundStyle(inList ? Ink.secondary : Ink.label)
             replyBox
             InPlaceFailure(model: model, id: message.id)
         }
@@ -529,10 +603,11 @@ struct QuestionCard: View {
                     .accessibilityLabel("Reply to \(message.fromName ?? "the session")")
                 SendButton(help: "Send reply to \(message.fromName ?? "the session") (↩)", isEnabled: !reply.trimmed.isEmpty, action: send)
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 34)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .frame(minHeight: 38)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Ink.window))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Ink.strongLine))
     }
 
     private func send() {
@@ -543,27 +618,6 @@ struct QuestionCard: View {
                 reply = ""
             }
         }
-    }
-}
-
-/// A round accent send button.
-struct SendButton: View {
-    let help: String
-    var isEnabled = true
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "arrow.up")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(isEnabled ? Ink.accent : Ink.tertiary.opacity(0.5)))
-        }
-        .buttonStyle(.plain)
-        .help(help)
-        .off(isEnabled ? nil : "Write something first")
-        .accessibilityLabel(help.components(separatedBy: " (").first ?? help)
     }
 }
 

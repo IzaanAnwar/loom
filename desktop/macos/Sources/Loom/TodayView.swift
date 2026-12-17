@@ -1,7 +1,8 @@
+import AppKit
 import SwiftUI
 
 /// Today: one headline, the asks oldest first with one open at a time, then what is being worked on, then what
-/// finished today.
+/// finished today. The eye lands on the open ask; everything under it stays quiet.
 struct TodayView: View {
     let model: TodayModel
 
@@ -9,49 +10,42 @@ struct TodayView: View {
         PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) { page }
     }
 
+    @ViewBuilder
     private var page: some View {
-        Group {
-            if let board = model.snapshot {
-                ScrollViewReader { reader in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(headline(board)).font(.system(size: 22, weight: .semibold)).tracking(-0.33).foregroundStyle(Ink.label)
-                                .padding(.bottom, 3)
-                            Text(lead(board)).foregroundStyle(Ink.secondary).padding(.bottom, 22)
-                            if board.owner {
-                                NeedList(model: model, needs: Need.all(board))
-                            } else if let hidden = board.hidden {
-                                HiddenCard(hidden: hidden)
-                            }
-                            ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
-                                        none: "No agent is on an item right now.")
-                            ItemSection(model: model, title: "Finished today", items: board.doneToday.map(BoardItem.init),
-                                        none: "Nothing finished yet today.", finished: true)
+        if let board = model.snapshot {
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        PageHeadline(title: headline(board), lead: lead(board))
+                        if board.owner {
+                            NeedList(model: model, needs: Need.all(board))
+                        } else if let hidden = board.hidden {
+                            HiddenCard(hidden: hidden)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 22)
-                        .frame(maxWidth: 760, alignment: .leading)
-                        .frame(maxWidth: .infinity)
+                        ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
+                                    none: "No agent is on an item right now.")
+                        ItemSection(model: model, title: "Finished today", items: board.doneToday.map(BoardItem.init),
+                                    none: "Nothing has finished yet today.", finished: true)
                     }
-                    .onChange(of: model.wantedAsk, initial: true) { _, wanted in
-                        guard let wanted else { return }
-                        let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
-                        if let need {
-                            model.openNeed = need.id
-                            reader.scrollTo(need.id, anchor: .top)
-                        } else {
-                            model.notice = "That ask is no longer open"
-                        }
-                        model.wantedAsk = nil
-                    }
+                    .pageColumn()
                 }
-            } else if let error = model.error {
-                ContentUnavailableView("Can’t open Loom", systemImage: "exclamationmark.triangle", description: Text(error))
-            } else {
-                LoadingMark()
+                .onChange(of: model.wantedAsk, initial: true) { _, wanted in
+                    guard let wanted else { return }
+                    let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
+                    if let need {
+                        withMotion(Motion.fold) { model.openNeed = need.id }
+                        reader.scrollTo(need.id, anchor: .top)
+                    } else {
+                        model.notice = "That ask is no longer open"
+                    }
+                    model.wantedAsk = nil
+                }
             }
+        } else if let error = model.error {
+            ErrorState(title: "Can’t open Loom", reason: error) { await model.refresh() }
+        } else {
+            LoadingMark()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func headline(_ board: TodaySnapshot) -> String {
@@ -65,7 +59,7 @@ struct TodayView: View {
 
     private func lead(_ board: TodaySnapshot) -> String {
         if !board.owner { return "Your asks show only in the window you open yourself." }
-        return board.needsYouCount > 0 ? "The oldest comes first. Open one, pick an answer, send it." : "Agents will ask here when they are stuck."
+        return board.needsYouCount > 0 ? "The oldest comes first. Open one, pick an answer, send it." : "Agents ask here when they are stuck."
     }
 }
 
@@ -128,7 +122,7 @@ struct Need: Identifiable {
     }
 }
 
-/// The asks, one open at a time. One loom accepted fades and the rest close up; the next one opens.
+/// The asks, one open at a time. One loom accepted fades out, the rest close up, and the next one opens.
 struct NeedList: View {
     let model: TodayModel
     let needs: [Need]
@@ -138,29 +132,32 @@ struct NeedList: View {
             ForEach(needs) { need in
                 NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id)
                     .id(need.id)
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(Motion.leave)))
             }
         }
-        .animation(Motion.fold, value: needs.map(\.id))
-        .onChange(of: needs.map(\.id), initial: true) { _, ids in
-            if model.openNeed.map(ids.contains) != true { model.openNeed = ids.first }
+        .motion(Motion.fold, value: needs.map(\.id))
+        .onChange(of: needs.map(\.id), initial: true) { old, ids in
+            guard model.openNeed.map(ids.contains) != true else { return }
+            // The first look opens the oldest at once; after an answer the next one opens as the list closes up.
+            if old == ids { model.openNeed = ids.first } else { withMotion(Motion.fold) { model.openNeed = ids.first } }
         }
     }
 }
 
-/// One ask: its short name, who asked and how long ago; open, everything to answer it.
+/// One ask: a dot, its short name, who asked and how long ago. Open, it is a raised card with everything to answer
+/// it; the card grows and its contents are revealed as it does.
 private struct NeedRow: View {
     let model: TodayModel
     let need: Need
     let isFirst: Bool
-    @State private var isHovered = false
 
     private var isOpen: Bool { model.openNeed == need.id }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(Motion.fold) { model.openNeed = isOpen ? nil : need.id }
+                withMotion(Motion.fold) { model.openNeed = isOpen ? nil : need.id }
             } label: {
                 HStack(spacing: 11) {
                     Circle().fill(Ink.ask).frame(width: 7, height: 7).padding(.horizontal, 4.5)
@@ -173,25 +170,26 @@ private struct NeedRow: View {
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                 }
                 .padding(.horizontal, 12)
-                .frame(minHeight: 42)
+                .frame(height: 42)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.row(selected: false))
             .help(need.short)
             .accessibilityLabel("\(need.short), from \(need.from ?? "loom")")
             .accessibilityValue(isOpen ? "open" : "closed")
+            .accessibilityHint(isOpen ? "Closes it" : "Opens it to answer")
             if isOpen {
                 content
                     .padding(.leading, 35)
                     .padding(.trailing, 14)
+                    .padding(.top, 2)
                     .padding(.bottom, 14)
                     .transition(.opacity)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(isOpen ? Ink.card : isHovered ? Ink.fill.opacity(0.5) : .clear))
-        .overlay { if isOpen { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Ink.line) } }
-        .onHover { isHovered = $0 }
-        .animation(Motion.hover, value: isHovered)
+        .background { if isOpen { shape.fill(Ink.card).transition(.opacity) } }
+        .overlay { if isOpen { shape.strokeBorder(Ink.line).transition(.opacity) } }
+        .clipShape(shape)
     }
 
     @ViewBuilder
@@ -202,14 +200,18 @@ private struct NeedRow: View {
         case .review(let review):
             HStack(spacing: 10) {
                 if let number = review.number { Text("#\(String(number))").foregroundStyle(Ink.tertiary) }
-                ToneChip(ci: review.ci)
-                Link("Open the Pull Request", destination: review.url)
+                if let ci = review.ci { Text(ci == "failure" ? "Checks failed" : ci == "success" ? "Checks passed" : "Checks running")
+                    .foregroundStyle(ci == "failure" ? Ink.bad : Ink.tertiary) }
+                Spacer(minLength: 8)
+                Link(destination: review.url) { Label("Open the Pull Request", systemImage: "arrow.up.right") }
+                    .buttonStyle(.secondary)
             }
+            .font(TextStyle.body)
         }
     }
 }
 
-/// A section of item lines under a small heading.
+/// A section of item lines under a small grey label.
 struct ItemSection: View {
     let model: TodayModel
     let title: String
@@ -219,49 +221,42 @@ struct ItemSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
-                .padding(.horizontal, 10).padding(.top, 24).padding(.bottom, 6)
-                .accessibilityAddTraits(.isHeader)
+            SectionLabel(title)
             if items.isEmpty {
                 Text(none).foregroundStyle(Ink.tertiary).padding(.horizontal, 12).padding(.vertical, 10)
             }
             ForEach(items) { item in ItemLine(model: model, item: item, finished: finished) }
         }
+        .motion(Motion.fold, value: items.map(\.id))
     }
 }
 
-/// One item as a line that opens it beside the page.
+/// One item as a line that opens it in the panel beside the page; the second click of a double-click opens it in its
+/// own window instead, so only one of the two happens.
 struct ItemLine: View {
     let model: TodayModel
     let item: BoardItem
     var finished = false
 
     var body: some View {
-        Button {
-            model.select(model.selection == item.selection ? nil : item.selection)
-        } label: {
+        Button(action: open) {
             WorkRow(model: model, item: item, finished: finished)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(RowPress(isSelected: model.selection == item.selection))
+        .buttonStyle(.row(selected: model.selection == item.selection))
         .contextMenu { ItemMenu(model: model, item: item) }
+        .transition(.opacity)
     }
-}
 
-/// A line's surface: a fill while hovered, a deeper one while pressed or open.
-struct RowPress: ButtonStyle {
-    let isSelected: Bool
-    @State private var isHovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, 10)
-            .frame(minHeight: 38)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected || configuration.isPressed ? Ink.fill : isHovered ? Ink.fill.opacity(0.5) : .clear))
-            .contentShape(Rectangle())
-            .onHover { isHovered = $0 }
-            .animation(Motion.hover, value: isHovered)
-            .animation(Motion.press, value: configuration.isPressed)
+    private func open() {
+        if NSApp.currentEvent?.clickCount == 2 {
+            model.select(nil)
+            model.openWindow(item.selection)
+        } else {
+            model.select(model.selection == item.selection ? nil : item.selection)
+        }
     }
 }
 

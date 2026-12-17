@@ -211,6 +211,8 @@ final class TodayModel {
     /// Who this laptop's loom belongs to.
     var me: TodaySnapshot.Person { snapshot?.me ?? TodaySnapshot.Person(id: "", name: "You") }
     var selection: Selection?
+    /// The ask whose plan the item panel shows, instead of an item.
+    private(set) var shownPlan: String?
     /// Counts refreshes, so open details reload when loom's record moves.
     private(set) var refreshCount = 0
     /// The item the panel showed last, so ⌥⌘I can bring it back.
@@ -365,7 +367,14 @@ final class TodayModel {
     func select(_ selection: Selection?) {
         if self.selection != selection { shell.renaming = nil }
         if let selection { lastSelection = selection }
+        shownPlan = nil
         self.selection = selection
+    }
+
+    /// The panel shows the plan an ask proposes, by the ask's id.
+    func showPlan(_ askID: String) {
+        selection = nil
+        shownPlan = askID
     }
 
     /// Opens a loom link: `loom://work/<id>` (a local item, or `shared:<id>` on the board), `loom://item/shared:<id>`,

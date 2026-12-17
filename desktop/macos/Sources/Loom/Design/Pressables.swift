@@ -13,6 +13,8 @@ enum PressKind {
     case icon
     /// A text link: the accent, a little deeper under the pointer.
     case link
+    /// Draws nothing of its own and only sinks to `scale`: a round send button, an avatar.
+    case plain(scale: CGFloat)
 }
 
 struct PressStyle: ButtonStyle {
@@ -32,6 +34,7 @@ extension ButtonStyle where Self == PressStyle {
     static var secondary: PressStyle { PressStyle(kind: .push(primary: false)) }
     static var icon: PressStyle { PressStyle(kind: .icon) }
     static var quietLink: PressStyle { PressStyle(kind: .link) }
+    static func plain(scale: CGFloat = 0.96) -> PressStyle { PressStyle(kind: .plain(scale: scale)) }
 }
 
 private struct PressBody<Label: View>: View {
@@ -57,6 +60,7 @@ private struct PressBody<Label: View>: View {
         case .push: 0.975
         case .icon: 0.94
         case .link: 1
+        case .plain(let scale): scale
         }
     }
 
@@ -98,6 +102,8 @@ private struct PressBody<Label: View>: View {
                 .background(shape.fill(isPressed ? Ink.selected : isHovered ? Ink.hover : .clear))
                 .opacity(isEnabled ? 1 : 0.4)
                 .contentShape(shape)
+        case .plain:
+            label.opacity(isEnabled ? 1 : 0.5)
         case .link:
             label
                 .font(.system(size: 13, weight: .medium))

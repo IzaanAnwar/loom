@@ -278,20 +278,21 @@ struct WorkRow: View {
                     if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
                 }
             } else {
-                Text(item.short).fadesOut()
+                Text(item.short).foregroundStyle(Ink.label).fadesOut()
             }
             ItemFact(item: item)
-            Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
-                .foregroundStyle(.secondary).lineLimit(1)
-                .frame(width: 96, alignment: .trailing)
-                .help(item.repo ?? "No repo")
+            if !finished {
+                Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
+                    .font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    .frame(width: 96, alignment: .trailing)
+                    .help(item.repo ?? "No repo")
+            }
             Text(item.since.map(age) ?? "")
-                .foregroundStyle(.secondary).monospacedDigit()
+                .font(.system(size: 12)).foregroundStyle(Ink.tertiary).monospacedDigit()
                 .frame(width: 38, alignment: .trailing)
                 .help(item.since.map { "In this step since \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
         }
         .font(.system(size: 13))
-        .padding(.horizontal, 2)
         .help(item.title)
         .accessibilityElement(children: .combine)
     }
@@ -307,7 +308,7 @@ private struct ItemFact: View {
                 Text("Waits on you").foregroundStyle(Ink.ask).help(item.askName ?? "It waits on your answer")
             } else if let pr = item.pr {
                 Text(pr.ci == "failure" && pr.state == "open" ? "#\(String(pr.number)) checks failed" : "#\(String(pr.number))")
-                    .foregroundStyle(pr.ci == "failure" && pr.state == "open" ? Ink.bad : .secondary)
+                    .foregroundStyle(pr.ci == "failure" && pr.state == "open" ? Ink.bad : Ink.tertiary)
                     .help("Pull request #\(pr.number), \(pr.words)")
             }
         }
