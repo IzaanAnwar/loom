@@ -1,9 +1,9 @@
 import Foundation
 
-struct OwnerAsk: Decodable, Identifiable {
-    struct Context: Decodable {
-        struct Field: Decodable { let name: String; let value: String }
-        struct Diff: Decodable { let before: String; let after: String }
+struct OwnerAsk: Decodable, Identifiable, Equatable {
+    struct Context: Decodable, Equatable {
+        struct Field: Decodable, Equatable { let name: String; let value: String }
+        struct Diff: Decodable, Equatable { let before: String; let after: String }
         let situation: String?
         let descriptions: [String]
         let fields: [Field]?
@@ -11,7 +11,7 @@ struct OwnerAsk: Decodable, Identifiable {
         let verify: String?
     }
 
-    struct WorkRef: Decodable {
+    struct WorkRef: Decodable, Equatable {
         let id: String
         let title: String
     }
@@ -35,7 +35,7 @@ struct OwnerAsk: Decodable, Identifiable {
     }
 }
 
-struct RoomAsk: Decodable, Identifiable {
+struct RoomAsk: Decodable, Identifiable, Equatable {
     let id: String
     let text: String
     let fromName: String?
@@ -49,7 +49,7 @@ struct RoomAsk: Decodable, Identifiable {
 }
 
 /// A PR someone asked the owner to review.
-struct ReviewLink: Decodable, Identifiable {
+struct ReviewLink: Decodable, Identifiable, Equatable {
     let title: String?
     let url: URL
     let number: Int?
@@ -68,9 +68,9 @@ struct Teammate: Decodable, Identifiable, Hashable {
     var label: String { name ?? id }
 }
 
-struct SharedCard: Decodable, Identifiable {
-    struct Part: Decodable {
-        struct AgentLink: Decodable {
+struct SharedCard: Decodable, Identifiable, Equatable {
+    struct Part: Decodable, Equatable {
+        struct AgentLink: Decodable, Equatable {
             let laptop: String
             let localID: String
             enum CodingKeys: String, CodingKey {
@@ -106,7 +106,7 @@ struct SharedCard: Decodable, Identifiable {
     /// The live session on this laptop's item that carries it out.
     let health: SessionHealth?
 
-    struct Comment: Decodable, Identifiable {
+    struct Comment: Decodable, Equatable, Identifiable {
         let id: String
         let author: String
         let body: String
@@ -285,7 +285,7 @@ struct Space: Decodable, Identifiable, Hashable {
     }
 }
 
-struct FieldChange: Decodable {
+struct FieldChange: Decodable, Equatable {
     let field: String
     let old: HistoryValue
     let new: HistoryValue
@@ -293,7 +293,7 @@ struct FieldChange: Decodable {
     let at: String
 }
 
-indirect enum HistoryValue: Decodable {
+enum HistoryValue: Decodable, Equatable {
     case text(String)
 
     init(from decoder: Decoder) throws {

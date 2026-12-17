@@ -12,7 +12,7 @@ use loom::contract::{AgentLinkArgs, HistoryEntry};
 use loom::domain::event::ty;
 use loom::domain::model::{DecisionKind, DecisionState, Event, LimitStatus, Stage};
 use loom::domain::ops::feed::{FeedFilter, FeedLine};
-use loom::domain::ops::{self, Ctx, today, today_board};
+use loom::domain::ops::{self, Ctx, today_board};
 use loom::error::Result;
 use loom::store::{DecisionQuery, EventQuery, Reader, RunQuery};
 use serde::{Deserialize, Serialize};
@@ -129,14 +129,15 @@ pub(crate) fn today(app: &mut App, args: TodayArgs) -> Result<Value> {
     let ship_days = args.ship_days.unwrap_or(SHIP_DAYS).max(1);
     let (in_agent, agent_session) = (app.caller.in_agent, app.caller.agent_session.clone());
     app.read(|r, ctx| {
-        let day = today::today(r, ctx)?;
-        let owner = day.board.owner;
+        let board = today_board::read(r, ctx)?;
+        let owner = board.owner;
         let marks = Marks::read(r, ctx, owner)?;
-        let mut view = serde_json::to_value(&day)?;
+        let mut view = serde_json::to_value(&board)?;
         for list in ["blocked", "today", "in_progress", "done_today"] {
             marks.mark_all(&mut view[list]);
         }
-        view["cards"] = if owner { serde_json::to_value(ops::cockpit::now(r, ctx)?.cards)? } else { json!([]) };
+        let cards: Vec<_> = board.decisions.iter().map(|d| ops::cockpit::card(r, ctx, &d.row)).collect::<Result<_>>()?;
+        view["cards"] = serde_json::to_value(cards)?;
         view["hidden"] = if owner { Value::Null } else { hidden(r, ctx, in_agent, agent_session.as_deref())? };
         let groups = in_flight(&view["in_progress"]);
         view["flight"] = flight(&groups, ctx.cfg.me.id.trim(), ctx.now.unix_ms(), limit, ship_days);

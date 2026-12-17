@@ -91,7 +91,7 @@ struct AgentBoard: Decodable {
     let builders: Builders?
 }
 
-struct TodaySnapshot: Decodable {
+struct TodaySnapshot: Decodable, Equatable {
     let date: String
     let owner: Bool
     let decisions: [OwnerAsk]
@@ -128,7 +128,7 @@ struct TodaySnapshot: Decodable {
         let name: String
     }
 
-    struct InFlight: Decodable {
+    struct InFlight: Decodable, Equatable {
         let building: [AgentCard]
         let inReview: [AgentCard]
         let merged: [AgentCard]
@@ -141,7 +141,7 @@ struct TodaySnapshot: Decodable {
         }
     }
 
-    struct Flight: Decodable {
+    struct Flight: Decodable, Equatable {
         struct Warning: Decodable, Hashable {
             let kind: String
             let title: String
@@ -233,8 +233,9 @@ final class TodayModel {
             await loadSpaces()
             await refresh()
             if let url = (try? LaunchPaths(CommandLine.arguments))?.open { await open(url) }
+            var pause = Duration.milliseconds(350)
             while !Task.isCancelled {
-                try await Task.sleep(for: .milliseconds(350))
+                try await Task.sleep(for: pause)
                 var change: ChangePage
                 let previous = cursor
                 var refreshNeeded = false
@@ -243,7 +244,10 @@ final class TodayModel {
                     cursor = change.nextSeq
                     refreshNeeded = refreshNeeded || change.changed
                 } while change.hasMore
-                if refreshNeeded || cursor != previous { await refresh() }
+                let changed = refreshNeeded || cursor != previous
+                if changed { await refresh() }
+                // Agents write many times a second; reading after each write kept a processor core busy.
+                pause = changed ? .seconds(3) : .milliseconds(350)
             }
         } catch is CancellationError {
             return
@@ -260,11 +264,12 @@ final class TodayModel {
                 flightLimit: (defaults.object(forKey: SettingKey.flightLimit) as? Int) ?? 4,
                 shipDays: (defaults.object(forKey: SettingKey.shipDays) as? Int) ?? 2
             )
-            snapshot = try await client.call("today.get", arguments: limits)
+            let today: TodaySnapshot = try await client.call("today.get", arguments: limits)
+            if snapshot != today { snapshot = today }
             let board: AgentBoard = try await client.call("agent.list", arguments: AgentQuery(done: agentFilter == .done))
-            agents = board.items
-            liveSessions = board.sessions
-            builders = board.builders
+            if agents != board.items { agents = board.items }
+            if liveSessions != board.sessions { liveSessions = board.sessions }
+            if builders != board.builders { builders = board.builders }
             error = nil
             refreshCount += 1
             if let channels: JSON = try? await client.call("room.channels") {
@@ -295,7 +300,8 @@ final class TodayModel {
     func reloadShared() async {
         guard let client else { return }
         do {
-            shared = try await client.call("shared.list")
+            let cards: [SharedCard] = try await client.call("shared.list")
+            if shared != cards { shared = cards }
             sharedError = nil
         } catch {
             sharedError = error.localizedDescription

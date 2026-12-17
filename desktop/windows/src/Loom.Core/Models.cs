@@ -102,7 +102,6 @@ public sealed record TodaySnapshot
     public List<AgentCard> InProgress { get; init; } = [];
     public List<AgentCard> DoneToday { get; init; } = [];
     public List<string> Warnings { get; init; } = [];
-    public List<TodayAnswer> Answers { get; init; } = [];
     /// <summary>The owner's open asks as full cards (the core's ask card), answerable where they are shown.</summary>
     public List<JsonElement> Cards { get; init; } = [];
     /// <summary>Why this window shows no decisions: agent_session (with the session's name), no_owner or not_owner.</summary>
@@ -155,12 +154,6 @@ public sealed record HiddenReason
     public string Reason { get; init; } = "";
     public string? Session { get; init; }
     public string? Me { get; init; }
-}
-
-public sealed record TodayAnswer
-{
-    public string Question { get; init; } = "";
-    public string Text { get; init; } = "";
 }
 
 /// <summary>A decision waiting on the owner, with everything loom wrote for it.</summary>
