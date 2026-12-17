@@ -1279,6 +1279,18 @@ fn pr_merge_refuses_another_live_sessions_pr() {
     }
     let own = merge("s1", url);
     assert_eq!(own.status.code(), Some(0), "its own session: {own:?}");
+
+    // A caller known only by its run is the run's session.
+    b.hook(
+        "subagent-start",
+        json!({"session_id": "s2", "agent_id": "ag-2", "agent_type": "general-purpose", "hook_event_name": "SubagentStart"}),
+    );
+    let runs = b.json(&["run", "list"], &[]);
+    let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == "ag-2").unwrap()["id"].as_str().unwrap();
+    let out = b.cmd(&["pr", "merge", url, "--", "--help"], &[("LOOM_RUN", run)]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains(reason), "{said}");
 }
 
 /// CER-485 (B-12): a whole-repo claim warns a push only when the claimer's own worktrees change one of its files, not

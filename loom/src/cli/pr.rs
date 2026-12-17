@@ -99,13 +99,15 @@ fn merge(app: &mut App, pr: &str, args: &[String]) -> Result<Out> {
         return Err(Error::usage(format!("`loom pr merge` merges github.com PRs only; {url} is on another host")));
     }
     let (owner, name, n) = crate::gh::parse_pr_url(&url)?;
-    if let Some(sid) = app.caller.session_id.clone() {
-        if let Some(reason) = app.read(|r, ctx| hook::merge_refusal(r, ctx, &url, &sid))? {
-            return Err(Error { exit: 5, ..Error::refused(reason) });
-        }
-        for warning in app.read(|r, ctx| hook::merge_warnings(r, ctx, &url, &sid))? {
-            eprintln!("{warning}");
-        }
+    let (refusal, warnings) = app.read(|r, ctx| {
+        let Some(sid) = ctx.session_id.as_deref() else { return Ok((None, Vec::new())) };
+        Ok((hook::merge_refusal(r, ctx, &url, sid)?, hook::merge_warnings(r, ctx, &url, sid)?))
+    })?;
+    if let Some(reason) = refusal {
+        return Err(Error { exit: 5, ..Error::refused(reason) });
+    }
+    for warning in warnings {
+        eprintln!("{warning}");
     }
     let status = std::process::Command::new("bash")
         .arg("-c")
