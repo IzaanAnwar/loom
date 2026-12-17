@@ -21,6 +21,32 @@ use crate::error::Result;
 /// The backend loom runs on.
 pub type Db = SqliteStore;
 
+/// Whether `db` is a scratch database (a test's, or a source build's), never the live one: its file, followed
+/// through every link, lies in a system temporary folder (`/tmp`, `/var/tmp`, macOS's `/var/folders`; on Windows the
+/// temporary folder) and has no second name. Decided from where the file is on disk, not from how `LOOM_DB` or the
+/// config spell it, so the live database (`[store] path`, built in `~/.local/share/loom/loom.db`) is never one: a
+/// symlink resolves to it and a hard link into a temporary folder gives it a second name.
+pub fn is_scratch(db: &std::path::Path) -> bool {
+    let Some(real) = std::fs::canonicalize(db).ok().or_else(|| {
+        let dir = std::fs::canonicalize(db.parent().filter(|d| !d.as_os_str().is_empty())?).ok()?;
+        Some(dir.join(db.file_name()?))
+    }) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(&real).is_ok_and(|m| m.nlink() != 1) {
+            return false;
+        }
+    }
+    #[cfg(unix)]
+    let roots = ["/tmp", "/var/tmp", "/var/folders"].map(std::path::PathBuf::from);
+    #[cfg(not(unix))]
+    let roots = [std::env::temp_dir()];
+    roots.iter().filter_map(|r| std::fs::canonicalize(r).ok()).any(|r| real.starts_with(r))
+}
+
 pub const SCHEMA: &str = include_str!("../../schema.sql");
 pub const SCHEMA_VERSION: i64 = 24;
 pub use sqlite::REPLAY_KEY;

@@ -300,23 +300,56 @@ pub fn resumable(runs: &[Resumable], others: usize) -> String {
 }
 
 /// `text` cut at the last line that fits in `cap` bytes, with a pointer to the rest.
+const MORE: &str = "\n… cut here to stay short: `loom brief`, `loom decide list`, `loom room read` and `loom run list \
+                    --lost` show the rest.";
+
 pub fn capped(text: &str, cap: usize) -> String {
-    const MORE: &str = "\n… cut here to stay short: `loom brief`, `loom decide list`, `loom room read` and `loom run list \
-                        --lost` show the rest.";
-    if text.len() <= cap {
+    let kept = kept_len(text, cap);
+    if kept == text.len() {
         return text.to_string();
+    }
+    format!("{}{MORE}", &text[..kept])
+}
+
+/// How much of `text` `capped` keeps: all of it, or the whole lines before its cut.
+fn kept_len(text: &str, cap: usize) -> usize {
+    if text.len() <= cap {
+        return text.len();
     }
     let mut end = cap.saturating_sub(MORE.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    let cut = text[..end].rfind('\n').unwrap_or(0);
-    format!("{}{MORE}", &text[..cut])
+    text[..end].rfind('\n').unwrap_or(0)
+}
+
+/// The ids of `rows` (each the span of its row in `text`) that `capped` keeps whole: what a capped brief showed.
+/// Review of #8 round 2, S7: by place, never by searching the text, so a kept line that quotes an id never counts
+/// for a row the cap cut.
+pub fn rows_kept(text: &str, cap: usize, rows: &[(String, std::ops::Range<usize>)]) -> Vec<String> {
+    let kept = kept_len(text, cap);
+    rows.iter().filter(|(_, span)| span.end <= kept).map(|(id, _)| id.clone()).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of #8 round 2, S7: only rows the cap kept whole count as shown, even when a kept line quotes the id of
+    /// a row the cap cut.
+    #[test]
+    fn a_capped_brief_shows_only_the_rows_it_kept_whole() {
+        let head = "handoff: answer\n  M-2 first, then M-1";
+        let one = "  M-1 from Sora: the plan";
+        let two = format!("  M-2 from Kai: {}", "x".repeat(400));
+        let text = format!("{head}\n\nMessages:\n{one}\n{two}");
+        let at = |row: &str| text.find(row).unwrap();
+        let rows = vec![("M-1".to_string(), at(one)..at(one) + one.len()), ("M-2".to_string(), at(&two)..text.len())];
+        let cap = at(&two) + MORE.len() + 10;
+        assert!(capped(&text, cap).contains("M-1 from Sora") && !capped(&text, cap).contains("from Kai"));
+        assert_eq!(rows_kept(&text, cap, &rows), vec!["M-1".to_string()]);
+        assert_eq!(rows_kept(&text, text.len(), &rows), vec!["M-1".to_string(), "M-2".to_string()], "uncut: both");
+    }
 
     fn agent_message(id: &str, to: &str, text: &str) -> crate::domain::ops::msg::Message {
         crate::domain::ops::msg::Message {

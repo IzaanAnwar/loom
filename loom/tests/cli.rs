@@ -33,7 +33,13 @@ impl Drop for Cli {
 impl Cli {
     /// The tests run under a real Claude Code; their config names a fake agent process instead.
     fn new(name: &str) -> Cli {
-        let cli = Cli { dir: temp_dir(name) };
+        Cli::in_dir(temp_dir(name))
+    }
+
+    fn in_dir(dir: PathBuf) -> Cli {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = Cli { dir };
         std::fs::write(cli.config(), test_config()).unwrap();
         let roomy = json!({"free_memory_pct": 60.0, "swap_used_bytes": 0, "disk_free_bytes": 100u64 << 30, "load_1m": 1.0});
         std::fs::write(cli.facts(), roomy.to_string()).unwrap();
@@ -461,6 +467,32 @@ fn as_agent(cli: &Cli, now: &str, args: &[&str]) -> (i32, Value) {
 
 fn event<'a>(detail: &'a Value, kind: &str) -> &'a Value {
     detail["events"].as_array().unwrap().iter().rev().find(|e| e["type"] == kind).unwrap_or_else(|| panic!("{kind}"))
+}
+
+/// Review of #8 round 2, S1 (D-1742): `LOOM_NOW` pins the clock only on a scratch database. On any other (the live
+/// one) the system clock decides, so the time a grant runs out can't be moved; a link to a database in a temporary
+/// folder, or a second name for one, doesn't make it scratch.
+#[test]
+fn loom_now_pins_the_clock_only_on_a_scratch_database() {
+    let pinned = "2026-11-03T11:00:00.000Z";
+    let scratch = Cli::new("cli-clock");
+    assert_eq!(scratch.ok(T0, &["grant", "full-access", "--until", "1h"])["until"], pinned);
+    let live = Cli::in_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("loom-clock-{}", std::process::id())));
+    let out = live.run(T0, &["--json", "grant", "full-access", "--until", "1h"]);
+    let g: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_ne!(g["until"], pinned, "outside a temporary folder the system's clock decides: {g}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("LOOM_NOW is ignored"), "and loom says so");
+
+    assert!(loom::store::is_scratch(&scratch.db()));
+    assert!(!loom::store::is_scratch(&live.db()));
+    #[cfg(unix)]
+    {
+        let link = scratch.dir.join("link.db");
+        std::os::unix::fs::symlink(live.db(), &link).unwrap();
+        assert!(!loom::store::is_scratch(&link), "a symlink is followed to the file");
+        std::fs::hard_link(scratch.db(), scratch.dir.join("second.db")).unwrap();
+        assert!(!loom::store::is_scratch(&scratch.db()), "a file with a second name may be the live one");
+    }
 }
 
 #[test]

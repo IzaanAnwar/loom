@@ -41,7 +41,7 @@ pub fn start(path: PathBuf, cfg: Config, files: bool) -> Result<SearchHandle> {
                 return;
             }
         };
-        let clock = match clock::from_env() {
+        let clock = match clock::for_db(&db_path) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("loom serve: search: {}", e.message);
@@ -54,7 +54,7 @@ pub fn start(path: PathBuf, cfg: Config, files: bool) -> Result<SearchHandle> {
             }
         }
     })?;
-    std::thread::Builder::new().name("loom-search-index".into()).spawn(move || match clock::from_env() {
+    std::thread::Builder::new().name("loom-search-index".into()).spawn(move || match clock::for_db(&path) {
         Ok(c) => crate::search::index::run(path, cfg, files, c, Some(backfill)),
         Err(e) => eprintln!("loom serve: search index: {}", e.message),
     })?;
@@ -68,7 +68,7 @@ pub fn queries_only(path: PathBuf, cfg: Config) -> Result<SearchHandle> {
     let db_path = path.clone();
     std::thread::Builder::new().name("loom-search".into()).spawn(move || {
         let Ok(db) = SearchDb::open(&db_path, true) else { return };
-        let Ok(clock) = clock::from_env() else { return };
+        let Ok(clock) = clock::for_db(&db_path) else { return };
         for job in rx {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&db, &cfg, clock.now())));
         }
@@ -86,7 +86,7 @@ impl SearchHandle {
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
             let mut db = SearchDb::open(&path, false)?;
-            f(&mut db, clock::from_env()?.now())
+            f(&mut db, clock::for_db(&path)?.now())
         })
         .await
         .map_err(|e| Error::internal(e.to_string()))?

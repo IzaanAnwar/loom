@@ -163,9 +163,13 @@ fn write_token_in(store: Option<&dyn Store>, secret: &Secret, url: &str, token: 
     write_token(&secret.file, url, token)
 }
 
-/// Writes the token's file (0600) with the URL of the hub it is for, replacing the old record in one rename.
+/// Writes the token's file (0600) with the URL of the hub it is for, replacing the old record in one rename. The
+/// temporary copy is made beside it, in the vault folder (0700), so no copy of the token is ever outside it.
 fn write_token(path: &std::path::Path, url: &str, token: &str) -> Result<()> {
     use std::io::Write;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        system_store::private_folder(dir)?;
+    }
     let fresh = path.with_file_name(format!("{TOKEN_FILE}.new.{}.{}", std::process::id(), crate::server::random_hex(4)?));
     let written = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &fresh)
         .and_then(|mut f| {
@@ -179,13 +183,15 @@ fn write_token(path: &std::path::Path, url: &str, token: &str) -> Result<()> {
     Ok(written?)
 }
 
-/// Removes token writes a crash left before their rename (`hub.token.new*`): each holds a bearer token.
-fn remove_unfinished_tokens(token: &std::path::Path) {
-    let Some(dir) = token.parent() else { return };
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&format!("{TOKEN_FILE}.new")) {
-            let _ = std::fs::remove_file(entry.path());
+/// Removes token writes a crash left before their rename (`hub.token.new*`), in the vault folder and where older
+/// builds made them, beside the database: each holds a bearer token.
+fn remove_unfinished_tokens(token: &Secret) {
+    for dir in [token.file.parent(), token.legacy().parent()].into_iter().flatten() {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&format!("{TOKEN_FILE}.new")) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -1146,7 +1152,7 @@ pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
                 let mut app = App {
                     db: crate::store::Db::open(&db)?,
                     cfg: cfg.clone(),
-                    clock: crate::clock::from_env()?,
+                    clock: crate::clock::for_db(&db)?,
                     caller: crate::cli::app::Caller::default(),
                     json: false,
                 };
@@ -1353,7 +1359,7 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
             let token = token_secret(app.db.path());
             let cleared = system_store::delete(app.secret_store()?, &token)?;
-            remove_unfinished_tokens(&token.file);
+            remove_unfinished_tokens(&token);
             app.write(Source::Cli, |tx, _| {
                 if let Some(left) = linked(&*tx)? {
                     crate::domain::ops::today_board::scope_links(tx, &left.url)?;
@@ -1394,17 +1400,17 @@ mod token_tests {
     #[test]
     fn an_old_hub_token_file_moves_into_the_store_once() {
         let s = secret("move");
-        std::fs::write(&s.file, "lhub_old\n").unwrap();
+        std::fs::write(s.legacy(), "lhub_old\n").unwrap();
         let store = Fake::default();
         assert_eq!(read_token_in(Some(&store), &s).unwrap(), "lhub_old");
-        assert!(!s.file.exists(), "the old file is gone");
+        assert!(!s.file.exists() && !s.legacy().exists(), "the old file is gone");
         assert_eq!(store.only().as_deref(), Some("lhub_old"));
         assert_eq!(read_token_in(Some(&store), &s).unwrap(), "lhub_old", "later reads use the store");
         write_token_in(Some(&store), &s, "https://hub.example", "lhub_new").unwrap();
         assert_eq!((store.only().as_deref(), s.file.exists()), (Some("https://hub.example\nlhub_new"), false));
         system_store::delete(Some(&store), &s).unwrap();
         assert!(read_token_in(Some(&store), &s).is_err(), "`link leave` removes it");
-        let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
+        let _ = std::fs::remove_dir_all(s.legacy().parent().unwrap());
     }
 
     /// A database that proves its owner keeps its hub token and team key in the system's store whichever process
@@ -1414,7 +1420,7 @@ mod token_tests {
     fn an_embedded_instance_reads_the_secrets_the_cli_kept_in_the_store() {
         use crate::cli::app::Caller;
         use crate::domain::team::sealed::LaptopKey;
-        let dir = secret("embedded").file.parent().unwrap().to_path_buf();
+        let dir = secret("embedded").legacy().parent().unwrap().to_path_buf();
         let db = dir.join("loom.db");
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let cli = system_store::for_db(true);
@@ -1432,7 +1438,9 @@ mod token_tests {
         let mut app = embedded(&db);
         assert_eq!(linked_hub(&mut app).unwrap().unwrap().token, "lhub_cli", "the CLI's token, from the store");
         assert_eq!(sealed::key(&mut app).unwrap().public_hex(), key.public_hex(), "the CLI's team key");
-        assert!(!dir.join(TOKEN_FILE).exists() && !dir.join("team.key").exists(), "no file beside the database");
+        for f in [dir.join(TOKEN_FILE), dir.join("team.key"), dir.join("vault/hub.token"), dir.join("vault/team.key")] {
+            assert!(!f.exists(), "no file beside the database or in its vault folder: {}", f.display());
+        }
 
         let test_db = dir.join("test").join("loom.db");
         std::fs::create_dir_all(test_db.parent().unwrap()).unwrap();
@@ -1446,7 +1454,7 @@ mod token_tests {
     /// hub, to the same hub with a new token, and by a join that kept no TOKEN_GEN.
     #[test]
     fn a_running_process_follows_a_new_link_join() {
-        let dir = secret("rejoin").file.parent().unwrap().to_path_buf();
+        let dir = secret("rejoin").legacy().parent().unwrap().to_path_buf();
         let db = dir.join("loom.db");
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let open = || App {
@@ -1492,7 +1500,7 @@ mod token_tests {
     /// command waits on secrets.lock behind one; the refusal says what to do.
     #[test]
     fn a_denied_hub_token_is_asked_for_once() {
-        let dir = secret("denied").file.parent().unwrap().to_path_buf();
+        let dir = secret("denied").legacy().parent().unwrap().to_path_buf();
         let db = dir.join("loom.db");
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let mut app = App {
@@ -1522,7 +1530,7 @@ mod token_tests {
     /// key, and a hub token `link join` kept in a file meanwhile moves into the store when it is back.
     #[test]
     fn a_store_that_comes_back_keeps_one_team_key_and_the_newer_hub_token() {
-        let dir = secret("comes-back").file.parent().unwrap().to_path_buf();
+        let dir = secret("comes-back").legacy().parent().unwrap().to_path_buf();
         let db = dir.join("loom.db");
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let mut app = App {
@@ -1543,7 +1551,7 @@ mod token_tests {
         another_process();
         let refused = sealed::key(&mut app).err().expect("no second key while the store is away");
         assert_eq!(refused.code, crate::error::ErrorCode::Refused, "{}", refused.message);
-        assert!(!dir.join("team.key").exists(), "no key file was made");
+        assert!(!dir.join("vault/team.key").exists() && !dir.join("team.key").exists(), "no key file was made");
         store.set_usable(true);
         another_process();
         assert_eq!(sealed::key(&mut app).unwrap().public_hex(), key, "the one key, back from the store");
@@ -1552,10 +1560,10 @@ mod token_tests {
         keep_link(&mut app, &link, "lhub_first", None).unwrap();
         store.set_usable(false);
         keep_link(&mut app, &link, "lhub_newer", None).unwrap();
-        assert!(dir.join(TOKEN_FILE).exists(), "kept in its file while the store is away");
+        assert!(dir.join("vault").join(TOKEN_FILE).exists(), "kept in its file while the store is away");
         store.set_usable(true);
         assert_eq!(linked_hub(&mut app).unwrap().unwrap().token, "lhub_newer", "the newer token wins");
-        assert!(!dir.join(TOKEN_FILE).exists(), "moved into the store");
+        assert!(!dir.join("vault").join(TOKEN_FILE).exists(), "moved into the store");
         assert_eq!(read_token_in(Some(store), &token_secret(&db)).unwrap(), "https://hub.example\nlhub_newer");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1564,6 +1572,7 @@ mod token_tests {
     #[test]
     fn the_record_check_is_the_parser() {
         let s = secret("record");
+        system_store::private_folder(s.file.parent().unwrap()).unwrap();
         assert_eq!(token_record("lhub_a"), Some((None, "lhub_a")));
         assert_eq!(token_record("https://hub.example\nlhub_a\n"), Some((Some("https://hub.example"), "lhub_a")));
         for good in ["lhub_a", "https://hub.example\nlhub_a\n"] {
@@ -1575,13 +1584,13 @@ mod token_tests {
             std::fs::write(&s.file, bad).unwrap();
             assert_eq!(s.read_file().unwrap(), None, "{bad:?}");
         }
-        let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
+        let _ = std::fs::remove_dir_all(s.legacy().parent().unwrap());
     }
 
     /// `link leave` where the store can't be used says the token is still in it: the hub still takes it.
     #[test]
     fn leaving_with_a_store_that_cant_be_used_says_it_may_still_hold_the_token() {
-        let dir = secret("leave").file.parent().unwrap().to_path_buf();
+        let dir = secret("leave").legacy().parent().unwrap().to_path_buf();
         let db = dir.join("loom.db");
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let mut app = App {
@@ -1620,7 +1629,45 @@ mod token_tests {
         }
         write_token_in(None, &s, "https://hub.example", "lhub_test").unwrap();
         assert_eq!(read_token_in(None, &s).unwrap(), "https://hub.example\nlhub_test");
-        let _ = std::fs::remove_dir_all(s.file.parent().unwrap());
+        let _ = std::fs::remove_dir_all(s.legacy().parent().unwrap());
+    }
+
+    /// Review of #8 round 2, S2 (D-1742): the secrets are protected where they are stored. The hub token's file, and
+    /// every temporary copy a write makes, are in the vault folder (0700), never beside the data; an older build's
+    /// file beside the database moves in at the next read.
+    #[test]
+    fn the_hub_tokens_file_and_its_temporary_copies_stay_in_the_vault_folder() {
+        let s = secret("at-rest");
+        let (vault, data) = (s.file.parent().unwrap().to_path_buf(), s.legacy().parent().unwrap().to_path_buf());
+        assert_eq!(vault, data.join("vault"));
+        let beside = || {
+            let mut names: Vec<String> =
+                std::fs::read_dir(&data).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        write_token_in(None, &s, "https://hub.example", "lhub_one").unwrap();
+        write_token_in(None, &s, "https://hub.example", "lhub_two").unwrap();
+        assert_eq!(beside(), vec!["vault".to_string()], "nothing of the token beside the data");
+        let in_vault: Vec<_> = std::fs::read_dir(&vault).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(in_vault, vec![std::ffi::OsString::from(TOKEN_FILE)], "the writes left no temporary copy");
+        if cfg!(unix) {
+            assert_eq!(crate::sys::mode(&std::fs::metadata(&vault).unwrap()), Some(0o700), "only its owner enters it");
+            assert_eq!(crate::sys::mode(&std::fs::metadata(&s.file).unwrap()), Some(0o600));
+        }
+
+        std::fs::write(s.legacy(), "https://hub.example\nlhub_old_build").unwrap();
+        assert_eq!(read_token_in(None, &s).unwrap(), "https://hub.example\nlhub_old_build", "an older build's newer token");
+        assert!(!s.legacy().exists(), "moved into the vault folder in one rename");
+        if cfg!(unix) {
+            assert_eq!(crate::sys::mode(&std::fs::metadata(&s.file).unwrap()), Some(0o600));
+        }
+        std::fs::write(data.join(format!("{TOKEN_FILE}.new.1.ab")), "x").unwrap();
+        std::fs::write(vault.join(format!("{TOKEN_FILE}.new.2.cd")), "x").unwrap();
+        remove_unfinished_tokens(&s);
+        assert!(beside().iter().all(|n| !n.contains(".new")), "an older build's crashed write goes too");
+        assert!(std::fs::read_dir(&vault).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".new")));
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
 

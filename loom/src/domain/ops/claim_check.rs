@@ -56,11 +56,36 @@ const NOT_SOURCE: &[&str] =
     &["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/", "/scratchpad/", "/.claude/", "/AppData/Local/Temp/"];
 
 /// An edit that can change what the tests test: a commit, a file in the run's own checkout (`checkout`, which may
-/// itself sit in a temporary folder), or a file written outside `NOT_SOURCE`.
+/// itself sit in a temporary folder), or a file written outside `NOT_SOURCE`. Both paths are compared in one spelling
+/// (`one_spelling`), so a run recorded under `/tmp` and an edit under `/private/tmp` are the same checkout.
 fn is_source_edit(e: &Event, checkout: Option<&str>) -> bool {
-    let path = e.subject.as_deref().unwrap_or("").replace('\\', "/");
-    let mine = checkout.is_some_and(|c| path.starts_with(&format!("{}/", c.replace('\\', "/").trim_end_matches('/'))));
+    let path = one_spelling(e.subject.as_deref().unwrap_or(""));
+    let mine = checkout.is_some_and(|c| path.starts_with(&format!("{}/", one_spelling(c).trim_end_matches('/'))));
     e.kind != ty::FILE_CHANGED || mine || !NOT_SOURCE.iter().any(|d| path.starts_with(d) || path.contains(d))
+}
+
+/// `path` in one spelling: `/` separators, followed through links as far as it exists on disk, and macOS's
+/// `/private/tmp`, `/private/var` and `/private/etc` read as `/tmp`, `/var` and `/etc`, which link to them.
+fn one_spelling(path: &str) -> String {
+    let path = std::path::Path::new(path);
+    let mut resolved = None;
+    for base in path.ancestors().filter(|a| !a.as_os_str().is_empty()) {
+        if let Ok(real) = std::fs::canonicalize(base) {
+            resolved = path.strip_prefix(base).ok().map(|rest| if rest.as_os_str().is_empty() { real.clone() } else { real.join(rest) });
+            break;
+        }
+    }
+    let text = resolved.as_deref().unwrap_or(path).to_string_lossy().replace('\\', "/");
+    // Windows' canonical form leads with `\\?\`, which the recorded paths don't.
+    let text = text.strip_prefix("//?/").map(str::to_string).unwrap_or(text);
+    for dir in ["/tmp", "/var", "/etc"] {
+        if let Some(rest) = text.strip_prefix("/private")
+            && (rest == dir || rest.starts_with(&format!("{dir}/")))
+        {
+            return rest.to_string();
+        }
+    }
+    text
 }
 
 /// Whether the run's tests pass after its last edit to source (a commit, or a file outside temporary folders), as
@@ -272,6 +297,35 @@ fn reviewed_after(r: &dyn Reader, cfg: &crate::config::Config, work_id: &str, e:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of #8 round 2, S9: a checkout recorded under `/tmp` and an edit under `/private/tmp` (macOS links one
+    /// to the other) are one checkout, so the edit is source and unproves an earlier pass.
+    #[test]
+    fn an_edit_in_the_checkout_counts_whichever_spelling_of_tmp_names_it() {
+        let edit = |path: &str| Event {
+            seq: 1,
+            id: "e".into(),
+            ts: "2026-11-03T10:00:00Z".parse().unwrap(),
+            kind: ty::FILE_CHANGED.into(),
+            actor_id: "agent:main".into(),
+            session_id: None,
+            run_id: None,
+            work_id: None,
+            decision_id: None,
+            subject: Some(path.into()),
+            outcome: None,
+            data: serde_json::Value::Null,
+            source: Source::Hook,
+            notify: false,
+            to_session: None,
+            delivered_at: None,
+            dedupe: None,
+        };
+        assert!(is_source_edit(&edit("/private/tmp/loom-co-s9/src/lib.rs"), Some("/tmp/loom-co-s9")));
+        assert!(is_source_edit(&edit("/tmp/loom-co-s9/src/lib.rs"), Some("/private/tmp/loom-co-s9/")));
+        assert!(is_source_edit(&edit("/private/var/folders/ab/T/co/a.rs"), Some("/var/folders/ab/T/co")));
+        assert!(!is_source_edit(&edit("/private/tmp/notes-s9.md"), Some("/tmp/loom-co-s9")), "a note beside it is not");
+    }
 
     #[test]
     fn a_report_claims_tests_pass_in_its_own_words_and_a_failure_claims_nothing() {

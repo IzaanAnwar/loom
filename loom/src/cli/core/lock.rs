@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use clap::Subcommand;
 
 use crate::cli::app::{App, Caller, Out};
+use crate::cli::hook::VarIs;
 use crate::clock::{self, parse_duration};
 use crate::config::Config;
 use crate::domain::model::Source;
@@ -77,8 +78,10 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
         }
         LockCmd::Run { domain, ttl, wait, release, fresh, no_docker_check, command } => {
             let domain = lock::canonical(&app.cfg, &domain)?;
-            let docker = domain == HEAVY && !no_docker_check && needs_docker(&app.cfg.guard.docker_commands, &command);
-            if let Some(why) = docker.then(docker_down).flatten() {
+            let docker = (domain == HEAVY && !no_docker_check)
+                .then(|| docker_host(&app.cfg.guard.docker_commands, &command))
+                .flatten();
+            if let Some(why) = docker.and_then(|host| docker_down(&host)) {
                 return Err(Error::refused(format!(
                     "Docker isn't running ({why}), and `{}` needs it for Testcontainers: its tests would fail as if \
                      broken. Start Docker (and set DOCKER_HOST if it isn't the default socket), then run again; \
@@ -129,10 +132,11 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
-/// The command, or one a `sh -c` script it runs holds (the shape the heavy-run refusal suggests), matches `[guard]
-/// docker_commands` and runs its tests.
-fn needs_docker(patterns: &[String], command: &[String]) -> bool {
-    crate::cli::hook::shell_simples(command).iter().any(|c| runs_docker_tests(patterns, c))
+/// When the command, or one a `sh -c` script it runs holds (the shape the heavy-run refusal suggests), matches
+/// `[guard] docker_commands` and runs its tests: the `DOCKER_HOST` that test command runs with (review of #8 round 2,
+/// S17: `DOCKER_HOST=… mvn test` or an `export` before it in the script points Testcontainers at another daemon).
+fn docker_host(patterns: &[String], command: &[String]) -> Option<VarIs> {
+    crate::cli::hook::shell_var_at(command, "DOCKER_HOST", |c| runs_docker_tests(patterns, c))
 }
 
 /// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test`, `-xtest` and
@@ -148,9 +152,20 @@ fn runs_docker_tests(patterns: &[String], command: &[String]) -> bool {
     !skips_tests && patterns.iter().any(|p| crate::cli::hook::shell_matches(command, p))
 }
 
-/// Why Docker can't serve a Testcontainers run (`docker info` fails or hangs), or None when it answers.
-fn docker_down() -> Option<String> {
-    let mut child = match Command::new("docker")
+/// Why Docker at `host` (the test command's `DOCKER_HOST`) can't serve a Testcontainers run (`docker info` fails or
+/// hangs), or None when it answers.
+fn docker_down(host: &VarIs) -> Option<String> {
+    let mut probe = Command::new("docker");
+    match host {
+        VarIs::Inherited => {}
+        VarIs::Set(h) if !h.is_empty() => {
+            probe.env("DOCKER_HOST", h);
+        }
+        VarIs::Set(_) | VarIs::Unset => {
+            probe.env_remove("DOCKER_HOST");
+        }
+    }
+    let mut child = match probe
         .args(["info", "--format", "{{.ServerVersion}}"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -427,7 +442,7 @@ fn renew_until_stopped(
 ) {
     let lost_after = cfg.lost_after().unwrap_or(ttl);
     let every = (ttl / 3).min(lost_after / 3).max(Duration::from_secs(1));
-    let (mut db, clock) = match (Db::open(path), clock::from_env()) {
+    let (mut db, clock) = match (Db::open(path), clock::for_db(path)) {
         (Ok(db), Ok(clock)) => (db, clock),
         (Err(e), _) | (_, Err(e)) => {
             eprintln!("loom: the {domain} lease will not be renewed: {e}");
@@ -616,7 +631,7 @@ pub fn tree_key(command: &[String]) -> Option<TreeKey> {
 
 #[cfg(test)]
 mod docker_tests {
-    use super::needs_docker;
+    use super::docker_host;
 
     fn cmd(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
@@ -626,10 +641,10 @@ mod docker_tests {
     #[test]
     fn wrapper_patterns_match() {
         let patterns = crate::domain::health::GuardConfig::default().docker_commands;
-        assert!(needs_docker(&patterns, &cmd("mvn -B -ntp clean test")));
-        assert!(needs_docker(&patterns, &cmd("./mvnw verify")));
-        assert!(needs_docker(&patterns, &cmd("./gradlew test")));
-        assert!(!needs_docker(&patterns, &cmd("cargo test")));
+        assert!(docker_host(&patterns, &cmd("mvn -B -ntp clean test")).is_some());
+        assert!(docker_host(&patterns, &cmd("./mvnw verify")).is_some());
+        assert!(docker_host(&patterns, &cmd("./gradlew test")).is_some());
+        assert!(!docker_host(&patterns, &cmd("cargo test")).is_some());
     }
 
     /// The heavy-run refusal suggests `sh -c '<line>'`: the Maven or Gradle run inside it still gets the check.
@@ -637,25 +652,41 @@ mod docker_tests {
     fn a_wrapped_test_run_needs_docker() {
         let patterns = crate::domain::health::GuardConfig::default().docker_commands;
         let wrapped = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
-        assert!(needs_docker(&patterns, &wrapped("cd app && mvn -B -ntp test")));
-        assert!(needs_docker(&patterns, &wrapped("./gradlew test 2>&1 | tail -40")));
-        assert!(!needs_docker(&patterns, &wrapped("mvn -DskipTests install")));
-        assert!(!needs_docker(&patterns, &wrapped("cargo test")));
+        assert!(docker_host(&patterns, &wrapped("cd app && mvn -B -ntp test")).is_some());
+        assert!(docker_host(&patterns, &wrapped("./gradlew test 2>&1 | tail -40")).is_some());
+        assert!(!docker_host(&patterns, &wrapped("mvn -DskipTests install")).is_some());
+        assert!(!docker_host(&patterns, &wrapped("cargo test")).is_some());
+    }
+
+    /// Review of #8 round 2, S17: the Docker check probes the daemon the test command will use: its own
+    /// `DOCKER_HOST=`, an `export` before it in the script, or the one inherited.
+    #[test]
+    fn the_docker_check_uses_the_test_commands_docker_host() {
+        use crate::cli::hook::VarIs;
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        let wrapped = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        let set = |h: &str| Some(VarIs::Set(h.to_string()));
+        assert_eq!(docker_host(&patterns, &wrapped("DOCKER_HOST=tcp://127.0.0.1:2375 mvn test")), set("tcp://127.0.0.1:2375"));
+        assert_eq!(docker_host(&patterns, &wrapped("export DOCKER_HOST=unix:///tmp/d.sock; cd app && mvn test")), set("unix:///tmp/d.sock"));
+        assert_eq!(docker_host(&patterns, &wrapped("export DOCKER_HOST=x; unset DOCKER_HOST; mvn test")), Some(VarIs::Unset));
+        assert_eq!(docker_host(&patterns, &wrapped("env -u DOCKER_HOST ./gradlew test")), Some(VarIs::Unset));
+        assert_eq!(docker_host(&patterns, &cmd("mvn test")), Some(VarIs::Inherited));
+        assert_eq!(docker_host(&patterns, &wrapped("cargo test")), None);
     }
 
     /// Review S5: a Maven or Gradle run that skips its tests needs no Docker.
     #[test]
     fn a_run_that_skips_tests_needs_no_docker() {
         let patterns = crate::domain::health::GuardConfig::default().docker_commands;
-        assert!(!needs_docker(&patterns, &cmd("mvn -DskipTests install")));
-        assert!(!needs_docker(&patterns, &cmd("./mvnw -Dmaven.test.skip=true verify")));
-        assert!(needs_docker(&patterns, &cmd("mvn -DskipTests=false install")));
-        assert!(!needs_docker(&patterns, &cmd("./gradlew test -x test")));
-        assert!(!needs_docker(&patterns, &cmd("gradle test --exclude-task test")));
-        assert!(needs_docker(&patterns, &cmd("./gradlew test -x lint")));
+        assert!(!docker_host(&patterns, &cmd("mvn -DskipTests install")).is_some());
+        assert!(!docker_host(&patterns, &cmd("./mvnw -Dmaven.test.skip=true verify")).is_some());
+        assert!(docker_host(&patterns, &cmd("mvn -DskipTests=false install")).is_some());
+        assert!(!docker_host(&patterns, &cmd("./gradlew test -x test")).is_some());
+        assert!(!docker_host(&patterns, &cmd("gradle test --exclude-task test")).is_some());
+        assert!(docker_host(&patterns, &cmd("./gradlew test -x lint")).is_some());
         // Review S5 (round 2): the attached forms.
-        assert!(!needs_docker(&patterns, &cmd("./gradlew test --exclude-task=test")));
-        assert!(!needs_docker(&patterns, &cmd("./gradlew test -xtest")));
-        assert!(needs_docker(&patterns, &cmd("./gradlew test -xlint")));
+        assert!(!docker_host(&patterns, &cmd("./gradlew test --exclude-task=test")).is_some());
+        assert!(!docker_host(&patterns, &cmd("./gradlew test -xtest")).is_some());
+        assert!(docker_host(&patterns, &cmd("./gradlew test -xlint")).is_some());
     }
 }

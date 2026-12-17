@@ -4,8 +4,9 @@
 //! vault (`vault/` in the data directory) and the files a secret falls back to where the system's credential store
 //! can't be used (`SECRET_FILES`) are not read either.
 
-/// The files next to the database that hold a secret where the system's store can't be used: the board's token,
-/// the hub token and the team key.
+/// The names of the files that hold a secret where the system's store can't be used (the board's token, the hub
+/// token and the team key), refused beside the database, where older builds kept them. loom keeps them in the vault
+/// folder now, owner-only: that protects them; these refusals are a tripwire (D-1742).
 const SECRET_FILES: &[&str] = &["serve.token", "hub.token", "team.key"];
 
 pub struct Paths {

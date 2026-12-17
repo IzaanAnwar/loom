@@ -59,7 +59,7 @@ pub enum Store {
 impl Store {
     /// The Keychain on macOS unless `LOOM_SECRET_STORE=file`; a 0600 file elsewhere.
     pub fn for_db(db: &Path) -> Result<Store> {
-        let dir = db.parent().map(|d| d.join("vault")).unwrap_or_else(|| PathBuf::from("vault"));
+        let dir = crate::system_store::vault_dir(db);
         match std::env::var("LOOM_SECRET_STORE").unwrap_or_default().as_str() {
             "file" => return Ok(Store::File { dir }),
             "" | "keychain" => {}
@@ -86,8 +86,7 @@ impl Store {
                     .map_err(|e| Error::internal(format!("Keychain store: {e}")))
             }
             Store::File { dir } => {
-                std::fs::create_dir_all(dir)?;
-                crate::sys::make_private_dir(dir)?;
+                crate::system_store::private_folder(dir)?;
                 let path = dir.join(name);
                 let mut f = crate::sys::open_private(
                     std::fs::OpenOptions::new().write(true).create(true).truncate(true),
