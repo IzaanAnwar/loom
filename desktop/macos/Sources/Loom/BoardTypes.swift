@@ -104,7 +104,8 @@ struct SharedCard: Decodable, Identifiable, Equatable {
     /// The ask waiting on this laptop's items that carry it out (owner only).
     let ask: String?
     /// The live session on this laptop's item that carries it out.
-    let health: SessionHealth?
+    var health: SessionHealth? { lastHealth.flatMap { $0.isLive ? $0 : nil } }
+    let lastHealth: SessionHealth?
 
     struct Comment: Decodable, Equatable, Identifiable {
         let id: String
@@ -116,7 +117,8 @@ struct SharedCard: Decodable, Identifiable, Equatable {
     var isOpen: Bool { ended == nil }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, body, assignee, parent, stage, horizon, rank, labels, link, parts, history, comments, ended, repo, ask, health
+        case id, title, body, assignee, parent, stage, horizon, rank, labels, link, parts, history, comments, ended, repo, ask
+        case lastHealth = "health"
         case archivedAt = "archived_at"
     }
 }
@@ -137,6 +139,13 @@ struct AgentQuery: Encodable {
 extension String {
     /// A stage or state as a reader says it: "in_pr" is "in pr".
     var words: String { replacingOccurrences(of: "_", with: " ") }
+
+    /// The words as a label starts them: "waiting_merge" is "Waiting merge", "qa_verified" is "QA verified".
+    var sentence: String {
+        let names = ["qa": "QA", "pr": "PR", "ci": "CI", "ui": "UI"]
+        let text = words.split(separator: " ").map { names[String($0)] ?? String($0) }.joined(separator: " ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
 
     /// loom's timestamps ("2026-12-08T08:15:44.830Z").
     var loomDate: Date? {

@@ -1,6 +1,3 @@
-// CER-850: the item's three tabs. Overview reads the description rendered (edit on demand), who carries it out and
-// its links and evidence; Activity is one timeline where each stage change names the fact that moved it and a
-// person's edits look different from facts; Thread is the item's room thread.
 import SwiftUI
 
 struct ItemOverview: View {
@@ -9,6 +6,8 @@ struct ItemOverview: View {
     let card: SharedCard?
     let detail: AgentDetail?
     let links: [LinkedWork]
+    let open: (TodayModel.Selection) -> Void
+    @Environment(\.openWindow) private var openWindow
     @State private var editing = false
     @State private var draft = ""
 
@@ -29,15 +28,15 @@ struct ItemOverview: View {
                 Spacer()
                 if let card {
                     if editing {
-                        Button("Cancel") { editing = false }.buttonStyle(.loom(.plain, small: true))
+                        Button("Cancel") { editing = false }.buttonStyle(.link)
                         Button("Save") {
                             editing = false
                             Task { await model.editShared(card.id, ["body": .string(draft)]) }
                         }
-                        .buttonStyle(.loom(.primary, small: true))
+                        .buttonStyle(.borderedProminent).controlSize(.small)
                         .keyboardShortcut(.return, modifiers: .command)
                     } else {
-                        IconButton("pencil", help: "Edit the description", size: 24) {
+                        IconButton("pencil", help: "Edit the description") {
                             draft = card.body
                             editing = true
                         }
@@ -75,7 +74,7 @@ struct ItemOverview: View {
                         .font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.bottom, 8)
                 }
                 ForEach(links) { link in
-                    ListRow(action: { model.select(.agent(link.id)) }) {
+                    ListRow(action: { open(.agent(link.id)) }) {
                         HealthDot(word: model.agents.first { $0.id == link.id }?.health?.state)
                         Text(link.id).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                         Text(link.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
@@ -94,21 +93,17 @@ struct ItemOverview: View {
             .padding(.horizontal, 6)
             .padding(.bottom, 4)
             .surface(Radius.group)
-        } else if let detail {
+        } else if let shared = detail?.sharedID {
             VStack(alignment: .leading, spacing: 0) {
                 MiniHead(title: "Carries out")
-                if let shared = detail.sharedID {
-                    ListRow(action: {
-                        model.page = .board
-                        model.select(.shared(shared))
-                    }) {
-                        Image(systemName: "rectangle.split.3x1").foregroundStyle(Ink.tertiary)
-                        Text(model.title(ofShared: shared) ?? shared).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Shared board").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-                    }
-                } else {
-                    Text("Not linked to a shared item. Link it from Agents.")
-                        .font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.bottom, 8)
+                ListRow(action: {
+                    openWindow(id: "main")
+                    model.page = .board
+                    model.select(.shared(shared))
+                }) {
+                    Image(systemName: "rectangle.split.3x1").foregroundStyle(Ink.tertiary)
+                    Text(model.title(ofShared: shared) ?? "A shared item").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Shared board").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                 }
             }
             .padding(.horizontal, 6)
@@ -131,8 +126,8 @@ struct ItemOverview: View {
                         HStack(spacing: 10) {
                             Text("#\(pr.number)").font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                             Text(pr.title ?? pr.repo).foregroundStyle(Ink.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                            ToneChip(pr.state == "merged" ? "Merged" : pr.ci == "success" ? "CI passed" : pr.ci == "failure" ? "CI failed" : "CI \(pr.ci.words)",
-                                     tone: pr.state == "merged" ? .merged : pr.ci == "success" ? .ok : pr.ci == "failure" ? .bad : .neutral)
+                            if pr.state == "merged" { ToneChip("Merged", tone: .merged) } else { ToneChip(ci: pr.ci) }
+                            ToneChip(review: pr.review)
                         }
                         .font(TextStyle.body)
                         .padding(.horizontal, 10)
@@ -140,21 +135,17 @@ struct ItemOverview: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Review: \(pr.review.words). Opens \(pr.url.absoluteString)")
-                    if pr.review != "none" {
-                        fact(pr.review == "approved" ? "checkmark.circle.fill" : "circle.dashed", tone: pr.review == "approved" ? Ink.ok : Ink.tertiary,
-                             "Review: \(pr.review.words)")
-                    }
+                    .help("Open \(pr.url.absoluteString)")
                 }
                 ForEach(evidence) { item in
                     fact(item.ok ? "checkmark.seal.fill" : "xmark.seal.fill", tone: item.ok ? Ink.ok : Ink.bad,
-                         "\(item.kind.words.capitalized)\(item.reference.map { " · \($0)" } ?? "")")
+                         item.kind.sentence)
                         .help(item.body)
                 }
                 if !children.isEmpty {
                     MiniHead(title: "Parts", count: children.count)
                     ForEach(children) { child in
-                        ListRow(action: { model.select(.agent(child.id)) }) {
+                        ListRow(action: { open(.agent(child.id)) }) {
                             Text(child.id).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                             Text(child.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             Text(StageTrack.name(child.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
@@ -221,13 +212,7 @@ struct ItemActivity: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                ForEach(Filter.allCases, id: \.self) { option in
-                    Button { filter = option } label: { PillLabel(title: option.rawValue, isOn: filter == option) }
-                        .buttonStyle(PressStyle())
-                        .accessibilityAddTraits(filter == option ? .isSelected : [])
-                }
-            }
+            Segments(selection: $filter, options: Filter.allCases.map { ($0, $0.rawValue) }).controlSize(.small)
             if shown.isEmpty {
                 Text(filter == .all ? "Nothing has happened to it yet." : "No \(filter.rawValue.lowercased()) yet.")
                     .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
@@ -258,7 +243,6 @@ struct ItemActivity: View {
                     Text(detail).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if entry.kind == "stage" { ToneChip("From a fact", tone: .accent) }
-                if entry.kind == "edit" { Text("A person’s edit").font(TextStyle.caption).foregroundStyle(Ink.tertiary) }
             }
             Spacer(minLength: 0)
         }
@@ -310,7 +294,7 @@ struct ItemThread: View {
                     Button(showsNotes ? "Hide \(plural(notes.count, "status note"))" : "\(plural(notes.count, "status note")) from sessions hidden · Show") {
                         showsNotes.toggle()
                     }
-                    .buttonStyle(.loom(.plain, small: true))
+                    .buttonStyle(.link)
                 }
             }
             composer
@@ -322,7 +306,7 @@ struct ItemThread: View {
         guard message["via"].string == "board" || message["direction"].string == "out" else { return nil }
         if let seen = message["acked_at"].date { return "Read \(seen.formatted(date: .omitted, time: .shortened))" }
         let to = message["recipients"].array.compactMap(\.string)
-        return to.isEmpty ? "Sent" : "Delivered to \(to.joined(separator: ", "))"
+        return to.isEmpty ? "Sent" : "Delivered to \(plural(to.count, "session"))"
     }
 
     private func comments(_ card: SharedCard) -> some View {

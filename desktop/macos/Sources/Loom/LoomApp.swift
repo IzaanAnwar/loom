@@ -11,26 +11,17 @@ struct LoomApp: App {
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(Themed())
         }
-        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 760)
-        .restorationBehavior(.disabled)
         .commands { LoomCommands(model: model) }
 
         WindowGroup("Item", id: "item", for: String.self) { $id in
             if let id {
                 ItemWindow(model: model, id: id)
-                    .frame(minWidth: 640, minHeight: 520)
+                    .frame(minWidth: 560, minHeight: 480)
                     .modifier(Themed())
             }
         }
-        .defaultSize(width: 860, height: 720)
-
-        Window("Docs", id: "docs") {
-            ItemHost(model: model) { DocsPage(model: model) }
-                .frame(minWidth: 720, minHeight: 480)
-                .modifier(Themed())
-        }
-        .defaultSize(width: 900, height: 640)
+        .defaultSize(width: 760, height: 720)
 
         Settings {
             SettingsView(model: model).modifier(Themed())

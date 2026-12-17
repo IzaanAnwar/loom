@@ -1,6 +1,6 @@
-// CER-850: the one ask card. Everything the owner needs to answer is on it: what it is, who asked and when, the
-// full ask, why it matters, the facts the asker gathered, the options with what each does, and the answer itself.
-// Approving a gate asks for Touch ID in loom's core, with loom's own words.
+// The one ask card. Everything the owner needs to answer is on it: what it is, who asked and when, the full ask, why
+// it matters, the facts the asker gathered, the options with what each does, and the answer itself. Approving a gate
+// asks for Touch ID in loom's core, with loom's own words.
 import AppKit
 import SwiftUI
 
@@ -24,11 +24,12 @@ struct Ask: Identifiable {
 
     /// What kind of ask it is, as its label says it.
     var kind: String {
-        if let gate { return "\(gate.capitalized) gate" }
+        if let gate { return "\(gate.sentence) gate" }
         switch card["kind"].string {
         case "approval": return "Approval"
         case "review": return "Review"
         case "command": return "Command to run"
+        case "task": return "Task for you"
         default: return "Decision"
         }
     }
@@ -41,6 +42,9 @@ struct Ask: Identifiable {
         default: return "questionmark.bubble"
         }
     }
+
+    /// A command or a task with nothing to choose ends by being done; there is nothing to approve or reject.
+    var isChore: Bool { gate == nil && options.count <= 1 && ["command", "task"].contains(card["kind"].string) }
 
     /// A gate's approve button names what it lets through.
     var approveTitle: String {
@@ -85,6 +89,8 @@ struct AskPlan {
 struct AskCard: View {
     let ask: Ask
     let model: TodayModel
+    /// The first card on the page takes ⌘↩, so the shortcut never answers one out of sight.
+    var isFirst = false
     @State private var picked: Int?
     @State private var replying = false
     @State private var reply = ""
@@ -115,14 +121,14 @@ struct AskCard: View {
             AskFacts(card: ask.card)
             if ask.gate == nil && ask.plan == nil && ask.options.count > 1 { options }
             if replying { replyField }
-            actions
+            actions.disabled(model.acting.contains(ask.id))
+            InPlaceFailure(model: model, id: ask.id)
         }
         .textSelection(.enabled)
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(Radius.group)
-        .disabled(model.isActing)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(ask.kind): \(ask.headline)")
     }
@@ -164,7 +170,7 @@ struct AskCard: View {
                             .padding(.top, 1)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(option).font(TextStyle.headline).foregroundStyle(Ink.label)
+                                Text(option.replacingOccurrences(of: " (Recommended)", with: "")).font(TextStyle.headline).foregroundStyle(Ink.label)
                                 if index == 0 { ToneChip("Recommended", tone: .accent) }
                             }
                             if ask.descriptions.indices.contains(index), !ask.descriptions[index].isEmpty {
@@ -181,7 +187,7 @@ struct AskCard: View {
                         .strokeBorder(isOn ? Ink.accent : Ink.strongLine, lineWidth: isOn ? 1.5 : 1))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressStyle())
+                .buttonStyle(.plain)
                 .accessibilityAddTraits(isOn ? [.isSelected] : [])
                 .accessibilityHint(index == 0 ? "Recommended" : "")
             }
@@ -209,95 +215,87 @@ struct AskCard: View {
     private var actions: some View {
         HStack(spacing: 8) {
             if let plan = ask.plan {
-                Button {
-                    Task {
-                        await model.act("plan.approve", ["id": .string(plan.parent), "decision": .string(ask.id)],
-                                        done: "\(plural(plan.items.count, "item")) created under \(plan.parent)")
-                    }
-                } label: {
-                    Label("Approve and create \(plural(plan.items.count, "item"))", systemImage: "touchid")
+                primary("Approve and Create \(plural(plan.items.count, "Item"))", symbol: "touchid") {
+                    await model.act("plan.approve", ["id": .string(plan.parent), "decision": .string(ask.id)],
+                                    done: "\(plural(plan.items.count, "item")) created")
                 }
-                .buttonStyle(.loomPrimary)
-                .keyboardShortcut(.return, modifiers: .command)
-                .help("Asks for Touch ID, then creates the items under \(plan.parent)")
+                .help("Asks for Touch ID, then creates the items")
+            } else if ask.isChore {
+                primary("Done", symbol: "checkmark") { await finish() }
+                    .help("Tells the session you did it")
             } else if ask.gate != nil || ask.options.count <= 1 {
                 let approve = ask.gate != nil ? ask.approveTitle : (ask.options.first ?? "Approve")
-                Button {
-                    answer(ask.gate != nil ? "Approve" : approve)
-                } label: {
-                    Label(approve, systemImage: ask.gate != nil ? "touchid" : "checkmark")
-                }
-                .buttonStyle(.loomPrimary)
-                .keyboardShortcut(.return, modifiers: .command)
-                .help(ask.gate != nil
-                      ? "Asks for Touch ID. Same as: loom decide answer \(ask.id) Approve"
-                      : "Same as: loom decide answer \(ask.id) \(approve)")
+                primary(approve, symbol: ask.gate != nil ? "touchid" : "checkmark") { await answer(ask.gate != nil ? "Approve" : approve) }
+                    .help(ask.gate != nil ? "Asks for Touch ID" : "Sends this answer to the session")
                 Button("Reject…") { rejecting = true }
-                    .buttonStyle(.loomSecondary)
-                    .help("Same as: loom decide answer \(ask.id) Reject")
+                    .help("Turn it down, with a reason the session reads")
                     .popover(isPresented: $rejecting, arrowEdge: .bottom) { rejectForm }
             } else {
-                Button("Answer") { answer(ask.options[picked ?? 0]) }
-                    .buttonStyle(.loomPrimary)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help("Same as: loom decide answer \(ask.id) \"\(ask.options[picked ?? 0])\"")
+                primary("Answer", symbol: "checkmark") { await answer(ask.options[picked ?? 0]) }
+                    .help("Sends the picked option to the session")
             }
             Spacer(minLength: 8)
             if ask.card["explain_asked"].isNull {
-                Button("Explain more") {
-                    Task { await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation") }
+                ActionButton("Explain") {
+                    await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation")
                 }
-                .buttonStyle(.loomPlain)
+                .buttonStyle(.link)
                 .help("Ask the session to explain this in plainer words")
             }
             Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for changes") {
-                withAnimation(.easeOut(duration: 0.16)) { replying.toggle() }
+                replying.toggle()
             }
-            .buttonStyle(.loomPlain)
+            .buttonStyle(.link)
             .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")
             if let url = ask.prURL {
                 Link(destination: url) { Label("Open PR", systemImage: "arrow.up.right") }
-                    .buttonStyle(.loomPlain)
+                    .buttonStyle(.link)
                     .help(url.absoluteString)
             }
             Menu {
-                Button("Done, nothing to answer (loom decide done \(ask.id))") {
-                    Task { await model.act("decision.done", ["id": .string(ask.id)], done: "\(ask.id) done") }
-                }
-                Button("Drop this ask (loom decide drop \(ask.id))", role: .destructive) {
-                    Task { await model.act("decision.drop", ["id": .string(ask.id)], done: "\(ask.id) dropped") }
+                if ask.gate == nil && !ask.isChore { Button("Already Done") { Task { await finish() } } }
+                Button("Drop This Ask", role: .destructive) {
+                    Task { await model.act("decision.drop", ["id": .string(ask.id)], done: "Ask dropped") }
                 }
                 Divider()
                 Button("Copy ID") { copy(ask.id) }
                 let commands = ask.card["for_agents"].array.compactMap(\.string)
-                if !commands.isEmpty { Button("Copy commands for an agent") { copy(commands.joined(separator: "\n")) } }
+                if !commands.isEmpty { Button("Copy Commands for an Agent") { copy(commands.joined(separator: "\n")) } }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.secondary)
-                    .frame(width: 28, height: 28)
+                Label("More actions for \(ask.id)", systemImage: "ellipsis").labelStyle(.iconOnly)
             }
             .menuStyle(.button)
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Done, drop and copy")
-            .accessibilityLabel("More actions for \(ask.id)")
         }
+    }
+
+    @ViewBuilder
+    private func primary(_ title: String, symbol: String, action: @escaping () async -> Void) -> some View {
+        let button = ActionButton(action: action) { Label(title, systemImage: symbol) }.buttonStyle(.borderedProminent)
+        if isFirst { button.keyboardShortcut(.return, modifiers: .command) } else { button }
+    }
+
+    private func finish() async {
+        await model.act("decision.done", ["id": .string(ask.id)], done: "Marked done")
     }
 
     private var rejectForm: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Reject \(ask.id)").font(TextStyle.headline)
+            Text("Reject this").font(TextStyle.headline)
             TextField("Why (the session reads it)", text: $reason, axis: .vertical)
                 .lineLimit(2...5)
                 .frame(width: 280)
             HStack {
                 Spacer()
-                Button("Cancel") { rejecting = false }.buttonStyle(.loomSecondary).keyboardShortcut(.cancelAction)
+                Button("Cancel") { rejecting = false }.buttonStyle(.bordered).keyboardShortcut(.cancelAction)
                 Button("Reject") {
                     rejecting = false
-                    answer(reason.trimmed.isEmpty ? "Reject" : "Reject: \(reason.trimmed)")
+                    Task { await answer(reason.trimmed.isEmpty ? "Reject" : "Reject: \(reason.trimmed)") }
                 }
-                .buttonStyle(.loomPrimary)
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -306,10 +304,16 @@ struct AskCard: View {
 
     /// A plan's reply turns it down with what to change. One already answered for the owner gets that answer replaced.
     private func sendReply() {
-        guard let plan = ask.plan else { return answer(reply) }
+        guard let plan = ask.plan else {
+            Task { await answer(reply) }
+            return
+        }
         let change = reply.trimmed
         guard !change.isEmpty else { return }
-        guard plan.relayedBy != nil else { return answer("Change it: \(change)") }
+        guard plan.relayedBy != nil else {
+            Task { await answer("Change it: \(change)") }
+            return
+        }
         Task {
             let args: JSON = ["id": .string(ask.id), "answer": .string("Change it: \(change)"), "reason": .string(change)]
             if await model.act("decision.supersede", args, done: "Asked for changes") {
@@ -319,19 +323,36 @@ struct AskCard: View {
         }
     }
 
-    private func answer(_ text: String) {
+    /// Sends the answer; a refused one keeps what was typed.
+    private func answer(_ text: String) async {
         let text = text.trimmed
-        guard !text.isEmpty else { return }
-        Task {
-            await model.answer(ask.id, text)
-            reply = ""
-            replying = false
-        }
+        guard !text.isEmpty, await model.answer(ask.id, text) else { return }
+        reply = ""
+        replying = false
     }
 
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// Why the last action on this card failed, on the card itself.
+private struct InPlaceFailure: View {
+    let model: TodayModel
+    let id: String
+
+    var body: some View {
+        if let failure = model.failure, failure.on == id {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad)
+                Text(failure.text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("Dismiss", systemImage: "xmark") { model.failure = nil }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Dismiss")
+            }
+            .font(TextStyle.callout)
+        }
     }
 }
 
@@ -355,7 +376,6 @@ private struct PlanSummary: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
-                        Text(item.key).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                     }
                     .padding(.vertical, 8)
                 }
@@ -390,7 +410,7 @@ struct AskFacts: View {
                         Text(field["name"].text).foregroundStyle(Ink.tertiary).frame(minWidth: 72, alignment: .leading)
                         Text(field["value"].text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        CopyButton(help: "Copy \(field["name"].text)", size: 20) { field["value"].text }
+                        CopyButton(help: "Copy \(field["name"].text)") { field["value"].text }
                     }
                 }
                 if hasDiff {
@@ -415,11 +435,10 @@ struct AskFacts: View {
         HStack(spacing: 6) {
             fact(ciOK ? "checkmark.circle.fill" : ciBad ? "xmark.circle.fill" : "clock",
                  tone: ciOK ? Ink.ok : ciBad ? Ink.bad : Ink.tertiary,
-                 ciOK ? "CI passed" : ciBad ? "CI failed" : "CI \(ci.words)")
+                 ciOK ? "CI passed" : ciBad ? "CI failed" : "CI \(ci == "unknown" ? "not reported" : ci.words)")
             if let url = gate["pr_url"].string.flatMap(URL.init(string:)) {
                 Link(gate["pr_label"].string ?? "the PR", destination: url).font(TextStyle.callout)
             }
-            if let title = gate["pr_title"].string { Text(title).foregroundStyle(Ink.secondary).lineLimit(1) }
         }
         fact(gate["review_ok"].bool ? "checkmark.circle.fill" : "circle.dashed",
              tone: gate["review_ok"].bool ? Ink.ok : Ink.tertiary,
@@ -470,12 +489,13 @@ struct QuestionCard: View {
             .frame(minHeight: 34)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+            InPlaceFailure(model: model, id: message.id)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(Radius.group)
-        .disabled(model.isActing)
+        .disabled(model.acting.contains(message.id))
     }
 
     private func send() {
@@ -503,7 +523,7 @@ struct SendButton: View {
                 .frame(width: 22, height: 22)
                 .background(Circle().fill(isEnabled ? Ink.accent : Ink.tertiary.opacity(0.5)))
         }
-        .buttonStyle(PressStyle())
+        .buttonStyle(.plain)
         .disabled(!isEnabled)
         .help(help)
         .accessibilityLabel(help.components(separatedBy: " (").first ?? help)
@@ -523,10 +543,7 @@ struct ReviewsGroup: View {
                         if let number = review.number { Text("#\(number)").font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
                         Text(review.title ?? review.url.lastPathComponent).foregroundStyle(Ink.label).lineLimit(1)
                         Spacer(minLength: 8)
-                        if let ci = review.ci, ci != "none" {
-                            ToneChip(ci == "success" ? "CI passed" : ci == "failure" ? "CI failed" : "CI \(ci.words)",
-                                     tone: ci == "success" ? .ok : ci == "failure" ? .bad : .neutral)
-                        }
+                        ToneChip(ci: review.ci)
                         if let at = review.openedAt?.loomDate {
                             Text(at, format: .relative(presentation: .numeric, unitsStyle: .narrow)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                         }
@@ -548,6 +565,7 @@ struct ReviewsGroup: View {
 
 extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 /// Why this window shows no decisions, in the Needs-you slot where they would be: the session that opened it and
@@ -579,9 +597,9 @@ struct HiddenCard: View {
             Text("To see them, quit this window and open Loom from the Dock or Spotlight.")
                 .font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Button("Quit this window") { NSApp.terminate(nil) }.buttonStyle(.loomSecondary)
+                Button("Quit this window") { NSApp.terminate(nil) }.buttonStyle(.bordered)
                 Button("Why this rule") { explaining = true }
-                    .buttonStyle(.loomPlain)
+                    .buttonStyle(.link)
                     .popover(isPresented: $explaining, arrowEdge: .bottom) {
                         Text("An agent that could see your decisions could also answer them, and approve its own merge. Loom tells the windows apart by who started them: a window an agent session started reads the board, the room and insights, but never your asks.")
                             .font(TextStyle.body)
@@ -615,8 +633,7 @@ struct HiddenCard: View {
                     if hidden["reason"].string == "not_owner" {
                         Text("Loom here belongs to \(hidden["me"].text), and this window runs as \(hidden["you"].text). Open Loom as \(hidden["me"].text) to answer their decisions.")
                     } else {
-                        Text("Loom on this Mac has no owner set, so it can’t tell your decisions apart. In a terminal, run ") +
-                            Text(command).font(TextStyle.mono) + Text(", then reopen Loom.")
+                        Text("Loom on this Mac has no owner set, so it can’t tell your decisions apart. In a terminal, run \(Text(command).font(TextStyle.mono)), then reopen Loom.")
                     }
                 }
                 .font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
@@ -630,18 +647,5 @@ struct HiddenCard: View {
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(Radius.group)
-    }
-}
-
-/// In the toolbar of a window an agent session opened: says so on every page.
-struct OpenedByPill: View {
-    let model: TodayModel
-
-    var body: some View {
-        if let hidden = model.snapshot?.hidden, hidden["reason"].string == "agent_session" {
-            let name = hidden["session"].string ?? "an agent"
-            ToneChip("Opened by \(name)", tone: .ask, symbol: "lock.fill")
-                .help("\(name) started this copy of Loom from a terminal. Your decisions are hidden here.")
-        }
     }
 }

@@ -7,7 +7,6 @@ enum SettingKey {
     static let appearance = "appearance"
     static let accent = "accent"
     static let density = "cardDensity"
-    static let cardStyle = "cardStyle"
     static let showID = "showTaskID"
     static let showStage = "showStage"
     static let showAssignee = "showAssignee"
@@ -15,16 +14,7 @@ enum SettingKey {
     static let showModule = "showModule"
     static let showPR = "showPR"
     static let workLayout = "workLayout"
-    static let themeTint = "themeTint"
-    static let pageFrame = "pageFrame"
-    static let pageFrameWidth = "pageFrameWidth"
-    static let pageCornerRadius = "pageCornerRadius"
-    static let sidebarWidth = "sidebarWidth"
-    static let sidebarAutoHides = "sidebarAutoHides"
-    static let spaceStyles = "spaceStyles"
     static let lastSpace = "lastSpace"
-    /// The item panel's width, 360 to 480.
-    static let panelWidth = "itemPanelWidth"
     /// Building plus In review per person before Today warns (4).
     static let flightLimit = "flightLimit"
     /// Days merged work may wait for a release before Today nudges (2).
@@ -85,44 +75,12 @@ enum CardDensity: String, CaseIterable, Identifiable {
     var spacing: CGFloat { self == .compact ? 6 : 8 }
 }
 
-/// Board cards drawn solid (the default), or as Liquid Glass over the lane (Settings, Advanced).
-enum CardStyle: String, CaseIterable, Identifiable {
-    case solid, glass
-
-    var id: Self { self }
-    var title: String { self == .glass ? "Liquid Glass" : "Solid" }
-}
-
 enum WorkLayout: String, CaseIterable, Identifiable {
     case kanban, list
 
     var id: Self { self }
     var title: String { self == .kanban ? "Board" : "List" }
     var symbol: String { self == .kanban ? "rectangle.split.3x1" : "list.bullet" }
-}
-
-/// Where the space theme tints the window.
-enum ThemeTint: String, CaseIterable, Identifiable {
-    case window, sidebar, off
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .window: "Sidebar and window"
-        case .sidebar: "Sidebar only"
-        case .off: "Off"
-        }
-    }
-}
-
-/// The themed frame around the page (Settings, Advanced; off by default): the page sits on a rounded card and the
-/// space's theme shows around it.
-enum PageFrame {
-    static let defaultWidth = 8.0
-    static let defaultCornerRadius = 10.0
-    static let widths = 2.0...16.0
-    static let cornerRadii = 0.0...20.0
 }
 
 /// Applies the chosen accent and light or dark mode to a window's content.
@@ -134,66 +92,6 @@ struct Themed: ViewModifier {
         content
             .tint(accent.color)
             .onChange(of: appearance, initial: true) { _, value in NSApp.appearance = value.nsAppearance }
-    }
-}
-
-/// Color tokens: spaces and labels pick theirs from their name, so a label keeps its color on every laptop.
-enum Palette {
-    static let tokens = ["indigo", "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "gray"]
-
-    static func color(_ token: String) -> Color {
-        switch token {
-        case "indigo": .indigo
-        case "blue": .blue
-        case "teal": .teal
-        case "green": .green
-        case "yellow": .yellow
-        case "orange": .orange
-        case "red": .red
-        case "pink": .pink
-        case "purple": .purple
-        default: .gray
-        }
-    }
-
-    /// A stable color for a name (FNV-1a, so it is the same on every run and machine).
-    static func color(named name: String) -> Color {
-        var hash: UInt32 = 2_166_136_261
-        for byte in name.lowercased().utf8 {
-            hash = (hash ^ UInt32(byte)) &* 16_777_619
-        }
-        return color(tokens[Int(hash % UInt32(tokens.count - 1))])
-    }
-}
-
-extension View {
-    /// Liquid Glass on macOS 26 and later, the regular material before: only for the control layer (the search
-    /// palette), never for content.
-    @ViewBuilder
-    func liquidGlass(in shape: some Shape, interactive: Bool = false, tint: Color? = nil) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) {
-            glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
-        } else {
-            background(.regularMaterial, in: shape)
-        }
-        #else
-        background(.regularMaterial, in: shape)
-        #endif
-    }
-
-    /// A button in the app's style: the view's one filled action when prominent, else a quiet one. An icon-only
-    /// label comes out as a square icon button.
-    func loomButton(prominent: Bool = false, circle: Bool = false) -> some View {
-        buttonStyle(LoomButtonStyle(kind: prominent ? .primary : .secondary, small: circle))
-    }
-
-    /// A menu drawn as a quiet button.
-    func loomMenu(prominent: Bool = false, circle: Bool = false) -> some View {
-        menuStyle(.button)
-            .buttonStyle(LoomButtonStyle(kind: prominent ? .primary : .secondary, small: true))
-            .menuIndicator(circle ? .hidden : .visible)
-            .fixedSize()
     }
 }
 
@@ -209,77 +107,6 @@ struct Segments<Value: Hashable>: View {
         .labelsHidden()
         .pickerStyle(.segmented)
         .fixedSize()
-    }
-}
-
-/// A rounded group on solid colour.
-struct ContentGroup<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        content()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .surface(Radius.group)
-    }
-}
-
-/// A titled section on a solid group.
-struct Card<Content: View>: View {
-    let title: String
-    let symbol: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: symbol).font(.headline)
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .surface(Radius.group)
-    }
-}
-
-struct StatTile: View {
-    let title: String
-    let value: Int
-    let symbol: String
-    let tint: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: symbol)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(tint)
-            Text("\(value)").font(.system(size: 26, weight: .semibold).monospacedDigit())
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .surface(Radius.group)
-    }
-}
-
-/// A small bordered pill, the building block of card properties.
-struct Chip<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        HStack(spacing: 4) { content }
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 6)
-            .frame(height: 20)
-            .foregroundStyle(Ink.secondary)
-            .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(Ink.grouped))
-            .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(Ink.line))
-    }
-}
-
-/// A label as a neutral chip: labels get no colour, so red keeps meaning failed.
-struct LabelChip: View {
-    let label: String
-
-    var body: some View {
-        ToneChip(label)
     }
 }
 
@@ -344,25 +171,5 @@ struct FlowLayout: Layout {
             rows[rows.count - 1] = row
         }
         return rows
-    }
-}
-
-/// Done and total counts for a set of items.
-struct DoneCount {
-    let done: Int
-    let total: Int
-
-    init(_ items: [BoardItem]) {
-        done = items.filter(\.isDone).count
-        total = items.count
-    }
-
-    var fraction: Double { total == 0 ? 0 : Double(done) / Double(total) }
-    var percent: String { "\(Int((fraction * 100).rounded()))%" }
-}
-
-extension Comparable {
-    func clamped(to range: ClosedRange<Self>) -> Self {
-        min(max(self, range.lowerBound), range.upperBound)
     }
 }

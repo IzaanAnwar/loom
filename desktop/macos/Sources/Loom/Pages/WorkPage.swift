@@ -37,10 +37,7 @@ struct WorkPage: View {
                 WorkHeader(view: view, data: data, model: model, close: { dismiss() })
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
-                HStack {
-                    PageTabs(tab: $tab)
-                    Spacer()
-                }
+                Segments(selection: $tab, options: Tab.allCases.map { ($0, $0.rawValue) })
                 .padding(.horizontal, 20)
                 .padding(.vertical, 10)
                 Divider()
@@ -86,9 +83,9 @@ private struct WorkHeader: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(work["id"].text).font(.callout.monospaced()).foregroundStyle(.secondary)
-                StateChip.stage(view["standing"]["stage"].string ?? work["stage"].string)
-                if work["blocked"].bool { StateChip("blocked", tint: .red) }
-                if let repo = work["repo"].string { StateChip(repo) }
+                ToneChip(state: view["standing"]["stage"].string ?? work["stage"].string)
+                if work["blocked"].bool { ToneChip("Blocked") }
+                if let repo = work["repo"].string { ToneChip(repo) }
                 Spacer()
                 Picker("Plan", selection: horizon) {
                     Text("Now").tag("now")
@@ -97,9 +94,9 @@ private struct WorkHeader: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
-                .disabled(data.acting)
                 .help("The plan: when this item is worked on. The stage only moves from facts.")
-                Button(action: close) { Image(systemName: "xmark") }.help("Close (Esc)").keyboardShortcut(.cancelAction)
+                Button("Close", systemImage: "xmark", action: close).labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .help("Close (Esc)").keyboardShortcut(.cancelAction)
             }
             Text(work["title"].text).font(.title2.weight(.semibold)).textSelection(.enabled)
             if let words = view["standing"]["parts"]["headline"].string {
@@ -107,15 +104,15 @@ private struct WorkHeader: View {
             }
             if !view["next"].isNull {
                 Label {
-                    Text("Next: \(view["next"]["what"].text)") + Text(owner).foregroundStyle(.secondary)
+                    Text("Next: \(view["next"]["what"].text)\(Text(owner).foregroundStyle(.secondary))")
                 } icon: { Image(systemName: "arrow.right.circle") }
             }
-            if let note = work["block_note"].string { Label(note, systemImage: "hand.raised").foregroundStyle(.orange) }
+            if let note = work["block_note"].string { Label(note, systemImage: "hand.raised").foregroundStyle(.secondary) }
             ForEach(view["standing"]["waits"].array.compactMap(\.string), id: \.self) { wait in
                 Label(wait, systemImage: "hourglass").foregroundStyle(.secondary)
             }
             ForEach(view["standing"]["failing"].array.compactMap(\.string), id: \.self) { failing in
-                Label(failing, systemImage: "xmark.octagon").foregroundStyle(.red)
+                Label(failing, systemImage: "xmark.octagon").foregroundStyle(Ink.bad)
             }
         }
     }
@@ -135,13 +132,13 @@ private struct WorkOverview: View {
         if let body = view["work"]["body_md"].string, !body.isEmpty {
             MarkdownText(body).pagePanel()
         }
-        PageHeading(title: "Proof matrix", detail: view["matrix"]["ready"].bool ? "ready" : "not ready")
+        PageHeading(title: "Proof", detail: view["matrix"]["ready"].bool ? "Ready" : "Not ready yet")
         let cells = view["matrix"]["cells"].array
-        if cells.isEmpty { EmptyLine("No proof matrix yet: it appears once the item has a PR.") }
+        if cells.isEmpty { EmptyLine("It appears once the item has a PR.") }
         ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: mark(cell["mark"].string))
-                    .foregroundStyle(cell["mark"].string == "yes" ? .green : cell["mark"].string == "no" ? .red : .secondary)
+                    .foregroundStyle(cell["mark"].string == "yes" ? Ink.ok : cell["mark"].string == "no" ? Ink.bad : Ink.secondary)
                     .frame(width: 16)
                 Text(cell["label"].text).frame(width: 190, alignment: .leading)
                 Text(cell["text"].text).foregroundStyle(.secondary).textSelection(.enabled)
@@ -156,8 +153,8 @@ private struct WorkOverview: View {
                 HStack {
                     Text("Council (\(verdict["when"].text)) \(verdict["label"].text)").font(.headline)
                     Spacer()
-                    StateChip(verdict["passed"].bool ? "passed" : verdict["needs_owner"].bool ? "needs you" : "not yet",
-                         tint: verdict["passed"].bool ? .green : .orange)
+                    ToneChip(verdict["passed"].bool ? "Passed" : verdict["needs_owner"].bool ? "Needs you" : "Not yet",
+                         tone: verdict["passed"].bool ? .ok : verdict["needs_owner"].bool ? .ask : .neutral)
                 }
                 ForEach(Array(verdict["checks"].array.enumerated()), id: \.offset) { _, check in
                     HStack(alignment: .firstTextBaseline) {
@@ -177,15 +174,15 @@ private struct WorkOverview: View {
                 Text("\(proof["n"].text). \(proof["text"].text)")
             } icon: {
                 Image(systemName: proof["evidence_id"].isNull ? "circle" : "checkmark.circle.fill")
-                    .foregroundStyle(proof["evidence_id"].isNull ? Color.secondary : Color.green)
+                    .foregroundStyle(proof["evidence_id"].isNull ? Ink.secondary : Ink.ok)
             }
         }
-        relations("Children", view["children"])
+        relations("Parts", view["children"])
         relations("Blocked by", view["blocked_by"])
         relations("Blocks", view["blocks"])
         if !view["progress"].isNull {
-            PageHeading(title: "Children's progress")
-            Text("\(view["progress"]["children"].text) children · \(view["progress"]["released"].text) released")
+            PageHeading(title: "Progress")
+            Text("\(view["progress"]["released"].text) of \(view["progress"]["children"].text) parts released")
                 .foregroundStyle(.secondary)
         }
         let decisions = view["decisions"].array
@@ -193,8 +190,7 @@ private struct WorkOverview: View {
             PageHeading(title: "Decisions", count: decisions.count)
             ForEach(Array(decisions.enumerated()), id: \.offset) { _, decision in
                 FactRow(title: decision["what"].text, subtitle: decision["answer"].string.map { "Answer: \($0)" }) {
-                    Text(decision["id"].text).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    StateChip.stage(decision["state"].string)
+                    ToneChip(state: decision["state"].string)
                 }
             }
         }
@@ -208,7 +204,7 @@ private struct WorkOverview: View {
                 HStack {
                     ItemLink(id: ref["id"].text, title: ref["title"].string)
                     Spacer()
-                    StateChip.stage(ref["stage"].string ?? ref["state"].string)
+                    ToneChip(state: ref["stage"].string ?? ref["state"].string)
                 }
             }
         }
@@ -241,16 +237,16 @@ private struct WorkPrs: View {
                     }
                     Text(pr["title"].string ?? "").lineLimit(1)
                     Spacer()
-                    StateChip.stage(pr["state"].string)
-                    StateChip("CI \(pr["ci"].text)", tint: ciTint(pr["ci"].string))
-                    StateChip("review \(pr["review"].text)")
+                    ToneChip(state: pr["state"].string)
+                    ToneChip(ci: pr["ci"].string)
+                    ToneChip(review: pr["review"].string)
                 }
                 HStack(spacing: 14) {
-                    Text("\(pr["review_rounds"].int ?? 0) review rounds")
+                    Text(plural(pr["review_rounds"].int ?? 0, "review round"))
                     if let base = pr["base"].string { Text("into \(base)") }
                     if let awaiting = pr["awaiting"].string, awaiting != "none" { Text("waits on \(awaiting)") }
                     if !row["prod"].isNull {
-                        Text(row["prod"]["in_prod"].bool ? "in prod (\(row["prod"]["service"].text))" : "not in prod yet")
+                        Text(row["prod"]["in_prod"].bool ? "in prod" : "not in prod yet")
                     }
                 }
                 .font(.caption)
@@ -273,14 +269,13 @@ private struct WorkPrs: View {
                     }
                     if let author = link["author"].string { Text(author).foregroundStyle(.secondary) }
                     Spacer()
-                    Button("Link") {
-                        Task { await data.act(model, "work.pr.link", ["id": view["work"]["id"], "pr": link["url"]], done: "PR linked") }
+                    ActionButton("Link") {
+                        await data.act(model, "work.pr.link", ["id": view["work"]["id"], "pr": link["url"]], done: "PR linked")
                     }
-                    Button("Dismiss") {
-                        Task { await data.act(model, "work.pr.dismiss", ["id": view["work"]["id"], "pr": link["url"]], done: "Dismissed") }
+                    ActionButton("Dismiss") {
+                        await data.act(model, "work.pr.dismiss", ["id": view["work"]["id"], "pr": link["url"]], done: "Dismissed")
                     }
                 }
-                .disabled(data.acting)
             }
         }
     }
@@ -288,15 +283,6 @@ private struct WorkPrs: View {
     private var syncLine: String? {
         if view["lineage"]["sync_failing"].bool { return "GitHub sync failing" }
         return view["lineage"]["synced_at"].date.map { "synced \($0.formatted(.relative(presentation: .named)))" }
-    }
-
-    private func ciTint(_ ci: String?) -> Color {
-        switch ci {
-        case "success", "passed", "green": .green
-        case "failure", "failed", "red": .red
-        case "pending", "running": .blue
-        default: .secondary
-        }
     }
 }
 
@@ -311,8 +297,8 @@ private struct WorkEvidence: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Image(systemName: row["ok"].bool ? "checkmark.seal" : "xmark.seal")
-                        .foregroundStyle(row["ok"].bool ? .green : .red)
-                    Text(row["kind"].text).font(.headline)
+                        .foregroundStyle(row["ok"].bool ? Ink.ok : Ink.bad)
+                    Text(row["kind"].text.sentence).font(.headline)
                     if let proof = row["proof_n"].int { Text("proof \(proof)").foregroundStyle(.secondary) }
                     if let revision = row["revision"].string { Text(String(revision.prefix(8))).monospaced().foregroundStyle(.secondary) }
                     Spacer()
@@ -348,8 +334,8 @@ private struct RunTreeRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: depth == 0 ? "cpu" : "arrow.turn.down.right").foregroundStyle(.secondary)
-                Text(run["kind"].text)
-                StateChip.stage(run["exec_state"].string)
+                Text(run["kind"].text.sentence)
+                ToneChip(state: run["exec_state"].string)
                 if let model = run["model"].string { Text(model).font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 Text("\(tokens) tokens").font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -402,16 +388,13 @@ private struct WorkThread: View {
             HStack {
                 Toggle("Also post on the linked issue", isOn: $mirror)
                 Spacer()
-                Button("Comment") {
-                    let text = draft
-                    Task {
-                        if await data.act(model, "work.comment", ["id": .string(id), "body_md": .string(text), "mirror": .bool(mirror)], done: "Comment added") {
-                            draft = ""
-                        }
+                ActionButton("Comment") {
+                    if await data.act(model, "work.comment", ["id": .string(id), "body_md": .string(draft), "mirror": .bool(mirror)], done: "Comment added") {
+                        draft = ""
                     }
                 }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || data.acting)
+                .disabled(draft.trimmed.isEmpty)
             }
         }
         .pagePanel()
@@ -443,20 +426,17 @@ private struct WorkHandoff: View {
             HStack {
                 Spacer()
                 Button("Cancel") { editing = false }
-                Button("Save handoff") {
-                    let text = draft
-                    Task {
-                        if await data.act(model, "work.handoff.set", ["id": .string(id), "body_md": .string(text)], done: "Handoff saved") {
-                            editing = false
-                        }
+                ActionButton("Save Handoff") {
+                    if await data.act(model, "work.handoff.set", ["id": .string(id), "body_md": .string(draft)], done: "Handoff saved") {
+                        editing = false
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || data.acting)
+                .disabled(draft.trimmed.isEmpty)
             }
         } else {
             if let body = handoff["body_md"].string { MarkdownText(body).pagePanel() } else { EmptyLine("No handoff note yet.") }
-            Button(handoff.isNull ? "Write a handoff" : "Edit handoff") {
+            Button(handoff.isNull ? "Write a Handoff" : "Edit Handoff") {
                 draft = handoff["body_md"].string ?? ""
                 editing = true
             }
@@ -475,8 +455,8 @@ private struct WorkPlan: View {
             if live.isNull {
                 EmptyLine("This item has no approved plan.")
             } else {
-                PageHeading(title: "Plan", detail: live["decision_id"].string.map { "approved in \($0)" })
-                if let slip = live["slip"].double { Text("Forecast slip: \(hours(slip * 24))").foregroundStyle(.orange) }
+                PageHeading(title: "Plan", detail: live["decision_id"].string.map { "Approved in \($0)" })
+                if let slip = live["slip"].double { Text("Forecast slip: \(hours(slip * 24))").foregroundStyle(.secondary) }
                 ForEach(Array(live["phases"].array.enumerated()), id: \.offset) { _, phase in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(phase["title"].text).font(.headline)
@@ -494,21 +474,19 @@ private struct WorkPlan: View {
                         if let child = item["child"].string { ItemLink(id: child, title: item["title"].string) } else { Text(item["title"].text) }
                         Spacer()
                         if let who = item["accountable"].string { Text(who).foregroundStyle(.secondary) }
-                        StateChip.stage(item["stage"].string ?? "planned")
+                        ToneChip(state: item["stage"].string ?? "planned")
                     }
                 }
                 HStack {
                     Spacer()
-                    Button("Management report") {
-                        Task { report = await plan.fetch(model, "work.plan.report", ["id": .string(id)]) }
-                    }
+                    ActionButton("Management Report") { report = await plan.fetch(model, "work.plan.report", ["id": .string(id)]) }
                 }
                 if let report, let markdown = report["markdown"].string { MarkdownText(markdown).pagePanel() }
             }
-        } else if let error = plan.error {
+        } else if let error = plan.loadError {
             Text(error).foregroundStyle(.secondary)
         } else {
-            ProgressView()
+            LoadingMark()
         }
     }
 }
@@ -525,7 +503,7 @@ private struct WorkFacts: View {
         list("CI on head", facts["ci"]) { row in
             FactRow(title: row["pr"].text, subtitle: row["failed"].array.compactMap(\.string).joined(separator: ", ")) {
                 Text("\(row["passed"].text)/\(row["total"].text)").monospacedDigit()
-                StateChip.stage(row["state"].string)
+                ToneChip(state: row["state"].string)
             }
         }
         list("Commits", facts["commits"]) { row in
@@ -534,18 +512,18 @@ private struct WorkFacts: View {
             }
         }
         list("Deploys", facts["deploys"]) { row in
-            FactRow(title: row["reference"].string ?? row["revision"].text) { StateChip(row["ok"].bool ? "ok" : "failed", tint: row["ok"].bool ? .green : .red); Ago(value: row["at"]) }
+            FactRow(title: row["reference"].string ?? row["revision"].text) { ToneChip(row["ok"].bool ? "Done" : "Failed", tone: row["ok"].bool ? .ok : .bad); Ago(value: row["at"]) }
         }
         list("Releases", facts["releases"]) { row in
             FactRow(title: row["id"].text, subtitle: row["tags"].entries.map { "\($0.key) \($0.value.text)" }.joined(separator: ", ")) {
-                StateChip(row["checked"].bool ? "checked" : "not checked", tint: row["checked"].bool ? .green : .orange)
+                ToneChip(row["checked"].bool ? "Checked" : "Not checked", tone: row["checked"].bool ? .ok : .neutral)
             }
         }
         list("Mistakes", facts["mistakes"]) { row in
             FactRow(title: row["kind"].text, subtitle: row["outcome"].string) { Ago(value: row["at"]) }
         }
         list("Waits on", facts["prereqs"]) { row in
-            HStack { ItemLink(id: row["work"]["id"].text, title: row["work"]["title"].string); Spacer(); StateChip.stage(row["stage"].string) }
+            HStack { ItemLink(id: row["work"]["id"].text, title: row["work"]["title"].string); Spacer(); ToneChip(state: row["stage"].string) }
         }
         if !facts["files"].array.isEmpty {
             PageHeading(title: "Files", count: facts["files"].count)

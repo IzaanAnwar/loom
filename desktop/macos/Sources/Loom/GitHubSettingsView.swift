@@ -186,7 +186,6 @@ struct GitHubSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 540)
         .task { await github.load(model.client) }
         .onDisappear { github.cancelSignIn() }
     }
@@ -196,9 +195,8 @@ struct GitHubSettingsView: View {
             switch status.via {
             case "api":
                 LabeledContent("Signed in", value: "\(status.login ?? "") on \(status.host)")
-                if let error = status.error { Text(error).foregroundStyle(.red) }
-                Button("Disconnect GitHub") { Task { await github.disconnect(model.client) } }
-                    .disabled(github.busy)
+                if let error = status.error { Text(error).foregroundStyle(Ink.bad) }
+                ActionButton("Disconnect GitHub") { await github.disconnect(model.client) }
             case "gh":
                 LabeledContent("Using the gh CLI", value: status.login ?? "")
                 Text("Connect GitHub so Loom syncs on its own, without the gh CLI.")
@@ -215,8 +213,8 @@ struct GitHubSettingsView: View {
     }
 
     @ViewBuilder private func connectButton(_ status: GitHubStatus) -> some View {
-        Button("Connect GitHub…") { Task { await github.connect(model.client) } }
-            .disabled(github.busy || github.signIn != nil || !status.clientIDSet)
+        ActionButton("Connect GitHub…") { await github.connect(model.client) }
+            .disabled(github.signIn != nil || !status.clientIDSet)
         if !status.clientIDSet {
             Text("Set your GitHub OAuth app's client id first: run loom config set gh.client_id <id>.")
                 .font(.caption)
@@ -260,10 +258,10 @@ struct GitHubSettingsView: View {
             }
             .disabled(repo.key != nil)
         }
-        Button(github.picked.isEmpty ? "Add Repositories" : "Add \(github.picked.count) Repositories") {
-            Task { await github.addPicked(model.client) }
+        ActionButton(github.picked.isEmpty ? "Add Repositories" : "Add \(plural(github.picked.count, "Repository", "Repositories"))") {
+            await github.addPicked(model.client)
         }
-        .disabled(github.picked.isEmpty || github.busy)
+        .disabled(github.picked.isEmpty)
     }
 
     private func binding(for repo: GitHubRepo) -> Binding<Bool> {

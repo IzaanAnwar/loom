@@ -2,7 +2,7 @@
 import AppKit
 import SwiftUI
 
-/// One thing the app can do, with its menu, its shortcut and its line in ⌘K. The menus and the search palette read
+/// One thing the app can do, with its menu, its shortcut and its line in search (⌘K). The menus and the results read
 /// the same list, so every action has both.
 struct AppAction: Identifiable {
     enum Menu: String, CaseIterable { case file = "File", view = "View", navigate = "Navigate", space = "Repo", item = "Item" }
@@ -16,7 +16,7 @@ struct AppAction: Identifiable {
     var isEnabled = true
     let run: () -> Void
 
-    /// The shortcut as the palette shows it (⇧⌘R).
+    /// The shortcut as the results show it (⇧⌘R).
     var shortcutText: String {
         guard !modifiers.isEmpty else { return "" }
         var text = ""
@@ -42,7 +42,7 @@ extension TodayModel {
         let shared = item?.kind == .shared
         let defaults = UserDefaults.standard
         var list: [AppAction] = [
-            AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n") { [self] in create = true },
+            AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare) { [self] in create = true },
             AppAction(id: "refresh", menu: .file, title: "Refresh", symbol: "arrow.clockwise", key: "r") { [self] in
                 Task { await refresh(); await loadSpaces() }
             },
@@ -50,7 +50,7 @@ extension TodayModel {
             AppAction(id: "search", menu: .view, title: "Search or Run a Command…", symbol: "magnifyingglass", key: "k") { [self] in
                 search = true
             },
-            AppAction(id: "sidebar", menu: .view, title: shell.isSidebarVisible ? "Hide Sidebar" : "Show Sidebar",
+            AppAction(id: "sidebar", menu: .view, title: shell.columns == .detailOnly ? "Show Sidebar" : "Hide Sidebar",
                       symbol: "sidebar.left", key: "s", modifiers: [.command, .control]) { [self] in toggleSidebar() },
             AppAction(id: "panel", menu: .view, title: selection == nil ? "Show Item Panel" : "Hide Item Panel",
                       symbol: "sidebar.right", key: "i", modifiers: [.command, .option],

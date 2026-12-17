@@ -1,4 +1,4 @@
-// Shared pieces of loom's native pages (CER-789): a JSON value for the page operations' answers, a loader that keeps
+// Shared pieces of loom's native pages: a JSON value for the page operations' answers, a loader that keeps
 // a page fresh, and the small views every page uses. Layout follows OpenBoard's calm, dense lists (MIT); see
 // THIRD_PARTY_NOTICES.md.
 import SwiftUI
@@ -95,16 +95,23 @@ extension Optional where Wrapped == String {
 }
 
 /// One page's answer from loom's core: loaded on appear, refreshed every few seconds while the page is open, and
-/// after each action. An action's failure shows as the page's error; nothing is retried silently.
+/// after each action. An action's failure stays until it is dismissed or an action works; a refresh that fails says so
+/// and clears itself once one works.
 @MainActor
 @Observable
 final class PageData {
     let operation: String
     var args: JSON
     private(set) var value: JSON?
+    /// Why the last action failed.
     var error: String?
-    private(set) var acting = false
-    var notice: String?
+    /// Why the last load failed.
+    private(set) var loadError: String?
+    /// The actions under way, so a second Return or click sends nothing twice. Different actions never wait for each
+    /// other.
+    private var running: Set<JSON> = []
+    /// What the last action did, shown for a few seconds.
+    private(set) var notice: String?
 
     init(_ operation: String, args: JSON = [:]) {
         self.operation = operation
@@ -113,24 +120,27 @@ final class PageData {
 
     func load(_ model: TodayModel) async {
         guard let client = model.client else { return }
+        let asked = args
         do {
-            value = try await client.call(operation, arguments: args)
-            error = nil
+            let answer: JSON = try await client.call(operation, arguments: asked)
+            guard asked == args else { return }
+            value = answer
+            loadError = nil
         } catch {
-            self.error = error.localizedDescription
+            if asked == args { loadError = error.localizedDescription }
         }
     }
 
     /// Calls a page operation and reloads; true when it went through.
     @discardableResult
     func act(_ model: TodayModel, _ operation: String, _ args: JSON, done: String? = nil) async -> Bool {
-        guard let client = model.client, !acting else { return false }
-        acting = true
-        defer { acting = false }
+        let call: JSON = ["operation": .string(operation), "args": args]
+        guard let client = model.client, running.insert(call).inserted else { return false }
+        defer { running.remove(call) }
         do {
             let _: JSON = try await client.call(operation, arguments: args)
-            notice = done
             error = nil
+            show(done)
             await load(model)
             return true
         } catch {
@@ -147,6 +157,15 @@ final class PageData {
         } catch {
             self.error = error.localizedDescription
             return nil
+        }
+    }
+
+    func show(_ text: String?) {
+        notice = text
+        guard let text else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if notice == text { notice = nil }
         }
     }
 }
@@ -166,12 +185,12 @@ extension View {
     func pagePanel() -> some View {
         padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+            .surface()
     }
 }
 
-/// A page's frame: its body once loaded, its error, or a spinner; with a bottom bar for a notice or an error after
-/// an action.
+/// A page's content once loaded, why it can't load, or a spinner; with what an action did or why it failed floating
+/// over its foot, so nothing on the page moves. Content stays while it reloads.
 struct PageBody<Content: View>: View {
     let data: PageData
     let title: String
@@ -181,41 +200,58 @@ struct PageBody<Content: View>: View {
         Group {
             if let value = data.value {
                 content(value)
-            } else if let error = data.error {
+            } else if let error = data.loadError {
                 ContentUnavailableView("Can’t load \(title)", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                LoadingMark()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .safeAreaInset(edge: .bottom) {
-            if data.value != nil, let message = data.error ?? data.notice {
-                HStack {
-                    Label(message, systemImage: data.error == nil ? "checkmark.circle" : "exclamationmark.circle")
-                        .foregroundStyle(data.error == nil ? Color.secondary : Color.orange)
-                    Spacer()
-                    Button("Dismiss") { data.error = nil; data.notice = nil }
-                }
-                .padding(10)
-                .background(.bar)
-            }
+        .overlay(alignment: .bottom) { note }
+    }
+
+    @ViewBuilder
+    private var note: some View {
+        if let error = data.error {
+            FloatingNote(text: error, isError: true) { data.error = nil }
+        } else if let notice = data.notice {
+            FloatingNote(text: notice, isError: false) { data.show(nil) }
+        } else if data.value != nil, let error = data.loadError {
+            Label("Not up to date: \(error)", systemImage: "arrow.clockwise.circle")
+                .font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .glassEffect(.regular, in: .capsule)
+                .padding(12)
         }
-        .navigationTitle(title)
     }
 }
 
-/// A heading with an optional count, as Today's.
+/// A scrolling page: its sections from the top, at a width that is comfortable to read, with the same margins on
+/// every page.
+struct PageScroll<Content: View>: View {
+    var width: CGFloat = 1080
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) { content() }
+                .padding(.horizontal, Gap.xl)
+                .padding(.vertical, Gap.l)
+                .frame(maxWidth: width, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// A heading with an optional count and a quiet note on the right.
 struct PageHeading: View {
     let title: String
     var count: Int? = nil
     var detail: String? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).font(.title3.weight(.semibold))
-            if let count, count > 0 { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
-            Spacer()
-            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+        SectionHead(title: title, count: count.flatMap { $0 > 0 ? $0 : nil }) {
+            if let detail { Text(detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
         }
         .padding(.top, 4)
     }
@@ -225,49 +261,54 @@ struct PageHeading: View {
 struct EmptyLine: View {
     let text: String
     init(_ text: String) { self.text = text }
-    var body: some View { Text(text).foregroundStyle(.secondary).padding(.vertical, 2) }
-}
-
-/// A small coloured label: a stage, a state, a gate.
-struct StateChip: View {
-    let text: String
-    var tint: Color = .secondary
-
-    init(_ text: String, tint: Color = .secondary) {
-        self.text = text
-        self.tint = tint
-    }
-
     var body: some View {
-        Text(text.words)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .foregroundStyle(tint == .secondary ? Color.secondary : tint)
-            .background(tint.opacity(0.14), in: Capsule())
-    }
-
-    /// A stage's colour: shipped green, in review blue, waiting orange, stopped red.
-    static func stage(_ stage: String?) -> StateChip {
-        let stage = stage ?? "unknown"
-        let tint: Color = switch stage {
-        case "in_prod", "qa_verified", "done", "merged", "success", "passed", "green", "answered": .green
-        case "in_pr", "on_qa", "in_review", "building", "in_progress", "running", "pending": .blue
-        case "blocked", "failed", "failure", "red", "lost", "error", "cancelled", "dropped": .red
-        case "open", "waiting", "queued", "todo", "planned": .orange
-        default: .secondary
-        }
-        return StateChip(stage, tint: tint)
+        Text(text).font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.vertical, 2).fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// "3 min ago" from a loom timestamp, or nothing.
+extension ToneChip {
+    /// A state loom records ("in_pr", "qa_verified", "running") as a person says it, with its colour. Nothing for a
+    /// state that says nothing.
+    init?(state: String?) {
+        guard let state, !state.isEmpty, !["none", "unknown"].contains(state) else { return nil }
+        let tone: Tone = switch state {
+        case "in_prod", "qa_verified", "done", "success", "passed", "answered", "fixed", "enforced", "ok": .ok
+        case "merged": .merged
+        case "failed", "failure", "lost", "error", "killed", "stalled": .bad
+        case "running", "starting": .accent
+        default: .neutral
+        }
+        self.init(StageTrack.name(state), tone: tone)
+    }
+
+    /// A PR's CI in words, or nothing before it reports.
+    init?(ci: String?) {
+        switch ci {
+        case "success": self.init("CI passed", tone: .ok)
+        case "failure": self.init("CI failed", tone: .bad)
+        case "pending": self.init("CI running")
+        default: return nil
+        }
+    }
+
+    /// A PR's review in words, or nothing before one.
+    init?(review: String?) {
+        switch review {
+        case "approved": self.init("Approved", tone: .ok)
+        case "changes_requested": self.init("Changes requested")
+        case "commented": self.init("Commented")
+        default: return nil
+        }
+    }
+}
+
+/// "3 minutes ago" from a loom timestamp, or nothing.
 struct Ago: View {
     let value: JSON
     var body: some View {
         if let date = value.date {
-            Text(date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
+            Text(date, format: .relative(presentation: .named)).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+                .help(date.formatted(date: .abbreviated, time: .shortened))
         }
     }
 }
@@ -280,19 +321,22 @@ struct PageStat: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.title2.weight(.semibold)).monospacedDigit()
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            if let note { Text(note).font(.caption2).foregroundStyle(.tertiary) }
+            Text(value).font(TextStyle.display).monospacedDigit().foregroundStyle(Ink.label)
+            Text(label).font(TextStyle.callout).foregroundStyle(Ink.secondary)
+            if let note { Text(note).font(TextStyle.caption).foregroundStyle(Ink.tertiary) }
         }
         .frame(minWidth: 110, alignment: .leading)
         .pagePanel()
     }
 }
 
-/// Markdown as the reader sees it: headings, lists, tables, links and code, selectable.
+/// Markdown as the reader sees it: headings, lists, quotes, tables, links and code, selectable, its lines no wider
+/// than is comfortable to read.
 struct MarkdownText: View {
     let source: String
     init(_ source: String) { self.source = source }
+
+    private static let measure: CGFloat = 720
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -304,25 +348,39 @@ struct MarkdownText: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private enum Marker { case bullet, number(String), box(Bool) }
+
     private enum Block {
-        case heading(Int, String), code(String), text(String), item(String, checked: Bool?)
+        case heading(Int, String), code(String), text(String), quote(String), rule
+        case item(String, Marker, level: Int)
         case table(head: [String], rows: [[String]])
     }
 
     private var blocks: [Block] {
         var out: [Block] = []
         var paragraph: [String] = []
+        var quote: [String] = []
         var code: [String]? = nil
+        var inItem = false
         func flush() {
-            if !paragraph.isEmpty { out.append(.text(paragraph.joined(separator: "\n"))); paragraph = [] }
+            if !paragraph.isEmpty { out.append(.text(Self.joined(paragraph))); paragraph = [] }
+            if !quote.isEmpty { out.append(.quote(Self.joined(quote))); quote = [] }
         }
         let lines = source.components(separatedBy: "\n")
         var next = 0
         while next < lines.count {
             let line = lines[next]
             next += 1
-            if code == nil, next < lines.count, let head = Self.cells(line), Self.isRule(lines[next], columns: head.count) {
+            let bare = line.trimmingCharacters(in: .whitespaces)
+            if bare.hasPrefix("```") {
+                if let open = code { out.append(.code(open.joined(separator: "\n"))); code = nil }
+                else { flush(); code = []; inItem = false }
+                continue
+            }
+            if code != nil { code?.append(line); continue }
+            if next < lines.count, let head = Self.cells(line), Self.isRule(lines[next], columns: head.count) {
                 flush()
+                inItem = false
                 next += 1
                 var rows: [[String]] = []
                 while next < lines.count, let row = Self.cells(lines[next]) {
@@ -332,29 +390,45 @@ struct MarkdownText: View {
                 out.append(.table(head: head, rows: rows))
                 continue
             }
-            if line.hasPrefix("```") {
-                if let open = code { out.append(.code(open.joined(separator: "\n"))); code = nil }
-                else { flush(); code = [] }
-                continue
-            }
-            if code != nil { code?.append(line); continue }
             let hashes = line.prefix(while: { $0 == "#" }).count
-            let bare = line.trimmingCharacters(in: .whitespaces)
-            if let item = Self.listItem(bare) {
+            if bare.count >= 3, Set(bare).count == 1, "-*_".contains(bare.first!) {
                 flush()
-                out.append(item)
+                inItem = false
+                out.append(.rule)
+            } else if let (text, marker) = Self.listItem(bare) {
+                flush()
+                inItem = true
+                let indent = line.prefix(while: { $0 == " " || $0 == "\t" }).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+                out.append(.item(text, marker, level: min(indent / 2, 4)))
             } else if hashes > 0, hashes <= 6, line.dropFirst(hashes).hasPrefix(" ") {
                 flush()
+                inItem = false
                 out.append(.heading(hashes, String(line.dropFirst(hashes + 1))))
-            } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
+            } else if bare.hasPrefix(">") {
+                if quote.isEmpty { flush() }
+                inItem = false
+                quote.append(bare.dropFirst().trimmingCharacters(in: .whitespaces))
+            } else if bare.isEmpty {
                 flush()
+                inItem = false
+            } else if inItem, case .item(let text, let marker, let level)? = out.last {
+                out[out.count - 1] = .item(Self.joined([text, bare]), marker, level: level)
             } else {
+                if !quote.isEmpty { flush() }
                 paragraph.append(line)
             }
         }
         if let open = code { out.append(.code(open.joined(separator: "\n"))) }
         flush()
         return out
+    }
+
+    /// A paragraph's lines: a line someone broke short stays broken, one wrapped at a file's margin flows on.
+    private static func joined(_ lines: [String]) -> String {
+        lines.dropFirst().reduce(lines.first ?? "") { text, line in
+            let last = text.split(separator: "\n", omittingEmptySubsequences: false).last?.count ?? 0
+            return text + (last > 70 ? " " : "\n") + line
+        }
     }
 
     /// A table row's cells: "| a | b |", where "\\|" is a bar inside a cell. Nil when the line is no row.
@@ -372,17 +446,17 @@ struct MarkdownText: View {
         return cells.allSatisfy { $0.contains("-") && $0.allSatisfy { "-: ".contains($0) } }
     }
 
-    /// "- [ ] x", "- [x] x", "- x", "* x" or "1. x" as a list item; a checkbox item says whether it is checked.
-    private static func listItem(_ line: String) -> Block? {
+    /// "- [ ] x", "- [x] x", "- x", "* x" or "1. x" as a list item's text and its marker.
+    private static func listItem(_ line: String) -> (String, Marker)? {
         for marker in ["- ", "* ", "+ "] where line.hasPrefix(marker) {
             let rest = String(line.dropFirst(2))
-            if rest.hasPrefix("[ ] ") { return .item(String(rest.dropFirst(4)), checked: false) }
-            if rest.lowercased().hasPrefix("[x] ") { return .item(String(rest.dropFirst(4)), checked: true) }
-            return .item(rest, checked: nil)
+            if rest.hasPrefix("[ ] ") { return (String(rest.dropFirst(4)), .box(false)) }
+            if rest.lowercased().hasPrefix("[x] ") { return (String(rest.dropFirst(4)), .box(true)) }
+            return (rest, .bullet)
         }
-        if let dot = line.firstIndex(of: "."), line[..<dot].allSatisfy(\.isNumber), !line[..<dot].isEmpty,
-           line[line.index(after: dot)...].hasPrefix(" ") {
-            return .item(String(line[line.index(dot, offsetBy: 2)...]), checked: nil)
+        if let end = line.firstIndex(where: { $0 == "." || $0 == ")" }), end != line.startIndex,
+           line[..<end].allSatisfy(\.isNumber), line[..<end].count <= 3, line[line.index(after: end)...].hasPrefix(" ") {
+            return (String(line[line.index(end, offsetBy: 2)...]), .number(String(line[..<end])))
         }
         return nil
     }
@@ -390,27 +464,40 @@ struct MarkdownText: View {
     @ViewBuilder
     private func block(_ block: Block) -> some View {
         switch block {
-        case .item(let text, let checked):
+        case .item(let text, let marker, let level):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let checked {
+                switch marker {
+                case .bullet: Text("•").foregroundStyle(Ink.tertiary)
+                case .number(let number): Text("\(number).").monospacedDigit().foregroundStyle(Ink.tertiary)
+                case .box(let checked):
                     Image(systemName: checked ? "checkmark.square.fill" : "square")
                         .foregroundStyle(checked ? Ink.ok : Ink.tertiary)
                         .accessibilityLabel(checked ? "Done" : "Not done")
-                } else {
-                    Text("•").foregroundStyle(Ink.tertiary)
                 }
                 Text(inline(text)).fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.leading, CGFloat(level) * 16)
+            .frame(maxWidth: Self.measure, alignment: .leading)
         case .heading(let level, let text):
-            Text(inline(text)).font(level <= 2 ? TextStyle.headline : TextStyle.body.weight(.semibold))
+            Text(inline(text)).font(level <= 2 ? TextStyle.title : TextStyle.headline)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
+                .accessibilityAddTraits(.isHeader)
         case .code(let text):
             ScrollView(.horizontal) {
-                Text(text).font(.system(.callout, design: .monospaced)).padding(8)
+                Text(text).font(.system(size: 12, design: .monospaced)).padding(8)
             }
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.grouped))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line))
         case .text(let text):
-            Text(inline(text)).fixedSize(horizontal: false, vertical: true)
+            Text(inline(text)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: Self.measure, alignment: .leading)
+        case .quote(let text):
+            Text(inline(text)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { Capsule().fill(Ink.strongLine).frame(width: 3) }
+                .frame(maxWidth: Self.measure, alignment: .leading)
+        case .rule:
+            Rectangle().fill(Ink.line).frame(height: 1).padding(.vertical, 4)
         case .table(let head, let rows):
             table(head: head, rows: rows)
         }
@@ -452,11 +539,12 @@ struct FactRow<Trailing: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).lineLimit(2)
+                Text(title).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(3)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(subtitle).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
                 }
             }
+            .help(title)
             Spacer(minLength: 8)
             trailing()
         }
@@ -478,6 +566,7 @@ struct ItemLink: View {
             if let title { Text("\(title) · \(id)") } else { Text(id).monospaced() }
         }
         .buttonStyle(.link)
+        .multilineTextAlignment(.leading)
         .help("Open \(id)")
     }
 }
@@ -494,41 +583,42 @@ extension EnvironmentValues {
     }
 }
 
-/// Lets a page open items: wraps it so `ItemLink` and `openItem` show `WorkPage` in a sheet.
+/// Lets a page open items: wraps it so `ItemLink` and `openItem` show `WorkPage` in a sheet. A link inside the sheet
+/// turns the sheet to that item.
 struct ItemHost<Content: View>: View {
     let model: TodayModel
     @ViewBuilder var content: () -> Content
-    @State private var open: OpenID?
+    @State private var open: Open?
 
-    private struct OpenID: Identifiable { let id: String }
+    /// One sheet whatever item it shows, so following a link changes its page in place.
+    private struct Open: Identifiable {
+        let item: String
+        let id = 0
+    }
 
     var body: some View {
+        let show: @MainActor (String) -> Void = { open = Open(item: $0) }
         content()
-            .environment(\.openItem, { open = OpenID(id: $0) })
-            .sheet(item: $open) { item in
-                WorkPage(model: model, id: item.id)
+            .environment(\.openItem, show)
+            .sheet(item: $open) { open in
+                WorkPage(model: model, id: open.item)
+                    .id(open.item)
+                    .environment(\.openItem, show)
                     .frame(minWidth: 760, idealWidth: 900, minHeight: 560, idealHeight: 720)
             }
     }
 }
 
-/// Segmented tabs at a page's top.
-struct PageTabs<Tab: Hashable & CaseIterable & RawRepresentable>: View where Tab.RawValue == String, Tab.AllCases: RandomAccessCollection {
-    @Binding var tab: Tab
-
-    var body: some View {
-        Picker("View", selection: $tab) {
-            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .fixedSize()
-    }
+/// A short count of something, "1 item" or "3 items".
+func plural(_ count: Int, _ noun: String, _ many: String? = nil) -> String {
+    "\(count.formatted()) \(count == 1 ? noun : many ?? noun + "s")"
 }
 
-/// A short count of something, "1 item" or "3 items".
-func plural(_ count: Int, _ noun: String) -> String {
-    "\(count) \(noun)\(count == 1 ? "" : "s")"
+/// How long ago in minutes, as "38 min", "5 h" or "3 days".
+func span(minutes: Int) -> String {
+    if minutes < 60 { return "\(minutes) min" }
+    if minutes < 48 * 60 { return "\(minutes / 60) h" }
+    return plural(minutes / (24 * 60), "day")
 }
 
 /// Hours as "45 min", "3.5 h" or "2.1 d".

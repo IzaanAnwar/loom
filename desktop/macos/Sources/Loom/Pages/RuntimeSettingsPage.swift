@@ -13,58 +13,56 @@ struct RuntimeSettingsPage: View {
     @State private var why = ""
 
     var body: some View {
-        PageBody(data: settings, title: "Loom settings") { list in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let value = info.value {
-                        PageHeading(title: "Configuration")
-                        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
-                            GridRow { Text("Config").foregroundStyle(.secondary); Text(value["config"].text).textSelection(.enabled) }
-                            GridRow { Text("Your config file").foregroundStyle(.secondary); Text(value["user_config"].text).textSelection(.enabled) }
-                            GridRow { Text("Version").foregroundStyle(.secondary); Text(value["version"].text) }
-                            GridRow {
-                                Text("Machine guard").foregroundStyle(.secondary)
-                                Text(value["guard"].entries.map { "\($0.key.words) \($0.value.text)" }.joined(separator: " · "))
-                            }
-                        }
-                        .pagePanel()
-                        PageHeading(title: "Capacity")
-                        VStack(alignment: .leading, spacing: 8) {
-                            Stepper("Builders at once: \(builders) (default \(value["capacity"]["builders_default"].text))", value: $builders, in: 1...16)
-                            Stepper("Heavy runs at once: \(heavy) (default \(value["capacity"]["heavy_default"].text))", value: $heavy, in: 1...8)
-                            HStack {
-                                TextField("Why", text: $why)
-                                Button("Apply") {
-                                    let args = JSON.args([
-                                        "builders": builders == value["capacity"]["builders"].int ? nil : .number(Double(builders)),
-                                        "heavy": heavy == value["capacity"]["heavy"].int ? nil : .number(Double(heavy)),
-                                        "why": Optional(why).json,
-                                    ])
-                                    Task { if await info.act(model, "capacity.set", args, done: "Capacity set") { why = "" } }
-                                }
-                                .disabled(info.acting || (builders == value["capacity"]["builders"].int && heavy == value["capacity"]["heavy"].int))
-                            }
-                            if let error = info.error { Text(error).foregroundStyle(.orange) }
-                        }
-                        .pagePanel()
-                        .onAppear { syncCapacity(value) }
-                        .onChange(of: info.value) { _, new in if let new { syncCapacity(new) } }
-                    }
-                    PageHeading(title: "Runtime settings", count: list.count)
-                    ForEach(Array(list.array.enumerated()), id: \.offset) { _, setting in
-                        SettingRow(setting: setting, data: settings, model: model)
+        PageBody(data: settings, title: "loom’s settings") { list in
+            Form {
+                if let value = info.value { capacity(value["capacity"]) }
+                Section("Runtime") {
+                    ForEach(list.array, id: \.["key"]) { setting in SettingRow(setting: setting, data: settings, model: model) }
+                }
+                if let value = info.value {
+                    Section("This Mac") {
+                        LabeledContent("Version", value: value["version"].text)
+                        path("Config", value["config"].text)
+                        path("Your config", value["user_config"].text)
+                        ForEach(value["guard"].entries, id: \.key) { rule in LabeledContent(rule.key.sentence, value: rule.value.text) }
                     }
                 }
-                .padding(20)
             }
+            .formStyle(.grouped)
+        }
+        .overlay(alignment: .bottom) {
+            if let error = info.error { FloatingNote(text: error, isError: true) { info.error = nil } }
         }
         .keepsFresh(info, model, every: 30)
         .keepsFresh(settings, model, every: 30)
     }
 
-    private func syncCapacity(_ value: JSON) {
-        builders = value["capacity"]["builders"].int ?? builders
-        heavy = value["capacity"]["heavy"].int ?? heavy
+    private func path(_ title: String, _ path: String) -> some View {
+        LabeledContent(title) { Text(path).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(path) }
+    }
+
+    private func capacity(_ now: JSON) -> some View {
+        Section("Capacity") {
+            Stepper("Builders at once: \(builders)", value: $builders, in: 1...16)
+                .help("\(now["builders_default"].text) unless you change it")
+            Stepper("Heavy runs at once: \(heavy)", value: $heavy, in: 1...8)
+                .help("\(now["heavy_default"].text) unless you change it")
+            if builders != now["builders"].int || heavy != now["heavy"].int {
+                TextField("Why", text: $why)
+                ActionButton("Apply") {
+                    let args = JSON.args([
+                        "builders": builders == now["builders"].int ? nil : .number(Double(builders)),
+                        "heavy": heavy == now["heavy"].int ? nil : .number(Double(heavy)),
+                        "why": Optional(why).json,
+                    ])
+                    if await info.act(model, "capacity.set", args, done: "Capacity set") { why = "" }
+                }
+            }
+        }
+        .onChange(of: [now["builders"], now["heavy"]], initial: true) {
+            builders = now["builders"].int ?? builders
+            heavy = now["heavy"].int ?? heavy
+        }
     }
 }
 
@@ -75,35 +73,29 @@ private struct SettingRow: View {
     @State private var draft = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(setting["key"].text).font(.callout.monospaced())
-                if setting["from"].string == "set" { StateChip("set", tint: .blue) }
-                Spacer()
-                if setting["kind"].string == "flag" {
-                    Toggle("", isOn: Binding(get: { setting["value"].string == "true" || setting["value"].string == "on" }, set: { on in
-                        save(on ? "true" : "false")
-                    }))
+        LabeledContent {
+            if setting["kind"].string == "flag" {
+                Toggle(setting["key"].text, isOn: Binding(get: { ["true", "on"].contains(setting["value"].string) }, set: { save($0 ? "true" : "false") }))
                     .labelsHidden()
                     .toggleStyle(.switch)
-                } else {
-                    TextField(setting["default"].text, text: $draft)
-                        .frame(width: 180)
+            } else {
+                HStack(spacing: 8) {
+                    TextField(setting["key"].text, text: $draft, prompt: Text(setting["default"].text))
+                        .labelsHidden()
+                        .frame(width: 130)
                         .onSubmit { save(draft) }
-                    Button("Set") { save(draft) }.disabled(draft.isEmpty || draft == setting["value"].string || data.acting)
+                    if draft != setting["value"].string ?? "" && !draft.isEmpty { Button("Set") { save(draft) } }
                 }
             }
-            Text(setting["about"].text).font(.caption).foregroundStyle(.secondary)
-            if let by = setting["set_by"].string {
-                Text("Set by \(by)\(setting["why"].string.map { ": \($0)" } ?? "")").font(.caption2).foregroundStyle(.tertiary)
-            }
+        } label: {
+            Text(setting["key"].text.replacingOccurrences(of: ".", with: " ").sentence)
+            Text(setting["about"].text + (setting["set_by"].string.map { " Set by \($0)\(setting["why"].string.map { ": \($0)" } ?? "")." } ?? ""))
         }
-        .padding(.vertical, 4)
-        .onAppear { draft = setting["value"].string ?? "" }
-        .onChange(of: setting["value"]) { _, value in draft = value.string ?? "" }
+        .help("loom config: \(setting["key"].text)")
+        .onChange(of: setting["value"], initial: true) { _, value in draft = value.string ?? "" }
     }
 
     private func save(_ value: String) {
-        Task { await data.act(model, "settings.set", ["key": setting["key"], "value": .string(value)], done: "\(setting["key"].text) set") }
+        Task { await data.act(model, "settings.set", ["key": setting["key"], "value": .string(value)], done: "Setting saved") }
     }
 }

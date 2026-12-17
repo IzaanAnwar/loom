@@ -1,6 +1,5 @@
-// CER-850: the one look every page draws with. Neutral surfaces, the system accent, and one colour (orange) that
-// only ever means "needs you". Values come from the approved mockup's token sheet; each text pair measures 4.5:1
-// or better in both modes.
+// The look every page draws with: neutral surfaces, the system accent, and orange that only ever means "needs you".
+// Text measures 4.5:1 or better on its surface in both modes.
 import AppKit
 import SwiftUI
 
@@ -41,9 +40,6 @@ enum Ink {
     static let ask = Color(light: 0xB45309, dark: 0xFFB35C)
     static let askFill = Color(light: 0xFFF5E8, dark: 0xFF9F0A, darkAlpha: 0.10)
     static let askLine = Color(light: 0xF3D6AC, dark: 0xFF9F0A, darkAlpha: 0.30)
-    /// The sidebar badge: dark text on it measures 8.8:1.
-    static let badge = Color(light: 0xFF9F0A, dark: 0xFF9F0A)
-    static let onBadge = Color(light: 0x241300, dark: 0x241300)
 
     static let ok = Color(light: 0x1A7F37, dark: 0x5FD68A)
     static let okFill = Color(light: 0xE8F5EC, dark: 0x5FD68A, darkAlpha: 0.12)
@@ -54,7 +50,6 @@ enum Ink {
     static let mergedFill = Color(light: 0xF2ECFB, dark: 0xC0A0FF, darkAlpha: 0.14)
 
     static let live = Color(light: 0x30B158, dark: 0x30B158)
-    static let quiet = Color(light: 0xE8890C, dark: 0xE8890C)
     static let waiting = Color(light: 0xE8710A, dark: 0xE8710A)
 }
 
@@ -173,14 +168,14 @@ struct ToneChip: View {
 /// shipped item is all green. It never takes a drag.
 struct StageTrack: View {
     static let stages = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod"]
-    static let names = ["Planned", "Building", "In PR", "Merged", "On QA", "Verified", "In prod"]
+    static let names = ["Planned", "Building", "In review", "Merged", "On QA", "Verified", "In prod"]
 
     let stage: String
     var width: CGFloat = 84
     var isLarge = false
 
     static func name(_ stage: String) -> String {
-        stages.firstIndex(of: stage).map { names[$0] } ?? stage.words.capitalized
+        stages.firstIndex(of: stage).map { names[$0] } ?? stage.sentence
     }
 
     var body: some View {
@@ -207,7 +202,7 @@ struct StageTrack: View {
     }
 }
 
-/// A session's health: working (green), quiet for a while (amber), waiting on you (orange), or gone (a ring).
+/// A session's health: working (green), quiet for a while (grey), waiting on you (orange), or gone (a ring).
 struct HealthDot: View {
     enum Health { case working, quiet, waits, off }
     let state: Health
@@ -220,7 +215,7 @@ struct HealthDot: View {
 
     init(word: String?) {
         switch word {
-        case "working", "live": state = .working
+        case "working", "busy", "running", "live": state = .working
         case "quiet", "idle": state = .quiet
         case "waits": state = .waits
         default: state = .off
@@ -232,7 +227,7 @@ struct HealthDot: View {
             switch state {
             case .working:
                 Circle().fill(Ink.live).overlay(Circle().stroke(Ink.live.opacity(0.18), lineWidth: 3).padding(-1.5))
-            case .quiet: Circle().fill(Ink.quiet)
+            case .quiet: Circle().fill(Ink.tertiary)
             case .waits: Circle().fill(Ink.waiting)
             case .off: Circle().strokeBorder(Ink.tertiary, lineWidth: 1.5)
             }
@@ -274,31 +269,19 @@ struct Avatar: View {
 struct IconButton: View {
     let symbol: String
     let help: String
-    var size: CGFloat = 28
     let action: () -> Void
-    @State private var isHovered = false
 
-    init(_ symbol: String, help: String, size: CGFloat = 28, action: @escaping () -> Void) {
+    init(_ symbol: String, help: String, action: @escaping () -> Void) {
         self.symbol = symbol
         self.help = help
-        self.size = size
         self.action = action
     }
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: size > 24 ? 13 : 12, weight: .medium))
-                .foregroundStyle(Ink.secondary)
-                .frame(width: size, height: size)
-                .background(RoundedRectangle(cornerRadius: size > 24 ? Radius.control : 6, style: .continuous)
-                    .fill(isHovered ? Ink.fill : .clear))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(PressStyle())
-        .onHover { isHovered = $0 }
-        .help(help)
-        .accessibilityLabel(help.components(separatedBy: " (").first ?? help)
+        Button(help.components(separatedBy: " (").first ?? help, systemImage: symbol, action: action)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .help(help)
     }
 }
 
@@ -306,19 +289,17 @@ struct IconButton: View {
 struct CopyButton: View {
     let text: () -> String
     let help: String
-    var size: CGFloat = 24
     var symbol = "doc.on.doc"
     @State private var copied = false
 
-    init(help: String, size: CGFloat = 24, symbol: String = "doc.on.doc", text: @escaping () -> String) {
+    init(help: String, symbol: String = "doc.on.doc", text: @escaping () -> String) {
         self.help = help
-        self.size = size
         self.symbol = symbol
         self.text = text
     }
 
     var body: some View {
-        IconButton(copied ? "checkmark" : symbol, help: copied ? "Copied" : help, size: size) {
+        IconButton(copied ? "checkmark" : symbol, help: copied ? "Copied" : help) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text(), forType: .string)
             copied = true
@@ -331,71 +312,39 @@ struct CopyButton: View {
     }
 }
 
-/// Presses to 0.97: every pressable thing answers the press at once.
-struct PressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+/// A button whose work takes a moment: it shows progress on itself and takes no second press until the work ends.
+/// Every other button keeps working.
+struct ActionButton<Title: View>: View {
+    var role: ButtonRole?
+    let action: () async -> Void
+    @ViewBuilder let title: () -> Title
+    @State private var running = false
+
+    init(role: ButtonRole? = nil, action: @escaping () async -> Void, @ViewBuilder title: @escaping () -> Title) {
+        self.role = role
+        self.action = action
+        self.title = title
     }
-}
-
-/// The view's one filled button, a quiet secondary one, or a plain accent-text one.
-struct LoomButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, plain }
-    var kind: Kind = .secondary
-    var small = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: small ? 6 : Radius.control, style: .continuous)
-        configuration.label
-            .font(.system(size: small ? 12 : 13, weight: .medium))
-            .lineLimit(1)
-            .foregroundStyle(kind == .primary ? Color.white : kind == .plain ? Ink.accent : Ink.label)
-            .padding(.horizontal, kind == .plain ? 6 : small ? 9 : 12)
-            .frame(height: small ? 24 : 28)
-            .background {
-                switch kind {
-                case .primary: shape.fill(Ink.accent)
-                case .secondary: shape.fill(Ink.fill).overlay(shape.strokeBorder(Ink.strongLine, lineWidth: 0.5))
-                case .plain: Color.clear
-                }
-            }
-            .contentShape(shape)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
-extension ButtonStyle where Self == LoomButtonStyle {
-    static var loomPrimary: LoomButtonStyle { LoomButtonStyle(kind: .primary) }
-    static var loomSecondary: LoomButtonStyle { LoomButtonStyle(kind: .secondary) }
-    static var loomPlain: LoomButtonStyle { LoomButtonStyle(kind: .plain) }
-    static func loom(_ kind: LoomButtonStyle.Kind, small: Bool = false) -> LoomButtonStyle {
-        LoomButtonStyle(kind: kind, small: small)
-    }
-}
-
-/// A rounded pill with a ring: a filter or a quiet toggle in a toolbar.
-struct PillLabel: View {
-    let title: String
-    var symbol: String?
-    var isOn = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(title).lineLimit(1)
-            if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
+        Button(role: role) {
+            running = true
+            Task {
+                await action()
+                running = false
+            }
+        } label: {
+            title()
+                .opacity(running ? 0 : 1)
+                .overlay { if running { ProgressView().controlSize(.small) } }
         }
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(isOn ? Ink.accent : Ink.secondary)
-        .padding(.horizontal, 10)
-        .frame(height: 26)
-        .background(Capsule().fill(isOn ? Ink.accentFill : .clear))
-        .overlay(Capsule().strokeBorder(isOn ? Ink.accent.opacity(0.4) : Ink.strongLine, lineWidth: 1))
-        .contentShape(Capsule())
+        .disabled(running)
+    }
+}
+
+extension ActionButton where Title == Text {
+    init(_ title: String, role: ButtonRole? = nil, action: @escaping () async -> Void) {
+        self.init(role: role, action: action) { Text(title) }
     }
 }
 
@@ -453,7 +402,7 @@ struct Banner<Actions: View>: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.ask).padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(TextStyle.headline).foregroundStyle(Ink.label)
+                Text(title).font(TextStyle.headline).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
                 if let detail { Text(detail).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true) }
                 actions()
             }
@@ -503,28 +452,18 @@ struct ListRow<Content: View>: View {
     }
 }
 
-/// The page's toolbar strip: its title, a quiet subtitle, then the page's controls. Empty parts drag the window.
-struct PageToolbar<Controls: View>: View {
-    let model: TodayModel
-    let title: String
-    var subtitle: String?
-    @ViewBuilder var controls: () -> Controls
+/// A spinner for a view with nothing to show yet. It waits a moment first, so a quick load shows none.
+struct LoadingMark: View {
+    @State private var isShown = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            if !model.shell.isSidebarVisible {
-                Color.clear.frame(width: Sidebar.trafficLightsWidth - 20)
-                SidebarToggle(model: model)
+        ProgressView()
+            .controlSize(.small)
+            .opacity(isShown ? 1 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task {
+                try? await Task.sleep(for: .milliseconds(400))
+                isShown = true
             }
-            Text(title).font(TextStyle.title).foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
-            if let subtitle { Text(subtitle).font(TextStyle.body).foregroundStyle(Ink.tertiary).lineLimit(1) }
-            controls()
-            OpenedByPill(model: model)
-        }
-        .padding(.horizontal, Gap.xl)
-        .frame(minHeight: 52)
-        .contentShape(Rectangle())
-        .gesture(WindowDragGesture())
-        .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
     }
 }

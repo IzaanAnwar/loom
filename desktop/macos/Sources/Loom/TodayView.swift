@@ -6,43 +6,36 @@ struct TodayView: View {
     @State private var width: CGFloat = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            PageToolbar(model: model, title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) {
-                Spacer()
-                PanelToggle(model: model)
-            }
-            Group {
-                if let board = model.snapshot {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            TodayHeader(board: board)
-                                .padding(.horizontal, Gap.page)
-                                .padding(.top, 22)
-                                .padding(.bottom, 8)
-                            // By width, not ViewThatFits: that measures unwrapped text, so one long ask would stack the columns.
-                            let columns = width >= 900
-                                ? AnyLayout(HStackLayout(alignment: .top, spacing: 28))
-                                : AnyLayout(VStackLayout(alignment: .leading, spacing: 28))
-                            columns {
-                                NeedsYouColumn(board: board, model: model).frame(maxWidth: .infinity)
-                                TodaySide(board: board, model: model).frame(maxWidth: width >= 900 ? 360 : .infinity)
-                            }
-                            .padding(.horizontal, Gap.page)
-                            .padding(.top, 16)
-                            .padding(.bottom, Gap.page)
+        Group {
+            if let board = model.snapshot {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        TodayHeader(board: board)
+                        // By width, not ViewThatFits: that measures unwrapped text, so one long ask would stack the columns.
+                        let columns = width >= 900
+                            ? AnyLayout(HStackLayout(alignment: .top, spacing: 28))
+                            : AnyLayout(VStackLayout(alignment: .leading, spacing: 28))
+                        columns {
+                            NeedsYouColumn(board: board, model: model).frame(maxWidth: .infinity, alignment: .topLeading)
+                            TodaySide(board: board, model: model).frame(maxWidth: width >= 900 ? 360 : .infinity, alignment: .topLeading)
                         }
-                        .frame(maxWidth: 1440, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                } else if let error = model.error {
-                    ContentUnavailableView("Can’t open Loom", systemImage: "exclamationmark.triangle", description: Text(error))
-                } else {
-                    ProgressView("Opening Loom").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, width >= 700 ? Gap.page : Gap.xl)
+                    .padding(.top, Gap.l)
+                    .padding(.bottom, Gap.page)
+                    .frame(maxWidth: 1440, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            } else if let error = model.error {
+                ContentUnavailableView("Can’t open Loom", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                LoadingMark()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .navigationTitle("Today")
+        .navigationSubtitle(Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
     }
 }
 
@@ -74,7 +67,7 @@ private struct TodayHeader: View {
             if !board.reviews.isEmpty { parts.append(plural(board.reviews.count, "review")) }
         }
         var line = parts.isEmpty ? "" : parts.joined(separator: " and ") + ". "
-        let moved = board.movedToday.count
+        let moved = board.lastMoves.count
         line += moved == 0 ? "Nothing moved yet today" : "\(plural(moved, "item")) moved today"
         let flying = board.inFlight.count
         line += ", and \(flying) \(flying == 1 ? "is" : "are") in flight"
@@ -104,10 +97,8 @@ private struct NeedsYouColumn: View {
                         .font(TextStyle.body).foregroundStyle(Ink.secondary)
                         .padding(.vertical, 6)
                 }
-                ForEach(Ask.ordered(board.cards)) { ask in
-                    AskCard(ask: ask, model: model)
-                        .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .top))))
-                }
+                let asks = Ask.ordered(board.cards)
+                ForEach(asks) { ask in AskCard(ask: ask, model: model, isFirst: ask.id == asks.first?.id) }
                 ForEach(board.asks) { message in QuestionCard(message: message, model: model) }
                 if !board.reviews.isEmpty { ReviewsGroup(reviews: board.reviews) }
             } else if let hidden = board.hidden {
@@ -123,7 +114,6 @@ private struct NeedsYouColumn: View {
                 .surface(Radius.group)
             }
         }
-        .animation(.easeOut(duration: 0.24), value: board.cards.map { $0["id"].text })
     }
 }
 
@@ -134,7 +124,7 @@ private struct TodaySide: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            MovedToday(moves: board.movedToday, model: model)
+            MovedToday(moves: board.lastMoves, model: model)
             InFlightSection(board: board, model: model)
             if !board.today.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -148,6 +138,14 @@ private struct TodaySide: View {
                 }
             }
         }
+    }
+}
+
+extension TodaySnapshot {
+    /// The day's moves with each item once, at its latest.
+    var lastMoves: [Moved] {
+        var seen: Set<String> = []
+        return movedToday.filter { seen.insert($0.work).inserted }
     }
 }
 
@@ -181,7 +179,7 @@ private struct MovedToday: View {
                 .padding(.top, 2)
             TimelineMark(tone: move.tone)
             VStack(alignment: .leading, spacing: 1) {
-                Text(move.title).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
+                Text(move.title).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(2)
                 Text([move.what, move.detail].compactMap { $0 }.joined(separator: " · "))
                     .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
             }
@@ -230,7 +228,7 @@ private struct InFlightSection: View {
             ForEach(board.flight.warnings, id: \.self) { warning in
                 Banner(title: warning.title, detail: warning.detail) {
                     if warning.kind == "over_limit" {
-                        Button("Open Agents") { model.page = .agents }.buttonStyle(.loomPlain).padding(.leading, -6)
+                        Button("Open Agents") { model.page = .agents }.buttonStyle(.link)
                     }
                 }
             }
@@ -262,9 +260,7 @@ private struct InFlightSection: View {
                             ForEach(flight.merged.prefix(12)) { card in TodayRow(card: card, model: model) }
                         }
                         moreLine(showsMerged ? "Show less" : mergedSummary(flight.merged),
-                                 symbol: showsMerged ? "chevron.up" : "chevron.down") {
-                            withAnimation(.easeOut(duration: 0.2)) { showsMerged.toggle() }
-                        }
+                                 symbol: showsMerged ? "chevron.up" : "chevron.down") { showsMerged.toggle() }
                     }
                 }
                 .padding(.horizontal, 6)
@@ -294,7 +290,7 @@ private struct InFlightSection: View {
             .frame(height: 32)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressStyle())
+        .buttonStyle(.plain)
     }
 }
 
@@ -318,7 +314,7 @@ struct TodayRow: View {
         if card.ask != nil {
             ToneChip("Waits on you", tone: .ask)
         } else if let health = card.health {
-            Text(health.words).font(TextStyle.caption).foregroundStyle(health.state == "working" ? Ink.tertiary : Ink.ask).lineLimit(1)
+            Text(health.words).font(TextStyle.caption).foregroundStyle(health.state == "waits" ? Ink.ask : Ink.tertiary).lineLimit(1)
         } else if let pr = card.pr {
             Text(pr.words).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
         } else {
@@ -346,17 +342,5 @@ extension AgentCard.PullRequest {
         case "failure": return .bad
         default: return .neutral
         }
-    }
-}
-
-/// Shows or hides the item panel (⌥⌘I).
-struct PanelToggle: View {
-    let model: TodayModel
-
-    var body: some View {
-        IconButton("sidebar.right", help: model.selection == nil ? "Show item panel (⌥⌘I)" : "Hide item panel (⌥⌘I)") {
-            model.togglePanel()
-        }
-        .disabled(model.selection == nil && model.lastSelection == nil)
     }
 }

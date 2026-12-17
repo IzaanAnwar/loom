@@ -1,6 +1,5 @@
 // Board state and actions adapted from OpenBoard's AppModel and AppModel+Tasks (MIT). See THIRD_PARTY_NOTICES.md.
-import Foundation
-import Observation
+import SwiftUI
 
 /// A plan lane. Moving a card between lanes changes its plan; its stage comes only from facts.
 enum Lane: String, CaseIterable, Identifiable, Hashable {
@@ -62,10 +61,8 @@ struct BoardItem: Identifiable, Hashable {
     /// The link that opens it from chat or a session: `loom://work/<id>` for both kinds.
     var link: String { "loom://work/\(id)" }
 
-    /// A short id to show: the local key, or the shared id's last characters.
-    var shortID: String {
-        kind == .agent ? id : "S-" + String(id.suffix(5))
-    }
+    /// The id people use: a local item's key. A shared item goes by its title.
+    var shortID: String? { kind == .agent ? id : nil }
 
     init(_ card: SharedCard) {
         kind = .shared
@@ -111,27 +108,7 @@ struct BoardItem: Identifiable, Hashable {
     }
 }
 
-/// A space's look: its colors, light or dark sidebar, how solid the tint is, grain and icon. Kept on this Mac.
-struct SpaceStyle: Codable, Equatable {
-    var colors: [String]
-    var mode: ThemeMode
-    /// 0 to 100.
-    var intensity: Int
-    /// 0 to 100.
-    var grain: Int
-    var icon: String
-
-    static func standard(for key: String) -> SpaceStyle {
-        let hsb = HSB(Palette.color(named: key))
-        return SpaceStyle(colors: [hsb.hex], mode: .auto, intensity: 40, grain: 20, icon: "")
-    }
-}
-
-enum ThemeMode: String, Codable, CaseIterable, Hashable {
-    case auto, light, dark
-}
-
-/// The shell's own state: spaces, filters, the sidebar and what is being edited. Kept apart from the data model so
+/// The shell's own state: repos, filters, the sidebar and what is being edited. Kept apart from the data model so
 /// a page added later touches neither.
 @MainActor
 @Observable
@@ -141,9 +118,7 @@ final class Shell {
     var spaceKey: String? {
         didSet { UserDefaults.standard.set(spaceKey, forKey: SettingKey.lastSpace) }
     }
-    var styles: [String: SpaceStyle] = [:]
-    var isSidebarVisible = true
-    var editingThemeKey: String?
+    var columns = NavigationSplitViewVisibility.automatic
     /// The item whose title is being edited in place.
     var renaming: TodayModel.Selection?
 
@@ -156,25 +131,9 @@ final class Shell {
 
     init() {
         spaceKey = UserDefaults.standard.string(forKey: SettingKey.lastSpace)
-        if let data = UserDefaults.standard.data(forKey: SettingKey.spaceStyles),
-           let saved = try? JSONDecoder().decode([String: SpaceStyle].self, from: data) {
-            styles = saved
-        }
     }
 
     var space: Space? { spaces.first { $0.key == spaceKey } }
-
-    func style(of key: String?) -> SpaceStyle? {
-        guard let key else { return nil }
-        return styles[key] ?? .standard(for: key)
-    }
-
-    func saveStyle(_ style: SpaceStyle, for key: String) {
-        styles[key] = style
-        if let data = try? JSONEncoder().encode(styles) {
-            UserDefaults.standard.set(data, forKey: SettingKey.spaceStyles)
-        }
-    }
 
     var hasFilters: Bool {
         !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived
@@ -397,9 +356,10 @@ extension TodayModel {
         guard let client else { return false }
         do {
             let _: Ignored = try await client.call(name, arguments: args)
+            failure = nil
             return true
         } catch {
-            self.error = error.localizedDescription
+            failure = Failure(on: nil, text: error.localizedDescription)
             return false
         }
     }

@@ -28,12 +28,14 @@ struct AgentCard: Decodable, Identifiable, Hashable {
     /// The open ask waiting on it (merge_gate, gate, review, approval, decision): the owner's window only.
     let ask: String?
     /// The live session on it and how it is doing.
-    let health: SessionHealth?
+    var health: SessionHealth? { lastHealth.flatMap { $0.isLive ? $0 : nil } }
+    let lastHealth: SessionHealth?
     /// The shared item it carries out, on the hub this laptop is linked to.
     let sharedID: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, stage, pr, on, state, horizon, repo, areas, ask, health
+        case id, title, stage, pr, on, state, horizon, repo, areas, ask
+        case lastHealth = "health"
         case planRank = "plan_rank"
         case parentID = "parent_id"
         case accountable = "accountable_id"
@@ -55,10 +57,13 @@ struct SessionHealth: Decodable, Hashable {
     let state: String
     let minutes: Int
 
+    /// A session quiet for a day has ended in all but name, so nothing shows it as on the item.
+    var isLive: Bool { state != "quiet" || minutes < 24 * 60 }
+
     /// "Fern working", "Moss quiet 38 min", "Ember waits on you".
     var words: String {
         switch state {
-        case "quiet": "\(session) quiet \(minutes) min"
+        case "quiet": "\(session) quiet \(span(minutes: minutes))"
         case "waits": "\(session) waits on you"
         default: "\(session) working"
         }
@@ -78,6 +83,8 @@ struct AgentBoard: Decodable {
         let state: String
         let minutes: Int
         let work: Work?
+
+        var isLive: Bool { SessionHealth(session: name, state: state, minutes: minutes).isLive }
     }
 
     struct Builders: Decodable, Hashable {
@@ -87,8 +94,14 @@ struct AgentBoard: Decodable {
     }
 
     let items: [AgentCard]
-    let sessions: [LiveSession]
+    var sessions: [LiveSession] { open.filter(\.isLive) }
+    private let open: [LiveSession]
     let builders: Builders?
+
+    enum CodingKeys: String, CodingKey {
+        case items, builders
+        case open = "sessions"
+    }
 }
 
 struct TodaySnapshot: Decodable, Equatable {
@@ -181,11 +194,23 @@ final class TodayModel {
     var agents: [AgentCard] = []
     var liveSessions: [AgentBoard.LiveSession] = []
     var builders: AgentBoard.Builders?
-    /// What the last action said, shown briefly at the bottom of the window.
+    /// What the last action did, shown briefly at the bottom of the window.
     var notice: String?
+    /// Why the last action failed, shown on what it was for until it is dismissed or another one works.
+    var failure: Failure?
+
+    struct Failure: Equatable {
+        /// The ask, item or message it was for.
+        let on: String?
+        let text: String
+    }
     var agentFilter = AgentFilter.active
     var teammates: [Teammate] = []
-    var isActing = false
+    /// What a running action works on (an ask's, an item's or a setting's id): only its own buttons wait for it.
+    private(set) var acting: Set<String> = []
+    /// Whether this Mac is linked to a hub, as the hub's own answer says.
+    var hub: Hub { sharedError.map(Hub.failing) ?? hubLink }
+    private var hubLink = Hub.checking
     /// The place showing. Moving to another one closes the item panel: an item has no context on another page.
     var page: Destination = .today {
         didSet { if oldValue != page { select(nil) } }
@@ -202,12 +227,16 @@ final class TodayModel {
     private(set) var refreshCount = 0
     /// The item the panel showed last, so ⌥⌘I can bring it back.
     private(set) var lastSelection: Selection?
+    /// The toolbar's search field: what it holds and whether it has the keyboard.
+    var query = ""
     var search = false
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
     var create = false
     /// The shell's spaces, filters and editing state.
     let shell = Shell()
+    /// Counts requests to open Settings from outside its menu, a link for one.
+    private(set) var settingsRequests = 0
     private(set) var client: DesktopClient?
 
     enum AgentFilter: Hashable {
@@ -292,8 +321,10 @@ final class TodayModel {
         guard let client else { return }
         do {
             teammates = try await client.call("team.list")
+            hubLink = .connected
         } catch {
-            self.error = error.localizedDescription
+            let why = error.localizedDescription
+            hubLink = why.contains("loom link join") ? .notLinked : .failing(why)
         }
     }
 
@@ -333,94 +364,58 @@ final class TodayModel {
             }
         case "decision": page = .today
         case "session": page = .room
-        case "settings": SettingsLink.open()
+        case "settings": openSettings()
         default:
             if let place = Destination(rawValue: host) { page = place }
         }
     }
+
+    func openSettings() { settingsRequests += 1 }
 
     /// ⌥⌘I: hides the item panel, or shows the item it showed last.
     func togglePanel() {
         select(selection == nil ? lastSelection : nil)
     }
 
-    func answer(_ id: String, _ answer: String) async {
-        guard let client, !isActing else { return }
-        isActing = true
-        defer { isActing = false }
-        do {
-            let _: OwnerAnswer = try await client.call("decision.answer", args: ["id": id, "answer": answer])
-            await refresh()
-        } catch {
-            await refresh()
-            self.error = error.localizedDescription
-        }
+    func answer(_ id: String, _ answer: String) async -> Bool {
+        await act("decision.answer", ["id": .string(id), "answer": .string(answer)], done: "Answer sent")
     }
 
-    /// Runs a page operation (explain, done, drop, a room reply) and refreshes; true when it went through.
+    /// Runs a page operation (an answer, done, drop, a room reply) and refreshes; true when it went through. A second
+    /// one on the same thing waits for the first.
     @discardableResult
     func act(_ operation: String, _ args: JSON, done: String? = nil) async -> Bool {
-        guard let client, !isActing else { return false }
-        isActing = true
-        defer { isActing = false }
+        guard let client, acting.insert(args["id"].string ?? args["reply_to"].string ?? operation).inserted else { return false }
+        defer { acting.remove(args["id"].string ?? args["reply_to"].string ?? operation) }
         do {
             let _: JSON = try await client.call(operation, arguments: args)
+            failure = nil
             notice = done
             await refresh()
             return true
         } catch {
-            self.error = error.localizedDescription
+            failure = Failure(on: args["id"].string ?? args["reply_to"].string, text: error.localizedDescription)
+            await refresh()
             return false
         }
     }
 
+    /// Makes a shared item and opens it, or says why it couldn't. One made while a repo is picked belongs to it.
     func newItem(
         title: String, body: String, assignee: String?, parent: String?, horizon: String, labels: [String] = []
-    ) async -> Bool {
-        guard let client, !isActing else { return false }
-        isActing = true
-        defer { isActing = false }
+    ) async -> String? {
+        guard let client else { return "Loom is still opening." }
         do {
             let item: SharedCard = try await client.call("shared.create", arguments: SharedDraft(
                 title: title, body: body, assignee: assignee, parent: parent, horizon: horizon, labels: labels
             ))
-            // A new item made inside a space belongs to that space's repo.
-            if let space = shell.space {
-                let _: SharedCard = try await client.call("shared.edit", arguments: [
-                    "id": JSONArg.string(item.id), "repo": .string(space.key),
-                ])
-            }
+            if let space = shell.space { await editShared(item.id, ["repo": .string(space.key)]) }
             await reloadShared()
-            select(.shared(item.id))
             page = .board
-            return true
-        } catch {
-            self.error = error.localizedDescription
-            return false
-        }
-    }
-
-    func setSetting(key: String, value: String) async -> String {
-        guard let client, !isActing else { return "Loom is busy." }
-        isActing = true
-        defer { isActing = false }
-        do {
-            let _: SettingResult = try await client.call("settings.set", args: ["key": key, "value": value])
-            return "Setting applied."
+            select(.shared(item.id))
+            return nil
         } catch {
             return error.localizedDescription
-        }
-    }
-
-    func order(_ id: String, before target: String?, horizon: String) async {
-        guard let client, id != target else { return }
-        do {
-            let _: SharedCard = try await client.call("shared.order", arguments: SharedOrder(
-                id: id, before: target, horizon: horizon
-            ))
-            await reloadShared()
-        } catch {
-            sharedError = error.localizedDescription
         }
     }
 }
@@ -433,12 +428,4 @@ private struct TodayArgs: Encodable {
         case flightLimit = "flight_limit"
         case shipDays = "ship_days"
     }
-}
-
-private struct OwnerAnswer: Decodable {
-    let id: String
-}
-
-private struct SettingResult: Decodable {
-    let key: String
 }

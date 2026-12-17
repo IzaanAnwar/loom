@@ -2,8 +2,6 @@
 // (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
-
-
 struct ReviewFindings: View {
     let model: TodayModel
     @State private var data = PageData("progress.get", args: ["weeks": 8])
@@ -11,61 +9,58 @@ struct ReviewFindings: View {
     var body: some View {
         PageBody(data: data, title: "Findings") { progress in
             let review = progress["review"]
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("From loom’s own review evidence, findings, defects and decisions.").foregroundStyle(.secondary)
-                    PageHeading(title: "Per week")
-                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+            PageScroll {
+                Text("From loom’s own review evidence, findings, defects and decisions.").foregroundStyle(.secondary)
+                PageHeading(title: "Per week")
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                    GridRow {
+                        ForEach(["Week", "Reviewed", "First pass", "Rounds", "Unreviewed", "Escaped", "Reverts", "Wait"], id: \.self) {
+                            Text($0).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(Array(review["weeks"].array.enumerated()), id: \.offset) { _, week in
                         GridRow {
-                            ForEach(["Week", "Reviewed", "First pass", "Rounds", "Unreviewed", "Escaped", "Reverts", "Wait"], id: \.self) {
-                                Text($0).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            }
-                        }
-                        ForEach(Array(review["weeks"].array.enumerated()), id: \.offset) { _, week in
-                            GridRow {
-                                Text(week["start"].date?.formatted(date: .abbreviated, time: .omitted) ?? "")
-                                Text(week["reviewed"].text).monospacedDigit()
-                                Text(week["first_pass"].text).monospacedDigit()
-                                Text(week["rounds_median"].text).monospacedDigit()
-                                Text(week["unreviewed"].text).monospacedDigit()
-                                Text(week["escaped"].text).monospacedDigit().foregroundStyle((week["escaped"].int ?? 0) > 0 ? .red : .primary)
-                                Text(week["reverts"].text).monospacedDigit()
-                                Text(hours(week["wait_median_h"].double))
-                            }
-                        }
-                    }
-                    .pagePanel()
-                    let evals = review["evals"].array
-                    PageHeading(title: "Reviewer checks", count: evals.count)
-                    Text("Each reviewer run against known defects: what it caught, and how often it blocked clean work.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if evals.isEmpty { EmptyLine("No reviewer has been checked against known defects yet.") }
-                    let reviewers = Dictionary(grouping: evals) { $0["reviewer"].string ?? "reviewer" }
-                    ForEach(reviewers.keys.sorted(), id: \.self) { reviewer in
-                        let rows = reviewers[reviewer] ?? []
-                        let caught = rows.compactMap { $0["escaped_caught"].double }.reduce(0, +)
-                        let escaped = rows.compactMap { $0["escaped"].double }.reduce(0, +)
-                        let flagged = rows.compactMap { $0["clean_flagged"].double }.reduce(0, +)
-                        let clean = rows.compactMap { $0["clean"].double }.reduce(0, +)
-                        FactRow(title: reviewer, subtitle: plural(rows.count, "check")) {
-                            Text("caught \(Int(caught)) of \(Int(escaped))").monospacedDigit()
-                            Text(clean > 0 ? String(format: "false blockers %.0f%%", flagged / clean * 100) : "no clean samples")
-                                .foregroundStyle(clean > 0 && flagged / clean > 0.2 ? .orange : .secondary)
-                        }
-                    }
-                    let owner = review["owner"].array
-                    if !owner.isEmpty {
-                        PageHeading(title: "Owner time", count: owner.count)
-                        ForEach(Array(owner.enumerated()), id: \.offset) { _, row in
-                            HStack {
-                                ItemLink(id: row["id"].text, title: row["title"].string)
-                                Spacer()
-                                Text("\(plural(row["decisions"].int ?? 0, "decision")) · waited \(hours(row["wait_h"].double))").foregroundStyle(.secondary)
-                            }
+                            Text(week["start"].date?.formatted(date: .abbreviated, time: .omitted) ?? "")
+                            Text(week["reviewed"].text).monospacedDigit()
+                            Text(week["first_pass"].text).monospacedDigit()
+                            Text(week["rounds_median"].text).monospacedDigit()
+                            Text(week["unreviewed"].text).monospacedDigit()
+                            Text(week["escaped"].text).monospacedDigit().foregroundStyle((week["escaped"].int ?? 0) > 0 ? Ink.bad : Ink.label)
+                            Text(week["reverts"].text).monospacedDigit()
+                            Text(hours(week["wait_median_h"].double))
                         }
                     }
                 }
-                .padding(20)
+                .pagePanel()
+                let evals = review["evals"].array
+                PageHeading(title: "Reviewer checks", count: evals.count)
+                Text("Each reviewer run against known defects: what it caught, and how often it blocked clean work.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if evals.isEmpty { EmptyLine("No reviewer has been checked against known defects yet.") }
+                let reviewers = Dictionary(grouping: evals) { $0["reviewer"].string ?? "reviewer" }
+                ForEach(reviewers.keys.sorted(), id: \.self) { reviewer in
+                    let rows = reviewers[reviewer] ?? []
+                    let caught = rows.compactMap { $0["escaped_caught"].double }.reduce(0, +)
+                    let escaped = rows.compactMap { $0["escaped"].double }.reduce(0, +)
+                    let flagged = rows.compactMap { $0["clean_flagged"].double }.reduce(0, +)
+                    let clean = rows.compactMap { $0["clean"].double }.reduce(0, +)
+                    FactRow(title: reviewer, subtitle: plural(rows.count, "check")) {
+                        Text("caught \(Int(caught)) of \(Int(escaped))").monospacedDigit()
+                        Text(clean > 0 ? String(format: "%.0f%% of clean work blocked", flagged / clean * 100) : "no clean samples")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                let owner = review["owner"].array
+                if !owner.isEmpty {
+                    PageHeading(title: "Owner time", count: owner.count)
+                    ForEach(Array(owner.enumerated()), id: \.offset) { _, row in
+                        HStack {
+                            ItemLink(id: row["id"].text, title: row["title"].string)
+                            Spacer()
+                            Text("\(plural(row["decisions"].int ?? 0, "decision")) · waited \(hours(row["wait_h"].double))").foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         }
         .keepsFresh(data, model, every: 60)
@@ -81,73 +76,70 @@ struct ReviewProfiles: View {
 
     var body: some View {
         PageBody(data: data, title: "Review profiles") { profiles in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if profiles.array.isEmpty { EmptyLine("No repos are configured.") }
-                    ForEach(Array(profiles.array.enumerated()), id: \.offset) { _, profile in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(profile["name"].text).font(.headline)
-                                if let layer = profile["layer"].string { StateChip(layer) }
-                                if profile["no_clone"].bool { StateChip("no local clone", tint: .orange) }
-                                Spacer()
-                                if profile["editable"].bool {
-                                    Button(editing == profile["repo"].string ? "Cancel" : "Edit your layer") {
-                                        if editing == profile["repo"].string { editing = nil } else {
-                                            editing = profile["repo"].string
-                                            draft = profile["edits"].array.last?["body_md"].string ?? ""
-                                            why = ""
-                                        }
+            PageScroll {
+                if profiles.array.isEmpty { EmptyLine("No repos are configured.") }
+                ForEach(Array(profiles.array.enumerated()), id: \.offset) { _, profile in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(profile["name"].text).font(.headline)
+                            if let layer = profile["layer"].string { ToneChip(layer) }
+                            if profile["no_clone"].bool { ToneChip("No local clone", tone: .neutral) }
+                            Spacer()
+                            if profile["editable"].bool {
+                                Button(editing == profile["repo"].string ? "Cancel" : "Edit your layer") {
+                                    if editing == profile["repo"].string { editing = nil } else {
+                                        editing = profile["repo"].string
+                                        draft = profile["edits"].array.last?["body_md"].string ?? ""
+                                        why = ""
                                     }
                                 }
-                            }
-                            if !profile["files"].array.isEmpty {
-                                Text(profile["files"].array.compactMap(\.string).joined(separator: ", ")).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            }
-                            if editing == profile["repo"].string {
-                                TextEditor(text: $draft).font(.body.monospaced()).frame(minHeight: 160).border(Color.secondary.opacity(0.2))
-                                TextField("Why it changes", text: $why)
-                                HStack {
-                                    Spacer()
-                                    Button("Save") {
-                                        let args = JSON.args(["repo": profile["repo"], "body_md": .string(draft), "why": Optional(why).json])
-                                        Task { if await data.act(model, "review.set", args, done: "Review profile saved") { editing = nil } }
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .disabled(draft.isEmpty || data.acting)
-                                }
-                            }
-                            ForEach(Array(profile["sections"].array.enumerated()), id: \.offset) { _, section in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(section["heading"].text).font(.callout.weight(.semibold))
-                                        Text("from \(section["source"].text)").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    ForEach(Array(section["lines"].array.enumerated()), id: \.offset) { _, line in
-                                        HStack(alignment: .firstTextBaseline) {
-                                            Text("•")
-                                            Text(line["text"].text).fixedSize(horizontal: false, vertical: true)
-                                            Spacer()
-                                            if let tier = line["tier"].string { StateChip(tier) }
-                                        }
-                                        .font(.callout)
-                                    }
-                                }
-                            }
-                            let edits = profile["edits"].array
-                            if !edits.isEmpty {
-                                DisclosureGroup("\(plural(edits.count, "version")) of your layer") {
-                                    ForEach(Array(edits.reversed().enumerated()), id: \.offset) { _, edit in
-                                        FactRow(title: "Version \(edit["version"].text) by \(edit["by"].text)", subtitle: edit["why"].string) { Ago(value: edit["at"]) }
-                                    }
-                                }
-                                .font(.callout)
                             }
                         }
-                        .pagePanel()
+                        if !profile["files"].array.isEmpty {
+                            Text(profile["files"].array.compactMap(\.string).joined(separator: ", ")).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
+                        if editing == profile["repo"].string {
+                            TextEditor(text: $draft).font(.body.monospaced()).frame(minHeight: 160).border(Color.secondary.opacity(0.2))
+                            TextField("Why it changes", text: $why)
+                            HStack {
+                                Spacer()
+                                ActionButton("Save") {
+                                    let args = JSON.args(["repo": profile["repo"], "body_md": .string(draft), "why": Optional(why).json])
+                                    if await data.act(model, "review.set", args, done: "Review profile saved") { editing = nil }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(draft.trimmed.isEmpty)
+                            }
+                        }
+                        ForEach(Array(profile["sections"].array.enumerated()), id: \.offset) { _, section in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(section["heading"].text).font(.callout.weight(.semibold))
+                                    Text("from \(section["source"].text)").font(.caption).foregroundStyle(.secondary)
+                                }
+                                ForEach(Array(section["lines"].array.enumerated()), id: \.offset) { _, line in
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text("•")
+                                        Text(line["text"].text).fixedSize(horizontal: false, vertical: true)
+                                        Spacer()
+                                        if let tier = line["tier"].string { ToneChip(tier) }
+                                    }
+                                    .font(.callout)
+                                }
+                            }
+                        }
+                        let edits = profile["edits"].array
+                        if !edits.isEmpty {
+                            DisclosureGroup("\(plural(edits.count, "version")) of your layer") {
+                                ForEach(Array(edits.reversed().enumerated()), id: \.offset) { _, edit in
+                                    FactRow(title: "Version \(edit["version"].text) by \(edit["by"].text)", subtitle: edit["why"].string) { Ago(value: edit["at"]) }
+                                }
+                            }
+                            .font(.callout)
+                        }
                     }
+                    .pagePanel()
                 }
-                .padding(20)
             }
         }
         .keepsFresh(data, model, every: 120)

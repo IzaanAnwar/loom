@@ -1,48 +1,9 @@
 // Item panel adapted from OpenBoard's TaskDetailView.swift (MIT). See THIRD_PARTY_NOTICES.md.
-//
-// CER-850: the item's stage, with the fact that moved it there and what it waits on next; what people own (plan,
-// assignee, module, labels); and three tabs: Overview (the description, rendered; who carries it out; its links and
-// evidence), Activity (one timeline of facts and edits) and Thread (its room thread).
 import AppKit
 import SwiftUI
 
-/// The panel on the right: the selected item's detail, resizable from 360 to 480.
-struct ItemPanel: View {
-    let model: TodayModel
-    @AppStorage(SettingKey.panelWidth) private var width = 400.0
-    @State private var startWidth: Double?
-
-    static let widths = 360.0...480.0
-
-    var body: some View {
-        Group {
-            if let selection = model.selection {
-                ItemDetail(model: model, selection: selection, isPanel: true)
-            }
-        }
-        .frame(width: width.clamped(to: Self.widths))
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Ink.grouped)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(Ink.line).frame(width: 1)
-                .overlay {
-                    Color.clear.frame(width: 8).contentShape(Rectangle())
-                        .pointerStyle(.columnResize)
-                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                            .onChanged { value in
-                                let start = startWidth ?? width
-                                startWidth = start
-                                width = (start - value.translation.width).clamped(to: Self.widths)
-                            }
-                            .onEnded { _ in startWidth = nil })
-                        .help("Drag to resize the panel")
-                }
-        }
-        .onExitCommand { model.select(nil) }
-    }
-}
-
-/// An item in full: in the panel, or in its own window.
+/// An item in full, in the inspector or in its own window: its stage, with the fact that moved it there and what it
+/// waits on next; what people own (plan, assignee, module, labels); and its description, activity and thread.
 struct ItemDetail: View {
     let model: TodayModel
     let selection: TodayModel.Selection
@@ -51,6 +12,7 @@ struct ItemDetail: View {
     @State private var links: [LinkedWork] = []
     @State private var tab = ItemTab.overview
     @State private var failure: String?
+    @Environment(\.openWindow) private var openWindow
 
     enum ItemTab: String, CaseIterable { case overview = "Overview", activity = "Activity", thread = "Thread" }
 
@@ -77,7 +39,7 @@ struct ItemDetail: View {
                         Properties(model: model, item: item, card: shared, detail: detail)
                         Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
                         switch tab {
-                        case .overview: ItemOverview(model: model, item: item, card: shared, detail: detail, links: links)
+                        case .overview: ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
                         case .activity: ItemActivity(entries: activity)
                         case .thread: ItemThread(model: model, item: item, card: shared)
                         }
@@ -91,10 +53,19 @@ struct ItemDetail: View {
             } else if let failure {
                 ContentUnavailableView("Can’t open this item", systemImage: "exclamationmark.triangle", description: Text(failure))
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                LoadingMark()
             }
         }
+        .onExitCommand { if isPanel { model.select(nil) } }
         .task(id: "\(selection)|\(model.refreshCount)") { await load() }
+    }
+
+    /// A linked item takes the inspector's place, or opens beside this window.
+    private func open(_ other: TodayModel.Selection) {
+        guard !isPanel else { return model.select(other) }
+        switch other {
+        case .agent(let id), .shared(let id): openWindow(id: "item", value: id)
+        }
     }
 
     private func title(of tab: ItemTab) -> String {
@@ -111,15 +82,34 @@ struct ItemDetail: View {
     private var activity: [TimelineEntry] {
         if let detail { return detail.timeline }
         guard let card = shared else { return [] }
-        let edits = card.history.map { change in
+        let edits = card.history.filter { $0.field != "rank" }.map { change in
             TimelineEntry(at: change.at, kind: change.field == "stage" ? "stage" : "edit", tone: change.field == "stage" ? "stage" : "plain",
-                          title: "\(FieldChange.name(change.field)): \(change.old.label.words) → \(change.new.label.words)",
-                          detail: change.field == "stage" ? "From a linked item’s facts" : change.actor)
+                          title: words(for: change), detail: change.field == "stage" ? "From a linked item’s facts" : person(change.actor))
         }
         let comments = (card.comments ?? []).map { comment in
-            TimelineEntry(at: comment.at, kind: "message", tone: "plain", title: comment.body, detail: comment.author)
+            TimelineEntry(at: comment.at, kind: "message", tone: "plain", title: comment.body, detail: person(comment.author))
         }
         return (edits + comments).sorted { $0.at > $1.at }
+    }
+
+    private func person(_ id: String) -> String {
+        id == model.me.id ? "You" : model.teammates.first { $0.id == id }?.label ?? id
+    }
+
+    /// "Plan: Later → Now", "Description edited".
+    private func words(for change: FieldChange) -> String {
+        let name = FieldChange.name(change.field)
+        let say: (String) -> String = { value in
+            switch change.field {
+            case "stage": StageTrack.name(value)
+            case "horizon": value.sentence
+            case "assignee" where value != "—": person(value)
+            case "parent": model.title(ofShared: value) ?? (value == "—" ? "None" : "another item")
+            default: value == "—" || value.isEmpty ? "None" : value
+            }
+        }
+        if change.field == "body" { return "Description edited" }
+        return "\(name): \(say(change.old.label)) → \(say(change.new.label))"
     }
 
     /// "when PR #418 opened": the fact that moved the stage, in words.
@@ -138,16 +128,20 @@ struct ItemDetail: View {
     }
 
     private func header(_ item: BoardItem) -> some View {
-        HStack(spacing: 4) {
-            Text(item.shortID).font(TextStyle.mono).foregroundStyle(Ink.tertiary).textSelection(.enabled)
-            CopyButton(help: "Copy ID") { item.id }
+        HStack(spacing: 10) {
+            if let id = item.shortID {
+                Text(id).font(TextStyle.mono).foregroundStyle(Ink.tertiary).textSelection(.enabled)
+                CopyButton(help: "Copy ID") { id }
+            } else {
+                Text("Shared item").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+            }
             Spacer(minLength: 4)
-            CopyButton(help: "Copy for an agent: ID, title, stage, next step and links as Markdown", size: 26,
+            CopyButton(help: "Copy for an agent: ID, title, stage, next step and links as Markdown",
                        symbol: "doc.on.clipboard") {
                 model.agentBrief(for: item)
             }
             if isPanel {
-                IconButton("macwindow", help: "Open in its own window (⌘O)", size: 26) { model.openWindow(selection) }
+                IconButton("macwindow", help: "Open in its own window (⌘O)") { model.openWindow(selection) }
             }
             Menu {
                 Button("Rename") { model.shell.renaming = selection }
@@ -155,26 +149,29 @@ struct ItemDetail: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(item.link, forType: .string)
                 }
+                Button("Copy ID") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(item.id, forType: .string)
+                }
                 if let card = shared {
                     ShareLink("Share Link", item: card.link)
                     Divider()
                     Button(card.archivedAt == nil ? "Archive" : "Restore") { Task { await model.setArchived(card.id, card.archivedAt == nil) } }
                 }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.secondary).frame(width: 26, height: 26)
+                Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly)
             }
             .menuStyle(.button)
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Rename, archive, share link and more")
-            .accessibilityLabel("More actions")
             if isPanel {
-                IconButton("xmark", help: "Close (Esc)", size: 26) { model.select(nil) }
+                IconButton("xmark", help: "Close (Esc)") { model.select(nil) }
             }
         }
-        .padding(.horizontal, isPanel ? 12 : 24)
-        .frame(height: 44)
+        .padding(.horizontal, isPanel ? 16 : 28)
+        .frame(height: 40)
     }
 
     private func load() async {
@@ -201,7 +198,7 @@ extension BoardItem {
         self.init(AgentCard(
             id: work.id, title: work.title, stage: work.stage, pr: nil, on: nil, state: nil, horizon: work.horizon,
             planRank: nil, repo: work.repo, parentID: work.parentID, areas: work.areas, accountable: nil,
-            stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, health: nil, sharedID: detail.sharedID
+            stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, lastHealth: nil, sharedID: detail.sharedID
         ))
     }
 }
@@ -234,11 +231,12 @@ private struct StageBlock: View {
     let item: BoardItem
     let since: Date?
     let cause: String?
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(item.ended.map { $0.words.capitalized } ?? StageTrack.name(item.stage)).font(TextStyle.headline).foregroundStyle(Ink.label)
+                Text(item.ended.map { $0.sentence } ?? StageTrack.name(item.stage)).font(TextStyle.headline).foregroundStyle(Ink.label)
                 if let line = sinceLine {
                     Text(line).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
                 }
@@ -282,13 +280,16 @@ private struct StageBlock: View {
                 Text(ask == "merge_gate" ? "Waits on your merge approval" : ask == "review" ? "Waits on your review" : "Waits on your answer")
                     .font(TextStyle.callout).foregroundStyle(Ink.label)
                 Spacer(minLength: 4)
-                Button("Open ask") { model.page = .today }.buttonStyle(.loom(.secondary, small: true))
+                Button("Open ask") {
+                    openWindow(id: "main")
+                    model.page = .today
+                }.buttonStyle(.bordered).controlSize(.small)
             }
         } else if let health = item.health {
             HStack(spacing: 8) {
                 HealthDot(word: health.state)
-                Text(health.state == "quiet" ? "\(health.session) has been quiet for \(health.minutes) min" : "\(health.session) is working on it")
-                    .font(TextStyle.callout).foregroundStyle(health.state == "working" ? Ink.secondary : Ink.ask)
+                Text(health.state == "quiet" ? "\(health.session) has been quiet for \(span(minutes: health.minutes))" : "\(health.session) is working on it")
+                    .font(TextStyle.callout).foregroundStyle(health.state == "waits" ? Ink.ask : Ink.secondary)
             }
         } else {
             Text(Self.waitsFor(item.stage)).font(TextStyle.callout).foregroundStyle(Ink.secondary)
@@ -322,19 +323,9 @@ private struct Properties: View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) {
             if let card {
                 row("Assignee") {
-                    Menu {
-                        Button("No one") { Task { await model.editShared(card.id, ["assignee": .null]) } }
-                        ForEach(model.teammates) { person in
-                            Button(person.label) { Task { await model.editShared(card.id, ["assignee": .string(person.id)]) } }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if let assignee = card.assignee { Avatar(name: assignee) }
-                            Text(card.assignee ?? "No one").foregroundStyle(card.assignee == nil ? Ink.tertiary : Ink.label)
-                        }
+                    choice("Assignee", card.assignee, options: model.teammates.map { ($0.id, $0.label) }, none: "No one") {
+                        await model.editShared(card.id, ["assignee": .optional($0)])
                     }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .help("Change the assignee")
                 }
             } else {
                 row("Session") {
@@ -346,27 +337,17 @@ private struct Properties: View {
                 }
             }
             row("Plan") {
-                Menu {
-                    ForEach(Lane.allCases) { lane in
-                        Button(lane.title) { Task { await model.move(item, to: lane, before: nil) } }.disabled(lane == item.lane)
-                    }
-                } label: {
-                    PillLabel(title: item.lane.title, symbol: "chevron.down")
+                Picker("Plan", selection: Binding(get: { item.lane }, set: { lane in Task { await model.move(item, to: lane, before: nil) } })) {
+                    ForEach(Lane.allCases) { Text($0.title).tag($0) }
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .help("Plan: moves it between Now, Next and Later (⌘] and ⌘[); its stage stays what the facts say. Same as: loom work plan \(item.id) <now|next|later>")
+                .labelsHidden().fixedSize()
+                .help("Moves it between Now, Next and Later (⌘] and ⌘[). Its stage stays what the facts say.")
             }
             if let card {
                 row("Module") {
-                    Menu {
-                        Button("None") { Task { await model.editShared(card.id, ["parent": .null]) } }
-                        ForEach(model.shared.filter { $0.id != card.id && $0.isOpen && $0.archivedAt == nil }) { other in
-                            Button(other.title) { Task { await model.editShared(card.id, ["parent": .string(other.id)]) } }
-                        }
-                    } label: {
-                        Text(model.title(ofShared: card.parent) ?? "None").foregroundStyle(card.parent == nil ? Ink.tertiary : Ink.label).lineLimit(1)
+                    choice("Module", card.parent, options: model.shared.filter { $0.id != card.id && $0.isOpen && $0.archivedAt == nil }.map { ($0.id, $0.title) }) {
+                        await model.editShared(card.id, ["parent": .optional($0)])
                     }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 }
                 row("Labels") {
                     FlowLayout(spacing: 4) {
@@ -374,9 +355,9 @@ private struct Properties: View {
                             ToneChip(label).contextMenu { Button("Remove \(label)") { Task { await model.toggleLabel(label, on: item) } } }
                         }
                         TextField("Add", text: $newLabel)
-                            .textFieldStyle(.plain)
-                            .font(TextStyle.callout)
-                            .frame(width: 60)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .frame(width: 72)
                             .onSubmit {
                                 let label = newLabel.trimmed.lowercased()
                                 newLabel = ""
@@ -387,15 +368,9 @@ private struct Properties: View {
                     }
                 }
                 row("Repo") {
-                    Menu {
-                        Button("None") { Task { await model.editShared(card.id, ["repo": .null]) } }
-                        ForEach(model.shell.spaces) { space in
-                            Button(space.name) { Task { await model.editShared(card.id, ["repo": .string(space.key)]) } }
-                        }
-                    } label: {
-                        Text(model.shell.spaces.first { $0.holds(card.repo) }?.name ?? card.repo ?? "None").lineLimit(1)
+                    choice("Repo", model.shell.spaces.first { $0.holds(card.repo) }?.key ?? card.repo, options: model.shell.spaces.map { ($0.key, $0.name) }) {
+                        await model.editShared(card.id, ["repo": .optional($0)])
                     }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 }
             } else if let work = detail?.detail.work {
                 if let areas = work.areas, !areas.isEmpty {
@@ -405,7 +380,21 @@ private struct Properties: View {
             }
         }
         .font(TextStyle.body)
-        .task { await model.loadTeammates() }
+    }
+
+    /// A pop-up of one value or none. A value the options lack (a closed module, a repo of another Mac) still shows.
+    private func choice(
+        _ title: String, _ value: String?, options: [(id: String, name: String)], none: String = "None", set: @escaping (String?) async -> Void
+    ) -> some View {
+        Picker(title, selection: Binding(get: { value }, set: { picked in Task { await set(picked) } })) {
+            Text(none).tag(String?.none)
+            if let value, !options.contains(where: { $0.id == value }) {
+                Text(model.title(ofShared: value) ?? value).tag(Optional(value))
+            }
+            ForEach(options, id: \.id) { Text($0.name).tag(Optional($0.id)) }
+        }
+        .labelsHidden()
+        .fixedSize()
     }
 
     private func row<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
@@ -426,7 +415,7 @@ extension FieldChange {
         case "parent", "parent_id": "Module"
         case "repo": "Repo"
         case "accountable_id", "assignee": "Assignee"
-        default: field.words.capitalized
+        default: field.sentence
         }
     }
 }

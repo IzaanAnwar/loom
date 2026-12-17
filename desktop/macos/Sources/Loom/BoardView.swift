@@ -4,8 +4,8 @@ import AppKit
 import SwiftUI
 
 enum Board {
-    static let laneWidth: CGFloat = 320
-    static let minLaneWidth: CGFloat = 250
+    static let laneWidth: CGFloat = 380
+    static let minLaneWidth: CGFloat = 240
     static let laneSpacing: CGFloat = 14
     static let cardCorner: CGFloat = Radius.card
     static let motion = Animation.spring(duration: 0.28, bounce: 0)
@@ -15,146 +15,128 @@ enum Board {
 /// reorders it or moves it to another lane; that changes its plan only. Its stage comes from facts.
 struct BoardView: View {
     let model: TodayModel
-    let kind: BoardItem.Kind
     @AppStorage(SettingKey.workLayout) private var layout: WorkLayout = .kanban
     @State private var viewportWidth: CGFloat = 0
 
     private var laneWidth: CGFloat {
         let count = CGFloat(Lane.allCases.count)
-        let room = viewportWidth - 40 - Board.laneSpacing * (count - 1)
-        return (room / count).clamped(to: Board.minLaneWidth...Board.laneWidth)
+        let room = viewportWidth - 2 * Gap.xl - Board.laneSpacing * (count - 1)
+        return min(max(room / count, Board.minLaneWidth), Board.laneWidth)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            BoardToolbar(model: model, layout: $layout)
-            if let error = model.sharedError {
-                Label(error, systemImage: "wifi.exclamationmark")
-                    .font(TextStyle.callout)
-                    .foregroundStyle(Ink.secondary)
-                    .padding(.horizontal, Gap.xl)
-                    .padding(.top, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+        Group {
             if model.boardItems.isEmpty {
                 empty
+            } else if layout == .list {
+                BoardList(model: model)
             } else {
-                Label("Drag to plan or reorder. Stages come from PRs, CI, QA and releases, never from a drag.", systemImage: "info.circle")
-                    .font(TextStyle.callout)
-                    .foregroundStyle(Ink.tertiary)
-                    .padding(.horizontal, Gap.xl)
-                    .padding(.top, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if layout == .list {
-                    BoardList(model: model)
-                } else {
-                    ScrollView(.horizontal) {
-                        HStack(alignment: .top, spacing: Board.laneSpacing) {
-                            ForEach(Lane.allCases) { lane in
-                                LaneColumn(model: model, lane: lane).frame(width: laneWidth)
-                            }
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: Board.laneSpacing) {
+                        ForEach(Lane.allCases) { lane in
+                            LaneColumn(model: model, lane: lane).frame(width: laneWidth)
                         }
-                        .padding(.horizontal, Gap.xl)
-                        .padding(.top, 14)
-                        .frame(maxHeight: .infinity, alignment: .top)
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.select(nil) }
+                    .padding(.horizontal, Gap.xl)
+                    .padding(.top, Gap.s)
+                    .frame(maxHeight: .infinity, alignment: .top)
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Ink.window)
-        .onExitCommand { model.select(nil) }
-    }
-
-    private var empty: some View {
-        ContentUnavailableView {
-            Label("No shared items yet", systemImage: "rectangle.split.3x1")
-        } description: {
-            Text("Items the team plans together show here, in Now, Next and Later.")
-        } actions: {
-            Button("New item") { model.create = true }.buttonStyle(.loomPrimary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle("Board")
+        .navigationSubtitle(subtitle)
+        .toolbar {
+            ToolbarItemGroup {
+                Segments(selection: $layout, options: WorkLayout.allCases.map { ($0, $0.title) })
+                    .help("Board or list (⇧⌘L)")
+                    .disabled(model.boardItems.isEmpty)
+                BoardFilter(model: model).disabled(model.shared.isEmpty)
+                RepoPicker(model: model)
+                Button("New Item", systemImage: "plus") { model.create = true }
+                    .help(model.canShare ? "New shared item (⌘N)" : "Link this Mac to a hub to share items")
+                    .disabled(!model.canShare)
+            }
+        }
     }
-}
 
-/// Board or List, the filters as labelled pills, the open count and New item.
-private struct BoardToolbar: View {
-    let model: TodayModel
-    @Binding var layout: WorkLayout
+    private var subtitle: String {
+        if case .failing = model.hub { return "Hub not reachable, showing the last copy" }
+        guard !model.boardItems.isEmpty else { return "" }
+        return "\(model.boardItems.filter { model.shell.matches($0) && $0.ended == nil && !$0.isDone }.count) open"
+    }
 
-    var body: some View {
-        let open = model.boardItems.filter { model.shell.matches($0) && $0.ended == nil && !$0.isDone }.count
-        PageToolbar(model: model, title: "Board") {
-            Segments(selection: $layout, options: WorkLayout.allCases.map { ($0, $0.title) })
-                .help("Board or list (⇧⌘L)")
-            FilterPills(model: model)
-            Spacer(minLength: 8)
-            Text("\(open) open").font(TextStyle.caption).monospacedDigit().foregroundStyle(Ink.tertiary)
-            Button { model.create = true } label: { Label("New item", systemImage: "plus") }
-                .buttonStyle(.loomPrimary)
-                .help("New shared item (⌘N)")
-            PanelToggle(model: model)
+    @ViewBuilder
+    private var empty: some View {
+        if model.shell.showsArchived {
+            ContentUnavailableView {
+                Label("Nothing archived", systemImage: "archivebox")
+            } actions: {
+                Button("Show the Board") { model.shell.showsArchived = false }
+            }
+        } else {
+            switch model.hub {
+            case .notLinked:
+                ContentUnavailableView("No hub linked", systemImage: "rectangle.split.3x1", description: Text(
+                    "A hub holds the board you share with your team. To link this Mac, run “loom link join” with your hub’s address in Terminal."
+                ))
+            case .failing(let why):
+                ContentUnavailableView {
+                    Label("Can’t reach the hub", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(why)
+                } actions: {
+                    ActionButton("Try Again") {
+                        await model.loadTeammates()
+                        await model.reloadShared()
+                    }
+                }
+            case .checking, .connected:
+                ContentUnavailableView("No shared items yet", systemImage: "rectangle.split.3x1", description: Text(
+                    "Items the team plans together show here, in Now, Next and Later. Press + to add the first."
+                ))
+            }
         }
     }
 }
 
-/// Assignee, label, module and the archived items, each a labelled pill that shows what it filters by.
-struct FilterPills: View {
+extension TodayModel {
+    /// Whether an item can be shared: every hub state but not having one.
+    var canShare: Bool { hub != .notLinked }
+}
+
+/// One menu that filters by assignee, label, module or archived, and fills its icon while it hides anything.
+private struct BoardFilter: View {
     let model: TodayModel
 
     var body: some View {
-        let shell = model.shell
-        HStack(spacing: 6) {
-            pill("Assignee", value: shell.assigneeFilter.sorted().map { $0.isEmpty ? "No one" : $0 }) {
+        @Bindable var shell = model.shell
+        Menu {
+            Menu("Assignee") {
                 Toggle("No one", isOn: member(\.assigneeFilter, ""))
                 ForEach(model.allAssignees, id: \.self) { Toggle($0, isOn: member(\.assigneeFilter, $0)) }
-                Divider()
-                Button("Clear") { shell.assigneeFilter = [] }.disabled(shell.assigneeFilter.isEmpty)
             }
-            pill("Label", value: shell.labelFilter.sorted()) {
-                ForEach(model.allLabels, id: \.self) { Toggle($0, isOn: member(\.labelFilter, $0)) }
-                Divider()
-                Button("Clear") { shell.labelFilter = [] }.disabled(shell.labelFilter.isEmpty)
+            if !model.allLabels.isEmpty {
+                Menu("Label") {
+                    ForEach(model.allLabels, id: \.self) { Toggle($0, isOn: member(\.labelFilter, $0)) }
+                }
             }
-            .disabled(model.allLabels.isEmpty)
-            pill("Module", value: shell.moduleFilter.map { [model.title(ofShared: $0) ?? $0] } ?? []) {
-                Picker("Module", selection: Binding(get: { shell.moduleFilter }, set: { shell.moduleFilter = $0 })) {
+            if !model.modules.isEmpty {
+                Picker("Module", selection: $shell.moduleFilter) {
                     Text("Any").tag(String?.none)
                     ForEach(model.modules) { Text($0.title).tag(Optional($0.id)) }
                 }
-                .pickerStyle(.inline)
+                .pickerStyle(.menu)
             }
-            .disabled(model.modules.isEmpty)
-            if shell.showsArchived || model.sharedItems.contains(where: \.isArchived) {
-                Button {
-                    shell.showsArchived.toggle()
-                } label: {
-                    PillLabel(title: shell.showsArchived ? "Archived" : "Archived", symbol: shell.showsArchived ? "xmark" : nil,
-                              isOn: shell.showsArchived)
-                }
-                .buttonStyle(PressStyle())
-                .help(shell.showsArchived ? "Show the open items again" : "Show archived items only")
-            }
-        }
-    }
-
-    private func pill<Options: View>(_ title: String, value: [String], @ViewBuilder options: () -> Options) -> some View {
-        Menu {
-            options()
+            Toggle("Archived only", isOn: $shell.showsArchived)
+            Divider()
+            Button("Clear Filters") { shell.clearFilters() }.disabled(!shell.hasFilters)
         } label: {
-            PillLabel(title: value.isEmpty ? title : "\(title): \(value.joined(separator: ", "))", symbol: "chevron.down",
-                      isOn: !value.isEmpty)
+            Label("Filter", systemImage: shell.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Filter by \(title.lowercased())")
-        .accessibilityLabel("\(title) filter")
+        .help(shell.hasFilters ? "Filters are on (⇧⌘F clears them)" : "Filter by assignee, label, module or archived")
     }
 
     private func member(_ keyPath: ReferenceWritableKeyPath<Shell, Set<String>>, _ value: String) -> Binding<Bool> {
@@ -189,11 +171,12 @@ private struct LaneColumn: View {
             .padding(.horizontal, 4)
             .padding(.bottom, 2)
             .accessibilityAddTraits(.isHeader)
+            .help("Drag cards to plan or reorder them. Their stages come from PRs, CI, QA and releases, never from a drag.")
             ScrollView(.vertical) {
                 LazyVStack(spacing: 8) {
                     ForEach(open) { item in BoardCard(model: model, item: item) }
                     if open.isEmpty {
-                        Text(model.shell.hasFilters ? "No matching items" : "Drop items here to plan them for \(lane.title)")
+                        Text(model.shell.hasFilters ? "No matching items" : "Nothing planned. Drag a card here.")
                             .font(TextStyle.callout)
                             .foregroundStyle(Ink.tertiary)
                             .frame(maxWidth: .infinity, minHeight: 64)
@@ -201,12 +184,10 @@ private struct LaneColumn: View {
                                 .strokeBorder(Ink.strongLine, style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
                     }
                     if !shipped.isEmpty {
-                        Button {
-                            withAnimation(.easeOut(duration: 0.2)) { showsShipped.toggle() }
-                        } label: {
+                        Button { showsShipped.toggle() } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "checkmark.seal").foregroundStyle(Ink.ok)
-                                Text(lane == .now ? "Shipped this week" : "Shipped").foregroundStyle(Ink.secondary)
+                                Text("Shipped").foregroundStyle(Ink.secondary)
                                 Spacer(minLength: 4)
                                 Text("\(shipped.count)").monospacedDigit().foregroundStyle(Ink.tertiary)
                                 Image(systemName: showsShipped ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
@@ -218,16 +199,10 @@ private struct LaneColumn: View {
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(PressStyle())
+                        .buttonStyle(.plain)
                         if showsShipped {
                             ForEach(shipped) { item in BoardCard(model: model, item: item) }
                         }
-                    }
-                    if lane == .later && !open.isEmpty {
-                        Text("Later items show no stage until work starts.")
-                            .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 4)
                     }
                     Color.clear.frame(height: 40)
                 }
@@ -244,7 +219,6 @@ private struct LaneColumn: View {
             Task { await model.move(item, to: lane, before: nil) }
             return true
         } isTargeted: { isTargeted = $0 }
-        .animation(Board.motion, value: items.map(\.id))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(lane.title), \(open.count) items")
     }
@@ -297,23 +271,17 @@ struct ItemCard: View {
     var isRenaming = false
     var onRename: ((String?) -> Void)?
     @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
-    @AppStorage(SettingKey.cardStyle) private var style: CardStyle = .solid
     @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: density == .compact ? 5 : 7) {
             HStack(spacing: 6) {
-                Text(item.shortID).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                if let id = item.shortID { Text(id).font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
                 if let meta = [module, item.labels.first].compactMap({ $0 }).first {
                     Text(meta).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
                 }
-                Spacer(minLength: 4)
-                if item.kind == .shared {
-                    if let assignee = item.assignee { Avatar(name: assignee) } else {
-                        Text("–").font(TextStyle.caption).foregroundStyle(Ink.tertiary).frame(width: 20, height: 20)
-                            .background(Circle().strokeBorder(Ink.line)).help("No one yet")
-                    }
-                }
+                Spacer(minLength: 0)
+                if let assignee = item.assignee { Avatar(name: assignee) }
             }
             if isRenaming, let onRename {
                 TitleField(title: item.title, font: TextStyle.headline, commit: onRename)
@@ -331,7 +299,7 @@ struct ItemCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, density == .compact ? 8 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(CardSurface(style: style, isSelected: isSelected, isHovered: isHovered))
+        .modifier(CardSurface(isSelected: isSelected, isHovered: isHovered))
         .contentShape(RoundedRectangle(cornerRadius: Board.cardCorner, style: .continuous))
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovered)
@@ -347,7 +315,7 @@ struct CardFoot: View {
         FlowLayout(spacing: 6) {
             HStack(spacing: 6) {
                 if let ended = item.ended {
-                    Text(ended.words.capitalized).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                    Text(ended.sentence).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                 } else {
                     StageTrack(stage: item.stage)
                     Text(StageTrack.name(item.stage)).font(TextStyle.caption).foregroundStyle(Ink.secondary)
@@ -362,7 +330,7 @@ struct CardFoot: View {
                     Text(health.words).lineLimit(1)
                 }
                 .font(TextStyle.caption)
-                .foregroundStyle(health.state == "working" ? Ink.secondary : Ink.ask)
+                .foregroundStyle(health.state == "waits" ? Ink.ask : Ink.secondary)
             }
         }
     }
@@ -376,27 +344,19 @@ struct CardFoot: View {
     }
 }
 
-/// A card's background: solid with a hairline (the default), or Liquid Glass (Settings, Advanced).
+/// A card's background: solid with a hairline, ringed while it is selected.
 struct CardSurface: ViewModifier {
-    let style: CardStyle
     let isSelected: Bool
-    let isHovered: Bool
+    var isHovered = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: Board.cardCorner, style: .continuous)
-        switch style {
-        case .solid:
-            content
-                .background(
-                    shape.fill(Ink.card)
-                        .shadow(color: .black.opacity(isHovered ? 0.09 : 0.05), radius: isHovered ? 4 : 1, y: 1)
-                )
-                .overlay(shape.strokeBorder(isSelected ? Ink.accent : Ink.line, lineWidth: isSelected ? 2 : 1))
-        case .glass:
-            content
-                .liquidGlass(in: shape, interactive: true)
-                .overlay { if isSelected { shape.strokeBorder(Ink.accent, lineWidth: 2) } }
-        }
+        content
+            .background(
+                shape.fill(Ink.card)
+                    .shadow(color: .black.opacity(isHovered ? 0.09 : 0.05), radius: isHovered ? 4 : 1, y: 1)
+            )
+            .overlay(shape.strokeBorder(isSelected ? Ink.accent : Ink.line, lineWidth: isSelected ? 2 : 1))
     }
 }
 
@@ -408,7 +368,7 @@ struct StageBadge: View {
     var body: some View {
         HStack(spacing: 6) {
             if let ended {
-                Text(ended.words.capitalized)
+                Text(ended.sentence)
             } else {
                 StageTrack(stage: stage, width: 56)
                 Text(StageTrack.name(stage))
@@ -427,17 +387,6 @@ struct StageBadge: View {
         case "in_pr", "building": return Ink.accent
         default: return Ink.tertiary
         }
-    }
-}
-
-struct CIDot: View {
-    let state: String
-
-    var body: some View {
-        Circle()
-            .fill(state == "success" ? Ink.ok : state == "failure" ? Ink.bad : Ink.tertiary)
-            .frame(width: 6, height: 6)
-            .help("CI: \(state.words)")
     }
 }
 
@@ -555,7 +504,6 @@ private struct BoardList: View {
                             ForEach(group.items) { item in
                                 ItemRow(model: model, item: item)
                                     .contextMenu { ItemMenu(model: model, item: item) }
-                                    .draggable(item.id)
                             }
                         }
                         .surface(Radius.group)
@@ -575,7 +523,6 @@ private struct ListHeader: View {
             Text("Item").frame(maxWidth: .infinity, alignment: .leading)
             Text("Stage").frame(width: 150, alignment: .leading)
             Text("Assignee").frame(width: 110, alignment: .leading)
-            Text("Pull request").frame(width: 120, alignment: .leading)
             Text("Plan").frame(width: 50, alignment: .leading)
         }
         .font(.system(size: 11, weight: .semibold))
@@ -594,7 +541,7 @@ struct ItemRow: View {
     var body: some View {
         ListRow(isSelected: model.selection == item.selection, action: { model.select(item.selection) }) {
             HStack(spacing: 8) {
-                Text(item.shortID).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                if let id = item.shortID { Text(id).font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
                 if model.shell.renaming == item.selection {
                     TitleField(title: item.title, font: TextStyle.body) { title in
                         if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
@@ -617,11 +564,13 @@ struct ItemRow: View {
             }
             .font(TextStyle.callout)
             .frame(width: 110, alignment: .leading)
-            Group {
-                if let pr = item.pr { ToneChip(pr.words, tone: pr.tone) } else { Text("None yet").foregroundStyle(Ink.tertiary) }
+            if item.kind == .agent {
+                Group {
+                    if let pr = item.pr { ToneChip(pr.words, tone: pr.tone) } else { Text("No PR").foregroundStyle(Ink.tertiary) }
+                }
+                .font(TextStyle.callout)
+                .frame(width: 120, alignment: .leading)
             }
-            .font(TextStyle.callout)
-            .frame(width: 120, alignment: .leading)
             Text(item.lane.title).font(TextStyle.callout).foregroundStyle(Ink.secondary).frame(width: 50, alignment: .leading)
         }
         .padding(.horizontal, 2)

@@ -3,74 +3,88 @@
 import Charts
 import SwiftUI
 
-/// Team insights (CER-773): each member's progress, what waits on people, stability, and token use and cost, all
-/// computed by the hub from facts; this laptop's own insights; and loom's KPIs. Every chart says what it counts and
-/// since when, and a thin sample says so instead of guessing.
+/// What loom counts from facts: the team's progress, this Mac's own record, the KPIs, the releases, and what reviews,
+/// mistakes and rules taught. One pop-up in the toolbar picks the report.
 struct InsightsPage: View {
     let model: TodayModel
+    @State private var tab = Tab.team
 
     enum Tab: String, CaseIterable {
         case team = "Team"
+        case mac = "This Mac"
+        case kpis = "KPIs"
+        case prs = "Pull Requests"
         case releases = "Releases"
-        case quality = "Quality"
-    }
-
-    enum TeamView: String, CaseIterable {
-        case team = "Team"
-        case laptop = "This Mac"
-        case kpi = "KPIs"
-    }
-
-    enum QualityView: String, CaseIterable {
-        case findings = "Review findings"
-        case rules = "Rules"
+        case train = "Release Train"
+        case findings = "Review Findings"
+        case profiles = "Review Profiles"
         case mistakes = "Mistakes"
+        case rules = "Rules"
         case learning = "Learning"
-        case profiles = "Review profiles"
-    }
 
-    @State private var tab = Tab.team
-    @State private var team = TeamView.team
-    @State private var quality = QualityView.findings
+        /// The report a name people look for means.
+        init(alias: String) {
+            self = Tab(rawValue: alias) ?? (alias == "Reviews" || alias == "Quality" ? .findings : .team)
+        }
+    }
 
     var body: some View {
         ItemHost(model: model) {
-            VStack(alignment: .leading, spacing: 0) {
-                PageToolbar(model: model, title: "Insights") {
-                    Segments(selection: $tab, options: Tab.allCases.map { ($0, $0.rawValue) })
-                    Spacer()
-                }
+            Group {
                 switch tab {
-                case .team:
-                    sub(PageTabs(tab: $team))
-                    switch team {
-                    case .team: InsightsTeam(model: model, fallback: { team = .laptop })
-                    case .laptop: InsightsLocal(model: model)
-                    case .kpi: InsightsKpi(model: model)
-                    }
-                case .releases:
-                    ReleasesPage(model: model)
-                case .quality:
-                    sub(PageTabs(tab: $quality))
-                    switch quality {
-                    case .findings: ReviewFindings(model: model)
-                    case .rules: LearningRules(model: model)
-                    case .mistakes: LearningMistakes(model: model)
-                    case .learning: LearningLoop(model: model)
-                    case .profiles: ReviewProfiles(model: model)
-                    }
+                case .team: InsightsTeam(model: model, fallback: { tab = .mac })
+                case .mac: InsightsLocal(model: model)
+                case .kpis: InsightsKpi(model: model)
+                case .prs: InsightsPullRequests(model: model)
+                case .releases: ReleasesStatus(model: model)
+                case .train: ReleasesTrain(model: model)
+                case .findings: ReviewFindings(model: model)
+                case .profiles: ReviewProfiles(model: model)
+                case .mistakes: LearningMistakes(model: model)
+                case .rules: LearningRules(model: model)
+                case .learning: LearningLoop(model: model)
                 }
             }
-            .background(Ink.window)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .onChange(of: model.insightsTab, initial: true) { _, wanted in if let wanted { tab = wanted; model.insightsTab = nil } }
+        .navigationTitle("Insights")
+        .navigationSubtitle(tab.rawValue)
+        .toolbar {
+            ToolbarItem {
+                Picker("Report", selection: $tab) {
+                    Section("Progress") { options([.team, .mac, .prs, .kpis]) }
+                    Section("Shipping") { options([.releases, .train]) }
+                    Section("Quality") { options([.findings, .profiles, .mistakes, .rules, .learning]) }
+                }
+                .pickerStyle(.menu)
+                .help("Pick a report")
+            }
+        }
+        .onChange(of: model.insightsTab, initial: true) { _, wanted in
+            guard let wanted else { return }
+            tab = wanted
+            model.insightsTab = nil
+        }
     }
 
-    private func sub(_ tabs: some View) -> some View {
-        HStack { tabs; Spacer() }
-            .controlSize(.small)
-            .padding(.horizontal, Gap.xl)
-            .padding(.vertical, 10)
+    private func options(_ tabs: [Tab]) -> some View {
+        ForEach(tabs, id: \.self) { Text($0.rawValue).tag($0) }
+    }
+}
+
+/// The time a report covers, in the toolbar beside the report.
+private struct WindowPicker<Value: Hashable>: ToolbarContent {
+    @Binding var window: Value
+    let options: [(Value, String)]
+
+    var body: some ToolbarContent {
+        ToolbarItem {
+            Picker("Over", selection: $window) {
+                ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
+            }
+            .pickerStyle(.menu)
+            .help("The time it covers")
+        }
     }
 }
 
@@ -112,7 +126,7 @@ private struct InsightsChart: View {
             Text(counts + (since.map { ", since \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "") + ".")
                 .font(.caption).foregroundStyle(.secondary)
             if data.allSatisfy({ $0.value == 0 }) {
-                EmptyLine("No facts for this yet: nothing to chart.")
+                EmptyLine("Nothing recorded yet.")
             } else {
                 Chart(data) { point in
                     if bars {
@@ -126,7 +140,7 @@ private struct InsightsChart: View {
                     }
                 }
                 .frame(height: 170)
-                if data.count < 3 { Text("A thin sample: read it as a hint, not a trend.").font(.caption2).foregroundStyle(.orange) }
+                if data.count < 3 { Text("Too little yet to show a trend.").font(TextStyle.caption).foregroundStyle(Ink.tertiary) }
             }
         }
         .pagePanel()
@@ -141,22 +155,20 @@ private struct InsightsTeam: View {
 
     var body: some View {
         Group {
-            if let error = data.error, data.value == nil, error.contains("link join") {
+            if model.hub == .notLinked {
                 ContentUnavailableView {
-                    Label("This Mac isn’t linked to a hub", systemImage: "link")
+                    Label("No hub linked", systemImage: "chart.bar")
                 } description: {
-                    Text("Team insights come from the hub’s facts. Link this Mac with `loom link join`, or see this Mac’s own numbers.")
+                    Text("Team numbers come from the hub you share with your team. This Mac keeps its own.")
                 } actions: {
-                    Button("This Mac’s insights", action: fallback)
+                    Button("Show This Mac", action: fallback)
                 }
             } else {
                 PageBody(data: data, title: "Insights") { value in content(value) }
             }
         }
-        .onChange(of: days) { _, value in
-            data.args = ["days": .number(Double(value)), "weeks": 12]
-            Task { await data.load(model) }
-        }
+        .toolbar { WindowPicker(window: $days, options: [(7, "7 days"), (30, "30 days"), (90, "90 days")]) }
+        .onChange(of: days) { _, value in data.args = ["days": .number(Double(value)), "weeks": 12] }
         .keepsFresh(data, model, every: 60, key: "\(days)")
     }
 
@@ -165,21 +177,11 @@ private struct InsightsTeam: View {
         let charts = value["charts"]
         let weeks = charts["weeks"].array.compactMap(\.date)
         let since = weeks.first
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("From the hub’s facts, \(insights["since"].date?.formatted(date: .abbreviated, time: .omitted) ?? "") to now.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("Window", selection: $days) {
-                        Text("7 days").tag(7)
-                        Text("30 days").tag(30)
-                        Text("90 days").tag(90)
-                    }
-                    .fixedSize()
-                }
+        return PageScroll {
+                Text("From the hub’s facts since \(insights["since"].date?.formatted(date: .abbreviated, time: .omitted) ?? "the start").")
+                    .foregroundStyle(.secondary)
                 let team = insights["team"]
-                HStack(spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
                     PageStat(label: "merged", value: team["merged"].text)
                     PageStat(label: "released", value: team["released"].text)
                     PageStat(label: "assigned to released", value: hours(team["assigned_to_released_h"].double), note: "median")
@@ -228,7 +230,7 @@ private struct InsightsTeam: View {
                 ForEach(Array(queue.enumerated()), id: \.offset) { _, row in
                     FactRow(title: row["person"].text) {
                         Text("\(plural(row["decisions"].int ?? 0, "decision")) · \(plural(row["reviews"].int ?? 0, "review"))").monospacedDigit()
-                        if let oldest = row["oldest_secs"].double { Text("oldest \(hours(oldest / 3600))").foregroundStyle(.orange) }
+                        if let oldest = row["oldest_secs"].double { Text("oldest \(hours(oldest / 3600))").foregroundStyle(Ink.ask) }
                     }
                 }
                 InsightsChart(title: "Agent wait", counts: "Hours agents waited on each member’s answer, per week", since: since,
@@ -260,14 +262,12 @@ private struct InsightsTeam: View {
                 if !cards.isEmpty {
                     PageHeading(title: "Most expensive cards", count: cards.count)
                     ForEach(Array(cards.enumerated()), id: \.offset) { _, row in
-                        FactRow(title: row["title"].text, subtitle: row["card"].string) {
+                        FactRow(title: row["title"].text) {
                             Text("\(row["merged"].text) merged").foregroundStyle(.secondary)
                             Text(String(format: "$%.2f", row["cost_usd"].double ?? 0)).monospacedDigit()
                         }
                     }
                 }
-            }
-            .padding(20)
         }
     }
 }
@@ -289,18 +289,7 @@ private struct InsightsLocal: View {
         PageBody(data: data, title: "Insights") { value in
             let weeks = value["weeks"].array
             let starts = weeks.compactMap { $0["start"].date }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("This Mac’s record over the last \(value["window"].text).").foregroundStyle(.secondary)
-                        Spacer()
-                        Picker("Window", selection: $window) {
-                            Text("30 days").tag("30d")
-                            Text("90 days").tag("90d")
-                            Text("1 year").tag("365d")
-                        }
-                        .fixedSize()
-                    }
+            PageScroll {
                     InsightsChart(title: "Finished", counts: "Items done, released and PRs merged, per week", since: starts.first,
                                   data: ["done", "released", "merged_prs"].flatMap { key in
                                       weeks.compactMap { week in week["start"].date.map { InsightsPoint(week: $0, series: key.words, value: week[key].double ?? 0) } }
@@ -319,14 +308,16 @@ private struct InsightsLocal: View {
                     PageHeading(title: "Lead times")
                     ForEach(["idea_to_merged", "idea_to_done", "idea_to_prod", "review_wait", "qa_to_prod"], id: \.self) { key in
                         let stat = value["lead"][key]
-                        FactRow(title: key.words.capitalized, subtitle: "\(plural(stat["n"].int ?? 0, "sample"))") {
-                            Text("median \(hours(stat["median_s"].double.map { $0 / 3600 })) · p90 \(hours(stat["p90_s"].double.map { $0 / 3600 }))")
-                                .monospacedDigit().foregroundStyle((stat["n"].int ?? 0) < 3 ? .orange : .secondary)
+                        FactRow(title: key.sentence, subtitle: (stat["n"].int ?? 0) == 0 ? "None yet" : "From \(plural(stat["n"].int ?? 0, "item"))") {
+                            if (stat["n"].int ?? 0) > 0 {
+                                Text("half within \(hours(stat["median_s"].double.map { $0 / 3600 })), nine in ten within \(hours(stat["p90_s"].double.map { $0 / 3600 }))")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
                         }
                     }
                     PageHeading(title: "How runs ended")
                     ForEach(Array(value["agents"]["outcomes"].array.enumerated()), id: \.offset) { _, row in
-                        FactRow(title: row["outcome"].text.words.capitalized) { Text(row["n"].text).monospacedDigit() }
+                        FactRow(title: row["outcome"].text.sentence) { Text(row["n"].text).monospacedDigit() }
                     }
                     let failures = value["agents"]["failures"].array
                     if !failures.isEmpty {
@@ -350,14 +341,10 @@ private struct InsightsLocal: View {
                             Text(tokens(["tokens_in", "tokens_out"].compactMap { row[$0].double }.reduce(0, +))).monospacedDigit()
                         }
                     }
-                }
-                .padding(20)
             }
         }
-        .onChange(of: window) { _, value in
-            data.args = ["window": .string(value)]
-            Task { await data.load(model) }
-        }
+        .toolbar { WindowPicker(window: $window, options: [("30d", "30 days"), ("90d", "90 days"), ("365d", "1 year")]) }
+        .onChange(of: window) { _, value in data.args = ["window": .string(value)] }
         .keepsFresh(data, model, every: 60, key: window)
     }
 }
@@ -370,28 +357,12 @@ private struct InsightsKpi: View {
 
     var body: some View {
         PageBody(data: data, title: "KPIs") { report in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
+            PageScroll {
                         Text("Since \(report["since"].date?.formatted(date: .abbreviated, time: .omitted) ?? report["window"].text) · \(plural(report["releases"].int ?? 0, "release")) recorded")
                             .foregroundStyle(.secondary)
-                        Spacer()
-                        Picker("Window", selection: $window) {
-                            Text("7 days").tag("7d")
-                            Text("30 days").tag("30d")
-                            Text("90 days").tag("90d")
-                        }
-                        .fixedSize()
-                        Picker("By", selection: $by) {
-                            Text("Everything").tag("")
-                            Text("Repo").tag("repo")
-                            Text("Kind").tag("kind")
-                        }
-                        .fixedSize()
-                    }
                     let groups = Dictionary(grouping: report["kpis"].array) { $0["class"].string ?? "" }
                     ForEach(groups.keys.sorted(), id: \.self) { group in
-                        PageHeading(title: group.words.capitalized, count: groups[group]?.count)
+                        PageHeading(title: group.sentence, count: groups[group]?.count)
                         ForEach(Array((groups[group] ?? []).enumerated()), id: \.offset) { _, kpi in
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(alignment: .firstTextBaseline) {
@@ -399,8 +370,8 @@ private struct InsightsKpi: View {
                                     Spacer()
                                     if kpi["shown"].bool {
                                         Text(format(kpi["total"]["value"].double, unit: kpi["unit"].string)).font(.headline).monospacedDigit()
-                                        if let p90 = kpi["total"]["p90"].double { Text("p90 \(format(p90, unit: kpi["unit"].string))").foregroundStyle(.secondary) }
-                                        Text("n=\(kpi["total"]["n"].text)").font(.caption).foregroundStyle((kpi["total"]["n"].int ?? 0) < 3 ? .orange : .secondary)
+                                        if let p90 = kpi["total"]["p90"].double { Text("nine in ten within \(format(p90, unit: kpi["unit"].string))").foregroundStyle(.secondary) }
+                                        Text("from \(kpi["total"]["n"].text)").font(.caption).foregroundStyle(.secondary)
                                     } else {
                                         Text(kpi["reason"].string ?? "shown later").foregroundStyle(.secondary)
                                     }
@@ -410,7 +381,7 @@ private struct InsightsKpi: View {
                                         Text(value["key"].text).foregroundStyle(.secondary)
                                         Spacer()
                                         Text(format(value["value"].double, unit: kpi["unit"].string)).monospacedDigit()
-                                        Text("n=\(value["n"].text)").font(.caption).foregroundStyle(.secondary)
+                                        Text("from \(value["n"].text)").font(.caption).foregroundStyle(.secondary)
                                     }
                                     .padding(.leading, 14)
                                 }
@@ -418,18 +389,22 @@ private struct InsightsKpi: View {
                             .pagePanel()
                         }
                     }
-                }
-                .padding(20)
             }
         }
-        .onChange(of: window) { _, _ in reload() }
-        .onChange(of: by) { _, _ in reload() }
+        .toolbar {
+            WindowPicker(window: $window, options: [("7d", "7 days"), ("30d", "30 days"), ("90d", "90 days")])
+            ToolbarItem {
+                Picker("Split by", selection: $by) {
+                    Text("Not split").tag("")
+                    Text("By repo").tag("repo")
+                    Text("By kind").tag("kind")
+                }
+                .pickerStyle(.menu)
+                .help("Split each number by repo or kind")
+            }
+        }
+        .onChange(of: [window, by]) { data.args = JSON.args(["window": .string(window), "by": by.isEmpty ? nil : .string(by)]) }
         .keepsFresh(data, model, every: 60, key: "\(window)|\(by)")
-    }
-
-    private func reload() {
-        data.args = JSON.args(["window": .string(window), "by": by.isEmpty ? nil : .string(by)])
-        Task { await data.load(model) }
     }
 
     private func format(_ value: Double?, unit: String?) -> String {

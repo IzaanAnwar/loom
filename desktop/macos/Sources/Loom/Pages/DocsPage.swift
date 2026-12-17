@@ -11,53 +11,51 @@ struct DocsPage: View {
 
     var body: some View {
         HSplitView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("Documents").font(.headline)
-                    Spacer()
-                    Button("Open…", action: choose).help("Open a file from a folder the reader allows")
-                }
-                .padding(10)
-                Divider()
-                PageBody(data: recent, title: "Docs") { value in
-                    List(selection: $path) {
-                        Section("Opened by agents") {
-                            if value["docs"].array.isEmpty { Text("No document opened yet").foregroundStyle(.secondary) }
-                            ForEach(Array(value["docs"].array.enumerated()), id: \.offset) { _, doc in
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(URL(fileURLWithPath: doc["path"].text).lastPathComponent).lineLimit(1)
-                                    HStack {
-                                        Text(doc["by"].text).foregroundStyle(.secondary)
-                                        if let work = doc["work_id"].string { Text(work).monospaced().foregroundStyle(.secondary) }
-                                        Spacer()
-                                        Ago(value: doc["opened_at"])
-                                    }
-                                    .font(.caption)
-                                }
-                                .tag(doc["path"].text)
+            PageBody(data: recent, title: "the documents") { value in
+                List(selection: $path) {
+                    let docs = value["docs"].array
+                    if docs.isEmpty { Text("Documents agents open show here.").foregroundStyle(.secondary) }
+                    ForEach(docs, id: \.["path"]) { doc in
+                        let name = URL(fileURLWithPath: doc["path"].text).lastPathComponent
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(name).lineLimit(1).truncationMode(.middle)
+                            HStack(spacing: 4) {
+                                Text(doc["by"].text).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Ago(value: doc["opened_at"])
                             }
+                            .font(.callout).foregroundStyle(.secondary)
                         }
-                        Section("Folders it may show") {
-                            ForEach(value["roots"].array.compactMap(\.string), id: \.self) { root in
-                                Text(root).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
-                        }
+                        .help(doc["path"].text)
+                        .tag(doc["path"].text)
                     }
-                    .listStyle(.sidebar)
                 }
+                .listStyle(.sidebar)
             }
-            .frame(minWidth: 240, idealWidth: 290, maxWidth: 380)
+            .frame(minWidth: 180, idealWidth: 250, maxWidth: 360)
             Group {
                 if let path {
-                    DocsReader(model: model, path: path)
+                    DocsReader(model: model, path: path).id(path)
                 } else {
-                    ContentUnavailableView("Pick a document", systemImage: "doc.text")
+                    ContentUnavailableView("Pick a document", systemImage: "doc.text",
+                                           description: Text("Or open one from a folder Loom may read."))
                 }
             }
-            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+            .layoutPriority(1)
         }
         .navigationTitle("Docs")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Open File", systemImage: "folder", action: choose).help(folders)
+            }
+        }
         .keepsFresh(recent, model, every: 30)
+    }
+
+    private var folders: String {
+        let roots = recent.value?["roots"].array.compactMap(\.string) ?? []
+        return roots.isEmpty ? "Open a file" : "Open a file from a folder Loom may read:\n" + roots.joined(separator: "\n")
     }
 
     private func choose() {
@@ -80,7 +78,7 @@ private struct DocsReader: View {
     }
 
     var body: some View {
-        PageBody(data: data, title: "Docs") { doc in
+        PageBody(data: data, title: "this document") { doc in
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
@@ -90,17 +88,14 @@ private struct DocsReader: View {
                     Spacer()
                     Text(ByteCountFormatter.string(fromByteCount: Int64(doc["size"].double ?? 0), countStyle: .file)).foregroundStyle(.secondary)
                     Ago(value: doc["modified"])
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: doc["path"].text)]) }
+                    IconButton("magnifyingglass", help: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: doc["path"].text)]) }
                 }
                 .padding(12)
                 Divider()
                 DocsBody(doc: doc)
             }
         }
-        .task(id: path) {
-            data.args = ["path": .string(path)]
-            await data.load(model)
-        }
+        .task { await data.load(model) }
     }
 }
 
@@ -111,7 +106,7 @@ private struct DocsBody: View {
         let path = doc["path"].text
         switch doc["kind"].string {
         case "markdown":
-            ScrollView { MarkdownText(doc["text"].string ?? "").padding(20) }
+            PageScroll(width: 800) { MarkdownText(doc["text"].string ?? "") }
         case "image":
             ScrollView([.horizontal, .vertical]) {
                 if let image = NSImage(contentsOfFile: path) {
