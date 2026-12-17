@@ -1154,7 +1154,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             }
         }
         let Some(run) = ctx.run_id.clone() else { return emit_facts(tx, ctx, None, facts, input).map(|_| repeated) };
-        ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref())?;
+        ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref(), || agent_pid(input))?;
         let work = tx.run(&run)?.and_then(|r| r.work_id);
         emit_facts(tx, ctx, work.as_deref(), facts, input).map(|_| repeated)
     })?;
@@ -1270,16 +1270,22 @@ fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::
     Ok(())
 }
 
+/// The process a subagent's hook runs for: the subagent's own when the runtime names one, else the runtime hosting it.
+fn agent_pid(input: &Input) -> Option<u32> {
+    input.agent_pid.or_else(|| system::agent_process().and_then(|(pid, _)| u32::try_from(pid).ok()))
+}
+
 fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.clone() else { return Ok(silent()) };
     app.caller.agent_id = None;
     app.caller.actor_id = Some(format!("agent:{}", input.agent_type.as_deref().unwrap_or("subagent")));
     let transcript = input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, &agent));
-    let process = input.agent_pid.or_else(|| system::agent_process().and_then(|(pid, _)| u32::try_from(pid).ok()));
+    let process = agent_pid(input);
     let prefix = app.cfg.work.prefix.clone();
     app.write(Source::Hook, |tx, ctx| {
-        if tx.run_by_agent(&agent)?.is_some() {
-            return Ok(());
+        if let Some(known) = tx.run_by_agent(&agent)? {
+            // Resumed, perhaps by a session reopened under another process.
+            return process.map_or(Ok(()), |pid| ops::run::track_agent_process(tx, &known, pid));
         }
         let spawn = match input.session_id.as_deref() {
             Some(s) => ops::queue::take(tx, ctx.now, s, input.agent_type.as_deref())?,

@@ -1514,6 +1514,38 @@ fn the_sweeper_closes_a_killed_agent_run_without_waiting_for_a_heartbeat() {
     assert!(lost.iter().any(|lost| lost.id == run.id && lost.exec_state == ExecState::Lost));
 }
 
+/// A subagent whose session was reopened under a new process works again at its next tool call, whether the sweep had
+/// marked its run lost or it had completed, and the next sweep leaves it running. A heartbeat that isn't the agent's
+/// own (a lock's renewer thread) brings neither back.
+#[cfg(unix)]
+#[test]
+fn a_subagent_resumed_under_a_new_process_is_tracked_under_it() {
+    let mut env = two_sessions("room-agent-resumed");
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    let old = exited.id();
+    exited.wait().unwrap();
+    let now = std::process::id();
+    for (id, completed) in [("ag-1057", false), ("ag-d04e", true)] {
+        let work = env.work("Run a worker");
+        let run = env.subagent("s2", id, &work);
+        env.as_(&agent("s2", id), |tx, _| ops::run::track_agent_process(tx, &run, old));
+        if completed {
+            env.as_(&session("s2"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+        }
+        env.as_(&session("s2"), ops::run::sweep);
+        let stopped = if completed { ExecState::Completed } else { ExecState::Lost };
+        assert_eq!(env.run(&run.id).exec_state, stopped);
+
+        env.as_(&agent("s2", id), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
+        assert_eq!(env.run(&run.id).exec_state, stopped, "a renewer that outlives its agent brings nothing back");
+
+        env.as_(&agent("s2", id), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some(id), || Some(now)));
+        assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "{id}: its own tool call does");
+        env.as_(&session("s2"), ops::run::sweep);
+        assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "{id}: and it is tracked under the new process");
+    }
+}
+
 #[test]
 fn naming_a_subagent_keeps_the_parent_session_handle() {
     let mut env = two_sessions("room-agent-rename");

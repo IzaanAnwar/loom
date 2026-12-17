@@ -654,6 +654,49 @@ impl Bin {
     }
 }
 
+/// The hooks keep a resumed subagent's process current: SubagentStart for a run loom already has, and a tool call of
+/// one whose recorded process is gone.
+#[cfg(unix)]
+#[test]
+fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
+    let b = Bin::new("coord-resumed-process", 3);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let mut exited = Command::new("true").spawn().unwrap();
+    let old = exited.id();
+    exited.wait().unwrap();
+    let now = std::process::id();
+    let start = |agent: &str, pid: u32| {
+        b.hook(
+            "subagent-start",
+            json!({"session_id": "s1", "agent_id": agent, "agent_pid": pid, "agent_type": "general-purpose",
+                   "hook_event_name": "SubagentStart"}),
+        )
+    };
+    let state = |agent: &str| {
+        let runs = b.json(&["run", "list"], &[]).1;
+        let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == agent).cloned();
+        run.unwrap()["exec_state"].as_str().unwrap().to_string()
+    };
+    let tracked = |agent: &str| {
+        let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+        db.read(|r| r.meta(&format!("run.agent_pid.{}", r.run_by_agent(agent)?.unwrap().id))).unwrap()
+    };
+    start("ag-1", old);
+    start("ag-2", old);
+    assert_eq!((state("ag-1"), state("ag-2")), ("lost".into(), "lost".into()));
+    start("ag-1", now);
+    assert_eq!(tracked("ag-1"), Some(now.to_string()), "SubagentStart of a run loom already has");
+    for agent in ["ag-1", "ag-2"] {
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": "/w", "agent_id": agent, "agent_pid": now, "hook_event_name": "PostToolUse",
+                   "tool_name": "Read", "tool_use_id": format!("t-{agent}"), "tool_input": {}, "tool_response": {}}),
+        );
+        assert_eq!(tracked(agent), Some(now.to_string()), "{agent}");
+        assert_eq!(state(agent), "running", "{agent}");
+    }
+}
+
 /// `loom session name` from a subagent renames only that subagent's handle; it cannot
 /// rename its session with `--session`, an agent with no run is refused, and the session itself still renames.
 #[test]
@@ -1408,7 +1451,7 @@ fn a_resumed_subagent_works_again_and_follows_its_new_item() {
     assert!(moved.is_some());
     env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
     assert_eq!(env.run(&run.id).exec_state, ExecState::Completed, "a lease renewer's heartbeat reopens nothing");
-    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa")));
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa"), || None));
     let r = env.run(&run.id);
     assert_eq!((r.exec_state, r.work_id.as_deref()), (ExecState::Running, Some(second.as_str())));
     let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));
