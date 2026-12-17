@@ -707,6 +707,15 @@ fn ask_about_routes_to_who_knows_the_item() {
     let d = env.as_(&session("s2"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
     assert_eq!(about(&mut env, &d.id).to, "s2", "the live asker of a decision");
     assert_eq!(about_by(&mut env, "s2", &d.id).to, "s1", "not the asker itself");
+
+    // The owner is sent to whoever knows, and told when that is nobody else.
+    let owners = |env: &mut Env, id: &str| {
+        env.try_as(&human(), Source::Cli, |tx, ctx| ops::msg::about(&*tx, ctx, id))
+    };
+    assert_eq!(owners(&mut env, &w).unwrap().to, "s1");
+    let unknown = env.work("Nobody's item");
+    let e = owners(&mut env, &unknown).unwrap_err();
+    assert!(e.to_string().contains("nobody else to ask") && e.to_string().contains("--to"), "{e}");
 }
 
 #[test]
