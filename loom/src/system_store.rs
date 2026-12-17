@@ -216,8 +216,8 @@ pub enum Held {
 }
 
 /// The values this process read from the store, by account, each with what it was read under (`Secret::under`):
-/// each is read once per process, so `loom serve`, which reads its secrets when it starts, never asks the store again
-/// on a background pass (macOS asks once per item and binary, "Always Allow").
+/// each is read once per process, so `loom serve`, whose background link reads its secrets when it starts, never asks
+/// the store again on a later pass (macOS asks once per item and binary, "Always Allow").
 fn read_once() -> &'static Mutex<BTreeMap<String, (String, String)>> {
     static VALUES: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
     &VALUES
@@ -241,48 +241,53 @@ fn remembered(s: &Secret) -> Option<String> {
     values.get(&s.account).filter(|(under, _)| *under == s.under).map(|(_, value)| value.clone())
 }
 
-/// The secret in `store`; when the store has none, its old file's value moved in and the file deleted. A file whose
-/// value differs from the store's is never deleted: it moves in when it is the newer one (`newer_in_file`).
-pub fn load(store: &dyn Store, s: &Secret) -> Result<Held> {
+/// What this process already knows without asking the store: its copy of the secret, or the refusal still standing.
+fn known(s: &Secret) -> Result<Option<String>> {
     if let Some(v) = remembered(s)
         && newer_file(s, &v)?.is_none()
     {
+        return Ok(Some(v));
+    }
+    refused(s).map_or(Ok(None), Err)
+}
+
+/// The secret as this process knows it, else as `ask` gets it from the store under the secrets lock. A thread that
+/// waited for the lock while another one asked takes that answer, so the person is asked once however many threads
+/// want the secret.
+fn ask_once(s: &Secret, ask: impl FnOnce() -> Result<Held>) -> Result<Held> {
+    if let Some(v) = known(s)? {
         return Ok(Held::Value(v));
     }
-    if let Some(e) = refused(s) {
-        return Err(e);
-    }
-    let held = noted(s, locked(s, || load_unlocked(store, s)))?;
-    if let Held::Value(v) = &held {
-        remember(s, v);
-    }
-    Ok(held)
+    locked(s, || {
+        if let Some(v) = known(s)? {
+            return Ok(Held::Value(v));
+        }
+        let held = noted(s, ask())?;
+        if let Held::Value(v) = &held {
+            remember(s, v);
+        }
+        Ok(held)
+    })
+}
+
+/// The secret in `store`; when the store has none, its old file's value moved in and the file deleted. A file whose
+/// value differs from the store's is never deleted: it moves in when it is the newer one (`newer_in_file`).
+pub fn load(store: &dyn Store, s: &Secret) -> Result<Held> {
+    ask_once(s, || load_unlocked(store, s))
 }
 
 /// The secret, or a new one from `make` put in the store; `None` when the store can't be used. `make` runs under
 /// the secrets lock, before the new value is put, so what it records lands before any other process can see the
 /// new value.
 pub fn load_or_create(store: &dyn Store, s: &Secret, make: impl FnOnce() -> Result<String>) -> Result<Option<String>> {
-    if let Some(v) = remembered(s)
-        && newer_file(s, &v)?.is_none()
-    {
-        return Ok(Some(v));
-    }
-    if let Some(e) = refused(s) {
-        return Err(e);
-    }
-    let value = noted(s, locked(s, || match load_unlocked(store, s)? {
-        Held::Value(v) => Ok(Some(v)),
-        Held::NoStore => Ok(None),
-        Held::Missing => match put(store, s, &make()?)? {
-            Held::Value(v) => Ok(Some(v)),
-            _ => Ok(None),
-        },
-    }))?;
-    if let Some(v) = &value {
-        remember(s, v);
-    }
-    Ok(value)
+    let held = ask_once(s, || match load_unlocked(store, s)? {
+        Held::Missing => put(store, s, &make()?),
+        held => Ok(held),
+    })?;
+    Ok(match held {
+        Held::Value(v) => Some(v),
+        Held::Missing | Held::NoStore => None,
+    })
 }
 
 /// Puts `value` in the store and deletes the old file, which it replaces; false when the store can't be used.
@@ -750,8 +755,8 @@ mod tests {
     use super::fake::Fake;
     use super::*;
 
-    /// The store is read once per process for each secret: `loom serve` reads its secrets at start and its
-    /// background passes use that copy, so macOS asks once per item and binary. `forget` (a refused hub token) reads
+    /// The store is read once per process for each secret: `loom serve`'s background link reads
+    /// its secrets at start and its passes use that copy, so macOS asks once per item and binary. `forget` (a refused hub token) reads
     /// it again; `keep` and `delete` keep the copy in step.
     #[test]
     fn a_secret_is_read_from_the_store_once_per_process() {
@@ -770,6 +775,70 @@ mod tests {
         delete(Some(&store), &s).unwrap();
         assert_eq!(load(&store, &s).unwrap(), Held::Missing, "deleted: nothing kept in the process");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two threads want the same secret while the person is still being asked (the board answers while its background
+    /// link waits on the prompt): the second takes the first one's answer, a value or a Deny, and asks nothing.
+    #[test]
+    fn a_thread_that_waited_for_the_prompt_takes_its_answer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc::{Receiver, Sender, channel};
+
+        /// Each read says it was asked, then waits for the person's answer.
+        struct Prompt {
+            reads: AtomicUsize,
+            asked: Sender<()>,
+            answer: Mutex<Receiver<Option<String>>>,
+        }
+        impl Store for Prompt {
+            fn read(&self, _: &str) -> Reply<Option<String>> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                self.asked.send(()).unwrap();
+                // A second prompt finds no answer waiting: its sender is gone.
+                match self.answer.lock().unwrap().recv() {
+                    Ok(Some(value)) => Ok(Some(value)),
+                    _ => Err(Some(denied())),
+                }
+            }
+            fn write(&self, _: &str, _: &str, _: &str) -> Reply<()> {
+                unreachable!("nothing is written")
+            }
+            fn delete(&self, _: &str) -> Reply<bool> {
+                unreachable!("nothing is deleted")
+            }
+        }
+
+        for (name, answer) in [("prompt-allowed", Some("ab".repeat(32))), ("prompt-denied", None)] {
+            let dir = scratch(name);
+            let secret = || Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex);
+            let (asked, was_asked) = channel();
+            let (person, answers) = channel();
+            let store = Prompt { reads: AtomicUsize::new(0), asked, answer: Mutex::new(answers) };
+            let (first, second) = std::thread::scope(|threads| {
+                let first = threads.spawn(|| load(&store, &secret()));
+                was_asked.recv().unwrap();
+                let (starting, started) = channel();
+                let (store, secret) = (&store, &secret);
+                let second = threads.spawn(move || {
+                    starting.send(()).unwrap();
+                    load(store, &secret())
+                });
+                started.recv().unwrap();
+                // Time for the second thread to reach the lock; without it the test still passes, proving less.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                person.send(answer.clone()).unwrap();
+                drop(person);
+                (first.join().unwrap(), second.join().unwrap())
+            });
+            for got in [first, second] {
+                match &answer {
+                    Some(value) => assert_eq!(got.unwrap(), Held::Value(value.clone())),
+                    None => assert!(is_denied(&got.unwrap_err())),
+                }
+            }
+            assert_eq!(store.reads.load(Ordering::SeqCst), 1, "{name}: the person is asked once");
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     /// The person answered Deny on macOS's prompt. The refusal stands for this process and secret: later uses

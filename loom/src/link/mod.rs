@@ -1124,9 +1124,9 @@ fn room_step(app: &mut App, t: &mut dyn TeamTransport, holder: &str) -> Result<o
 /// How often the board's background link runs a pass.
 pub const EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// `loom serve` at start, on a linked laptop: reads the hub token and the team key once, so any prompt of the
-/// system's store comes then and every background pass uses this process's copy (`system_store`).
-pub fn read_secrets_once(app: &mut App) {
+/// The background link at start, on a linked laptop: reads the hub token and the team key once, so any prompt of the
+/// system's store comes then, not in the middle of a pass, and every pass uses this process's copy (`system_store`).
+fn read_secrets_once(app: &mut App) {
     match linked_hub(app) {
         Ok(None) => return,
         Ok(Some(_)) => {}
@@ -1138,18 +1138,27 @@ pub fn read_secrets_once(app: &mut App) {
 }
 
 /// `loom serve` keeps the link going while the board is open: a pass a minute on a connection of its own (the
-/// board's database thread never waits on the network). A laptop that isn't linked does nothing.
+/// board's database thread never waits on the network). A laptop that isn't linked does nothing. Its secrets are read
+/// here too: after an upgrade macOS asks the person before the new binary may read them, and the board must answer
+/// meanwhile.
 pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
     let _ = std::thread::Builder::new().name("loom-link".into()).spawn(move || {
+        let open = || -> Result<App> {
+            Ok(App {
+                db: crate::store::Db::open(&db)?,
+                cfg: cfg.clone(),
+                clock: crate::clock::from_env()?,
+                caller: crate::cli::app::Caller::default(),
+                json: false,
+            })
+        };
+        match open() {
+            Ok(mut app) => read_secrets_once(&mut app),
+            Err(e) => eprintln!("loom serve: team link: {}", e.message),
+        }
         loop {
             let pass_once = || -> Result<Option<Pass>> {
-                let mut app = App {
-                    db: crate::store::Db::open(&db)?,
-                    cfg: cfg.clone(),
-                    clock: crate::clock::from_env()?,
-                    caller: crate::cli::app::Caller::default(),
-                    json: false,
-                };
+                let mut app = open()?;
                 let Ok(Some(hub)) = linked_hub(&mut app) else { return Ok(None) };
                 pass(&mut app, &hub, &rules::AllowList).map(Some)
             };
