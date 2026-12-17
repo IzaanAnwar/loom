@@ -293,6 +293,19 @@ fn an_unproven_claim_is_sent_back_once_per_run_with_what_is_missing() {
     let oid2 = oid.clone();
     let asked = env.as_(&session("s1"), move |tx, _| ops::claim_check::gate(tx, &oid2, report));
     assert_eq!(asked, None, "a proven claim is never refused");
+
+    // Review of #9 round 2, S6: a claim whose sentence looks like it holds a credential is never repeated, in the
+    // reason or in the recorded claim; it is withheld before it is clipped, so a long one is too.
+    let third = env.builder("s1", &w).unwrap();
+    fact(&mut env, &third, ty::FILE_CHANGED, None);
+    let long = format!("All tests pass {} with API_TOKEN=EXAMPLE_VALUE", "and the build is clean ".repeat(8));
+    for leak in ["All tests pass with API_TOKEN=EXAMPLE_VALUE", long.as_str(), "Tests pass, password: Hunter22x"] {
+        let tid = third.id.clone();
+        let why = env.db.read(|r| ops::claim_check::unproven(r, &tid, leak)).unwrap().unwrap();
+        assert!(why.contains(ops::claim_check::WITHHELD_CLAIM), "{why}");
+        assert!(!why.contains("EXAMPLE_VALUE") && !why.contains("Hunter22x") && !why.contains("API_TOKEN"), "{why}");
+        assert_eq!(ops::claim_check::test_claims(leak), vec![ops::claim_check::WITHHELD_CLAIM.to_string()]);
+    }
 }
 
 /// The real binary: pre-handback refuses an unproven hand-back once, SubagentStop keeps a plain-text final report
@@ -453,6 +466,19 @@ mod through_the_hooks {
         );
         assert_eq!(b.count("test.ran"), 1, "a second read of the same job is no new run");
         assert_eq!(b.hand_back("a1", "h1", REPORT), Value::Null, "proven: the hand-back goes through");
+
+        // Review of #9 round 2, S7: a read that proves nothing (an exit with no code) leaves a later read that shows
+        // exit 0 to count.
+        b.builder("a3");
+        b.edit("a3", "e3");
+        let job = json!({"command": "cargo test -p loom", "run_in_background": true});
+        b.post("a3", "c7", "Bash", job, json!({"backgroundTaskId": "job-3"}));
+        let before = b.count("test.ran");
+        b.post("a3", "c8", "BashOutput", json!({"bash_id": "job-3"}), json!({"status": "exited"}));
+        assert_eq!(b.count("test.ran"), before, "an exit with no code proves nothing");
+        b.post("a3", "c9", "BashOutput", json!({"bash_id": "job-3"}), json!({"status": "exited", "exitCode": 0}));
+        assert_eq!(b.count("test.ran"), before + 1, "the later read with exit 0 is the run");
+        assert_eq!(b.hand_back("a3", "h3", REPORT), Value::Null, "proven");
 
         // A failing job is a failing run: the claim is sent back.
         b.builder("a2");

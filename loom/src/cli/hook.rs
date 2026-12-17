@@ -1401,9 +1401,11 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
     Ok(text::mid_turn(shown, more))
 }
 
-/// The test run a background test job's read-back proves, once per job, with the `job.started` it came from: that
-/// event in this session marked it a test, and no earlier read or stop ended it. The run counts from its launch
-/// (`launched`), so an edit made while it ran is never covered by it.
+/// The test run a background test job's read-back proves, with the `job.started` it came from: that event in this
+/// session marked it a test. It is recorded once per job by its own dedupe key (`test.ran:job:<seq>`), not by the
+/// job's lifecycle, so a read that proved nothing (an exit with no code) leaves a later one that shows exit 0 to
+/// count (review of #9 round 2, S7). The run counts from its launch (`launched`), so an edit made while it ran is
+/// never covered by it.
 fn job_test(r: &dyn Reader, session: Option<&str>, ended: &tools::Fact) -> Result<Option<(tools::Fact, Event)>> {
     let q = |kind: &str| EventQuery {
         kinds: vec![kind.to_string()],
@@ -1413,9 +1415,6 @@ fn job_test(r: &dyn Reader, session: Option<&str>, ended: &tools::Fact) -> Resul
         limit: Some(1),
         ..Default::default()
     };
-    if !r.events(&q(ty::JOB_ENDED))?.is_empty() {
-        return Ok(None);
-    }
     let Some(started) = r.events(&q(ty::JOB_STARTED))?.into_iter().next() else { return Ok(None) };
     Ok(tools::job_test_ran(&started.data, ended).map(|mut test| {
         test.data["launched"] = json!(started.seq);

@@ -34,10 +34,24 @@ pub fn test_claims(report: &str) -> Vec<String> {
         }
         let positive = ["pass", "green", "all ok", "succeed", "success"];
         if positive.iter().any(|p| s.contains(p)) {
-            out.push(sentence.trim().chars().take(160).collect());
+            out.push(excerpt(sentence.trim()));
         }
     }
     out
+}
+
+/// What stands for a claim whose sentence looks like it holds a credential.
+pub const WITHHELD_CLAIM: &str = "a test claim (its words are withheld: they look like they hold a credential)";
+
+/// A claim's sentence as loom repeats it (in the hook's reason, in `claim.unproven`): clipped to 160 characters,
+/// unless anything in the whole sentence looks like a credential (`mask::credential_in`: a token's shape, or a
+/// secret-named word given a value such as `API_TOKEN=…` or `password: …`); then `WITHHELD_CLAIM`. Checked before
+/// clipping, so a cut never hides what gave it away (review of #9 round 2, S6).
+fn excerpt(sentence: &str) -> String {
+    if crate::domain::mask::credential_in(sentence).is_some() {
+        return WITHHELD_CLAIM.to_string();
+    }
+    sentence.chars().take(160).collect()
 }
 
 /// The newest run of each command (its subject) among `runs`.

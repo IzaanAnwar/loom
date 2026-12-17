@@ -246,32 +246,39 @@ pub fn compact_summary(path: &str) -> Option<(String, String)> {
     })
 }
 
-/// A subagent's final report: the message of its last SubagentHandback call, read from its transcript's tail. A
-/// hand-back a hook refused (its result is an error) was never delivered, so it is not one.
+/// A subagent's final report when it is a hand-back: the message of its last delivered SubagentHandback call, read
+/// from its transcript's tail. Delivered means a successful result answers that call (review of #9 round 2, S5): a
+/// refused one (an error result) or one with no result was never delivered. Its report is whichever came last in the
+/// transcript, so text the subagent wrote after a delivered hand-back is its report, and this is None.
 pub fn last_handback(path: &str) -> Option<String> {
     let text = tail_lines(path, SUMMARY_TAIL)?;
-    let content = |line: &str| -> Vec<serde_json::Value> {
-        let v: Option<serde_json::Value> = serde_json::from_str(line).ok();
-        v.and_then(|v| v.pointer("/message/content")?.as_array().cloned()).unwrap_or_default()
-    };
-    let refused: Vec<String> = text
-        .lines()
-        .filter(|l| l.contains("\"tool_result\"") && l.contains("\"is_error\""))
+    let lines: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let content = |v: &serde_json::Value| v.pointer("/message/content").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+    let delivered: Vec<String> = lines
+        .iter()
         .flat_map(content)
         .filter(|c| c.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
-        .filter(|c| c.get("is_error").and_then(serde_json::Value::as_bool) == Some(true))
+        .filter(|c| c.get("is_error").and_then(serde_json::Value::as_bool) != Some(true))
         .filter_map(|c| c.get("tool_use_id")?.as_str().map(str::to_string))
         .collect();
-    text.lines().rev().filter(|l| l.contains("\"SubagentHandback\"")).find_map(|line| {
-        content(line).into_iter().rev().find_map(|c| {
-            let id = c.get("id").and_then(|i| i.as_str()).unwrap_or_default();
-            (c.get("type")?.as_str()? == "tool_use"
-                && c.get("name")?.as_str()? == "SubagentHandback"
-                && !refused.iter().any(|r| r == id))
-            .then(|| c.pointer("/input/message")?.as_str().map(str::to_string))
-            .flatten()
-        })
-    })
+    let mut last = None;
+    for v in lines.iter().filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("assistant")) {
+        for c in content(v) {
+            match c.get("type").and_then(|t| t.as_str()) {
+                Some("tool_use") if c.get("name").and_then(|n| n.as_str()) == Some("SubagentHandback") => {
+                    let id = c.get("id").and_then(|i| i.as_str()).unwrap_or_default();
+                    if delivered.iter().any(|d| d == id) {
+                        last = c.pointer("/input/message").and_then(|m| m.as_str()).map(str::to_string);
+                    }
+                }
+                Some("text") if c.get("text").and_then(|t| t.as_str()).is_some_and(|t| !t.trim().is_empty()) => {
+                    last = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    last
 }
 
 /// The files staged in the clone at `dir`.
@@ -453,6 +460,15 @@ mod tests {
         ];
         std::fs::write(&path, lines.join("\n")).unwrap();
         assert_eq!(last_handback(path.to_str().unwrap()).as_deref(), Some("first"), "the refused one is skipped");
+
+        // Review of #9 round 2, S5: the latest of a delivered hand-back and plain text wins, in transcript order;
+        // and a hand-back no result answers was never delivered.
+        let corrected = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Tests were not run: no Docker."}]}}"#;
+        std::fs::write(&path, [lines.join("\n"), corrected.to_string()].join("\n")).unwrap();
+        assert_eq!(last_handback(path.to_str().unwrap()), None, "the corrected text after them is the report");
+        let unanswered = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"h3","name":"SubagentHandback","input":{"message":"All tests pass"}}]}}"#;
+        std::fs::write(&path, unanswered).unwrap();
+        assert_eq!(last_handback(path.to_str().unwrap()), None, "no result, not delivered");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

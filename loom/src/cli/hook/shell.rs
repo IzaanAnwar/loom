@@ -7,8 +7,33 @@ const MAX_DEPTH: usize = 4;
 /// The simple commands of `line`, split on `;`, `&`, `&&`, `||`, `|`, newlines and parentheses, quotes removed and
 /// heredoc bodies skipped.
 pub fn commands(line: &str) -> Vec<Vec<String>> {
+    split(line).into_iter().map(|(words, _)| words).collect()
+}
+
+/// The commands of `line` when it is one pipeline: each command after the first reads the one before it through
+/// `|` (or `|&`); `2>&1` is a redirection, not a command. None for any other separator (`;`, `&&`, `||`, `&`, a new
+/// line, a subshell).
+pub fn pipeline(line: &str) -> Option<Vec<Vec<String>>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for (words, before) in split(line) {
+        let glue = before == "&"
+            && matches!(words.as_slice(), [fd] if fd.bytes().all(|b| b.is_ascii_digit()))
+            && out.last().and_then(|w| w.last()).is_some_and(|w| w.ends_with('>'));
+        match before.as_str() {
+            _ if glue => {}
+            "" if out.is_empty() => out.push(words),
+            "|" | "|&" if !out.is_empty() => out.push(words),
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Each simple command of `line` with the separators between it and the one before (`;`, `&&`, `|`, `\n`, …).
+fn split(line: &str) -> Vec<(Vec<String>, String)> {
     let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
+    let mut before = String::new();
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
@@ -71,8 +96,9 @@ pub fn commands(line: &str) -> Vec<Vec<String>> {
             ';' | '&' | '|' | '\n' | '(' | ')' => {
                 flush(&mut words, &mut word, &mut in_word);
                 if !words.is_empty() {
-                    out.push(std::mem::take(&mut words));
+                    out.push((std::mem::take(&mut words), std::mem::take(&mut before)));
                 }
+                before.push(c);
                 if c == '\n' {
                     i = skip_heredocs(&chars, i, &mut heredocs);
                 }
@@ -86,7 +112,7 @@ pub fn commands(line: &str) -> Vec<Vec<String>> {
     }
     flush(&mut words, &mut word, &mut in_word);
     if !words.is_empty() {
-        out.push(words);
+        out.push((words, before));
     }
     out
 }

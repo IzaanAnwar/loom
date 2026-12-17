@@ -115,12 +115,7 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
     let output = format!("{}\n{}\n{}", text("stdout"), text("stderr"), call.failure.unwrap_or(""));
     let simples = shell::expand(command);
     let first = out.len();
-    // A runner's summary in the output is the script's only when nothing else in the line printed it: every other
-    // command only filters the script's output (`| tail -40`).
-    let script = match simples.iter().filter(|s| !is_filter(&s.words)).collect::<Vec<_>>().as_slice() {
-        [one] => script_run(&one.words),
-        _ => None,
-    };
+    let script = summary_script(command);
     match call.cwd {
         Some(cwd) => {
             let walked = super::coord::walk(&simples, cwd);
@@ -348,6 +343,20 @@ fn script_run(cmd: &[String]) -> Option<String> {
         return script.ends_with(".sh").then(|| shell::basename(script).to_string());
     }
     None
+}
+
+/// The script a Bash line runs when a runner's summary in its output can only be the script's: the line is the script
+/// alone, or the script piped into output filters (`| tail -40`), each reading the pipe and no file (review of #9
+/// round 2, S3: `script; tee < old.log` prints an old summary). A script run under `loom lock run <domain> --` is
+/// that script (S10).
+fn summary_script(command: &str) -> Option<String> {
+    let line = shell::pipeline(command)?;
+    let (first, filters) = line.split_first()?;
+    let reads_a_file = |c: &[String]| c.iter().skip(1).any(|w| w.trim_start_matches(|ch: char| ch.is_ascii_digit()).starts_with('<'));
+    if !filters.iter().all(|c| is_filter(c) && !reads_a_file(c)) {
+        return None;
+    }
+    script_run(shell::lock_wrapped(first).map_or(first.as_slice(), |(_, inner)| inner))
 }
 
 /// A command that only passes on the output piped into it: `tail` or `head` with no file, `tee`, or `grep` with
@@ -750,6 +759,15 @@ mod tests {
             assert_eq!(kinds(&bash(line, cargo, None)), ["tool.bash", "test.ran"], "a filtered script run: {line}");
         }
         assert_eq!(kinds(&bash("echo ok", cargo, None)), ["tool.bash"], "not a script");
+        // Review of #9 round 2, S3: a filter counts only reading the script's pipe, never a file.
+        for line in ["bash scripts/check.sh; tee < old-test.log", "./t.sh | tee <old.log", "./t.sh && tail -5", "./t.sh & tail -5"] {
+            assert_eq!(kinds(&bash(line, cargo, None)), ["tool.bash"], "the summary may be an old log's: {line}");
+        }
+        // S10: a script run under `loom lock run <domain> --` is that script.
+        for line in ["loom lock run heavy -- ./scripts/check.sh", "loom lock run heavy -- bash scripts/check.sh 2>&1 | tail -20"] {
+            let f = bash(line, cargo, None);
+            assert_eq!(f.iter().filter(|f| f.kind == "test.ran").count(), 1, "the locked script's run: {line}: {:?}", kinds(&f));
+        }
     }
 
     #[test]
