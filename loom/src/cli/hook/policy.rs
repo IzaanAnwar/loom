@@ -323,15 +323,17 @@ pub const DATA_DIR_DENIED: &str = "That writes to loom's data directory or its u
      Windows a drive-relative path on another drive (`C:x` from D:) counts as reaching them when that drive holds \
      them: the hook can't know that drive's own working directory.";
 
-pub const VAULT_DENIED: &str = "That reads the secrets vault's files (`vault/` in loom's data directory). A granted \
-     session runs a command with a secret through `loom secret exec NAME -- <command>`; the owner puts and grants \
-     them.";
+pub const VAULT_DENIED: &str = "That reads the secrets vault (`vault/` in loom's data directory) or a file a secret \
+     falls back to there (`serve.token`, `hub.token`, `team.key`), or searches a folder that holds them: search a \
+     folder inside loom's data directory instead. A granted session runs a command with a secret through `loom \
+     secret exec NAME -- <command>`; the owner puts and grants them.";
 
 const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 /// Why a file tool call (Read, Grep, Glob, Write, Edit, the notebook tools) is refused, or `None`: a write tool that
-/// reaches loom's data or config directory, or any that reaches the secrets vault. The paths are the file or
-/// directory it names, and a Glob pattern or Grep glob taken from that directory (or `cwd`).
+/// reaches loom's data or config directory, any that reaches a secret (`Paths::is_secret`), or a Grep, which walks
+/// every folder below its own, rooted where it would walk into one. The paths are the file or directory it names,
+/// and a Glob pattern or Grep glob taken from that directory (or `cwd`).
 pub fn file_tool_denied(tool: &str, input: &serde_json::Value, paths: &Paths, cwd: &str) -> Option<&'static str> {
     let field = |k: &str| input.get(k).and_then(serde_json::Value::as_str);
     let base = field("path").map_or_else(|| cwd.to_string(), |p| paths.resolve(cwd, p));
@@ -342,7 +344,8 @@ pub fn file_tool_denied(tool: &str, input: &serde_json::Value, paths: &Paths, cw
     if WRITE_TOOLS.contains(&tool) && targets.iter().any(|t| paths.is_guarded(t)) {
         return Some(DATA_DIR_DENIED);
     }
-    targets.iter().any(|t| paths.is_secret(t)).then_some(VAULT_DENIED)
+    let walks_in = tool == "Grep" && paths.holds_secrets(&base);
+    (walks_in || targets.iter().any(|t| paths.is_secret(t))).then_some(VAULT_DENIED)
 }
 
 /// Why a command's use of loom's data or config directory is refused, from the directory it is in at that point
@@ -1364,7 +1367,7 @@ mod tests {
     }
 
     /// D-1645: agents read loom's data and config directories, one read among other commands included; every
-    /// write there is refused, and so is a read of the secrets vault's files.
+    /// write there is refused, and so is a read of the secrets vault or of a secret's fallback file.
     #[test]
     fn the_data_and_config_dirs_may_be_read_and_never_written() {
         assert!(DATA_DIR_DENIED.contains("tripwire") && DATA_DIR_DENIED.contains("not a security"));
@@ -1379,7 +1382,6 @@ mod tests {
             "sed -n 1,5p ~/.config/loom/loom.toml",
             "cp ~/.config/loom/loom.toml /tmp/x.toml",
             "python3 x.py < ~/.config/loom/loom.toml 2>&1",
-            "ls ~/.local/share/acme/vault",
             "ls ~/.local/share/acme 2>/dev/null",
             "grep -rn serve.token loom/src",
             "git commit -m \"web: read serve.token once\"",
@@ -1405,8 +1407,15 @@ mod tests {
         ] {
             assert_eq!(deny(&c, cmd, &Fixed(None)).as_deref(), Some(DATA_DIR_DENIED), "{cmd}");
         }
-        for cmd in ["cat ~/.local/share/acme/vault/API_KEY", "cat ~/.local/share/acme/*/*", "grep . ~/.local/share/**"]
-        {
+        for cmd in [
+            "cat ~/.local/share/acme/vault/API_KEY",
+            "cat ~/.local/share/acme/*/*",
+            "grep . ~/.local/share/**",
+            "grep -r . ~/.local/share/acme/vault",
+            "ls ~/.local/share/acme/vault",
+            "cat ~/.local/share/acme/hub.token",
+            "cat ~/.local/share/acme/*",
+        ] {
             assert_eq!(deny(&c, cmd, &Fixed(None)).as_deref(), Some(VAULT_DENIED), "{cmd}");
         }
         assert!(!DATA_DIR_DENIED.contains("token"), "the board's token is in the system's store, not a file there");
@@ -1420,7 +1429,9 @@ mod tests {
         for (tool, input) in [
             ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/artefacts/x.md"})),
             ("Read", serde_json::json!({"file_path": "~/.config/loom/loom.toml"})),
-            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme"})),
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme/artefacts"})),
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me"})),
+            ("Glob", serde_json::json!({"pattern": "*.md", "path": "/Users/me/.local/share/acme/artefacts"})),
             ("Glob", serde_json::json!({"pattern": "*.toml", "path": "/Users/me/.config/loom"})),
             ("Write", serde_json::json!({"file_path": "/Users/me/.local/share/acme/loom.db"})),
             ("Edit", serde_json::json!({"file_path": "/Users/me/Work/acme-engineering/loom/src/server/auth.rs"})),
@@ -1442,6 +1453,18 @@ mod tests {
             denied("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local", "glob": "**/vault/*"})),
             Some(VAULT_DENIED)
         );
+        for (tool, input) in [
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme/vault"})),
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme"})),
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share"})),
+            ("Glob", serde_json::json!({"pattern": "*", "path": "/Users/me/.local/share/acme/vault"})),
+            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/hub.token"})),
+            ("Read", serde_json::json!({"file_path": "~/.local/share/acme/team.key"})),
+            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/serve.token"})),
+            ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme/artefacts", "glob": "../*.token"})),
+        ] {
+            assert_eq!(denied(tool, input.clone()), Some(VAULT_DENIED), "{tool} {input}");
+        }
     }
 
     #[test]

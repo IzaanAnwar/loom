@@ -1,7 +1,12 @@
 //! loom's data directory and user config directory, and whether a path a command or a tool names reaches them.
 //! Agents may read both; writes are refused, the database (`loom.db*`) aside, whose sqlite writes are denied apart.
 //! A file written in the config directory would replace the built-in config, as `LOOM_CONFIG` does. The secrets
-//! vault's files (`vault/` in the data directory, where the Keychain is not used) are not read either.
+//! vault (`vault/` in the data directory) and the files a secret falls back to where the system's credential store
+//! can't be used (`SECRET_FILES`) are not read either.
+
+/// The files next to the database that hold a secret where the system's store can't be used: the board's token,
+/// the hub token and the team key.
+const SECRET_FILES: &[&str] = &["serve.token", "hub.token", "team.key"];
 
 pub struct Paths {
     data_dir: Vec<String>,
@@ -93,12 +98,25 @@ impl Paths {
             || self.config_dir.as_ref().is_some_and(|d| within(&parts, d, None, self.windows))
     }
 
-    /// A file in the secrets vault's folder (`<data dir>/vault/…`), or a `**` that could reach one.
+    /// The secrets vault's folder or a file in it (`<data dir>/vault/…`), a secret's fallback file (`SECRET_FILES`),
+    /// or a glob or `**` that could name one.
     pub fn is_secret(&self, path: &str) -> bool {
         let parts = components(path);
-        let mut vault = self.data_dir.clone();
-        vault.push("vault".to_string());
-        within(&parts, &vault, None, self.windows) && (parts.len() > vault.len() || parts.iter().any(|p| p == "**"))
+        ["vault"].iter().chain(SECRET_FILES).any(|name| {
+            let mut secret = self.data_dir.clone();
+            secret.push(name.to_string());
+            within(&parts, &secret, None, self.windows)
+        })
+    }
+
+    /// A folder a recursive search rooted at `path` would walk into the vault or a secret's file from: the data
+    /// directory, or a folder between it and the home folder. Home and the folders above it are left out, so a
+    /// session started there can still search; the check is a tripwire, not a boundary.
+    pub fn holds_secrets(&self, path: &str) -> bool {
+        let parts = components(path);
+        let home = components(&self.home);
+        let leads_to = |dir: &[String]| parts.len() <= dir.len() && within(&parts, &dir[..parts.len()], None, self.windows);
+        leads_to(&self.data_dir) && !leads_to(&home)
     }
 
     /// `word`, resolved from `cwd`, is in a temporary folder and not in loom's data or config directory.
@@ -436,16 +454,29 @@ mod tests {
             "/Users/me/.local/share/acme/*/API_KEY",
             "/Users/me/.local/share/acme/v*/*",
             "/Users/me/.local/**",
+            "/Users/me/.local/share/acme/vault",
+            "/Users/me/.local/share/acme/*",
+            "/Users/me/.local/share/acme/hub.token",
+            "/Users/me/.local/share/acme/team.key",
+            "/Users/me/.local/share/acme/serve.token",
+            "/Users/me/.local/share/acme/*.token",
         ] {
             assert!(p.is_secret(path), "{path}");
         }
         for path in [
-            "/Users/me/.local/share/acme/vault",
             "/Users/me/.local/share/acme/notes.md",
-            "/Users/me/.local/share/acme/*",
+            "/Users/me/.local/share/acme/loom.db",
+            "/Users/me/.local/share/acme/artefacts/*",
             "/Users/me/.local/share/other/vault/API_KEY",
+            "/Users/me/Work/repo/team.key",
         ] {
             assert!(!p.is_secret(path), "{path}");
+        }
+        for path in ["/Users/me/.local/share/acme", "/Users/me/.local/share", "/Users/me/.local"] {
+            assert!(p.holds_secrets(path), "{path}");
+        }
+        for path in ["/Users/me", "/", "/Users/me/.local/share/acme/artefacts", "/Users/me/Work"] {
+            assert!(!p.holds_secrets(path), "{path}");
         }
     }
 
