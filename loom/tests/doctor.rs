@@ -297,12 +297,18 @@ fn agent_db_query_temp_copy_cost() {
 }
 
 /// A plugin update in a home where the old plugin is already switched off and Codex knows the marketplace under
-/// another source: both end up current, whatever version Codex has, and a source Codex can't reach changes nothing.
+/// another source: both end up current, whatever version Codex has. A move that fails leaves Codex on its old source.
 #[cfg(unix)]
 #[test]
 fn a_plugin_update_moves_codex_to_the_new_source_and_accepts_an_old_plugin_already_off() {
     use std::os::unix::fs::PermissionsExt as _;
-    for (name, version, reachable) in [("older", "0.0.1", true), ("same", "99.0.0", true), ("unreachable", "0.0.1", false)] {
+    let cases = [
+        ("older", "0.0.1", "", true),
+        ("newer", "99.0.0", "", true),
+        ("unreachable", "0.0.1", "marketplace add /srv/new", false),
+        ("not-installed", "99.0.0", "add loom@loom ", false),
+    ];
+    for (name, version, refused, moves) in cases {
         let b = Bin::new(&format!("plugin-update-{name}"));
         let cfg = std::fs::read_to_string(b.dir.join("loom.toml")).unwrap();
         let legacy = cfg.replace(r#"legacy = ["acme-engineering@acme-internal"]"#, r#"legacy = ["old@old"]"#);
@@ -321,10 +327,9 @@ fn a_plugin_update_moves_codex_to_the_new_source_and_accepts_an_old_plugin_alrea
         std::fs::write(codex.join("config.toml"), source("/srv/old")).unwrap();
 
         // Both refuse what the real ones refuse: switching off a plugin that is off, adding a name from another source.
-        let refused = if reachable { "none" } else { "/srv/new" };
         let fake_codex = format!(
-            "c=\"$CODEX_HOME/config.toml\"\ncase \"$2 $3\" in\n  \
-             'marketplace add') [ \"$4\" != {refused} ] || exit 1; [ ! -e \"$c\" ] || grep -q \"\\\"$4\\\"\" \"$c\" || exit 1\n    \
+            "c=\"$CODEX_HOME/config.toml\"\n[ \"$2 $3 $4\" != '{refused}' ] || exit 1\ncase \"$2 $3\" in\n  \
+             'marketplace add') [ ! -e \"$c\" ] || grep -q \"\\\"$4\\\"\" \"$c\" || exit 1\n    \
              printf '[marketplaces.loom]\\nsource = \"%s\"\\n' \"$4\" >\"$c\";;\n  \
              'marketplace remove') rm \"$c\";;\nesac"
         );
@@ -337,7 +342,7 @@ fn a_plugin_update_moves_codex_to_the_new_source_and_accepts_an_old_plugin_alrea
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let out = b.cmd(&["plugin", "update"]).env("PATH", path).env_remove("CODEX_HOME").output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
-        let (report, now) = if reachable { ("updated; in Codex", "/srv/new") } else { ("update failed", "/srv/old") };
+        let (report, now) = if moves { ("updated; in Codex", "/srv/new") } else { ("update failed", "/srv/old") };
         assert!(said.contains("loom@loom installed") && said.contains(report), "{name}: {said}");
         assert_eq!(std::fs::read_to_string(codex.join("config.toml")).unwrap(), source(now), "{name}");
     }

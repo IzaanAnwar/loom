@@ -138,7 +138,7 @@ pub fn status(legacy: &[String]) -> Vec<ConfigDir> {
         .collect();
     dirs.extend(codex_home().map(|h| {
         let version = codex_installed(&h);
-        let moved = || claude_source().zip(codex_source(&h)).is_some_and(|(want, have)| !same_source(&have, &want));
+        let moved = || claude_source().is_some_and(|src| !codex_source(&h).is_some_and(|have| same_source(&have, &src)));
         let stale = version.as_deref().is_some_and(|v| older(v, &want) || moved());
         ConfigDir { dir: h.display().to_string(), version, legacy: None, stale, runtime: runtime::CODEX.process }
     }));
@@ -169,7 +169,7 @@ fn codex_source(home: &Path) -> Option<String> {
 
 /// Claude names a GitHub repo `owner/repo`; Codex may keep its URL.
 fn same_source(a: &str, b: &str) -> bool {
-    let plain = |s: &str| s.trim_start_matches("https://github.com/").trim_end_matches(".git").to_string();
+    let plain = |s: &str| s.trim_start_matches("https://github.com/").trim_end_matches('/').trim_end_matches(".git").to_string();
     plain(a) == plain(b)
 }
 
@@ -295,25 +295,32 @@ fn switched_off(dir: &Path, key: &str) -> bool {
 
 /// Codex installs the plugin from the same marketplace the Claude config dirs know (a GitHub repo or a path): the
 /// marketplace is added (a no-op when it is there), refreshed when it is a Git one, and the plugin installed anew.
-/// Codex refuses to add a marketplace it has from another source, so that one is removed first, and put back when the
-/// new one can't be added.
+/// Codex refuses to add a marketplace it has from another source, so that one is removed first. When the move fails, the
+/// old one is put back if it can be reached; either way Codex isn't on the new source, so the next update tries again.
 /// Codex runs a new or changed plugin's hooks only once they are trusted in it (`/hooks`).
 fn update_codex(home: &Path, plugin: &str) -> bool {
     let Some(src) = claude_source() else { return false };
     let codex = |args: &[&str]| cli(runtime::CODEX.process, home, args);
     let add = |src: &str| codex(&["plugin", "marketplace", "add", src]);
     let old = codex_source(home).filter(|have| !same_source(have, &src));
-    if old.is_some() && !codex(&["plugin", "marketplace", "remove", &marketplace()]) {
+    let remove = || codex(&["plugin", "marketplace", "remove", &marketplace()]);
+    if old.is_some() && !remove() {
         return false;
     }
-    if !add(&src) {
-        if let Some(old) = &old {
-            add(old);
+    let added = add(&src);
+    if added {
+        codex(&["plugin", "marketplace", "upgrade", &marketplace()]);
+        if codex(&["plugin", "add", plugin]) {
+            return true;
         }
-        return false;
     }
-    codex(&["plugin", "marketplace", "upgrade", &marketplace()]);
-    codex(&["plugin", "add", plugin])
+    if let Some(old) = &old {
+        if added {
+            remove();
+        }
+        add(old);
+    }
+    false
 }
 
 /// A hook run from the plugin under an older name (`[plugin] legacy`) while the current plugin is installed in the
