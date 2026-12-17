@@ -2107,13 +2107,57 @@ fn cer632_a_received_file_never_lands_outside_its_folder() {
     let dir = h.dir.join("downloads");
     std::fs::create_dir_all(&dir).unwrap();
     for id in [&up, &abs] {
-        let o = sealed::take(&mut b, Source::Ui, id).unwrap();
-        let path = sealed::save(&o, &dir).unwrap();
+        let w = b.read(|r, _| sealed::find(r, now, id)).unwrap();
+        let (_, path) = sealed::take_into(&mut b, Source::Ui, &w, &dir).unwrap();
         assert_eq!(path.parent(), Some(dir.as_path()), "{}", path.display());
     }
     assert!(!h.dir.join("escaped.txt").exists());
     let err = sealed::take(&mut b, Source::Ui, &swapped).unwrap_err();
     assert!(err.message.contains("doesn't match"), "{}", err.message);
+}
+
+/// A file is checked to be one and to have a place before the hub hands it out, which deletes it there.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_saved_stays_on_the_hub() {
+    use loom::domain::team::sealed::SealedKind;
+    use loom::link::sealed;
+    let h = start_hub("hub-unsaved");
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let (mut a, to_a) = team_laptop(&h, "ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop(&h, "bo", "acme-bo", "acme-ana", &bo_token);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let f = sealed::send(&mut a, Source::Ui, SealedKind::File, "acme-bo", "run logs", Some("run.log"), b"ok".into()).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+
+    let config = h.dir.join("bo.toml");
+    let own = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = []").replacen("[self]\nid = \"", "[self]\nid = \"acme-bo\"\n# \"", 1).replacen("id = \"ana\"", "id = \"acme-ana\"", 1);
+    std::fs::write(&config, own).unwrap();
+    let loom = |args: &[&str]| {
+        let mut c = person_cli(&h.dir.join("bo").join("loom.db"), &config);
+        c.args(args).output().unwrap()
+    };
+    let full = h.dir.join("full");
+    std::fs::create_dir_all(&full).unwrap();
+    std::fs::write(full.join("run.log"), "mine").unwrap();
+    for (args, why) in [
+        (vec!["room", "secret", "show", &f.id], "is a file"),
+        (vec!["room", "file", "get", &f.id, "--out", full.to_str().unwrap()], "still waits for you"),
+        (vec!["room", "file", "get", &f.id, "--out", "/no/such/folder"], "still waits for you"),
+    ] {
+        let out = loom(&args);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && err.contains(why), "{args:?}: {err}");
+        assert_eq!(to_b.waiting().unwrap().len(), 1, "{args:?}");
+    }
+    assert_eq!(std::fs::read(full.join("run.log")).unwrap(), b"mine");
+    let free = h.dir.join("free");
+    std::fs::create_dir_all(&free).unwrap();
+    let out = loom(&["room", "file", "get", &f.id, "--out", free.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read(free.join("run.log")).unwrap(), b"ok");
 }
 
 /// Review of #113, M3: a file at the full 10 MB cap crosses the hub.

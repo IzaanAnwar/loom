@@ -292,20 +292,33 @@ pub struct Opened {
     pub bytes: Vec<u8>,
 }
 
+/// The send `id` waiting for the person here. A caller that opens only one kind checks it on this, before `take`.
+pub fn find(r: &dyn Reader, now: Ts, id: &str) -> Result<Waiting> {
+    waiting(r, now)?
+        .into_iter()
+        .find(|w| w.id == id.trim())
+        .ok_or_else(|| Error::not_found("secret or file waiting for you", id))
+}
+
 /// The person opens one send: the hub hands out this laptop's copy and deletes every copy; it is opened with this
-/// laptop's key and checked against what the hub said it was.
+/// laptop's key and checked against what the hub said it was. Whatever opening needs is made sure of before the hub
+/// is asked, so a send that can't be opened now stays there.
 pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
     let now = app.clock.now();
-    let w = app.write(source, |tx, ctx| {
+    let (w, me) = app.write(source, |tx, ctx| {
         person_only(ctx, "opening a teammate's secret or file")?;
-        let w = waiting(&*tx, now)?
-            .into_iter()
-            .find(|w| w.id == id.trim())
-            .ok_or_else(|| Error::not_found("secret or file waiting for you", id))?;
+        let w = find(&*tx, now, id)?;
         ops::settings::need_flag(&*tx, ctx.cfg, w.kind.setting(), &format!("receiving a {}", w.kind.as_str()))?;
-        Ok(w)
+        Ok((w, super::linked(&*tx)?.map(|l| l.person).unwrap_or_default()))
     })?;
     let hub = super::need_hub(app)?;
+    let key = key(app)?;
+    if !hub.keys(&me)?.iter().any(|k| k.public_key == key.public_hex()) {
+        return Err(Error::refused(
+            "this laptop's team key is not the one the hub has for it, so it can't open what was sealed for that one. \
+             It still waits: open it on another of your laptops, or ask for it again after `loom link sync`",
+        ));
+    }
     if app.read(|r, _| super::pins::pins(r, Some(&w.from)))?.is_empty() {
         let keys = hub.keys(&w.from)?;
         app.write(source, |tx, ctx| super::pins::trusted(tx, ctx, &w.from, &keys).map(|_| ()))?;
@@ -331,7 +344,7 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
         )));
     }
     let p =
-        key(app)?.open(&copy.from_key, &Boxed { nonce: copy.nonce.clone(), ciphertext: copy.ciphertext.clone() })?;
+        key.open(&copy.from_key, &Boxed { nonce: copy.nonce.clone(), ciphertext: copy.ciphertext.clone() })?;
     let name = p.name.as_deref().and_then(e2e::clean_name);
     if p.kind.as_str() != copy.kind
         || p.label != copy.label
@@ -349,13 +362,28 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
     Ok(Opened { waiting: w, name, bytes: p.bytes })
 }
 
-/// Writes an opened file into `dir` under its name (never over an existing file), 0600; the path.
-pub fn save(o: &Opened, dir: &std::path::Path) -> Result<std::path::PathBuf> {
+/// `take` of a file into `dir` under its name (never over an existing file), 0600; the path. The file is made first:
+/// one that can't be saved there stays on the hub.
+pub fn take_into(
+    app: &mut App,
+    source: Source,
+    w: &Waiting,
+    dir: &std::path::Path,
+) -> Result<(Opened, std::path::PathBuf)> {
     use std::io::Write;
-    let name = o.name.as_deref().and_then(e2e::clean_name).unwrap_or_else(|| format!("{}.bin", o.waiting.id));
-    let path = dir.join(&name);
+    let name = w.name.as_deref().and_then(e2e::clean_name).unwrap_or_else(|| format!("{}.bin", w.id));
+    let path = dir.join(name);
     let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &path)
-        .map_err(|e| Error::usage(format!("cannot write {}: {e}", path.display())))?;
-    f.write_all(&o.bytes)?;
-    Ok(path)
+        .map_err(|e| Error::usage(format!("cannot write {}: {e}; it still waits for you", path.display())))?;
+    let saved = take(app, source, &w.id).and_then(|o| {
+        f.write_all(&o.bytes)?;
+        Ok(o)
+    });
+    match saved {
+        Ok(o) => Ok((o, path)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            Err(e)
+        }
+    }
 }

@@ -1524,6 +1524,94 @@ mod token_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The hub deletes every copy of a send as it hands one out, so the laptop's key is made sure of first: refused by
+    /// the person, locked away or gone from the store, the send waits on the hub and opens once the key is back.
+    #[test]
+    fn a_send_stays_on_the_hub_until_this_laptop_can_open_it() {
+        use crate::domain::team::sealed::{LaptopKey, Payload, SealedKind};
+        use crate::clock::Ts;
+        use crate::hub::{HubConfig, HubState, model::Person};
+        use crate::store::hub::{HubStore, SqliteHub};
+
+        struct At(Ts);
+        impl crate::clock::Clock for At {
+            fn now(&self) -> Ts {
+                self.0
+            }
+        }
+        let dir = secret("send-waits").file.parent().unwrap().to_path_buf();
+        let db = dir.join("loom.db");
+        let now: Ts = "2026-12-01T10:00:00Z".parse().unwrap();
+        crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
+
+        let hub_db = std::sync::Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let cfg = HubConfig { prefix: "TEAM".into() };
+        let state = std::sync::Arc::new(HubState { db: hub_db.clone(), cfg, clock: Box::new(At(now)) });
+        std::thread::spawn(move || crate::hub::serve_on(listener, state));
+        let token = |id: &str| {
+            let person = Person { id: id.into(), name: None, email: None, issuer: None, subject: None, created_at: now };
+            hub_db.upsert_person(&person).unwrap();
+            crate::hub::issue_token(&*hub_db, id, "laptop", now).unwrap().1
+        };
+        let (ana, bo) = (HttpTransport::new(&url, &token("acme-ana")), token("acme-bo"));
+
+        let mut cfg = crate::config::Config::layered("", "test").unwrap();
+        cfg.me.id = "acme-bo".into();
+        cfg.team.members =
+            vec![crate::config::SelfConfig { id: "acme-ana".into(), name: None, gh_login: None, aliases: vec![] }];
+        let mut app = App {
+            db: crate::store::Db::open(&db).unwrap(),
+            cfg,
+            clock: Box::new(crate::clock::FixedClock::new(now)),
+            caller: crate::cli::app::Caller::default(),
+            json: false,
+        };
+        let link = Linked { url: url.clone(), person: "acme-bo".into(), prefix: "TEAM".into() };
+        keep_link(&mut app, &link, &bo, None).unwrap();
+        let hub = HttpTransport::new(&url, &bo);
+        sealed::register(&mut app, &hub).unwrap();
+
+        let ana_key = LaptopKey::generate();
+        ana.put_key(&ana_key.public_hex(), true, true, true).unwrap();
+        let to = ana.keys("acme-bo").unwrap().remove(0);
+        let payload =
+            Payload { kind: SealedKind::Secret, label: "the QA token".into(), name: None, session: None, bytes: b"v1".into() };
+        let boxed = ana_key.seal(&to.public_key, &payload).unwrap();
+        ana.send_copy(&json!({
+            "send_id": "01SEND", "kind": "secret", "to_person": "acme-bo", "to_token": to.token_id,
+            "label": "the QA token", "name": null, "size": 2, "nonce": boxed.nonce, "ciphertext": boxed.ciphertext,
+        }))
+        .unwrap();
+        assert_eq!(sealed::step(&mut app, &hub).unwrap(), 1);
+
+        let store = system_store::fake::this_thread();
+        let team_key = Secret::new(&db, "team.key", "the team key", |_| true);
+        let Held::Value(kept) = system_store::load(store, &team_key).unwrap() else { panic!("no team key") };
+        let mut refused = |why: &str| {
+            system_store::start_over(&team_key);
+            let e = sealed::take(&mut app, Source::Ui, "01SEND").unwrap_err();
+            assert_eq!(e.code, crate::error::ErrorCode::Refused, "{why}: {}", e.message);
+            assert_eq!(hub.waiting().unwrap().len(), 1, "{why}: it still waits on the hub");
+        };
+        store.denies.set(true);
+        refused("the person said no");
+        store.denies.set(false);
+        store.set_usable(false);
+        refused("the store is locked");
+        store.set_usable(true);
+        system_store::delete(Some(store), &team_key).unwrap();
+        refused("the key is gone, and a new one opens nothing sealed for it");
+
+        store.put(&team_key, &kept);
+        system_store::start_over(&team_key);
+        assert_eq!(sealed::take(&mut app, Source::Ui, "01SEND").unwrap().bytes, b"v1");
+        assert!(hub.waiting().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A store that is unusable for a while (a locked keychain over ssh, no session bus) costs nothing: once the
     /// team key has been in the store, a process that finds the store unusable refuses instead of making a second
     /// key, and a hub token `link join` kept in a file meanwhile moves into the store when it is back.

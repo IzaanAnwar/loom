@@ -14,7 +14,7 @@ use super::sealed::{key, register};
 use crate::cli::app::App;
 use crate::domain::model::Source;
 use crate::domain::ops::{self, artefact, msg};
-use crate::domain::team::sealed::{self as e2e, Boxed, Payload, SealedKind};
+use crate::domain::team::sealed::{self as e2e, Boxed, LaptopKey, Payload, SealedKind};
 use crate::domain::team::{Address, TeamKind};
 use crate::error::{Error, Result};
 use crate::hub::model::SealedWaiting;
@@ -165,6 +165,11 @@ pub fn step(app: &mut App, hub: &HttpTransport) -> Result<usize> {
     }
     let rows: Vec<SealedWaiting> =
         hub.waiting()?.into_iter().filter(|w| w.kind == SealedKind::Attachment.as_str()).collect();
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    // Before any is taken, which deletes it from the hub: without the key they stay there for a later pass.
+    let key = key(app)?;
     let mut n = 0;
     for w in rows {
         let fresh = app.read(|r, ctx| {
@@ -175,7 +180,7 @@ pub fn step(app: &mut App, hub: &HttpTransport) -> Result<usize> {
         if !fresh {
             continue;
         }
-        match take_one(app, hub, &w) {
+        match take_one(app, hub, &key, &w) {
             Ok(()) => n += 1,
             Err(e) if e.code == crate::error::ErrorCode::Internal => return Err(e),
             Err(e) => app.write(Source::Sync, |tx, ctx| unreadable(tx, ctx, &w, &e.message))?,
@@ -184,7 +189,7 @@ pub fn step(app: &mut App, hub: &HttpTransport) -> Result<usize> {
     Ok(n)
 }
 
-fn take_one(app: &mut App, hub: &HttpTransport, w: &SealedWaiting) -> Result<()> {
+fn take_one(app: &mut App, hub: &HttpTransport, key: &LaptopKey, w: &SealedWaiting) -> Result<()> {
     e2e::check_label(&w.label)?;
     if app.read(|r, _| super::pins::pins(r, Some(&w.from_person)))?.is_empty() {
         let keys = hub.keys(&w.from_person)?;
@@ -199,7 +204,7 @@ fn take_one(app: &mut App, hub: &HttpTransport, w: &SealedWaiting) -> Result<()>
         )));
     }
     let p =
-        key(app)?.open(&copy.from_key, &Boxed { nonce: copy.nonce.clone(), ciphertext: copy.ciphertext.clone() })?;
+        key.open(&copy.from_key, &Boxed { nonce: copy.nonce.clone(), ciphertext: copy.ciphertext.clone() })?;
     let name = p.name.as_deref().and_then(e2e::clean_name);
     if p.kind != SealedKind::Attachment
         || copy.from_person != w.from_person
