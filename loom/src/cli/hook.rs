@@ -827,7 +827,6 @@ fn brief_start(path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// A run's topic: its headline, led by its item when the headline doesn't name it.
 /// PreToolUse for SubagentHandback (CER-856): a hand-back whose report says the tests pass, with no passing test run
 /// loom recorded after the run's last edit, is refused once per run with what is missing; the next hand-back goes
 /// through, and SubagentStop records the claim as unproven if it still is.
@@ -955,6 +954,7 @@ fn keyed_as_asked(input: &Input, at: &[usize], answers: Vec<String>) -> serde_js
     at.iter().zip(answers).filter_map(|(&i, a)| Some((raw(i)?.to_string(), Value::String(a)))).collect()
 }
 
+/// A run's topic: its headline, led by its item when the headline doesn't name it.
 fn topic_text(work: Option<&str>, headline: &str) -> String {
     match work {
         Some(w) if !headline.to_lowercase().contains(&w.to_lowercase()) => format!("{w}: {headline}"),
