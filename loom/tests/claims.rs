@@ -497,6 +497,30 @@ mod through_the_hooks {
         assert_eq!(b.hand_back("a1", "h1", REPORT), Value::Null, "the builder's own run is proven");
     }
 
+    /// A hand-back the hook refused was never delivered: the plain-text report after it is the final one.
+    #[test]
+    fn a_refused_hand_back_is_not_the_final_report() {
+        let b = Bin::new("claims-refused-handback");
+        b.builder("a1");
+        b.edit("a1", "e1");
+        assert!(denial(&b.hand_back("a1", "h1", REPORT)).is_some(), "refused");
+        let transcript = b.dir.join("a1.jsonl");
+        let lines = [
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message": REPORT}}]}}),
+            json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "h1", "is_error": true, "content": "loom: run the tests"}]}}),
+        ];
+        std::fs::write(&transcript, lines.map(|l| l.to_string()).join("\n")).unwrap();
+        let corrected = "Done: refunds built. I did not run the tests.\n\nOwner needed: None";
+        b.hook(
+            "subagent-stop",
+            json!({"session_id": SID, "agent_id": "a1", "hook_event_name": "SubagentStop", "stop_hook_active": false,
+                   "last_assistant_message": corrected, "agent_transcript_path": transcript}),
+        );
+        assert_eq!(b.count("claim.unproven"), 0, "the corrected report claims nothing");
+    }
+
     #[test]
     fn a_plain_text_final_report_is_kept_going_once_then_recorded() {
         let b = Bin::new("claims-stop");

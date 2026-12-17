@@ -246,15 +246,30 @@ pub fn compact_summary(path: &str) -> Option<(String, String)> {
     })
 }
 
-/// A subagent's final report: the message of its last SubagentHandback call, read from its transcript's tail.
+/// A subagent's final report: the message of its last SubagentHandback call, read from its transcript's tail. A
+/// hand-back a hook refused (its result is an error) was never delivered, so it is not one.
 pub fn last_handback(path: &str) -> Option<String> {
     let text = tail_lines(path, SUMMARY_TAIL)?;
+    let content = |line: &str| -> Vec<serde_json::Value> {
+        let v: Option<serde_json::Value> = serde_json::from_str(line).ok();
+        v.and_then(|v| v.pointer("/message/content")?.as_array().cloned()).unwrap_or_default()
+    };
+    let refused: Vec<String> = text
+        .lines()
+        .filter(|l| l.contains("\"tool_result\"") && l.contains("\"is_error\""))
+        .flat_map(content)
+        .filter(|c| c.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
+        .filter(|c| c.get("is_error").and_then(serde_json::Value::as_bool) == Some(true))
+        .filter_map(|c| c.get("tool_use_id")?.as_str().map(str::to_string))
+        .collect();
     text.lines().rev().filter(|l| l.contains("\"SubagentHandback\"")).find_map(|line| {
-        let v: serde_json::Value = serde_json::from_str(line).ok()?;
-        v.pointer("/message/content")?.as_array()?.iter().rev().find_map(|c| {
-            (c.get("type")?.as_str()? == "tool_use" && c.get("name")?.as_str()? == "SubagentHandback")
-                .then(|| c.pointer("/input/message")?.as_str().map(str::to_string))
-                .flatten()
+        content(line).into_iter().rev().find_map(|c| {
+            let id = c.get("id").and_then(|i| i.as_str()).unwrap_or_default();
+            (c.get("type")?.as_str()? == "tool_use"
+                && c.get("name")?.as_str()? == "SubagentHandback"
+                && !refused.iter().any(|r| r == id))
+            .then(|| c.pointer("/input/message")?.as_str().map(str::to_string))
+            .flatten()
         })
     })
 }
@@ -422,6 +437,23 @@ mod tests {
     #[test]
     fn subagent_transcripts_sit_under_the_session() {
         assert_eq!(subagent_transcript("/p/x/sid.jsonl", "a1b2"), "/p/x/sid/subagents/agent-a1b2.jsonl");
+    }
+
+    /// A hand-back a hook refused was not delivered: the report is the last one that was.
+    #[test]
+    fn a_refused_hand_back_is_no_report() {
+        let dir = std::env::temp_dir().join(format!("loom-hook-handback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"h1","name":"SubagentHandback","input":{"message":"first"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"h1","is_error":false,"content":"ok"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"h2","name":"SubagentHandback","input":{"message":"All tests pass"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"h2","is_error":true,"content":"loom: refused"}]}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        assert_eq!(last_handback(path.to_str().unwrap()).as_deref(), Some("first"), "the refused one is skipped");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
