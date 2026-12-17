@@ -64,7 +64,7 @@ const KEY_IN_STORE: &str = "team.key_in_store";
 pub(crate) fn key(app: &mut App) -> Result<LaptopKey> {
     let store = app.secret_store()?;
     let path = app.db.path().to_path_buf();
-    Ok(LaptopKey::load_or_create(store, &path, &mut Marked(&mut app.db))?.0)
+    LaptopKey::load_or_create(store, &path, &mut Marked(&mut app.db))
 }
 
 /// The database's `KEY_IN_STORE` row.

@@ -1419,7 +1419,7 @@ mod token_tests {
         crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
         let cli = system_store::for_db(true);
         write_token_in(cli, &token_secret(&db), "https://hub.example", "lhub_cli").unwrap();
-        let key = LaptopKey::load_or_create(cli, &db, &mut sealed::Marked(&mut crate::store::Db::open(&db).unwrap())).unwrap().0;
+        let key = LaptopKey::load_or_create(cli, &db, &mut sealed::Marked(&mut crate::store::Db::open(&db).unwrap())).unwrap();
 
         let embedded = |db: &std::path::Path| {
             let cfg = crate::config::Config::layered("", "test").unwrap();
