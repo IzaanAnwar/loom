@@ -2123,6 +2123,18 @@ fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
     refused(&h, &["\"Clean it?\": context"]);
     assert!(!h["permissionDecisionReason"].as_str().unwrap().contains("were fine"), "there was no other: {h}");
     assert_eq!(decisions(), Some(2));
+    // The refusal says the answer will reach the session, so it waits on that decision.
+    let waits = |who: &str| {
+        let q = format!("SELECT count(*) AS n FROM event WHERE type='decision.waiting' AND decision_id='D-2' AND session_id='{who}'");
+        b.json(&["db", "query", &q], &[]).1["rows"][0]["n"].as_i64()
+    };
+    assert_eq!(waits("s1"), Some(1));
+    b.hook("session-start", json!({"session_id": "s3", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let short = json!({"question": "Clean it?", "header": "Disk", "options": opts});
+    let h = b.hook("pre-ask", json!({"session_id": "s3", "cwd": "/w", "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion", "tool_use_id": "o2", "tool_input": {"questions": [drill, short]}}));
+    refused(&h["hookSpecificOutput"], &["\"Clean it?\": context", "\"The staging backup"]);
+    assert_eq!((waits("s3"), decisions()), (Some(1), Some(2)), "it waits for D-2's answer, and asks nothing itself");
 
     // The good one alone is asked, linked to the decision it names; `allow` comes only with the owner's answer,
     // keyed by the question as the call gave it, spacing and all, since that is the text it is looked up by.

@@ -466,9 +466,10 @@ fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Resu
     Ok(same && !now.is_empty())
 }
 
-/// Each prompt: the open decisions (nothing while they are what the session was last shown), and the messages that reached this session since its last turn (read once:
-/// they are marked read here). A prompt proves the session is live, so one loom never saw start (it began
-/// before the plugin's hooks were installed) or wrongly ended is started here.
+/// Each prompt: the open decisions (nothing while they are what the session was last shown), and the messages that
+/// reached this session since its last turn (read once: they are marked read here). A prompt proves the session is
+/// live, so one loom never saw start (it began before the plugin's hooks were installed) or wrongly ended is started
+/// here.
 fn context(app: &mut App, input: &Input) -> Result<Out> {
     let answered = owner_prompt_answers(app, input);
     let (decisions, messages, repeated, named) = app.write(Source::Hook, |tx, ctx| {
@@ -826,7 +827,7 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     if questions.is_empty() || input.session_id.is_none() {
         return Ok(silent());
     }
-    // CER-306: a question without its context is sent back before anything is recorded, with the whole call: the
+    // CER-306: a question without its context is sent back before any decision is made, with the whole call: the
     // owner sees a call's questions together or not at all.
     let gaps: Vec<(usize, String)> = questions
         .iter()
@@ -835,7 +836,7 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         .map(|(at, g)| (at, format!("\"{}\": {g}", clip(&questions[at].question, 60))))
         .collect();
     if !gaps.is_empty() {
-        let repeats = app.read(|r, ctx| ops::cockpit::repeats(r, ctx, &questions))?;
+        let repeats = app.write(Source::Hook, |tx, ctx| ops::cockpit::repeats(tx, ctx, &questions))?;
         return Ok(guard_block(app, input, call_refusal(&questions, &gaps, &repeats)));
     }
     let tool_use = input.tool_use_id.clone();

@@ -27,6 +27,21 @@ fn ask(env: &mut Env, sid: &str, q: &Question, tool: &str) -> Asked {
     env.as_(&session(sid), |tx, ctx| cockpit::ask(tx, ctx, std::slice::from_ref(q), Some(tool))).remove(0)
 }
 
+/// The same words with other options to pick from are another question: it is asked.
+#[test]
+fn the_same_words_with_other_options_are_asked() {
+    let mut env = Env::new("cockpit-other-options");
+    env.start_session("s1");
+    env.start_session("s2");
+    let words = "Free disk is 9 GB. What should happen to the Go cache?";
+    let first = ask(&mut env, "s1", &question(words, &["Clean it", "Leave it"]), "tu-1");
+    let Asked::Opened { decision, .. } = first else { panic!("opened") };
+    match ask(&mut env, "s2", &question(words, &["Move it to the big disk", "Halve its limit"]), "tu-2") {
+        Asked::Opened { decision: d, .. } => assert_ne!(d, decision),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// CER-306: another session asking the same open question is refused (nothing new is created) and waits on it;
 /// the owner's answer reaches it as a room message, and the same question asked later takes that answer.
 #[test]

@@ -407,7 +407,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         if (follows && !unchanged) || follow_up(&ask.text, &d.id, d.state == DecisionState::Open, unchanged) {
             continue;
         }
-        // CER-851: a true repeat (the same words, or the same item and options) is one whatever it names.
+        // CER-851: a true repeat (the same words and options, or the same item and options) is one whatever it names.
         let found = if unchanged {
             Some((How::Same, 100))
         } else if same_item_and_labels(me, other, &sa, &sb) {

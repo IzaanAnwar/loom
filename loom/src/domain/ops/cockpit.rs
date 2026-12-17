@@ -244,35 +244,35 @@ fn asked_on(r: &dyn Reader, ctx: &Ctx, questions: &[Question]) -> Result<Option<
     super::ask_card::sole_item(r, &ctx.cfg.work.prefix, &text.join(" "))
 }
 
-fn refusals(compared: &[Compared]) -> Vec<(&Decision, Asked)> {
+/// The refusals among `compared`; the session waits on each decision they name, whose answer they promise it.
+fn refuse(tx: &mut dyn Tx, ctx: &Ctx, compared: &[Compared]) -> Result<Vec<Asked>> {
     let mut out = Vec::new();
     for (at, (_, matched)) in compared.iter().enumerate() {
         if let Some((m, Verdict::Refuse(why))) = matched {
-            out.push((&m.decision, Asked::Refused { decision: m.decision.id.clone(), reason: why.clone(), at }));
+            wait_on(tx, ctx, &m.decision)?;
+            out.push(Asked::Refused { decision: m.decision.id.clone(), reason: why.clone(), at });
         }
     }
-    out
+    Ok(out)
 }
 
-/// The questions of a call that `ask` would refuse, with nothing recorded.
-pub fn repeats(r: &dyn Reader, ctx: &Ctx, questions: &[Question]) -> Result<Vec<Asked>> {
-    let compared = compare(r, ctx, questions, asked_on(r, ctx, questions)?.as_deref())?;
-    Ok(refusals(&compared).into_iter().map(|(_, a)| a).collect())
+/// The questions of a call that `ask` would refuse, for a call sent back for another reason: no decision is made.
+pub fn repeats(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question]) -> Result<Vec<Asked>> {
+    let work = asked_on(&*tx, ctx, questions)?;
+    let compared = compare(&*tx, ctx, questions, work.as_deref())?;
+    refuse(tx, ctx, &compared)
 }
 
 /// Records each question of one AskUserQuestion call (PreToolUse). A question repeating another session's open
-/// decision, a gate, or one answered recently is refused (and nothing of the call is recorded); the same question
+/// decision, a gate, or one answered recently is refused (and no decision of the call is made); the same question
 /// the owner answered takes that answer; this session's own open question is shown again; an owner rule answers what
 /// it covers; anything else is a new decision.
 pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Option<&str>) -> Result<Vec<Asked>> {
     let work = asked_on(&*tx, ctx, questions)?;
     let compared = compare(&*tx, ctx, questions, work.as_deref())?;
-    let refused = refusals(&compared);
+    let refused = refuse(tx, ctx, &compared)?;
     if !refused.is_empty() {
-        for (d, _) in &refused {
-            wait_on(tx, ctx, d)?;
-        }
-        return Ok(refused.into_iter().map(|(_, a)| a).collect());
+        return Ok(refused);
     }
     let handle = match super::msg::me(&*tx, ctx)? {
         Some(m) => super::msg::handle(&*tx, &m)?,
