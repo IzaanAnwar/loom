@@ -2,7 +2,7 @@ use clap::Subcommand;
 
 use crate::cli::app::{App, Out};
 use crate::domain::model::*;
-use crate::domain::ops::{cockpit, merge, proven, rule, settings};
+use crate::domain::ops::{cockpit, proven, rule, settings};
 use crate::error::Result;
 use crate::store::DecisionQuery;
 
@@ -130,15 +130,26 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
                 return Err(crate::error::Error::usage("give a value, or --default to go back to loom.toml's"));
             }
             let value = if default { None } else { value };
-            // Who merges is the owner's: an agent's change goes through only on his proof, showing what it does.
-            let agent = app.read(|_, ctx| Ok(ctx.actor.kind == ActorKind::Agent))?;
-            if agent && key == merge::AGENT_REPOS {
-                let words = proven::setting_prompt(&key, value.as_deref().unwrap_or_default())
-                    .ok_or_else(|| crate::error::Error::usage("too many repos to show in one dialog"))?;
-                let p = proven::Proven::by(words, None, &crate::owner::prove_fresh)?;
-                let s = app.write(Source::Cli, |tx, ctx| {
-                    settings::set_proven(tx, ctx, value.as_deref(), why.as_deref(), &p)
-                })?;
+            // Who merges changes only once the owner saw its exact repos: his proof of an agent's command, or his own
+            // terminal's system check.
+            let (agent, words) = app.read(|_, ctx| {
+                Ok((ctx.actor.kind == ActorKind::Agent, settings::confirm_words(ctx.cfg, &key, value.as_deref())?))
+            })?;
+            if let Some(words) = words {
+                let s = match agent {
+                    true => {
+                        let p = proven::Proven::by(words, None, &crate::owner::prove_fresh)?;
+                        app.write(Source::Cli, |tx, ctx| {
+                            settings::set_proven(tx, ctx, value.as_deref(), why.as_deref(), &p)
+                        })?
+                    }
+                    false => {
+                        crate::owner::prove_act(&words)?;
+                        app.write(Source::Cli, |tx, ctx| {
+                            settings::set_shown(tx, ctx, &key, value.as_deref(), why.as_deref(), Some(&words))
+                        })?
+                    }
+                };
                 return Out::new(&s, setting_line(&s));
             }
             let s = app.write(Source::Cli, |tx, ctx| settings::set(tx, ctx, &key, value.as_deref(), why.as_deref()))?;

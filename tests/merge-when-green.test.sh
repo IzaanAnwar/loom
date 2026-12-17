@@ -78,6 +78,7 @@ grep -q 'written by cy: read-only' "$t/err" && ok "names the author" || bad "aut
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 mwg
 chk "a ready PR merges" "$code" 0
 chk "merges once" "$(grep -c 'gh pr merge' "$t/log")" 1
+chk "loom judges exactly the head and base it merges" "$(grep -c 'gate check --pr https://github.com/acme/w/pull/42 --before merge --head abc123 --base release' "$t/log")" 2
 chk "readiness is checked again just before the merge" "$(grep -c 'loom --json gate check --pr https://github.com/acme/w/pull/42 --before merge' "$t/log")" 2
 chk "the merge is recorded after it" "$(grep -n '' "$t/log" | grep -E 'gh pr merge|loom sync gh --pr https' | tail -1 | cut -d' ' -f2-4)" "sync gh --pr"
 grep -q 'Linear issue' "$t/out" && bad "still prints the Linear line" || ok "no Linear line"

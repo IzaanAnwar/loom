@@ -928,6 +928,13 @@ pub struct PrDetail {
     pub files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_files: Option<u32>,
+    /// The list has a renamed or copied file, whose old path GitHub doesn't give: a path check counts it as touched.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
+    /// The base branch requires branches to be up to date before merging; None when GitHub didn't say (no rule, or
+    /// the token may not read it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_strict: Option<bool>,
     /// How many commits the PR has (v11 sync).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commits: Option<u32>,

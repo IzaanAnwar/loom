@@ -212,7 +212,6 @@ paths = ["**/backfill*", "**/stripe/**"]
 id = "customer-ui"
 name = "UI customers see"
 kind = "owner"
-areas = ["ui"]
 paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
 why = "UI customers see: the owner looks at its screenshots once before it merges"
 
@@ -220,8 +219,14 @@ why = "UI customers see: the owner looks at its screenshots once before it merge
 id = "money-ui"
 name = "Money or pricing UI"
 kind = "owner"
-areas = ["ui"]
-paths = ["**/pricing/**", "**/billing/**", "**/checkout/**", "**/payment/**", "**/payments/**"]
+# UI files under money paths, whatever the item's areas say; a backend billing change is no UI.
+paths = [
+  "**/pricing/**/*.svelte", "**/pricing/**/*.tsx", "**/pricing/**/*.jsx", "**/pricing/**/*.vue", "**/pricing/**/*.css", "**/pricing/**/*.scss", "**/pricing/**/*.html",
+  "**/billing/**/*.svelte", "**/billing/**/*.tsx", "**/billing/**/*.jsx", "**/billing/**/*.vue", "**/billing/**/*.css", "**/billing/**/*.scss", "**/billing/**/*.html",
+  "**/checkout/**/*.svelte", "**/checkout/**/*.tsx", "**/checkout/**/*.jsx", "**/checkout/**/*.vue", "**/checkout/**/*.css", "**/checkout/**/*.scss", "**/checkout/**/*.html",
+  "**/payment/**/*.svelte", "**/payment/**/*.tsx", "**/payment/**/*.jsx", "**/payment/**/*.vue", "**/payment/**/*.css", "**/payment/**/*.scss", "**/payment/**/*.html",
+  "**/payments/**/*.svelte", "**/payments/**/*.tsx", "**/payments/**/*.jsx", "**/payments/**/*.vue", "**/payments/**/*.css", "**/payments/**/*.scss", "**/payments/**/*.html",
+]
 why = "money and pricing UI is the owner's call"
 
 # Review tiers (CER-233): `loom review brief <pr>` sets a PR's tier from its changed files, never from its author.

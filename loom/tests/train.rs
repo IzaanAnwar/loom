@@ -1062,7 +1062,7 @@ fn a_failed_rubric_is_the_owners_to_merge() {
     assert!(needs_me(&mut env).decisions.iter().any(|d| d.decision.id == line.id));
     let agent = ops::merge::Merger::Agent;
     let cfg = env.cfg.clone();
-    let r = env.db.read(|r| ops::merge::readiness(r, &cfg, &r.pr(&pr)?.unwrap(), agent)).unwrap();
+    let r = env.db.read(|r| ops::merge::readiness(r, &cfg, &r.pr(&pr)?.unwrap(), agent, false)).unwrap();
     assert!(!r.ready && r.missing.iter().any(|m| m.contains("the owner decides")), "{:?}", r.missing);
 }
 
@@ -1284,7 +1284,7 @@ fn a_review_carries_over_an_empty_retrigger_commit() {
 }
 
 #[test]
-fn a_tag_deploy_failure_leaves_a_pr_with_no_ci_ready() {
+fn a_tag_deploy_failure_never_counts_as_the_prs_ci() {
     let mut env = Env::new("gate-no-pr-ci");
     council_only(&mut env, &["ci"]);
     let work = env.work("Invoice alerts");
@@ -1301,11 +1301,14 @@ fn a_tag_deploy_failure_leaves_a_pr_with_no_ci_ready() {
     let response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let now = env.now();
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &response, now, None));
-    // A PR is ready only once its head is reviewed; the tag deploy's failure must not hold it after that.
+    // The tag deploy's failure is no CI of the PR's: it ran none, which only the owner's own --no-ci merges over.
     review(&mut env, &work, "3f9a2c1d0e");
 
-    assert!(ready(&mut env, &url(APP, 560)).ready);
+    let pin = ops::merge::Pin { no_ci: true, ..Default::default() };
+    let pr = url(APP, 560);
+    let owner = env.try_as(&human(), Source::Cli, |tx, ctx| ops::gate::check_merge(&*tx, ctx, &pr, &pin)).unwrap();
+    assert!(owner.ok, "{:?}", owner.ready);
     let matrix = matrix(&mut env, &work);
     assert!(matrix.council.iter().flat_map(|verdict| &verdict.checks)
-        .any(|check| check.why == "no checks run on this repo"));
+        .any(|check| check.why == "no checks ran on 3f9a2c1"));
 }

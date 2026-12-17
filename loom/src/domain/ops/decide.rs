@@ -897,6 +897,7 @@ fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()>
 pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &How) -> Result<Decision> {
     let d = need_decision(&*tx, id)?;
     let t = need_decision(&*tx, twin)?;
+    super::merge::refuse_copy(&d)?;
     let ctx = &guard_gate(ctx, &d, "answer")?;
     guard_relay(&*tx, ctx, &d, how)?;
     // The same gate bar as a direct answer; the twin's own answer is the owner's word, so it is the reason shown.

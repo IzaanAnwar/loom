@@ -215,8 +215,11 @@ export const api = {
   confirmRule: (id: string) => call<Rule>('POST', `/api/rules/${enc(id)}/confirm`),
   retireRule: (id: string, why: string) => call<Rule>('POST', `/api/rules/${enc(id)}/retire`, { why }),
   runtimeSettings: () => call<RuntimeSetting[]>('GET', '/api/settings/runtime'),
-  setSetting: (key: string, value: string | null, why?: string) =>
-    call<RuntimeSetting>('POST', `/api/settings/runtime/${enc(key)}`, { value, why }),
+  setSetting: (key: string, value: string | null, why?: string, confirmed?: string) =>
+    call<RuntimeSetting>('POST', `/api/settings/runtime/${enc(key)}`, { value, why, confirmed }),
+  /** What the owner must be shown before saving `value` for `key` (who merges: its exact repos); null for none. */
+  settingWords: (key: string, value: string | null) =>
+    call<{ words: string | null }>('POST', `/api/settings/runtime/${enc(key)}/words`, { value }),
   seenPlan: (seq: number) => call<{ seen_seq: number }>('POST', '/api/roadmap/seen', { seq }),
   approvePlan: (id: string, decision: string) => call<Decomposition>('POST', `/api/work/${enc(id)}/decompose`, { decision }),
   plan: (id: string, horizon: Horizon, rank?: number) =>

@@ -91,16 +91,7 @@ pub fn holding(r: &dyn Reader, work: &str, before: GateFor) -> Result<Vec<Decisi
 pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>, before: GateFor) -> Result<GateCheck> {
     if before == GateFor::Merge {
         let url = pr.ok_or_else(|| Error::usage("gate check --before merge needs --pr: a merge is of a PR"))?;
-        let p = r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?;
-        let claimed_by = super::claim::owner(r, ctx.now, ClaimKind::Pr, url)?
-            .filter(|o| !ctx.is_human() && ctx.session_id.as_deref() != Some(o.claim.session_id.as_str()));
-        let (ready, refused) = match super::merge::check(r, ctx, &p)? {
-            Ok(ready) => (Some(ready), None),
-            Err(why) => (None, Some(why)),
-        };
-        let ok = claimed_by.is_none() && ready.as_ref().is_some_and(|x| x.ready);
-        let (work_id, pr) = (p.work_id, Some(p.url));
-        return Ok(GateCheck { work_id, pr, before, ok, open: Vec::new(), claimed_by, ready, refused });
+        return check_merge(r, ctx, url, &super::merge::Pin::default());
     }
     let work = match (work_id, pr) {
         (Some(w), _) => Some(need_work(r, w)?.id),
@@ -111,6 +102,21 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>,
     let ok = open.is_empty();
     let pr = pr.map(str::to_string);
     Ok(GateCheck { work_id: work, pr, before, ok, open, claimed_by: None, ready: None, refused: None })
+}
+
+/// Whether the caller may merge the PR at `url` now, at exactly what `pin` pins: its readiness and who may merge it
+/// (`merge::check`), and no other live session holding it. One read: the verdict is for that head and base.
+pub fn check_merge(r: &dyn Reader, ctx: &Ctx, url: &str, pin: &super::merge::Pin) -> Result<GateCheck> {
+    let p = r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?;
+    let claimed_by = super::claim::owner(r, ctx.now, ClaimKind::Pr, url)?
+        .filter(|o| !ctx.is_human() && ctx.session_id.as_deref() != Some(o.claim.session_id.as_str()));
+    let (ready, refused) = match super::merge::check(r, ctx, &p, pin)? {
+        Ok(ready) => (Some(ready), None),
+        Err(why) => (None, Some(why)),
+    };
+    let ok = claimed_by.is_none() && ready.as_ref().is_some_and(|x| x.ready);
+    let (work_id, pr) = (p.work_id, Some(p.url));
+    Ok(GateCheck { work_id, pr, before: GateFor::Merge, ok, open: Vec::new(), claimed_by, ready, refused })
 }
 
 /// Why an item's open gates are dropped once it shipped or was cancelled.

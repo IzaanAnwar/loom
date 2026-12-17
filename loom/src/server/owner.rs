@@ -106,6 +106,23 @@ pub struct SettingEdit {
     /// Absent: back to loom.toml's default.
     pub value: Option<String>,
     pub why: Option<String>,
+    /// What the board showed the owner before he saved: for who merges, its exact repos (`settings::confirm_words`).
+    #[serde(default)]
+    pub confirmed: Option<String>,
+}
+
+/// What the board must show the owner, in its confirmation, before he saves `value` for `key`; null for a setting
+/// that needs none.
+pub async fn setting_words(
+    State(s): State<Shared>,
+    Path(key): Path<String>,
+    Body(req): Body<SettingEdit>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if key.len() > 64 {
+        return Err(Error::usage("no such setting").into());
+    }
+    let words = s.db.read(move |_, ctx| ops::settings::confirm_words(ctx.cfg, &key, req.value.as_deref())).await?;
+    Ok(Json(serde_json::json!({ "words": words })))
 }
 
 pub async fn set_setting(
@@ -117,7 +134,10 @@ pub async fn set_setting(
         return Err(Error::usage("no such setting").into());
     }
     Ok(Json(
-        s.db.write(move |tx, ctx| ops::settings::set(tx, ctx, &key, req.value.as_deref(), req.why.as_deref())).await?,
+        s.db.write(move |tx, ctx| {
+            ops::settings::set_shown(tx, ctx, &key, req.value.as_deref(), req.why.as_deref(), req.confirmed.as_deref())
+        })
+        .await?,
     ))
 }
 

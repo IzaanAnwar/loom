@@ -18,6 +18,15 @@ pub enum GateCmd {
         pr: Option<String>,
         #[arg(long)]
         before: GateFor,
+        /// Before a merge: the head it merges; the verdict is for exactly this head.
+        #[arg(long, requires = "pr")]
+        head: Option<String>,
+        /// Before a merge: the base it merges into.
+        #[arg(long, requires = "pr")]
+        base: Option<String>,
+        /// Before a merge: the owner merges without green CI on the head (refused for an agent).
+        #[arg(long, requires = "pr")]
+        no_ci: bool,
     },
     /// Ask the owner once per PR head whether to merge before CI finishes ("Merge now" / "Wait for CI").
     /// Exits 0 on the owner's own "Merge now", 3 when they chose to wait, 5 while it is open. With --merged, records
@@ -39,13 +48,18 @@ pub enum GateCmd {
 }
 
 pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
-    let (work, pr, before) = match cmd {
-        GateCmd::Check { work, pr, before } => (work, pr, before),
+    let (work, pr, before, pin) = match cmd {
+        GateCmd::Check { work, pr, before, head, base, no_ci } => {
+            (work, pr, before, ops::merge::Pin { head, base, no_ci })
+        }
         GateCmd::SkipCi { pr, head, pending, failed, merged } => {
             return skip_ci(app, &pr, &head, &pending, &failed, merged);
         }
     };
-    let g = app.read(|r, ctx| gate::check(r, ctx, work.as_deref(), pr.as_deref(), before))?;
+    let g = app.read(|r, ctx| match (before, pr.as_deref()) {
+        (GateFor::Merge, Some(url)) => gate::check_merge(r, ctx, url, &pin),
+        _ => gate::check(r, ctx, work.as_deref(), pr.as_deref(), before),
+    })?;
     let text = match (g.ok, &g.ready) {
         (true, Some(r)) => format!("{} is ready to merge.", r.label),
         (true, None) => format!("No open {before} gate."),

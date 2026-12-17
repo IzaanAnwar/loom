@@ -72,22 +72,6 @@ pub fn guard_answer(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<()> {
     )))
 }
 
-/// The checks that failed on the PR's head as the last sync read them.
-fn failing(pr: &Pr) -> Vec<String> {
-    const FAILED: [&str; 6] = ["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure"];
-    let mut out: Vec<String> = pr
-        .checks
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c.get("conclusion").and_then(|v| v.as_str()).is_some_and(|x| FAILED.contains(&x)))
-        .filter_map(|c| c.get("name").and_then(|v| v.as_str()).map(str::to_string))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
 /// The newest question about `pr` at `head` that wasn't dropped.
 fn for_head(r: &dyn Reader, work: &str, pr: &str, head: &str) -> Result<Option<(Decision, Asked)>> {
     let q =
@@ -164,20 +148,6 @@ pub fn ask(
     extra.insert(KEY.into(), serde_json::to_value(&asked)?);
     let d = decide::ask_with(tx, ctx, &input, extra.into())?;
     Ok(view(d, asked))
-}
-
-/// The owner's own "Merge now" for `pr` at its current head, as the council's CI check reads it. A PR whose checks
-/// failed passes only when every check failing now was named in the question: naming one failure never covers
-/// another.
-pub fn approved_for(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
-    let (Some(work), Some(head)) = (pr.work_id.as_deref(), pr.head_sha.as_deref()) else { return Ok(None) };
-    let Some((d, a)) = for_head(r, work, &pr.url, head)? else { return Ok(None) };
-    let s = view(d, a);
-    let covers = pr.ci != CiState::Failure || {
-        let now = failing(pr);
-        !now.is_empty() && now.iter().all(|f| s.asked.failed.contains(f))
-    };
-    Ok((s.approved && covers).then_some(s.decision))
 }
 
 /// After the merge: evidence on the item that CI was skipped by the owner's call, once per question.

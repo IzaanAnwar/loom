@@ -91,6 +91,8 @@ pub struct PrNode {
     pub head_ref_name: String,
     pub head_ref_oid: Option<String>,
     pub base_ref_name: Option<String>,
+    #[serde(default)]
+    pub base_ref: Option<BaseRef>,
     pub author: Option<Login>,
     pub merge_commit: Option<Oid>,
     pub review_decision: Option<String>,
@@ -199,6 +201,24 @@ pub struct RepoName {
 #[serde(rename_all = "camelCase")]
 pub struct FileNode {
     pub path: String,
+    /// ADDED, MODIFIED, DELETED, RENAMED, COPIED or CHANGED; a RENAMED or COPIED path's source isn't listed.
+    #[serde(default)]
+    pub change_type: Option<String>,
+}
+
+/// The PR's base branch, with its protection rule when the token may read it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseRef {
+    pub branch_protection_rule: Option<ProtectionRule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionRule {
+    /// GitHub's "Require branches to be up to date before merging".
+    #[serde(default)]
+    pub requires_strict_status_checks: bool,
 }
 
 #[derive(Debug, Deserialize)]

@@ -392,8 +392,14 @@ fn flake_repo(e: &Event) -> Option<String> {
 }
 
 /// The local decision events the hub hears of: asked, answered, and the ways a question closes without an answer.
-const DECISION_KINDS: [&str; 5] =
-    [ty::DECISION_ASKED, ty::DECISION_ANSWERED, ty::DECISION_DONE, ty::DECISION_DROPPED, ty::DECISION_SUPERSEDED];
+const DECISION_KINDS: [&str; 6] = [
+    ty::DECISION_ASKED,
+    ty::DECISION_ANSWERED,
+    ty::DECISION_DONE,
+    ty::DECISION_DROPPED,
+    ty::DECISION_SUPERSEDED,
+    ty::HUB_GATE_CLOSED,
+];
 
 /// An owner question with its words (masked, cut short) and the repo it is about; an answer says only
 /// whether it was a no on a gate or approval, with the owner's reason, never the answer's value. A question closed
@@ -404,6 +410,7 @@ fn decision_fact(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Opti
         ty::DECISION_DONE => Some("done"),
         ty::DECISION_DROPPED => Some("dropped"),
         ty::DECISION_SUPERSEDED => Some("superseded"),
+        ty::HUB_GATE_CLOSED => Some("retired"),
         _ => None,
     };
     let d = r.decision(&id)?;

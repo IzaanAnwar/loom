@@ -21,7 +21,8 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     merge, `loom sync gh --pr` records it (`pr.merged`, once: the minute sync reuses its dedupe key).
   - GITHUB_ISSUE_URL (work still tracked in a GitHub issue): after the merge,
     closes that GitHub issue if it is still open.
-  - No checks on the PR: exits 3 unless --no-ci is given (run the repo's local checks first).
+  - No checks on the PR: exits 3 unless --no-ci is given (run the repo's local checks first). --no-ci, like an early
+    merge, is the owner's own: loom refuses either from an agent, which merges only on green CI.
   - --ignore-check NAME: a known-unrelated check that is neither awaited nor blocking (repeatable).
   - --owner-skip-ci: the owner asked to merge before CI finishes. While checks run (or failed), asks the owner once
     per head through loom (`loom gate skip-ci`: "Merge now" / "Wait for CI") and waits on the answer. On the owner's
@@ -135,7 +136,11 @@ gate() {
     echo "$repo#$pr has no loom work item, so its checks can't be read; link one (a cer-n-... branch or a 'Work: CER-n' line in the PR body); not merging." >&2
     exit 5
   }
-  checked="$(loom --json gate check --pr "$url" --before merge)" || code=$?
+  # One read: loom judges exactly the head and base this merge pins. Without CI (--no-ci, or the owner's "Merge now")
+  # only the owner's own merge may go on; loom refuses an agent's.
+  local waived=()
+  if $no_ci || $skip_ok; then waived=(--no-ci); fi
+  checked="$(loom --json gate check --pr "$url" --before merge --head "$head" --base "$base" ${waived[@]+"${waived[@]}"})" || code=$?
   case "$code" in
     0) gate_open=false;;
     5)

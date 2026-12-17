@@ -492,7 +492,7 @@ fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
     }
     let api_merge =
         shell::gh_api(cmd).is_some_and(|a| a.writes && a.path.split('?').next().is_some_and(|p| p.ends_with("/merge")));
-    if api_merge || shell::gh_pr_sub(cmd).is_some_and(|(sub, _)| sub == "merge") {
+    if api_merge || graphql_merge(cmd) || shell::gh_pr_sub(cmd).is_some_and(|(sub, _)| sub == "merge") {
         return Some(
             "Raw `gh pr merge` is not allowed: merge with `loom pr merge <owner/repo>#<number>` (loom's \
              merge-when-green.sh, from any folder), which waits for green CI on the current base and checks the gates."
@@ -513,6 +513,18 @@ fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// GraphQL mutations that merge a PR, or set it to merge on its own.
+const GRAPHQL_MERGES: [&str; 2] = ["mergepullrequest", "enablepullrequestautomerge"];
+
+/// `gh api graphql` carrying a merge mutation anywhere in its words.
+fn graphql_merge(cmd: &[String]) -> bool {
+    shell::gh_api(cmd).is_some_and(|a| a.path == "graphql")
+        && cmd.iter().any(|w| {
+            let w = w.to_ascii_lowercase();
+            GRAPHQL_MERGES.iter().any(|m| w.contains(m))
+        })
 }
 
 /// The item a simple command makes the session's own. Only the exact shapes that
@@ -775,6 +787,13 @@ mod tests {
             assert!(deny(&c, cmd, &Fixed(Some(true))).unwrap().contains("merge-when-green.sh"), "{cmd}");
         }
         assert!(deny(&c, "gh api repos/acme/w/pulls/7/merge", &Fixed(Some(true))).is_none());
+        for cmd in [
+            "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"P_1\"}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"P_1\"}){clientMutationId}}'",
+        ] {
+            assert!(deny(&c, cmd, &Fixed(Some(true))).unwrap().contains("merge-when-green.sh"), "{cmd}");
+        }
+        assert!(deny(&c, "gh api graphql -f query='query { viewer { login } }'", &Fixed(Some(true))).is_none());
     }
 
     #[test]

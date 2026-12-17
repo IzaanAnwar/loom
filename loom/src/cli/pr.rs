@@ -116,7 +116,7 @@ fn merge(app: &mut App, pr: &str, handover: Option<&str>, args: &[String]) -> Re
         }
         // The owner confirms with his system check, which shows loom's words for this PR; relayed words alone never do.
         let (prompt, human) =
-            app.read(|r, ctx| Ok((merge::handover_prompt(r, ctx, &url)?, ctx.is_human())))?;
+            app.read(|r, ctx| Ok((merge::handover_prompt(r, ctx, &url)?.0, ctx.is_human())))?;
         let proven = match human {
             true => {
                 crate::owner::prove_act(&prompt)?;

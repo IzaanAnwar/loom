@@ -15,8 +15,8 @@ use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
 
-/// The repos (keys or names, comma separated; `*` for all) whose ready PRs the agent that owns them merges. Every
-/// other repo's ready PR waits for the owner to merge it.
+/// The repos (canonical `owner/name`, comma separated; `*` for all) whose ready PRs the agent that owns them merges.
+/// Every other repo's ready PR waits for the owner to merge it.
 pub const AGENT_REPOS: &str = "merge.agent_repos";
 /// The Needs-you line of a ready PR the owner merges.
 pub const READY: &str = "Ready to merge: ";
@@ -27,6 +27,8 @@ pub const GATES_GONE: &str = "merge approvals are gone; this PR merges when its 
 /// How a line's ask starts when the owner looks at the PR's screenshots before it merges.
 pub const LOOK_FIRST: &str = "Look at the screenshots";
 const LOOK_OPTIONS: [&str; 2] = ["Looks good", "Not yet"];
+/// The key of a look's asked fact that names its PR.
+const LOOK_FACT: &str = "look";
 const CONTEXT_CHARS: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,54 +53,89 @@ pub struct Readiness {
     pub council: Option<Verdict>,
 }
 
-/// Who presses merge on `pr`: its agent in a repo the owner gave agents, or for a PR he handed over; else the owner.
-pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
-    let repos = super::settings::get(r, cfg, AGENT_REPOS)?;
-    let key = super::proof::service_of(cfg, pr);
-    let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-    let given = repos.split(',').map(str::trim).any(|x| x == "*" || x == name || key.as_deref() == Some(x));
-    Ok(if given || handover(r, &pr.url)?.is_some() { Merger::Agent } else { Merger::Owner })
+/// `merge.agent_repos` as the owner confirms and loom stores it: each repo as its canonical `owner/name`, a key or
+/// name resolved through `[gh.repos]` now and never again, or `*`; sorted, without repeats. Changing an alias later
+/// grants nothing.
+pub fn canonical_repos(cfg: &Config, value: &str) -> Result<String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in value.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+        let full = match x {
+            "*" => x.to_string(),
+            _ if x.contains('/') => cfg.gh.repo_full(x)?,
+            _ => {
+                let (key, _) = cfg.gh.resolve(x).ok_or_else(|| {
+                    Error::usage(format!("{x} is no repo in [gh.repos]: name it as owner/name"))
+                })?;
+                cfg.gh.repo_full(&cfg.gh.repos[&key])?
+            }
+        };
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(&full)) {
+            out.push(full);
+        }
+    }
+    out.sort();
+    Ok(out.join(","))
 }
 
-/// The owner's words handing this one PR to its agent, recorded once.
-pub fn handover(r: &dyn Reader, url: &str) -> Result<Option<Event>> {
+/// Who presses merge on `pr` by the owner's setting: its agent in a repo he gave agents, else the owner.
+pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
+    let repos = super::settings::get(r, cfg, AGENT_REPOS)?;
+    let given = repos.split(',').map(str::trim).any(|x| x == "*" || x.eq_ignore_ascii_case(&pr.repo));
+    Ok(if given { Merger::Agent } else { Merger::Owner })
+}
+
+/// The session the owner handed exactly this PR to: the latest handover's.
+pub fn handed_to(r: &dyn Reader, url: &str) -> Result<Option<String>> {
     let q = EventQuery {
         kinds: vec![ty::PR_HANDED_OVER.into()],
         subject: Some(url.to_string()),
+        newest_first: true,
         limit: Some(1),
         ..Default::default()
     };
-    Ok(r.events(&q)?.into_iter().next())
+    Ok(r.events(&q)?.into_iter().next().and_then(|e| e.data.get("session")?.as_str().map(str::to_string)))
 }
 
-/// loom's words for the owner's proof of a handover, naming who asks and which PR: "Let Kaze merge app#41 when its
-/// checks pass". Refused when loom can't tell which session asks: the owner is never shown words that don't say.
-pub fn handover_prompt(r: &dyn Reader, ctx: &Ctx, url: &str) -> Result<String> {
-    let pr = r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?;
-    let label = super::proof::label(ctx.cfg, &pr);
-    if ctx.is_human() {
-        return Ok(format!("Let the agent that owns {label} merge it when its checks pass"));
+/// Who merges `pr` as its owner line sees it: its agent when the setting or a handover gives it one.
+fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
+    match merger(r, cfg, pr)? {
+        Merger::Owner if handed_to(r, &pr.url)?.is_none() => Ok(Merger::Owner),
+        _ => Ok(Merger::Agent),
     }
-    let known = match ctx.session_id.as_deref() {
-        Some(sid) => r.session(sid)?.is_some(),
+}
+
+/// loom's words for the owner's proof of a handover, and the session it binds: they name the session that merges
+/// (an agent's own, or the one holding the PR when the owner hands it over himself) and the PR as `owner/name#N`.
+/// Refused when loom doesn't know that session: the owner is never shown words that don't say who.
+pub fn handover_prompt(r: &dyn Reader, ctx: &Ctx, url: &str) -> Result<(String, String)> {
+    let pr = r.pr(url)?.ok_or_else(|| Error::not_found("PR", url))?;
+    let full = format!("{}#{}", pr.repo, pr.number);
+    let session = match ctx.is_human() {
+        true => super::claim::owner(r, ctx.now, ClaimKind::Pr, url)?.map(|o| o.claim.session_id),
+        false => ctx.session_id.clone(),
+    };
+    let known = match session.as_deref() {
+        Some(s) => r.session(s)?.is_some(),
         None => false,
     };
-    let who = match (known, super::msg::me(r, ctx)?) {
-        (true, Some(m)) => super::msg::handle(r, &m)?,
-        _ => String::new(),
-    };
-    if who.trim().is_empty() {
+    let Some(session) = session.filter(|_| known) else {
         return Err(Error::refused(format!(
-            "loom can't tell which session asks to merge {label}, so it shows the owner nothing to confirm: run it \
-             from a session loom knows (`loom room who`)"
+            "loom can't tell which session would merge {full}, so it shows the owner nothing to confirm: hand it \
+             over from that session (`loom room who`)"
         )));
-    }
-    Ok(format!("Let {who} merge {label} when its checks pass"))
+    };
+    let member = match ctx.is_human() {
+        true => super::msg::Member { session: session.clone(), agent: None },
+        false => super::msg::me(r, ctx)?.unwrap_or(super::msg::Member { session: session.clone(), agent: None }),
+    };
+    let who = super::msg::handle(r, &member)?;
+    let id: String = session.chars().take(8).collect();
+    Ok((format!("Let {who} (session {id}) merge {full} when its checks pass"), session))
 }
 
-/// Records the owner's "merge it" for the PR at `url`: its agent merges it once ready, whatever new commits come.
-/// An agent's handover counts only with the owner's proof of `handover_prompt` (`proven`), recorded as his act; his
-/// words (`context`) go with it.
+/// Records the owner's "merge it" for the PR at `url`, bound to that PR and the session `handover_prompt` names: that
+/// session merges it once ready, whatever new commits come, and no other. An agent's handover counts only with the
+/// owner's proof of those words (`proven`), recorded as his act; his words (`context`) go with it.
 pub fn hand_over(
     tx: &mut dyn Tx,
     ctx: &Ctx,
@@ -115,10 +152,12 @@ pub fn hand_over(
         return Err(Error::refused(format!("{url} is {}: nothing to hand over", pr.state)));
     }
     refuse_others(ctx.cfg, &pr)?;
-    let owner = owner_proved(ctx, proven, &handover_prompt(&*tx, ctx, url)?)?;
-    let ev = owner.event(ty::PR_HANDED_OVER).work(pr.work_id.as_deref()).subject(url.to_string());
-    let data = json!({"context": context, "proof": proven.map(Proven::prompt)});
-    let recorded = emit(tx, &owner, ev.dedupe(format!("{}:{url}", ty::PR_HANDED_OVER)).data(data))?;
+    let (words, session) = handover_prompt(&*tx, ctx, &pr.url)?;
+    let owner = owner_proved(ctx, proven, &words)?;
+    let ev = owner.event(ty::PR_HANDED_OVER).work(pr.work_id.as_deref()).subject(pr.url.clone());
+    let data = json!({"context": context, "session": session, "proof": proven.map(Proven::prompt)});
+    let ev = ev.dedupe(format!("{}:{}:{session}", ty::PR_HANDED_OVER, pr.url)).data(data);
+    let recorded = emit(tx, &owner, ev)?;
     settle(tx, ctx, url)?;
     Ok(recorded)
 }
@@ -156,18 +195,43 @@ fn refuse_others(cfg: &Config, pr: &Pr) -> Result<()> {
     )))
 }
 
-/// The owner's yes to the look at `pr`: the look decision, answered by the owner himself or by an agent relaying
-/// his words with where he said them.
+/// The owner's yes to the look at `pr`: a look loom itself asked for exactly this PR (`look_of`), answered yes as
+/// his own answer (the board, a terminal, his typed prompt, or his confirmed proof), never copied or relayed.
 pub fn looked(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
-    let yes = |d: &Decision| {
-        let owners = d
-            .answer_from
-            .as_ref()
-            .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt));
+    for d in lines(r, &pr.url, LOOK, &[DecisionState::Answered, DecisionState::Done])? {
+        let owners = d.answer_from.as_ref().is_some_and(|f| {
+            !f.relayed && matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt)
+        });
         let approves = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
-        matches!(d.state, DecisionState::Answered | DecisionState::Done) && owners && approves
+        if owners && approves && look_of(r, &d)?.as_deref() == Some(pr.url.as_str()) {
+            return Ok(Some(d.id));
+        }
+    }
+    Ok(None)
+}
+
+/// The PR a look is for, from the fact loom recorded when it asked it; none for any other decision.
+fn look_of(r: &dyn Reader, d: &Decision) -> Result<Option<String>> {
+    let q = EventQuery {
+        decision_id: Some(d.id.clone()),
+        kinds: vec![ty::DECISION_ASKED.into()],
+        limit: Some(1),
+        ..Default::default()
     };
-    Ok(lines(r, &pr.url, LOOK, &[DecisionState::Answered, DecisionState::Done])?.into_iter().find(yes).map(|d| d.id))
+    let loom = super::overlap::service().id;
+    Ok(r.events(&q)?
+        .into_iter()
+        .next()
+        .filter(|e| e.actor_id == loom)
+        .and_then(|e| e.data.get(LOOK_FACT)?.as_str().map(str::to_string)))
+}
+
+/// A copied answer never stands in for the owner's look.
+pub fn refuse_copy(d: &Decision) -> Result<()> {
+    match is_look(d) {
+        true => Err(Error::refused(format!("{} is the owner's look: only his own answer counts, never a copy", d.id))),
+        false => Ok(()),
+    }
 }
 
 fn is_look(d: &Decision) -> bool {
@@ -181,8 +245,8 @@ pub fn look_needs_proof(ctx: &Ctx, d: &Decision, answer: &str) -> bool {
 
 /// loom's words for the owner's proof of his look, from the PR and the asking session.
 pub fn look_prompt(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<String> {
-    let url = super::gate::pr_of(&d.unblocks).ok_or_else(|| Error::usage(format!("{} names no PR", d.id)))?;
-    Ok(format!("It looks good: {}", handover_prompt(r, ctx, url)?))
+    let url = look_of(r, d)?.ok_or_else(|| Error::refused(format!("{} is no look loom asked for a PR", d.id)))?;
+    Ok(format!("It looks good: {}", handover_prompt(r, ctx, &url)?.0))
 }
 
 /// The owner's look, answered at an agent's command with his proof of `look_prompt`: recorded as his own answer.
@@ -236,7 +300,8 @@ fn lines(r: &dyn Reader, url: &str, what: &str, states: &[DecisionState]) -> Res
 
 /// Where `pr` stands for a merge by `merger`: ready once it is open and every merge check passes on its head. A
 /// check only the owner's look passes holds an agent's merge until he looked; the owner looks when he merges.
-pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger) -> Result<Readiness> {
+/// `ci_waived` is the owner's own choice to merge without green CI (his `--no-ci` or early merge), never an agent's.
+pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waived: bool) -> Result<Readiness> {
     let mut missing = Vec::new();
     match pr.state {
         PrState::Open => {}
@@ -258,7 +323,7 @@ pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger) -> Resul
     for c in checks {
         let holds = match c.mark {
             Mark::Pass => false,
-            Mark::Fail => true,
+            Mark::Fail => !(ci_waived && merger == Merger::Owner && c.kind == CheckKind::CiOnHead),
             Mark::Owner => merger == Merger::Agent,
         };
         if holds {
@@ -270,23 +335,61 @@ pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger) -> Resul
     Ok(Readiness { pr: pr.url.clone(), label, merger, ready: missing.is_empty(), missing, owner_look, council })
 }
 
-/// Before a merge of `pr` by the caller: refused for someone else's PR, for another live session's, and for an agent
-/// on a PR the owner merges; otherwise where it stands. `Ok(Err(why))` is a refusal no wait clears.
-pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr) -> Result<std::result::Result<Readiness, String>> {
+/// What a merge pins: the head and base it merges, and the owner's choice to merge without green CI.
+#[derive(Clone, Debug, Default)]
+pub struct Pin {
+    pub head: Option<String>,
+    pub base: Option<String>,
+    pub no_ci: bool,
+}
+
+/// Before a merge of `pr` by the caller, from one read: refused for someone else's PR, for an agent on a PR the owner
+/// merges or handed to another session, and for an agent merging without green CI; otherwise where it stands at
+/// exactly the head and base the merge pins (any other is missing). `Ok(Err(why))` is a refusal no wait clears.
+pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::result::Result<Readiness, String>> {
     if let Err(e) = refuse_others(ctx.cfg, pr) {
         return Ok(Err(e.message));
     }
-    let merger = merger(r, ctx.cfg, pr)?;
-    if !ctx.is_human() && merger == Merger::Owner {
+    let full = format!("{}#{}", pr.repo, pr.number);
+    if !ctx.is_human() && merger(r, ctx.cfg, pr)? == Merger::Owner {
         let label = super::proof::label(ctx.cfg, pr);
-        return Ok(Err(format!(
-            "the owner merges {label} ({AGENT_REPOS}): once ready it waits on Needs you as \"{READY}{label}\". If he \
-             said to merge it: `loom pr merge {label} --relayed --context \"<his words, where>\"`, which he confirms \
-             with his system check"
-        )));
+        match handed_to(r, &pr.url)? {
+            Some(s) if ctx.session_id.as_deref() == Some(s.as_str()) => {}
+            Some(s) => {
+                return Ok(Err(format!(
+                    "the owner handed {full} to another session ({s}): only it merges, unless he hands it to you"
+                )));
+            }
+            None => {
+                return Ok(Err(format!(
+                    "the owner merges {full} ({AGENT_REPOS}): once ready it waits on Needs you as \"{READY}{label}\". \
+                     If he said to merge it: `loom pr merge {label} --relayed --context \"<his words, where>\"`, which \
+                     he confirms with his system check"
+                )));
+            }
+        }
+    }
+    if pin.no_ci && !ctx.is_human() {
+        return Ok(Err(format!("an agent never merges {full} without green CI on its head; the owner may, himself")));
     }
     let as_merger = if ctx.is_human() { Merger::Owner } else { Merger::Agent };
-    Ok(Ok(readiness(r, ctx.cfg, pr, as_merger)?))
+    let mut ready = readiness(r, ctx.cfg, pr, as_merger, pin.no_ci)?;
+    let short = |s: Option<&str>| s.map(super::gate::short).unwrap_or("none").to_string();
+    if let Some(h) = pin.head.as_deref().filter(|h| !pr.head_sha.as_deref().is_some_and(|x| super::gate::same_sha(x, h))) {
+        ready.missing.push(format!(
+            "loom checked head {} but the merge pins {}: it merges only the head it checked",
+            short(pr.head_sha.as_deref()),
+            short(Some(h))
+        ));
+    }
+    if let Some(b) = pin.base.as_deref().filter(|b| pr.base.as_deref() != Some(*b)) {
+        ready.missing.push(format!(
+            "loom checked base {} but the merge pins {b}: it merges only into the base it checked",
+            pr.base.as_deref().unwrap_or("none")
+        ));
+    }
+    ready.ready = ready.missing.is_empty();
+    Ok(Ok(ready))
 }
 
 /// After a sync of the owner's PR or new evidence on its item: records its merge council, and keeps its one owner
@@ -300,8 +403,8 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
     if !matches!(pr.state, PrState::Open | PrState::Draft) {
         return Ok(());
     }
-    let merger = merger(&*tx, ctx.cfg, &pr)?;
-    let r = readiness(&*tx, ctx.cfg, &pr, merger)?;
+    let merger = line_merger(&*tx, ctx.cfg, &pr)?;
+    let r = readiness(&*tx, ctx.cfg, &pr, merger, false)?;
     if let Some(v) = &r.council {
         council::record(tx, ctx, &work, v)?;
     }
@@ -309,7 +412,7 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
     let open_ready = lines(&*tx, url, READY, &[DecisionState::Open])?;
     if merger == Merger::Owner && r.ready {
         if open_ready.is_empty() {
-            ask_line(tx, &loom, &pr, &work, ready_line(&pr, &r))?;
+            ask_line(tx, &loom, &pr, &work, ready_line(&pr, &r), json!({}))?;
         }
     } else {
         let why = match merger {
@@ -326,10 +429,12 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
         .council
         .as_ref()
         .is_some_and(|v| v.checks.iter().any(|c| c.kind == CheckKind::Owner && c.mark == Mark::Owner));
-    let asked =
-        !lines(&*tx, url, LOOK, &[DecisionState::Open, DecisionState::Answered, DecisionState::Done])?.is_empty();
+    let mut asked = false;
+    for d in lines(&*tx, url, LOOK, &[DecisionState::Open, DecisionState::Answered, DecisionState::Done])? {
+        asked |= look_of(&*tx, &d)?.as_deref() == Some(url);
+    }
     if merger == Merger::Agent && look_waits && others_pass && pr.state == PrState::Open && !asked {
-        ask_line(tx, &loom, &pr, &work, look_line(&pr, &r))?;
+        ask_line(tx, &loom, &pr, &work, look_line(&pr, &r), json!({LOOK_FACT: pr.url}))?;
     }
     Ok(())
 }
@@ -340,10 +445,20 @@ fn ready_line(pr: &Pr, r: &Readiness) -> DecisionAsk {
         true => format!("{LOOK_FIRST} on {}, then merge", pr.url),
         false => format!("Merge it ({})", pr.url),
     };
+    // GitHub merges a pinned head into the base as it is then: only its "Require branches to be up to date" rule
+    // refuses a base that moved after loom's last check.
+    let race = match (pr.detail.base_strict, pr.base.as_deref()) {
+        (Some(true), _) => String::new(),
+        (_, base) => format!(
+            ". {} doesn't require branches to be up to date: a push to it in the seconds before the merge lands \
+             untested beside this PR",
+            base.unwrap_or("its base")
+        ),
+    };
     DecisionAsk {
         kind: DecisionKind::Command,
         what: format!("{READY}{} ({title})", r.label),
-        ask: format!("{how}: `loom pr merge {}`", r.label),
+        ask: format!("{how}: `loom pr merge {}`{race}", r.label),
         unblocks: String::new(),
         options: Vec::new(),
         gate_for: None,
@@ -375,10 +490,11 @@ fn look_line(pr: &Pr, r: &Readiness) -> DecisionAsk {
     }
 }
 
-/// Opens one of loom's lines about `pr` on `work`, naming the PR at the end of its `unblocks` (`gate::pr_of`).
-fn ask_line(tx: &mut dyn Tx, loom: &Ctx, pr: &Pr, work: &str, ask: DecisionAsk) -> Result<()> {
+/// Opens one of loom's lines about `pr` on `work`, naming the PR at the end of its `unblocks` (`gate::pr_of`), with
+/// `extra` on its asked fact.
+fn ask_line(tx: &mut dyn Tx, loom: &Ctx, pr: &Pr, work: &str, ask: DecisionAsk, extra: serde_json::Value) -> Result<()> {
     let ask = DecisionAsk { unblocks: format!("{work} merge ({})", pr.url), work_id: Some(work.to_string()), ..ask };
-    super::decide::ask(tx, loom, &ask).map(|_| ())
+    super::decide::ask_with(tx, loom, &ask, extra).map(|_| ())
 }
 
 /// The PR merged or closed: its open lines go. A Ready line is done once the PR merged.
@@ -403,17 +519,32 @@ pub fn retire(tx: &mut dyn Tx, ctx: &Ctx, url: &str, merged: bool) -> Result<()>
     Ok(())
 }
 
-/// Drops every merge gate still open, as loom's own act: merges no longer ask the owner.
+/// The meta row set once every closed merge gate was also closed on the team hub.
+const HUB_GATES_CLOSED: &str = "merge.hub_gates_closed";
+
+/// Merges ask nobody: every merge gate still open is dropped, as loom's own act. Once, every merge gate already
+/// closed here is closed on the team hub too, where an older loom may have left it waiting on the owner; local
+/// decisions stay as they were.
 pub fn drop_old_gates(tx: &mut dyn Tx, ctx: &Ctx) -> Result<()> {
     let q = DecisionQuery { states: vec![DecisionState::Open], gate_for: Some(GateFor::Merge), ..Default::default() };
-    let gates = tx.decisions(&q)?;
-    if gates.is_empty() {
+    let open = tx.decisions(&q)?;
+    let hub_done = tx.meta(HUB_GATES_CLOSED)?.is_some();
+    if open.is_empty() && hub_done {
         return Ok(());
     }
     let loom = super::gate::loom_ctx(tx, ctx)?;
-    for d in gates {
+    for d in open {
         let ev = loom.event(ty::DECISION_DROPPED).decision(&d.id).work(d.work_id.as_deref());
         emit(tx, &loom, ev.data(json!({"reason": GATES_GONE})))?;
     }
-    Ok(())
+    if hub_done {
+        return Ok(());
+    }
+    let closed = vec![DecisionState::Answered, DecisionState::Done, DecisionState::Dropped];
+    let q = DecisionQuery { states: closed, gate_for: Some(GateFor::Merge), ..Default::default() };
+    for d in tx.decisions(&q)? {
+        let ev = loom.event(ty::HUB_GATE_CLOSED).decision(&d.id).work(d.work_id.as_deref());
+        emit(tx, &loom, ev.dedupe(format!("{}:{}", ty::HUB_GATE_CLOSED, d.id)).data(json!({"reason": GATES_GONE})))?;
+    }
+    tx.set_meta(HUB_GATES_CLOSED, "1")
 }

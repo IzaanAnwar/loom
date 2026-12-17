@@ -2,6 +2,8 @@
 //! result is recorded as a `council.checked` fact when it changes. A PR is ready to merge once every merge check that
 //! applies to it passes on its current head (`ops::merge`).
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::gate::{names_other_pr, same_sha, short};
@@ -133,14 +135,14 @@ fn repo_key(cfg: &Config, pr: &Pr) -> Option<String> {
     cfg.gh.resolve(&pr.repo).map(|(k, _)| k)
 }
 
-/// The files a check's paths and domains select, and whether the PR's list was cut short (then a path scope counts
-/// as matched: the unseen files could be anywhere).
+/// The files a check's paths and domains select, and whether the PR's list may hide a path: cut short, or with a
+/// renamed or copied file whose old path GitHub doesn't give (then a path scope counts as matched).
 fn scoped_files<'a>(cfg: &Config, c: &CheckConfig, pr: &'a Pr) -> (Vec<&'a String>, bool) {
     let mut globs: Vec<&String> = c.paths.iter().collect();
     for d in &c.domains {
         globs.extend(cfg.domain.get(d).map(|d| d.paths.iter()).into_iter().flatten());
     }
-    let cut = pr.detail.changed_files.is_some_and(|n| n as usize > pr.detail.files.len());
+    let cut = pr.detail.changed_files.is_some_and(|n| n as usize > pr.detail.files.len()) || pr.detail.renamed;
     let files = pr.detail.files.iter().filter(|f| globs.iter().any(|g| glob_match(g, f))).collect();
     (files, cut)
 }
@@ -165,12 +167,56 @@ pub fn applies(cfg: &Config, c: &CheckConfig, pr: &Pr, work: &Work) -> bool {
     c.types.is_empty() || c.types.contains(&work.kind)
 }
 
-/// Whether review evidence was recorded by someone other than a builder (four eyes): a reviewer, a session, a person.
-pub fn independent(r: &dyn Reader, e: &Evidence) -> Result<bool> {
-    Ok(match e.run_id.as_deref() {
-        Some(id) => r.run(id)?.is_none_or(|run| run.kind != RunKind::Builder),
-        None => true,
-    })
+/// Whether review evidence on `pr` was recorded by someone other than its builder: not a builder run, and not a
+/// session or subagent that committed to or pushed the PR's branch (`builders`). The owner's own (no session) is.
+fn independent(r: &dyn Reader, builders: &BTreeSet<String>, e: &Evidence) -> Result<bool> {
+    if e.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten().is_some_and(|run| run.kind == RunKind::Builder) {
+        return Ok(false);
+    }
+    let q = EventQuery {
+        kinds: vec![ty::EVIDENCE_ADDED.to_string()],
+        subject: Some(e.id.clone()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let recorded = r.events(&q)?.into_iter().next();
+    let (session, run) = match &recorded {
+        Some(ev) => (ev.session_id.as_deref(), ev.run_id.as_deref()),
+        None => (None, e.run_id.as_deref()),
+    };
+    Ok(identity(r, session, run)?.is_none_or(|who| !builders.contains(&who)))
+}
+
+/// Who acted: a subagent by its run, a session's own agent by its session; none for the owner's terminal or board.
+fn identity(r: &dyn Reader, session: Option<&str>, run: Option<&str>) -> Result<Option<String>> {
+    if let Some(run) = run.map(|id| r.run(id)).transpose()?.flatten().filter(|run| run.kind != RunKind::Session) {
+        return Ok(Some(format!("run:{}", run.id)));
+    }
+    Ok(session.map(|s| format!("session:{s}")))
+}
+
+/// Everyone who committed to or pushed the PR's branch, as `identity` names them.
+fn builders(r: &dyn Reader, pr: &Pr) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    let Some(branch) = pr.branch.as_deref() else { return Ok(out) };
+    let pushed_to = |e: &Event| {
+        let named = match e.kind.as_str() {
+            ty::GIT_PUSH => e.subject.as_deref(),
+            _ => e.data.get("branch").and_then(|b| b.as_str()),
+        };
+        named.is_some_and(|n| n.rsplit(':').next().unwrap_or(n).trim_start_matches("refs/heads/") == branch)
+    };
+    for w in pr.work_id.iter().chain(&pr.also_work) {
+        let q = EventQuery {
+            work_id: Some(w.clone()),
+            kinds: vec![ty::GIT_PUSH.to_string(), ty::GIT_COMMIT.to_string()],
+            ..Default::default()
+        };
+        for e in r.events(&q)?.iter().filter(|e| pushed_to(e)) {
+            out.extend(identity(r, e.session_id.as_deref(), e.run_id.as_deref())?);
+        }
+    }
+    Ok(out)
 }
 
 /// The PRs a review's ref names (URLs, `app#519`, `domains#847@0a653a08`), as loom resolves them.
@@ -215,6 +261,7 @@ pub fn review_on(
 ) -> Result<(bool, String, Option<String>)> {
     let Some(head) = head else { return Ok((false, "no synced head".into(), None)) };
     let seen = seen_heads(r, pr)?;
+    let builders = builders(r, pr)?;
     let clone = std::cell::OnceCell::new();
     let clone = || clone.get_or_init(|| crate::gh::heads::PrClone::open(&cfg.gh, pr)).as_ref();
     let mut about: Vec<(&Evidence, Vec<String>)> = Vec::new();
@@ -252,7 +299,7 @@ pub fn review_on(
     };
     Ok(match found {
         Some((e, c)) if !e.ok => (false, format!("the review of {} failed", at(c)), Some(e.id.clone())),
-        Some((e, c)) if !independent(r, e)? => {
+        Some((e, c)) if !independent(r, &builders, e)? => {
             (false, format!("the review of {} was recorded by its builder", at(c)), Some(e.id.clone()))
         }
         Some((e, c)) => (true, format!("reviewed at {} by {}", at(c), e.created_by), Some(e.id.clone())),
@@ -267,7 +314,7 @@ pub fn ci_on(pr: &Pr) -> (bool, String) {
     let at = pr.head_sha.as_deref().map(short).unwrap_or("its head");
     match pr.ci {
         CiState::Success => (true, format!("checks green on {at}")),
-        CiState::None => (true, "no checks run on this repo".into()),
+        CiState::None => (false, format!("no checks ran on {at}")),
         CiState::Pending => (false, format!("checks still running on {at}")),
         CiState::Failure => (false, format!("checks failed on {at}")),
     }
@@ -539,12 +586,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::CiOnHead => {
-                let (ok, why) = match (ci_on(pr), super::skip_ci::approved_for(r, pr)?) {
-                    ((false, why), Some(d)) => {
-                        (true, format!("{why}; the owner chose to merge before CI finishes ({d})"))
-                    }
-                    (ci, _) => ci,
-                };
+                let (ok, why) = ci_on(pr);
                 (ok, why, Some(format!("{}/checks", pr.url)))
             }
             CheckKind::EvidenceFlag => {

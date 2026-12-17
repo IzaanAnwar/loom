@@ -9,6 +9,7 @@ const OPEN_LIMIT: u32 = 100;
 const DONE_LIMIT: u32 = 30;
 const PR_FIELDS: &str =
     "number title url state isDraft createdAt updatedAt mergedAt closedAt body headRefName headRefOid baseRefName
+    baseRef { branchProtectionRule { requiresStrictStatusChecks } }
     author { login __typename } mergeCommit { oid } reviewDecision mergeable mergeStateStatus
     closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
     reviews(first: 50) { nodes { id state submittedAt author { login } } }
@@ -17,7 +18,7 @@ const PR_FIELDS: &str =
       ... on StatusContext { context state createdAt targetUrl } } } } } } }
     recent: commits(last: 10) { totalCount nodes { commit { oid messageHeadline committedDate
       author { name user { login } } } } }
-    changedFiles files(first: 100) { nodes { path } }";
+    changedFiles files(first: 100) { nodes { path changeType } }";
 
 const OPEN_FIELDS: &str = "reviewRequests(first: 20) { nodes { requestedReviewer {
       ... on User { login } ... on Team { slug } ... on Bot { login } } } }";
@@ -84,7 +85,8 @@ mod tests {
         let since: Ts = "2026-11-03T10:00:00.250Z".parse().unwrap();
         let q = repos_query(&c, since).unwrap();
         assert!(q.contains("repository { nameWithOwner }"), "{q}");
-        assert!(q.contains("files(first: 100) { nodes { path } }"));
+        assert!(q.contains("files(first: 100) { nodes { path changeType } }"));
+        assert!(q.contains("baseRef { branchProtectionRule { requiresStrictStatusChecks } }"));
         assert!(q.contains("\"is:pr is:open sort:updated-desc repo:acme/acme-app repo:acme/acme-cert-manager\""));
         assert!(q.contains("is:pr is:closed sort:updated-desc updated:>=2026-11-03T10:00:00Z repo:"));
         c.repos.insert("loom".into(), "otherowner/loom".into());

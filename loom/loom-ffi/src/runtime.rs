@@ -408,16 +408,18 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     let (value, native) = app.read(|r, ctx| {
         require_owner(ctx)?;
-        Ok((settings::normalized(&args.key, &args.value)?, ask_native(r)?))
+        Ok((settings::stored_form(ctx.cfg, &args.key, &args.value)?, ask_native(r)?))
     })?;
+    let prompt = proven::setting_prompt(&args.key, &value)
+        .ok_or_else(|| Error::refused("this setting value is too long to confirm in the desktop dialog"))?;
     if native {
-        let prompt = proven::setting_prompt(&args.key, &value)
-            .ok_or_else(|| Error::refused("this setting value is too long to confirm in the desktop dialog"))?;
         loom::owner::confirm_action(&prompt)?;
     }
+    // Only words the owner was shown count as shown: who merges never changes without its dialog.
+    let shown = native.then_some(prompt);
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
-        settings::set(tx, ctx, &args.key, Some(&value), None)
+        settings::set_shown(tx, ctx, &args.key, Some(&value), None, shown.as_deref())
     })
 }
 

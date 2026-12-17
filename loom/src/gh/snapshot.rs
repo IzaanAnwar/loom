@@ -142,6 +142,11 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         author_login: login.clone(),
         files,
         changed_files: n.changed_files,
+        renamed: n
+            .files
+            .as_ref()
+            .is_some_and(|f| f.iter().any(|p| matches!(p.change_type.as_deref(), Some("RENAMED" | "COPIED")))),
+        base_strict: n.base_ref.as_ref().map(|b| b.branch_protection_rule.as_ref().is_some_and(|r| r.requires_strict_status_checks)),
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
         unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())

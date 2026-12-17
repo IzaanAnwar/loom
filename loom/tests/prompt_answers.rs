@@ -154,15 +154,6 @@ fn pr(work: &str, head: &str, ci: CiState) -> Pr {
     p
 }
 
-/// A PR at `head` whose checks `failed` failed.
-fn failed_pr(work: &str, head: &str, failed: &[&str]) -> Pr {
-    let mut p = pr(work, head, CiState::Failure);
-    p.checks = serde_json::Value::Array(
-        failed.iter().map(|n| serde_json::json!({"name": n, "status": "completed", "conclusion": "failure"})).collect(),
-    );
-    p
-}
-
 fn skip_env(name: &str) -> (Env, String, String) {
     let mut env = Env::new(name);
     env.start_session("s1");
@@ -184,18 +175,18 @@ fn merge_before_ci_needs_the_owners_own_merge_now_for_that_head() {
     assert!(d.what.contains("acme-app#77 (feat: reminders)") && d.what.contains("still running: build"), "{}", d.what);
 
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Merge now"));
-    let p = pr(&w, "abc1234def", CiState::Pending);
-    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &p)), Some(id.clone()));
-    let moved = pr(&w, "fff9999aaa", CiState::Pending);
-    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &moved)), None, "only for that head");
+    let now = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
+    assert!(now.approved && now.decision == id);
+    let moved = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "fff9999aaa", &pending, &[]));
+    assert!(!moved.approved && moved.decision != id, "only for that head");
 
-    // The council's CI check takes the owner's call for that head.
+    // The early merge never makes the PR ready: the council's CI check still waits for green CI.
+    let p = pr(&w, "abc1234def", CiState::Pending);
     let cfg = env.cfg.clone();
     let work = env.state(&w);
     let v = env.db_read(|r| ops::council::evaluate(r, &cfg, &p, &work, ops::council::When::Merge));
-    if let Some(ci) = v.checks.iter().find(|c| c.kind == ops::council::CheckKind::CiOnHead) {
-        assert_eq!(ci.mark, ops::council::Mark::Pass, "{}", ci.why);
-    }
+    let ci = v.checks.iter().find(|c| c.kind == ops::council::CheckKind::CiOnHead).expect("CI is always checked");
+    assert_eq!(ci.mark, ops::council::Mark::Fail, "{}", ci.why);
 
     let e = env.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
     let e = e.expect("recorded");
@@ -204,24 +195,11 @@ fn merge_before_ci_needs_the_owners_own_merge_now_for_that_head() {
     assert!(twice.is_none(), "recorded once");
 }
 
-/// Naming one failed check never covers another that fails too.
-#[test]
-fn only_the_failed_checks_the_question_named_are_merged_over() {
-    let (mut env, w, id) = skip_env("prompt-skip-ci-failed");
-    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Merge now"));
-    let named = failed_pr(&w, "abc1234def", &["lint"]);
-    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &named)), Some(id.clone()));
-    let more = failed_pr(&w, "abc1234def", &["lint", "e2e"]);
-    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &more)), None, "e2e was never named");
-    let unread = pr(&w, "abc1234def", CiState::Failure);
-    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &unread)), None, "failing checks unknown: no cover");
-}
-
 /// Only the owner answers the question, on the board or in a terminal; an agent's answer and the
 /// owner's typing are refused, and "Wait for CI" refuses the early merge.
 #[test]
 fn an_agent_or_a_typed_answer_never_answers_the_merge_before_ci_question() {
-    let (mut env, w, id) = skip_env("prompt-skip-ci-agent");
+    let (mut env, _, id) = skip_env("prompt-skip-ci-agent");
     let how = ops::decide::How { relayed: true, context: Some("the owner said wait".into()), head: None };
     let r =
         env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &id, "Wait for CI", &how));
@@ -232,8 +210,6 @@ fn an_agent_or_a_typed_answer_never_answers_the_merge_before_ci_question() {
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Wait for CI"));
     let s = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &[], &[]));
     assert!(s.wait && !s.approved);
-    let p = pr(&w, "abc1234def", CiState::Pending);
-    assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &p)), None);
 }
 
 /// A gate is never passed by typing.
