@@ -617,6 +617,7 @@ fn todays_copies_are_linked_and_different_questions_still_open() {
                 options: r.options.clone(),
                 work: r.work.clone(),
                 distinct_from: vec![],
+                follows: vec![],
             };
             let found = env.try_as(&who, Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &new)).unwrap();
             assert!(
@@ -645,6 +646,7 @@ fn todays_copies_are_linked_and_different_questions_still_open() {
             options: r.options.clone(),
             work: r.work.clone(),
             distinct_from: vec![],
+            follows: vec![],
         };
         let verdict = env
             .try_as(&who, Source::Hook, |tx, ctx| {
@@ -751,6 +753,7 @@ fn another_scope_is_another_question_and_never_takes_its_answer() {
         options: vec!["Approve".into(), "Hold".into()],
         work: Some(w13.clone()),
         distinct_from: vec![],
+        follows: vec![],
     };
     let found = env.try_as(&session("s2"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &on_13)).unwrap();
     assert!(found.is_none(), "the same words on {w13} are not {w12}'s question: {:?}", found.map(|m| m.decision.id));
@@ -786,6 +789,7 @@ fn a_true_repeat_outranks_a_named_reference() {
         options: vec!["Approve".into(), "Hold".into()],
         work: Some(w.clone()),
         distinct_from: vec![],
+        follows: vec![],
     };
     let found = env.try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &again)).unwrap();
     let found = found.expect("a match");
@@ -846,6 +850,7 @@ fn the_answered_decisions_compared_are_bounded() {
         options: vec!["Yes".into(), "No".into()],
         work: None,
         distinct_from: vec![],
+        follows: vec![],
     };
     let found = env.try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &again)).unwrap();
     assert!(found.is_none(), "the oldest answer is past the bound");
@@ -1008,10 +1013,26 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
         CliAsked::New(d) => panic!("{} was asked though D-n matched", d.id),
     }
     let extra = AskContext { distinct_from: vec![decision.clone()], ..extra };
-    assert!(matches!(
-        env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra)),
-        CliAsked::New(_)
-    ));
+    let CliAsked::New(dropped) = env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra))
+    else {
+        panic!("asked")
+    };
+
+    // A follow-up (`--follows`) on the same item with the same options is a question of its own; the followed
+    // question asked again unchanged is still a repeat.
+    let follow = AskContext { distinct_from: vec![dropped.id.clone()], follows: vec![decision.clone()], ..extra };
+    let clarify = DecisionAsk { ask: "Drop the old table before the plan's second step?".into(), ..input.clone() };
+    let CliAsked::New(clarified) =
+        env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &clarify, &follow))
+    else {
+        panic!("a follow-up of {decision} is its own question")
+    };
+    let follow = AskContext { distinct_from: vec![dropped.id, clarified.id], ..follow };
+    let again = DecisionAsk { ask: format!("{w}: Approve the plan?"), ..input };
+    match env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &again, &follow)) {
+        CliAsked::Existing(d, _) | CliAsked::Refused(d, _) => assert_eq!(d.id, decision, "the unchanged repeat"),
+        CliAsked::New(d) => panic!("{} was asked though it repeats {decision}", d.id),
+    }
 }
 
 /// Final review F2: sessions that waited on a decision hear when it is dropped or its answer changes, not only when
@@ -1209,6 +1230,7 @@ fn an_alike_refusal_names_every_match_so_one_retry_is_enough() {
         options: opts.iter().map(|o| o.to_string()).collect(),
         work: None,
         distinct_from: distinct,
+        follows: vec![],
     };
     let found =
         env.try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &new(&second, vec![]))).unwrap();
