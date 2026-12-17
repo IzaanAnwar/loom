@@ -55,6 +55,7 @@ pub enum HookCmd {
     PreRead,
     PreAgent,
     PreAsk,
+    PreHandback,
     PostTool,
     SubagentStart,
     SubagentStop,
@@ -110,6 +111,7 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
         HookCmd::PreRead => pre_read(app, &input),
         HookCmd::PreAgent => pre_agent(app, &input),
         HookCmd::PreAsk => pre_ask(app, &input),
+        HookCmd::PreHandback => pre_handback(app, &input),
         HookCmd::PostTool => post_tool(app, &input),
         HookCmd::SubagentStart => subagent_start(app, &input),
         HookCmd::SubagentStop => subagent_stop(app, &input),
@@ -155,6 +157,7 @@ fn hook_name(cmd: &HookCmd) -> &'static str {
         HookCmd::PreRead => "pre-read",
         HookCmd::PreAgent => "pre-agent",
         HookCmd::PreAsk => "pre-ask",
+        HookCmd::PreHandback => "pre-handback",
         HookCmd::PostTool => "post-tool",
         HookCmd::SubagentStart => "subagent-start",
         HookCmd::SubagentStop => "subagent-stop",
@@ -824,7 +827,19 @@ fn brief_start(path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// A run's topic: its headline, led by its item when the headline doesn't name it.
+/// PreToolUse for SubagentHandback (CER-856): a hand-back whose report says the tests pass, with no passing test run
+/// loom recorded after the run's last edit, is refused once per run with what is missing; the next hand-back goes
+/// through, and SubagentStop records the claim as unproven if it still is.
+fn pre_handback(app: &mut App, input: &Input) -> Result<Out> {
+    let Some(agent) = input.agent_id.as_deref() else { return Ok(silent()) };
+    let report = input.tool_input.get("message").and_then(Value::as_str).unwrap_or_default();
+    let reason = app.write(Source::Hook, |tx, _| {
+        let Some(run) = tx.run_by_agent(agent)? else { return Ok(None) };
+        ops::claim_check::gate(tx, &run.id, report)
+    })?;
+    Ok(reason.map_or_else(silent, refuse_tool))
+}
+
 /// PreToolUse for AskUserQuestion (v3, the owner cockpit): each question becomes a loom decision, or joins the same
 /// question another session asked. One a rule or an earlier answer covers is answered without the pop-up; while the
 /// owner is away the call waits up to `cockpit.hold` for an answer on the Now page, then pops up as usual.
@@ -939,6 +954,7 @@ fn keyed_as_asked(input: &Input, at: &[usize], answers: Vec<String>) -> serde_js
     at.iter().zip(answers).filter_map(|(&i, a)| Some((raw(i)?.to_string(), Value::String(a)))).collect()
 }
 
+/// A run's topic: its headline, led by its item when the headline doesn't name it.
 fn topic_text(work: Option<&str>, headline: &str) -> String {
     match work {
         Some(w) if !headline.to_lowercase().contains(&w.to_lowercase()) => format!("{w}: {headline}"),
@@ -1262,6 +1278,21 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             tx.set_meta(crate::gh::pipeline::REQUESTED_KEY, &ctx.now.to_string())?;
         }
         sync_due = crate::gh::pipeline::claim_for_hook(tx, ctx)?;
+        // The job's test run goes to the run and item that launched it, whoever read it back.
+        if let Some(ended) = facts.iter().find(|f| f.kind == ty::JOB_ENDED)
+            && let Some((test, started)) = job_test(&*tx, ctx.session_id.as_deref(), ended)?
+        {
+            let mut ev = ctx
+                .event(test.kind)
+                .run(started.run_id.as_deref())
+                .work(started.work_id.as_deref())
+                .subject(test.subject)
+                .data(test.data);
+            if let Some(o) = test.outcome {
+                ev = ev.outcome(o);
+            }
+            ops::emit(tx, ctx, ev.dedupe(format!("{}:job:{}", ty::TEST_RAN, started.seq)))?;
+        }
         if ctx.session_id.is_some() {
             for (kind, target) in &claims {
                 ops::claim::claim(tx, ctx, *kind, target, ClaimHow::Auto, None)?;
@@ -1370,6 +1401,27 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
     Ok(text::mid_turn(shown, more))
 }
 
+/// The test run a background test job's read-back proves, with the `job.started` it came from: that event in this
+/// session marked it a test. It is recorded once per job by its own dedupe key (`test.ran:job:<seq>`), not by the
+/// job's lifecycle, so a read that proved nothing (an exit with no code) leaves a later one that shows exit 0 to
+/// count (review of #9 round 2, S7). The run counts from its launch (`launched`), so an edit made while it ran is
+/// never covered by it.
+fn job_test(r: &dyn Reader, session: Option<&str>, ended: &tools::Fact) -> Result<Option<(tools::Fact, Event)>> {
+    let q = |kind: &str| EventQuery {
+        kinds: vec![kind.to_string()],
+        subject: Some(ended.subject.clone()),
+        session_id: session.map(str::to_string),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    let Some(started) = r.events(&q(ty::JOB_STARTED))?.into_iter().next() else { return Ok(None) };
+    Ok(tools::job_test_ran(&started.data, ended).map(|mut test| {
+        test.data["launched"] = json!(started.seq);
+        (test, started)
+    }))
+}
+
 fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::Fact>, input: &Input) -> Result<()> {
     for (n, f) in facts.into_iter().enumerate() {
         let mut ev = ctx.event(f.kind).work(work).subject(f.subject).data(f.data);
@@ -1463,6 +1515,20 @@ fn clip(s: &str, max: usize) -> &str {
 
 fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.as_deref() else { return Ok(silent()) };
+    // CER-856: a final report given as plain text (no hand-back, which pre-handback gates) that says the tests pass
+    // with no passing run after the last edit keeps the subagent going once, to run them.
+    if !input.stop_hook_active {
+        let seen = Report::read(input, agent);
+        if seen.is_final && !seen.handback {
+            let reason = app.write(Source::Hook, |tx, _| {
+                let Some(run) = tx.run_by_agent(agent)? else { return Ok(None) };
+                ops::claim_check::gate(tx, &run.id, &seen.text)
+            })?;
+            if let Some(r) = reason {
+                return Ok(reply(json!({"decision": "block", "reason": r})));
+            }
+        }
+    }
     let summary = input.last_assistant_message.as_deref().map(|m| mask_command(clip(m, MAX_SUMMARY)));
     let run_id = app.write(Source::Hook, |tx, ctx| {
         let run = tx.run_by_agent(agent)?;
@@ -1482,15 +1548,9 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
 /// doesn't, the parent hears it in the room. The member's rules window ends with it. Only the final hand-back is
 /// checked, and only against the rules files that apply to the files in its diff (26 Nov).
 fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str) {
-    let transcript = input
-        .agent_transcript_path
-        .clone()
-        .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
-    let handback = transcript.as_deref().and_then(system::last_handback);
-    let final_report = rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
-    let report = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
+    let Report { text: report, is_final, .. } = Report::read(input, agent);
     // A builder that ends a turn with a progress note isn't done: its window and its check wait for the hand-back.
-    if !final_report {
+    if !is_final {
         return;
     }
     let scope = match app.read(|r, _| Ok(r.run(run)?.is_some_and(|r| r.kind == RunKind::Builder))) {
@@ -1517,6 +1577,30 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
     });
     if let Err(e) = done {
         eprintln!("loom hook: report check: {}", e.message);
+    }
+}
+
+/// A stopping subagent's report: its last SubagentHandback message in its transcript, else its last message.
+struct Report {
+    text: String,
+    /// It came from a hand-back.
+    handback: bool,
+    /// A hand-back, or a message with an "Owner needed" section: the final report, not a progress note.
+    is_final: bool,
+}
+
+impl Report {
+    fn read(input: &Input, agent: &str) -> Report {
+        let transcript = input
+            .agent_transcript_path
+            .clone()
+            .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
+        let handback = transcript.as_deref().and_then(system::last_handback);
+        let last = input.last_assistant_message.as_deref().unwrap_or("");
+        let is_final = rules::is_final_report(handback.is_some(), last);
+        let from_handback = handback.is_some();
+        let text = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
+        Report { text, handback: from_handback, is_final }
     }
 }
 

@@ -2,6 +2,9 @@
 //! loom recorded for that run; with none passing after its last edit, the claim is recorded as "claimed, not proven"
 //! (`claim.unproven`), and the item's card says so. A change that deletes assertions or skips tests in a test file is
 //! flagged (`tests.weakened`) when it is committed.
+//!
+//! CER-856: the claim needs its proof before the hand-back. A subagent whose report says the tests pass with no
+//! passing run after its last edit is sent back once to run them (`unproven`, read by the hand-back hooks).
 
 use serde_json::json;
 
@@ -37,9 +40,8 @@ pub fn test_claims(report: &str) -> Vec<String> {
     out
 }
 
-/// Review PR #106 r1 A-S10: whether test runs pass now: at least one, and the newest run of each command (its subject)
-/// passed. A failing run after a pass of the same tests means they don't pass.
-fn pass_now(runs: &[Event]) -> bool {
+/// The newest run of each command (its subject) among `runs`.
+fn newest_per_command(runs: &[Event]) -> Vec<&Event> {
     let mut newest: std::collections::BTreeMap<Option<&str>, &Event> = std::collections::BTreeMap::new();
     for e in runs {
         let slot = newest.entry(e.subject.as_deref()).or_insert(e);
@@ -47,7 +49,14 @@ fn pass_now(runs: &[Event]) -> bool {
             *slot = e;
         }
     }
-    !newest.is_empty() && newest.values().all(|e| e.outcome.as_deref() != Some("fail"))
+    newest.into_values().collect()
+}
+
+/// Whether test runs pass now: at least one, and the newest run of each command passed. A failing run after a pass
+/// of the same tests means they don't pass.
+fn pass_now(runs: &[Event]) -> bool {
+    let newest = newest_per_command(runs);
+    !newest.is_empty() && newest.iter().all(|e| e.outcome.as_deref() != Some("fail"))
 }
 
 /// Folders whose files are notes, reports and logs, never what the tests test: temporary folders (a session's
@@ -88,9 +97,14 @@ fn one_spelling(path: &str) -> String {
     text
 }
 
-/// Whether the run's tests pass after its last edit to source (a commit, or a file outside temporary folders), as
-/// loom recorded them: the newest run of each command since the edit passed.
-pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
+/// The run's last edit to source (a commit, or a file outside temporary folders) and the test runs that started
+/// after it: a background run counts from its launch (`launched`), not from when it was read back.
+struct Proof {
+    last_edit: Option<Event>,
+    runs: Vec<Event>,
+}
+
+fn proof(r: &dyn Reader, run_id: &str) -> Result<Proof> {
     let edits = EventQuery {
         run_id: Some(run_id.to_string()),
         kinds: vec![ty::FILE_CHANGED.into(), ty::GIT_COMMIT.into()],
@@ -98,15 +112,76 @@ pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
         ..Default::default()
     };
     let checkout = r.run(run_id)?.and_then(|run| run.cwd);
-    let last_edit =
-        r.events(&edits)?.into_iter().find(|e| is_source_edit(e, checkout.as_deref())).map(|e| e.seq).unwrap_or(0);
-    let after = r.events(&EventQuery {
-        run_id: Some(run_id.to_string()),
-        kinds: vec![ty::TEST_RAN.into()],
-        after_seq: Some(last_edit),
-        ..Default::default()
-    })?;
-    Ok(pass_now(&after))
+    let last_edit = r.events(&edits)?.into_iter().find(|e| is_source_edit(e, checkout.as_deref()));
+    let since = last_edit.as_ref().map_or(0, |e| e.seq);
+    let runs = r
+        .events(&EventQuery {
+            run_id: Some(run_id.to_string()),
+            kinds: vec![ty::TEST_RAN.into()],
+            after_seq: Some(since),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter(|e| e.data.get("launched").and_then(serde_json::Value::as_i64).is_none_or(|at| at > since))
+        .collect();
+    Ok(Proof { last_edit, runs })
+}
+
+/// Whether the run's tests pass after its last edit to source, as loom recorded them: the newest run of each command
+/// started since the edit passed.
+pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
+    Ok(pass_now(&proof(r, run_id)?.runs))
+}
+
+/// Why a hand-back can't say its tests pass yet: the run's last edit, and its newest test runs since then. The
+/// report's own words are not repeated. None when the report claims nothing about tests, or loom recorded a passing
+/// run after the last edit.
+pub fn unproven(r: &dyn Reader, run_id: &str, report: &str) -> Result<Option<String>> {
+    if test_claims(report).is_empty() {
+        return Ok(None);
+    }
+    let Proof { last_edit, runs } = proof(r, run_id)?;
+    if pass_now(&runs) {
+        return Ok(None);
+    }
+    let edit = match &last_edit {
+        Some(e) if e.kind == ty::GIT_COMMIT => format!("your last commit, {}", e.subject.as_deref().unwrap_or("")),
+        Some(e) => format!("your last edit, {}", e.subject.as_deref().unwrap_or("")),
+        None => "the start of this run".to_string(),
+    };
+    let failing: Vec<&str> = newest_per_command(&runs)
+        .into_iter()
+        .filter(|e| e.outcome.as_deref() == Some("fail"))
+        .filter_map(|e| e.subject.as_deref())
+        .collect();
+    let seen = if failing.is_empty() {
+        format!("loom recorded no test run after {edit}")
+    } else {
+        format!("since {edit}, the newest run of `{}` failed", failing.join("`, `"))
+    };
+    Ok(Some(format!(
+        "loom: your report says the tests pass, but {seen}. Run the tests now, in the foreground or read back to the \
+         end (cargo test, go test, pnpm test, swift test, dotnet test), then hand back \
+         again; or say which tests you did not run. loom asks this once per run."
+    )))
+}
+
+/// The meta key that marks a run as sent back once for an unproven test claim.
+fn gate_key(run_id: &str) -> String {
+    format!("claim.gate.{run_id}")
+}
+
+/// The hand-back gate: the refusal text for a report whose test claim has no passing run after the run's last edit,
+/// once per run. The first unproven hand-back is refused and marked; any later one goes through, and `check_report`
+/// records the claim as unproven if it still is. None lets the hand-back go through.
+pub fn gate(tx: &mut dyn Tx, run_id: &str, report: &str) -> Result<Option<String>> {
+    let key = gate_key(run_id);
+    if tx.meta(&key)?.is_some() {
+        return Ok(None);
+    }
+    let Some(reason) = unproven(&*tx, run_id, report)? else { return Ok(None) };
+    tx.set_meta(&key, "asked")?;
+    Ok(Some(reason))
 }
 
 /// Checks a run's final report: each test claim without a passing test run behind it is recorded on the run's item.

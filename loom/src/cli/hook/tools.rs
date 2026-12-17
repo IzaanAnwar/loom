@@ -30,6 +30,21 @@ const TEST_PATTERNS: &[&str] = &[
     "make test",
     "make e2e",
     "claude plugin test",
+    "swift test",
+    "dotnet test",
+    "xcodebuild test",
+    "deno test",
+    "ctest",
+    "rspec",
+    "bundle exec rspec",
+    "mix test",
+    "npm run test",
+    "pnpm run test",
+    "yarn run test",
+    "bun run test",
+    "python -m pytest",
+    "python3 -m pytest",
+    "uv run pytest",
 ];
 const FILE_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
@@ -99,6 +114,7 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
     let text = |k: &str| call.response.get(k).and_then(Value::as_str).unwrap_or("");
     let output = format!("{}\n{}\n{}", text("stdout"), text("stderr"), call.failure.unwrap_or(""));
     let simples = shell::expand(command);
+    let first = out.len();
     match call.cwd {
         Some(cwd) => {
             let walked = super::coord::walk(&simples, cwd);
@@ -115,15 +131,57 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
             }
         }
     }
-    if ok {
-        let id = ["backgroundTaskId", "shellId", "bash_id", "task_id"]
-            .iter()
-            .find_map(|k| call.response.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()));
-        if let Some(id) = id {
-            out.push(Fact::new(ty::JOB_STARTED, id, json!({"command": clip(masked)})).outcome(true));
+    let id = ["backgroundTaskId", "shellId", "bash_id", "task_id"]
+        .iter()
+        .find_map(|k| call.response.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()));
+    // CER-856: a test command sent to the background has only started: it passes or fails when it is read back
+    // finished (`job_test_ran`), never at its launch.
+    let background = id.is_some() || call.input.get("run_in_background").and_then(Value::as_bool) == Some(true);
+    let mut test = false;
+    if background {
+        let before = out.len();
+        let mut i = first;
+        while i < out.len() {
+            if out[i].kind == ty::TEST_RAN {
+                out.remove(i);
+            } else {
+                i += 1;
+            }
         }
+        test = out.len() < before;
+    }
+    if ok && let Some(id) = id {
+        let mut data = json!({"command": clip(masked)});
+        if test {
+            data["test"] = json!(true);
+        }
+        out.push(Fact::new(ty::JOB_STARTED, id, data).outcome(true));
     }
     out
+}
+
+/// A background test command read back finished (`started` its `job.started` fact's data, `ended` the `job.ended`
+/// fact of the read): its test run, with the job's command and the outcome the read reported. None when the job ran
+/// no tests, was stopped before it ended, or exited with no exit code.
+pub fn job_test_ran(started: &Value, ended: &Fact) -> Option<Fact> {
+    if ended.kind != ty::JOB_ENDED {
+        return None;
+    }
+    let command = started.get("command").and_then(Value::as_str)?;
+    let how = ended.data.get("how").and_then(Value::as_str).unwrap_or_default();
+    let exit = ended.data.get("exit").and_then(Value::as_i64);
+    let ok = match (how, exit) {
+        ("completed", e) => e.is_none_or(|e| e == 0),
+        ("exited", Some(e)) => e == 0,
+        ("failed", _) => false,
+        _ => return None,
+    };
+    if started.get("test").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let words = shell::expand(command).into_iter().next().map(|s| s.words).unwrap_or_default();
+    let program = shell::split_program(&words).map(|(p, _)| p.to_string());
+    Some(Fact::new(ty::TEST_RAN, command, json!({"program": program, "job": ended.subject})).outcome(ok))
 }
 
 /// A skill invoked, or an instruction file (AGENTS.md, CLAUDE.md, a SKILL.md, MEMORY.md) read: what the session had
@@ -165,7 +223,10 @@ fn job_fact(call: &Call) -> Option<Fact> {
                 .contains(&status)
                 .then(|| id_in(call.input))
                 .flatten()
-                .map(|id| Fact::new(ty::JOB_ENDED, id, json!({"how": status})).outcome(true))
+                .map(|id| {
+                    let exit = ["exitCode", "exit_code"].iter().find_map(|k| task.get(*k).and_then(Value::as_i64));
+                    Fact::new(ty::JOB_ENDED, id, json!({"how": status, "exit": exit})).outcome(true)
+                })
         }
         _ => None,
     }
@@ -418,5 +479,74 @@ mod tests {
         let out = "To github.com:o/r.git\n   1a2b3c4..5d6e7f8  cer-1-x -> cer-1-x\n * [new branch]      cer-2 -> cer-2\n \
                    + 1a2b...3c4d main -> main (forced update)\nuser -> password\n";
         assert_eq!(pushed_refs(out), ["cer-1-x", "cer-2", "main"]);
+    }
+
+    fn call(tool: &str, input: Value, response: Value) -> Vec<Fact> {
+        let cfg = Config::parse(TEST_CONFIG, "test").unwrap();
+        facts(&cfg, &Call { tool, input: &input, response: &response, failure: None, cwd: Some("/repo") })
+    }
+
+    /// CER-856: a test command sent to the background is no passing run at its launch; its read-back is.
+    #[test]
+    fn a_background_test_run_passes_or_fails_when_it_is_read_back_finished() {
+        let launched = call(
+            "Bash",
+            json!({"command": "cargo test -p loom", "run_in_background": true}),
+            json!({"backgroundTaskId": "b7x"}),
+        );
+        assert_eq!(kinds(&launched), ["tool.bash", "job.started"], "no test.ran at the launch");
+        assert_eq!(launched[1].data["test"], json!(true));
+        assert_eq!(launched[1].data["command"], json!("cargo test -p loom"));
+        let quiet =
+            call("Bash", json!({"command": "sleep 60", "run_in_background": true}), json!({"backgroundTaskId": "b8"}));
+        assert_eq!(quiet[1].data.get("test"), None, "a job that runs no tests is not marked");
+        let no_id = call("Bash", json!({"command": "cargo test", "run_in_background": true}), json!({}));
+        assert_eq!(kinds(&no_id), ["tool.bash"], "backgrounded without an id: still no run");
+
+        let read = |task: Value| call("TaskOutput", json!({"task_id": "b7x"}), json!({"task": task}));
+        let done = read(json!({"status": "completed", "exitCode": 0}));
+        let ran = job_test_ran(&launched[1].data, &done[0]).expect("a finished test job is a run");
+        assert_eq!((ran.kind, ran.subject.as_str(), ran.outcome), ("test.ran", "cargo test -p loom", Some("ok")));
+        assert_eq!(ran.data["job"], json!("b7x"));
+        let failed = read(json!({"status": "failed", "exitCode": 101}));
+        assert_eq!(job_test_ran(&launched[1].data, &failed[0]).unwrap().outcome, Some("fail"));
+        let nonzero = read(json!({"status": "completed", "exitCode": 1}));
+        assert_eq!(job_test_ran(&launched[1].data, &nonzero[0]).unwrap().outcome, Some("fail"));
+        let killed = read(json!({"status": "killed"}));
+        assert!(job_test_ran(&launched[1].data, &killed[0]).is_none(), "a stopped job proves nothing");
+        let running = read(json!({"status": "running"}));
+        assert!(running.is_empty(), "a job still running ends nothing");
+        let old = call("BashOutput", json!({"bash_id": "b7x"}), json!({"status": "completed", "exitCode": 0}));
+        assert_eq!(job_test_ran(&launched[1].data, &old[0]).unwrap().outcome, Some("ok"), "the older BashOutput");
+        let no_code = call("BashOutput", json!({"bash_id": "b7x"}), json!({"status": "exited"}));
+        assert!(job_test_ran(&launched[1].data, &no_code[0]).is_none(), "an exit with no code proves nothing");
+        assert!(job_test_ran(&quiet[1].data, &done[0]).is_none());
+    }
+
+    #[test]
+    fn test_runners_of_more_languages_count() {
+        for cmd in [
+            "swift test",
+            "dotnet test Loom.Core.Tests",
+            "xcodebuild test -scheme Loom",
+            "xcodebuild -scheme Loom test",
+            "deno test",
+            "ctest --output-on-failure",
+            "rspec spec/a_spec.rb",
+            "bundle exec rspec",
+            "mix test",
+            "npm run test",
+            "pnpm run test -- --watch=false",
+            "yarn run test",
+            "bun run test",
+            "python -m pytest -q",
+            "python3 -m pytest",
+            "uv run pytest",
+            "npx vitest run",
+        ] {
+            assert_eq!(kinds(&bash(cmd, "", None)), ["tool.bash", "test.ran"], "{cmd}");
+        }
+        assert_eq!(kinds(&bash("npm run build", "", None)), ["tool.bash"]);
+        assert_eq!(kinds(&bash("python -m http.server", "", None)), ["tool.bash"]);
     }
 }
