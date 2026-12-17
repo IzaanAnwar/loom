@@ -247,11 +247,11 @@ pub fn same_question(a_text: &str, a_options: &[String], b_text: &str, b_options
 pub enum How {
     /// The same words and options.
     Same,
+    /// The same item and the same options.
+    SameItem,
     /// It names the decision's id: linked to it (CER-851), or this session's own open question shown again; never
     /// answered from it.
     Named,
-    /// The same item and the same options.
-    SameItem,
     /// Alike at `cockpit.similar_pct` or more: linked to it, never refused (CER-851).
     Alike,
 }
