@@ -13,9 +13,16 @@ use crate::store::WorkQuery;
 #[derive(Debug, Subcommand)]
 pub enum WorkCmd {
     /// Create a work item (warns on near-duplicate titles). `work create` is the same.
-    #[command(visible_alias = "create")]
+    #[command(
+        visible_alias = "create",
+        after_help = "Examples:
+  loom work new \"The board shows each item's PR checks\" --repo app --type feature --area web
+  loom work new \"Flaky login test passes reliably\" --repo app --type bug --priority high --parent CER-40
+  loom work new \"Release notes for 1.4\" --repo app --type chore --unassigned --body-file notes.md"
+    )]
     New(NewArgs),
     /// Full-text search over titles and bodies.
+    #[command(alias = "search")]
     Find {
         query: String,
         #[arg(long, default_value_t = 10)]
@@ -150,7 +157,12 @@ pub enum WorkCmd {
     },
     /// The item's handoff note: where it stands, the next step, gotchas, branch and worktree, how to resume.
     /// Prints it without --set or --append.
+    #[command(after_help = "Examples:
+  loom work handoff CER-12 -m \"Branch cer-12-fix at 3f2a1c9: parser done, tests red on Windows; next: fix path.rs\"
+  loom work handoff CER-12 --append notes.md
+  loom work handoff CER-12 --history")]
     Handoff {
+        /// The work item (CER-n).
         id: String,
         /// Replace the note with this file ("-" reads stdin).
         #[arg(long, conflicts_with_all = ["append", "message"])]
@@ -194,30 +206,42 @@ pub enum WorkCmd {
 
 #[derive(Debug, Args)]
 pub struct NewArgs {
+    /// What will be true when it is done, in plain words.
     pub title: String,
+    /// The repo it changes: a `[gh.repos]` key or repo name.
     #[arg(long)]
     pub repo: String,
+    /// What kind of work it is.
     #[arg(long = "type")]
     pub kind: WorkType,
+    /// An area it touches, from the documented set in the `loom-work` skill (repeat for each).
     #[arg(long = "area")]
     pub areas: Vec<String>,
+    /// How soon it matters (default none).
     #[arg(long)]
     pub priority: Option<Priority>,
+    /// How much could break (default medium).
     #[arg(long)]
     pub risk: Option<Risk>,
+    /// The epic or parent item it belongs to (CER-n).
     #[arg(long)]
     pub parent: Option<String>,
+    /// The person accountable for it (a `[team]` member or `[self]` id).
     #[arg(long)]
     pub accountable: Option<String>,
     /// No accountable person: the item stays unassigned (D-724), never the owner by default.
     #[arg(long, conflicts_with = "accountable")]
     pub unassigned: bool,
+    /// An item it waits on (CER-n; repeat for each).
     #[arg(long = "blocked-by")]
     pub blocked_by: Vec<String>,
+    /// A gated domain it touches (`[domain.X]` in loom.toml; repeat for each).
     #[arg(long = "domain")]
     pub domains: Vec<String>,
+    /// A proof it needs before it is done, in plain words (repeat for each; `evidence add --proof N` covers one).
     #[arg(long = "proof")]
     pub proofs: Vec<String>,
+    /// Its body (Markdown): the outcome, scope and acceptance, read from this file.
     #[arg(long)]
     pub body_file: Option<PathBuf>,
     /// backlog or todo.
@@ -226,6 +250,13 @@ pub struct NewArgs {
     /// now, next (the default) or later.
     #[arg(long)]
     pub horizon: Option<Horizon>,
+    /// Also give it a Jira card in one step: `work jira mark` then `sync jira` (the card is written by the owner's
+    /// sync or `loom serve`'s next one). Not for a bug.
+    #[arg(long)]
+    pub jira: bool,
+    /// With --jira: the Jira epic it goes under (its key, ENG-12).
+    #[arg(long, requires = "jira", value_name = "EPIC-KEY")]
+    pub jira_parent: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -397,6 +428,13 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             Out::new(&serde_json::json!({"id": id, "shared": shared}), format!("{id} linked to {shared}"))
         }
         WorkCmd::New(a) => {
+            if a.jira && !app.cfg.jira.enabled() {
+                return Err(crate::error::Error::usage(crate::jira::NOT_SET_UP));
+            }
+            if a.jira && a.kind == WorkType::Bug {
+                return Err(crate::error::Error::usage("--jira is not for a bug: Jira carries the team's high-level work"));
+            }
+            let (jira, jira_parent) = (a.jira, a.jira_parent.clone());
             let input = WorkCreate {
                 title: a.title,
                 body_md: a.body_file.as_deref().map(read_text).transpose()?.unwrap_or_default(),
@@ -415,7 +453,14 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 proofs: a.proofs,
                 ..Default::default()
             };
-            let created = app.write(Source::Cli, |tx, ctx| work::create(tx, ctx, &input))?;
+            // Made and marked in one transaction: a mark refused (a bad `--jira-parent`) leaves nothing to retry around.
+            let created = app.write(Source::Cli, |tx, ctx| {
+                let created = work::create(tx, ctx, &input)?;
+                if jira {
+                    crate::jira::map::mark(tx, ctx, &created.work.id, jira_parent.as_deref())?;
+                }
+                Ok(created)
+            })?;
             let dups = possible_duplicates(app, &created.work).filter(|d| !d.is_empty());
             match &dups {
                 Some(found) => {
@@ -433,7 +478,23 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                     }
                 }
             }
-            let text = format!("{} created ({}, {})", created.work.id, created.work.state, created.work.horizon);
+            let mut text = format!("{} created ({}, {})", created.work.id, created.work.state, created.work.horizon);
+            if jira {
+                let sync = crate::cli::sync::SyncCmd::Jira {
+                    dry_run: false,
+                    project: None,
+                    issue_type: None,
+                    link: Vec::new(),
+                    skip_repo: Vec::new(),
+                };
+                match crate::cli::sync::run(app, sync) {
+                    Ok(out) => text.push_str(&format!("; marked for Jira; {}", out.text.lines().next().unwrap_or(""))),
+                    Err(e) => {
+                        text.push_str("; marked for Jira");
+                        eprintln!("loom: the Jira sync failed ({}); `loom sync jira` tries again", e.message);
+                    }
+                }
+            }
             let mut json = serde_json::to_value(&created)?;
             if let (Some(found), Some(o)) = (dups, json.as_object_mut()) {
                 o.insert("duplicates".into(), serde_json::to_value(found)?);
@@ -814,9 +875,24 @@ fn show_text(d: &WorkDetail, full: bool) -> String {
     }
     if !w.body_md.is_empty() {
         t.push(String::new());
-        t.push(w.body_md.trim_end().to_string());
+        t.push(body_shown(w.body_md.trim_end(), full, &w.id));
     }
     t.join("\n")
+}
+
+/// The body `work show` prints whole up to this; longer, it stops at a line before it unless --full.
+const BODY_SHOWN: usize = 1200;
+
+fn body_shown(body: &str, full: bool, id: &str) -> String {
+    if full || body.len() <= BODY_SHOWN {
+        return body.to_string();
+    }
+    let mut end = BODY_SHOWN;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = body[..end].rfind('\n').unwrap_or(end);
+    format!("{}\n… (`loom work show {id} --full` shows the whole body)", body[..cut].trim_end())
 }
 
 fn decomposition_text(d: &Decomposition) -> String {
@@ -1035,5 +1111,21 @@ mod some_if_given_tests {
         assert_eq!(some_if_given(vec![]), None);
         assert_eq!(some_if_given(vec![String::new()]), Some(vec![]));
         assert_eq!(some_if_given(vec!["CER-12".into()]), Some(vec!["CER-12".to_string()]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_body_stops_at_a_line_unless_full() {
+        let body = (0..100).map(|i| format!("line {i} of the plan")).collect::<Vec<_>>().join("\n");
+        let short = body_shown(&body, false, "CER-7");
+        assert!(short.len() < BODY_SHOWN + 80, "{}", short.len());
+        assert!(short.ends_with("… (`loom work show CER-7 --full` shows the whole body)"), "{short}");
+        assert!(short.lines().rev().nth(1).is_some_and(|l| l.ends_with("of the plan")), "whole lines: {short}");
+        assert_eq!(body_shown(&body, true, "CER-7"), body);
+        assert_eq!(body_shown("short", false, "CER-7"), "short");
     }
 }

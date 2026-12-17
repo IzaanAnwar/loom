@@ -1025,28 +1025,9 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
     assert_eq!(code, 0, "{out}");
     let id = d["id"].as_str().unwrap().to_string();
 
-    // 3. Another session's copy is refused, naming the open decision and the commands to use instead.
-    let copy = format!("{id} (from Hikari): HSTS makes browsers always use HTTPS. Cover just the two names?");
-    let (code, _, out) = as_session(
-        "s-sora",
-        &[
-            "decide",
-            "ask",
-            "HSTS scope",
-            &copy,
-            "Sora's report waits on it",
-            "--situation",
-            "the same as Hikari's",
-            "--option",
-            "Just those two",
-            "--does",
-            "the header on two names",
-            "--option",
-            "All",
-            "--does",
-            "every name",
-        ],
-    );
+    // 3. Another session's copy (the same question and options) is refused, naming the open decision and the
+    // commands to use instead.
+    let (code, _, out) = as_session("s-sora", &full);
     assert_eq!(code, 3, "{out}");
     for cmd in [format!("loom decide show {id}"), format!("loom decide wait {id}"), format!("loom decide reword {id}")]
     {
@@ -1329,6 +1310,53 @@ fn an_agent_reads_the_database_with_db_query() {
     let (code, v) = as_agent(&cli, T0, &["db", "query", "select count(*) as n from event"]);
     assert_eq!(code, 0, "{v}");
     assert!(v.to_string().contains("\"n\""), "{v}");
+}
+
+/// `loom pr merge` runs the built-in merge-when-green.sh with the PR's repo and number, its flags after `--`; a
+/// spec that names no PR is refused before it runs.
+#[cfg(unix)]
+#[test]
+fn pr_merge_runs_merge_when_green_on_the_named_pr() {
+    let cli = Cli::new("pr-merge");
+    let bad = cli.run(T0, &["pr", "merge", "not-a-pr"]);
+    assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+    let help = cli.run(T0, &["pr", "merge", "acme/acme-app#7", "--", "--help"]);
+    assert_eq!(help.status.code(), Some(0), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("merge-when-green.sh OWNER/REPO PR"), "{help:?}");
+    let flag = cli.run(T0, &["pr", "merge", "acme/acme-app#7", "--", "--bogus"]);
+    assert_eq!(flag.status.code(), Some(2), "the script's own usage error: {flag:?}");
+    assert!(String::from_utf8_lossy(&flag.stderr).contains("Unknown option: --bogus"), "{flag:?}");
+    let enterprise = test_config().replacen("[gh]\nowner = \"acme\"", "[gh]\nowner = \"acme\"\nhost = \"ghe.example.com\"", 1);
+    std::fs::write(cli.config(), enterprise).unwrap();
+    let ghe = cli.run(T0, &["pr", "merge", "acme/acme-app#7", "--", "--help"]);
+    assert_eq!(ghe.status.code(), Some(2), "an Enterprise PR is refused before the script runs: {ghe:?}");
+}
+
+/// A query cut at its limit says so, on stderr and in JSON; `db schema` prints the tables, and an agent may run the
+/// schema pragmas.
+#[test]
+fn db_query_says_when_it_cut_rows_and_db_schema_prints_the_tables() {
+    let cli = Cli::new("db-query-limit");
+    for t in ["One", "Two", "Three"] {
+        cli.ok(T0, &["work", "new", t, "--repo", "app", "--type", "chore"]);
+    }
+    let out = cli.run(T0, &["--json", "db", "query", "select id from work", "--limit", "2"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["rows"].as_array().map(Vec::len), &v["truncated"], &v["total"]), (Some(2), &json!(true), &json!(3)));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("first 2 of 3 rows; use --limit"), "{out:?}");
+    let endless = "with recursive c(x) as (select 1 union all select x + 1 from c) select x from c";
+    let out = cli.run(T0, &["--json", "db", "query", endless, "--limit", "5"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["rows"].as_array().map(Vec::len), &v["truncated"], &v["more"]), (Some(5), &json!(true), &json!(true)));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("first 5 of more than 10000 rows; use --limit"), "{out:?}");
+    let all = cli.ok(T0, &["db", "query", "select id from work"]);
+    assert_eq!((&all["truncated"], &all["total"]), (&json!(false), &json!(3)));
+    let schema = cli.run(T0, &["db", "schema", "work"]);
+    assert!(String::from_utf8_lossy(&schema.stdout).starts_with("CREATE TABLE work"), "{schema:?}");
+    assert_eq!(cli.run(T0, &["db", "schema", "no_such_table"]).status.code(), Some(2));
+    let (code, v) = as_agent(&cli, T0, &["db", "query", "pragma table_info(work)"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["rows"].as_array().is_some_and(|r| r.iter().any(|c| c["name"] == "id")), "{v}");
 }
 
 /// CER-501: a build folder goes once its worktree is gone and it sat idle past `clean.build_idle`, however the

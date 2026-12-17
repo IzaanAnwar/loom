@@ -100,12 +100,14 @@ pub fn touches(command: &str, cwd: &str) -> Vec<Touch> {
             out.push(Touch { what, repo, dir: here(None), pr });
         }
     }
-    for url in super::policy::merges(command) {
-        if let Ok((owner, name, _)) = crate::gh::parse_pr_url(&url) {
-            out.push(Touch { what: "merge", repo: Some(format!("{owner}/{name}")), dir: None, pr: Some(url.clone()) });
-        }
-    }
+    out.extend(super::policy::merges(command).iter().filter_map(|url| merge_of(url)));
     out
+}
+
+/// A merge of the PR at `url`.
+pub fn merge_of(url: &str) -> Option<Touch> {
+    let (owner, name, _) = crate::gh::parse_pr_url(url).ok()?;
+    Some(Touch { what: "merge", repo: Some(format!("{owner}/{name}")), dir: None, pr: Some(url.to_string()) })
 }
 
 fn flag_repo(args: &[String]) -> Option<String> {

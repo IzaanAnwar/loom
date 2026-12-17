@@ -41,10 +41,49 @@ const SYNONYMS: &[(&str, &str, &str)] = &[
     ("decide", "ls", "did you mean `loom decide list`?"),
     ("room", "send", "did you mean `loom room say \"...\"`?"),
     ("", "msg", "`loom msg` is gone: `loom room say --to <name> \"...\"` (or `room ask` for a question)"),
-    ("room", "list", "did you mean `loom room who`?"),
     ("review", "profile", "did you mean `loom review show <repo>`?"),
     ("qa", "lock", "did you mean `loom qa borrow <pr> --for 45m`?"),
 ];
+
+/// For a subcommand the group doesn't have: its names that contain the word, are contained in it or share its first
+/// three letters ("did you mean"), then every name the group has.
+pub fn subcommand_hint(args: &[String], e: &clap::Error) -> Option<String> {
+    use clap::CommandFactory;
+    if e.kind() != clap::error::ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    let mut cmd = Cli::command();
+    cmd.build();
+    let mut at = &cmd;
+    let mut path = vec!["loom".to_string()];
+    let mut words = args.iter().filter(|a| !a.starts_with('-'));
+    let bad = loop {
+        let w = words.next()?;
+        match at.find_subcommand(w) {
+            Some(sub) => {
+                at = sub;
+                path.push(sub.get_name().to_string());
+            }
+            None => break w.to_lowercase(),
+        }
+    };
+    let names: Vec<&str> =
+        at.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help").map(|s| s.get_name()).collect();
+    let stem = |s: &str| s.chars().take(3).collect::<String>();
+    let like: Vec<String> = names
+        .iter()
+        .filter(|n| n.contains(bad.as_str()) || (bad.len() >= 3 && n.starts_with(&stem(&bad))) || bad.contains(**n))
+        .map(|n| format!("`{} {n}`", path.join(" ")))
+        .collect();
+    let mut out = String::new();
+    if !like.is_empty() {
+        out.push_str(&format!("did you mean {}? ", like.join(" or ")));
+    }
+    if path.len() > 1 {
+        out.push_str(&format!("`{}` has: {}", path.join(" "), names.join(", ")));
+    }
+    (!out.is_empty()).then(|| out.trim_end().to_string())
+}
 
 /// An example of the command that failed to parse, for the flags agents most often miss.
 /// CER-584: for a flag the command doesn't take, the flags it does take that look like it (`-f` → `--file`,
@@ -179,7 +218,7 @@ pub enum Command {
     #[command(subcommand)]
     Evidence(core::evidence::EvidenceCmd),
     /// Decisions, approvals and gates for the owner.
-    #[command(subcommand)]
+    #[command(subcommand, alias = "decision")]
     Decide(core::decide::DecideCmd),
     /// What waits on you now, oldest first; `now away|back` says where your questions go first.
     Now(core::rule::NowArgs),
@@ -524,5 +563,64 @@ mod tests {
         assert_eq!(hint(&["--json", "release", "ls"]), Some("did you mean `loom release list`?"));
         assert_eq!(hint(&["ls"]), Some("did you mean `loom work list`?"));
         assert_eq!(hint(&["work", "frobnicate"]), None);
+    }
+
+    /// The names agents guess run the command they meant.
+    #[test]
+    fn the_guessed_names_are_aliases() {
+        use clap::Parser;
+        let parse = |a: &[&str]| Cli::try_parse_from([&["loom"], a].concat()).map(|c| c.cmd);
+        use crate::cli::core::{lock::LockCmd, room::RoomCmd, work::WorkCmd};
+        for a in [["lock", "status"], ["lock", "show"]] {
+            assert!(matches!(parse(&a), Ok(Command::Lock(LockCmd::List))), "{a:?}");
+        }
+        for a in [["room", "log"], ["room", "tail"]] {
+            assert!(matches!(parse(&a), Ok(Command::Room(RoomCmd::Read { .. }))), "{a:?}");
+        }
+        assert!(matches!(parse(&["room", "history", "CER-1"]), Ok(Command::Room(RoomCmd::Thread { .. }))));
+        assert!(matches!(parse(&["room", "list"]), Ok(Command::Room(RoomCmd::Who { .. }))));
+        assert!(matches!(parse(&["work", "search", "login"]), Ok(Command::Work(WorkCmd::Find { .. }))));
+        assert!(matches!(parse(&["decision", "list"]), Ok(Command::Decide(_))));
+    }
+
+    /// An unknown subcommand lists what its group has, and names the ones that look like it.
+    #[test]
+    fn an_unknown_subcommand_says_what_the_group_has() {
+        use clap::Parser;
+        let hint = |a: &[&str]| {
+            let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            let e = Cli::try_parse_from([&["loom"], a].concat()).unwrap_err();
+            subcommand_hint(&args, &e)
+        };
+        let lock = hint(&["lock", "frobnicate"]).unwrap();
+        assert_eq!(lock, "`loom lock` has: run, list");
+        let evidence = hint(&["--json", "evidence", "showall", "E-1"]).unwrap();
+        assert!(evidence.starts_with("did you mean `loom evidence show`?"), "{evidence}");
+        assert!(hint(&["decisions"]).unwrap().contains("`loom decide`"));
+    }
+
+    /// The commands agents look up most carry examples and say what each argument is.
+    #[test]
+    fn the_most_looked_up_commands_have_examples_and_argument_text() {
+        use clap::CommandFactory;
+        let mut cmd = Cli::command();
+        cmd.build();
+        for path in [
+            &["decide", "ask"][..],
+            &["evidence", "add"],
+            &["lock", "run"],
+            &["work", "new"],
+            &["work", "handoff"],
+            &["room", "ask"],
+            &["mistake", "add"],
+            &["release", "record"],
+        ] {
+            let c = path.iter().fold(&cmd, |c, p| c.find_subcommand(p).unwrap_or_else(|| panic!("{path:?}")));
+            let after = c.get_after_help().map(|h| h.to_string()).unwrap_or_default();
+            assert!(after.starts_with("Examples:\n  loom "), "{path:?}: {after}");
+            for a in c.get_arguments().filter(|a| !matches!(a.get_id().as_str(), "help" | "json" | "version")) {
+                assert!(a.get_help().is_some() || a.get_long_help().is_some(), "{path:?} {} has no text", a.get_id());
+            }
+        }
     }
 }

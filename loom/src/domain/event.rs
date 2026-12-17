@@ -50,6 +50,9 @@ pub mod ty {
     pub const WORK_DECOMPOSED: &str = "work.decomposed";
     pub const WORK_PLANNED: &str = "work.planned";
     pub const WORK_HANDOFF: &str = "work.handoff";
+    /// A handoff loom drafted at a compaction or a session's end for an item whose note was older than its last
+    /// commit (`ops::handoff::save_draft`): kept beside the note, never as it.
+    pub const WORK_HANDOFF_DRAFT: &str = "work.handoff_draft";
     /// CER-242: `work order --after` (data `after`, null when cleared).
     pub const WORK_ORDERED: &str = "work.ordered";
 

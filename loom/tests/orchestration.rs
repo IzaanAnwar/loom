@@ -348,6 +348,8 @@ fn a_brief_says_what_changed_since_the_session_last_looked() {
     assert_eq!(b.messages.len(), 1);
     assert_eq!(b.others.len(), 1, "s2 works in the same repo");
     assert!(b.text.len() < 1536, "under 1.5 KB: {}\n{}", b.text.len(), b.text);
+    // `loom brief` marks read what it showed (`ack_shown`); the brief itself only moves the cursor.
+    env.as_(&session("s1"), |tx, ctx| ops::briefing::ack_shown(tx, ctx, &b, |_| true));
 
     let quiet = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, None, true));
     assert!(quiet.answered.is_empty() && quiet.died.is_empty() && quiet.messages.is_empty(), "seen once");
@@ -480,6 +482,240 @@ impl Bin {
 
 fn context_of(v: &Value) -> String {
     v.pointer("/hookSpecificOutput/additionalContext").and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+/// The start brief leads with the owner's rules, then what the session owns, then the messages to it by name;
+/// broadcasts are a count left unread for `loom room read`.
+#[test]
+fn the_start_brief_puts_the_owners_rules_first_and_counts_broadcasts() {
+    let b = Bin::new("orch-brief-order");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    let list = b.json(&["session", "list"], &[]);
+    let s1 = list.as_array().unwrap().iter().find(|x| x["id"] == "s1").unwrap()["name"].as_str().unwrap().to_string();
+    b.json(&["rule", "add", "Never merge on a Friday", "--source", "owner chat"], &[]);
+    let s2 = [("CLAUDE_CODE_SESSION_ID", "s2")];
+    for i in 0..40 {
+        b.json(&["room", "say", "--to", "all", &format!("broadcast {i}: {}", "word ".repeat(50))], &s2);
+    }
+    b.json(&["room", "say", "--to", &s1, "a direct hello"], &s2);
+    let text = context_of(&b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": landing, "source": "resume", "hook_event_name": "SessionStart"}),
+    ));
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("no {s:?} in {text}"));
+    assert!(at("The owner's rules") < at("You own"), "{text}");
+    assert!(at("You own") < at("a direct hello"), "{text}");
+    assert!(text.contains("40 message(s) to all or to a repo: `loom room read`"), "{text}");
+    assert!(!text.contains("broadcast 3:"), "{text}");
+    assert!(text.len() <= 8 * 1024, "{} bytes", text.len());
+    let unread = b.json(&["room", "read"], &[("CLAUDE_CODE_SESSION_ID", "s1")]);
+    assert!(unread.to_string().contains("broadcast 3:"), "the broadcasts stay unread: {unread}");
+}
+
+/// A brief marks read only the messages to the session by name that it shows: a brief of broadcasts alone marks
+/// none, and the messages the start brief's size cap cut off stay unread.
+#[test]
+fn a_brief_marks_read_only_the_messages_it_shows() {
+    let b = Bin::new("orch-brief-ack");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    let list = b.json(&["session", "list"], &[]);
+    let s1 = list.as_array().unwrap().iter().find(|x| x["id"] == "s1").unwrap()["name"].as_str().unwrap().to_string();
+    let (as1, as2) = ([("CLAUDE_CODE_SESSION_ID", "s1")], [("CLAUDE_CODE_SESSION_ID", "s2")]);
+    b.json(&["room", "say", "--to", "all", "broadcast alone"], &as2);
+    b.json(&["brief"], &as1);
+    let unread = b.json(
+        &["db", "query", "select count(*) as n from event where to_session = 's1' and delivered_at is null \
+                          and data like '%broadcast alone%'"],
+        &[],
+    );
+    assert_eq!(unread["rows"][0]["n"], 1, "a brief of broadcasts alone marks none: {unread}");
+    b.json(&["room", "read"], &as1);
+
+    for i in 0..40 {
+        b.json(&["room", "say", "--to", &s1, &format!("direct {i:02}: {}", "word ".repeat(55))], &as2);
+    }
+    let text = context_of(&b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": landing, "source": "resume", "hook_event_name": "SessionStart"}),
+    ));
+    let (shown, cut): (Vec<String>, Vec<String>) =
+        (0..40).map(|i| format!("direct {i:02}:")).partition(|m| text.contains(m.as_str()));
+    assert!(!shown.is_empty() && !cut.is_empty(), "the cap cut some: {text}");
+    let unread = b.json(&["room", "read"], &as1).to_string();
+    assert!(cut.iter().all(|m| unread.contains(m.as_str())), "what the cap cut stays unread: {unread}");
+    assert!(!shown.iter().any(|m| unread.contains(m.as_str())), "what was shown is read: {unread}");
+}
+
+/// D-1647: the "Needs you" list is given when it changes: the prompt context repeats nothing while the owner items
+/// are what the session was last shown, other sessions' items are counted at start only, and Stop asks for the block
+/// only when the list changed since the session's last reply.
+#[test]
+fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
+    let b = Bin::new("orch-needs-you");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    let ask = |sid: &str, what: &str, question: &str| {
+        let d = b.json(
+            &["decide", "ask", what, question, "the merge", "--situation", "CI is green", "--option", "Yes", "--does",
+              "merges it now", "--option", "No", "--does", "it waits"],
+            &[("CLAUDE_CODE_SESSION_ID", sid)],
+        );
+        d["id"].as_str().unwrap().to_string()
+    };
+    ask("s2", "From s2, CER-8: approve the landing copy", "Is the landing copy right?");
+    let first = ask("s1", "From s1, CER-7: approve the pricing table", "Is the pricing table right?");
+    let prompt = || {
+        context_of(&b.hook(
+            "context",
+            json!({"session_id": "s1", "cwd": landing, "prompt": "go on", "hook_event_name": "UserPromptSubmit"}),
+        ))
+    };
+    let stop_as = |reply: &str, retry: bool| {
+        b.hook(
+            "stop",
+            json!({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": retry,
+                   "last_assistant_message": reply}),
+        )
+    };
+    let stop = |reply: &str| stop_as(reply, false);
+    let listed = prompt();
+    assert!(listed.contains("These items need the owner (1 open)"), "{listed}");
+    assert!(!listed.contains("belong to other sessions"), "counted at start only: {listed}");
+    let again = prompt();
+    assert!(!again.contains("These items need the owner") && !again.contains("unchanged"), "{again}");
+    assert_eq!(stop("done")["decision"], "block", "the first reply presents the list");
+    // Claude Code sends the corrected reply's Stop with `stop_hook_active`: it never blocks, and its block counts.
+    assert_eq!(stop_as("Needs you:\n1. approve the pricing table", true), Value::Null);
+    assert_eq!(stop("done"), Value::Null, "the same list again needs no block");
+    b.json(&["decide", "answer", &first, "Yes"], &[]);
+    assert_eq!(stop("done"), Value::Null, "nothing left to present");
+    ask("s1", "From s1, CER-9: choose the footer links", "Should the footer link the status page?");
+    assert_eq!(stop("done")["decision"], "block", "a new item changes the list");
+    let start = context_of(&b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": landing, "source": "resume", "hook_event_name": "SessionStart"}),
+    ));
+    assert!(start.contains("1 more owner item belongs to other sessions"), "{start}");
+}
+
+/// A git commit on `work`, as the post-tool hook records it for a session's run.
+fn commit_on(b: &Bin, sid: &str, work: &str, sha: &str) {
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    let cfg = loom::config::Config::parse(TEST_CONFIG, "test").unwrap();
+    db.write(|tx| {
+        let ctx = session(sid).resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Hook)?;
+        let ev = ctx.event(ty::GIT_COMMIT).work(Some(work)).subject(sha).data(json!({"branch": "cer-1-pricing"}));
+        ops::emit(tx, &ctx, ev).map(|_| ())
+    })
+    .unwrap();
+}
+
+/// A note older than the item's last commit: PreCompact and SessionEnd draft one from what loom saw, the brief shows
+/// the draft, and Stop nudges once per commit until the session writes the real note.
+#[test]
+fn a_stale_handoff_gets_a_draft_and_one_nudge() {
+    let b = Bin::new("orch-handoff-draft");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    let s1 = [("CLAUDE_CODE_SESSION_ID", "s1")];
+    let made = b.json(&["work", "new", "Pricing table", "--repo", "landing", "--type", "feature"], &s1);
+    let id = made.pointer("/work/id").or(made.get("id")).and_then(Value::as_str).unwrap().to_string();
+    b.json(&["session", "claim", "work", &id], &s1);
+    b.json(&["work", "handoff", &id, "-m", "Started: layout only."], &s1);
+    let stop = || {
+        b.hook(
+            "stop",
+            json!({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": false,
+                   "last_assistant_message": "done"}),
+        )
+    };
+    assert_eq!(stop(), Value::Null, "the note is newer than any commit");
+    commit_on(&b, "s1", &id, "abc1234");
+    let nudged = stop();
+    assert_eq!(nudged["decision"], "block", "{nudged}");
+    assert!(nudged["reason"].as_str().unwrap().contains(&format!("handoff note of {id}")), "{nudged}");
+    assert_eq!(stop(), Value::Null, "once per commit");
+
+    // The session's last reply repeats a credential: the draft, which other sessions read, never holds it.
+    let transcript = b.dir.join("s1.jsonl");
+    std::fs::write(
+        &transcript,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Deployed with token lhub_secret_in_reply"}]}}"#,
+    )
+    .unwrap();
+    let compact = json!({"session_id": "s1", "hook_event_name": "PreCompact", "trigger": "auto",
+                         "transcript_path": transcript});
+    b.hook("pre-compact", compact.clone());
+    b.hook("pre-compact", compact);
+    let drafts = b.json(
+        &["db", "query", &format!("select count(*) as n from event where type = 'work.handoff_draft' and work_id = '{id}'")],
+        &[],
+    );
+    assert_eq!(drafts["rows"][0]["n"], 1, "one draft per stale commit: {drafts}");
+    let body = b.json(&["db", "query", "select data from event where type = 'work.handoff_draft'"], &[]);
+    assert!(body.to_string().contains("Branch: cer-1-pricing"), "{body}");
+    assert!(!body.to_string().contains("lhub_secret_in_reply"), "no transcript text in the draft: {body}");
+    let shown = b.json(&["brief", "--session", "s1"], &[]);
+    assert!(shown.to_string().contains("draft by loom, newer than the note"), "{shown}");
+    assert!(shown.to_string().contains("Branch: cer-1-pricing"), "{shown}");
+    assert!(!shown.to_string().contains("lhub_secret_in_reply"), "no transcript text in the draft: {shown}");
+
+    b.json(&["work", "handoff", &id, "-m", "Table done; next: tests."], &s1);
+    let shown = b.json(&["brief", "--session", "s1"], &[]);
+    assert!(!shown.to_string().contains("draft by loom"), "the real note replaces the draft: {shown}");
+    commit_on(&b, "s1", &id, "def5678");
+    assert_eq!(stop()["decision"], "block", "a newer commit nudges again");
+}
+
+/// `room ask --about` reaches whoever knows: the live holder, else the session that wrote the handoff, else the owner.
+#[test]
+fn ask_about_routes_to_who_knows_the_item() {
+    let mut env = Env::new("orch-ask-about");
+    env.start_session("s1");
+    env.start_session("s2");
+    let w = env.work("Pricing table");
+    let about_by = |env: &mut Env, who: &str, id: &str| read(env, &session(who), |r, ctx| ops::msg::about(r, ctx, id));
+    env.start_session("s3");
+    let about = |env: &mut Env, id: &str| about_by(env, "s3", id);
+    assert_eq!(about(&mut env, &w).to, "owner");
+    env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, "where it stands", false));
+    let a = about(&mut env, &w);
+    assert_eq!((a.to.as_str(), a.handoff.as_deref()), ("s1", Some("where it stands")));
+    assert!(a.why.contains("wrote"), "{a:?}");
+    env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Explicit, None).map(|_| ()));
+    assert_eq!(about(&mut env, &w).to, "s2", "the live holder first");
+    // Nobody is sent their own question: the holder's goes to who wrote the handoff, the writer's to the holder, and
+    // the only one who knows asks the owner.
+    assert_eq!(about_by(&mut env, "s2", &w).to, "s1");
+    assert_eq!(about_by(&mut env, "s1", &w).to, "s2");
+    env.as_(&session("s2"), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Work, &w).map(|_| ()));
+    assert_eq!(about_by(&mut env, "s1", &w).to, "owner");
+    let ask = loom::domain::input::DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "Price table".into(),
+        ask: "Keep the old table?".into(),
+        unblocks: "the pricing page".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let d = env.as_(&session("s2"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    assert_eq!(about(&mut env, &d.id).to, "s2", "the live asker of a decision");
+    assert_eq!(about_by(&mut env, "s2", &d.id).to, "s1", "not the asker itself");
+
+    // The owner is sent to whoever knows, and told when that is nobody else.
+    let owners = |env: &mut Env, id: &str| {
+        env.try_as(&human(), Source::Cli, |tx, ctx| ops::msg::about(&*tx, ctx, id))
+    };
+    assert_eq!(owners(&mut env, &w).unwrap().to, "s1");
+    let unknown = env.work("Nobody's item");
+    let e = owners(&mut env, &unknown).unwrap_err();
+    assert!(e.to_string().contains("nobody else to ask") && e.to_string().contains("--to"), "{e}");
 }
 
 #[test]
@@ -973,6 +1209,7 @@ fn a_branch_named_for_an_item_must_be_the_callers_item() {
 
 /// CER-308 (Yuki 12): a merge warns about a path claim only when the PR's own diff touches it, not because its
 /// branch update merged in someone else's change.
+#[cfg(unix)]
 #[test]
 fn a_merge_warns_only_when_its_own_diff_lands_in_a_path_claim() {
     let b = Bin::new("orch-merge-area");
@@ -1012,6 +1249,57 @@ fn a_merge_warns_only_when_its_own_diff_lands_in_a_path_claim() {
         |n: i64| context_of(&b.bash("s2", &landing, &format!("scripts/merge-when-green.sh acme/acme-landing {n}")));
     assert!(!merge(131).contains("is claimed by session"), "its own diff is outside the claim");
     assert!(merge(132).contains("repo:acme-landing src/blog/** is claimed"), "{}", merge(132));
+
+    // `loom pr merge` gives the same warning itself, whichever way the PR is named, and still runs the script.
+    for (spec, warned) in [
+        ("acme/acme-landing#132", true),
+        ("acme-landing#132", true),
+        ("https://github.com/acme/acme-landing/pull/132", true),
+        ("acme/acme-landing#131", false),
+    ] {
+        let out = b.cmd(&["pr", "merge", spec, "--", "--help"], &[("LOOM_SESSION", "s2")]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(said.contains("repo:acme-landing src/blog/** is claimed"), warned, "{spec}: {said}");
+        assert_eq!(out.status.code(), Some(0), "{spec}: a warning, not a refusal: {said}");
+    }
+}
+
+/// `loom pr merge` refuses a PR another live session claims before anything runs, by whatever name it is given, as
+/// the hook refuses the script; the PR's own session may merge it.
+#[cfg(unix)]
+#[test]
+fn pr_merge_refuses_another_live_sessions_pr() {
+    let b = Bin::new("orch-merge-claimed");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    let url = "https://github.com/acme/acme-landing/pull/140";
+    b.json(&["session", "claim", "pr", url], &[("LOOM_SESSION", "s1")]);
+    let merge = |sid: &str, spec: &str| {
+        b.cmd(&["pr", "merge", spec, "--", "--help"], &[("LOOM_SESSION", sid)]).output().unwrap()
+    };
+    let hook = b.bash("s2", &landing, "scripts/merge-when-green.sh acme/acme-landing 140");
+    let reason = hook.pointer("/hookSpecificOutput/permissionDecisionReason").and_then(Value::as_str).unwrap();
+    for spec in [url, "acme/acme-landing#140", "acme-landing#140"] {
+        let out = merge("s2", spec);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(5), "{spec}: {said}");
+        assert!(said.contains(reason) && out.stdout.is_empty(), "{spec}: the hook's own words, nothing run: {said}");
+    }
+    let own = merge("s1", url);
+    assert_eq!(own.status.code(), Some(0), "its own session: {own:?}");
+
+    // A caller known only by its run is the run's session.
+    b.hook(
+        "subagent-start",
+        json!({"session_id": "s2", "agent_id": "ag-2", "agent_type": "general-purpose", "hook_event_name": "SubagentStart"}),
+    );
+    let runs = b.json(&["run", "list"], &[]);
+    let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == "ag-2").unwrap()["id"].as_str().unwrap();
+    let out = b.cmd(&["pr", "merge", url, "--", "--help"], &[("LOOM_RUN", run)]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains(reason), "{said}");
 }
 
 /// CER-485 (B-12): a whole-repo claim warns a push only when the claimer's own worktrees change one of its files, not
@@ -1204,6 +1492,34 @@ fn the_management_report_comes_from_live_data_and_says_what_moved() {
         "{}",
         blocked.markdown
     );
+}
+
+/// Parts that wait on the same item are one line on their parent, naming the first ids and how many more; parts with
+/// a blocker of their own keep their line.
+#[test]
+fn parts_waiting_on_the_same_thing_are_one_line() {
+    let mut env = Env::new("orch-grouped-waits");
+    let parent = env.work("Renewal counters");
+    let blocker = env.work("The platform's metrics port");
+    let mut waiting = Vec::new();
+    for n in 0..7 {
+        waiting.push(env.work_with(WorkCreate {
+            title: format!("Chart counter {n}"),
+            parent_id: Some(parent.clone()),
+            blocked_by: vec![blocker.clone()],
+            ..Default::default()
+        }));
+    }
+    let own = env.work_with(WorkCreate { title: "Docs".into(), parent_id: Some(parent.clone()), ..Default::default() });
+    env.as_(&human(), |tx, ctx| ops::work::block(tx, ctx, &own, "the writer is away"));
+    let waits = read(&mut env, &human(), |r, ctx| {
+        let w = ops::need_work(r, &parent)?;
+        ops::standing::waits(r, ctx.cfg, ctx.now, &w)
+    });
+    assert_eq!(waits.len(), 2, "{waits:?}");
+    let ids = waiting[..5].join(", ");
+    assert!(waits[0].starts_with(&format!("7 sub-items ({ids} and 2 more) waits on \"The platform")), "{waits:?}");
+    assert!(waits[1].contains(&format!("({own}) blocked: the writer is away")), "{waits:?}");
 }
 
 /// CER-507: one verdict per item. A part blocked by a note and a part waiting on its sibling read the same on the

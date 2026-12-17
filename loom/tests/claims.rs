@@ -217,3 +217,25 @@ fn r3_s2_a_weakening_clears_only_on_a_review_of_a_descendant() {
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &next));
     assert_eq!(card_flags(&mut env, &w).1, None, "a review of a descendant clears it");
 }
+
+/// Every edit after a pass unproves it, wherever the file is: a second checkout in a temporary folder holds the code
+/// the tests ran on as well as the run's own folder does.
+#[test]
+fn an_edit_in_a_temporary_checkout_unproves_an_earlier_pass() {
+    let mut env = Env::new("claims-temp-checkout");
+    env.start_session("s1");
+    let w = env.work("Invoice totals");
+    let mut input = start(&w);
+    input.cwd = Some("/Users/me/repo".into());
+    let run = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
+    for path in ["/tmp/wt/src/lib.rs", "/Users/me/repo/.claude/worktrees/wt/src/lib.rs"] {
+        ran(&mut env, &run, "cargo test", true);
+        let rid = run.id.clone();
+        assert!(env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "passed before {path}");
+        let (rid, sid) = (run.id.clone(), run.session_id.clone().unwrap());
+        env.emit(&session(&sid), Source::Hook, |ctx| {
+            NewEvent::new(ty::FILE_CHANGED, &ctx.actor.id, Source::Hook).session(Some(&sid)).run(Some(&rid)).subject(path)
+        });
+        assert!(!env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "edited since: {path}");
+    }
+}

@@ -94,6 +94,15 @@ fn loaded(tx: &dyn Tx, ctx: &Ctx, sid: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Who stopped or failed the call a signal names: loom's guard, a third failure in a row, else the harness.
+fn source_of(signal: &str) -> MistakeSource {
+    match signal {
+        LOOM_GUARD => MistakeSource::LoomGuard,
+        REPEATED_FAILURE => MistakeSource::RepeatedFailure,
+        _ => MistakeSource::Harness,
+    }
+}
+
 /// Records what the hook saw of this call as an observed `tool_error`, once per tool call.
 pub fn capture(app: &mut App, input: &Input, signal: &str, error: &str) {
     if !app.cfg.mistakes.auto {
@@ -117,6 +126,7 @@ pub fn capture(app: &mut App, input: &Input, signal: &str, error: &str) {
     let done = app.write(Source::Hook, |tx, ctx| {
         let mut m = mistake::draft(MistakeKind::ToolError, Provenance::Observed, ctx.now);
         m.signal = Some(signal.to_string());
+        m.source = Some(source_of(signal));
         m.session_id = Some(sid.clone());
         m.run_id = ctx.run_id.clone();
         m.agent_id = input.agent_id.clone();
@@ -191,6 +201,15 @@ pub fn instructions_loaded(app: &mut App, input: &Input) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_signal_has_its_source() {
+        assert_eq!(source_of(LOOM_GUARD), MistakeSource::LoomGuard);
+        assert_eq!(source_of(REPEATED_FAILURE), MistakeSource::RepeatedFailure);
+        for s in [PERMISSION_DENIED, "hook_denied", "user_denied"] {
+            assert_eq!(source_of(s), MistakeSource::Harness, "{s}");
+        }
+    }
 
     #[test]
     fn denials_are_told_apart_from_failures() {

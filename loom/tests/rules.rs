@@ -186,6 +186,7 @@ fn every_n_tool_calls_the_rules_go_back_in_cut_to_the_cap() {
     b.set("rules.reinject_chars", "200");
     let cut = b.start("compact");
     let packet = &cut[cut.find("loom: acme-api's rules").unwrap()..];
+    let packet = packet.split("\n\n").next().unwrap();
     assert!(packet.chars().count() <= 200 && packet.ends_with('…'), "{packet}");
     b.set("rules.reinject_every", "0");
     assert!((0..4).all(|_| b.call().is_empty()), "0 is off");

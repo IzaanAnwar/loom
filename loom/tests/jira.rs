@@ -180,6 +180,30 @@ fn parents_go_to_jira_once_and_a_planted_secret_never_does() {
     assert_eq!(again["unchanged"], json!([parent]));
 }
 
+/// `work new --jira` creates the item, marks it and syncs in one step; a bug, or a parent that is no Jira key, is
+/// refused before anything is made.
+#[test]
+fn work_new_with_jira_gets_its_card_in_one_step() {
+    let j = Jira::new("jira-new");
+    let made = j.ok(&[
+        "work", "new", "Customers export their invoices", "--repo", "acme-app", "--type", "feature", "--horizon", "now",
+        "--jira", "--jira-parent", "ENG-9",
+    ]);
+    let id = made["work"]["id"].as_str().unwrap().to_string();
+    let issues = j.state()["issues"].clone();
+    let card = issues.as_object().unwrap().values().find(|i| i["summary"] == "Customers export their invoices");
+    assert!(card.is_some(), "the card exists after the one command: {issues}");
+    let again = j.ok(&["sync", "jira", "--dry-run"]);
+    assert!(!again.to_string().contains(&format!("create   {id}")), "nothing left to create: {again}");
+    let bug = j.run(&["work", "new", "A crash", "--repo", "acme-app", "--type", "bug", "--jira"]);
+    assert_eq!(bug.status.code(), Some(2));
+    assert!(j.ok(&["work", "find", "A crash"]).as_array().unwrap().is_empty(), "nothing was created");
+    let bad = j.run(&["work", "new", "Quarterly tax reminders", "--repo", "acme-app", "--type", "feature", "--jira",
+                      "--jira-parent", "not a key"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", String::from_utf8_lossy(&bad.stderr));
+    assert!(j.ok(&["work", "find", "Quarterly tax reminders"]).as_array().unwrap().is_empty(), "nothing was created");
+}
+
 /// CER-744: a person's status and summary change in Jira is respected: nothing is written back, the item adopts the
 /// summary as its title, its stage stays, the session holding it hears once, and the item shows Jira's status. loom's
 /// own next change is written.

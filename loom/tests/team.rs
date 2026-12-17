@@ -376,7 +376,7 @@ fn review_f44_held_text_is_hidden_from_an_agents_reads() {
     ] {
         let rows = loom::store::readonly::query_as_agent(&path, sql, &hidden, 10);
         let leaked =
-            rows.as_ref().is_ok_and(|(rows, _)| serde_json::to_string(rows).unwrap().contains("rotation plan"));
+            rows.as_ref().is_ok_and(|t| serde_json::to_string(&t.rows).unwrap().contains("rotation plan"));
         assert!(!leaked, "{sql}: {rows:?}");
     }
     assert_eq!(b.as_(&human(), |tx, ctx| team::held(tx, ctx)).len(), 1, "the owner still reads it");
@@ -716,7 +716,7 @@ fn review_r4_f80_an_event_committed_after_the_judgment_stays_out() {
     sync(&mut a, &hub);
     assert_eq!(sync(&mut b, &hub).held, 1);
     let rows = loom::store::readonly::query_as_agent(&path, "SELECT data AS t FROM event", &hidden, 1000).unwrap();
-    let text = serde_json::to_string(&rows.0).unwrap();
+    let text = serde_json::to_string(&rows.rows).unwrap();
     assert!(!text.contains("HIDDEN-NEW"), "a row committed after the judgment entered the copy");
 }
 

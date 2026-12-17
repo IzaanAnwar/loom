@@ -16,8 +16,8 @@ use super::{Ctx, emit, need_decision, settings};
 
 pub const MIN_WORDS_KEY: &str = "cockpit.min_question_words";
 
-/// Whether `text` says where a question comes from: an item id (`CER-12`), a PR (`app#526`, a `/pull/` URL) or
-/// "from <Session>".
+/// Whether `text` says where a question comes from: an item id (`CER-12`), a decision (`D-12`), a Jira key
+/// (`OPS-7`), a PR (`app#526`, a `/pull/` URL) or "from <Session>".
 pub fn names_origin(prefix: &str, text: &str) -> bool {
     let item = format!("{}-", prefix.to_lowercase());
     let lower = text.to_lowercase();
@@ -28,11 +28,21 @@ pub fn names_origin(prefix: &str, text: &str) -> bool {
             || w.split_once('#').is_some_and(|(r, n)| !r.is_empty() && n.starts_with(|c: char| c.is_ascii_digit()))
             || w.contains("/pull/")
     });
+    // A decision or a Jira key: upper-case letters, a dash and a number (`D-12`, `OPS-7`).
+    let key = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| {
+        w.split_once('-').is_some_and(|(k, n)| {
+            !k.is_empty()
+                && k.len() <= 10
+                && k.chars().all(|c| c.is_ascii_uppercase())
+                && !n.is_empty()
+                && n.chars().all(|c| c.is_ascii_digit())
+        })
+    });
     let from_session = words.windows(2).any(|p| {
         p[0].eq_ignore_ascii_case("from")
             && p[1].trim_matches(|c: char| !c.is_alphanumeric()).starts_with(char::is_uppercase)
     });
-    item_or_pr || from_session
+    item_or_pr || key || from_session
 }
 
 /// The parts of a `decide ask` as given, before the checks.
@@ -143,27 +153,41 @@ pub fn parse_sections(body: &str, p: &mut Parts) {
     }
 }
 
-/// What a pop-up question lacks: enough words to carry its context, a description per option, where it comes from.
-/// `on_item`: the asking session's run is on an item, so loom knows where it comes from (CER-645: the guard checks
-/// that context exists, not that the text opens "From X").
-pub fn pop_up_gaps(prefix: &str, min_words: u64, q: &super::cockpit::Question, on_item: bool) -> Vec<String> {
-    let text = format!("{} {}", q.header.as_deref().unwrap_or(""), q.question);
-    let n = text.split_whitespace().count() as u64;
+/// Below this many words a pop-up question is refused; from here up to `cockpit.min_question_words` it is only
+/// warned (CER-851).
+pub const WORD_FLOOR: u64 = 15;
+
+/// What a pop-up question lacks: enough words to carry its context, and a description per option. Where it comes
+/// from is loom's to say (CER-851): the decision records the asking session's handle and its item.
+pub fn pop_up_gaps(q: &super::cockpit::Question) -> Vec<String> {
+    let n = pop_up_words(q);
     let mut out = Vec::new();
-    if n < min_words {
+    if n < WORD_FLOOR {
         out.push(format!(
-            "context: the question has {n} words, at least {min_words} carry what it is, the situation now and why it \
-             matters"
+            "context: the question has {n} words, at least {WORD_FLOOR} carry what it is, the situation now and why \
+             it matters"
         ));
     }
     let bare: Vec<&str> = q.options.iter().filter(|(_, d)| d.trim().is_empty()).map(|(l, _)| l.as_str()).collect();
     if !bare.is_empty() {
         out.push(format!("what each option does in practice (no description: \"{}\")", bare.join("\", \"")));
     }
-    if !on_item && !names_origin(prefix, &text) {
-        out.push(format!("where it comes from: its item ({prefix}-n), its PR (repo#n) or \"from <your session>\""));
-    }
     out
+}
+
+/// A pop-up question asked with fewer words than `min_words`: a note that the owner may need more, never a refusal.
+pub fn pop_up_warning(min_words: u64, q: &super::cockpit::Question) -> Option<String> {
+    let n = pop_up_words(q);
+    (n >= WORD_FLOOR && n < min_words).then(|| {
+        format!(
+            "\"{}\" has {n} words; the owner usually needs about {min_words} (the situation now and why it matters)",
+            q.question.chars().take(60).collect::<String>()
+        )
+    })
+}
+
+fn pop_up_words(q: &super::cockpit::Question) -> u64 {
+    format!("{} {}", q.header.as_deref().unwrap_or(""), q.question).split_whitespace().count() as u64
 }
 
 pub fn pop_up_refusal(gaps: &[String]) -> String {
@@ -189,6 +213,11 @@ pub struct Brief {
     /// The asking session's room handle at the time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
+    /// CER-851: the decisions it follows (`--follows`, "follow-up to D-n"), and those it named or looked like.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub follows: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
     /// Each rewording, oldest first: who, when, and the text it replaced.
     pub rewordings: Vec<Rewording>,
     /// A task's structured values (a DNS record's name, type and value), each with its own Copy (CER-316).
@@ -280,6 +309,11 @@ pub fn brief(r: &dyn Reader, id: &str) -> Result<Brief> {
             b.verify = text_of(&e.data, "verify");
             b.from_pop_up = e.data.get("via").and_then(Value::as_str) == Some("ask_tool");
             b.handle = text_of(&e.data, "handle");
+            let ids = |k: &str| -> Vec<String> {
+                e.data.get(k).cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+            };
+            b.follows = ids("follows");
+            b.links = ids("links");
         } else {
             let by = text_of(&e.data, "handle").unwrap_or_else(|| e.actor_id.clone());
             b.rewordings.push(Rewording { at: e.ts, by, before: e.data.get("before").cloned().unwrap_or_default() });
@@ -374,7 +408,7 @@ pub fn reword(tx: &mut dyn Tx, ctx: &Ctx, id: &str, w: &Reword) -> Result<Decisi
         does: does_after,
         work: d.work_id.clone(),
     };
-    let missing = shape_gaps(&ctx.cfg.work.prefix, min_words(&*tx, ctx.cfg)?, &will);
+    let missing = shape_gaps(&ctx.cfg.work.prefix, &will);
     if !missing.is_empty() {
         return Err(Error::usage(format!(
             "{id} reworded would lack its context, so it is not recorded: {}",
@@ -429,7 +463,7 @@ pub(crate) fn pop_up_header(what: &str, ask: &str) -> Option<String> {
     (!ask.starts_with(&clipped(what))).then(|| what.to_string())
 }
 
-fn shape_gaps(prefix: &str, min: u64, s: &Shape) -> Vec<String> {
+fn shape_gaps(prefix: &str, s: &Shape) -> Vec<String> {
     if s.pop_up {
         let options =
             s.options.iter().enumerate().map(|(i, l)| (l.clone(), s.does.get(i).cloned().unwrap_or_default()));
@@ -439,7 +473,7 @@ fn shape_gaps(prefix: &str, min: u64, s: &Shape) -> Vec<String> {
             options: options.collect(),
             multi: false,
         };
-        return pop_up_gaps(prefix, min, &q, s.work.is_some());
+        return pop_up_gaps(&q);
     }
     let p = Parts {
         what: s.what.clone(),
@@ -470,6 +504,9 @@ mod tests {
         assert!(names_origin("CER", "From Hikari: HSTS scope"));
         assert!(!names_origin("CER", "from the board: which scope?"));
         assert!(!names_origin("CER", "Which scope should HSTS cover?"));
+        // CER-851: a decision or a Jira key says where it comes from too.
+        assert!(names_origin("CER", "After D-12, which scope?"));
+        assert!(names_origin("CER", "OPS-7 asks: which scope?"));
     }
 
     #[test]

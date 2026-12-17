@@ -24,8 +24,15 @@ const HEAVY: &str = "heavy";
 pub enum LockCmd {
     /// Hold the domain's lease while the command runs; exits with the command's code. `release:<service>` is the
     /// lease a prod tag for that service is cut under.
+    #[command(after_help = "Examples:
+  loom lock run heavy -- cargo test --locked
+  loom lock run heavy --fresh -- sh -c 'cd loom && FOO=1 cargo test 2>&1 | tail -20'
+  loom lock run devserver --ttl 2h -- pnpm dev
+  loom lock run release:app -- git push origin rel-v1.2.3")]
     Run {
+        /// The domain to hold: heavy, qa, devserver, release:<service> (`loom lock list` shows the held ones).
         domain: String,
+        /// How long the lease lasts unless renewed; it renews while the command runs.
         #[arg(long, default_value = "30m")]
         ttl: String,
         /// Give up waiting after this long (exit 3); default waits forever for the lease, and `[guard] wait` for
@@ -42,9 +49,13 @@ pub enum LockCmd {
         /// Skip the Docker check `[guard] docker_commands` puts before a Testcontainers run.
         #[arg(long)]
         no_docker_check: bool,
+        /// The command after `--`, run as given (no shell: wrap a line with pipes, redirections or `VAR=x` words in
+        /// `sh -c '...'`).
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// The leases held now: domain, pid, host, since, until and command.
+    #[command(aliases = ["status", "show"])]
     List,
 }
 
@@ -118,9 +129,18 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
+/// The command matches `[guard] docker_commands` and runs its tests, or a `sh -c` script it runs (the shape the
+/// heavy-run refusal suggests) holds one that does. A script that names any `DOCKER_` variable may point its tests at
+/// another daemon than the one the check probes, so it gets no check.
+fn needs_docker(patterns: &[String], command: &[String]) -> bool {
+    let scripted = crate::cli::hook::shell_simples(command);
+    let names_docker = scripted.iter().flatten().any(|w| w.contains("DOCKER_"));
+    runs_docker_tests(patterns, command) || (!names_docker && scripted.iter().any(|c| runs_docker_tests(patterns, c)))
+}
+
 /// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test`, `-xtest` and
 /// `--exclude-task[=] test` skip them; Maven's skip flags are in the patterns).
-fn needs_docker(patterns: &[String], command: &[String]) -> bool {
+fn runs_docker_tests(patterns: &[String], command: &[String]) -> bool {
     fn excluded<'a>(command: &'a [String], i: usize, a: &'a str) -> Option<&'a str> {
         match a {
             "-x" | "--exclude-task" => command.get(i + 1).map(String::as_str),
@@ -613,6 +633,36 @@ mod docker_tests {
         assert!(needs_docker(&patterns, &cmd("./mvnw verify")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test")));
         assert!(!needs_docker(&patterns, &cmd("cargo test")));
+    }
+
+    /// The heavy-run refusal suggests `sh -c '<line>'`: the Maven or Gradle run inside it still gets the check.
+    #[test]
+    fn a_wrapped_test_run_needs_docker() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        let wrapped = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        assert!(needs_docker(&patterns, &wrapped("cd app && mvn -B -ntp test")));
+        assert!(needs_docker(&patterns, &wrapped("./gradlew test 2>&1 | tail -40")));
+        assert!(!needs_docker(&patterns, &wrapped("mvn -DskipTests install")));
+        assert!(!needs_docker(&patterns, &wrapped("cargo test")));
+    }
+
+    /// A script that names a `DOCKER_` variable may use another daemon than the one the check would probe, so it gets
+    /// no check rather than a refusal on a guess; a run given as a command of its own is always checked.
+    #[test]
+    fn a_script_that_names_a_docker_variable_gets_no_check() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        let wrapped = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        for script in [
+            "DOCKER_HOST=tcp://127.0.0.1:2375 mvn test",
+            "DOCKER_HOST=\"$DOCKER_HOST\" mvn test",
+            "export DOCKER_HOST=unix:///tmp/d.sock; cd app && mvn test",
+            "env -u DOCKER_HOST ./gradlew test",
+            "DOCKER_CONTEXT=colima ./gradlew test",
+        ] {
+            assert!(!needs_docker(&patterns, &wrapped(script)), "{script}");
+        }
+        assert!(needs_docker(&patterns, &cmd("env DOCKER_HOST=tcp://h:2375 mvn test")));
+        assert!(needs_docker(&patterns, &wrapped("cd app && mvn test")));
     }
 
     /// Review S5: a Maven or Gradle run that skips its tests needs no Docker.

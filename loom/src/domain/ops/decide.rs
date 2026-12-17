@@ -122,6 +122,8 @@ pub struct AskContext {
     pub situation: Option<String>,
     pub does: Vec<String>,
     pub distinct_from: Vec<String>,
+    /// CER-851: the decisions this one follows (`--follows`).
+    pub follows: Vec<String>,
     /// A task's values the owner copies (CER-316).
     pub fields: Vec<super::question::Field>,
     /// How the asker checks the task once the owner says Done.
@@ -215,6 +217,12 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             return Err(Error::usage(super::question::missing_text(&gaps)));
         }
     }
+    let follows = existing(&*tx, &extra.follows)?;
+    if follows.len() < extra.follows.len() {
+        let unknown: Vec<&String> = extra.follows.iter().filter(|f| !follows.contains(f)).collect();
+        return Err(Error::usage(format!("--follows names no decision: {unknown:?}")));
+    }
+    let mut links: Vec<String> = Vec::new();
     if agent && question {
         let new = super::reask::NewAsk {
             question: input.ask.clone(),
@@ -222,9 +230,11 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             options: input.options.clone(),
             work: input.work_id.clone().or(super::cockpit::session_work(&*tx, ctx)?),
             distinct_from: extra.distinct_from.clone(),
+            follows: follows.clone(),
         };
         if let Some(m) = super::reask::find(&*tx, ctx, &new)? {
             match super::cockpit::verdict(&*tx, ctx, &m, false, (&input.what, &input.ask))? {
+                super::cockpit::Verdict::Link(_) => links.push(m.decision.id.clone()),
                 super::cockpit::Verdict::Reuse(answer) => {
                     let line = format!("{} already asks this and the owner answered \"{answer}\"", m.decision.id);
                     return Ok(Asked::Existing(m.decision, line));
@@ -265,9 +275,27 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     if let Some(h) = super::reask::handle_of(&*tx, ctx.session_id.as_deref())? {
         data["handle"] = h.into();
     }
+    if !links.is_empty() {
+        data["links"] = json!(links);
+    }
+    if !follows.is_empty() {
+        data["follows"] = json!(follows);
+    }
     let d = ask_with(tx, ctx, input, data)?;
     record_distinct(tx, ctx, &d, &extra.distinct_from)?;
     Ok(Asked::New(d))
+}
+
+/// The ids in `ids` that name a decision, upper-cased, in order.
+pub fn existing(r: &dyn Reader, ids: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for id in ids {
+        let id = id.trim().to_uppercase();
+        if r.decision(&id)?.is_some() && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// A gate is passed only by the owner, or by an agent under full access on the owner's behalf.
