@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use loom::domain::input::{DecisionAsk, RunStart};
+use loom::domain::input::DecisionAsk;
 use loom::domain::model::*;
 use loom::domain::ops::{self, grant_scope};
 
@@ -190,36 +190,4 @@ fn r5_a_s4_a_scoped_answer_carries_only_to_the_same_request() {
     grant(&mut env, "Restart qa once", "restart qa once");
     let got = ask(&mut env, "s1", pop("Restart qa once; restart qa", "Restart qa once; restart qa?"), "r");
     assert!(!answered(&got), "{got:?}");
-}
-
-fn linked_pr(work: &str, n: i64) -> Pr {
-    serde_json::from_value(serde_json::json!({
-        "url": format!("https://github.com/acme/acme-app/pull/{n}"), "repo": "acme/acme-app", "number": n,
-        "author_id": "ana", "branch": "x", "base": "release", "work_id": work, "title": "feat", "state": "open",
-        "review": "none", "awaiting": "none", "review_rounds": 0, "ci": "none", "checks": [], "head_sha": "abc",
-        "merge_sha": null, "opened_at": null, "merged_at": null, "synced_at": T0
-    }))
-    .unwrap()
-}
-
-/// A `Kind: reviewer` run reviews the PRs of its own item without an owner grant; another PR, or a builder run, gets
-/// none.
-#[test]
-fn a_reviewer_run_reviews_its_items_pr() {
-    let mut env = Env::new("grant-reviewer-run");
-    env.start_session("s1");
-    let w = env.work("Reminders");
-    let other = env.work("Billing");
-    env.as_(&human(), |tx, _| tx.upsert_pr(&linked_pr(&w, 41)));
-    env.as_(&human(), |tx, _| tx.upsert_pr(&linked_pr(&other, 42)));
-    let reviewer = RunStart { kind: RunKind::Reviewer, enforce: false, session_id: Some("s1".into()), ..start(&w) };
-    let r = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &reviewer)).unwrap();
-    let builder = RunStart { session_id: Some("s1".into()), enforce: false, ..start(&w) };
-    let b = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &builder)).unwrap();
-    let covers = |env: &mut Env, run: &str, n: u64| {
-        env.db_read(|r| grant_scope::reviewer_run_covers(r, run, "acme/acme-app", n))
-    };
-    assert!(covers(&mut env, &r.id, 41), "its item's PR");
-    assert!(!covers(&mut env, &r.id, 42), "another item's PR");
-    assert!(!covers(&mut env, &b.id, 41), "a builder run");
 }

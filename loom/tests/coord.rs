@@ -798,6 +798,35 @@ fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
     assert!(denied("superseded-scope", "s1", approve));
 }
 
+/// A `Kind: reviewer` run needs the owner's grant like any other, its own item's PR included, and the refusal names
+/// the grant to ask for.
+#[test]
+fn a_reviewer_run_without_a_grant_is_refused() {
+    let b = Bin::new("coord-reviewer-run", 3);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let (code, w, err) = b.json(&["work", "new", "Reminders", "--repo", "acme-app", "--type", "feature"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let w = w["work"]["id"].as_str().unwrap().to_string();
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    let mut theirs = pr(41, "cer-9-x", "release", &[]);
+    theirs.work_id = Some(w.clone());
+    theirs.author_id = Some("ana".into());
+    let url = theirs.url.clone();
+    db.write(|tx| tx.upsert_pr(&theirs)).unwrap();
+    b.agent("t1", &format!("Work: {w}\nKind: reviewer\nReview the PR."), "general-purpose");
+    b.subagent("ag-1", "general-purpose");
+    let runs = b.json(&["run", "list"], &[]).1;
+    let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == "ag-1").unwrap().clone();
+    assert_eq!((run["kind"].as_str(), run["work_id"].as_str()), (Some("reviewer"), Some(w.as_str())), "{run}");
+    let out = b.hook("pre-bash", json!({"session_id": "s1", "agent_id": "ag-1", "cwd": "/w",
+        "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t2",
+        "tool_input": {"command": format!("gh pr review --approve {url}")}}));
+    let out = &out["hookSpecificOutput"];
+    assert_eq!(out["permissionDecision"], "deny", "{out}");
+    let why = out["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.contains("--pr-review") && why.contains("#41"), "{why}");
+}
+
 #[test]
 fn hooks_enforce_the_builder_limit_where_agents_start_and_record_kinds() {
     let b = Bin::new("coord-hooks", 1);

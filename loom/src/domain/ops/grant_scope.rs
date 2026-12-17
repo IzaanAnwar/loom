@@ -19,7 +19,7 @@ pub const DECISION_SCOPED: &str = "decision.scoped";
 
 mod pr_review;
 use pr_review::ReviewTarget;
-pub use pr_review::{permits_pr_review, reviewer_run_covers, set_pr_review};
+pub use pr_review::{permits_pr_review, set_pr_review};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReviewGrant {

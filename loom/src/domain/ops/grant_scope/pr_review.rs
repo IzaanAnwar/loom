@@ -55,15 +55,6 @@ pub fn set_pr_review(tx: &mut dyn Tx, ctx: &Ctx, id: &str, who: &[String], targe
     save(tx, ctx, id, who, &format!("review or comment on {target}"), Some(grant))
 }
 
-/// A `Kind: reviewer` run reviews the PRs of the item it was started for: that run, on `repo#number`, needs no
-/// owner grant.
-pub fn reviewer_run_covers(r: &dyn Reader, run_id: &str, repo: &str, number: u64) -> Result<bool> {
-    let Some(run) = r.run(run_id)? else { return Ok(false) };
-    let Some(work) = run.work_id.filter(|_| run.kind == RunKind::Reviewer) else { return Ok(false) };
-    let prs = r.prs(&crate::store::PrQuery { work_id: Some(work), ..Default::default() })?;
-    Ok(prs.iter().any(|p| p.repo.eq_ignore_ascii_case(repo) && u64::try_from(p.number).is_ok_and(|n| n == number)))
-}
-
 pub fn permits_pr_review(r: &dyn Reader, session: &str, repo: &str, number: u64) -> Result<bool> {
     let events =
         r.events(&EventQuery { kinds: vec![DECISION_SCOPED.into()], newest_first: true, ..Default::default() })?;

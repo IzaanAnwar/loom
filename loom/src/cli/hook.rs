@@ -646,11 +646,6 @@ impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
         self.borrow_mut()
             .app
             .read(|r, ctx| {
-                if let Some(run) = ctx.run_id.as_deref()
-                    && ops::grant_scope::reviewer_run_covers(r, run, repo, number)?
-                {
-                    return Ok(true);
-                }
                 let Some(session) = ctx.session_id.as_deref() else { return Ok(false) };
                 ops::grant_scope::permits_pr_review(r, session, repo, number)
             })

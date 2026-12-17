@@ -111,8 +111,7 @@ fn teammates_pr(what: &str, pr: &PrRef, who: &str) -> String {
              and comment on {target}?\" \"the review of {target}\" --situation \"<why this session reviews it>\" \
              --option Approve --does \"this session may post reviews and comments on {target}\" --option No --does \
              \"the PR stays {who}'s alone\"`; once it is approved the owner runs `loom decide scope D-n --who <this \
-             session's name> --pr-review {target}`. A `Kind: reviewer` subagent started for the item this PR delivers \
-             needs no grant."
+             session's name> --pr-review {target}`."
         );
     }
     format!(
@@ -897,7 +896,7 @@ mod tests {
         let c = cfg();
         let review = deny(&c, "gh pr review 7 -R acme/w --approve", &Fixed(Some(false))).unwrap();
         assert!(review.contains("loom decide ask \"Review grant for acme/w#7"), "{review}");
-        assert!(review.contains("--pr-review acme/w#7`") && review.contains("Kind: reviewer"), "{review}");
+        assert!(review.contains("--pr-review acme/w#7`"), "{review}");
         let edit = deny(&c, "gh pr edit 7 -R acme/w --title x", &Fixed(Some(false))).unwrap();
         assert!(edit.contains("loom session work-as <this session's name> CyOtherLogin"), "{edit}");
         assert!(!edit.contains("--pr-review"), "{edit}");
