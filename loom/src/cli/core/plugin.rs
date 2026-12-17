@@ -233,7 +233,7 @@ pub fn run(app: &mut App, cmd: PluginCmd) -> Result<Out> {
                 };
                 let mut ok = added && claude(&["plugin", verb, &plugin]);
                 if ok && let Some(old) = &d.legacy {
-                    ok = claude(&["plugin", "disable", old]);
+                    ok = switched_off(&dir, old) || claude(&["plugin", "disable", old]);
                 }
                 done.push(serde_json::json!({"dir": d.dir, "from": d.version, "legacy": d.legacy, "ok": ok}));
             }
@@ -264,13 +264,20 @@ pub fn run(app: &mut App, cmd: PluginCmd) -> Result<Out> {
     }
 }
 
+/// A plugin the dir's settings already switch off; `claude plugin disable` fails on one.
+fn switched_off(dir: &Path, key: &str) -> bool {
+    read_json(&dir.join("settings.json")).is_some_and(|s| s["enabledPlugins"][key] == false)
+}
+
 /// Codex installs the plugin from the same marketplace the Claude config dirs know (a GitHub repo or a path): the
 /// marketplace is added (a no-op when it is there), refreshed when it is a Git one, and the plugin installed anew.
+/// Codex refuses to add a marketplace it has from another source, so that one is removed first.
 /// Codex runs a new or changed plugin's hooks only once they are trusted in it (`/hooks`).
 fn update_codex(home: &Path, plugin: &str) -> bool {
     let Some(src) = config_dirs().iter().find_map(|d| marketplace_source(d, &marketplace())) else { return false };
     let codex = |args: &[&str]| cli(runtime::CODEX.process, home, args);
-    if !codex(&["plugin", "marketplace", "add", &src]) {
+    let add = || codex(&["plugin", "marketplace", "add", &src]);
+    if !add() && !(codex(&["plugin", "marketplace", "remove", &marketplace()]) && add()) {
         return false;
     }
     codex(&["plugin", "marketplace", "upgrade", &marketplace()]);
