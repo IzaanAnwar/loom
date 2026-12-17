@@ -704,6 +704,18 @@ the CLI verbs land with the later packages, each named where it applies.
   kind; object authority; uv; `provenance_used`; `prerequisite_joined`; `missing_head` and `conflict` over every
   object the op changes; then the fold's legality, invariants and gating checks at `hub_at`. All objects change or
   none. `hub_at = max(previous + 1 ms, clock)`.
+- **Directory** (C1, `fold/directory.rs`, `Hub::directory`, `Hub::denials`, `Hub::connect`): `device.enroll {device,
+  owner?, key, seal_key?, uv_key?}` by a person from one of their own devices with uv, or by a space admin for
+  anyone (then `admin_enrolled`, shown on every surface); a used device id never comes back (a restored device
+  re-enrolls under a new one). `device.rotate {device, key, seal_key?}` is signed by the device's old key, with uv.
+  `uv_key.pair {device, key_id, format: webauthn, rp_id, origin, spki}` is signed by the device that carries the key,
+  with the person's uv from another of their devices; afterwards the key's assertions count only in ops that device
+  signs. `service.enroll|rotate|revoke` are a space admin's with uv. The directory lists each device's owner, seal
+  key and marks; the deny feed lists every committed device or service revocation, grant revocation or expiry and
+  approval void or expiry, in `hub_seq` order from a position. A device connects by signing
+  `"weft/1 connect\n" + nonce` over the hub's single-use challenge; an unknown or revoked device, a reused or foreign
+  challenge and a wrong key are refused, and the welcome says whether the cursor needs a snapshot. `person.recover`
+  is still pending (its second proof's encoding isn't settled).
 - **Timers** (`Hub::due`, `run_timers`, `restart`, `close_window`): asks' defaults and escalations and waits'
   timeouts are work timers, held while a reconnect window is open and run at `recovery.window_close` in due order;
   grant and approval expiry and the execution cutoff (`action.lapsed`) are security expiries, never held. Side effects
@@ -744,4 +756,4 @@ the CLI verbs land with the later packages, each named where it applies.
 
 The contract fixtures A0-F1 to A0-F13 are `tests/weft_a0.rs`; CORE-001 to CORE-023 (spec §11.3), fact claims and the
 schema validation of every fixture are `tests/weft_core.rs`, with the byte vectors in `conformance/weft-1/vectors/`
-(computed by an independent implementation); the database cache is `tests/weft_local.rs`.
+(computed by an independent implementation); the database cache is `tests/weft_local.rs`; the directory and connections are `tests/weft_directory.rs`.

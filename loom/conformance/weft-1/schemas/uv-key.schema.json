@@ -1,0 +1,57 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/uv-key",
+ "title": "A uv key's public material at enrollment (spec 9.1): SPKI DER in base64.",
+ "oneOf": [
+  {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "format": {
+     "const": "se-p256"
+    },
+    "spki": {
+     "type": "string",
+     "format": "base64"
+    }
+   },
+   "required": [
+    "id",
+    "format",
+    "spki"
+   ],
+   "additionalProperties": false
+  },
+  {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "format": {
+     "const": "webauthn"
+    },
+    "rp_id": {
+     "type": "string"
+    },
+    "origin": {
+     "type": "string"
+    },
+    "spki": {
+     "type": "string",
+     "format": "base64"
+    }
+   },
+   "required": [
+    "id",
+    "format",
+    "rp_id",
+    "origin",
+    "spki"
+   ],
+   "additionalProperties": false
+  }
+ ]
+}

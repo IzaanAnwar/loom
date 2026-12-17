@@ -1,0 +1,25 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/device.rotate",
+ "title": "The body of device.rotate.",
+ "type": "object",
+ "properties": {
+  "device": {
+   "type": "string",
+   "format": "weft-device"
+  },
+  "key": {
+   "type": "string",
+   "format": "base64"
+  },
+  "seal_key": {
+   "type": "string",
+   "format": "base64"
+  }
+ },
+ "required": [
+  "device",
+  "key"
+ ],
+ "additionalProperties": false
+}

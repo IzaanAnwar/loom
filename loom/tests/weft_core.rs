@@ -2,225 +2,23 @@
 //! device cache and the production uv verifier. Each test is named by its case; every listed outcome must hold.
 //! The byte vectors are `conformance/weft-1/vectors/`, computed by an independent implementation.
 
+mod weft_support;
+
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signer as _, SigningKey};
 use loom::uv::{self, Enrolled};
 use loom::weft::cache::Cache;
 use loom::weft::chain::{self, ChainError};
 use loom::weft::fold::{AskState, Obj};
 use loom::weft::hlc::{Hlc, format_ts, parse_ts};
-use loom::weft::hub::{Frame, Hub, UNSEEN_WINNER};
+use loom::weft::hub::{Frame, UNSEEN_WINNER};
 use loom::weft::refs::{Ref, RefError};
-use loom::weft::verdict::{Refused, Reject, Stamp, Verdict};
+use loom::weft::verdict::{Refused, Reject, Verdict};
 use loom::weft::{id, jcs};
-use p256::ecdsa::signature::Signer as _;
+use sha2::Digest as _;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-
-const SPACE: &str = "space:acme";
-const T0: &str = "2026-12-17T09:00:00.000Z";
-const ANA_PHONE: &str = "device:01JD9M2T7K3S4V5W6X7Y8Z9A0B";
-const ANA_LAPTOP: &str = "device:01JD9M2T7K3S4V5W6X7Y8Z9A0C";
-const MIA_PHONE: &str = "device:01JD9M2T7K3S4V5W6X7Y8Z9A0D";
-const VETTER_DEV: &str = "device:01JD9M2T7K3S4V5W6X7Y8Z9A0E";
-const RESTORED: &str = "device:01JD9M2T7K3S4V5W6X7Y8Z9A0G";
-const ANA: &str = "person:ana";
-const MIA: &str = "person:mia";
-const KAZE: &str = "session:ana/Kaze#01JFB2C4";
-const VETTER: &str = "service:vetter";
-const RP: &str = "weft.example.org";
-const ORIGIN: &str = "https://weft.example.org";
-
-fn t0() -> i64 {
-    parse_ts(T0).unwrap()
-}
-
-fn vectors(name: &str) -> Value {
-    let path = format!("{}/conformance/weft-1/vectors/{name}", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap()
-}
-
-fn rejected(r: Reject) -> Verdict {
-    Verdict::Rejected(r)
-}
-
-/// How an author proves user verification.
-#[derive(Clone)]
-enum Proof {
-    None,
-    SeP256(p256::ecdsa::SigningKey),
-    Webauthn(p256::ecdsa::SigningKey),
-}
-
-fn se_proof(key: &p256::ecdsa::SigningKey, key_id: &str, challenge: &[u8; 32]) -> Value {
-    let sig: p256::ecdsa::Signature = key.sign(challenge);
-    json!({"alg": "se-p256", "key": key_id, "value": STANDARD.encode(sig.normalize_s().to_der().as_bytes())})
-}
-
-fn webauthn_proof(key: &p256::ecdsa::SigningKey, key_id: &str, challenge: &[u8; 32]) -> Value {
-    let mut data = Sha256::digest(RP.as_bytes()).to_vec();
-    data.push(uv::webauthn::FLAG_UP | uv::webauthn::FLAG_UV);
-    data.extend_from_slice(&1u32.to_be_bytes());
-    let client = format!(
-        r#"{{"challenge":"{}","crossOrigin":false,"origin":"{ORIGIN}","type":"webauthn.get"}}"#,
-        URL_SAFE_NO_PAD.encode(challenge)
-    );
-    let mut signed = data.clone();
-    signed.extend_from_slice(&Sha256::digest(client.as_bytes()));
-    let sig: p256::ecdsa::Signature = key.sign(&signed);
-    json!({"alg": "webauthn", "key": key_id, "authenticator_data": URL_SAFE_NO_PAD.encode(&data),
-           "client_data_json": URL_SAFE_NO_PAD.encode(client.as_bytes()),
-           "signature": URL_SAFE_NO_PAD.encode(sig.normalize_s().to_der().as_bytes())})
-}
-
-/// One author on one device: its key, its own `author_seq` and the device's hash chain.
-struct Author {
-    principal: &'static str,
-    device: &'static str,
-    key: SigningKey,
-    seq: u64,
-    prev: Option<String>,
-    uv_id: &'static str,
-    proof: Proof,
-}
-
-impl Author {
-    fn new(principal: &'static str, device: &'static str, seed: u8) -> Author {
-        Author { principal, device, key: SigningKey::from_bytes(&[seed; 32]), seq: 0, prev: None, uv_id: "", proof: Proof::None }
-    }
-
-    fn tag(&self) -> String {
-        id::hash_id(format!("{}|{}", self.principal, self.device).as_bytes())[7..15].to_string()
-    }
-
-    fn draft(&mut self, hub: &Hub, op: &str, obj: &str, body: Value, heads: &[(&str, &str)], extra: Value) -> Value {
-        self.seq += 1;
-        let expect: serde_json::Map<String, Value> = heads.iter().map(|(o, h)| (o.to_string(), json!(h))).collect();
-        let mut draft = json!({
-            "weft": "1", "op": op, "id": format!("op_{}_{:06}", self.tag(), self.seq),
-            "obj": obj, "space": SPACE, "author": {"principal": self.principal, "device": self.device},
-            "at": format_ts(hub.clock), "hlc": format!("{}.{:06}", format_ts(hub.clock), self.seq),
-            "author_seq": self.seq, "seen_seq": hub.hub_seq(), "fold_version": 1,
-            "expect_head": if expect.is_empty() { Value::Null } else { Value::Object(expect) },
-            "body": body, "refs": [], "taint": [],
-        });
-        if let Some(p) = &self.prev {
-            draft["prev_author"] = json!(p);
-        }
-        if let Value::Object(more) = extra {
-            for (k, v) in more {
-                draft[k] = v;
-            }
-        }
-        draft
-    }
-
-    /// Seals a draft: the uv proof over its cid (or an approval's intent), then the device signature.
-    fn seal(&mut self, mut draft: Value) -> Value {
-        let cid = id::cid(&draft).unwrap();
-        let challenge = match draft.pointer("/body/intent") {
-            Some(intent) if draft["op"] == "approval.give" => id::approve_challenge(intent).unwrap(),
-            _ => id::uv_challenge(&cid),
-        };
-        match &self.proof {
-            Proof::None => {}
-            Proof::SeP256(k) => draft["uv"] = se_proof(k, self.uv_id, &challenge),
-            Proof::Webauthn(k) => draft["uv"] = webauthn_proof(k, self.uv_id, &challenge),
-        }
-        self.prev = Some(cid);
-        id::seal(draft, &self.key, &format!("dk_{}", self.device)).unwrap()
-    }
-
-    fn op(&mut self, hub: &Hub, op: &str, obj: &str, body: Value, heads: &[(&str, &str)], extra: Value) -> Value {
-        let d = self.draft(hub, op, obj, body, heads, extra);
-        self.seal(d)
-    }
-
-    fn send(&mut self, hub: &mut Hub, op: &str, obj: &str, body: Value, heads: &[(&str, &str)]) -> Stamp {
-        let sub = self.op(hub, op, obj, body, heads, json!({}));
-        hub.submit(&sub).unwrap()
-    }
-}
-
-/// A space whose uv keys are real: ana's phone holds an `se-p256` key, mia's phone a `webauthn` credential.
-struct Space {
-    hub: Hub,
-    ana: Author,
-    ana_laptop: Author,
-    kaze: Author,
-    mia: Author,
-    vetter: Author,
-}
-
-impl Space {
-    fn new() -> Space {
-        let mut hub = Hub::new(SPACE, t0(), loom::weft::hub::no_model_uv);
-        let se = p256::ecdsa::SigningKey::from_slice(&Sha256::digest(b"weft test se-p256 key")).unwrap();
-        let wa = p256::ecdsa::SigningKey::from_slice(&Sha256::digest(b"weft test webauthn key")).unwrap();
-        let mut ana = Author::new(ANA, ANA_PHONE, 1);
-        (ana.uv_id, ana.proof) = ("uk_ana_phone", Proof::SeP256(se.clone()));
-        let ana_laptop = Author::new(ANA, ANA_LAPTOP, 2);
-        let kaze = Author::new(KAZE, ANA_LAPTOP, 2);
-        let mut mia = Author::new(MIA, MIA_PHONE, 3);
-        (mia.uv_id, mia.proof) = ("uk_mia_phone", Proof::Webauthn(wa.clone()));
-        let vetter = Author::new(VETTER, VETTER_DEV, 4);
-        for (dev, owner, a) in
-            [(ANA_PHONE, "ana", &ana), (ANA_LAPTOP, "ana", &ana_laptop), (MIA_PHONE, "mia", &mia), (VETTER_DEV, VETTER, &vetter)]
-        {
-            hub.enroll(dev, owner, a.key.verifying_key());
-        }
-        hub.enroll_uv_key("uk_ana_phone", "ana", ANA_PHONE, Enrolled::SeP256 { key: *se.verifying_key() });
-        let credential =
-            uv::webauthn::EnrolledCredential { rp_id: RP.into(), origin: ORIGIN.into(), key: *wa.verifying_key() };
-        hub.enroll_uv_key("uk_mia_phone", "mia", MIA_PHONE, Enrolled::Webauthn(credential));
-        hub.set_admin("ana");
-        let mut s = Space { hub, ana, ana_laptop, kaze, mia, vetter };
-        let p = s.ana.send(&mut s.hub, "policy.set", "policy", json!({"authorities": {"ci:*": VETTER}}), &[]);
-        assert_eq!(p.verdict, Verdict::Accepted);
-        s
-    }
-
-    fn tick(&mut self, ms: i64) {
-        self.hub.clock = self.hub.clock.max(self.hub.hub_at()) + ms;
-    }
-
-    fn head(&self, obj: &str) -> String {
-        self.hub.head(obj).unwrap_or_default().to_string()
-    }
-
-    fn ask(&self, id: &str) -> loom::weft::fold::Ask {
-        match self.hub.obj(id) {
-            Some(Obj::Ask(a)) => a.clone(),
-            other => panic!("{id}: {other:?}"),
-        }
-    }
-
-    fn open_ask(&mut self, id: &str, extra: Value) -> Stamp {
-        let mut body = json!({"addressee": ANA, "kind": "choice",
-            "options": [{"id": "ship", "class": 1}, {"id": "wait", "class": 0}, {"id": "delete-prod", "class": 3}]});
-        if let Value::Object(m) = extra {
-            for (k, v) in m {
-                body[k] = v;
-            }
-        }
-        let st = self.kaze.send(&mut self.hub, "ask.open", id, body, &[]);
-        assert_eq!(st.verdict, Verdict::Accepted, "{id}");
-        st
-    }
-
-    fn vet(&mut self, id: &str) -> Stamp {
-        let (rev, head) = (self.ask(id).revision, self.head(id));
-        self.vetter.send(&mut self.hub, "ask.vet", id, json!({"revision": rev}), &[(id, &head)])
-    }
-
-    fn claim_holder(&self, c: &str) -> String {
-        match self.hub.obj(c) {
-            Some(Obj::Claim(cl)) => cl.holder.clone(),
-            other => panic!("{c}: {other:?}"),
-        }
-    }
-}
+use weft_support::*;
 
 /// CORE-001: JCS bytes for 40 vectors (Unicode, number forms, key order) from an independent implementation, and the
 /// fixed-width `hlc` encoding.
@@ -1101,6 +899,30 @@ fn fixtures_validate_against_the_schemas() {
     let h = s.head("int_s1");
     broker_dev.send(&mut s.hub, "action.result", "int_s1", json!({"ok": true}), &[("int_s1", &h)]);
     s.ana.send(&mut s.hub, "device.revoke", ANA_LAPTOP, json!({"device": ANA_LAPTOP}), &[]);
+    // The directory: a device enrolled with its own uv key, rotated, a security key paired to it, a service.
+    use p256::pkcs8::EncodePublicKey as _;
+    let tablet = SigningKey::from_bytes(&[70; 32]);
+    let tablet_se = p256::ecdsa::SigningKey::from_slice(&sha2::Sha256::digest(b"schema tablet")).unwrap();
+    let spki = |k: &p256::ecdsa::SigningKey| STANDARD.encode(k.verifying_key().to_public_key_der().unwrap().as_bytes());
+    let dev = "device:01JD9M2T7K3S4V5W6X7Y8Z9A0Q";
+    let enroll = json!({"device": dev, "key": STANDARD.encode(tablet.verifying_key().to_bytes()), "seal_key": STANDARD.encode([4u8; 32]),
+                        "uv_key": {"id": "uk_tablet", "format": "se-p256", "spki": spki(&tablet_se)}});
+    assert_eq!(s.ana.send(&mut s.hub, "device.enroll", dev, enroll, &[]).verdict, Verdict::Accepted);
+    let mut t = Author::new(ANA, dev, 70);
+    (t.uv_id, t.proof) = ("uk_tablet", Proof::SeP256(tablet_se));
+    let rotated = SigningKey::from_bytes(&[71; 32]);
+    let st = t.send(&mut s.hub, "device.rotate", dev, json!({"device": dev, "key": STANDARD.encode(rotated.verifying_key().to_bytes())}), &[]);
+    assert_eq!(st.verdict, Verdict::Accepted);
+    t.key = rotated;
+    let fido = p256::ecdsa::SigningKey::from_slice(&sha2::Sha256::digest(b"schema fido")).unwrap();
+    (t.uv_id, t.proof) = (s.ana.uv_id, s.ana.proof.clone());
+    let pair = json!({"device": dev, "key_id": "uk_fido", "format": "webauthn", "rp_id": RP, "origin": ORIGIN, "spki": spki(&fido)});
+    assert_eq!(t.send(&mut s.hub, "uv_key.pair", dev, pair, &[]).verdict, Verdict::Accepted);
+    let svc = "device:01JD9M2T7K3S4V5W6X7Y8Z9A0R";
+    let svc_key = |n: u8| STANDARD.encode(SigningKey::from_bytes(&[n; 32]).verifying_key().to_bytes());
+    s.ana.send(&mut s.hub, "service.enroll", svc, json!({"service": "service:checker", "device": svc, "key": svc_key(72)}), &[]);
+    s.ana.send(&mut s.hub, "service.rotate", svc, json!({"device": svc, "key": svc_key(73)}), &[]);
+    s.ana.send(&mut s.hub, "service.revoke", svc, json!({"device": svc}), &[]);
     // Every op the folds judge was accepted at least once.
     let accepted: std::collections::BTreeSet<String> = s
         .hub

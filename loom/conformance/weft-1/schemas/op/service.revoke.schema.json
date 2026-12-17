@@ -1,0 +1,16 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/service.revoke",
+ "title": "The body of service.revoke.",
+ "type": "object",
+ "properties": {
+  "device": {
+   "type": "string",
+   "format": "weft-device"
+  }
+ },
+ "required": [
+  "device"
+ ],
+ "additionalProperties": false
+}

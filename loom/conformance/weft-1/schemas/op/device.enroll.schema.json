@@ -1,0 +1,31 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/device.enroll",
+ "title": "The body of device.enroll.",
+ "type": "object",
+ "properties": {
+  "device": {
+   "type": "string",
+   "format": "weft-device"
+  },
+  "owner": {
+   "type": "string"
+  },
+  "key": {
+   "type": "string",
+   "format": "base64"
+  },
+  "seal_key": {
+   "type": "string",
+   "format": "base64"
+  },
+  "uv_key": {
+   "$ref": "weft:schema/uv-key"
+  }
+ },
+ "required": [
+  "device",
+  "key"
+ ],
+ "additionalProperties": false
+}

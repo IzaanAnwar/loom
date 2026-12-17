@@ -12,6 +12,7 @@ pub mod action;
 pub mod approval;
 pub mod ask;
 pub mod claim;
+pub mod directory;
 pub mod fact;
 pub mod grant;
 pub mod message;
@@ -45,6 +46,10 @@ pub struct Device {
     pub owner: String,
     pub key: VerifyingKey,
     pub revoked: bool,
+    /// Its X25519 seal key (base64), for sealed sends and private messages (§8.3).
+    pub seal_key: Option<String>,
+    /// Enrolled by a space admin for its owner, not from one of the owner's devices: flagged on every surface.
+    pub admin_enrolled: bool,
 }
 
 /// A person's uv key, bound to one device. `material` is the enrolled public key and its format (`se-p256` or
@@ -193,6 +198,7 @@ pub enum Route {
     Approval,
     Action,
     Access,
+    Directory,
     Writer,
     /// Folded by the package named (`A3`, `B1a`, ...), which owns `fold/<type>.rs` for it.
     Pending(&'static str),
@@ -337,18 +343,18 @@ pub fn route(op: &str) -> Option<Route> {
         "alias.set" => Pending("C5"),
         "mailbox.policy" => Pending("C5"),
         // Identity and access (§4, §5.7, §9.1): revocation and read scopes here; enrollment with the hub protocol.
-        "device.revoke" => Access,
+        "device.revoke" => Directory,
         "scope.create" => Access,
         "scope.add" => Access,
         "scope.remove" => Access,
         "policy.set" => Access,
-        "device.enroll" => Pending("C1"),
-        "device.rotate" => Pending("C1"),
-        "uv_key.pair" => Pending("C1"),
+        "device.enroll" => Directory,
+        "device.rotate" => Directory,
+        "uv_key.pair" => Directory,
         "person.recover" => Pending("C1"),
-        "service.enroll" => Pending("C1"),
-        "service.rotate" => Pending("C1"),
-        "service.revoke" => Pending("C1"),
+        "service.enroll" => Directory,
+        "service.rotate" => Directory,
+        "service.revoke" => Directory,
         // The writer (§5.6).
         "recovery.window_open" => Writer,
         "recovery.window_close" => Writer,
@@ -375,6 +381,7 @@ pub fn authorised(w: &World, op: &Op) -> Result<(), Reject> {
         Some(Route::Approval) => approval::authorised(w, op),
         Some(Route::Action) => action::authorised(w, op),
         Some(Route::Access) => access::authorised(w, op),
+        Some(Route::Directory) => directory::authorised(w, op),
         Some(Route::Writer) => true,
         Some(Route::Pending(_)) | None => false,
     };
@@ -415,6 +422,12 @@ fn creates(op: &str) -> bool {
             | "scope.create"
             | "action.intent"
             | "device.revoke"
+            | "device.enroll"
+            | "device.rotate"
+            | "uv_key.pair"
+            | "service.enroll"
+            | "service.rotate"
+            | "service.revoke"
             | "policy.set"
             | "recovery.window_open"
             | "recovery.window_close"
@@ -463,6 +476,7 @@ pub fn apply(w: &mut World, op: &Op) -> Result<(), Reject> {
         Some(Route::Approval) => approval::apply(w, op),
         Some(Route::Action) => action::apply(w, op),
         Some(Route::Access) => access::apply(w, op),
+        Some(Route::Directory) => directory::apply(w, op),
         Some(Route::Writer) => writer::apply(w, op),
         Some(Route::Pending(_)) | None => Err(Reject::NotInFoldVersion),
     }

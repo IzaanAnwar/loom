@@ -60,6 +60,66 @@ pub struct Hub {
     retained_from: u64,
     /// The commit ledger answers: while it doesn't, the hub is closed (no acks, timers or authorisation).
     pub ledger_up: bool,
+    /// Connect challenges issued and not yet used.
+    nonces: HashSet<String>,
+    nonce_seq: u64,
+}
+
+/// A revocation or suspension as it committed, pushed to the broker, the proxy and every enforcement point
+/// (spec §8.2 `deny`, §9.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Denial {
+    pub hub_seq: u64,
+    /// `device` (a device or service key), `grant` or `approval`.
+    pub kind: &'static str,
+    pub id: String,
+}
+
+/// A device's `hello` (spec §8.2): who it is, where its cursor is, and its signature over the hub's challenge.
+#[derive(Debug, Clone)]
+pub struct Hello {
+    pub device: String,
+    pub cursor: u64,
+    pub fold_version: u32,
+    pub nonce: String,
+    /// Padded base64 Ed25519 over `"weft/1 connect\n" + nonce`.
+    pub sig: String,
+}
+
+/// The hub's `welcome`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Welcome {
+    pub writer_epoch: u64,
+    pub hub_seq: u64,
+    pub hub_at: i64,
+    pub fold_version: u32,
+    /// The cursor is older than retention: the device starts from a snapshot.
+    pub snapshot_required: bool,
+}
+
+/// Why a connection was refused. Each looks the same to the device: the connection closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectError {
+    /// The challenge wasn't issued here, or was already used.
+    Nonce,
+    /// Not an enrolled device, or a revoked one.
+    NotEnrolled,
+    BadSig,
+}
+
+/// One device in the directory a client reads seal keys from (spec §8.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    pub device: String,
+    pub owner: String,
+    pub seal_key: Option<String>,
+    pub admin_enrolled: bool,
+    pub revoked: bool,
+}
+
+/// The bytes a device signs to connect.
+pub fn connect_message(nonce: &str) -> Vec<u8> {
+    [b"weft/1 connect\n".as_slice(), nonce.as_bytes()].concat()
 }
 
 /// A frame of one reader's delivery stream (spec §5.7).
@@ -152,7 +212,7 @@ impl Hub {
         let mut world = World::default();
         world
             .devices
-            .insert(WRITER_DEVICE.into(), Device { owner: "hub".into(), key: writer_key.verifying_key(), revoked: false });
+            .insert(WRITER_DEVICE.into(), Device { owner: "hub".into(), key: writer_key.verifying_key(), revoked: false, seal_key: None, admin_enrolled: false });
         Hub {
             space: space.into(),
             writer_epoch: 1,
@@ -172,13 +232,15 @@ impl Hub {
             uv_check,
             retained_from: 1,
             ledger_up: true,
+            nonces: HashSet::new(),
+            nonce_seq: 0,
         }
     }
 
     /// Enrolls a device for `owner` (a person's name, or a `service:` address) outside the op stream: the space's
     /// bootstrap. Later devices come by `device.enroll`.
     pub fn enroll(&mut self, device: &str, owner: &str, key: VerifyingKey) {
-        self.world.devices.insert(device.into(), Device { owner: owner.into(), key, revoked: false });
+        self.world.devices.insert(device.into(), Device { owner: owner.into(), key, revoked: false, seal_key: None, admin_enrolled: false });
     }
 
     /// Binds a person's uv key to one of their devices, checked by the model's uv function (bootstrap).
@@ -414,7 +476,9 @@ impl Hub {
         let field = |k: &str| uv.get(k).and_then(Value::as_str);
         let (Some(alg), Some(key)) = (field("alg"), field("key")) else { return false };
         let Some(bound) = self.world.uv_keys.get(key) else { return false };
-        if bound.device != p.device || fold::owner_of(p.principal) != bound.person {
+        // The person's own key, on the signing device; pairing a key to a device takes the uv of another of theirs.
+        let on_signer = bound.device == p.device;
+        if fold::owner_of(p.principal) != bound.person || on_signer == (p.op == "uv_key.pair") {
             return false;
         }
         let challenge = match p.op {
@@ -485,6 +549,75 @@ impl Hub {
     /// intent. Its commit is the revocation boundary.
     pub fn start(&mut self, intent: &str, executor: &str) -> Stamp {
         self.author("action.started", intent, json!({"executor": executor}))
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
+    // Connections, the directory and the deny feed (§8.2, §8.3, §9.3).
+
+    /// A fresh, single-use connect challenge.
+    pub fn challenge(&mut self) -> String {
+        self.nonce_seq += 1;
+        let n = id::hash_id(format!("{}|{}|{}", self.space, self.writer_epoch, self.nonce_seq).as_bytes());
+        self.nonces.insert(n.clone());
+        n
+    }
+
+    /// Authenticates a device's `hello` (where mTLS isn't available, spec §8.2): its signature over this hub's own
+    /// challenge, used once, from an enrolled device that isn't revoked. A revoked device is refused at once (TRN-004).
+    pub fn connect(&mut self, hello: &Hello) -> Result<Welcome, ConnectError> {
+        if !self.nonces.remove(&hello.nonce) {
+            return Err(ConnectError::Nonce);
+        }
+        let d = self.world.devices.get(&hello.device).filter(|d| !d.revoked).ok_or(ConnectError::NotEnrolled)?;
+        let sig: [u8; 64] = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &hello.sig)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or(ConnectError::BadSig)?;
+        use ed25519_dalek::Verifier as _;
+        d.key.verify(&connect_message(&hello.nonce), &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| ConnectError::BadSig)?;
+        Ok(Welcome {
+            writer_epoch: self.writer_epoch,
+            hub_seq: self.seq,
+            hub_at: self.hub_at,
+            fold_version: self.world.fold_version,
+            snapshot_required: hello.cursor + 1 < self.retained_from,
+        })
+    }
+
+    /// The directory: every enrolled device and service with its owner, seal key and marks.
+    pub fn directory(&self) -> Vec<Listing> {
+        self.world
+            .devices
+            .iter()
+            .filter(|(id, _)| id.as_str() != WRITER_DEVICE)
+            .map(|(id, d)| Listing {
+                device: id.clone(),
+                owner: d.owner.clone(),
+                seal_key: d.seal_key.clone(),
+                admin_enrolled: d.admin_enrolled,
+                revoked: d.revoked,
+            })
+            .collect()
+    }
+
+    /// The deny feed after `after`: every committed revocation and expiry of a device or service key, a grant or an
+    /// approval, in `hub_seq` order. A broker restarting catches up from its last position before serving.
+    pub fn denials(&self, after: u64) -> Vec<Denial> {
+        self.records
+            .iter()
+            .filter(|r| r.stamp.hub_seq > after && r.stamp.verdict.is_accepted())
+            .filter_map(|r| {
+                let sub = &r.submission;
+                let obj = sub.get("obj").and_then(Value::as_str).unwrap_or_default().to_string();
+                let (kind, id) = match sub.get("op").and_then(Value::as_str)? {
+                    "device.revoke" | "service.revoke" => ("device", sub.pointer("/body/device")?.as_str()?.to_string()),
+                    "grant.revoke" | "grant.expire" => ("grant", obj),
+                    "approval.void" | "approval.expire" => ("approval", obj),
+                    _ => return None,
+                };
+                Some(Denial { hub_seq: r.stamp.hub_seq, kind, id })
+            })
+            .collect()
     }
 
     // -----------------------------------------------------------------------------------------------------------

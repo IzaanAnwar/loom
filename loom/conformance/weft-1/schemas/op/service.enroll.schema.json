@@ -1,0 +1,26 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/service.enroll",
+ "title": "The body of service.enroll.",
+ "type": "object",
+ "properties": {
+  "service": {
+   "type": "string",
+   "format": "weft-principal"
+  },
+  "device": {
+   "type": "string",
+   "format": "weft-device"
+  },
+  "key": {
+   "type": "string",
+   "format": "base64"
+  }
+ },
+ "required": [
+  "service",
+  "device",
+  "key"
+ ],
+ "additionalProperties": false
+}

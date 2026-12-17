@@ -1,5 +1,5 @@
-//! Identity and access (spec §4, §5.7, §9.1): device revocation, read scopes and the space policy (fact authorities
-//! and the pinned fold version). Enrollment, rotation, uv key pairing and recovery land with C1 in this file.
+//! Access (spec §5.7): read scopes and the space policy (fact authorities and the pinned fold version). Devices and
+//! keys are the directory's (`directory.rs`).
 
 use std::collections::BTreeSet;
 
@@ -20,11 +20,6 @@ pub struct Scope {
 pub fn authorised(w: &World, op: &Op) -> bool {
     match (op.op, w.objs.get(op.obj)) {
         ("scope.add" | "scope.remove", Some(Obj::Scope(s))) => s.creator == op.author,
-        // A person's own device, or a space admin.
-        ("device.revoke", _) => op.s("device").and_then(|d| w.devices.get(d)).is_some_and(|d| {
-            let me = owner_of(op.author);
-            d.owner == me || w.admins.contains(&me)
-        }),
         ("policy.set", _) => w.admins.contains(&owner_of(op.author)),
         _ => true,
     }
@@ -32,14 +27,6 @@ pub fn authorised(w: &World, op: &Op) -> bool {
 
 pub fn apply(w: &mut World, op: &Op) -> Result<(), Reject> {
     match op.op {
-        "device.revoke" => {
-            let target = op.s("device").ok_or(Reject::invariant("device"))?;
-            let d = w.devices.get_mut(target).ok_or(Reject::IllegalTransition)?;
-            if d.revoked {
-                return Err(Reject::IllegalTransition);
-            }
-            d.revoked = true;
-        }
         "scope.create" => {
             if w.objs.contains_key(op.obj) {
                 return Err(Reject::IllegalTransition);
