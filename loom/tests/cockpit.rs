@@ -756,6 +756,42 @@ fn another_scope_is_another_question_and_never_takes_its_answer() {
     assert!(found.is_none(), "the same words on {w13} are not {w12}'s question: {:?}", found.map(|m| m.decision.id));
 }
 
+/// CER-851: a true repeat outranks a link. A question that names one decision but asks another's item with its
+/// options is that other decision again, whichever is compared first.
+#[test]
+fn a_true_repeat_outranks_a_named_reference() {
+    use loom::domain::input::DecisionAsk;
+    use loom::domain::ops::reask::{self, How, NewAsk};
+    let mut env = Env::new("cockpit-repeat-over-named");
+    env.start_session("s1");
+    let w = env.work("Pricing table");
+    let input = |what: &str, ask: &str, options: &[&str], work: Option<String>| DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: what.into(),
+        ask: ask.into(),
+        unblocks: "the run".into(),
+        options: options.iter().map(|o| o.to_string()).collect(),
+        gate_for: None,
+        work_id: work,
+    };
+    let merge = input("Merge", "Approve the merge?", &["Approve", "Hold"], Some(w.clone()));
+    let merge = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &merge));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &merge.id, "Approve"));
+    let cache = input("Cache", "Clean the build cache tonight?", &["Clean", "Leave"], None);
+    let cache = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &cache));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &cache.id, "Clean"));
+    let again = NewAsk {
+        question: "Should the merge go ahead?".into(),
+        text: format!("Merge\nBesides {}, should the merge go ahead?", cache.id),
+        options: vec!["Approve".into(), "Hold".into()],
+        work: Some(w.clone()),
+        distinct_from: vec![],
+    };
+    let found = env.try_as(&session("s1"), Source::Hook, |tx, ctx| reask::find(&*tx, ctx, &again)).unwrap();
+    let found = found.expect("a match");
+    assert_eq!((found.decision.id.as_str(), found.how), (merge.id.as_str(), How::SameItem), "the repeat, not the link");
+}
+
 /// Review r1 S4: an item whose asker is gone has one presenter even with no orchestrator: the live session holding
 /// its item, else the orchestrator, else the live session that started first.
 #[test]
