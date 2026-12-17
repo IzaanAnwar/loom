@@ -1,4 +1,4 @@
-//! Where a card's item stands, for a manager (CER-500): its plan phase, when it is likely done and whether it is at
+//! Where a card's item stands, for a manager: its plan phase, when it is likely done and whether it is at
 //! risk. Read from the approved plan's forecast and the truth check, with the risks the progress rows use
 //! (`ops::epic_rows`); nothing is estimated here.
 

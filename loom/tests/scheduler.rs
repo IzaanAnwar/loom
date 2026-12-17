@@ -118,7 +118,7 @@ mod evidence {
         }
     }
 
-    /// CER-308 (Yuki 4, Sora 5): a ULID typed for a SHA is refused even before loom knows a commit, and a short SHA
+    /// A ULID typed for a SHA is refused even before loom knows a commit, and a short SHA
     /// is stored as the full head it names.
     #[test]
     fn a_revision_is_a_sha_and_a_short_one_is_stored_in_full() {

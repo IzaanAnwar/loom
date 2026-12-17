@@ -157,7 +157,7 @@ impl<'a> Ctx<'a> {
         )))
     }
 
-    /// D-648: a human caller at the terminal proves they are the owner (Touch ID or the password, once per process);
+    /// A human caller at the terminal proves they are the owner (Touch ID or the password, once per process);
     /// the board's requests are proven by its sign-in, and loom's own background work needs no proof.
     pub fn prove_owner(&self) -> Result<()> {
         if self.is_human() && matches!(self.source, Source::Cli | Source::Import) {
@@ -228,7 +228,7 @@ pub fn emit(tx: &mut dyn Tx, ctx: &Ctx, mut ev: NewEvent) -> Result<Option<Event
         ev.work_id = bind::git_work(tx, ctx.cfg, &ev)?;
     }
     let Some(event) = tx.insert_event(&ev, &new_id(ctx.now), ctx.now)? else { return Ok(None) };
-    // Projections read the whole log, whoever wrote the event (CER-316 review r6 S1).
+    // Projections read the whole log, whoever wrote the event.
     let was = tx.set_filtered(false);
     let done = project::apply(tx, ctx.cfg, &event).and_then(|applied| after_apply(tx, ctx, &event, applied));
     tx.set_filtered(was);

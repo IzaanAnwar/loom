@@ -1,4 +1,4 @@
-//! Holds (v15, CER-200): a topic a session is on, a migration number or port it reserved, a process it runs. Like
+//! Holds (v15): a topic a session is on, a migration number or port it reserved, a process it runs. Like
 //! claims they are operational state that warns others and retires on its own:
 //! - a topic when its session ends or goes silent (12 h), its run ends, or its item finishes;
 //! - a migration number when its branch's PR merges or closes, or 24 h after its session was last alive with no

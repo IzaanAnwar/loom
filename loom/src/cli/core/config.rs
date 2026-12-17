@@ -1,4 +1,4 @@
-//! `loom config` (CER-285): the user's config file, read and changed with validation. The file holds only what it
+//! `loom config`: the user's config file, read and changed with validation. The file holds only what it
 //! changes over the built-in defaults; every change is parsed as the whole config before it is written. Who the
 //! owner is and what counts as an agent are the owner's: an agent's change to those keys is refused and asked of
 //! the owner as a decision, so an agent can never make itself the owner.
@@ -57,7 +57,7 @@ pub enum ConfigCmd {
     },
 }
 
-/// Runs without opening the database (CER-285): a config command before `loom config import` must not create an
+/// Runs without opening the database: a config command before `loom config import` must not create an
 /// empty one at the default path. Only an agent's change to the owner's keys opens it, to ask the owner.
 pub fn run(cmd: ConfigCmd) -> Result<Out> {
     let file =
@@ -270,7 +270,7 @@ fn owner_changes(next: &toml::Table, file: &Path) -> Result<Vec<(String, String)
     Ok(out)
 }
 
-/// CER-784: `[gh.repos]` entries a change adds or points under a GitHub owner that neither `[gh] owner` nor any entry
+/// `[gh.repos]` entries a change adds or points under a GitHub owner that neither `[gh] owner` nor any entry
 /// in force names. Which owners' repos loom syncs, and whose clones and reviews count, is the owner's to widen.
 fn new_owner_repos(now: &toml::Table, next: &toml::Table) -> Vec<(String, String)> {
     let gh = |user: &toml::Table| {
@@ -312,7 +312,7 @@ pub enum Writer<'a> {
     Desktop { app: &'a mut App, confirm: &'a dyn Fn(&str) -> Result<()> },
 }
 
-/// CER-783: the repo picker's entries (`key = "owner/name"`) added to `[gh.repos]` in `file`, with the same checks
+/// The repo picker's entries (`key = "owner/name"`) added to `[gh.repos]` in `file`, with the same checks
 /// as `loom config set`.
 pub fn add_repos(cfg: &Config, file: &Path, entries: &[(String, String)]) -> Result<()> {
     add_repos_with(cfg, file, entries, Writer::Cli)
@@ -362,7 +362,7 @@ fn write_checked_by(
             confirm(&words)?;
         }
     } else if !touched.is_empty() && is_human(cfg) && cfg.store.db_path()?.is_file() {
-        // CER-745 review S6: the owner's own change asks their proof with loom's words for it, so a command another
+        // The owner's own change asks their proof with loom's words for it, so a command another
         // program typed into a terminal shows what it changes. (No database yet: nothing to prove against.)
         let _mode = App::open(false)?;
         let words = proven::config_prompt(&touched).unwrap_or_else(|| proven::config_summary(&touched));
@@ -398,14 +398,14 @@ fn write_checked_by(
             )));
         }
         let mut app = App::open(false)?;
-        // CER-561: the owner's own `!loom config set …` inside a session opened a duplicate decision for the owner.
+        // The owner's own `!loom config set …` inside a session opened a duplicate decision for the owner.
         if app.owner_bang()? {
             return Err(Error::refused(format!(
                 "this looks like your own `!` command inside a Claude Code session: loom can't tell it from the \
                  agent's, so it would only ask you again. Run this in a separate terminal: `{command}`"
             )));
         }
-        // CER-745: the owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
+        // The owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
         let proof = match proven::config_prompt(&touched) {
             Some(prompt) => crate::owner::prove_fresh(&prompt).map_err(|e| e.message),
             None => Err("the change is too large to show whole in one owner dialog".to_string()),
@@ -425,7 +425,7 @@ fn write_checked_by(
             )));
         }
     }
-    // CER-745 review S5: the owner confirmed this change to the file as it was; a change made meanwhile is never
+    // The owner confirmed this change to the file as it was; a change made meanwhile is never
     // overwritten unseen.
     if !touched.is_empty() {
         still_as_read(file, &before)?;
@@ -433,7 +433,7 @@ fn write_checked_by(
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
     }
-    // CER-784: the releases move first (idempotent), then the file; a write that fails between the two
+    // The releases move first (idempotent), then the file; a write that fails between the two
     // is put right on the next load (`release::reconcile_keys`).
     let moved = carry_release_keys(&before, &after, &mut writer)?;
     let tmp = file.with_extension("toml.new");
@@ -457,7 +457,7 @@ fn with_app<T: Default>(writer: &mut Writer, f: impl FnOnce(&mut App) -> Result<
     }
 }
 
-/// CER-784: release history is keyed by `[gh.repos]` key, so a key renamed to the same repo (in one change, or a
+/// Release history is keyed by `[gh.repos]` key, so a key renamed to the same repo (in one change, or a
 /// `set` of the new key then an `unset` of the old) takes its releases along. True when releases are moving: the
 /// mark stays until the file is written.
 fn carry_release_keys(before: &Option<Vec<u8>>, after: &Config, writer: &mut Writer) -> Result<bool> {
@@ -619,7 +619,7 @@ fn init(cfg: &Config, file: &Path, dry_run: bool, force: bool) -> Result<Out> {
 mod tests {
     use super::*;
 
-    /// CER-745 review S5: a change made to the file while the owner confirmed is never overwritten unseen.
+    /// A change made to the file while the owner confirmed is never overwritten unseen.
     #[test]
     fn a_file_changed_during_the_confirmation_is_not_overwritten() {
         let dir = std::env::temp_dir().join(format!("loom-config-still-{}", std::process::id()));
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(owner_repo("https://gitlab.com/acme/widgets"), None);
     }
 
-    /// CER-783: the desktop's repo picker asks its own system check with loom's words for a repo under a new
+    /// The desktop's repo picker asks its own system check with loom's words for a repo under a new
     /// owner, writes the file the app runs on, and never opens the default database (`App::open`).
     #[test]
     fn the_desktop_confirms_a_new_owner_with_its_own_check() {
@@ -686,7 +686,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// CER-784: an agent may add repos under owners already in the config, not under a new one.
+    /// An agent may add repos under owners already in the config, not under a new one.
     #[test]
     fn a_repo_under_a_new_owner_is_the_owners_change() {
         let now: toml::Table =

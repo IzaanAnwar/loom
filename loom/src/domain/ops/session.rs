@@ -110,7 +110,7 @@ pub fn list(r: &dyn Reader) -> Result<Vec<Session>> {
     r.live_sessions()
 }
 
-/// The owner puts a session to rest (CER-257): broadcasts wait as a digest, and only direct and owner messages,
+/// The owner puts a session to rest: broadcasts wait as a digest, and only direct and owner messages,
 /// or new work for it, wake it. An agent never rests a session, its own included.
 pub fn rest(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Session> {
     let ctx =
@@ -123,7 +123,7 @@ pub fn rest(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Session> {
     Ok(tx.session(id)?.expect("exists"))
 }
 
-/// The owner sets a session to work as a teammate (CER-481 review B3): that login's PRs count as the session's own
+/// The owner sets a session to work as a teammate: that login's PRs count as the session's own
 /// for the hook's PR guard. Owner-only and proven at the terminal (D-648), never under full access; `None` clears it.
 pub fn work_as(tx: &mut dyn Tx, ctx: &Ctx, id: &str, login: Option<&str>) -> Result<()> {
     if !ctx.is_human() {

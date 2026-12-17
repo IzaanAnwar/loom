@@ -1,4 +1,4 @@
-//! loom's own secrets in the system's credential store (CER-647, CER-748): the board token, the hub token and the
+//! loom's own secrets in the system's credential store: the board token, the hub token and the
 //! laptop's team key.
 //! - macOS: the Keychain (generic password, service "loom"); macOS asks before any other program reads an item, so
 //!   an agent can't just `cat` it.

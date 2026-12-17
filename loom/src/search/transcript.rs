@@ -348,7 +348,7 @@ mod tests {
     }
 }
 
-/// CER-655: one message of a conversation as the board shows it around a search hit.
+/// One message of a conversation as the board shows it around a search hit.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ChatLine {
     /// The transcript line it is on.
@@ -362,7 +362,7 @@ pub struct ChatLine {
 /// A message's text as shown: secrets withheld, cut to this many characters.
 const CHAT_CAP: usize = 2000;
 
-/// CER-655: the owner's messages and the agent's text replies of a main transcript, `around` on each side of the
+/// The owner's messages and the agent's text replies of a main transcript, `around` on each side of the
 /// one on (or last before) line `at`; and that message's index in the list.
 pub fn conversation(path: &std::path::Path, at: i64, around: usize) -> std::io::Result<(Vec<ChatLine>, Option<usize>)> {
     let r = BufReader::with_capacity(256 * 1024, std::fs::File::open(path)?);
@@ -400,7 +400,7 @@ pub fn conversation(path: &std::path::Path, at: i64, around: usize) -> std::io::
     Ok((all[start..end].to_vec(), Some(f - start)))
 }
 
-/// CER-655: the Claude account folder a transcript lives in (`~/.claude-work` for
+/// The Claude account folder a transcript lives in (`~/.claude-work` for
 /// `~/.claude-work/projects/<project>/<session>.jsonl`).
 pub fn account_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
     path.ancestors().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".claude"))).map(|p| p.to_path_buf())

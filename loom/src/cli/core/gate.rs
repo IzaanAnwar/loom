@@ -18,7 +18,7 @@ pub enum GateCmd {
         #[arg(long)]
         before: GateFor,
     },
-    /// CER-728: ask the owner once per PR head whether to merge before CI finishes ("Merge now" / "Wait for CI").
+    /// Ask the owner once per PR head whether to merge before CI finishes ("Merge now" / "Wait for CI").
     /// Exits 0 on the owner's own "Merge now", 3 when they chose to wait, 5 while it is open. With --merged, records
     /// the early merge as evidence on the item.
     SkipCi {
@@ -50,7 +50,7 @@ pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
     Ok(Out::new(&g, text)?.exit(exit))
 }
 
-/// Why the transition is refused, with what clears each part (CER-308: the failing council check and its command).
+/// Why the transition is refused, with what clears each part (the failing council check and its command).
 pub fn closed_by(g: &GateCheck) -> String {
     let mut t = Vec::new();
     if !g.open.is_empty() {
@@ -60,7 +60,7 @@ pub fn closed_by(g: &GateCheck) -> String {
         t.push(text::decision_line(d));
         let approved = d.answer.as_deref().is_some_and(|a| ops::decide::gate_approves(d.kind, &d.options, a));
         if d.state == DecisionState::Dropped {
-            // D-1023: a merge gate dropped while its PR is open still waits on the owner (no supersede for agents).
+            // A merge gate dropped while its PR is open still waits on the owner (no supersede for agents).
             t.push("  dropped while its PR is open, not by the owner's answer: waits on the owner's own Approve on \
                     Needs you"
                 .to_string());

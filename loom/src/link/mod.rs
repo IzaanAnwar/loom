@@ -1,4 +1,4 @@
-//! This laptop's link to the team hub (CER-561). loom.db stays the source of truth and keeps working offline; the
+//! This laptop's link to the team hub. loom.db stays the source of truth and keeps working offline; the
 //! link only pushes copies of the facts the outbound rules let out and pulls what is addressed to this laptop's
 //! person: the outcomes assigned to them, which appear here as the parent items of their agent tasks with the same
 //! id as on the team board, and team room envelopes.
@@ -60,7 +60,7 @@ struct Batch {
     facts: Vec<Fact>,
     cursor: i64,
     sent: std::collections::BTreeMap<String, Option<String>>,
-    /// CER-638: the snapshots in this batch, recorded sent (meta key, hash) once the hub took it.
+    /// The snapshots in this batch, recorded sent (meta key, hash) once the hub took it.
     #[serde(default)]
     snaps: std::collections::BTreeMap<String, String>,
 }
@@ -279,7 +279,7 @@ impl HttpTransport {
         Ok(serde_json::from_value(self.call("GET", "/hub/v1/items", None)?)?)
     }
 
-    /// CER-646: splits a card into modules as this laptop's person, with one Jira story each when `jira`.
+    /// Splits a card into modules as this laptop's person, with one Jira story each when `jira`.
     /// Splits a card, named by its id (TEAM-4) or its shared id as `loom hub cards` prints it.
     pub fn split(&self, card: &str, modules: &[Value], jira: bool) -> Result<Value> {
         let legacy = !card.is_empty() && card.len() <= 64 && card.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
@@ -316,11 +316,11 @@ pub trait HubLink {
     fn room(&self) -> Option<Box<dyn TeamTransport + '_>> {
         None
     }
-    /// The hub's end-to-end sends (CER-632), when there is one.
+    /// The hub's end-to-end sends, when there is one.
     fn sealed(&self) -> Option<&HttpTransport> {
         None
     }
-    /// The team exchange (CER-632), when the hub has one.
+    /// The team exchange, when the hub has one.
     fn team(&self, _req: &crate::domain::team::shared::TeamSync) -> Option<Result<crate::domain::team::shared::TeamState>> {
         None
     }
@@ -382,13 +382,13 @@ pub struct Pass {
     /// inbound rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<ops::team::Synced>,
-    /// CER-632: secrets and files from teammates that arrived for the person in this pass.
+    /// Secrets and files from teammates that arrived for the person in this pass.
     #[serde(default)]
     pub sealed: usize,
-    /// CER-632: the team exchange: teammates' claims, receipts, waits on teammates' items.
+    /// The team exchange: teammates' claims, receipts, waits on teammates' items.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<team::TeamStep>,
-    /// CER-632: teammates' attachments handed to sessions here in this pass.
+    /// Teammates' attachments handed to sessions here in this pass.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub attachments: usize,
     /// A room step (envelopes, sealed sends, attachments, the team exchange with its receipts) did not run through:
@@ -416,7 +416,7 @@ pub fn set_aside(r: &dyn Reader) -> Result<Vec<(String, Value)>> {
 const JIRA_SEEN: &str = "link.jira.";
 
 /// The outcomes assigned to this person become local items with the same id (their agent tasks hang under them);
-/// one already here keeps its local facts and gets the team board's title. CER-646: the item carries its card's
+/// one already here keeps its local facts and gets the team board's title. The item carries its card's
 /// link and Jira story; a story linked, changed or unlinked later reaches the item as a comment.
 pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<String>> {
     let mut made = Vec::new();
@@ -441,7 +441,7 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
                     tx.set_meta(&format!("{JIRA_SEEN}{}", o.id), &key)?;
                 }
             }
-            // CER-632: with hand-overs switched off, an assignment waits for the owner: told once, made later.
+            // With hand-overs switched off, an assignment waits for the owner: told once, made later.
             None if !take => {
                 if tx.has_dedupe(&format!("team.assign.held:{}", o.id))? {
                     continue;
@@ -495,9 +495,9 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
     Ok(made)
 }
 
-/// CER-726: a card closed or cancelled on the team board cancels its item here (one never made here stays unmade),
+/// A card closed or cancelled on the team board cancels its item here (one never made here stays unmade),
 /// recorded as the hub's act with who ended it, never as this laptop's owner's. An item already done or in prod
-/// stays, and so does one whose open PR waits on the owner's merge gate: the owner is told once (review S3).
+/// stays, and so does one whose open PR waits on the owner's merge gate: the owner is told once.
 fn end_item(tx: &mut dyn Tx, ctx: &Ctx, o: &Outcome, ended: &str) -> Result<()> {
     let Some(w) = tx.work(&o.id)? else { return Ok(()) };
     if matches!(w.state, WorkState::Cancelled | WorkState::Done) || matches!(w.stage, Stage::Cancelled | Stage::InProd)
@@ -619,7 +619,7 @@ fn leased<T>(app: &mut App, f: impl FnOnce(&mut App, &str) -> Result<T>) -> Resu
 const IN_TURN_WAITS: std::time::Duration = std::time::Duration::from_secs(120);
 const IN_TURN_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// CER-849: `loom link sync`'s pass waits its turn: while another pass holds the link lease, `wait` says whether to
+/// `loom link sync`'s pass waits its turn: while another pass holds the link lease, `wait` says whether to
 /// keep waiting (it sleeps between looks), and this pass runs once that one ended. Exit 3 when `wait` gives up.
 pub fn pass_in_turn(
     app: &mut App,
@@ -689,7 +689,7 @@ pub struct Retried {
     pub offline: Option<String>,
 }
 
-/// CER-734: sends the facts the hub set aside again (all, or the ids in `only`), one at a time under the link lease:
+/// Sends the facts the hub set aside again (all, or the ids in `only`), one at a time under the link lease:
 /// each the hub takes now leaves the set-aside list, and one it refuses again stays with the new reason. The hub
 /// keeps the newest per key whatever order facts arrive in, so a resent older fact never undoes a newer one.
 pub fn retry(app: &mut App, hub: &dyn HubLink, only: &[String], wait: &mut dyn FnMut() -> bool) -> Result<Retried> {
@@ -758,7 +758,7 @@ fn waiting_until(app: &mut App, key: &str, now: crate::clock::Ts) -> Result<Opti
         .map(|(_, at)| at))
 }
 
-/// Keeps the hub's Retry-After from `e` under `key`, only while `holder` still holds the link lease (CER-565): a
+/// Keeps the hub's Retry-After from `e` under `key`, only while `holder` still holds the link lease: a
 /// pass that lost it on the wire never moves the deadline another pass set.
 fn wait_for(app: &mut App, key: &str, e: &Error, now: crate::clock::Ts, holder: &str) -> Result<()> {
     if let Some(secs) = e.details.get("retry_after").and_then(Value::as_u64) {
@@ -1003,7 +1003,7 @@ fn send_room(
     let mut taken = Vec::new();
     let mut refused: Vec<(Envelope, String)> = Vec::new();
     for chunk in envs.chunks(crate::hub::api::BATCH_MAX) {
-        // CER-565: renewed before every send, so a long run of sends never outlives the lease.
+        // Renewed before every send, so a long run of sends never outlives the lease.
         if !renew_link(app, holder)? {
             return Err(lost());
         }
@@ -1223,7 +1223,7 @@ fn module_arg(m: &str) -> Value {
     }
 }
 
-/// CER-746: `loom hub cards`: the team hub's cards still on the board (cancelled ones left out), optionally one
+/// `loom hub cards`: the team hub's cards still on the board (cancelled ones left out), optionally one
 /// column's or one person's, each with its link on the hub.
 pub fn cards(app: &mut App, column: Option<&str>, person: Option<&str>) -> Result<Out> {
     let hub = need_hub(app)?;
@@ -1396,7 +1396,7 @@ mod token_tests {
         token_secret(&dir.join("loom.db"))
     }
 
-    /// CER-748: an old `hub.token` moves into the system's store on first use and is deleted; `link join` keeps a
+    /// An old `hub.token` moves into the system's store on first use and is deleted; `link join` keeps a
     /// new token in the store only.
     #[test]
     fn an_old_hub_token_file_moves_into_the_store_once() {
@@ -1788,7 +1788,7 @@ mod token_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// CER-748: with no usable store the token stays in its 0600 file; a test database uses the file and no store.
+    /// With no usable store the token stays in its 0600 file; a test database uses the file and no store.
     #[test]
     fn without_a_store_the_hub_token_stays_in_its_0600_file() {
         let s = secret("file");

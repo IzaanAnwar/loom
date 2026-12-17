@@ -1,4 +1,4 @@
-//! CER-728: the owner answers decisions by typing them in a session's prompt, and merges a PR before its CI
+//! The owner answers decisions by typing them in a session's prompt, and merges a PR before its CI
 //! finishes only on their own "Merge now" for that head.
 
 mod common;
@@ -204,7 +204,7 @@ fn merge_before_ci_needs_the_owners_own_merge_now_for_that_head() {
     assert!(twice.is_none(), "recorded once");
 }
 
-/// Review M3: naming one failed check never covers another that fails too.
+/// Naming one failed check never covers another that fails too.
 #[test]
 fn only_the_failed_checks_the_question_named_are_merged_over() {
     let (mut env, w, id) = skip_env("prompt-skip-ci-failed");
@@ -217,7 +217,7 @@ fn only_the_failed_checks_the_question_named_are_merged_over() {
     assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &unread)), None, "failing checks unknown: no cover");
 }
 
-/// Review S2 and M1: only the owner answers the question, on the board or in a terminal; an agent's answer and the
+/// Only the owner answers the question, on the board or in a terminal; an agent's answer and the
 /// owner's typing are refused, and "Wait for CI" refuses the early merge.
 #[test]
 fn an_agent_or_a_typed_answer_never_answers_the_merge_before_ci_question() {
@@ -236,7 +236,7 @@ fn an_agent_or_a_typed_answer_never_answers_the_merge_before_ci_question() {
     assert_eq!(env.db_read(|r| skip_ci::approved_for(r, &p)), None);
 }
 
-/// Review M1: a gate is never passed by typing.
+/// A gate is never passed by typing.
 #[test]
 fn a_typed_approve_never_passes_a_gate() {
     let mut env = Env::new("prompt-gate");
@@ -257,7 +257,7 @@ fn a_typed_approve_never_passes_a_gate() {
     assert_eq!(decision(&mut env, &d).state, DecisionState::Open);
 }
 
-/// CER-727: owner-facing text names each id with what it is; ids already described, and ids in `code`, stay as they are.
+/// Owner-facing text names each id with what it is; ids already described, and ids in `code`, stay as they are.
 #[test]
 fn bare_ids_get_what_they_are() {
     let mut env = Env::new("prompt-named");

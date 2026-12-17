@@ -1,4 +1,4 @@
-//! CER-638 proofs: the commitment board on the hub. Cards are created, split and assigned on the hub and land on
+//! The commitment board on the hub. Cards are created, split and assigned on the hub and land on
 //! the assignee's laptop; their column, rollup, rework, forecast and waits come only from the facts laptops send;
 //! a paused card moves on its own; owner questions show once with their words; other work, usage and CI reach the
 //! hub; nothing under `[link.private]` leaves the laptop; a rebuild from facts gives the same board; and the API
@@ -161,7 +161,7 @@ fn a_card_is_split_and_assigned_on_the_hub_lands_on_the_laptop_and_moves_only_by
     let h = start_hub("cmt-flow");
     let ana = person(&h, "ana");
     person(&h, "lead");
-    // CER-646: a key linked by hand is one of the hub's Jira project.
+    // A key linked by hand is one of the hub's Jira project.
     h.db.set_meta(cards::META_JIRA_PROJECT, "ACME").unwrap();
     let feature = CardInput {
         title: "Renewal reminders".into(),
@@ -575,7 +575,7 @@ fn other_work_usage_and_ci_reach_the_hub_and_private_work_never_leaves() {
     assert_eq!(all_facts(&h).len(), n);
 }
 
-/// Review B1: a question closed without an answer (dropped, done, superseded) closes on the hub too, and the card
+/// A question closed without an answer (dropped, done, superseded) closes on the hub too, and the card
 /// leaves Waiting.
 #[test]
 fn a_question_closed_without_an_answer_closes_on_the_hub() {
@@ -635,7 +635,7 @@ fn a_question_closed_without_an_answer_closes_on_the_hub() {
     assert!(card(&h, "TEAM-1").waiting.is_empty(), "the same after a rebuild");
 }
 
-/// Review S3: an item moved under a private item, or into a repo made private, leaves its card on the hub.
+/// An item moved under a private item, or into a repo made private, leaves its card on the hub.
 #[test]
 fn an_item_that_turns_private_leaves_its_card() {
     let h = start_hub("cmt-turns-private");
@@ -688,7 +688,7 @@ fn tokens(app: &mut App, run: &str, n: i64, exact: bool) {
     app.write(Source::Hook, |tx, ctx| ops::run::add_tokens(tx, ctx, run, &u, exact)).unwrap();
 }
 
-/// Review S1, S2: a person's two laptops add up, and a run across midnight counts each day's own tokens once.
+/// A person's two laptops add up, and a run across midnight counts each day's own tokens once.
 #[test]
 fn usage_adds_up_across_laptops_and_midnight() {
     let h = start_hub("cmt-usage");
@@ -732,7 +732,7 @@ fn usage_adds_up_across_laptops_and_midnight() {
     );
 }
 
-/// Review S5: two laptops reporting different heads of one repo: the newest merge's CI shows, red or not.
+/// Two laptops reporting different heads of one repo: the newest merge's CI shows, red or not.
 #[test]
 fn ci_shows_the_newest_head_whichever_laptop_reported_last() {
     let h = start_hub("cmt-ci");
@@ -749,7 +749,7 @@ fn ci_shows_the_newest_head_whichever_laptop_reported_last() {
     assert_eq!((health[0].head_sha.as_deref(), health[0].red_on_head), (Some("new"), true), "{health:?}");
 }
 
-/// Review S4: a split with a bad module creates none of them.
+/// A split with a bad module creates none of them.
 #[test]
 fn a_split_with_a_bad_module_creates_nothing() {
     let h = start_hub("cmt-split");
@@ -766,7 +766,7 @@ fn a_split_with_a_bad_module_creates_nothing() {
     assert_eq!(ids, vec!["TEAM-2", "TEAM-3"]);
 }
 
-/// Review B2 and nits: the hub refuses a PR link that isn't https://; a card's edits check like its creation; a
+/// The hub refuses a PR link that isn't https://; a card's edits check like its creation; a
 /// card snapshot older than two weeks no longer holds a card.
 #[test]
 fn the_hub_refuses_unsafe_links_and_checks_edits() {
@@ -845,7 +845,7 @@ fn rich_hub(name: &str) -> Hub {
     .unwrap();
     let p = PauseInput { kind: "card".into(), reference: "TEAM-1".into(), until: "merged".into() };
     cards::edit(&*h.db, "lead", "TEAM-2", CardEdit { pause: Some(Some(p)), ..Default::default() }, now()).unwrap();
-    // CER-646: labels, a size, a comment and a link, so the story's lists compare too.
+    // Labels, a size, a comment and a link, so the story's lists compare too.
     let e = CardEdit { labels: Some(vec!["email".into()]), estimate: Some(Some("s".into())), ..Default::default() };
     cards::edit(&*h.db, "lead", "TEAM-2", e, now()).unwrap();
     loom::hub::story::comment(&*h.db, "lead", "TEAM-2", "Waiting on the vendor.", now()).unwrap();
@@ -1005,7 +1005,7 @@ fn the_api_answers_the_contract_field_for_field() {
     same_shape("overview", &overview, &fixture["overview"], &mut diffs);
     let people = serde_json::to_value(cards::people(&*h.db, t).unwrap()).unwrap();
     same_shape("people", &people, &fixture["people"], &mut diffs);
-    // CER-646: one card's own read (its panel): the card, its whole history and its comments.
+    // One card's own read (its panel): the card, its whole history and its comments.
     let story = serde_json::to_value(loom::hub::story::story(&*h.db, "TEAM-2", t).unwrap()).unwrap();
     same_shape("story", &story, &fixture["story"], &mut diffs);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
@@ -1033,7 +1033,7 @@ fn the_api_answers_the_contract_field_for_field() {
     }
 }
 
-/// CER-640: the Insights by week from the same facts: progress per person, time to verified and prod, waits,
+/// The Insights by week from the same facts: progress per person, time to verified and prod, waits,
 /// stability, rework with reasons, and cost per card before tokens per person (alphabetical, never ranked).
 #[test]
 fn insights_chart_progress_waits_stability_rework_and_cost_by_week() {

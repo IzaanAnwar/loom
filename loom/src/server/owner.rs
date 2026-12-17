@@ -16,7 +16,7 @@ pub async fn now(State(s): State<Shared>) -> ApiResult<Json<ops::cockpit::Now>> 
     Ok(Json(s.db.read(ops::cockpit::now).await?))
 }
 
-/// `GET /api/decisions/:id/card`: one ask as every page shows it (CER-645).
+/// `GET /api/decisions/:id/card`: one ask as every page shows it.
 pub async fn decision_card(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::cockpit::Card>> {
     Ok(Json(s.db.read(move |r, ctx| ops::cockpit::card_for(r, ctx, &id)).await?))
 }
@@ -132,7 +132,7 @@ pub struct PageView {
     pub page: String,
 }
 
-/// CER-490: the board counts its own page views, locally (meta `pageview.<day>.<page>`), for `loom kpi v3`. No
+/// The board counts its own page views, locally (meta `pageview.<day>.<page>`), for `loom kpi v3`. No
 /// third party, no person or session: a count per page and day.
 pub async fn page_view(State(s): State<Shared>, Body(req): Body<PageView>) -> ApiResult<Json<serde_json::Value>> {
     let counted =
@@ -149,12 +149,12 @@ pub async fn page_view(State(s): State<Shared>, Body(req): Body<PageView>) -> Ap
     Ok(Json(serde_json::json!({"counted": counted})))
 }
 
-/// CER-632: what teammates sent the person, waiting to be opened (label, sender, size; never a value).
+/// What teammates sent the person, waiting to be opened (label, sender, size; never a value).
 pub async fn team_sealed(State(s): State<Shared>) -> ApiResult<Json<Vec<crate::link::sealed::Waiting>>> {
     Ok(Json(s.db.read(|r, ctx| crate::link::sealed::waiting(r, ctx.now)).await?))
 }
 
-/// CER-632: the person opens one, once: a secret's value as JSON, a file as a download. The hub is called off the
+/// The person opens one, once: a secret's value as JSON, a file as a download. The hub is called off the
 /// database thread, on a connection of its own.
 pub async fn open_sealed(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<axum::response::Response> {
     use crate::domain::team::sealed::SealedKind;

@@ -1,4 +1,4 @@
-//! CER-200: sessions don't collide. The builder queue, topic claims, reservations, file overlaps, processes and the
+//! Sessions don't collide. The builder queue, topic claims, reservations, file overlaps, processes and the
 //! machine guard, through the ops and through the binary's hooks.
 
 mod common;
@@ -379,7 +379,7 @@ fn overlapping_branches_warn_both_sessions_once() {
         assert!(msg.text.contains("loom coord ack acme-app"), "the notice says how to settle it: {}", msg.text);
     }
     assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per pair");
-    // CER-308 (Raijin 9): a file more in common is no second notice for the same pair.
+    // A file more in common is no second notice for the same pair.
     let mut b2 = b.clone();
     b2.detail.files.push("web/a.ts".into());
     b2.detail.changed_files = Some(3);
@@ -416,7 +416,7 @@ fn overlapping_branches_warn_both_sessions_once() {
     env.as_(&session("s1"), |tx, ctx| {
         ops::claim::claim(tx, ctx, ClaimKind::Pr, &url_of(174), ClaimHow::Auto, None)
     });
-    // CER-584: a pair acknowledged before its notice is shown as settled and never told.
+    // A pair acknowledged before its notice is shown as settled and never told.
     let exists = read(&mut env, ops::overlap::find).iter().any(|o| {
         [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"cer-174-mig")
             && [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"cer-168-tabs")
@@ -436,7 +436,7 @@ fn overlapping_branches_warn_both_sessions_once() {
     assert_eq!((fresh[0].conflict, fresh[0].migrations.clone()), (ops::overlap::Conflict::Migration, vec![42]));
     // Acknowledging the migration clash settles it: shown as acknowledged, no notice again.
     let (x, y) = (fresh[0].a.branch.clone(), fresh[0].b.branch.clone());
-    // Review PR #106 r1 A-S7: only the owner or one of the two sessions settles it, and only an overlap that exists.
+    // Only the owner or one of the two sessions settles it, and only an overlap that exists.
     env.start_session("s9");
     let outsider =
         env.try_as(&session("s9"), Source::Cli, |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", &x, &y, "not mine"));
@@ -585,7 +585,7 @@ impl Bin {
             .replace("\"~/Work/acme/.worktrees/.loom-target\"", &format!("\"{}\"", toml_path(&dir.join("builds"))))
             .replace("\"~/Work/acme/.worktrees\"", &format!("\"{}\"", toml_path(&dir.join("worktrees"))));
         std::fs::write(dir.join("loom.toml"), cfg).unwrap();
-        // Hooks never create the database (CER-285); the session that runs them has one.
+        // Hooks never create the database; the session that runs them has one.
         drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());
         Bin { dir }
     }
@@ -998,7 +998,7 @@ fn reserve_migration_reads_the_clone_and_claim_topic_warns_through_the_binary() 
     assert_eq!((code, d["released_why"].as_str()), (0, Some("released")));
 }
 
-/// CER-219 (M-96369): a slot notice sent while a start waited is dropped once that start runs, and a queued start
+/// A slot notice sent while a start waited is dropped once that start runs, and a queued start
 /// whose session already runs a builder on its item is not told a slot is free.
 #[test]
 fn a_start_that_runs_or_was_superseded_hears_no_slot_notice() {
@@ -1039,7 +1039,7 @@ fn a_start_that_runs_or_was_superseded_hears_no_slot_notice() {
     assert_eq!(env.run(&q.run_id).exec_state, ExecState::Queued);
 }
 
-/// M-109276: a session waiting for its slot notice asks nothing meanwhile, so its queued start must not time out;
+/// A session waiting for its slot notice asks nothing meanwhile, so its queued start must not time out;
 /// when a start does leave the queue, its session hears why.
 #[test]
 fn a_queued_start_waits_while_its_session_lives_and_its_session_hears_when_it_leaves() {
@@ -1075,7 +1075,7 @@ fn a_queued_start_waits_while_its_session_lives_and_its_session_hears_when_it_le
     assert!(notes[1].contains("left the queue: its session ended or went silent"), "{}", notes[1]);
 }
 
-/// M-109698: a freed slot is held for the start at the head of the queue, so another session's spawn can't take it
+/// A freed slot is held for the start at the head of the queue, so another session's spawn can't take it
 /// first; unused for 10 minutes it passes to the next start, whose session is told, and the start that let it pass
 /// leaves the queue.
 #[test]
@@ -1125,7 +1125,7 @@ fn a_freed_slot_waits_for_the_head_of_the_queue_then_passes_on() {
     assert_eq!(freed(&mut env, "s2"), 0, "its notice is stale now");
     assert!(matches!(admit(&mut env, "s2", "t2c", &spawn("s2", RunKind::Builder, Some(&w2))), Admit::Queued(_)));
     assert!(matches!(admit(&mut env, "s3", "t3b", &spawn("s3", RunKind::Builder, Some(&w3))), Admit::Go));
-    // CER-308 (Yuki 15): a start told its turn that didn't take it leaves the queue instead of being offered every
+    // A start told its turn that didn't take it leaves the queue instead of being offered every
     // freed slot first; its session hears so and can queue again.
     assert_eq!(env.run(&p2.run_id).exec_state, ExecState::Killed, "abandoned");
     let inbox = env.as_(&session("s2"), |tx, ctx| ops::inbox::list(tx, ctx, "s2"));
@@ -1135,7 +1135,7 @@ fn a_freed_slot_waits_for_the_head_of_the_queue_then_passes_on() {
     );
 }
 
-/// Persona audit 2026-11-07: most of 24 overlaps were against teammates' PRs idle since September.
+/// Most of 24 overlaps were against teammates' PRs idle since September.
 #[test]
 fn a_pr_idle_past_the_stale_days_is_no_overlap() {
     let mut env = Env::new("coord-overlap-idle");
@@ -1217,7 +1217,7 @@ fn capacity_settings_override_the_defaults_and_pools_admit_by_their_own_limit() 
     assert_eq!(read(&mut env, |r, ctx| ops::lock::holders(r, ctx.cfg, "heavy")), 3);
 }
 
-/// CER-308 (Yuki 2): a builder in a long Bash call (a test run, a background command it waits on) sends no
+/// A builder in a long Bash call (a test run, a background command it waits on) sends no
 /// heartbeat but is alive: it is never marked lost while the call is in flight.
 #[test]
 fn a_run_with_a_call_in_flight_is_not_lost() {
@@ -1242,7 +1242,7 @@ fn a_run_with_a_call_in_flight_is_not_lost() {
     assert_eq!(env.run(&run.id).exec_state, ExecState::Lost);
 }
 
-/// CER-308 (Raijin 9): a PR idle a week is no overlap (`[coord] overlap_idle`).
+/// A PR idle a week is no overlap (`[coord] overlap_idle`).
 #[test]
 fn a_pr_idle_a_week_is_no_overlap() {
     let mut env = Env::new("coord-overlap-week");
@@ -1257,7 +1257,7 @@ fn a_pr_idle_a_week_is_no_overlap() {
     assert!(read(&mut env, ops::overlap::find).is_empty());
 }
 
-/// CER-308 (Yuki 8): a combined branch that merged another branch in doesn't overlap with it.
+/// A combined branch that merged another branch in doesn't overlap with it.
 #[test]
 fn a_branch_that_contains_the_other_is_no_overlap() {
     let mut env = Env::new("coord-overlap-contains");
@@ -1307,7 +1307,7 @@ fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// CER-484: with a heavy slot free, a second run still waits while measured swap is past the limit (a lone run with
+/// With a heavy slot free, a second run still waits while measured swap is past the limit (a lone run with
 /// that swap and memory free may start), says why, and starts once the machine recovers.
 #[test]
 fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_recovers() {
@@ -1339,7 +1339,7 @@ fn a_second_heavy_run_waits_on_the_machine_with_a_slot_free_and_starts_when_it_r
     assert!(first.wait().unwrap().success());
 }
 
-/// CER-484 and CER-323: low disk cleans what is safe first (an orphaned build folder here) and blocks only if that
+/// Low disk cleans what is safe first (an orphaned build folder here) and blocks only if that
 /// isn't enough.
 #[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
@@ -1395,7 +1395,7 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     assert_eq!(out.status.code(), Some(0), "enough after the clean: it runs: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// CER-484: dev servers are a lock domain with its own limit (M-540523).
+/// Dev servers are a lock domain with its own limit (M-540523).
 #[cfg(unix)] // Unix commands and process signals in the fixture
 #[test]
 fn dev_servers_take_a_devserver_slot() {
@@ -1411,7 +1411,7 @@ fn dev_servers_take_a_devserver_slot() {
     assert!(one.wait().unwrap().success() && two.wait().unwrap().success());
 }
 
-/// CER-485 (B-10): a worktree record whose branch was deleted (or never existed in the clone), or whose patches are
+/// A worktree record whose branch was deleted (or never existed in the clone), or whose patches are
 /// all in its base after a rebased merge, no longer warns; a live branch with new work still does.
 #[test]
 fn deleted_and_landed_branches_take_no_part_in_overlaps() {
@@ -1464,7 +1464,7 @@ fn deleted_and_landed_branches_take_no_part_in_overlaps() {
     assert_eq!(pair, BTreeSet::from(["live".to_string(), "other".to_string()]), "the real one still warns");
 }
 
-/// CER-447: a subagent its parent resumes after it completed shows as working again at its next tool call, and a
+/// A subagent its parent resumes after it completed shows as working again at its next tool call, and a
 /// new `Work:` line in the resume message moves its run to that item.
 #[test]
 fn a_resumed_subagent_works_again_and_follows_its_new_item() {
@@ -1488,7 +1488,7 @@ fn a_resumed_subagent_works_again_and_follows_its_new_item() {
     assert!(same.is_none(), "no Work line: the run stays where it is");
 }
 
-/// CER-488: when the weekly window, at its burn rate, runs out before it resets, `next` holds low-priority builder
+/// When the weekly window, at its burn rate, runs out before it resets, `next` holds low-priority builder
 /// work and says why; a slow burn holds nothing.
 #[test]
 fn a_usage_forecast_that_runs_out_holds_low_priority_work() {
@@ -1530,7 +1530,7 @@ fn a_usage_forecast_that_runs_out_holds_low_priority_work() {
     assert!(slow.usage_hold.is_none() && slow.items.iter().any(|i| i.work_id == low), "a slow burn holds nothing");
 }
 
-/// CER-488: `loom resume --all` brings back each stopped run whose worktree is there and clean, and says why the
+/// `loom resume --all` brings back each stopped run whose worktree is there and clean, and says why the
 /// others stay: a dirty worktree, a gone one, a finished item.
 #[test]
 fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
@@ -1590,7 +1590,7 @@ fn resume_all_brings_back_clean_worktrees_and_says_why_not_for_the_rest() {
     assert!(row(&done, &runs[1])["resumed"].is_null());
 }
 
-/// Review S2/S3: `resume --all` checks the worktree a run really worked in (a subagent's recorded cwd is its
+/// `resume --all` checks the worktree a run really worked in (a subagent's recorded cwd is its
 /// parent's), resumes one run per item (the newest), never a merged item's, and leaves the new run queued for the
 /// builder the caller spawns, with its brief printed, not as a live run with no process behind it.
 #[test]
@@ -1774,7 +1774,7 @@ fn one_accounts_usage_stops_only_its_own_builders() {
     assert_eq!(st.model_weekly_pct, Some(46.0), "the status line reads the session's account");
 }
 
-/// Review PR #106 r3 S1: a commit is seen by HEAD moving between the hooks, not by what git printed: quiet commits
+/// A commit is seen by HEAD moving between the hooks, not by what git printed: quiet commits
 /// (`-q`, `--quiet`, output thrown away) that weaken tests are recorded with their SHAs; a dry run records nothing.
 #[test]
 fn r3_s1_quiet_commits_are_seen_by_head_moving() {
@@ -1963,7 +1963,7 @@ fn an_unpolled_background_commit_is_scanned_at_session_end_on_its_own_branch() {
     assert_eq!(left["rows"], json!([]));
 }
 
-/// Review PR #106 r4 S1: committing and pushing in one call still shows the weakening: commits already on a remote
+/// Committing and pushing in one call still shows the weakening: commits already on a remote
 /// are left out as the remote stood before the command, not after its push.
 #[test]
 fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
@@ -2007,7 +2007,7 @@ fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
     assert!(sha.starts_with(rows[0]["c"].as_str().unwrap_or("-")), "{rows:?} names {sha}");
 }
 
-/// Review PR #106 r5 S1/S2: commits a command fetched are not its own. A fetch and merge of an upstream commit that
+/// Commits a command fetched are not its own. A fetch and merge of an upstream commit that
 /// weakens tests (committed before the command started) is not put on this item; the command's own commits are.
 #[test]
 fn r5_fetched_upstream_commits_are_not_attributed() {

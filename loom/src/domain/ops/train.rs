@@ -69,7 +69,7 @@ pub struct ServiceTrain {
     pub rollback: TrainRollback,
 }
 
-/// CER-224: how to undo this service's next tag. `steps` are its `[rollback]` steps back to the tag in prod (empty:
+/// How to undo this service's next tag. `steps` are its `[rollback]` steps back to the tag in prod (empty:
 /// none configured); `notes` the items a plain revert can't undo (a `rollback_note` council check applies to a PR),
 /// each with whether its note is on file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

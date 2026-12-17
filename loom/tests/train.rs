@@ -1,4 +1,4 @@
-//! CER-199: the proof matrix per item, the release train per service with its tag order, the council that passes
+//! The proof matrix per item, the release train per service with its tag order, the council that passes
 //! merge gates on evidence, and decision provenance with supersede and conflict detection.
 
 mod common;
@@ -34,7 +34,7 @@ fn open_pr(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &s
 fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &str, files: &[&str], base: &str) {
     env.advance(1);
     let files: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
-    // GitHub's own commit ids for the base and the trunks: the clone's origin refs, as pushed (final review S1).
+    // GitHub's own commit ids for the base and the trunks: the clone's origin refs, as pushed.
     let clone = env.dir.join("clones").join("acme-app");
     let tip = |b: &str| {
         let out = std::process::Command::new("git")
@@ -378,7 +378,7 @@ fn council_passes_gates(env: &mut Env) {
     });
 }
 
-/// D-1023: with merge gates the owner's alone (the default), the council records its checks but never answers a gate:
+/// With merge gates the owner's alone (the default), the council records its checks but never answers a gate:
 /// a ready gate whose council passed waits on the owner, and the merge waits on the owner's own yes.
 #[test]
 fn the_council_never_passes_a_merge_gate_the_owner_owns() {
@@ -575,7 +575,7 @@ fn answers_keep_their_provenance_and_conflicts_are_caught() {
         (cs[0].kind, cs[0].decision.as_str(), cs[0].other.as_deref()),
         (decide::ConflictKind::SameQuestion, b.id.as_str(), Some(a.id.as_str()))
     );
-    // CER-306: once both were acted on, the old disagreement is history, not a "Needs you" item.
+    // Once both were acted on, the old disagreement is history, not a "Needs you" item.
     env.as_(&human(), |tx, ctx| decide::done(tx, ctx, &a.id));
     env.as_(&human(), |tx, ctx| decide::done(tx, ctx, &b.id));
     assert!(env.db.read(|r| decide::conflicts(r, T0.parse().unwrap())).unwrap().is_empty(), "closed: not listed");
@@ -705,7 +705,7 @@ fn service<'a>(t: &'a train::Train, key: &str) -> &'a train::ServiceTrain {
     t.services.iter().find(|s| s.key == key).unwrap()
 }
 
-/// CER-219 (M-95683): an item shipped landing and domains PRs earlier; the app train judges only its app PR.
+/// An item shipped landing and domains PRs earlier; the app train judges only its app PR.
 #[test]
 fn a_service_train_judges_only_the_items_prs_it_would_ship() {
     let mut env = Env::new("train-scope");
@@ -738,7 +738,7 @@ fn a_service_train_judges_only_the_items_prs_it_would_ship() {
     assert_eq!(service(&t, "landing").state, train::TrainState::Empty, "landing#113 is in v0.1.34");
 }
 
-/// CER-219 (M-96030): a review with no ref counts for the PR whose head it is, never as another PR's older review.
+/// A review with no ref counts for the PR whose head it is, never as another PR's older review.
 #[test]
 fn a_review_is_judged_only_against_the_pr_it_is_about() {
     let mut env = Env::new("train-review-per-pr");
@@ -811,7 +811,7 @@ impl AppClone {
     }
 }
 
-/// CER-219 (M-95184): a review carries over merge-when-green's "update branch" merge, and only over that.
+/// A review carries over merge-when-green's "update branch" merge, and only over that.
 #[test]
 fn a_review_carries_over_a_merge_that_only_brings_the_base_in() {
     let mut env = Env::new("train-carry");
@@ -912,7 +912,7 @@ fn a_merge_that_changes_the_prs_own_lines_does_not_carry_the_review() {
     assert_eq!(cell.mark, No, "the merge rewrote the PR's diff: {}", cell.text);
 }
 
-/// CER-219 (CER-146): a release into patch-release PR only carries what release's own PRs merged; those decide.
+/// A release into patch-release PR only carries what release's own PRs merged; those decide.
 #[test]
 fn a_pr_carrying_another_shared_branch_is_not_the_items_change() {
     let mut env = Env::new("train-carrier");
@@ -959,7 +959,7 @@ fn a_pr_carrying_another_shared_branch_is_not_the_items_change() {
     assert!(ci.links.iter().any(|l| l.label == "app#507 checks"), "a work branch is the item's own change: {ci:?}");
 }
 
-/// CER-224: a release stores each service's steps back to the tag it replaced; the train counts them for the next tag
+/// A release stores each service's steps back to the tag it replaced; the train counts them for the next tag
 /// and lists the changes a plain revert can't undo until a rollback note is on file.
 #[test]
 fn rollback_steps_are_recorded_per_release_and_shown_per_pending_tag() {
@@ -1038,7 +1038,7 @@ fn open_gate(env: &mut Env, work: &str) -> Decision {
     gates(env, work).into_iter().find(|d| d.state == DecisionState::Open).expect("an open gate")
 }
 
-/// CER-308 (Sora 4): "update branch" merges the base into a reviewed PR; its gate stays ready (the same patch).
+/// "update branch" merges the base into a reviewed PR; its gate stays ready (the same patch).
 #[test]
 fn a_gate_stays_ready_over_an_update_branch_merge() {
     let mut env = Env::new("train-gate-carry");
@@ -1059,7 +1059,7 @@ fn a_gate_stays_ready_over_an_update_branch_merge() {
     assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::Ready), "the review still holds");
 }
 
-/// CER-308 (Sora 3): a grouped PR's review recorded on its second item counts for the gate on its first.
+/// A grouped PR's review recorded on its second item counts for the gate on its first.
 #[test]
 fn review_on_a_grouped_prs_other_item_counts_for_its_gate() {
     let mut env = Env::new("train-gate-grouped");
@@ -1084,7 +1084,7 @@ fn review_on_a_grouped_prs_other_item_counts_for_its_gate() {
     assert_eq!(g.state, DecisionState::Answered, "the council passed it on the second item's review: {g:?}");
 }
 
-/// CER-308 (Hikari 2): an honest self-rubric that failed sends the gate to the owner instead of holding it.
+/// An honest self-rubric that failed sends the gate to the owner instead of holding it.
 #[test]
 fn a_failed_rubric_sends_the_gate_to_the_owner() {
     let mut env = Env::new("train-gate-rubric");
@@ -1108,7 +1108,7 @@ fn a_failed_rubric_sends_the_gate_to_the_owner() {
     assert!(needs_me(&mut env).decisions.iter().any(|d| d.decision.id == g.id));
 }
 
-/// CER-308 (Hikari 1, Sora 3): a gate check names the failing council check and the command that clears it.
+/// A gate check names the failing council check and the command that clears it.
 #[test]
 fn a_gate_check_names_the_failing_check_and_its_command() {
     let mut env = Env::new("train-gate-remedy");
@@ -1127,7 +1127,7 @@ fn a_gate_check_names_the_failing_check_and_its_command() {
     assert!(text.contains("to clear A test that fails without the fix: `loom evidence add"), "{text}");
 }
 
-/// CER-308 (Yuki 13): a new migration at or below the target branch's highest is refused before merge.
+/// A new migration at or below the target branch's highest is refused before merge.
 #[test]
 fn a_migration_below_the_targets_highest_fails() {
     let mut env = Env::new("train-migration-max");
@@ -1161,9 +1161,9 @@ fn a_migration_below_the_targets_highest_fails() {
     assert_eq!(v.checks.iter().find(|c| c.id == "migration-number").unwrap().mark, council::Mark::Pass);
 }
 
-/// CER-308 (Raijin 5): a PR into a branch behind release shows release's files too; only its own change opens a gate.
+/// A PR into a branch behind release shows release's files too; only its own change opens a gate.
 /// A gate GitHub's list opened (no clone then) stays, though: only GitHub's own list for the PR leaving the paths
-/// drops one (D-1023, third review B1), never the local clone.
+/// drops one (D-1023), never the local clone.
 #[test]
 fn gate_paths_are_the_prs_own_change_not_a_stale_bases() {
     let mut env = Env::new("train-gate-own-files");
@@ -1195,7 +1195,7 @@ fn gate_paths_are_the_prs_own_change_not_a_stale_bases() {
     assert!(open.is_empty(), "the billing file is release's, not this PR's: {open:?}");
 }
 
-/// Review S1: a gate dropped because the PR's own change left a protected path opens again once it touches it.
+/// A gate dropped because the PR's own change left a protected path opens again once it touches it.
 #[test]
 fn a_dropped_gate_reopens_when_the_change_touches_the_path_again() {
     let mut env = Env::new("train-gate-reopen");
@@ -1221,7 +1221,7 @@ fn a_dropped_gate_reopens_when_the_change_touches_the_path_again() {
     assert!(!gate_check(&mut env, &url(APP, 591)).ok, "the merge is held again");
 }
 
-/// Review S2: a merge that only respaces the PR's own lines is still a change of its own (patch ids fold
+/// A merge that only respaces the PR's own lines is still a change of its own (patch ids fold
 /// whitespace), so the review doesn't carry.
 #[test]
 fn a_merge_that_respaces_the_prs_own_lines_does_not_carry_the_review() {
@@ -1247,7 +1247,7 @@ fn a_merge_that_respaces_the_prs_own_lines_does_not_carry_the_review() {
     assert_eq!(cell.mark, No, "the merge respaced the PR's diff: {}", cell.text);
 }
 
-/// Review S3: editing the target's highest migration doesn't take it out of the max a new file must clear.
+/// Editing the target's highest migration doesn't take it out of the max a new file must clear.
 #[test]
 fn editing_the_highest_migration_still_counts_it() {
     let mut env = Env::new("train-migration-edit-max");
@@ -1273,7 +1273,7 @@ fn editing_the_highest_migration_still_counts_it() {
     assert!(c.why.contains("000198_b.up.sql at or below release's highest migration 199"), "{}", c.why);
 }
 
-/// Review S4: a flag recorded on a grouped PR's other item for a different PR (`--ref acme-app#531`) doesn't count
+/// A flag recorded on a grouped PR's other item for a different PR (`--ref acme-app#531`) doesn't count
 /// for this PR.
 #[test]
 fn a_flag_naming_another_pr_by_short_ref_doesnt_count() {
@@ -1301,7 +1301,7 @@ fn a_flag_naming_another_pr_by_short_ref_doesnt_count() {
     assert!(check.waiting[0].failing.iter().any(|c| c.id == "old-clients"), "{:?}", check.waiting);
 }
 
-/// Review S2 (round 2): a merge that moves the reviewed edit into an identical block elsewhere keeps the patch id
+/// A merge that moves the reviewed edit into an identical block elsewhere keeps the patch id
 /// (positions don't count) but not the tree; the review doesn't carry.
 #[test]
 fn a_merge_that_moves_the_reviewed_edit_does_not_carry_the_review() {
@@ -1337,7 +1337,7 @@ fn a_merge_that_moves_the_reviewed_edit_does_not_carry_the_review() {
     assert_eq!(cell.mark, No, "the merge moved the reviewed edit: {}", cell.text);
 }
 
-/// Review S7: a review annotated with the head it read (`--ref <pr>@<old sha>`, no --revision) is for that head,
+/// A review annotated with the head it read (`--ref <pr>@<old sha>`, no --revision) is for that head,
 /// never the PR's current one; a review naming no head at all is refused.
 #[test]
 fn a_review_is_for_the_head_it_names_never_the_current_one() {
@@ -1391,7 +1391,7 @@ fn pr_in_state(env: &mut Env, n: i64, work: &str, head: &str, files: &[&str], st
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
 }
 
-/// Final review F-S2, third review B2: closing a PR drops its gate; reopening it brings the same gate back (none is
+/// Closing a PR drops its gate; reopening it brings the same gate back (none is
 /// asked twice), and the merge is held.
 #[test]
 fn f_s2_a_reopened_pr_asks_its_closed_gate_again() {

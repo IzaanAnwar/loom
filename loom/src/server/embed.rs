@@ -1,6 +1,6 @@
 //! `search.sock`: how the CLI gets query vectors from `loom serve`, which alone holds the model. One verb over a
 //! line protocol, `embed <text>`, answered `ok <hex of 384 little-endian f32>` or `err <state> <why>`. The socket is
-//! 0600 in the data directory; a stale one (a crash, a re-exec) is unlinked on bind. On Windows (CER-652) it is a
+//! 0600 in the data directory; a stale one (a crash, a re-exec) is unlinked on bind. On Windows it is a
 //! private file naming a loopback port and a secret, which every connection sends first.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -60,7 +60,7 @@ fn answer(stream: Stream, secret: Option<&str>, e: &Embedder) {
     let mut read = BufReader::new(read.take(MAX_LINE as u64 * 2));
     if let Some(secret) = secret {
         let mut first = String::new();
-        // CER-661: compared in constant time, so the answer's timing says nothing of how much of it matched.
+        // Compared in constant time, so the answer's timing says nothing of how much of it matched.
         if read.read_line(&mut first).is_err() || !super::auth::same(first.trim_end(), secret) {
             return;
         }

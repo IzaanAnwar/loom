@@ -48,7 +48,7 @@ pub fn ask_with(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: serde_js
     if let Some(w) = &input.work_id {
         need_work(tx, w)?;
     }
-    // CER-645: an ask with no item is about the one item its words name (review S6: only when they name exactly one;
+    // An ask with no item is about the one item its words name (only when they name exactly one;
     // otherwise the card links it for display only).
     let work_id = match &input.work_id {
         Some(w) => Some(w.clone()),
@@ -115,16 +115,16 @@ pub fn record_distinct(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, ids: &[String])
     Ok(())
 }
 
-/// What `decide ask` adds to the decision (CER-306): the situation, each option's description, and the decisions
+/// What `decide ask` adds to the decision: the situation, each option's description, and the decisions
 /// the asker says this is not.
 #[derive(Clone, Debug, Default)]
 pub struct AskContext {
     pub situation: Option<String>,
     pub does: Vec<String>,
     pub distinct_from: Vec<String>,
-    /// CER-851: the decisions this one follows (`--follows`).
+    /// The decisions this one follows (`--follows`).
     pub follows: Vec<String>,
-    /// A task's values the owner copies (CER-316).
+    /// A task's values the owner copies.
     pub fields: Vec<super::question::Field>,
     /// How the asker checks the task once the owner says Done.
     pub verify: Option<String>,
@@ -186,14 +186,14 @@ fn check_shown(extra: &AskContext) -> Result<()> {
 
 /// What `decide ask` did: a new decision, the one that already asks this (the asker's own, or the same question
 /// the owner answered) with a line saying so, or a refusal naming the decision it repeats. A refusal is a value, not
-/// an error, so the record that the asker waits on that decision commits with it (review r1 S3).
+/// an error, so the record that the asker waits on that decision commits with it.
 pub enum Asked {
     New(Decision),
     Existing(Decision, String),
     Refused(Decision, String),
 }
 
-/// `decide ask` (CER-306). An agent's question carries its four parts (what and where from, the situation, why it
+/// `decide ask`. An agent's question carries its four parts (what and where from, the situation, why it
 /// matters, what each option does) or is refused (usage, exit 2) naming what is missing. A question matching an
 /// open or recently answered decision is not asked again: the same question the owner answered (same words, options
 /// and scope) hands back that decision; the asker's own open one is handed back; any other match is
@@ -306,7 +306,7 @@ fn guard_gate<'a>(ctx: &Ctx<'a>, d: &Decision, verb: &str) -> Result<Ctx<'a>> {
     }
 }
 
-/// Tells the asking session, unless it is the one acting. CER-561: another agent closing or dropping it is no
+/// Tells the asking session, unless it is the one acting. Another agent closing or dropping it is no
 /// "owner acted" news; the owner's own close is.
 fn owner_event(ctx: &Ctx, d: &Decision, kind: &str) -> crate::domain::event::NewEvent {
     let ev = ctx.event(kind).decision(&d.id).work(d.work_id.as_deref());
@@ -327,7 +327,7 @@ const CONTEXT_CHARS: usize = 500;
 pub struct How {
     pub relayed: bool,
     pub context: Option<String>,
-    /// CER-745: the PR head an owner proof was given for; that answer passes its merge gate at this head only.
+    /// The PR head an owner proof was given for; that answer passes its merge gate at this head only.
     pub head: Option<String>,
 }
 
@@ -342,7 +342,7 @@ pub fn from_caller(tx: &dyn Reader, ctx: &Ctx, how: &How) -> Result<AnswerFrom> 
         Source::Import => AnswerVia::Import,
         _ if ctx.actor.id == super::council::ACTOR => AnswerVia::Council,
         _ if ctx.actor.id == super::rule::ACTOR => AnswerVia::Rule,
-        // CER-728: the owner's typing in a session's prompt, as the prompt hook records it.
+        // The owner's typing in a session's prompt, as the prompt hook records it.
         _ if ctx.is_human() && ctx.source == Source::Hook => AnswerVia::Prompt,
         _ if ctx.is_human() => AnswerVia::Terminal,
         _ => AnswerVia::Session,
@@ -391,7 +391,7 @@ pub fn polarity(answer: &str) -> Option<bool> {
 /// The owner asked a question back instead of answering ("what is cer 469?"): the whole answer is one sentence that
 /// starts with a question word and ends in a question mark, says no yes or no and names none of the options. An
 /// answer that states a choice and then asks something ("Sectigo, it is cheaper. Any objection?") is an answer.
-/// Never recorded as the answer (CER-503: D-622's answer was a question).
+/// Never recorded as the answer (D-622's answer was a question).
 pub fn is_question_back(options: &[String], answer: &str) -> bool {
     const ASKING: [&str; 24] = [
         "what", "which", "why", "how", "who", "whom", "whose", "when", "where", "is", "are", "was", "were", "can",
@@ -417,7 +417,7 @@ pub(super) fn tell_question_back(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, asked
     tell_asker(tx, ctx, d, text, false).map(|_| ())
 }
 
-/// CER-645: the owner asks for a plainer explanation instead of answering ("Explain more"). The ask stays open,
+/// The owner asks for a plainer explanation instead of answering ("Explain more"). The ask stays open,
 /// marked "explanation asked", and its asker (for a merge gate, the session holding its PR) is told to reword it in
 /// place; the rewording clears the mark. Only the owner asks it.
 pub fn explain(tx: &mut dyn Tx, ctx: &Ctx, id: &str, note: Option<&str>) -> Result<Decision> {
@@ -455,15 +455,15 @@ pub fn explain(tx: &mut dyn Tx, ctx: &Ctx, id: &str, note: Option<&str>) -> Resu
     need_decision(&*tx, id)
 }
 
-/// CER-626: the words that may stand beside a yes in an answer that passes a gate ("ok, go ahead").
+/// The words that may stand beside a yes in an answer that passes a gate ("ok, go ahead").
 const GATE_FILLER: [&str; 7] = ["it", "ahead", "please", "now", "fine", "good", "this"];
 
-/// CER-626: an answer that turns a gate down: a no ("Hold", "wait") or "Not now".
+/// An answer that turns a gate down: a no ("Hold", "wait") or "Not now".
 fn refuses(text: &str) -> bool {
     polarity(text) == Some(false) || normalized(text).starts_with("not ")
 }
 
-/// CER-626: an answer that passes a gate: a plain yes ("Approve (Recommended)", "ok, go ahead"), one of the gate's
+/// An answer that passes a gate: a plain yes ("Approve (Recommended)", "ok, go ahead"), one of the gate's
 /// options word for word that isn't a no ("Publish the fix"), or, for a task, any report that isn't a no ("Done").
 /// "Explain the changes and ask again" or "approve, but show me first" pass nothing: a merge waits on a yes.
 pub fn gate_approves(kind: DecisionKind, options: &[String], answer: &str) -> bool {
@@ -481,7 +481,7 @@ pub fn gate_approves(kind: DecisionKind, options: &[String], answer: &str) -> bo
     yes_only || an_option || (kind == DecisionKind::Task && !said.is_empty() && !refuses(answer))
 }
 
-/// CER-626: an answer to an open gate that neither passes it nor turns it down (a request for more) keeps it open.
+/// An answer to an open gate that neither passes it nor turns it down (a request for more) keeps it open.
 fn asks_more_on_gate(d: &Decision, answer: &str) -> bool {
     let turned_down = refuses(answer) || pick(&d.options, answer).is_some_and(|i| refuses(&d.options[i]));
     d.state == DecisionState::Open
@@ -492,7 +492,7 @@ fn asks_more_on_gate(d: &Decision, answer: &str) -> bool {
 
 /// Tells the session behind `d`: for a gate, its asker or the session holding its PR, whichever is live; else its
 /// asker, else the caller.
-/// For a gate, only a live session counts (`hold_reaches`): true means one got the message (re-review NEW-S1).
+/// For a gate, only a live session counts (`hold_reaches`): true means one got the message.
 fn tell_asker(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, text: String, not_self: bool) -> Result<bool> {
     let to = match d.gate_for {
         Some(_) => hold_reaches(&*tx, ctx, d)?,
@@ -524,7 +524,7 @@ pub fn normalized(text: &str) -> String {
         .join(" ")
 }
 
-/// Re-review F-S1: whether a second answer that repeats the standing one may turn it around: an opposite yes or no
+/// Whether a second answer that repeats the standing one may turn it around: an opposite yes or no
 /// ("No, my earlier yes was a mistake" after "Yes"), a no after a plain instruction, another option, other figures,
 /// or a negating word the standing answer didn't say ("Yes was a mistake", "No, use the rewrite"). Words can't tell a
 /// reversal from a side remark ("No rush", "not the green one"), so any new negation goes to the owner as a conflict:
@@ -555,10 +555,10 @@ pub fn same_answer(a: &str, b: &str) -> bool {
 }
 
 /// `same_answer`, or both pick the same one of the decision's options ("Yes, update the wording (Recommended)"
-/// and "Update wording, owner via Hikari" say one thing), or the same words but for a typo (CER-561: "not sure
+/// and "Update wording, owner via Hikari" say one thing), or the same words but for a typo ("not sure
 /// scheck once" relayed as "not sure, check once" was recorded as a conflict).
 /// Two answers that say different things: they pick different options, say yes and no, or name different numbers,
-/// versions or ids. Other words with none of these are no contradiction (CER-584).
+/// versions or ids. Other words with none of these are no contradiction.
 pub fn contradicts(options: &[String], a: &str, b: &str) -> bool {
     let (fa, fb) = (figures(a), figures(b));
     if !fa.is_empty() && !fb.is_empty() && fa != fb {
@@ -580,9 +580,9 @@ pub fn contradicts(options: &[String], a: &str, b: &str) -> bool {
 }
 
 pub fn same_answer_to(options: &[String], a: &str, b: &str) -> bool {
-    // Review r1 (F-50): two answers naming different options, or different numbers or ids, are different answers,
+    // Two answers naming different options, or different numbers or ids, are different answers,
     // however close their letters.
-    // Review r2: two answers that both name numbers, versions or ids name the same ones, even within one option
+    // Two answers that both name numbers, versions or ids name the same ones, even within one option
     // ("Deploy v1.2.3" and "Deploy v1.2.4"); naming one where the other names none is no clash.
     let (fa, fb) = (figures(a), figures(b));
     if !fa.is_empty() && !fb.is_empty() && fa != fb {
@@ -649,7 +649,7 @@ fn edits(a: &str, b: &str) -> usize {
 /// The one option an answer names: every word of the option that carries meaning is in the answer, and their
 /// yes or no don't disagree.
 fn pick(options: &[String], answer: &str) -> Option<usize> {
-    // CER-561: "Allow me read-only prod" relayed as "Allow <session> read-only prod checks" picks the same option.
+    // "Allow me read-only prod" relayed as "Allow <session> read-only prod checks" picks the same option.
     const FILLER: [&str; 16] =
         ["recommended", "the", "a", "an", "it", "yes", "no", "to", "and", "me", "my", "i", "we", "us", "our", "you"];
     let said: BTreeSet<String> = normalized(answer).split(' ').map(str::to_string).collect();
@@ -684,7 +684,7 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
             answer.trim()
         ))));
     }
-    // D-1023: a merge gate an agent, the council or a rule passed (or dropped) before gates became the owner's alone
+    // A merge gate an agent, the council or a rule passed (or dropped) before gates became the owner's alone
     // still holds the merge (`gate::check`) and shows on Needs you; only the owner's own yes there takes its place.
     if owner_must_pass(&*tx, ctx, &d)? {
         return owner_passes(tx, ctx, &d, answer, how);
@@ -745,8 +745,8 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
             answer.trim()
         ))));
     }
-    // Review S10: a Hold on a gate sync opened (nobody asked it) reaches the session holding its PR; whether a live
-    // session got it is kept with the answer, so the card says so (re-review NEW-S1).
+    // A Hold on a gate sync opened (nobody asked it) reaches the session holding its PR; whether a live
+    // session got it is kept with the answer, so the card says so.
     let mut data = json!({"answer": answer.trim(), "from": from_caller(&*tx, ctx, how)?});
     if d.gate_for.is_some() && !gate_approves(d.kind, &d.options, answer) {
         // An asker hears the answer as every asker does (`cockpit::share_answer`) when it is live; otherwise (a gate
@@ -792,11 +792,11 @@ pub fn owner_must_pass(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> 
     Ok(!super::gate::answered_by_owner(d) && super::settings::gates_owner_only(r, ctx.cfg)?)
 }
 
-/// Review S1: the owner answers a merge gate someone else passed or dropped. Only a yes replaces that answer and
+/// The owner answers a merge gate someone else passed or dropped. Only a yes replaces that answer and
 /// lets the merge through; a question back, a Hold or other words keep the gate on Needs you, recorded as the owner's
 /// note, and the session behind its PR is told.
 fn owner_passes(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, answer: &str, how: &How) -> Result<Outcome<Decision>> {
-    // Final review B1: every owner answer here (a question back, a Hold or note, a yes) is an owner act: proven
+    // Every owner answer here (a question back, a Hold or note, a yes) is an owner act: proven
     // (D-648, Touch ID at a terminal; the board by its sign-in) before anything is written.
     let ctx = &guard_gate(ctx, d, "answer")?;
     let id = d.id.as_str();
@@ -863,7 +863,7 @@ pub fn hold_reaches(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<Option<St
     Ok(None)
 }
 
-/// CER-561: one approval, one decision. A relayed answer whose context names another decision this session asked
+/// One approval, one decision. A relayed answer whose context names another decision this session asked
 /// (a pop-up the owner answered) with the same answer closes that one as carried over: the session doesn't close
 /// both by hand, and nobody is pinged about the copy.
 fn fold_twin(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, answer: &str, how: &How) -> Result<()> {
@@ -893,7 +893,7 @@ fn fold_twin(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, answer: &str, how: &How) 
     Ok(())
 }
 
-/// CER-503: an agent passing a gate under full access says why, so the gate shows it: the owner rule that covers it
+/// An agent passing a gate under full access says why, so the gate shows it: the owner rule that covers it
 /// or where the owner said yes (`--context`). A gate whose PR's council needs the owner (money or pricing UI) passes
 /// only on the owner's own words relayed (`--relayed --context`), never on the grant alone: on 2026-11-23 three merge
 /// gates of a PR whose council said "money and pricing UI is the owner's call" read "Approve (agent:main in Hoshi)".
@@ -901,7 +901,7 @@ fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How, approves
     if d.gate_for.is_none() || ctx.actor.kind != ActorKind::Agent {
         return Ok(());
     }
-    // CER-745 (D-1392): an agent's yes to any gate (an approving answer, a copied one, a supersede, a drop) is the
+    // An agent's yes to any gate (an approving answer, a copied one, a supersede, a drop) is the
     // owner's only with their own proof, given in `proven::answer`: never on a grant, a rule or relayed words.
     if approves {
         return Err(Error::refused(format!(
@@ -911,7 +911,7 @@ fn guard_agent_gate(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How, approves
             id = d.id
         )));
     }
-    // D-1023: every merge gate comes to the owner. With `gates.owner_only` on (the default) no agent passes one,
+    // Every merge gate comes to the owner. With `gates.owner_only` on (the default) no agent passes one,
     // under full access or relaying: the owner approves it on the board's Needs you page or in a terminal.
     if d.gate_for == Some(GateFor::Merge) && super::settings::gates_owner_only(r, ctx.cfg)? {
         return Err(Error::refused(format!(
@@ -950,14 +950,14 @@ fn gate_needs_owner(r: &dyn Reader, cfg: &crate::config::Config, d: &Decision) -
     Ok(super::council::evaluate(r, cfg, &pr, &work, super::council::When::Merge)?.needs_owner)
 }
 
-/// The owner's rule (CER-306): a session asks and answers its own questions. Another session's question is the
+/// The owner's rule: a session asks and answers its own questions. Another session's question is the
 /// owner's to answer; an agent answers it only relaying the owner's words, saying where they were said.
 fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()> {
     if ctx.actor.kind != ActorKind::Agent || ctx.grant.is_some() || d.asked_by_session.is_none() {
         return Ok(());
     }
     let said_where = how.context.as_deref().is_some_and(|c| !c.trim().is_empty());
-    // CER-588: a relay that cites a scoped owner answer is checked against its scope, not trusted.
+    // A relay that cites a scoped owner answer is checked against its scope, not trusted.
     if how.relayed
         && let Some(c) = how.context.as_deref()
         && let Some(refused) = super::grant_scope::relay_refusal(r, d, c)?
@@ -978,7 +978,7 @@ fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()>
     )))
 }
 
-/// `decide answer D-n --from D-m` (CER-306): the owner answered the same question as D-m; D-n takes that answer,
+/// `decide answer D-n --from D-m`: the owner answered the same question as D-m; D-n takes that answer,
 /// marked as copied from its twin. Only when the two are one question (`reask::twins`), D-m's answer is the owner's
 /// (or relayed with where they said it), the caller may answer D-n (`guard_relay`), and D-n has none yet: a twin's
 /// answer never overrides one D-n already has, and records no conflict.
@@ -997,7 +997,7 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
         return Err(Error::refused(format!("{twin} has no answer to copy")));
     };
     guard_agent_gate(&*tx, ctx, &d, &copied, gate_approves(d.kind, &d.options, &answer))?;
-    // Only the owner's word travels (review r1 S2): their own answer, or one relayed with where they said it.
+    // Only the owner's word travels: their own answer, or one relayed with where they said it.
     let owners = t.answered_by.as_deref() == Some(ctx.cfg.me.id.as_str())
         || (source.relayed && source.context.as_deref().is_some_and(|c| !c.trim().is_empty()));
     if !owners {
@@ -1013,7 +1013,7 @@ pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &
             None => Err(Error::refused(format!("{id} is already {}", d.state))),
         };
     }
-    // Review PR #106 r1 A-S3: a scoped answer is copied only to a question its scope covers.
+    // A scoped answer is copied only to a question its scope covers.
     if let Some(refused) =
         super::grant_scope::transfer_refusal(&*tx, &t.id, d.asked_by_session.as_deref(), &d.what, &d.ask)?
     {
@@ -1139,7 +1139,7 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
         ..Default::default()
     })?;
     let mut out = Vec::new();
-    // CER-572: where each decision was last superseded or dropped, read once instead of per conflict.
+    // Where each decision was last superseded or dropped, read once instead of per conflict.
     let mut closed_at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (i, e) in events.iter().enumerate().filter(|(_, e)| e.kind != ty::DECISION_CONFLICT) {
         if let Some(id) = e.decision_id.as_deref() {
@@ -1149,10 +1149,10 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
     for (i, ev) in events.iter().enumerate().filter(|(_, e)| e.kind == ty::DECISION_CONFLICT) {
         let Some(id) = ev.decision_id.as_deref() else { continue };
         let settled = closed_at.get(id).is_some_and(|&j| j > i);
-        // A closed decision was acted on: its old disagreement is history, not something for the owner (CER-306).
+        // A closed decision was acted on: its old disagreement is history, not something for the owner.
         let Some(d) = r.decision(id)?.filter(|d| !settled && d.state == DecisionState::Answered) else { continue };
         let later = ev.data["answer"].as_str().unwrap_or_default();
-        // Re-review r7: a later answer that turns the standing one around stays listed, whatever words they share.
+        // A later answer that turns the standing one around stays listed, whatever words they share.
         let agrees = |a: &str| same_answer_to(&d.options, a, later) && !reverses(&d.options, a, later);
         if d.answer.as_deref().is_some_and(agrees) {
             continue;
@@ -1176,7 +1176,7 @@ pub fn conflicts(r: &dyn Reader, now: crate::clock::Ts) -> Result<Vec<Conflict>>
         ..Default::default()
     })?;
     let recent: Vec<&Decision> = answered.iter().filter(|d| d.answered_at.is_some_and(|a| a >= since)).collect();
-    // CER-572: only the same question on the same item can conflict; compare within those groups, in the order
+    // Only the same question on the same item can conflict; compare within those groups, in the order
     // the pairs came before.
     let mut groups: std::collections::HashMap<(Option<&str>, String), Vec<usize>> = std::collections::HashMap::new();
     for (i, d) in recent.iter().enumerate() {
@@ -1294,11 +1294,11 @@ pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
     if !matches!(d.state, DecisionState::Open | DecisionState::Answered) {
         return Ok(d);
     }
-    // CER-626: an open gate passes or holds by its answer; done would block or pass it without one.
+    // An open gate passes or holds by its answer; done would block or pass it without one.
     if d.state == DecisionState::Open && d.gate_for.is_some() {
         return Err(Error::refused(format!("{id} is a gate: answer it (Approve or Hold) instead of marking it done")));
     }
-    // CER-306: closing a question nobody answered loses it (D-246/247/248 were closed so).
+    // Closing a question nobody answered loses it (D-246/247/248 were closed so).
     if d.state == DecisionState::Open && d.kind != DecisionKind::Note && ctx.actor.kind == ActorKind::Agent {
         return Err(Error::refused(format!(
             "{id} has no answer, so it isn't done: record the owner's answer first (`loom decide answer {id} \"...\" \
@@ -1309,9 +1309,9 @@ pub fn done(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
     need_decision(tx, id)
 }
 
-/// The asking session's check of a task the owner marked done (CER-316): a pass closes it; a failure stays
+/// The asking session's check of a task the owner marked done: a pass closes it; a failure stays
 /// answered and reaches the owner's desk with what the check saw, so the owner never takes Done for done. Only the
-/// session that asked the task checks it (review S3: never a session that joined it, never a question or a gate),
+/// session that asked the task checks it (never a session that joined it, never a question or a gate),
 /// and one answer's result is recorded and told once (S4): the owner hears a failure again only after answering
 /// again.
 pub fn check(tx: &mut dyn Tx, ctx: &Ctx, id: &str, passed: bool, note: &str) -> Result<Decision> {
@@ -1375,7 +1375,7 @@ pub(super) fn drop_replaced(tx: &mut dyn Tx, ctx: &Ctx, id: &str, by: &str) -> R
 }
 
 /// Drops a decision. An agent drops only a question its session asked or joined, unless it relays the owner's word
-/// with where it was said (final review F3): one session never hides another's open question.
+/// with where it was said: one session never hides another's open question.
 pub fn drop_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>, how: &How) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "drop")?;
@@ -1395,9 +1395,9 @@ pub fn drop_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>, how
              decide drop {id} --reason \"...\" --relayed --context \"<where they said it>\"`"
         )));
     }
-    // CER-626: dropping a gate lets its merge through, so an agent clears the same bar as a yes.
+    // Dropping a gate lets its merge through, so an agent clears the same bar as a yes.
     guard_agent_gate(&*tx, ctx, &d, how, true)?;
-    // D-1023: a merge gate's drop while its PR is open releases nothing; say what does instead of recording a no-op.
+    // A merge gate's drop while its PR is open releases nothing; say what does instead of recording a no-op.
     if ctx.is_human()
         && d.gate_for == Some(GateFor::Merge)
         && super::settings::gates_owner_only(&*tx, ctx.cfg)?
@@ -1422,7 +1422,7 @@ pub fn list(r: &dyn Reader, q: &DecisionQuery) -> Result<Vec<Decision>> {
 
 #[cfg(test)]
 mod tests {
-    /// CER-626: only a yes passes a gate.
+    /// Only a yes passes a gate.
     #[test]
     fn only_a_yes_passes_a_gate() {
         let opts = vec!["Approve".to_string(), "Hold".to_string()];

@@ -1,7 +1,7 @@
 //! Where an item stands, the one reading every surface prints: its derived stage (never the coarse state, which
 //! keeps an unverified prod item in review), paused when nobody builds it and its newest note says so, for a
-//! parent its parts: how many are live in prod (CER-503, the one progress measure of an epic), what it and its
-//! parts wait on, and the proof matrix's ✗ that the stage claims past (CER-507: any ✗ wins the headline).
+//! parent its parts: how many are live in prod (the one progress measure of an epic), what it and its
+//! parts wait on, and the proof matrix's ✗ that the stage claims past (any ✗ wins the headline).
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,7 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{PrQuery, Reader, RunQuery, WorkQuery};
 
-/// An epic's progress (CER-503), the one measure the board, `today`, the report, `work show`, the progress rows and
+/// An epic's progress, the one measure the board, `today`, the report, `work show`, the progress rows and
 /// the Jira card print: its parts (every child not cancelled nor, for a shipped item, unstarted, and its own work once
 /// it has a PR of its own), how many are live in prod, how many are tested and wait to go live, and how many are being
 /// built. Live, not "done": a part only QA verified isn't in customers' hands yet.
@@ -111,7 +111,7 @@ impl Parts {
 
     /// Where the work stands for a shared board: all live is in prod; a part under way is in progress; otherwise
     /// nothing is being worked on, so a tested part waits to ship and the rest is planned, however much is live
-    /// already (CER-547: "In Progress" only while someone works on it).
+    /// already ("In Progress" only while someone works on it).
     pub fn board_stage(&self, stage: Stage) -> Stage {
         if self.total == 0 || stage == Stage::Cancelled {
             return stage;
@@ -192,7 +192,7 @@ impl Standing {
     }
 }
 
-/// A text that says the item is QA verified while the matrix has no QA verification (CER-507: D-617 said "QA
+/// A text that says the item is QA verified while the matrix has no QA verification (D-617 said "QA
 /// verified" above "✗ QA verified"): the note every surface puts beside it.
 pub fn contradicts(m: &Matrix, text: &str) -> Option<&'static str> {
     let unverified = m.cells.iter().any(|c| c.key == CellKey::QaVerified && c.mark == Mark::No);
@@ -228,7 +228,7 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
             BlockReason::Gate { gate_for, .. } => format!("waits on the owner's {} sign-off", gate_for.as_str()),
             BlockReason::Note { text } => format!("blocked: {}", for_export(text)),
         };
-        // CER-645: two gates of one PR are one wait, said once.
+        // Two gates of one PR are one wait, said once.
         if !out.contains(&line) {
             out.push(line);
         }
@@ -236,7 +236,7 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
     Ok(Some(if out.is_empty() { "blocked by something not recorded".into() } else { out.join("; ") }))
 }
 
-/// What the item waits on, its own blocker first, then each open part's: `sub-item "X" (CER-13) blocked: …`, and
+/// What the item waits on, its own blocker first, then each open part's: `sub-item "X" blocked: …`, and
 /// `GROUPED` or more parts with the same blocker as one line where the first of them stands (`grouped_waits`). The
 /// item page's Facts, the progress row and `work show` read it, so none says "waits on nothing" beside a blocked part.
 pub fn waits(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Vec<String>> {
@@ -257,7 +257,7 @@ const GROUPED: usize = 3;
 const GROUP_IDS: usize = 5;
 
 /// One line per blocked part, in order, except that `GROUPED` or more with the same blocker are one line where the
-/// first of them stands: `17 sub-items (CER-1, CER-2, … and 12 more) waits on "X" (CER-765), held by Kaze`.
+/// first of them stands: `17 sub-items (… and 12 more) waits on "X", held by Kaze`.
 pub fn grouped_waits(parts: &[(Work, String)]) -> Vec<String> {
     let mut out = Vec::new();
     let mut said: Vec<&str> = Vec::new();
@@ -279,7 +279,7 @@ pub fn grouped_waits(parts: &[(Work, String)]) -> Vec<String> {
     out
 }
 
-/// A part's blocker as the parent says it: `sub-item "Expose the counter" (CER-13) blocked: …`.
+/// A part's blocker as the parent says it: `sub-item "Expose the counter" blocked: …`.
 pub fn part_waits(part: &Work, why: &str) -> String {
     format!("sub-item \"{}\" ({}) {why}", super::epic_rows::short_title(&for_export(&part.title), 40), part.id)
 }
@@ -345,7 +345,7 @@ pub fn parts(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<P
     }
     let mut kids = Vec::new();
     for c in children {
-        // A paused part is not under way (CER-547): it counts as planned.
+        // A paused part is not under way: it counts as planned.
         let s = if paused(r, &c)? { Stage::Planned } else { c.stage };
         if s != Stage::Cancelled && !(w.stage.is_shipped() && s == Stage::Planned) {
             kids.push(s);
@@ -364,7 +364,7 @@ pub fn parts(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<P
 }
 
 /// The stage a shared board (Jira) shows: an epic by its parts (`board_stage`), a paused item as planned, anything
-/// else by its stage. "In Progress" there means someone is working on it (CER-547).
+/// else by its stage. "In Progress" there means someone is working on it.
 pub fn shown_stage(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Stage> {
     let own_run = w.exec_summary.counts.keys().any(|s| s.is_live());
     Ok(match parts(r, cfg, now, w)? {
@@ -399,7 +399,7 @@ pub fn of(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Standing> {
     Ok(s)
 }
 
-/// CER-645: no fake "Building". An item building with no live run and no fact for this long reads as paused.
+/// No fake "Building". An item building with no live run and no fact for this long reads as paused.
 pub const QUIET_BUILDING_SECS: i64 = 48 * 3600;
 
 /// Building, nothing running on it, and no fact on it for `QUIET_BUILDING_SECS` (CER-361 read "building" for 246h).
@@ -460,7 +460,7 @@ mod tests {
         Matrix { work_id: "ENG-1".into(), cells, deps: Vec::new(), council: Vec::new(), ready: false }
     }
 
-    /// CER-507: any ✗ the stage claims past wins the headline; a row the stage hasn't reached is its next step.
+    /// Any ✗ the stage claims past wins the headline; a row the stage hasn't reached is its next step.
     #[test]
     fn a_cross_the_stage_claims_past_leads_the_verdict() {
         let m = matrix(&[(CellKey::Ci, Mark::No), (CellKey::QaVerified, Mark::No), (CellKey::Review, Mark::Yes)]);
@@ -481,7 +481,7 @@ mod tests {
         assert!(contradicts(&matrix(&[(CellKey::QaVerified, Mark::Yes)]), "QA verified").is_none());
     }
 
-    /// CER-507: the manager's words come from the parts and the stage together, never one without the other.
+    /// The manager's words come from the parts and the stage together, never one without the other.
     #[test]
     fn the_headline_reads_the_parts_with_the_stage() {
         use Stage::*;
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(headline(Planned, None, Some(&Parts::count([Planned]))), "Not started");
     }
 
-    /// CER-503: one measure, said three ways from the same counts, and the board column it puts a card in.
+    /// One measure, said three ways from the same counts, and the board column it puts a card in.
     #[test]
     fn parts_are_live_tested_started_or_planned() {
         use Stage::*;

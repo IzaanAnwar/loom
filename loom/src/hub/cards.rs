@@ -1,4 +1,4 @@
-//! CER-638: the commitment board. A card is a team outcome (TEAM-n) with the hub's own fields (its feature, words,
+//! The commitment board. A card is a team outcome (TEAM-n) with the hub's own fields (its feature, words,
 //! priority, target date, release notes, what it is paused for); everything that moves it comes from the facts
 //! laptops send: its parts' stages, owner questions, the assignee's snapshot of its forecast and waits, PRs, CI and
 //! usage. The shapes match `web/src/lib/hub-types.ts` field for field (`hub-fixture.json`).
@@ -32,7 +32,7 @@ pub const RED_AFTER_MERGE: &str = "ci.red_after_merge";
 /// A prod release of a repo (a paused card waiting for one moves on).
 pub const RELEASE_PROD: &str = "release.prod";
 pub const PR_OPENED: &str = "pr.opened";
-/// CER-646: a PR closed without a merge, a review of one (its state only), and CI finished on a PR head.
+/// A PR closed without a merge, a review of one (its state only), and CI finished on a PR head.
 pub const PR_CLOSED: &str = "pr.closed";
 pub const PR_REVIEWED: &str = "pr.reviewed";
 pub const PR_CI: &str = "pr.ci";
@@ -140,7 +140,7 @@ pub struct HistoryEntry {
     pub kind: String,
     pub by: Option<String>,
     pub text: String,
-    /// CER-646: the PR it is about (https only, as the hub takes them).
+    /// The PR it is about (https only, as the hub takes them).
     pub link: Option<String>,
 }
 
@@ -173,11 +173,11 @@ pub struct Card {
     pub created_by: String,
     pub created_at: Ts,
     pub closed_at: Option<Ts>,
-    /// CER-726: closed without shipping (`closed`, in Shipped) or cancelled (`cancelled`, off the board's columns),
+    /// Closed without shipping (`closed`, in Shipped) or cancelled (`cancelled`, off the board's columns),
     /// and why.
     pub ended: Option<String>,
     pub end_reason: Option<String>,
-    /// CER-646: its labels, its size, whether a Jira story was asked for and isn't made yet, how many comments it
+    /// Its labels, its size, whether a Jira story was asked for and isn't made yet, how many comments it
     /// has, its links to other cards, and the cards not yet shipped that block it.
     pub labels: Vec<String>,
     pub estimate: Option<String>,
@@ -200,17 +200,17 @@ pub struct HubBoard {
     pub cards: Vec<Card>,
     pub people: Vec<PersonRef>,
     pub repos: Vec<String>,
-    /// CER-646: every label on the board's cards, for its filter.
+    /// Every label on the board's cards, for its filter.
     pub labels: Vec<String>,
-    /// CER-646: the Jira project the hub keeps stories in (none: no Jira), and the Jira site its keys open on.
+    /// The Jira project the hub keeps stories in (none: no Jira), and the Jira site its keys open on.
     pub jira_project: Option<String>,
     pub jira_site: Option<String>,
 }
 
-/// CER-646: `hub_meta` keys: the Jira project the server syncs (set when it starts) and the site `acli` is signed
+/// `hub_meta` keys: the Jira project the server syncs (set when it starts) and the site `acli` is signed
 /// in to (set by the sync).
 pub const META_JIRA_PROJECT: &str = "jira.project";
-/// CER-646: other Jira projects whose keys people may link to a card by hand (`--jira-projects`, comma-separated).
+/// Other Jira projects whose keys people may link to a card by hand (`--jira-projects`, comma-separated).
 pub const META_JIRA_PROJECTS: &str = "jira.projects";
 pub const META_JIRA_SITE: &str = "jira.site";
 
@@ -1093,7 +1093,7 @@ pub struct CardInput {
     pub jira_key: Option<String>,
     #[serde(default)]
     pub release_notes: Option<String>,
-    /// CER-646: labels, a size, and whether the hub's Jira sync makes a story for it (a card may have none).
+    /// Labels, a size, and whether the hub's Jira sync makes a story for it (a card may have none).
     #[serde(default)]
     pub labels: Option<Vec<String>>,
     #[serde(default)]
@@ -1133,7 +1133,7 @@ pub struct CardEdit {
     pub repo: Option<Option<String>>,
     #[serde(default, deserialize_with = "some_or_null")]
     pub jira_key: Option<Option<String>>,
-    /// CER-646: the Jira key the editor saw (null: none, and no story asked for). A card whose key or ask changed
+    /// The Jira key the editor saw (null: none, and no story asked for). A card whose key or ask changed
     /// since is refused, so an undo never undoes someone else's change.
     #[serde(default, deserialize_with = "some_or_null")]
     pub expect_jira_key: Option<Option<String>>,
@@ -1141,18 +1141,18 @@ pub struct CardEdit {
     pub release_notes: Option<String>,
     #[serde(default, deserialize_with = "some_or_null")]
     pub pause: Option<Option<PauseInput>>,
-    /// CER-646: the whole new set of labels.
+    /// The whole new set of labels.
     #[serde(default)]
     pub labels: Option<Vec<String>>,
     #[serde(default, deserialize_with = "some_or_null")]
     pub estimate: Option<Option<String>>,
-    /// CER-646: ask the hub's Jira sync for a story (true), or take the ask back (false).
+    /// Ask the hub's Jira sync for a story (true), or take the ask back (false).
     #[serde(default)]
     pub jira_story: Option<bool>,
-    /// CER-726: cancel the card, with why: it leaves the board's columns and its assignee's item is cancelled.
+    /// Cancel the card, with why: it leaves the board's columns and its assignee's item is cancelled.
     #[serde(default)]
     pub cancel: Option<String>,
-    /// CER-726: close it as done without shipping, with why.
+    /// Close it as done without shipping, with why.
     #[serde(default)]
     pub close: Option<String>,
 }
@@ -1163,8 +1163,8 @@ pub const CANCELLED: &str = "cancelled";
 /// Who besides a card's creator and assignee may close or cancel it: the hub's host (`loom hub cancel|close`).
 pub const HUB_ADMIN: &str = "hub-admin";
 
-/// CER-726: closes (done without shipping) or cancels a card by hand, with why; its modules still open end with it.
-/// Only its creator, its assignee or the hub's host may (review S3), and a card that shipped or already ended stays
+/// Closes (done without shipping) or cancels a card by hand, with why; its modules still open end with it.
+/// Only its creator, its assignee or the hub's host may, and a card that shipped or already ended stays
 /// as it is.
 pub fn end(db: &dyn HubStore, by: &str, id: &str, ended: &str, reason: &str, now: Ts) -> Result<Card> {
     let o = db.outcome(id)?.ok_or_else(|| Error::usage(format!("no card {id}")))?;
@@ -1232,7 +1232,7 @@ fn check_text(what: &str, t: &str) -> Result<String> {
     Ok(t.trim().to_string())
 }
 
-/// CER-646: the Jira projects this hub links: its own (`--jira-project`) and the ones it allows by hand.
+/// The Jira projects this hub links: its own (`--jira-project`) and the ones it allows by hand.
 pub fn linked_projects(db: &dyn HubStore) -> Result<Vec<String>> {
     let mut allowed: Vec<String> = db.meta(META_JIRA_PROJECT)?.into_iter().filter(|p| !p.is_empty()).collect();
     for p in db.meta(META_JIRA_PROJECTS)?.unwrap_or_default().split(',') {
@@ -1244,7 +1244,7 @@ pub fn linked_projects(db: &dyn HubStore) -> Result<Vec<String>> {
     Ok(allowed)
 }
 
-/// CER-646: a key people link by hand belongs to the hub's Jira project or one it allows: the hub writes its
+/// A key people link by hand belongs to the hub's Jira project or one it allows: the hub writes its
 /// section into that story, so only projects its host chose. It is no other card's story either: two cards on one
 /// story would each write their own title to it.
 fn linkable(db: &dyn HubStore, key: &str) -> Result<()> {
@@ -1312,7 +1312,7 @@ struct NewCard {
     row: CardRow,
 }
 
-/// CER-646: the Jira project the hub's sync keeps stories in; asking for a story needs one.
+/// The Jira project the hub's sync keeps stories in; asking for a story needs one.
 fn jira_project(db: &dyn HubStore) -> Result<String> {
     db.meta(META_JIRA_PROJECT)?.filter(|p| !p.is_empty()).ok_or_else(|| {
         Error::usage("this hub keeps no Jira project: start it with --jira-project to make Jira stories")

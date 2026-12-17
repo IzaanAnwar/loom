@@ -138,7 +138,7 @@ fn needs_docker(patterns: &[String], command: &[String]) -> bool {
     runs_docker_tests(patterns, command) || (!names_docker && scripted.iter().any(|c| runs_docker_tests(patterns, c)))
 }
 
-/// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test`, `-xtest` and
+/// The command matches `[guard] docker_commands` and runs its tests (Gradle's `-x test`, `-xtest` and
 /// `--exclude-task[=] test` skip them; Maven's skip flags are in the patterns).
 fn runs_docker_tests(patterns: &[String], command: &[String]) -> bool {
     fn excluded<'a>(command: &'a [String], i: usize, a: &'a str) -> Option<&'a str> {
@@ -625,7 +625,7 @@ mod docker_tests {
         s.split_whitespace().map(String::from).collect()
     }
 
-    /// Review S6: `./mvnw` and `./gradlew` patterns match those wrappers.
+    /// `./mvnw` and `./gradlew` patterns match those wrappers.
     #[test]
     fn wrapper_patterns_match() {
         let patterns = crate::domain::health::GuardConfig::default().docker_commands;
@@ -665,7 +665,7 @@ mod docker_tests {
         assert!(needs_docker(&patterns, &wrapped("cd app && mvn test")));
     }
 
-    /// Review S5: a Maven or Gradle run that skips its tests needs no Docker.
+    /// A Maven or Gradle run that skips its tests needs no Docker.
     #[test]
     fn a_run_that_skips_tests_needs_no_docker() {
         let patterns = crate::domain::health::GuardConfig::default().docker_commands;
@@ -675,7 +675,7 @@ mod docker_tests {
         assert!(!needs_docker(&patterns, &cmd("./gradlew test -x test")));
         assert!(!needs_docker(&patterns, &cmd("gradle test --exclude-task test")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test -x lint")));
-        // Review S5 (round 2): the attached forms.
+        // The attached forms.
         assert!(!needs_docker(&patterns, &cmd("./gradlew test --exclude-task=test")));
         assert!(!needs_docker(&patterns, &cmd("./gradlew test -xtest")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test -xlint")));

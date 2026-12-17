@@ -48,7 +48,7 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("github-repo", GithubRepo);
 }
 
-/// CER-789: every page operation has an args fixture, and each fixture round-trips through its args type.
+/// Every page operation has an args fixture, and each fixture round-trips through its args type.
 #[test]
 fn page_operation_args_round_trip() {
     use loom::domain::ops::mistake::Filter;

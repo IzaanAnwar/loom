@@ -435,7 +435,7 @@ pub fn shipped_work(r: &dyn Reader, prefix: &str, prs: &[String], range: &Range)
     Ok(out)
 }
 
-/// CER-587: takes an item off a release that claimed it but does not carry it (an observability tag that claimed an
+/// Takes an item off a release that claimed it but does not carry it (an observability tag that claimed an
 /// infra item because its merges sat in the range). The release keeps its tags; the item's stage is derived again
 /// without it, and the unlink stays in the history with its reason.
 pub fn unlink(tx: &mut dyn Tx, ctx: &Ctx, release: &str, work: &str, reason: &str) -> Result<Release> {
@@ -454,7 +454,7 @@ pub fn unlink(tx: &mut dyn Tx, ctx: &Ctx, release: &str, work: &str, reason: &st
     Ok(rel)
 }
 
-/// CER-587: the merged PRs of a range a tag line deploys: with `[deploy] tag_paths` naming path globs for the line
+/// The merged PRs of a range a tag line deploys: with `[deploy] tag_paths` naming path globs for the line
 /// (`"<repo key>:<tag glob>"`), a PR whose changed files are known and match none of them is not in this release.
 /// The paths a tag line deploys (`[deploy] tag_paths`); empty when no line names this tag.
 fn line_globs<'a>(cfg: &'a crate::config::Config, key: &str, tag: &str) -> Vec<&'a String> {
@@ -488,7 +488,7 @@ pub fn deployed_by_line(r: &dyn Reader, cfg: &crate::config::Config, key: &str, 
 
 /// A tag is recorded once. Tags that all sit in one release add the range's work that release missed (a re-record
 /// with a corrected `prev..tag`); a tag already in a release, beside new ones, is re-recorded into that release and
-/// the new tags make a release of their own (CER-308).
+/// the new tags make a release of their own.
 pub fn record(tx: &mut dyn Tx, ctx: &Ctx, shipped: Vec<Shipped>, ranges: &[Range]) -> Result<ReleaseRecorded> {
     let releases = tx.releases()?;
     let holder =
@@ -535,7 +535,7 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
         };
         let urls = range_prs(tx, &ctx.cfg.gh.web(), &repo, range)?;
         let urls = deployed_by_line(&*tx, ctx.cfg, &s.key, &s.tag, urls)?;
-        // Review PR #106 r1 A-S5: under a tag line's paths only its deployed PRs name items: a merge subject's
+        // Under a tag line's paths only its deployed PRs name items: a merge subject's
         // branch or a "fixes" line can't be checked against the paths, so it would bring back what was left out.
         let checked = Range::default();
         let range = if line_globs(ctx.cfg, &s.key, &s.tag).is_empty() { range } else { &checked };
@@ -654,7 +654,7 @@ fn fresh(m: &Moving, now: Ts) -> bool {
     m.at.is_some_and(|at| now.secs_since(at) < MOVING_FOR.as_secs() as i64)
 }
 
-/// CER-784: renames one at a time. A rename still under way (a fresh mark) refuses another; one
+/// Renames one at a time. A rename still under way (a fresh mark) refuses another; one
 /// that stopped is put back exactly first; then this one's moves are kept in the mark and its releases move. The
 /// caller writes the config and clears the mark.
 pub fn begin_renames(tx: &mut dyn Tx, ctx: &Ctx, moves: &[(String, String)]) -> Result<Vec<String>> {
@@ -673,7 +673,7 @@ pub fn begin_renames(tx: &mut dyn Tx, ctx: &Ctx, moves: &[(String, String)]) -> 
     Ok(mark.moves.into_iter().flat_map(|m| m.releases).collect())
 }
 
-/// CER-784: a key rename that stopped after the releases moved and before the config was written leaves
+/// A key rename that stopped after the releases moved and before the config was written leaves
 /// release keys the config doesn't name. Runs only while a stale mark says a rename stopped. The releases moved.
 pub fn reconcile_keys(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<String>> {
     let Some(m) = moving(&*tx)? else { return Ok(vec![]) };
@@ -717,7 +717,7 @@ fn put_back(tx: &mut dyn Tx, ctx: &Ctx, m: &Moving) -> Result<Vec<String>> {
     Ok(moved)
 }
 
-/// CER-784: a `[gh.repos]` key renamed in the config takes its releases along: each release tagged under `from`
+/// A `[gh.repos]` key renamed in the config takes its releases along: each release tagged under `from`
 /// (and not already under `to`) carries the tag and its rollback under `to`. The ids of the releases moved.
 pub fn rename_key(tx: &mut dyn Tx, ctx: &Ctx, from: &str, to: &str) -> Result<Vec<String>> {
     move_key(tx, ctx, from, to, None)
@@ -1004,7 +1004,7 @@ mod tests {
         assert_eq!(repo_of_remote(&ghes, "git@github.com:otherowner/loom.git"), None, "another host");
     }
 
-    /// CER-784: a clone under the clones directory whose origin is another owner's `loom` is not the configured one.
+    /// A clone under the clones directory whose origin is another owner's `loom` is not the configured one.
     #[test]
     fn a_clone_of_another_owners_same_named_repo_is_refused() {
         let root = std::env::temp_dir().join(format!("loom-origin-check-{}", std::process::id()));
@@ -1087,7 +1087,7 @@ mod tests {
         assert!(r.text.contains("Closes CER-7"));
     }
 
-    /// CER-506: a later checked release of the same service and tag family covers an earlier one; another family,
+    /// A later checked release of the same service and tag family covers an earlier one; another family,
     /// an older tag, or one service of two does not.
     #[test]
     fn a_later_checked_release_covers_earlier_ones() {
@@ -1170,7 +1170,7 @@ pub struct Installed {
 }
 
 /// The `[gh.repos]` key of a checkout, identified by its GitHub origin, or by its location under the clones
-/// directory when it has no remote origin. CER-784: a GitHub origin no entry names is no configured repo, wherever
+/// directory when it has no remote origin. A GitHub origin no entry names is no configured repo, wherever
 /// the clone sits (a same-named repo of another owner would be counted as the configured one), and neither is an
 /// origin on another host (github.com while `[gh] host` is an Enterprise Server).
 pub fn repo_of_checkout(gh: &super::GhConfig, dir: &Path) -> Option<String> {
@@ -1235,7 +1235,7 @@ fn remote_parts(url: &str) -> Option<(&str, &str)> {
     Some((host, path.strip_suffix(".git").unwrap_or(path)))
 }
 
-/// CER-784: refuses a checkout whose origin is another repo than `full` (`owner/name`), on this GitHub or anywhere
+/// Refuses a checkout whose origin is another repo than `full` (`owner/name`), on this GitHub or anywhere
 /// else; one with no remote origin passes.
 pub fn check_origin(gh: &super::GhConfig, dir: &Path, full: &str) -> Result<()> {
     let other = match origin(gh, dir) {

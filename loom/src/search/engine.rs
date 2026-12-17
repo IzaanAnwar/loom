@@ -118,7 +118,7 @@ pub struct Row {
     pub more: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain: Option<Explain>,
-    /// CER-655: on the owner's own message, the start of the agent's reply right after it.
+    /// On the owner's own message, the start of the agent's reply right after it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
 }
@@ -308,13 +308,13 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let mut bm25: HashMap<i64, f64> = HashMap::new();
     let mut semantic = req.semantic.unwrap_or(if req.embed.is_some() { Semantic::On } else { Semantic::NoServe });
 
-    // CER-661: a bare number is an id and a word: its text matches follow the id's own rows.
+    // A bare number is an id and a word: its text matches follow the id's own rows.
     let number_words = parsed.alt_jump.is_some() && parsed.has_words();
     if let Some(first) = &parsed.jump {
         let usable = |id: &str| -> Result<Option<(String, String, Kind)>> {
             Ok(jump_target(db, id, cfg)?.filter(|(_, _, kind)| !(req.agent && *kind == Kind::Message)))
         };
-        // CER-655: a bare number is the decision when one has it, else the item.
+        // A bare number is the decision when one has it, else the item.
         let (id, target) = match (usable(first)?, &parsed.alt_jump) {
             (None, Some(alt)) => (alt, usable(alt)?),
             (t, _) => (first, t),
@@ -331,7 +331,7 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
             });
         }
         let jumped = jump_row.as_ref().map(|r| r.id.clone()).unwrap_or_default();
-        // CER-661: a bare number neither id has is only a word: no mentions of an id that isn't there.
+        // A bare number neither id has is only a word: no mentions of an id that isn't there.
         let mentioned = if number_words && jump_row.is_none() { Vec::new() } else { db.mentions(id, &sc, MAX_ROWS)? };
         for (i, d) in mentioned.into_iter().enumerate() {
             if d.key == jumped || row_key(&d) == jumped {
@@ -503,7 +503,7 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     }
     let total = cands.len() + usize::from(top.as_ref().is_some_and(|t| t.why == "id"));
     let (suggestion, relax) = if total == 0 { no_results(db, &parsed)? } else { (None, None) };
-    // CER-655: the owner looking for what they typed ("what is status"): every message of theirs holding the
+    // The owner looking for what they typed ("what is status"): every message of theirs holding the
     // words as typed comes first, newest first, then the rest as ranked.
     let (mut top, mut all, mut groups) = (top, all, groups);
     let words = req.q.split_whitespace().count();
@@ -914,7 +914,7 @@ pub(crate) fn detail(
     })
 }
 
-/// CER-655: the words as typed, in that order, with at most two other words between each ("what is status" is in
+/// The words as typed, in that order, with at most two other words between each ("what is status" is in
 /// "so what is the status now").
 fn in_order(words: &[String], text: &str) -> bool {
     let have: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
@@ -931,7 +931,7 @@ fn in_order(words: &[String], text: &str) -> bool {
     })
 }
 
-/// CER-655: the agent's reply right after the owner's message `key` (`prompt:<session>:<line>`): the title of the
+/// The agent's reply right after the owner's message `key` (`prompt:<session>:<line>`): the title of the
 /// session's first answer on a later line.
 fn reply_after(db: &SearchDb, key: &str) -> Result<Option<String>> {
     let Some((session, line)) = key.strip_prefix("prompt:").and_then(|r| r.rsplit_once(':')) else { return Ok(None) };
@@ -948,7 +948,7 @@ fn reply_after(db: &SearchDb, key: &str) -> Result<Option<String>> {
     })
 }
 
-/// CER-655: where the owner's message or an agent's answer opens: its session page, at that line of the transcript.
+/// Where the owner's message or an agent's answer opens: its session page, at that line of the transcript.
 fn chat_target(key: &str, fallback: &str) -> String {
     let rest = key.strip_prefix("prompt:").or_else(|| key.strip_prefix("answer:"));
     match rest.and_then(|r| r.rsplit_once(':')) {

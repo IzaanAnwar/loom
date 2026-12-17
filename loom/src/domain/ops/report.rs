@@ -1,4 +1,4 @@
-//! The management report of a plan (CER-491): one page a manager can read, generated from live data, never typed.
+//! The management report of a plan: one page a manager can read, generated from live data, never typed.
 //! Status by rule, when it is likely done and at the latest as dates, the work by phase, what moved since the last
 //! recorded report, what blocks the plan and on what, risks, decisions waiting on the owner, and research findings.
 //! Plain words: titles, not ids; "likely" and "at the latest", never percentiles; everything through the export
@@ -170,7 +170,7 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let truth = super::truth::Truth::read(r)?;
     let children: Vec<&str> = live.items.iter().filter_map(|i| i.child.as_deref()).collect();
     let stale: Vec<&str> = children.iter().copied().filter(|c| truth.stale.contains_key(*c)).collect();
-    // One rule (CER-503): the report's colour and why come from the epic's progress row, which the Roadmap, Home,
+    // One rule: the report's colour and why come from the epic's progress row, which the Roadmap, Home,
     // `today` and the Jira card show too, so Red never sits beside "on track".
     let progress = super::epic_rows::row(r, ctx, work_id)?;
     let (rag, why) = match &progress {

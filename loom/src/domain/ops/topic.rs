@@ -1,4 +1,4 @@
-//! Topic claims (CER-200): "CER-88 audit", "the trademark scan fix". On 2026-11-06 a0 nearly repeated c56b's CER-88
+//! Topic claims: "CER-88 audit", "the trademark scan fix". On 2026-11-06 a0 nearly repeated c56b's CER-88
 //! audit because nothing said one was running. A session claims what it is on (`loom claim topic`), and every
 //! research, review or QA subagent's headline is claimed for its run; a second session starting the same thing is
 //! warned with who is on it. A warning, never a lock.

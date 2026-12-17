@@ -1,4 +1,4 @@
-//! CER-486: the secrets vault and `loom share`, through the real binary. The vault uses its file store here
+//! The secrets vault and `loom share`, through the real binary. The vault uses its file store here
 //! (`LOOM_SECRET_STORE=file`), so no test touches the Keychain.
 
 mod common;
@@ -140,7 +140,7 @@ fn a_shared_report_is_kept_and_named_to_its_reader() {
     );
 }
 
-/// D-648 and CER-481 review B1: on a database that asks for owner proof, a process without a terminal is never the
+/// On a database that asks for owner proof, a process without a terminal is never the
 /// owner, however far it forked from its session and whatever environment it cleared: owner acts are refused and the
 /// vault gives nothing out. (The process is put in its own session, so even a test run from a terminal has none, and
 /// no Touch ID dialog can appear.)

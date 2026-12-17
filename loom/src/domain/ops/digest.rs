@@ -1,4 +1,4 @@
-//! CER-589: the owner's daily digest, written from facts: what reached prod (and whether its release passed its prod
+//! The owner's daily digest, written from facts: what reached prod (and whether its release passed its prod
 //! checks), what is QA verified and waits for a release, what is blocked on whom and for how long, which decisions
 //! are aging, and items the owner holds that nobody touched for a week (keep, re-plan or drop). One page instead of
 //! asking every session for status. And a plan's burn-up: its scope and what reached prod, day by day.

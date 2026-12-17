@@ -1,4 +1,4 @@
-//! CER-561: the team room between laptops, against the in-memory team transport. Two local looms ("ana" and
+//! The team room between laptops, against the in-memory team transport. Two local looms ("ana" and
 //! "bo"), each with its own database, config and rules, and one `MemoryHub` between them.
 
 mod common;
@@ -337,7 +337,7 @@ fn as_agent<T>(env: &mut Env, sid: &str, f: impl FnOnce(&mut Env) -> T) -> T {
     out
 }
 
-/// F-44: a held envelope's text is out of every read an agent's process makes: the store's reads and `db query`.
+/// A held envelope's text is out of every read an agent's process makes: the store's reads and `db query`.
 #[test]
 fn review_f44_held_text_is_hidden_from_an_agents_reads() {
     let (mut a, mut b, hub) = two_laptops("f44");
@@ -352,7 +352,7 @@ fn review_f44_held_text_is_hidden_from_an_agents_reads() {
     let sql = "SELECT json_extract(data, '$.envelope.text') AS t FROM main.event WHERE type = 'team.held'";
     let q = loom::store::readonly::query_as_agent(&path, sql, &Default::default(), 10);
     assert!(q.is_err(), "an agent's db query can't read past the filtered view: {q:?}");
-    // Review round 2: however the raw table is spelled or reached.
+    // However the raw table is spelled or reached.
     let upto = loom::store::readonly::max_seq(&path).unwrap();
     let seqs: Vec<i64> =
         b.db.read(|r| r.events(&loom::store::EventQuery { kinds: vec![team::HELD.into()], ..Default::default() }))
@@ -366,7 +366,7 @@ fn review_f44_held_text_is_hidden_from_an_agents_reads() {
         "SELECT data AS t FROM [main].[event] WHERE type = 'team.held'",
         "SELECT data AS t FROM main /*c*/ . event WHERE type = 'team.held'",
         "WITH x AS (SELECT data FROM main.event) SELECT data AS t FROM x",
-        // Review round 3 (F-79): a CTE named like the filtered object.
+        // A CTE named like the filtered object.
         "WITH event AS (SELECT data FROM main.event) SELECT data AS t FROM event",
         "WITH event AS (SELECT * FROM main.event WHERE type = 'team.held') SELECT data AS t FROM event",
         "SELECT (SELECT group_concat(data) FROM \"main\".\"event\" WHERE type = 'team.held') AS t",
@@ -382,7 +382,7 @@ fn review_f44_held_text_is_hidden_from_an_agents_reads() {
     assert_eq!(b.as_(&human(), |tx, ctx| team::held(tx, ctx)).len(), 1, "the owner still reads it");
 }
 
-/// F-51: every outbound string is checked and every kind's detail has a fixed shape.
+/// Every outbound string is checked and every kind's detail has a fixed shape.
 #[test]
 fn review_f51_secrets_never_leave_through_detail() {
     let (mut a, _b, hub) = two_laptops("f51");
@@ -427,7 +427,7 @@ fn review_f51_secrets_never_leave_through_detail() {
     assert!(e.check().is_err(), "a credential in a status answer's title is refused");
 }
 
-/// F-51: a status answer withholds a title that looks like a credential instead of sending it.
+/// A status answer withholds a title that looks like a credential instead of sending it.
 #[test]
 fn review_f51_a_status_answer_withholds_credential_like_titles() {
     let (mut a, mut b, hub) = two_laptops("f51s");
@@ -447,7 +447,7 @@ fn review_f51_a_status_answer_withholds_credential_like_titles() {
     assert!(!serde_json::to_string(&answer).unwrap().contains("ghp_"), "{answer:?}");
 }
 
-/// F-45: only the teammate a hand-over went to can accept it, and only an accepting ack moves claims.
+/// Only the teammate a hand-over went to can accept it, and only an accepting ack moves claims.
 #[test]
 fn review_f45_a_forged_or_refusing_ack_moves_no_claims() {
     let (mut a, mut b, hub) = two_laptops("f45");
@@ -493,7 +493,7 @@ fn review_f45_a_forged_or_refusing_ack_moves_no_claims() {
     let _ = &mut b;
 }
 
-/// F-46: an accepted remote hand-over releases only the sender's claims, never another live local session's.
+/// An accepted remote hand-over releases only the sender's claims, never another live local session's.
 #[test]
 fn review_f46_a_remote_accept_keeps_another_live_sessions_claims() {
     let (mut a, mut b, hub) = two_laptops("f46");
@@ -531,7 +531,7 @@ fn review_f46_a_remote_accept_keeps_another_live_sessions_claims() {
     );
 }
 
-/// F-47: cancelling a request to a teammate reaches the teammate's laptop.
+/// Cancelling a request to a teammate reaches the teammate's laptop.
 #[test]
 fn review_f47_cancel_reaches_a_remote_receiver() {
     use loom::domain::ops::request;
@@ -554,7 +554,7 @@ fn review_f47_cancel_reaches_a_remote_receiver() {
     assert_eq!(status.unwrap().status, Some(request::Status::Cancelled), "{umi:?}");
 }
 
-/// F-49: releasing a held status question answers it, as delivering it would have.
+/// Releasing a held status question answers it, as delivering it would have.
 #[test]
 fn review_f49_a_released_status_question_is_answered() {
     let (mut a, mut b, hub) = two_laptops("f49");
@@ -578,7 +578,7 @@ fn review_f49_a_released_status_question_is_answered() {
     assert!(inbox(&mut b, "b1").is_empty(), "and no agent is asked");
 }
 
-/// F-49: releasing a held accepting ack lets the hand-over's claims go, as delivering it would have.
+/// Releasing a held accepting ack lets the hand-over's claims go, as delivering it would have.
 #[test]
 fn review_f49_a_released_ack_releases_the_claims() {
     let (mut a, mut b, hub) = two_laptops("f49a");
@@ -695,7 +695,7 @@ fn review_r2_f47_the_owners_cancel_reaches_the_remote_receiver() {
     assert_eq!(status.unwrap().status, Some(request::Status::Cancelled));
 }
 
-/// F-80 (review round 4): an event committed after the hidden list was worked out is never in an agent's copy.
+/// An event committed after the hidden list was worked out is never in an agent's copy.
 #[test]
 fn review_r4_f80_an_event_committed_after_the_judgment_stays_out() {
     let (mut a, mut b, hub) = two_laptops("r4f80");
@@ -923,7 +923,7 @@ fn cer632_asks_are_delivered_by_default_and_held_or_refused_when_switched_off() 
     send(&mut b, "b2", "ana/Kaze", Kind::Fyi, "an fyi still goes");
 }
 
-/// CER-632: a teammate's words are data; nothing they send answers this laptop's decisions or gates.
+/// A teammate's words are data; nothing they send answers this laptop's decisions or gates.
 #[test]
 fn cer632_a_teammates_message_never_answers_a_decision() {
     let (mut a, mut b, hub) = two_laptops("c632d");
@@ -996,7 +996,7 @@ fn cer632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
     assert_eq!(a.state(&wa).state, WorkState::Cancelled, "the item left ana's board");
 }
 
-/// CER-632: with `team.handoffs` off, a hand-over waits for the owner and none can be sent.
+/// With `team.handoffs` off, a hand-over waits for the owner and none can be sent.
 #[test]
 fn cer632_hand_overs_are_held_and_refused_when_switched_off() {
     let (mut a, mut b, hub) = two_laptops("c632ho");
@@ -1012,7 +1012,7 @@ fn cer632_hand_overs_are_held_and_refused_when_switched_off() {
     assert!(err.message.contains("team.handoffs = off"), "{}", err.message);
 }
 
-/// Final review N5: a hand-over the teammate accepted leaves an item whose open PR waits on the owner's merge gate on
+/// A hand-over the teammate accepted leaves an item whose open PR waits on the owner's merge gate on
 /// this board, and the owner is told why on the item.
 #[test]
 fn a_gated_item_stays_on_accept_and_the_owner_is_told_why() {
@@ -1064,7 +1064,7 @@ fn a_gated_item_stays_on_accept_and_the_owner_is_told_why() {
     assert!(told.iter().any(|t| t.contains(&format!("{wa} stays on this board")) && t.contains(url)), "{told:?}");
 }
 
-/// CER-847: a confirmed false positive (`--confirm-public`) is for a message that stays on this laptop: a teammate's
+/// A confirmed false positive (`--confirm-public`) is for a message that stays on this laptop: a teammate's
 /// laptop checks the text again, so the refusal says to reword it rather than offering the confirmation.
 #[test]
 fn a_guess_to_a_teammate_is_refused_with_a_reword_even_when_confirmed() {

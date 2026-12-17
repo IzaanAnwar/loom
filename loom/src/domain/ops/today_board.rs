@@ -36,7 +36,7 @@ pub struct TodayBoard {
     pub warnings: Vec<String>,
 }
 
-/// One item as Today and the agent board list it (CER-769): the item with its fact-derived stage, its PR and that
+/// One item as Today and the agent board list it: the item with its fact-derived stage, its PR and that
 /// PR's CI, and who is on it.
 #[derive(Debug, Serialize)]
 pub struct Row {
@@ -221,7 +221,7 @@ pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
     Ok(board)
 }
 
-/// The agent board (CER-769): items still being worked on, or with `done` the newest finished ones; newest first.
+/// The agent board: items still being worked on, or with `done` the newest finished ones; newest first.
 pub fn agent_board(r: &dyn Reader, done: bool) -> Result<Vec<Row>> {
     let states = if done {
         vec![WorkState::Done, WorkState::Cancelled]

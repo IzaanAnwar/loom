@@ -1,4 +1,4 @@
-//! Who carries what (CER-503): per person and per live session, the open items on now each is working on, the urgent
+//! Who carries what: per person and per live session, the open items on now each is working on, the urgent
 //! or blocked ones, the reviews waiting, and what reached prod this week; anyone over `load.max_items` is flagged.
 //! Load is what someone does, never what they are accountable for. A lead saw
 //! Hoshi holding ten items only by counting `room who` by hand, and every Jira card named one person. Read from
@@ -80,7 +80,7 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
     team_with(r, ctx, None)
 }
 
-/// `team` with Needs you already read by the caller (CER-572: Today read it twice).
+/// `team` with Needs you already read by the caller (Today read it twice).
 pub fn team_with(r: &dyn Reader, ctx: &Ctx, needs: Option<&super::home::NeedsMe>) -> Result<Team> {
     let max = super::settings::count(r, ctx.cfg, "load.max_items")? as u32;
     let works: BTreeMap<String, Work> =
@@ -139,7 +139,7 @@ pub fn team_with(r: &dyn Reader, ctx: &Ctx, needs: Option<&super::home::NeedsMe>
 
     let mut sessions = merged_by_name(sessions);
 
-    // A person carries what they do and what they hold (CER-507: the owner was missing from the load line while
+    // A person carries what they do and what they hold (the owner was missing from the load line while
     // holding the last two steps of an epic): the open items they are accountable for that no live session claims
     // or runs (`holder`'s rule) and that aren't an epic with open parts, a teammate also the items of their open PRs and their open Jira tickets, and the
     // owner, whose agents write as them, the reviews and decisions that wait on them.
@@ -194,7 +194,7 @@ pub fn team_with(r: &dyn Reader, ctx: &Ctx, needs: Option<&super::home::NeedsMe>
     Ok(Team { people, sessions, max_items: max })
 }
 
-/// Sessions sharing a name are one name to a reader (CER-507: "Kaze 2, Kaze 1"): their items and output merge.
+/// Sessions sharing a name are one name to a reader ("Kaze 2, Kaze 1"): their items and output merge.
 fn merged_by_name(sessions: Vec<Load>) -> Vec<Load> {
     let mut out: Vec<Load> = Vec::new();
     for l in sessions {

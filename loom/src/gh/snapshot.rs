@@ -26,7 +26,7 @@ pub struct Snapshot {
     pub ci_run: Option<CiRun>,
     /// The base branch's tip per GitHub (`baseRefOid`).
     pub base_oid: Option<String>,
-    /// Final review S2: GitHub's list has a renamed or copied file, whose source path it doesn't give: the list
+    /// GitHub's list has a renamed or copied file, whose source path it doesn't give: the list
     /// doesn't show every path the PR touches.
     pub renamed: bool,
     /// The repo's trunk tips per GitHub (`Data::trunk_tips`), as (branch, commit id); set by the sync.

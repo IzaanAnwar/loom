@@ -218,7 +218,7 @@ fn release_show_and_work_link_reason() {
     assert_eq!(why.as_deref(), Some("the export lands here"));
 }
 
-/// CER-561: the board's timing command. A small synthetic history seeds, every board read answers 200 on it, and
+/// The board's timing command. A small synthetic history seeds, every board read answers 200 on it, and
 /// the bench refuses the database the config names.
 #[test]
 fn bench_seeds_a_synthetic_history_and_times_every_board_read() {
@@ -247,7 +247,7 @@ fn bench_seeds_a_synthetic_history_and_times_every_board_read() {
     let refused = b.cmd(&["bench", "board", "--db", real.to_str().unwrap()]).output().unwrap();
     assert_eq!(refused.status.code(), Some(3), "never the configured database");
 
-    // CER-566 review: any database `bench seed` did not make is refused before it is opened, so a copy of a real
+    // Any database `bench seed` did not make is refused before it is opened, so a copy of a real
     // history is never timed (or migrated by opening it).
     let copy = b.dir.join("bench").join("copy.db");
     std::fs::copy(&real, &copy).unwrap();
@@ -293,5 +293,57 @@ fn agent_db_query_temp_copy_cost() {
         let mut times: Vec<f64> = (0..5).map(|_| run(session).0).collect();
         times.sort_by(f64::total_cmp);
         println!("{label}: median {:.3} s, max {:.3} s, rows {}", times[2], times[4], run(session).1);
+    }
+}
+
+/// A plugin update in a home where the old plugin is already switched off and Codex knows the marketplace under
+/// another source: both end up current, whatever version Codex has. A move that fails leaves Codex on its old source.
+#[cfg(unix)]
+#[test]
+fn a_plugin_update_moves_codex_to_the_new_source_and_accepts_an_old_plugin_already_off() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let cases = [
+        ("older", "0.0.1", "", true),
+        ("newer", "99.0.0", "", true),
+        ("unreachable", "0.0.1", "marketplace add /srv/new", false),
+        ("not-installed", "99.0.0", "add loom@loom ", false),
+    ];
+    for (name, version, refused, moves) in cases {
+        let b = Bin::new(&format!("plugin-update-{name}"));
+        let cfg = std::fs::read_to_string(b.dir.join("loom.toml")).unwrap();
+        let legacy = cfg.replace(r#"legacy = ["acme-engineering@acme-internal"]"#, r#"legacy = ["old@old"]"#);
+        std::fs::write(b.dir.join("loom.toml"), legacy).unwrap();
+        let claude = b.folder(".claude", "0.0.1");
+        let installed = json!({"plugins": {"loom@loom": [{"version": "0.0.1"}], "old@old": [{"version": "0.0.1"}]}});
+        std::fs::write(claude.join("plugins/installed_plugins.json"), installed.to_string()).unwrap();
+        let markets = json!({"loom": {"source": {"source": "directory", "path": "/srv/new"}}});
+        std::fs::write(claude.join("plugins/known_marketplaces.json"), markets.to_string()).unwrap();
+        std::fs::write(claude.join("settings.json"), json!({"enabledPlugins": {"old@old": false}}).to_string()).unwrap();
+        let codex = b.home().join(".codex");
+        let cached = codex.join(format!("plugins/cache/loom/loom/{version}/.codex-plugin"));
+        std::fs::create_dir_all(&cached).unwrap();
+        std::fs::write(cached.join("plugin.json"), "{}").unwrap();
+        let source = |path: &str| format!("[marketplaces.loom]\nsource = \"{path}\"\n");
+        std::fs::write(codex.join("config.toml"), source("/srv/old")).unwrap();
+
+        // Both refuse what the real ones refuse: switching off a plugin that is off, adding a name from another source.
+        let fake_codex = format!(
+            "c=\"$CODEX_HOME/config.toml\"\n[ \"$2 $3 $4\" != '{refused}' ] || exit 1\ncase \"$2 $3\" in\n  \
+             'marketplace add') [ ! -e \"$c\" ] || grep -q \"\\\"$4\\\"\" \"$c\" || exit 1\n    \
+             printf '[marketplaces.loom]\\nsource = \"%s\"\\n' \"$4\" >\"$c\";;\n  \
+             'marketplace remove') rm \"$c\";;\nesac"
+        );
+        let bin = b.dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (tool, body) in [("claude", "[ \"$2\" != disable ]"), ("codex", fake_codex.as_str())] {
+            std::fs::write(bin.join(tool), format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(bin.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let out = b.cmd(&["plugin", "update"]).env("PATH", path).env_remove("CODEX_HOME").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let (report, now) = if moves { ("updated; in Codex", "/srv/new") } else { ("update failed", "/srv/old") };
+        assert!(said.contains("loom@loom installed") && said.contains(report), "{name}: {said}");
+        assert_eq!(std::fs::read_to_string(codex.join("config.toml")).unwrap(), source(now), "{name}");
     }
 }

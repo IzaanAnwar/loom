@@ -1,4 +1,4 @@
-//! A card's human section (CER-507): the brief of a grouped piece of work, written for people and management, whose
+//! A card's human section: the brief of a grouped piece of work, written for people and management, whose
 //! parts are loom items. The sections follow how epics and one-pagers are written (Atlassian's epics, stories and
 //! acceptance criteria, INVEST, Given/When/Then, epic design reviews and initiative one-pagers): what it is, the
 //! problem, scope in and out, when it is done, its parts, who does what, the target date, risks and dependencies,

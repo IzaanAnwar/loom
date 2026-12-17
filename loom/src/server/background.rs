@@ -122,7 +122,7 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// CER-480: Jira on `[jira] interval`, while `[jira] project` is set. `acli` runs off the database thread; writes go
+/// Jira on `[jira] interval`, while `[jira] project` is set. `acli` runs off the database thread; writes go
 /// out as the user running `loom serve`, through their own acli login.
 pub async fn sync_jira(db: DbHandle, interval: Duration) {
     tokio::time::sleep(FIRST_AFTER).await;

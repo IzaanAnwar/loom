@@ -1,4 +1,4 @@
-//! CER-284: a session card names what the session really works on, from its own fresh facts.
+//! A session card names what the session really works on, from its own fresh facts.
 
 mod common;
 
@@ -377,7 +377,7 @@ fn replay() {
     .unwrap();
 }
 
-/// CER-447: a branch pushed for an item shows on its card with its commits until a PR carries it.
+/// A branch pushed for an item shows on its card with its commits until a PR carries it.
 #[test]
 fn a_pushed_branch_shows_on_the_card_until_a_pr_carries_it() {
     let mut env = Env::new("cards-pushed");

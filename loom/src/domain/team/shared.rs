@@ -1,4 +1,4 @@
-//! What laptops share through the hub besides envelopes (CER-632), so agents on different laptops work as one room:
+//! What laptops share through the hub besides envelopes, so agents on different laptops work as one room:
 //! which session holds which item, branch, PR or repo area (claims), who owns an item when no session does, how far
 //! each team message got (receipts), and whether a teammate's item that one of ours waits on has merged or shipped.
 //! One exchange per link pass (`TeamSync` out, `TeamState` back); every part is optional, so a switch that is off

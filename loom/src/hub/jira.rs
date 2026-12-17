@@ -1,5 +1,5 @@
-//! The hub keeps Jira in sync once for the whole team (CER-561), instead of every laptop: a story for each card
-//! that asked for one (CER-646: Jira is optional, a card may have none), its status moved from the rolled-up stage.
+//! The hub keeps Jira in sync once for the whole team, instead of every laptop: a story for each card
+//! that asked for one (Jira is optional, a card may have none), its status moved from the rolled-up stage.
 //! The hub card and its story name each other. The hub's side of that lives in one fenced section of the story's
 //! description (`-- loom hub --` to `-- end loom hub --`): the card's id and link, its feature and its modules with
 //! their keys. The hub replaces only that section, on stories it made and stories linked by hand alike, and leaves
@@ -20,7 +20,7 @@ use crate::error::{Error, Result};
 use crate::jira::{acli, adf};
 use crate::store::hub::{HubStore, META_JIRA_SEED};
 
-/// Jira can take over a minute to answer (CER-752); the hub has no timeout setting of its own.
+/// Jira can take over a minute to answer; the hub has no timeout setting of its own.
 const DEADLINE: Duration = acli::MIN_DEADLINE;
 pub const LABEL: &str = "loom-team";
 /// The markers around the hub's section of a story's description.
@@ -33,12 +33,12 @@ const RETRY_MAX: Duration = Duration::from_secs(24 * 3600);
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Synced {
     pub created: Vec<String>,
-    /// CER-646: cards whose section in their story's description was written.
+    /// Cards whose section in their story's description was written.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<String>,
     pub moved: Vec<String>,
     pub failed: Vec<String>,
-    /// CER-646: cards left for a later pass after Jira failed for them (each waits longer after each failure).
+    /// Cards left for a later pass after Jira failed for them (each waits longer after each failure).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub later: Vec<String>,
     /// Cards whose key is in a Jira project the hub doesn't write to: left alone.
@@ -63,7 +63,7 @@ pub fn status_for(stage: Stage) -> &'static str {
 pub trait Cards {
     fn create(&mut self, c: &acli::Create) -> std::result::Result<String, String>;
     fn transition(&mut self, key: &str, status: &str) -> std::result::Result<(), String>;
-    /// CER-646: the story's description as Jira holds it (ADF), None when it has none. A story Jira no longer
+    /// The story's description as Jira holds it (ADF), None when it has none. A story Jira no longer
     /// has under this key (moved or deleted) is an error, so its new self is never written over.
     fn description(&mut self, _key: &str) -> std::result::Result<Option<Value>, String> {
         Ok(None)
@@ -78,11 +78,11 @@ pub trait Cards {
     fn status(&mut self, _key: &str) -> std::result::Result<Option<String>, String> {
         Ok(None)
     }
-    /// CER-646: replaces the story's description (the sync sends it back with only its own section changed).
+    /// Replaces the story's description (the sync sends it back with only its own section changed).
     fn describe(&mut self, _key: &str, _description: &Value) -> std::result::Result<(), String> {
         Ok(())
     }
-    /// CER-646: the story an earlier create made for `card` though its answer never came (a timeout), if any.
+    /// The story an earlier create made for `card` though its answer never came (a timeout), if any.
     fn find(&mut self, _project: &str, _card: &str) -> std::result::Result<Option<String>, String> {
         Ok(None)
     }
@@ -150,7 +150,7 @@ impl Cards for Acli {
     }
 }
 
-/// CER-646: wakes the server's Jira loop now (a card asked for a story) instead of at its next 15-minute turn.
+/// Wakes the server's Jira loop now (a card asked for a story) instead of at its next 15-minute turn.
 static WAKE: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
 
 pub fn wake() {

@@ -42,7 +42,7 @@ fn exe_path() -> std::io::Result<PathBuf> {
     Ok(s.strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(exe))
 }
 
-/// Windows can't replace a running program in place (CER-652): the board keeps running the binary it started on
+/// Windows can't replace a running program in place: the board keeps running the binary it started on
 /// until it is started again.
 #[cfg(not(unix))]
 pub fn watch(_token: String) -> std::io::Result<()> {

@@ -41,7 +41,7 @@ pub struct Progress {
     pub stages_from: Option<Ts>,
     /// When loom's own record starts (its first event that is not an import): weeks before it are unknown, not 0.
     pub record_from: Option<Ts>,
-    /// CER-222: review quality and owner time, from loom's own review evidence, findings, defects and decisions.
+    /// Review quality and owner time, from loom's own review evidence, findings, defects and decisions.
     pub review: super::reviewer::ReviewFlow,
 }
 
@@ -81,7 +81,7 @@ pub struct EpicFlow {
     pub id: String,
     pub title: String,
     pub stage: Stage,
-    /// How much is live (`standing::Parts`), the one progress number every surface shows (CER-503).
+    /// How much is live (`standing::Parts`), the one progress number every surface shows.
     #[serde(default)]
     pub parts: super::standing::Parts,
     /// Per week: children that first reached prod, and PRs merged on its children.
@@ -182,7 +182,7 @@ pub fn progress(r: &dyn Reader, ctx: &Ctx, weeks: Option<u32>) -> Result<Progres
             out[i].releases += 1;
         }
     }
-    // CER-574: only the lines the page counts: every push (commits per week and person), and the pr, stage and evidence
+    // Only the lines the page counts: every push (commits per week and person), and the pr, stage and evidence
     // lines a session wrote (per session). Lines with no session were most of the window and counted nowhere.
     let mut lines = r.feed(&FeedQuery { kinds: vec!["push".into()], since: Some(since), ..Default::default() })?;
     lines.extend(r.feed(&FeedQuery {
@@ -311,12 +311,12 @@ fn person_at(rows: &mut Vec<PersonFlow>, id: &str, weeks: usize) -> usize {
     rows.len() - 1
 }
 
-/// The release forecast (CER-507): the median wait of the items that went from QA verified straight to prod inside
+/// The release forecast: the median wait of the items that went from QA verified straight to prod inside
 /// the two weeks `today` reads, in working days; None when none did, so a date stays "ready to ship". A ready date
 /// plus this is when customers likely have it.
 pub fn release_wait(r: &dyn Reader, ctx: &Ctx) -> Result<Option<f64>> {
     let since = week_starts(ctx.now, 2)[0];
-    // CER-574: only items that reached prod in the window can count (`stage_fact`), so only their histories are read.
+    // Only items that reached prod in the window can count (`stage_fact`), so only their histories are read.
     let reached: Vec<String> = r
         .stage_facts(Some(since))?
         .into_iter()
@@ -559,7 +559,7 @@ mod tests {
 mod release_tests {
     use super::*;
 
-    /// CER-507 review S5: only QA verified → prod steps inside the window count; none leaves the date "ready".
+    /// Only QA verified → prod steps inside the window count; none leaves the date "ready".
     #[test]
     fn the_release_wait_counts_only_verified_to_prod_steps_in_the_window() {
         let t = |s: &str| -> Ts { s.parse().unwrap() };

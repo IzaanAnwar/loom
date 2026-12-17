@@ -32,7 +32,7 @@ impl Drop for Env {
     }
 }
 
-/// A path as a TOML basic string holds it: Windows' backslashes would read as escapes (CER-652).
+/// A path as a TOML basic string holds it: Windows' backslashes would read as escapes.
 #[allow(dead_code)]
 pub fn toml_path(p: &std::path::Path) -> String {
     p.display().to_string().replace('\\', "/")

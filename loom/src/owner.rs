@@ -4,7 +4,7 @@
 //! by its signed-in cookie instead.
 //!
 //! macOS asks for Touch ID or the Mac password (LocalAuthentication, below). Windows asks Windows Hello, Linux asks
-//! polkit for the user's password, and Linux under WSL asks Windows Hello (CER-651, the `owner-proof` crate); any
+//! polkit for the user's password, and Linux under WSL asks Windows Hello (the `owner-proof` crate); any
 //! other system refuses with the board.
 //!
 //! A database born with `LOOM_OWNER_PROOF=off` in the environment (the test suites set it in `.cargo/config.toml`)
@@ -60,7 +60,7 @@ pub fn prove() -> Result<()> {
     PROVED.get_or_init(ask).clone().map_err(Error::refused)
 }
 
-/// CER-745 (D-1392): one owner proof for the one act an agent's command asks for, the system's dialog showing
+/// One owner proof for the one act an agent's command asks for, the system's dialog showing
 /// `reason`, loom's own words for that act. Asked with or without a terminal (the dialog needs the person, and a
 /// program can't answer it), and never kept for another act: the command does that one act and ends.
 pub fn prove_fresh(reason: &str) -> Result<()> {
@@ -74,7 +74,7 @@ pub fn prove_fresh(reason: &str) -> Result<()> {
     confirm(reason)
 }
 
-/// CER-745 review S6: an owner act from a terminal (a gate, an owner config key) asks with loom's words for that act,
+/// An owner act from a terminal (a gate, an owner config key) asks with loom's words for that act,
 /// as an agent's command does, so a command another program typed into a terminal shows what it would do.
 pub fn prove_act(reason: &str) -> Result<()> {
     if mode() == Mode::Off || FRESH.load(std::sync::atomic::Ordering::SeqCst) {
@@ -86,14 +86,14 @@ pub fn prove_act(reason: &str) -> Result<()> {
     confirm(reason)
 }
 
-/// The system's check showing `reason` as given; refused where it can't show it (CER-745 review M2, S3).
+/// The system's check showing `reason` as given; refused where it can't show it.
 fn confirm(reason: &str) -> Result<()> {
     confirm_action(reason)?;
     FRESH.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
-/// CER-775: the desktop app's main window, which owns the system check's dialog (Windows Hello) in a process with no
+/// The desktop app's main window, which owns the system check's dialog (Windows Hello) in a process with no
 /// console. 0 clears it. Elsewhere the dialog needs no owner window, so the value is kept and unused.
 pub fn set_owner_window(window: isize) {
     owner_proof::set_owner_window(window);
@@ -248,7 +248,7 @@ mod platform {
     }
 }
 
-/// Windows Hello on Windows and under WSL, polkit on Linux, the board anywhere else (CER-651).
+/// Windows Hello on Windows and under WSL, polkit on Linux, the board anywhere else.
 #[cfg(not(target_os = "macos"))]
 mod platform {
     pub fn check() -> &'static str {

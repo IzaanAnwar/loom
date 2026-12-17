@@ -45,7 +45,7 @@ pub fn agent_name(r: &dyn Reader, run: &Run) -> Result<String> {
     agent_name_among(r, run, &all)
 }
 
-/// `agent_name` from every run of the run's session, read once for all of its agents (CER-566).
+/// `agent_name` from every run of the run's session, read once for all of its agents.
 pub fn agent_name_among(r: &dyn Reader, run: &Run, session_runs: &[Run]) -> Result<String> {
     if let Some(name) = r.meta(&format!("run.agent_name.{}", run.id))? {
         return Ok(name);

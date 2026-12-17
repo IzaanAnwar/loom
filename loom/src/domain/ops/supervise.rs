@@ -1,4 +1,4 @@
-//! CER-586: supervision by progress, not heartbeat. A run can stay alive while it makes no progress, or while it runs
+//! Supervision by progress, not heartbeat. A run can stay alive while it makes no progress, or while it runs
 //! the same failing command again and again. `loom serve`'s sweep checks every live run: "looping" when its newest
 //! tool calls are the same failing command `LOOP_AT` times in a row, "stalled" when it has signs of life but no
 //! progress (a file changed, a commit, a test run, a message) for longer than its kind's 85th-percentile run time.

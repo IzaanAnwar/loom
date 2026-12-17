@@ -1,4 +1,4 @@
-//! CER-632: the hub's part in sending secrets and files end to end. It keeps each laptop's public key beside its
+//! The hub's part in sending secrets and files end to end. It keeps each laptop's public key beside its
 //! token and stores copies sealed on the sender's laptop, one per recipient laptop: ciphertext, the label, who and
 //! when. It can't open them. Taking one copy deletes every copy of the send; anything untaken goes after 24 hours;
 //! the audit keeps who sent what label to whom and when, never a value.

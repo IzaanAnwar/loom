@@ -90,7 +90,7 @@ pub fn derive(
         states: vec![DecisionState::Open],
         ..Default::default()
     })?;
-    // CER-583: a gate on a PR closed without merging is no next step (the "next" line pointed at one for two days).
+    // A gate on a PR closed without merging is no next step (the "next" line pointed at one for two days).
     let mut live = Vec::with_capacity(open.len());
     for d in open {
         if !super::gate::on_closed_pr(r, &d)? {
@@ -99,7 +99,7 @@ pub fn derive(
     }
     open = live;
     if let Some(d) = open.iter().find(|d| !d.waits_on_review()) {
-        // CER-645: the question as the owner sees it, not its "From X, CER-n" lead.
+        // The question as the owner sees it, not its "From X, CER-n" lead.
         let what = format!("waits on {}: {}", d.id, clip(&super::ask_card::headline(&d.what, &d.ask).0, 80));
         return Ok(NextStep::new(what, Owes::Owner).run(format!("loom decide wait {}", d.id)));
     }
@@ -133,8 +133,8 @@ pub fn derive(
         if work.released_in.is_some() || work.stage == Stage::InProd {
             return Ok(NextStep::new("nothing: shipped", Owes::Nobody));
         }
-        // CER-503: red wins. A verified item whose CI is red on its head, or whose matrix holds it back, never reads
-        // "nothing to do" above a matrix saying not ready (CER-469: CI red on eaf239f under "nothing: verified").
+        // Red wins. A verified item whose CI is red on its head, or whose matrix holds it back, never reads
+        // "nothing to do" above a matrix saying not ready (CI red on eaf239f under "nothing: verified").
         if let Some(c) = matrix.cells.iter().find(|c| c.key == CellKey::Ci && c.mark == Mark::No) {
             let prs = r.prs(&PrQuery { work_id: Some(id.clone()), ..Default::default() })?;
             let step = if prs.iter().any(|p| p.state != PrState::Closed && p.ci == CiState::Failure) {
@@ -176,7 +176,7 @@ pub fn derive(
         if work.stage == Stage::Planned {
             return Ok(agent(NextStep::new("start it", Owes::Agent).run(format!("loom run start --work {id}"))));
         }
-        // CER-645: the step fits the kind of item: a docs item is written up, an ops item is done and recorded.
+        // The step fits the kind of item: a docs item is written up, an ops item is done and recorded.
         let step = if standing.paused {
             NextStep::new("resume it from its handoff", Owes::Agent).run(format!("loom work handoff {id}"))
         } else {

@@ -1,4 +1,4 @@
-//! CER-574: the server times every route it answers, by its pattern (`/api/work/{id}`, never the id), and keeps the
+//! The server times every route it answers, by its pattern (`/api/work/{id}`, never the id), and keeps the
 //! last few hundred times of each (a write is keyed with its method, `POST /api/views`): no request or response body, no query string, no data. `GET /api/perf`, the
 //! Settings page's Performance panel and `loom perf` show p50 and p95 per route.
 

@@ -24,7 +24,7 @@ pub const PR_REVIEWED: &str = "pr.reviewed";
 pub const PR_READY: &str = "pr.ready";
 pub const PR_CHECK_FAILED: &str = "pr.check_failed";
 
-/// CER-660: what the sync's write transaction reads from the clones, fetched before it: every open PR's head (the
+/// What the sync's write transaction reads from the clones, fetched before it: every open PR's head (the
 /// council's checks and review carrying read it), and for the self actor's open PRs the base and trunk tips GitHub
 /// names (`open_gates`). Inside the transaction the clones are only read (`heads::local_only`), so a slow or hanging
 /// `git fetch` never holds the database write lock that hooks wait on.
@@ -291,7 +291,7 @@ fn relink(tx: &mut dyn Tx, ctx: &Ctx, known: &Known, report: &mut SyncReport) ->
     Ok(())
 }
 
-/// Whether a PR's own words may link it to `work_id` (CER-275): the owner's sessions write as the owner, so the
+/// Whether a PR's own words may link it to `work_id`: the owner's sessions write as the owner, so the
 /// owner's logins may; anyone else only on an item they are accountable for or that names their login. Teammates
 /// use CER numbers from other trackers, and a number match alone once put six of their PRs on unrelated items.
 fn may_link(
@@ -314,8 +314,8 @@ fn may_link(
     Ok(login.is_some_and(|l| names_login(&w.body_md, l) || names_login(&w.title, l)) || strong_match(&w, pr_title))
 }
 
-/// CER-493: a PR whose title names the item and shares at least two words of its title links on its own: a number
-/// alone once linked six unrelated PRs (CER-275), a number with the same words is the item.
+/// A PR whose title names the item and shares at least two words of its title links on its own: a number
+/// alone once linked six unrelated PRs, a number with the same words is the item.
 fn strong_match(w: &Work, pr_title: &str) -> bool {
     let words = |t: &str| -> std::collections::BTreeSet<String> {
         t.to_lowercase()
@@ -558,7 +558,7 @@ pub fn unlinked(r: &dyn Reader) -> Result<Unlinked> {
     let mut out = Unlinked::new();
     let kinds = vec![ty::PR_UNLINKED.to_string(), ty::PR_LINK_DISMISSED.to_string()];
     for e in r.events(&EventQuery { kinds, ..Default::default() })? {
-        // A person's unlink or "Not this item" holds; the sync's own takedown (CER-275) is only a proposal, so the
+        // A person's unlink or "Not this item" holds; the sync's own takedown is only a proposal, so the
         // PR links again once its author may link it.
         if e.actor_id.starts_with("service:") {
             continue;
@@ -659,7 +659,7 @@ pub fn unlink_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: &
         }
         return Err(Error::usage(format!("{url} doesn't link {work_id}")));
     }
-    // Re-review NEW-B2: only the owner moves an open PR off the item whose merge gate holds it (a gate naming no PR
+    // Only the owner moves an open PR off the item whose merge gate holds it (a gate naming no PR
     // follows its item's PRs); the gates that name the PR hold its merge on any item anyway.
     if !ctx.is_human() && matches!(p.state, PrState::Open | PrState::Draft) {
         let gates: Vec<String> = ops::gate::holding(&*tx, ctx, Some(work_id), Some(url), GateFor::Merge)?
@@ -684,7 +684,7 @@ pub fn unlink_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: &
     Ok(tx.pr(url)?.unwrap_or(p))
 }
 
-/// A PR the sync would have linked to an item but its author may not (CER-275), until linked or dismissed.
+/// A PR the sync would have linked to an item but its author may not, until linked or dismissed.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProposedLink {
     pub url: String,
@@ -775,9 +775,9 @@ fn changed_fields(o: &Pr, n: &Pr) -> Vec<&'static str> {
     c
 }
 
-/// The gate's latest drop was loom's, as moot: a need for it again asks it again (review S1). A gate dropped for a
+/// The gate's latest drop was loom's, as moot: a need for it again asks it again. A gate dropped for a
 /// closed PR is not: once the PR reopens that same gate holds again (`ops::gate::dropped_but_holding`), so no second
-/// one is asked (third review B2).
+/// one is asked.
 fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
     let q = crate::store::EventQuery {
         decision_id: Some(id.to_string()),
@@ -796,14 +796,14 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     };
     let Some(work) = tx.work(work_id)? else { return Ok(()) };
     let label = format!("{}#{}", s.pr.repo.rsplit('/').next().unwrap_or(&s.pr.repo), s.pr.number);
-    // The item's merge gates, and (final review N3) every merge gate naming this PR on whichever item: after a
+    // The item's merge gates, and every merge gate naming this PR on whichever item: after a
     // retitle put another item first, the old item's gate for the same change still counts as asked.
     let mut gates = tx.decisions(&DecisionQuery {
         work_id: Some(work_id.to_string()),
         gate_for: Some(GateFor::Merge),
         ..Default::default()
     })?;
-    // CER-654: read only the gates naming this PR, not every merge gate ever, on each PR's sync.
+    // Read only the gates naming this PR, not every merge gate ever, on each PR's sync.
     let naming =
         DecisionQuery { gate_for: Some(GateFor::Merge), unblocks_pr: Some(s.pr.url.clone()), ..Default::default() };
     for d in tx.decisions(&naming)? {
@@ -812,7 +812,7 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
         }
     }
     let path_gate = format!("Merge gate: {label} changes ");
-    // An open path gate, one dropped when its PR closed that holds again now it reopened (third review B2), or
+    // An open path gate, one dropped when its PR closed that holds again now it reopened, or
     // (final review N2) one passed by anyone but the owner's own yes: each is judged moot by GitHub's list below.
     let mut path_gates: Vec<&Decision> = Vec::new();
     for d in gates
@@ -832,13 +832,13 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
         }
     }
     let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files, s.renamed);
-    // Final review S1, S3: a trunk is a `[gate.merge] trunks` branch or the repo's default branch per GitHub.
+    // A trunk is a `[gate.merge] trunks` branch or the repo's default branch per GitHub.
     let base_is_trunk =
         s.pr.base.as_deref().is_some_and(|b| {
             ctx.cfg.gate.merge.trunks.iter().any(|t| t == b) || s.default_branch.as_deref() == Some(b)
         });
-    // CER-308: the clone's own-change files decide which gates open, never which drop, and only for a PR into a
-    // branch that isn't a trunk, read at the commits GitHub says its base and the trunks are at (final review S1); a
+    // The clone's own-change files decide which gates open, never which drop, and only for a PR into a
+    // branch that isn't a trunk, read at the commits GitHub says its base and the trunks are at; a
     // PR into a trunk opens by GitHub's own list.
     let own = match (gh_needs.iter().any(|n| n.domain.is_some()), base_is_trunk, s.base_oid.as_deref()) {
         (true, false, Some(base)) => {
@@ -846,7 +846,7 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
         }
         _ => None,
     };
-    // CER-654: GitHub names a renamed file by its new path only, so a list with a rename gates every domain. On a PR
+    // GitHub names a renamed file by its new path only, so a list with a rename gates every domain. On a PR
     // into a trunk the clone, read at GitHub's base, names the old paths too: the gates are GitHub's list's plus
     // those of the old paths (extra gates only, never fewer), and no domain is gated just for not being visible.
     let whole_list = s.changed_files.is_none_or(|n| n as usize <= s.files.len());
@@ -865,10 +865,10 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
         }
         _ => gh_needs.clone(),
     };
-    // Re-review NEW-S2, third review B1 (D-1023): a path gate is moot only when GitHub's own file list for the PR no
+    // A path gate is moot only when GitHub's own file list for the PR no
     // longer touches the paths it was opened with (a cut-short list or one with a rename touches them all), and
     // today's rules on that list don't need it either; loom.toml's domains or paths changing since release nothing.
-    // Final review S3: only for a PR into a trunk; the list of a PR into another branch says nothing about what
+    // Only for a PR into a trunk; the list of a PR into another branch says nothing about what
     // lands once its base is changed. Final review S4: a gate from before its paths were kept never drops as moot:
     // the owner or the PR closing releases it.
     let mut moot = Vec::new();
@@ -894,8 +894,8 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
     if needs.is_empty() {
         return Ok(());
     }
-    // A gate dropped as moot opens again once the PR's change needs it again (review S1); one dropped for a closed
-    // PR counts as asked: it holds again itself (third review B2). Re-read: the drops above changed some.
+    // A gate dropped as moot opens again once the PR's change needs it again; one dropped for a closed
+    // PR counts as asked: it holds again itself. Re-read: the drops above changed some.
     let mut asked: Vec<String> = Vec::new();
     for g in &gates {
         let d = tx.decision(&g.id)?.unwrap_or_else(|| g.clone());
@@ -931,7 +931,7 @@ fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport)
 #[cfg(test)]
 mod tests {
 
-    /// CER-493: a teammate's PR "Domain Security cart add-on (ENG-425)" on the item "Domain Security cart add-on
+    /// A teammate's PR "Domain Security cart add-on (ENG-425)" on the item "Domain Security cart add-on
     /// never starts" is that item; a PR that only shares the number is not.
     #[test]
     fn a_number_and_the_same_words_link_and_a_number_alone_does_not() {

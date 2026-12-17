@@ -1,4 +1,4 @@
-//! CER-638: what this laptop knows now and the hub can't rebuild from single events: each card's forecast, waits
+//! What this laptop knows now and the hub can't rebuild from single events: each card's forecast, waits
 //! and PRs, its live sessions and owed reviews, each repo's CI on the target branch, and each day's usage per model.
 //! A snapshot is sent only when it changed since the hub last took it (meta `link.snap.<kind>|<key>` keeps its hash);
 //! the hub keeps the newest per laptop. A merge whose CI went red after it is sent once, as a fact of its own. Only

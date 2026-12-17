@@ -14,12 +14,12 @@ use crate::store::{Db, Reader, Store, Tx};
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
 type ReadJob = Box<dyn FnOnce(&mut Db, &Config, Ts) + Send>;
 
-/// CER-566: the read connections `loom serve` opens beside its write connection. CER-574: one per connection a browser
+/// The read connections `loom serve` opens beside its write connection. One per connection a browser
 /// opens to the board (six over HTTP/1.1), so a page's first reads all run at once instead of three waiting.
 pub const READERS: usize = 6;
 
 /// The server's write connection stays on the thread that runs `loom serve`; handlers send it closures. Reads go to
-/// a few read-only connections of their own (CER-566): WAL lets them run beside the writer and each other, so a slow
+/// a few read-only connections of their own: WAL lets them run beside the writer and each other, so a slow
 /// read no longer queues a page's other reads, or a write, behind it.
 #[derive(Clone)]
 pub struct DbHandle {
@@ -33,7 +33,7 @@ pub fn channel(app: &App, readers: usize) -> Result<(DbHandle, mpsc::Receiver<Jo
     let (tx, rx) = mpsc::channel();
     let reads = match app.clock.detached().filter(|_| readers > 0) {
         // A read connection that can't open (another binary moved the schema on since the writer opened it) leaves
-        // every read on the write thread, as before CER-566, instead of stopping the server (CER-566 review).
+        // every read on the write thread, as before CER-566, instead of stopping the server.
         Some(_) => match start_readers(app, readers) {
             Ok(tx) => Some(tx),
             Err(e) => {
@@ -147,7 +147,7 @@ impl DbHandle {
 }
 
 impl DbHandle {
-    /// One write transaction as the guest holding `token` (CER-477), or `None` when no active guest does. Its reads
+    /// One write transaction as the guest holding `token`, or `None` when no active guest does. Its reads
     /// are filtered as its session's, like an agent's CLI, and the call counts as its sign of life.
     pub async fn as_guest<T, F>(&self, token: String, busy: bool, f: F) -> Result<Option<T>>
     where
@@ -210,7 +210,7 @@ mod tests {
     use super::*;
     use crate::cli::app::Caller;
 
-    // CER-566 review: a read connection that finds another schema version leaves the reads on the write thread; the
+    // A read connection that finds another schema version leaves the reads on the write thread; the
     // server still answers instead of failing to start.
     #[test]
     fn reads_fall_back_to_the_write_thread_when_a_reader_cannot_open() {

@@ -1,4 +1,4 @@
-//! What loom learns from its data (CER-201): the lines a session's brief and SessionStart show for its repos (open
+//! What loom learns from its data: the lines a session's brief and SessionStart show for its repos (open
 //! classes, leaks, a guard missing its lever), per-area counts briefs quote, the review metrics, and the board's
 //! Learning page. Reads only; the rules that write are in `mistake`, `finding` and `flake`.
 

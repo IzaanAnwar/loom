@@ -1,4 +1,4 @@
-//! WI-4: the GitHub evidence plane. `sync` snapshots PRs into `pr` and emits their lifecycle events,
+//! The GitHub evidence plane. `sync` snapshots PRs into `pr` and emits their lifecycle events,
 //! `gate` opens the policy gates, `release` reads shipped work from local clones.
 
 pub mod api;
@@ -45,10 +45,10 @@ pub struct GhConfig {
     /// Prefixes a repo's short name drops, stripped in this order (`["acme-"]`: `acme-billing` is `billing`).
     #[serde(default)]
     pub name_prefixes: Vec<String>,
-    /// CER-783: the GitHub host; empty is github.com, else a GitHub Enterprise Server host.
+    /// The GitHub host; empty is github.com, else a GitHub Enterprise Server host.
     #[serde(default)]
     pub host: String,
-    /// CER-783: the client id of the OAuth app `loom github connect` signs in with (device flow; no secret).
+    /// The client id of the OAuth app `loom github connect` signs in with (device flow; no secret).
     #[serde(default)]
     pub client_id: String,
 }
@@ -113,7 +113,7 @@ impl GhConfig {
         Ok(())
     }
 
-    /// CER-784: the keys a config change renamed, as (old, new): a key gone from `before` whose repo `self` still
+    /// The keys a config change renamed, as (old, new): a key gone from `before` whose repo `self` still
     /// names under another key (a key new to the config first).
     pub fn renamed_keys(&self, before: &GhConfig) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -443,7 +443,7 @@ mod tests {
         assert!(parse_pr_url("https://github.com/a/b\"){x}/pull/1").is_err());
     }
 
-    /// CER-783: PR URLs are built and read from the configured host's web base, so a GitHub Enterprise
+    /// PR URLs are built and read from the configured host's web base, so a GitHub Enterprise
     /// Server config takes its own PR URLs and refuses another host's.
     #[test]
     fn pr_urls_follow_the_configured_host() {

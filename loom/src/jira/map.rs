@@ -77,7 +77,7 @@ pub fn abouts(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
-/// A loom-owned field the sync compares three ways (CER-744): what loom last settled for both sides, the card now and
+/// A loom-owned field the sync compares three ways: what loom last settled for both sides, the card now and
 /// the issue now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -215,7 +215,7 @@ pub fn sides(r: &dyn Reader) -> Result<Sides> {
 }
 
 /// Items whose issue the owner unlinked (and not linked again): loom writes to no issue for them, never makes a new
-/// one and never adopts one (review B3).
+/// one and never adopts one.
 pub fn unlinked(r: &dyn Reader) -> Result<BTreeSet<String>> {
     let q = EventQuery { kinds: vec![ty::JIRA_LINKED.into(), ty::JIRA_UNLINKED.into()], ..Default::default() };
     let mut out = BTreeSet::new();

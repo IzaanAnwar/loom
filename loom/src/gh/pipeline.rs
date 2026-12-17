@@ -190,7 +190,7 @@ pub const STALE_KEY: &str = "sync.stale_after";
 /// `loom serve` picks up a hook's request within seconds; one unserved this long has no serve to pick it up.
 const REQUEST_UNSERVED_AFTER: Duration = Duration::from_secs(30);
 
-/// Claims the next sync for the hook making this call, when one is due (CER-284): with `[sync] hooks`, the sessions'
+/// Claims the next sync for the hook making this call, when one is due: with `[sync] hooks`, the sessions'
 /// own tool calls keep the sync going without `loom serve`. The claim is written in the hook's transaction, so of the
 /// hooks running at once only one starts a sync.
 pub fn claim_for_hook(tx: &mut dyn Tx, ctx: &Ctx) -> Result<bool> {
@@ -235,11 +235,11 @@ pub struct Plan {
     pub undeployed: Vec<Undeployed>,
     /// Which runs deploy QA, for `contained`.
     pub deploy: crate::config::DeployConfig,
-    /// CER-506: the keys whose new prod tags are recorded once their deploy passed.
+    /// The keys whose new prod tags are recorded once their deploy passed.
     pub prod_tags: Vec<prod_tag::Watch>,
     /// The deadline of each `gh` call.
     pub gh_timeout: Duration,
-    /// CER-660: where the clones are, and whose open PRs open gates, for `sync::prefetch` before the transaction.
+    /// Where the clones are, and whose open PRs open gates, for `sync::prefetch` before the transaction.
     pub clones: super::GhConfig,
     pub self_login: Option<String>,
 }
@@ -380,7 +380,7 @@ fn undeployed_merges(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Vec<Pr>> {
     prs.sort_by_key(|p| std::cmp::Reverse(p.merged_at));
     let mut out = Vec::new();
     // The newest that still miss a deploy, not the newest of all: an item linked late to an older merge is
-    // followed too (CER-170).
+    // followed too.
     for p in prs {
         if out.len() >= FOLLOW_MAX {
             break;
@@ -510,7 +510,7 @@ pub struct Fetched {
     pub threads: Vec<(thread::RepoAsk, std::result::Result<thread::Response, String>)>,
     /// (owner/name, sha with a passing run, the plan's undeployed merges it contains).
     pub contained: Vec<(String, String, std::result::Result<Vec<String>, String>)>,
-    /// CER-506: each new prod tag whose deploy passed (`key=tag`), and the range read for it.
+    /// Each new prod tag whose deploy passed (`key=tag`), and the range read for it.
     pub releases: Vec<(String, std::result::Result<prod_tag::Detected, String>)>,
 }
 
@@ -688,14 +688,14 @@ pub struct SyncAll {
     pub thread: u32,
     /// qa_deploy evidence this sync recorded, by evidence id.
     pub qa_deploys: Vec<String>,
-    /// CER-506: releases this sync recorded from prod tags whose deploy passed.
+    /// Releases this sync recorded from prod tags whose deploy passed.
     #[serde(default)]
     pub releases: Vec<String>,
     pub health: SyncHealth,
 }
 
 pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<SyncAll> {
-    // CER-660: the clones are only read under the write lock; `fetch` brought in what they need.
+    // The clones are only read under the write lock; `fetch` brought in what they need.
     let _local = super::heads::local_only();
     let mut health = SyncHealth::read(&*tx)?;
     let was_failing = health.failing();

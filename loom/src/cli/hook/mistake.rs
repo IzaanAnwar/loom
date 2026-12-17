@@ -159,7 +159,7 @@ pub fn capture(app: &mut App, input: &Input, signal: &str, error: &str) {
     }
 }
 
-/// CER-317: the session's compaction summary carries a secret. Recorded once per summary with the kinds it seems to
+/// The session's compaction summary carries a secret. Recorded once per summary with the kinds it seems to
 /// carry and a pointer to the summary message, never the value.
 pub fn summary_secret(app: &mut App, input: &Input, summary_uuid: &str, kinds: &[&str]) {
     if !app.cfg.mistakes.auto {

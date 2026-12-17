@@ -166,7 +166,7 @@ pub fn page(r: &dyn Reader, ctx: &Ctx, f: &FeedFilter) -> Result<Feed> {
     Ok(Feed { at: ctx.now, seq: r.last_seq()?, rows, next, filters: filters(r, ctx)? })
 }
 
-/// The lines of one query without the page's filters and cursor: a status card's "what changed" (CER-316).
+/// The lines of one query without the page's filters and cursor: a status card's "what changed".
 pub fn lines(r: &dyn Reader, ctx: &Ctx, f: &FeedFilter) -> Result<Vec<FeedLine>> {
     let q = query(ctx, f)?;
     let rows = r.feed(&q)?;

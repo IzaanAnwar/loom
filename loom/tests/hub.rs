@@ -1,4 +1,4 @@
-//! CER-561 proofs: two local looms and a hub on loopback. An outcome assigned on the team board reaches the
+//! Two local looms and a hub on loopback. An outcome assigned on the team board reaches the
 //! engineer's laptop as a parent item with the same id; its local children's PR, merge, QA deploy and prod release
 //! roll it up, and it closes only when every child is in prod. A laptop offline for a while queues and catches up
 //! without duplicates; a revoked token gets 401; nothing outside the outbound rules reaches the hub (asserted on the
@@ -195,7 +195,7 @@ fn hub_facts(h: &Hub) -> Vec<loom::hub::model::Fact> {
     h.db.facts_since(&loom::hub::FACT_KINDS, "2000-01-01T00:00:00Z".parse().unwrap()).unwrap()
 }
 
-/// CER-654 (D-1023): a merge gate an agent answered, the owner answered Hold, or loom dropped when its PR closed and
+/// A merge gate an agent answered, the owner answered Hold, or loom dropped when its PR closed and
 /// that holds again on reopen, waits on the owner on the team hub too, never "answered"; the owner's own yes clears it.
 #[test]
 fn the_hub_shows_a_held_merge_gate_as_waiting_on_the_owner() {
@@ -305,7 +305,7 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
     // Two agent tasks under it, and a private item of ana's own that never leaves the laptop.
     let c1 = work(&mut a, "private wording of the first task", Some("TEAM-1"));
     let c2 = work(&mut a, "private wording of the second task", Some("TEAM-1"));
-    // CER-638: ana keeps one repo private.
+    // Ana keeps one repo private.
     a.cfg.link.private.repos = vec!["acme-side".into()];
     let side = WorkCreate {
         title: "ana's side project".into(),
@@ -354,7 +354,7 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
     let all = serde_json::to_string(&facts).unwrap();
     assert!(facts.iter().all(|f| f.outcome_id.as_deref().is_none_or(|o| o == "TEAM-1") && f.person_id == "acme-ana"), "{all}");
     assert!(!facts.iter().any(|f| f.work_id.as_deref() == Some(mine.as_str())), "a private item stays home: {all}");
-    // A part's title and the question's long form stay home; the short question goes (CER-638).
+    // A part's title and the question's long form stay home; the short question goes.
     for private in ["private wording", "side project", "Ship the export", "old format"] {
         assert!(!all.contains(private), "{private} reached the hub: {all}");
     }
@@ -363,7 +363,7 @@ fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in
     // Rolled up from facts: one child in prod and one planned is not shipped.
     let b = hub::board::board(&*h.db, now).unwrap();
     let v = b.outcomes.iter().find(|v| v.outcome.id == "TEAM-1").unwrap();
-    // F-73: c2 is planned, so it is a child already; one child in prod and one planned is building, not shipped.
+    // c2 is planned, so it is a child already; one child in prod and one planned is building, not shipped.
     assert_eq!(v.children.len(), 2, "c2 joined the outcome when it was created: {:?}", v.children);
     assert_eq!(v.stage, Stage::Building);
     assert_eq!(h.db.outcome("TEAM-1").unwrap().unwrap().closed_at, None, "a planned child keeps the outcome open");
@@ -504,7 +504,7 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     {
         let db = SqliteHub::open(&db_path).unwrap();
         let o = hub::create_outcome(&db, "TEAM", "acme-lead", "Invoices export", None, None, now).unwrap();
-        // CER-646: the sync makes a story only for a card that asked for one.
+        // The sync makes a story only for a card that asked for one.
         db.set_card_jira(&o.id, true, false, None).unwrap();
     }
     let bin = dir.join("bin");
@@ -549,7 +549,7 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
     let moved = run();
     assert_eq!(moved["moved"], json!(["TEAM-1 Done"]), "{moved}");
     assert_eq!(state()["issues"]["ENG-1"]["status"], "Done");
-    // CER-646: the story the hub made names its card in the hub's fenced section; a laptop item under the card
+    // The story the hub made names its card in the hub's fenced section; a laptop item under the card
     // writes nothing to Jira, and the hub never comments.
     let desc = state()["issues"]["ENG-1"]["description"].clone();
     let section = loom::hub::jira::section(Some(&desc)).unwrap_or_default();
@@ -563,7 +563,7 @@ fn the_hub_runs_the_jira_sync_once_for_the_team() {
 }
 
 
-/// F-68: a team outcome kept under its hub number (negated locally) never shifts local numbering.
+/// A team outcome kept under its hub number (negated locally) never shifts local numbering.
 #[test]
 fn a_team_outcome_never_shifts_local_numbering() {
     let dir = temp_dir("hub-num");
@@ -584,7 +584,7 @@ fn a_team_outcome_never_shifts_local_numbering() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// F-69: an item's latest stage rolls up however long its history is (no silent cap on the facts read).
+/// An item's latest stage rolls up however long its history is (no silent cap on the facts read).
 #[test]
 fn the_latest_stage_rolls_up_after_a_long_history() {
     let h = start_hub("hub-long");
@@ -616,7 +616,7 @@ fn the_latest_stage_rolls_up_after_a_long_history() {
     assert!(h.db.outcome("TEAM-1").unwrap().unwrap().closed_at.is_some());
 }
 
-/// F-70: a migration number is one number however it is written: `01` is `1`.
+/// A migration number is one number however it is written: `01` is `1`.
 #[test]
 fn migration_reservations_are_canonical_numbers() {
     let h = start_hub("hub-mig");
@@ -672,7 +672,7 @@ fn the_native_hub_has_no_browser_pages() {
     assert_eq!(raw(&h.url, "GET", "/hub/v1/insights", None).0, 401);
 }
 
-/// CER-746: `loom hub cards` reads the team board with the laptop's token: id, title, assignee, column, target
+/// `loom hub cards` reads the team board with the laptop's token: id, title, assignee, column, target
 /// date and link, filtered by column or person; cancelled cards are left out, and a browser cookie is no token.
 #[test]
 fn a_laptop_lists_the_hub_cards_with_its_token() {
@@ -704,7 +704,7 @@ fn a_laptop_lists_the_hub_cards_with_its_token() {
     assert_eq!(status, 401, "no token, no board");
 }
 
-/// F-78: moving a subtree moves every item in it: TEAM-1 → ENG-1 → ENG-2, then ENG-1 under TEAM-2.
+/// Moving a subtree moves every item in it: TEAM-1 → ENG-1 → ENG-2, then ENG-1 under TEAM-2.
 #[test]
 fn moving_a_subtree_moves_every_item_in_it() {
     let h = start_hub("hub-subtree");
@@ -791,7 +791,7 @@ fn a_deep_item_keeps_reporting_to_its_outcome() {
     assert_eq!(deep.stage, "building", "its later stage change reached the hub: {items:?}");
 }
 
-/// Final review: the Jira sync writes only its own columns. A reassignment and a close that land while it waits on
+/// The Jira sync writes only its own columns. A reassignment and a close that land while it waits on
 /// Jira are kept, and the card it made isn't made again.
 #[test]
 fn the_jira_sync_never_undoes_a_reassignment_or_a_close_made_while_it_waited() {
@@ -841,7 +841,7 @@ fn the_jira_sync_never_undoes_a_reassignment_or_a_close_made_while_it_waited() {
         .unwrap();
     }
     let o = hub::create_outcome(&db, "TEAM", "acme-lead", "Alerts", None, Some("acme-ana".into()), now).unwrap();
-    // CER-646: the sync makes a story only for a card that asked for one.
+    // The sync makes a story only for a card that asked for one.
     db.set_card_jira(&o.id, true, false, None).unwrap();
     let mut cards = Racing { db: &db, now, created: 0 };
     loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut cards).unwrap();
@@ -854,7 +854,7 @@ fn the_jira_sync_never_undoes_a_reassignment_or_a_close_made_while_it_waited() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Final review: the outcome an item leaves is the one the hub was last told, not what the tree says at sync time.
+/// The outcome an item leaves is the one the hub was last told, not what the tree says at sync time.
 /// Offline, C leaves P, then P moves under TEAM-2: C leaves TEAM-1, and only P joins TEAM-2.
 #[test]
 fn an_item_leaves_the_outcome_it_was_last_in_after_two_moves_offline() {
@@ -882,7 +882,7 @@ fn an_item_leaves_the_outcome_it_was_last_in_after_two_moves_offline() {
     assert_eq!(ids("TEAM-2"), vec![p]);
 }
 
-/// Final review: a fact the hub refuses (here a PR address that looks like it carries a token) is set aside on the
+/// A fact the hub refuses (here a PR address that looks like it carries a token) is set aside on the
 /// laptop with the hub's reason, the rest go, and the queue moves on instead of reading as "out of reach".
 #[test]
 fn a_refused_fact_is_set_aside_and_the_queue_moves_on() {
@@ -909,7 +909,7 @@ fn a_refused_fact_is_set_aside_and_the_queue_moves_on() {
     assert!(again.offline.is_none() && again.facts == 0, "the queue moved on: {again:?}");
 }
 
-/// CER-734: a fact the hub set aside goes again with `link retry` once the hub takes it (after a hub fix): it leaves
+/// A fact the hub set aside goes again with `link retry` once the hub takes it (after a hub fix): it leaves
 /// the set-aside list and lands on the hub. One the hub still refuses stays, with the new reason.
 #[test]
 fn a_set_aside_fact_is_sent_again_once_the_hub_takes_it() {
@@ -1101,7 +1101,7 @@ fn jira_syncs_take_turns_and_a_status_belongs_to_its_card() {
     let db = SqliteHub::open(&dir.join("hub.db")).unwrap();
     let now: Ts = T0.parse().unwrap();
     let o = hub::create_outcome(&db, "TEAM", "acme-lead", "Alerts", None, None, now).unwrap();
-    // CER-646: the sync makes a story only for a card that asked for one.
+    // The sync makes a story only for a card that asked for one.
     db.set_card_jira(&o.id, true, false, None).unwrap();
     let mut first = Nested { db: &db, now, created: 0, nested: None };
     loom::hub::jira::sync_with(&db, "ENG", "Story", now, &mut first).unwrap();
@@ -1223,7 +1223,7 @@ fn link_passes_take_turns() {
     assert_eq!((ids("TEAM-1"), ids("TEAM-2"), ids("TEAM-3")), (vec![], vec![], vec![c.clone()]));
 }
 
-/// CER-849: `loom link sync` while another pass holds the link waits for it to end and then runs its own pass, never
+/// `loom link sync` while another pass holds the link waits for it to end and then runs its own pass, never
 /// reporting the hub out of reach; one that waited too long says another pass still runs.
 #[test]
 fn link_sync_waits_for_a_running_pass() {
@@ -1673,7 +1673,7 @@ fn a_pass_that_lost_the_lease_never_moves_the_room_back() {
     assert_eq!(cursor.as_deref(), Some("2"), "B's cursor stands");
 }
 
-/// CER-565: a pass whose lease another pass took while its send was on the wire gets a late 429; it must not move
+/// A pass whose lease another pass took while its send was on the wire gets a late 429; it must not move
 /// the room's retry deadline the other pass set, nor clear it.
 #[test]
 fn a_lost_lease_pass_never_moves_the_rooms_deadline() {
@@ -1859,7 +1859,7 @@ fn a_busy_hub_on_a_status_answer_keeps_the_rooms_deadline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// CER-767: the hub serves no browser pages, so a laptop board page is not found there either; nothing redirects.
+/// The hub serves no browser pages, so a laptop board page is not found there either; nothing redirects.
 #[test]
 fn the_hub_has_no_laptop_pages() {
     let h = start_hub("hub-pages");
@@ -1869,7 +1869,7 @@ fn the_hub_has_no_laptop_pages() {
     }
 }
 
-/// CER-596: a first link over a long history that shares nothing reaches the shared facts after it in one pass.
+/// A first link over a long history that shares nothing reaches the shared facts after it in one pass.
 #[test]
 fn a_long_history_that_shares_nothing_takes_one_pass() {
     let h = start_hub("hub-long-history");
@@ -1877,7 +1877,7 @@ fn a_long_history_that_shares_nothing_takes_one_pass() {
     let now: Ts = T0.parse().unwrap();
     hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Export", None, Some("acme-ana".into()), now).unwrap();
     let mut a = laptop(&h.dir, "a");
-    // CER-638: a top item is the person's other work; the tasks under it share nothing.
+    // A top item is the person's other work; the tasks under it share nothing.
     let local = work(&mut a, "local work", None);
     for n in 0..2_200 {
         work(&mut a, &format!("local task {n}"), Some(&local));
@@ -1891,7 +1891,7 @@ fn a_long_history_that_shares_nothing_takes_one_pass() {
     assert!(hub_facts(&h).iter().any(|f| f.work_id.as_deref() == Some(shared.as_str())));
 }
 
-/// CER-632: a laptop on the hub for `me`, with `mate` its one teammate, its token where `loom link join` keeps it.
+/// A laptop on the hub for `me`, with `mate` its one teammate, its token where `loom link join` keeps it.
 fn team_laptop(h: &Hub, name: &str, me: &str, mate: &str, token: &str) -> (App, HttpTransport) {
     let mut app = laptop(&h.dir, name);
     app.cfg.me.id = me.into();
@@ -2288,7 +2288,7 @@ fn cer632_the_hub_caps_waiting_sends_and_a_sender_withdraws_one() {
     assert_eq!(h.db.sealed_for(&tok).unwrap().len() as i64, loom::hub::sealed::WAITING_PER_SENDER - 1);
 }
 
-/// CER-726: a cancelled card leaves the board's columns (its history keeps it) and its assignee's item is cancelled
+/// A cancelled card leaves the board's columns (its history keeps it) and its assignee's item is cancelled
 /// on the next sync; a closed one is done without shipping. Both need a reason, and settle never reopens them.
 #[test]
 fn a_cancelled_card_leaves_the_board_and_its_laptop_item_is_cancelled() {
@@ -2331,7 +2331,7 @@ fn a_cancelled_card_leaves_the_board_and_its_laptop_item_is_cancelled() {
     assert_ne!(state(&mut a, "TEAM-1"), WorkState::Cancelled);
 }
 
-/// CER-726 review S3: only a card's creator, its owner or the hub's host closes or cancels it; a shipped card stays
+/// Only a card's creator, its owner or the hub's host closes or cancels it; a shipped card stays
 /// shipped; on the laptop an item in prod, or one whose PR waits on the owner's merge gate, is never cancelled, and
 /// a cancel is the hub's act, not the laptop owner's.
 #[test]

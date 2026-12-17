@@ -1,4 +1,4 @@
-//! CER-561: `loom doctor` for a session outside the terminal (a desktop app, an IDE). loom's hooks fail open by
+//! `loom doctor` for a session outside the terminal (a desktop app, an IDE). loom's hooks fail open by
 //! design, so a session whose hooks never run, or run an old plugin, or can't find the binary, shows nothing wrong.
 //! Each hook run leaves a mark (meta `hook.ran.<config dir>.<hook>`: when, and how the launcher found the binary);
 //! the doctor names the session's settings folder, the plugin version there, each hook's last run and how the

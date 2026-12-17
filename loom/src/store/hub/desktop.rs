@@ -617,7 +617,7 @@ mod tests {
         (items, next)
     }
 
-    /// CER-789: an edit renames, labels, assigns, regroups and moves an item to a repo, records each change as old and
+    /// An edit renames, labels, assigns, regroups and moves an item to a repo, records each change as old and
     /// new, reaches every laptop, and never touches the stage or plan.
     #[test]
     fn an_edit_records_each_change_and_never_the_stage() {
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(h.shared_items().unwrap().iter().find(|i| i.id == item.id).unwrap().title, "Release notes", "nothing written");
     }
 
-    /// CER-789: archiving takes an item off the board until restored; the stage and plan stay, and both moves are in
+    /// Archiving takes an item off the board until restored; the stage and plan stay, and both moves are in
     /// its history.
     #[test]
     fn an_archived_item_comes_back_on_restore() {
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(moves, [json!(false), json!(true)]);
     }
 
-    /// CER-769: a new shared item lands on the plan its creator picked.
+    /// A new shared item lands on the plan its creator picked.
     #[test]
     fn a_new_item_lands_on_its_plan() {
         let h = hub("draft-plan");

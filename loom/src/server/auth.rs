@@ -69,7 +69,7 @@ pub async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Respons
     }
     let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
     // A guest's routes take its bearer token (checked by each handler), never the cookie; a bearer token opens
-    // nothing else (CER-477).
+    // nothing else.
     if super::guest::is_guest_path(req.uri().path()) {
         if origin.is_some_and(|o| o != format!("http://{host}")) {
             return refuse(StatusCode::FORBIDDEN, "cross-origin guest call refused");

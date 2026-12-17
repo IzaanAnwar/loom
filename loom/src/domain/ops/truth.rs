@@ -1,8 +1,8 @@
-//! The board keeps itself true (CER-493). `loom serve` runs `sweep` after each GitHub sync and on a schedule: every
+//! The board keeps itself true. `loom serve` runs `sweep` after each GitHub sync and on a schedule: every
 //! open item whose stored stage or state is behind what its facts say now is set to the facts (`work.checked`, a
 //! derived event, so nobody runs anything), claims of sessions that truly ended are released, and items
 //! with no act past their stage's normal time are marked stale and their session is asked once for a line. A prod
-//! release 12h without prod checks, which no later checked release covers, is told to the room once (CER-506). What
+//! release 12h without prod checks, which no later checked release covers, is told to the room once. What
 //! it measured is kept in meta `truth`, which the board shows as a quiet freshness mark.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,7 +64,7 @@ impl Truth {
         Ok(r.meta(KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
     }
 
-    /// "33 items quiet 3+ days · 2 corrected today" (CER-645: what needs a look, not what is fine), or None before
+    /// "33 items quiet 3+ days · 2 corrected today" (what needs a look, not what is fine), or None before
     /// the first check. When it was checked is said apart (`at`), so an old check never reads as current.
     pub fn line(&self) -> Option<String> {
         self.at?;
@@ -83,7 +83,7 @@ impl Truth {
 
 /// Whether an event is a fact about the work or someone's act on it: runs, git, PRs, evidence, releases, deploys,
 /// decisions, handoffs and moves. Room messages (loom's own stale nudge included), loom's checks and marks, sync
-/// bookkeeping, usage samples, claims and overlaps are not (they made a stale mark flap off), nor (CER-784)
+/// bookkeeping, usage samples, claims and overlaps are not (they made a stale mark flap off), nor
 /// a release carried to a renamed `[gh.repos]` key: config bookkeeping, not news about any item.
 pub fn is_fact(kind: &str) -> bool {
     const FACT_PREFIXES: &[&str] =
@@ -100,7 +100,7 @@ pub fn is_fact(kind: &str) -> bool {
         )
 }
 
-/// Every event kind `is_fact` counts, so a read asks the store for facts alone (review S8: not the newest few
+/// Every event kind `is_fact` counts, so a read asks the store for facts alone (not the newest few
 /// hundred events, filtered after, which a busy item's sync bookkeeping pushed its last fact out of).
 pub const FACT_KINDS: &[&str] = &[
     ty::RUN_STARTED, ty::RUN_QUEUED, ty::RUN_REFUSED, ty::RUN_BOUND, ty::RUN_CHECK_STARTED, ty::RUN_CHECK_FINISHED,
@@ -133,7 +133,7 @@ pub fn last_fact(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
     Ok(last_fact_event(r, id, ECHOES)?.map(|e| e.ts))
 }
 
-/// CER-645: an item that reads as quiet, the one definition Home's "N items quiet 3+ days" and the board's Quiet
+/// An item that reads as quiet, the one definition Home's "N items quiet 3+ days" and the board's Quiet
 /// filter share: on the Now horizon and not finished (todo, in progress, in review), nothing running on it, and no
 /// fact for `CONFIRMED_FOR` (or none at all).
 pub fn is_quiet(w: &Work, last: Option<Ts>, running: bool, now: Ts) -> bool {
@@ -142,8 +142,8 @@ pub fn is_quiet(w: &Work, last: Option<Ts>, running: bool, now: Ts) -> bool {
 }
 
 /// Claims stay with a session paused by a usage limit (it can last days) for a week; they go when a session truly
-/// ended, or (CER-645) after two quiet days of any other session, so a card never names an owner long gone, unless
-/// that session still waits on something (review S5): a question it asked that is open, or a PR it holds with an open
+/// ended, or after two quiet days of any other session, so a card never names an owner long gone, unless
+/// that session still waits on something: a question it asked that is open, or a PR it holds with an open
 /// gate. Why they went, in words; None: they stay.
 const CLAIMS_KEPT_FOR: u64 = 7 * 24 * HOUR;
 pub const QUIET_CLAIMS_KEPT_FOR: u64 = 48 * HOUR;

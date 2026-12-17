@@ -55,7 +55,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// An item as a reader names it: its short title, then its id ("\"Alert settings page\" (CER-12)").
+/// An item as a reader names it: its short title, then its id ("\"Alert settings page\"").
 fn named(r: &dyn Reader, id: &str) -> Result<String> {
     Ok(match r.work(id)? {
         Some(w) => format!("\"{}\" ({id})", super::epic_rows::short_title(&crate::domain::mask::for_export(&w.title), 40)),
@@ -185,7 +185,7 @@ pub fn today(r: &dyn Reader, ctx: &Ctx) -> Result<Today> {
 
 /// Faster or slower than last week up to the same point. Days loom recorded nothing in (before its record began, or
 /// while it was off) are no record, never zero: the sentence says so and gives last week's full count instead
-/// (CER-503: "41 shipped (up from 0)" beside a table saying 40).
+/// ("41 shipped (up from 0)" beside a table saying 40).
 fn trend(r: &dyn Reader, ctx: &Ctx, changes: &metrics::Changes, this: &Counts, last: &Counts) -> Result<String> {
     let week = week_of(ctx.now);
     let (from, to) = (week.minus(WEEK), ctx.now.minus(WEEK));

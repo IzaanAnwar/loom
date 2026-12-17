@@ -112,11 +112,11 @@ struct Open {
     to_label: String,
     to: Vec<String>,
     by: Option<Ts>,
-    /// CER-561: accepted or running requests still wait on their result, but nobody is reminded about them.
+    /// Accepted or running requests still wait on their result, but nobody is reminded about them.
     status: super::request::Status,
 }
 
-/// Requests of the last week that are not done or cancelled (CER-561: a reply from someone else is done; accepted
+/// Requests of the last week that are not done or cancelled (a reply from someone else is done; accepted
 /// and running ones stay, with their status).
 fn open_requests(r: &dyn Reader, now: Ts) -> Result<Vec<Open>> {
     let recent = super::request::recent(r, now)?;
@@ -193,10 +193,10 @@ fn running(calls: &[call::Call], m: &Member, now: Ts, acted: Option<Ts>) -> Opti
         })
 }
 
-/// What a run is doing (CER-574: its `run_activity` row): its newest event that is about the work, clipped.
+/// What a run is doing (its `run_activity` row): its newest event that is about the work, clipped.
 fn doing(a: &RunActivity) -> Option<String> {
     let kind = a.doing_kind.as_deref()?;
-    // Re-review r8 F-S3: a row an older writer kept (a desk file's name) is still never shown.
+    // A row an older writer kept (a desk file's name) is still never shown.
     if crate::domain::rollup::BOOKKEEPING.iter().any(|p| kind.starts_with(p)) {
         return None;
     }
@@ -212,7 +212,7 @@ fn doing(a: &RunActivity) -> Option<String> {
     Some(s)
 }
 
-/// A session silent this long is gone (CER-503: two sessions quiet for 13 days, 96 and 97 unread, sat in every
+/// A session silent this long is gone (two sessions quiet for 13 days, 96 and 97 unread, sat in every
 /// `room who`): counted, not listed, unless asked for.
 pub const GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
@@ -239,7 +239,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     let calls = call::in_flight(r, None)?;
     let mut sessions = r.live_sessions()?;
     sessions.sort_by_key(|s| (!s.is_orchestrator, std::cmp::Reverse(s.last_seen_at)));
-    // CER-566: the live runs and the claims are read once for the whole room, not once per session.
+    // The live runs and the claims are read once for the whole room, not once per session.
     let mut live_runs: BTreeMap<String, Vec<Run>> = BTreeMap::new();
     for run in r.runs(&RunQuery { states: live_states(), ..Default::default() })? {
         if let Some(sid) = run.session_id.clone() {
@@ -259,7 +259,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
         let runs = live_runs.remove(&s.id).unwrap_or_default();
         let session_run = runs.iter().find(|run| run.kind == RunKind::Session);
         let claims = all_claims.remove(&s.id).unwrap_or_default();
-        // CER-574: the inbox and each run's newest action come from rollups, not from the session's log.
+        // The inbox and each run's newest action come from rollups, not from the session's log.
         let inbox = r.inbox_counts(&s.id)?;
         let run_ids: Vec<String> = runs.iter().map(|run| run.id.clone()).collect();
         let activity: BTreeMap<String, RunActivity> =
@@ -361,7 +361,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     Ok(Room { me, members, teammates, supervisor: supervisor(r, ctx.now)?, messages })
 }
 
-/// CER-848: which items a member is on. A finished item (done or cancelled) is on nobody, and a session's own run
+/// Which items a member is on. A finished item (done or cancelled) is on nobody, and a session's own run
 /// names an item another session claims only because a handoff moved the claim: the item is the receiver's.
 struct OnItems<'a> {
     r: &'a dyn Reader,
@@ -438,7 +438,7 @@ impl Waits {
     /// A main agent (`m.agent` none) takes what its session did outside any subagent run. Requests count only while
     /// current: asked within `fresh`, due later, or while the member blocks on the reply (`room ask --wait`, `room
     /// wait`). Older ones were escalated or answered some other way, and a card naming them sends the reader after a
-    /// wait nobody has (CER-284).
+    /// wait nobody has.
     fn fill(&self, row: &mut RoomMember, m: &Member, run: Option<&str>) {
         let main = m.agent.is_none();
         let mine = |session: Option<&str>, by: Option<&str>| {
@@ -592,7 +592,7 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, id: &str, text: Option<&str>) -> Result<A
     Ok(Acked { sent, transfer })
 }
 
-/// CER-632: a teammate's hand-over of an item this board doesn't have: accepting it makes the item here.
+/// A teammate's hand-over of an item this board doesn't have: accepting it makes the item here.
 fn took_over(tx: &mut dyn Tx, ctx: &Ctx, orig: &Event) -> Result<String> {
     let Some((_, from, _)) = super::team::origin(orig) else {
         return Err(Error::internal("handoff without work"));
@@ -626,7 +626,7 @@ pub(super) fn replies_of(r: &dyn Reader, orig: &Event) -> Result<Vec<Event>> {
 }
 
 /// The first reply or ack to `M-n` from someone other than the caller, if one arrived; it is marked seen for the
-/// caller, so its hooks don't show it again. CER-561: a reply that only says the request was accepted or is running,
+/// caller, so its hooks don't show it again. A reply that only says the request was accepted or is running,
 /// or the asker's own follow-up (a cancel), is no answer to wait for.
 pub fn take_reply(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Option<Message>> {
     let mut desks = super::desk::Memo::default();
@@ -662,10 +662,10 @@ pub struct MessageView {
     pub message: Message,
     pub receipts: Vec<Receipt>,
     pub replies: Vec<Message>,
-    /// A request's status (CER-561): open, accepted, running, done or cancelled.
+    /// A request's status: open, accepted, running, done or cancelled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<super::request::Status>,
-    /// CER-632: how far it got on teammates' laptops, when it went to any.
+    /// How far it got on teammates' laptops, when it went to any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team: Vec<super::team_receipts::Delivery>,
 }
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(super::unattributed("cargo test"), "cargo test");
     }
 
-    /// Re-review r8 F-S3: a stored desk file's name from an older writer's row is never what a run is doing.
+    /// A stored desk file's name from an older writer's row is never what a run is doing.
     #[test]
     fn a_bookkeeping_row_is_never_shown_as_doing() {
         let row = |kind: &str| crate::store::RunActivity {
@@ -979,7 +979,7 @@ pub fn search(r: &dyn Reader, ctx: &Ctx, q: &str, work: Option<&str>, limit: usi
         Some(w) => Some(super::need_work(r, w)?.id),
         None => None,
     };
-    // CER-574: the words index over every message ever sent (`event_fts`), not a scan of the newest few thousand.
+    // The words index over every message ever sent (`event_fts`), not a scan of the newest few thousand.
     let mut messages = Vec::new();
     let mut memo = super::desk::Memo::default();
     let seqs = r.search_events(q, &[ty::MSG_SENT.to_string()], work.as_deref(), SEARCH_SCAN)?;
@@ -1111,7 +1111,7 @@ fn one_line(s: &str) -> String {
 pub struct Chased {
     pub resent: u32,
     pub escalated: u32,
-    /// Owner decisions shown to their askers as stuck (CER-561).
+    /// Owner decisions shown to their askers as stuck.
     #[serde(default)]
     pub stuck: u32,
 }
@@ -1121,7 +1121,7 @@ fn reply_due(o: &Open, reply_by: std::time::Duration) -> Ts {
     o.by.unwrap_or_else(|| o.at.plus(reply_by))
 }
 
-/// Requests nobody answered (CER-311). Past their reply-by each is sent again once, to each recipient session's
+/// Requests nobody answered. Past their reply-by each is sent again once, to each recipient session's
 /// inbox, which wakes it (the hooks module prompts on it, busy or idle). Still unanswered `delivery.escalate_after`
 /// later, it goes once to the supervisor (else the orchestrator), or to the owner when that is the asker, a
 /// recipient, or nobody; Home and Now then show the recipient as not answering (`not_answering`).
@@ -1217,7 +1217,7 @@ pub fn chase(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Chased> {
     Ok(done)
 }
 
-/// CER-561: an owner decision open past `delivery.decision_stuck_after` is shown once to the live session that asked
+/// An owner decision open past `delivery.decision_stuck_after` is shown once to the live session that asked
 /// it (a decision once sat three hours unseen while its asker couldn't tell), so it can bring it to the owner again.
 fn stuck_decisions(tx: &mut dyn Tx, loom: &Ctx) -> Result<u32> {
     let after = super::settings::duration(&*tx, loom.cfg, super::request::STUCK_KEY)?;
@@ -1248,7 +1248,7 @@ fn stuck_decisions(tx: &mut dyn Tx, loom: &Ctx) -> Result<u32> {
     Ok(n)
 }
 
-/// CER-561: whether a reminder about `o` would go back to its own asker: the recipient is the asker (its finished
+/// Whether a reminder about `o` would go back to its own asker: the recipient is the asker (its finished
 /// subagent's mail is the session's), or the asker's session got a subagent's question to everyone or a repo.
 /// Nobody is told "still waiting for your reply" about a question they asked.
 fn own_request(r: &dyn Reader, o: &Open, session: &str, agent: Option<&str>) -> bool {
@@ -1275,7 +1275,7 @@ pub struct NotAnswering {
     pub why: String,
 }
 
-/// Escalated requests still unanswered, one row per recipient, oldest first (CER-311).
+/// Escalated requests still unanswered, one row per recipient, oldest first.
 pub fn not_answering(
     r: &dyn Reader,
     ctx: &Ctx,

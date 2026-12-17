@@ -156,9 +156,7 @@ pub fn doctor(app: &mut App) -> Result<Out> {
     }
     for d in super::plugin::status(&app.cfg.plugin.legacy).into_iter().filter(|d| d.stale) {
         problems.push(match d.version {
-            Some(v) => {
-                format!("{} runs plugin {v}, older than {}: `loom plugin update`", d.dir, super::plugin::built())
-            }
+            Some(v) => format!("{} runs plugin {v}, {}: `loom plugin update`", d.dir, super::plugin::why_stale(&v)),
             None => format!("{} has the plugin only under its old name: `loom plugin update`", d.dir),
         });
     }

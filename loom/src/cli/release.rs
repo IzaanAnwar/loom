@@ -1,4 +1,4 @@
-//! WI-4: releases.
+//! releases.
 
 use std::path::PathBuf;
 
@@ -37,7 +37,7 @@ pub enum ReleaseCmd {
         #[arg(long)]
         into: String,
     },
-    /// CER-587: take an item off a release that claimed it but does not carry it (`--reason` required): its stage is
+    /// Take an item off a release that claimed it but does not carry it (`--reason` required): its stage is
     /// derived again without the release.
     Unlink {
         id: String,
@@ -297,7 +297,7 @@ fn status_line(s: &release::ServiceStatus) -> String {
     format!("{:<12} {prod}  {merged}", s.key)
 }
 
-/// CER-506: tags given together that sit in more than one release (the sync recorded each service on its own): every
+/// Tags given together that sit in more than one release (the sync recorded each service on its own): every
 /// holding release, and the verify command for each.
 fn holders_text(rec: &release::ReleaseRecorded) -> Option<String> {
     if rec.amended.is_empty() {

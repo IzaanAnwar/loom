@@ -89,7 +89,7 @@ fn base(comm: &str) -> &str {
 /// `exec` run.
 const UNATTENDED: [&str; 6] = ["-p", "--print", "exec", "--output-format", "--input-format", "--sdk-url"];
 
-/// CER-728 review M1: whether a prompt this hook sees was typed by a person at the session: the nearest agent
+/// Whether a prompt this hook sees was typed by a person at the session: the nearest agent
 /// runtime above the hook runs in a terminal, interactively, and no agent runtime started it. Err says why not.
 pub fn typed_by_a_person(chain: &[Proc]) -> std::result::Result<(), String> {
     let is_runtime = |p: &Proc| Runtime::by_process(base(&p.comm)).is_some();
@@ -122,7 +122,7 @@ pub fn command_name(pid: i64) -> Option<String> {
     proc_info(pid).map(|(_, comm)| comm).filter(|s| !s.is_empty())
 }
 
-/// A live process's parent and command name: `ps` on Unix, the process snapshot on Windows (CER-652).
+/// A live process's parent and command name: `ps` on Unix, the process snapshot on Windows.
 fn proc_info(pid: i64) -> Option<(i64, String)> {
     #[cfg(unix)]
     {
@@ -270,7 +270,7 @@ pub fn staged_files(dir: &str) -> Option<Vec<String>> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
 }
 
-/// CER-585, review PR #106 r2: what commit `sha` in `dir` changed, as a unified diff with no context lines (capped
+/// What commit `sha` in `dir` changed, as a unified diff with no context lines (capped
 /// at 2 MB), read after the commit succeeded.
 pub fn commit_test_diff(dir: &str, sha: &str) -> Option<String> {
     let out = Command::new("git")
@@ -303,7 +303,7 @@ fn commit_of(dir: &str, rev: &str) -> Option<String> {
     (out.status.success() && !h.is_empty()).then_some(h)
 }
 
-/// Review PR #106 r5: the commits a command made: those HEAD gained from `old` to `new` (every commit from `new`
+/// The commits a command made: those HEAD gained from `old` to `new` (every commit from `new`
 /// back when there was no `old`), merges left out, whose committer time is at or after `since` (when the command
 /// started, in Unix seconds, less a little slack). Commits a fetch brought in were made before it and drop out; a
 /// commit, rebase or cherry-pick made by the command stays, even when the same command pushes it. Oldest first. When
@@ -448,7 +448,7 @@ mod typed_tests {
         Proc { comm: comm.into(), args: args.into(), tty: tty.into() }
     }
 
-    /// CER-728 review M1: only a person at an interactive session's terminal types an answer.
+    /// Only a person at an interactive session's terminal types an answer.
     #[test]
     fn only_an_interactive_session_no_agent_started_counts_as_typed() {
         let shell = p("/bin/zsh", "-zsh", "");

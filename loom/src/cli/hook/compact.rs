@@ -1,4 +1,4 @@
-//! CER-317: a compaction summary never keeps a secret's value. PreCompact (`hooks/compact-instructions.md`) tells the
+//! A compaction summary never keeps a secret's value. PreCompact (`hooks/compact-instructions.md`) tells the
 //! summarizer to name where a secret lives instead; after the compaction the new summary is scanned with the mask
 //! patterns, and a match warns the session and is recorded as an observed mistake, never with the value.
 

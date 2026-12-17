@@ -1,4 +1,4 @@
-//! What differs between Unix and Windows (CER-652), in one place: private files, process groups, whether a process
+//! What differs between Unix and Windows, in one place: private files, process groups, whether a process
 //! is alive, the process table, the account's home, hidden terminal input and random bytes. On macOS and Linux each
 //! helper does exactly what loom did before; on Windows it does the nearest thing the system offers.
 
@@ -21,7 +21,7 @@ pub fn private_file(o: &mut OpenOptions) -> &mut OpenOptions {
     }
 }
 
-/// CER-661: opens `path` as a file only its owner can read and write: 0600 on Unix; on Windows an access list naming
+/// Opens `path` as a file only its owner can read and write: 0600 on Unix; on Windows an access list naming
 /// only this user, set before anything is written to it.
 pub fn open_private(o: &mut OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
     let f = private_file(o).open(path)?;
@@ -63,7 +63,7 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Makes an existing file 0600; on Windows, an access list naming only this user (CER-661).
+/// Makes an existing file 0600; on Windows, an access list naming only this user.
 pub fn make_private(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -100,7 +100,7 @@ pub fn make_private_dir(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// CER-661: the access list of a private file or folder on Windows: full access for this user alone, with the
+/// The access list of a private file or folder on Windows: full access for this user alone, with the
 /// entries inherited from above cut (a data dir outside the profile, say `C:\loom`, would otherwise let every local
 /// account read it). A folder passes the entry down to files and folders made in it.
 #[cfg(windows)]
@@ -572,7 +572,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// CER-661: a private file is 0600 on Unix and, on Windows, readable through an access list naming its user.
+    /// A private file is 0600 on Unix and, on Windows, readable through an access list naming its user.
     #[test]
     fn open_private_makes_a_file_its_owner_can_use() {
         let dir = std::env::temp_dir().join(format!("loom-sys-open-private-{}", std::process::id()));
@@ -611,7 +611,7 @@ mod tests {
 }
 
 /// Minutes east of UTC at `unix_secs` in this computer's time zone, with that date's daylight-saving rule (Today's
-/// day starts at local midnight, CER-769). Zero when the zone can't be read.
+/// day starts at local midnight). Zero when the zone can't be read.
 pub fn local_offset_minutes(unix_secs: i64) -> i16 {
     #[cfg(unix)]
     {

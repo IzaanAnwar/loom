@@ -123,7 +123,7 @@ fn teammates_pr(what: &str, pr: &PrRef, who: &str) -> String {
     )
 }
 
-/// CER-599 review N4: the session may review this PR, but the command's form is not one loom can trust.
+/// The session may review this PR, but the command's form is not one loom can trust.
 fn granted_review_form(what: &str, pr: &PrRef) -> String {
     let repo = pr.repo.as_deref().unwrap_or("owner/repo");
     let n = pr.number.map_or_else(|| "N".to_string(), |n| n.to_string());
@@ -136,7 +136,7 @@ fn granted_review_form(what: &str, pr: &PrRef) -> String {
     )
 }
 
-/// CER-511: why a hand-made card in loom's Jira project is refused, and the loom way to make one.
+/// Why a hand-made card in loom's Jira project is refused, and the loom way to make one.
 pub fn jira_by_hand(project: &str) -> String {
     format!(
         "Cards in the Jira project {project} come from loom, so they carry its labels, dates, people, epic and status; \
@@ -370,7 +370,7 @@ fn reads_the_keychain_item(cmd: &[String]) -> bool {
     }
 }
 
-/// CER-647: `secret-tool lookup|search` naming loom's item on Linux: attribute `service loom` (or the vault's), an
+/// `secret-tool lookup|search` naming loom's item on Linux: attribute `service loom` (or the vault's), an
 /// account that is loom's database, or either computed.
 fn reads_the_secret_service_item(args: &[String]) -> bool {
     if !matches!(args.first().map(String::as_str), Some("lookup" | "search")) {
@@ -515,7 +515,7 @@ fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
     None
 }
 
-/// CER-584: the item a simple command makes the session's own. Review PR #106 r2 A-S2: only the exact shapes that
+/// The item a simple command makes the session's own. Only the exact shapes that
 /// claim when they run, `loom session claim work ID` and `loom run start --work ID [--kind K]` (flags in either
 /// order), with `loom` the first word: any other flag, `--help`, `--version`, `--dry-run`, a `help` word, an
 /// assignment or wrapper before it, or a path to loom is not counted, so the branch after it is checked.
@@ -585,7 +585,7 @@ fn and_chain(line: &str) -> Option<Vec<String>> {
 }
 
 /// The branches named for an item that `command` creates (`item_branches`, read from the line as written, `bash -c`
-/// scripts included) and the guard must check. Review PR #106 r1 A-S1/A-S2: a claim covers a branch only when it
+/// scripts included) and the guard must check. A claim covers a branch only when it
 /// really runs first and succeeds: the line is a plain `&&` chain and a link before the branch's runs loom itself to
 /// claim that item. Anything less is checked (fail closed).
 pub fn branches_to_check(command: &str, prefix: &str) -> Vec<(String, String)> {
@@ -646,7 +646,7 @@ pub fn item_branches(command: &str, prefix: &str) -> Vec<(String, String)> {
             _ => None,
         };
         // A local branch for an existing remote one (`git switch -c cer-24-x origin/cer-24-x`) checks out work that
-        // is already named, often a teammate's from another tracker: it names nothing new (CER-308).
+        // is already named, often a teammate's from another tracker: it names nothing new.
         let tracks = |b: &str| {
             args.iter().any(|a| {
                 let remote =
@@ -705,7 +705,7 @@ mod tests {
         super::deny(c, command, authors, &paths, "/Users/me/Work/acme-engineering")
     }
 
-    /// CER-511: a card made by hand in loom's Jira project is refused with the loom way; other projects pass, and
+    /// A card made by hand in loom's Jira project is refused with the loom way; other projects pass, and
     /// nothing is refused while no project is configured.
     #[test]
     fn a_hand_made_jira_card_in_looms_project_is_refused() {
@@ -874,7 +874,7 @@ mod tests {
         assert!(web.contains("loom decide ask"), "no grant for that repo: {web}");
     }
 
-    /// CER-629: `-R/--repo` before the subcommand (or the group) is still a write to that PR.
+    /// `-R/--repo` before the subcommand (or the group) is still a write to that PR.
     #[test]
     fn a_repo_flag_before_the_subcommand_gets_the_same_checks() {
         let c = cfg();
@@ -947,7 +947,7 @@ mod tests {
         }
     }
 
-    /// CER-481 review B2: every guard holds inside any `loom … --` wrapper (`secret exec`, `lock run` on another
+    /// Every guard holds inside any `loom … --` wrapper (`secret exec`, `lock run` on another
     /// domain) exactly as it does bare.
     #[test]
     fn every_guard_holds_inside_loom_wrappers() {
@@ -976,7 +976,7 @@ mod tests {
         assert!(deny(&c, "loom secret exec API_KEY -- curl -s https://example.com", &Fixed(None)).is_none());
     }
 
-    /// CER-481 review B3: gh's account is the owner's, for every session at once.
+    /// Gh's account is the owner's, for every session at once.
     #[test]
     fn agents_never_switch_the_gh_account() {
         let c = cfg();
@@ -1059,7 +1059,7 @@ mod tests {
         }
     }
 
-    /// D-1651: a loom built from source may work in a temporary folder: `LOOM_DB` there, and `LOOM_CONFIG` beside it,
+    /// A loom built from source may work in a temporary folder: `LOOM_DB` there, and `LOOM_CONFIG` beside it,
     /// set before that one command. Anything else that moves loom stays refused.
     #[test]
     fn loom_development_on_a_scratch_database_is_allowed() {
@@ -1118,7 +1118,7 @@ mod tests {
         assert!(deny(&c, "cat $LOOM_CONFIG", &Fixed(None)).is_none());
     }
 
-    // CER-584: a claim run first in an `&&` chain covers the branch after it; claims_item reads loom's own words.
+    // A claim run first in an `&&` chain covers the branch after it; claims_item reads loom's own words.
     #[test]
     fn a_claim_earlier_in_the_line_counts_for_the_branch_after_it() {
         let line = "loom session claim work CER-9 && git worktree add -b cer-9-fix ../w origin/main";
@@ -1130,7 +1130,7 @@ mod tests {
         assert_eq!(claims_item(&w("echo loom session claim work CER-4")), None);
     }
 
-    /// Review PR #106 r1 A-S1/A-S2: the guard keeps the shell's word boundaries (a `bash -c` script is read as the
+    /// The guard keeps the shell's word boundaries (a `bash -c` script is read as the
     /// shell reads it), and only a claim that really runs, and has succeeded before the branch is made (`&&`), covers
     /// the branch. Anything else is checked.
     #[test]
@@ -1160,7 +1160,7 @@ mod tests {
         assert!(checked("loom run start --kind builder --work CER-999 && git switch -c cer-999-x").is_empty());
     }
 
-    /// Review PR #106 r2 A-S2: only the exact claim shapes count, so help, version, dry runs and any other flag
+    /// Only the exact claim shapes count, so help, version, dry runs and any other flag
     /// (anything clap would answer without claiming) leave the branch checked.
     #[test]
     fn r2_a_s2_only_the_exact_claim_shapes_cover_a_branch() {
@@ -1208,7 +1208,7 @@ mod tests {
         assert!(got("git branch -d cer-12-x").is_empty());
         assert!(got("git checkout -b feat/cer-12").is_empty());
         assert!(got("git checkout -b cerberus-1").is_empty());
-        // CER-308 (Sora 7): a local branch for a teammate's existing remote branch names nothing new.
+        // A local branch for a teammate's existing remote branch names nothing new.
         assert!(got("git switch -c cer-24-dns origin/cer-24-dns").is_empty());
         assert!(got("git worktree add -b cer-24-dns ../w refs/remotes/origin/cer-24-dns").is_empty());
         assert_eq!(got("git worktree add ../wt/cer-24-dns"), vec!["CER-24"], "a path is not a remote branch");

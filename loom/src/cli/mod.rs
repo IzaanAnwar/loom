@@ -86,7 +86,7 @@ pub fn subcommand_hint(args: &[String], e: &clap::Error) -> Option<String> {
 }
 
 /// An example of the command that failed to parse, for the flags agents most often miss.
-/// CER-584: for a flag the command doesn't take, the flags it does take that look like it (`-f` → `--file`,
+/// For a flag the command doesn't take, the flags it does take that look like it (`-f` → `--file`,
 /// `--body` → `--message`), and its usage line, so the next try is right without reading `--help`.
 pub fn flag_hint(args: &[String], e: &clap::Error) -> Option<String> {
     use clap::CommandFactory;
@@ -242,7 +242,7 @@ pub enum Command {
     Reserve(core::coord::ReserveCmd),
     /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
     Health(core::coord::HealthArgs),
-    /// The management report of an approved plan (CER-491): `loom report plan CER-n [--out F.md] [--pdf F.pdf]`.
+    /// The management report of an approved plan: `loom report plan CER-n [--out F.md] [--pdf F.pdf]`.
     Report {
         #[arg(value_parser = ["plan"])]
         what: String,
@@ -256,7 +256,7 @@ pub enum Command {
         #[arg(long)]
         record: bool,
     },
-    /// loom improves itself (CER-492): `loom improve review [--apply --repo KEY]` proposes changes from its own data,
+    /// loom improves itself: `loom improve review [--apply --repo KEY]` proposes changes from its own data,
     /// each with its evidence and metric, and measures the ones that shipped.
     Improve {
         #[arg(value_parser = ["review"])]
@@ -280,7 +280,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Plans (CER-489): `loom plan show CER-n` (an approved plan, live), `loom plan eval` (the planner's score).
+    /// Plans: `loom plan show CER-n` (an approved plan, live), `loom plan eval` (the planner's score).
     #[command(subcommand)]
     Plan(core::planning::PlanCmd),
     /// The secrets vault: the owner puts and grants, a granted session runs one command with a secret.
@@ -333,15 +333,15 @@ pub enum Command {
     Capacity(core::status::CapacityArgs),
     /// Recreate every projection column from the event log.
     Rebuild,
-    /// The rollups the board reads (CER-574): rebuild and check.
+    /// The rollups the board reads: rebuild and check.
     #[command(subcommand)]
     Rollup(core::rollup::RollupCmd),
-    /// CER-589: the owner's daily digest from facts: reached prod, QA verified and waiting, blocked, aging decisions,
+    /// The owner's daily digest from facts: reached prod, QA verified and waiting, blocked, aging decisions,
     /// items untouched for a week.
     Digest,
-    /// CER-583: where an item's own work is: merged, in a QA image, in a prod tag, from commit containment.
+    /// Where an item's own work is: merged, in a QA image, in a prod tag, from commit containment.
     Where { id: String },
-    /// How fast the running board answers: p50 and p95 per route, as `loom serve` measured them itself (CER-574).
+    /// How fast the running board answers: p50 and p95 per route, as `loom serve` measured them itself.
     Perf,
     /// The user's config: path, show, get, set, unset, edit, import, init (a starter from gh and git).
     #[command(subcommand)]
@@ -531,7 +531,7 @@ mod tests {
         }
     }
 
-    // CER-584: a wrong or missing flag says which flags the command takes, and the one it most likely meant.
+    // A wrong or missing flag says which flags the command takes, and the one it most likely meant.
     #[test]
     fn a_wrong_flag_names_the_ones_the_command_takes() {
         use clap::Parser;

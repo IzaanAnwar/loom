@@ -75,7 +75,7 @@ pub struct Outcome {
     pub jira_key: Option<String>,
     pub jira_status: Option<String>,
     pub closed_at: Option<Ts>,
-    /// CER-726: a person closed it without shipping (`closed`) or cancelled it (`cancelled`), with why.
+    /// A person closed it without shipping (`closed`) or cancelled it (`cancelled`), with why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,7 +83,7 @@ pub struct Outcome {
     /// Who closed or cancelled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_by: Option<String>,
-    /// CER-638: the card's hub fields, sent to its assignee's laptop with it (the board reads them on its own).
+    /// The card's hub fields, sent to its assignee's laptop with it (the board reads them on its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardRow>,
 }
@@ -114,7 +114,7 @@ pub struct Reservation {
     pub at: Ts,
 }
 
-/// CER-632: a laptop's public key as the hub hands it out, and what that laptop takes now.
+/// A laptop's public key as the hub hands it out, and what that laptop takes now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaptopKey {
     pub token_id: String,
@@ -131,7 +131,7 @@ fn yes() -> bool {
     true
 }
 
-/// CER-632: one sealed copy for one recipient laptop: ciphertext and who and what it is, never the value.
+/// One sealed copy for one recipient laptop: ciphertext and who and what it is, never the value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SealedCopy {
     pub send_id: String,
@@ -149,7 +149,7 @@ pub struct SealedCopy {
     pub expires_at: Ts,
 }
 
-/// CER-632: a send waiting for a laptop, without its ciphertext.
+/// A send waiting for a laptop, without its ciphertext.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SealedWaiting {
     pub send_id: String,
@@ -162,7 +162,7 @@ pub struct SealedWaiting {
     pub expires_at: Ts,
 }
 
-/// CER-632: the audit of one send: label, sender, recipient and times; never the value.
+/// The audit of one send: label, sender, recipient and times; never the value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SealedAudit {
     pub send_id: String,
@@ -178,7 +178,7 @@ pub struct SealedAudit {
     pub withdrawn_at: Option<Ts>,
 }
 
-/// CER-638: the hub's own fields of a card, beside its outcome row.
+/// The hub's own fields of a card, beside its outcome row.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CardRow {
     pub id: String,
@@ -188,20 +188,20 @@ pub struct CardRow {
     pub target_date: Option<String>,
     pub release_notes: String,
     pub pause: Option<Value>,
-    /// CER-646: a size (xs, s, m, l, xl).
+    /// A size (xs, s, m, l, xl).
     #[serde(default)]
     pub estimate: Option<String>,
-    /// CER-646: a Jira story was asked for and the hub's sync makes it.
+    /// A Jira story was asked for and the hub's sync makes it.
     #[serde(default)]
     pub jira_want: bool,
-    /// CER-646: the hub made the card's Jira story (one linked by hand is not).
+    /// The hub made the card's Jira story (one linked by hand is not).
     #[serde(default)]
     pub jira_made: bool,
-    /// CER-646: the cross-link text last written to the story's fenced hub section (or, after an upgrade, the text
+    /// The cross-link text last written to the story's fenced hub section (or, after an upgrade, the text
     /// it would have had, so an upgrade writes nothing).
     #[serde(default)]
     pub jira_note: Option<String>,
-    /// CER-646: Jira calls for this card failed this many times in a row; the sync tries it again after
+    /// Jira calls for this card failed this many times in a row; the sync tries it again after
     /// `jira_retry_at` (15 minutes, doubling to a day).
     #[serde(default)]
     pub jira_tries: i64,
@@ -209,7 +209,7 @@ pub struct CardRow {
     pub jira_retry_at: Option<Ts>,
 }
 
-/// CER-646: a comment on a card. A deleted one has no words left.
+/// A comment on a card. A deleted one has no words left.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CardComment {
     pub id: String,
@@ -221,7 +221,7 @@ pub struct CardComment {
     pub deleted_at: Option<Ts>,
 }
 
-/// CER-646: a link between two cards: `from_id` blocks `to_id`, or they relate.
+/// A link between two cards: `from_id` blocks `to_id`, or they relate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CardLinkRow {
     pub from_id: String,
@@ -231,7 +231,7 @@ pub struct CardLinkRow {
     pub at: Ts,
 }
 
-/// CER-638: what a person did to a card on the hub.
+/// What a person did to a card on the hub.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CardEvent {
     pub card_id: String,
@@ -241,7 +241,7 @@ pub struct CardEvent {
     pub text: String,
 }
 
-/// CER-638: a laptop item's newest stage, under a card or under none.
+/// A laptop item's newest stage, under a card or under none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PersonItem {
     pub person_id: String,
@@ -254,7 +254,7 @@ pub struct PersonItem {
     pub root: bool,
 }
 
-/// CER-638: an owner question as its laptop shared it: its words, never its answer.
+/// An owner question as its laptop shared it: its words, never its answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PersonDecision {
     pub person_id: String,
@@ -276,7 +276,7 @@ impl PersonDecision {
     }
 }
 
-/// CER-638: a laptop's newest snapshot of one thing.
+/// A laptop's newest snapshot of one thing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub person_id: String,

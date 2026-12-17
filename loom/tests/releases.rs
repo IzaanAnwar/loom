@@ -1,4 +1,4 @@
-//! CER-587: a tag line claims only the items whose paths it deploys, and an item a release claimed but does not carry
+//! A tag line claims only the items whose paths it deploys, and an item a release claimed but does not carry
 //! can be taken off it.
 
 mod common;
@@ -99,7 +99,7 @@ fn an_observability_tag_line_does_not_claim_an_infra_item_and_unlink_takes_one_o
     assert!(!rerecorded.release.work_ids.contains(&fd));
 }
 
-/// Review PR #106 r1 A-S5: the tag line's paths decide every source of shipped ids: a PR it does not deploy can't
+/// The tag line's paths decide every source of shipped ids: a PR it does not deploy can't
 /// come back through its merge subject's branch or a "fixes" line in the range.
 #[test]
 fn r1_a_s5_an_excluded_pr_does_not_return_through_its_branch_or_commit_text() {
@@ -189,7 +189,7 @@ fn merging_a_duplicate_keeps_the_survivors_unlink() {
     assert_eq!(env.state(&carried).released_in.as_deref(), Some("REL-1"));
 }
 
-/// CER-790: each unlink sticks: a second one reports only what the release still claims, the stored release and its
+/// Each unlink sticks: a second one reports only what the release still claims, the stored release and its
 /// listing agree, and unlinking the first item again is refused as nothing to unlink.
 #[test]
 fn unlinks_one_after_another_each_stay_off_the_release() {
@@ -236,7 +236,7 @@ fn unlinks_one_after_another_each_stay_off_the_release() {
     }
 }
 
-/// CER-784: a `[gh.repos]` key renamed in the config carries its releases and their rollback steps.
+/// A `[gh.repos]` key renamed in the config carries its releases and their rollback steps.
 #[test]
 fn a_renamed_key_carries_its_releases() {
     let mut env = Env::new("releases-rename");
@@ -265,7 +265,7 @@ fn a_renamed_key_carries_its_releases() {
     assert!(again.is_empty(), "nothing left under the old key");
 }
 
-/// CER-784: key renames run one at a time, and a rename after one that stopped puts that exact
+/// Key renames run one at a time, and a rename after one that stopped puts that exact
 /// move back first: `app` → `frontend` stopped after moving the releases, so `app` → `web` finds them under `app`.
 #[test]
 fn a_rename_after_a_stopped_one_puts_that_move_back_first() {
@@ -293,7 +293,7 @@ fn a_rename_after_a_stopped_one_puts_that_move_back_first() {
     assert!(!rels[0].tags.contains_key("frontend"), "{:?}", rels[0].tags);
 }
 
-/// CER-784: a rename that moved the releases but never wrote the config is put back on load: a release
+/// A rename that moved the releases but never wrote the config is put back on load: a release
 /// key the config doesn't name goes back to the key it was renamed from; a fresh mark (a write in progress) waits.
 #[test]
 fn a_rename_that_stopped_before_the_config_is_put_back() {

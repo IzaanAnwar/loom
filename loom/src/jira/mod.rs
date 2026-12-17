@@ -1,4 +1,4 @@
-//! Jira as the team's shared high-level view (CER-480). One way out: each loom parent (an item with children) and each
+//! Jira as the team's shared high-level view. One way out: each loom parent (an item with children) and each
 //! item marked for Jira becomes one issue in the configured project, its loom-owned fields written from events
 //! through the user's own `acli` login. One way back, read-only: the project's issues this board doesn't own become
 //! external work (the team lane, `loom coord`), and comments naming a session reach it as room messages. Jira never
@@ -188,7 +188,7 @@ impl JiraConfig {
 }
 
 pub const BOARD_PREFIX: &str = "loom-board-";
-/// The tool's own name as a label: old cards carry it; new cards never get it (CER-507).
+/// The tool's own name as a label: old cards carry it; new cards never get it.
 pub const TOOL_LABEL: &str = "loom";
 pub const NOT_SET_UP: &str = "Jira sync is off: set `[jira] project` and `site` in your loom config \
      (`loom config set jira.project <KEY>`, `loom config set jira.site <site>`)";

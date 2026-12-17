@@ -1,4 +1,4 @@
-//! `loom hub` (CER-561): the team layer's server, the same binary in another mode with its own database. Laptops
+//! `loom hub`: the team layer's server, the same binary in another mode with its own database. Laptops
 //! stay the source of truth: the hub holds only the shared copies they send (team room envelopes, summarised facts)
 //! and the shared board people plan on, so it can be rebuilt from the laptops. Laptops and the desktop app use
 //! revocable tokens the hub admin makes (`loom hub token new`); the hub keeps only their hash.
@@ -73,7 +73,7 @@ impl HubState {
         self.clock.now()
     }
 
-    /// CER-646: a card asked for a Jira story: the server's sync runs now.
+    /// A card asked for a Jira story: the server's sync runs now.
     pub fn wake_jira(&self) {
         jira::wake();
     }
@@ -230,14 +230,14 @@ pub fn assign_outcome(db: &dyn HubStore, id: &str, assignee: Option<String>, now
     Ok(o)
 }
 
-/// CER-632: an ack that accepts a hand-over.
+/// An ack that accepts a hand-over.
 pub fn accepts_handoff(e: &crate::domain::team::Envelope) -> bool {
     e.kind == crate::domain::team::TeamKind::Ack
         && e.reply_to.is_some()
         && e.detail.as_ref().and_then(|d| d.get("accepted")).and_then(serde_json::Value::as_bool) == Some(true)
 }
 
-/// CER-632: a teammate accepted a hand-over of a team outcome: the outcome moves to them, when the hand-over came
+/// A teammate accepted a hand-over of a team outcome: the outcome moves to them, when the hand-over came
 /// from the person it was assigned to and went to the person who accepts it. Anything else changes nothing.
 pub fn reassign_on_accept(db: &dyn HubStore, ack: &crate::domain::team::Envelope, now: Ts) -> Result<()> {
     let Some(orig) = ack.reply_to.as_deref().map(|id| db.envelope(id)).transpose()?.flatten() else { return Ok(()) };
@@ -287,7 +287,7 @@ pub enum HubCmd {
         #[arg(long, value_delimiter = ',')]
         jira_projects: Vec<String>,
     },
-    /// CER-746: the team hub's cards, read from this laptop with its hub token (`loom link join`): id, title,
+    /// The team hub's cards, read from this laptop with its hub token (`loom link join`): id, title,
     /// assignee, column, target date and the card's link.
     Cards {
         #[arg(long, value_parser = ["shaping", "building", "waiting", "on_qa", "verified", "shipped"])]
@@ -319,7 +319,7 @@ pub enum HubCmd {
         #[arg(long = "type", default_value = "Story")]
         issue_type: String,
     },
-    /// CER-632: who sent which secret or file label to whom and when, and when it was opened or expired; never a
+    /// Who sent which secret or file label to whom and when, and when it was opened or expired; never a
     /// value (run on the hub's host).
     Audit {
         #[arg(long)]
@@ -345,7 +345,7 @@ pub enum HubCmd {
         #[arg(long, default_value = "TEAM")]
         prefix: String,
     },
-    /// CER-726: cancel a card (run on the hub's host; the team board does the same): it leaves the board's
+    /// Cancel a card (run on the hub's host; the team board does the same): it leaves the board's
     /// columns, and its assignee's item is cancelled on their laptop's next sync.
     Cancel {
         #[arg(long)]
@@ -354,7 +354,7 @@ pub enum HubCmd {
         #[arg(long)]
         reason: String,
     },
-    /// CER-726: close a card as done without shipping, with why.
+    /// Close a card as done without shipping, with why.
     Close {
         #[arg(long)]
         db: PathBuf,
@@ -446,7 +446,7 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                            Laptops link with tokens from `loom hub token new`");
             }
             let store: Arc<dyn HubStore> = Arc::new(SqliteHub::open(&db)?);
-            // CER-646: the board offers Jira stories only with a project, and a story links back to the hub.
+            // The board offers Jira stories only with a project, and a story links back to the hub.
             store.set_meta(cards::META_JIRA_PROJECT, jira_project.as_deref().unwrap_or(""))?;
             store.set_meta(cards::META_JIRA_PROJECTS, &jira_projects.join(","))?;
             store.set_meta(jira::META_HUB_URL, public_url.as_deref().unwrap_or(""))?;

@@ -1,4 +1,4 @@
-//! CER-753: rerunning a workflow outside pull_request CI is an owner act: the command asks the owner's proof, and a
+//! Rerunning a workflow outside pull_request CI is an owner act: the command asks the owner's proof, and a
 //! refused proof reruns nothing. Its own test binary, since the proof mode and the terminal are set per process.
 
 mod common;

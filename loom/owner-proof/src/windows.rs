@@ -1,5 +1,5 @@
 //! Windows: Windows Hello (fingerprint, face or PIN) through the WinRT `UserConsentVerifier`. The dialog is tied to the
-//! desktop app's window when the app named one (CER-775), else to the console window when there is one, so it opens in
+//! desktop app's window when the app named one, else to the console window when there is one, so it opens in
 //! front of where the owner asked.
 
 use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};

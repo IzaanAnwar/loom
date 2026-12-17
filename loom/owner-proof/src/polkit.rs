@@ -31,7 +31,7 @@ pub fn verdict(code: Option<i32>, stderr: &str) -> Result<(), String> {
     Err(refused(why))
 }
 
-/// What `pkcheck` says before any prompt (without `--allow-user-interaction`, CER-658): only "it needs you" (2) lets
+/// What `pkcheck` says before any prompt (without `--allow-user-interaction`): only "it needs you" (2) lets
 /// loom ask. A yes without asking (0: a polkit rule or a kept answer allows it) proves nobody is at the keyboard, so
 /// it refuses; anything else refuses as the prompt would.
 pub fn silent_verdict(code: Option<i32>, stderr: &str) -> Result<(), String> {
@@ -201,7 +201,7 @@ mod tests {
         assert!(verdict(Some(127), stderr).unwrap_err().contains("polkit action is not installed"));
     }
 
-    /// CER-658: the check before any prompt goes on only when polkit needs the person; a silent yes refuses.
+    /// The check before any prompt goes on only when polkit needs the person; a silent yes refuses.
     #[test]
     fn a_silent_yes_refuses_and_only_a_needed_prompt_goes_on() {
         assert_eq!(silent_verdict(Some(2), ""), Ok(()));

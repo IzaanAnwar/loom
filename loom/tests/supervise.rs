@@ -1,4 +1,4 @@
-//! CER-586: runs are supervised by progress: a run repeating one failing command five times is looping; one with
+//! Runs are supervised by progress: a run repeating one failing command five times is looping; one with
 //! signs of life but no progress for its kind's 85th-percentile run time is stalled. Each is said once.
 
 mod common;
@@ -76,7 +76,7 @@ fn alive_without_progress_past_the_kinds_p85_is_stalled_unless_it_waits_on_the_o
     assert!(env.db.read(|r| supervise::stalled(r, &r2, now, std::time::Duration::from_secs(3600))).unwrap().is_none());
 }
 
-// CER-586: with a laptop-wide limit set, builders in every pool count against it: a third builder in another pool
+// With a laptop-wide limit set, builders in every pool count against it: a third builder in another pool
 // is refused when the laptop allows two.
 #[test]
 fn the_laptop_wide_builder_limit_holds_across_pools() {

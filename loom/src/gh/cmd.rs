@@ -1,6 +1,6 @@
 //! Every external CLI loom syncs through (`gh`, Jira's `acli`) runs through `run_with`: no prompt, no terminal, a
 //! deadline after which it is killed, and a sign-in problem reported as one. A hung TCP read once held the whole sync
-//! loop for 33 minutes (CER-284).
+//! loop for 33 minutes.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -189,7 +189,7 @@ mod tests {
         assert!(Failure::Timeout(Duration::from_secs(60)).text("x").contains("within 60s"));
     }
 
-    /// CER-783: a call for one host names it to the tool (`GH_HOST` for `gh`).
+    /// A call for one host names it to the tool (`GH_HOST` for `gh`).
     #[cfg(unix)]
     #[test]
     fn a_host_call_names_its_host() {
@@ -201,14 +201,14 @@ mod tests {
 }
 
 /// How long one local `git` read may take before it is killed: a clone on a stalled network disk or a huge
-/// repack must never hold a board read (CER-316 review S5).
+/// repack must never hold a board read.
 pub const GIT_DEADLINE: Duration = Duration::from_secs(20);
 
 /// `git -C <dir> <args>`, with no prompt, killed once `deadline` passes (an error naming the timeout).
 pub fn git(dir: &std::path::Path, args: &[&str], deadline: Duration) -> std::io::Result<std::process::Output> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
-    // CER-660: under the sync's write lock a partial clone must not fetch missing objects on demand either (an older
+    // Under the sync's write lock a partial clone must not fetch missing objects on demand either (an older
     // git ignores GIT_NO_LAZY_FETCH; an empty protocol allow list stops every transport).
     if !super::heads::network_allowed() {
         cmd.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");

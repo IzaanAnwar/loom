@@ -148,10 +148,10 @@ pub enum To {
     Owner(String),
     /// A name or role no live session has yet (v3): the message waits in its mailbox for the session that takes it.
     Mailbox(String),
-    /// CER-561: the members a message reached, for its sender's follow-up (`reply` to its own message): a status
+    /// The members a message reached, for its sender's follow-up (`reply` to its own message): a status
     /// change or a cancel goes to whoever got the request. The label is the original's `to`.
     Members(Vec<Member>, String),
-    /// CER-561: a teammate on another laptop (`person`) or one of their sessions (`person/session`): the message is
+    /// A teammate on another laptop (`person`) or one of their sessions (`person/session`): the message is
     /// queued as a team envelope, under this laptop's outbound rules.
     Team(crate::domain::team::Address),
 }
@@ -360,13 +360,13 @@ pub struct Message {
     /// When this member saw it (it was put in its context).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acked_at: Option<Ts>,
-    /// Files sent with it (CER-316): each kept by loom, with the local path the receiver reads.
+    /// Files sent with it: each kept by loom, with the local path the receiver reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<MsgFile>,
     /// `board` when the owner wrote it on the board (the token proves it); never set for an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
-    /// The owner's desk thread it is in (CER-316): a session id, or `all` for everyone.
+    /// The owner's desk thread it is in: a session id, or `all` for everyone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desk: Option<String>,
 }
@@ -408,10 +408,10 @@ pub struct HandoffDetail {
     pub prs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
-    /// CER-632: the item's title, so a teammate's board can make the item when it accepts.
+    /// The item's title, so a teammate's board can make the item when it accepts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// CER-632: on a teammate's hand-over of an item this board doesn't have, their id for it.
+    /// On a teammate's hand-over of an item this board doesn't have, their id for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_work: Option<String>,
 }
@@ -439,11 +439,11 @@ pub struct Post {
     pub files: Vec<MsgFile>,
     /// The owner's desk thread it belongs to (`desk::thread_of`): a session id or `all`.
     pub desk: Option<String>,
-    /// CER-561: the decision (`D-n`) that covers a request: the approval it acts under.
+    /// The decision (`D-n`) that covers a request: the approval it acts under.
     pub covered_by: Option<String>,
-    /// CER-561: the teammate envelope this message delivers (`{id, from, kind}`), when it came from another laptop.
+    /// The teammate envelope this message delivers (`{id, from, kind}`), when it came from another laptop.
     pub team: Option<Value>,
-    /// Review r1 (F-47): a reply that is the original sender's follow-up although loom posts it (a teammate's cancel
+    /// A reply that is the original sender's follow-up although loom posts it (a teammate's cancel
     /// of their own message): it goes to whoever got the message, as the sender's own follow-up does.
     pub follow_up: bool,
 }
@@ -561,7 +561,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     let mut follow_team: Option<(crate::domain::team::Address, String)> = None;
     let (to, to_label, reply_to) = match &p.reply_to {
         Some(id) => {
-            // Only to a message the caller may read: never into another session's desk thread (CER-316 r4 audit).
+            // Only to a message the caller may read: never into another session's desk thread.
             let orig = super::room::readable(&*tx, ctx, id, &mut super::desk::Memo::default())?;
             if p.work.is_none() && p.shared_work.is_none() {
                 shared_work = orig.data["shared_work"].as_str().and_then(|value| value.parse().ok());
@@ -582,7 +582,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             };
             let own_follow_up = p.follow_up || sender(&orig).is_some_and(|m| from.as_ref() == Some(&m));
             let to = match sender(&orig) {
-                // CER-561: the sender's own follow-up (a cancel, a reroute) goes to whoever got the message: every
+                // The sender's own follow-up (a cancel, a reroute) goes to whoever got the message: every
                 // member a receipt names (also those that took it from a mailbox later, review r1 F-47), and the
                 // teammate it went to.
                 _ if own_follow_up => {
@@ -602,11 +602,11 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 }
                 Some(m) if m.agent.is_some() => Some(To::Agent(m)),
                 Some(m) => Some(To::Session(m.session)),
-                // CER-561: a teammate's message is answered on their laptop.
+                // A teammate's message is answered on their laptop.
                 None if super::team::origin(&orig).is_some() => {
                     let (id, from, _) = super::team::origin(&orig).expect("checked");
                     team_reply = Some(id);
-                    // CER-632: an answer names the teammate's item by their id, not this board's.
+                    // An answer names the teammate's item by their id, not this board's.
                     team_work =
                         orig.data.get("team").and_then(|t| t.get("work")).and_then(Value::as_str).map(str::to_string);
                     team_shared = orig.data.get("team").and_then(|t| t.get("shared_work")).and_then(Value::as_str)
@@ -658,7 +658,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     if let Some(same) = same {
         return Ok(same);
     }
-    // CER-561: a message for a subagent that isn't running reaches the session that runs it, as that session's own
+    // A message for a subagent that isn't running reaches the session that runs it, as that session's own
     // mail (no resume prompt): it decides whether to resume the subagent. Only the session's own words to its
     // finished subagent stay the subagent's, to read once the session resumes it.
     let mut for_agent: Option<Member> = None;
@@ -677,7 +677,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     let mut held_for_rest: Vec<Member> = Vec::new();
     let mut held_for_name: Option<String> = None;
     // A session's words to the owner are the owner's desk: the supervisor gets the words only of what isn't a
-    // session's (loom's own notices); of a desk message, only that one came (CER-316 review r4 S12).
+    // session's (loom's own notices); of a desk message, only that one came.
     let mut tell_supervisor: Option<String> = None;
     match &to {
         Some(To::Agent(m)) => recipients.push(m.clone()),
@@ -719,8 +719,8 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 && let Some(s) = tx.session(id)?
                 && from.as_ref() != Some(&Member::main(id))
             {
-                // Review S1: an ended named session (a reply after a usage-limit restart) is held for its name.
-                // CER-561: unless it is plainly running: its own live subagent is writing to it, or it acted after
+                // An ended named session (a reply after a usage-limit restart) is held for its name.
+                // Unless it is plainly running: its own live subagent is writing to it, or it acted after
                 // it was marked ended (a mid-turn parent once lost its builder's message to the mailbox).
                 let running = from.as_ref().is_some_and(|m| m.session == s.id && m.agent.is_some())
                     || s.ended_at.is_some_and(|end| s.last_seen_at > end);
@@ -729,7 +729,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                     _ => recipients.push(Member::main(id)),
                 }
             }
-            // CER-490: a name whose session has ended keeps the message in its mailbox for the next session that
+            // A name whose session has ended keeps the message in its mailbox for the next session that
             // takes the name (a restart, a handoff); before, it reached nobody.
             if let To::Session(name) = to
                 && recipients.is_empty()
@@ -973,7 +973,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     })
 }
 
-/// Review r1 (F-51): what a message's detail may carry to a teammate, one fixed shape per kind: a hand-over's
+/// What a message's detail may carry to a teammate, one fixed shape per kind: a hand-over's
 /// branches and PRs (never its local ledger path), an ack's acceptance (never which local sessions kept what), a
 /// reply's request status; nothing for anything else.
 fn team_detail(p: &Post) -> Option<Value> {
@@ -1004,7 +1004,7 @@ fn receipts(r: &dyn Reader, orig: &Event) -> Result<Vec<Member>> {
         .collect())
 }
 
-/// CER-561: the same words from the same member to the same place within this long are one message. A builder
+/// The same words from the same member to the same place within this long are one message. A builder
 /// whose report was posted again on every wake (a resumed subagent, a background job finishing) reached its parent
 /// three or four times.
 pub const REPEAT_WINDOW: Duration = Duration::from_secs(3600);
@@ -1042,7 +1042,7 @@ fn repeated(
             && e.data.get("text").and_then(Value::as_str).map(str::trim) == Some(text)
             && e.data.get("to").and_then(Value::as_str) == Some(to_label)
             && e.data.get("reply_to").and_then(Value::as_str) == reply_to
-            // Review r1 (F-48): the same words with another status, item, approval or deadline are another message.
+            // The same words with another status, item, approval or deadline are another message.
             && e.data.get("detail").filter(|d| !d.is_null()) == p.detail.as_ref()
             && e.data.get("work").and_then(Value::as_str) == work
             && e.data.get("covered_by").and_then(Value::as_str) == covered_by
@@ -1074,7 +1074,7 @@ const OWNER_REQUEST: &str = "the owner reads this in the board's inbox; a decisi
 
 /// A subagent that isn't running gets the message when it resumes. A subagent's progress note (an fyi) that goes to
 /// a session other than its parent is told so, since its updates are its parent's; questions, replies and
-/// handoffs go wherever they are addressed with no note (CER-482).
+/// handoffs go wherever they are addressed with no note.
 fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Kind) -> Result<Option<String>> {
     if let Some(To::Agent(m)) = to
         && let Some(agent) = m.agent.as_deref().filter(|a| !live_agent(r, a))
@@ -1313,7 +1313,7 @@ pub fn recently_seen(r: &dyn Reader, now: Ts, m: &Member) -> Result<Vec<Message>
 }
 
 /// What waits for `session`'s members, not yet put in any context: read once for the session and its agents
-/// (`unread`). CER-566: the undelivered index, not every message the session ever got.
+/// (`unread`). The undelivered index, not every message the session ever got.
 pub fn undelivered(r: &dyn Reader, session: &str) -> Result<Vec<Event>> {
     r.events(&EventQuery {
         kinds: vec![ty::MSG_RECEIVED.to_string()],
@@ -1333,7 +1333,7 @@ pub fn unread(r: &dyn Reader, m: &Member, undelivered: &[Event]) -> Result<usize
     Ok(n)
 }
 
-/// `unread` from the session's inbox rollup (`Reader::inbox_counts`, CER-574): a subagent's are those addressed to
+/// `unread` from the session's inbox rollup (`Reader::inbox_counts`): a subagent's are those addressed to
 /// it; the main agent's are those addressed to no agent, plus those to an agent that is no longer live, unless the
 /// session sent them itself (`mine`).
 pub fn unread_of(r: &dyn Reader, m: &Member, inbox: &[(String, bool, i64)]) -> usize {
@@ -1403,7 +1403,7 @@ pub fn for_owner(r: &dyn Reader, now: Ts) -> Result<Vec<Message>> {
     Ok(out)
 }
 
-/// CER-493: loom's own notices to the owner (unreachable sessions, unanswered requests) of the last day: a quiet
+/// Loom's own notices to the owner (unreachable sessions, unanswered requests) of the last day: a quiet
 /// system line, never part of "Needs you", which counts only what a person must answer.
 pub fn system_for_owner(r: &dyn Reader, now: Ts) -> Result<Vec<Message>> {
     let sent = r.events(&EventQuery {

@@ -1,4 +1,4 @@
-//! CER-589: planning from measured flow. Weekly throughput, cycle times and aging work come from the stage rollups
+//! Planning from measured flow. Weekly throughput, cycle times and aging work come from the stage rollups
 //! (`stage_fact`, `stage_change`); "when will N items be done" is a Monte Carlo over the measured daily throughput,
 //! with a warning when the recent work no longer looks like the history it samples. DORA's five come from the same
 //! facts and the release record. Nothing here is typed in; every number links back to the items behind it.
@@ -276,7 +276,7 @@ pub fn flow(r: &dyn Reader, ctx: &Ctx, weeks: u32) -> Result<Flow> {
     Ok(Flow { weeks: out_weeks, cycle, cycle_p50_hours: p50, cycle_p85_hours: p85, aging, forecast, dora, cost })
 }
 
-/// CER-589: cost per outcome, failed attempts included: each item's tokens over its runs started in the window.
+/// Cost per outcome, failed attempts included: each item's tokens over its runs started in the window.
 fn cost(r: &dyn Reader, titles: &BTreeMap<String, String>, since: Ts) -> Result<Vec<ItemCost>> {
     let runs = r.runs(&crate::store::RunQuery {
         started_after: Some(since),
@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(monte_carlo(&[2], 0, 500, 1), Some((0, 0)));
     }
 
-    // CER-589: against a reference simulation written apart from it (another generator, exact sums), the 50th and
+    // Against a reference simulation written apart from it (another generator, exact sums), the 50th and
     // 85th percentile days agree within a day.
     #[test]
     fn the_forecast_matches_a_reference_simulation_within_a_day() {

@@ -1,4 +1,4 @@
-//! CER-632: the link pass's team exchange (`domain::team::shared`), after the room: this laptop's claims, the
+//! The link pass's team exchange (`domain::team::shared`), after the room: this laptop's claims, the
 //! receipts it owes, the receipts and teammates' items it waits on go out; teammates' claims and owners, those
 //! receipts and merge/ship times come back and are applied here. No transaction is open across the call.
 

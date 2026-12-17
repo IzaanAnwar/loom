@@ -1,4 +1,4 @@
-//! Measuring the reviewer (CER-222). loom never runs a reviewer: it hands out the eval sets (escaped code defects
+//! Measuring the reviewer. loom never runs a reviewer: it hands out the eval sets (escaped code defects
 //! with the PR that caused them and their fix; merged PRs with no defect for 30 days), stores a reported run's
 //! scores as `review_eval` evidence, and shows review quality on the progress page from its own facts: review
 //! evidence per PR, findings, escaped defects, reverts and the owner's decisions.

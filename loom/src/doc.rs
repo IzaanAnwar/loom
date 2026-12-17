@@ -1,4 +1,4 @@
-//! CER-351: the documents the board's reader shows (`loom doc open`, `/docs?path=`). A document is a regular file
+//! The documents the board's reader shows (`loom doc open`, `/docs?path=`). A document is a regular file
 //! of a known type whose real path lies under an allowed root: the clones directory, the agents' scratch folder
 //! (`/tmp/claude-<uid>`) and `[doc] roots`. Never a file beside loom's database (the board's token), anything in the
 //! user config directory, a dotfile or anything in `.git`.

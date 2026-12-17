@@ -54,20 +54,20 @@ impl std::ops::AddAssign for Pass {
 
 pub fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
-        // CER-652: Windows names the home folder USERPROFILE.
+        // Windows names the home folder USERPROFILE.
         Some(rest) => PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default())
             .join(rest),
         None => PathBuf::from(p),
     }
 }
 
-/// A path with `/` between its parts, as the globs here are written (CER-652: Windows writes `\`).
+/// A path with `/` between its parts, as the globs here are written (Windows writes `\`).
 fn slashed(p: &Path) -> String {
     let s = p.display().to_string();
     if cfg!(windows) { s.replace('\\', "/") } else { s }
 }
 
-/// CER-655: the account folders `pattern` names (`~/.claude*`): folders in its parent (dot folders included, which
+/// The account folders `pattern` names (`~/.claude*`): folders in its parent (dot folders included, which
 /// `expand_glob` skips) whose name matches and that hold a `projects` folder.
 pub fn account_dirs(pattern: &str) -> Vec<PathBuf> {
     let full = expand_home(pattern);
@@ -85,7 +85,7 @@ pub fn account_dirs(pattern: &str) -> Vec<PathBuf> {
 }
 
 /// The transcript roots and doc globs to read: the configured ones and, per account folder, its projects and
-/// memories (CER-655).
+/// memories.
 fn sources_of(cfg: &crate::config::SearchConfig) -> (Vec<String>, Vec<String>) {
     let norm = |g: &String| if cfg!(windows) { g.replace('\\', "/") } else { g.clone() };
     let mut transcripts: Vec<String> = cfg.transcripts.iter().map(norm).collect();
@@ -566,7 +566,7 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
 mod account_tests {
     use super::*;
 
-    /// CER-655: every Claude account folder's transcripts and memories are read, whichever the config names.
+    /// Every Claude account folder's transcripts and memories are read, whichever the config names.
     #[test]
     fn every_account_folder_is_searched() {
         let home = std::env::temp_dir().join(format!("loom-accounts-{}", std::process::id()));

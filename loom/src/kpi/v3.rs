@@ -1,4 +1,4 @@
-//! The v3 targets re-measured (CER-490): each target's number over the last days, with the SQL that produced it, read
+//! The v3 targets re-measured: each target's number over the last days, with the SQL that produced it, read
 //! on a read-only connection so anyone can re-run the query. Owner prompts are read from the search index (masked
 //! text), never from transcripts directly. A target loom has no source for says so instead of guessing.
 
@@ -27,7 +27,7 @@ pub struct V3 {
     pub since: Ts,
     pub days: u32,
     pub targets: Vec<Target>,
-    /// Board page views over the same days, most viewed first (CER-490).
+    /// Board page views over the same days, most viewed first.
     pub page_views: Vec<(String, u64)>,
 }
 

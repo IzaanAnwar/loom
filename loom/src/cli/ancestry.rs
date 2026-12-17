@@ -56,7 +56,7 @@ pub fn ancestor_commands(stop: Option<u32>) -> Vec<String> {
 }
 
 /// A configured name matches a process's: Linux keeps only the first 15 bytes of a program's name (`comm`), so a
-/// longer name matches its cut (CER-652: the suites ran on Linux for the first time).
+/// longer name matches its cut (the suites ran on Linux for the first time).
 fn same_program(name: &str, comm: &str) -> bool {
     name == comm || (cfg!(target_os = "linux") && comm.len() == 15 && name.starts_with(comm))
 }

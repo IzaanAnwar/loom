@@ -1,4 +1,4 @@
-//! What one owner ask shows wherever it appears (CER-645): the question as a headline with where it comes from on a
+//! What one owner ask shows wherever it appears: the question as a headline with where it comes from on a
 //! line of its own, a real "why it matters", the item it is about, what a merge gate's PR holds (title, files,
 //! review, checks, a summary and screenshots), the owner's earlier answers on the same item, whether its asker is
 //! still there, and the commands that are for agents kept apart from the owner's words. Cheap reads only: no model
@@ -117,7 +117,7 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     context.extend(distinct);
     let topic = topic.trim().trim_end_matches(':').to_string();
     // The sentence that asks; with none, the topic alone names it ("Plan for CER-28: 3 items"), else the first line.
-    // Review N1: the first question is the one the ask leads with; later ones are follow-ups.
+    // The first question is the one the ask leads with; later ones are follow-ups.
     let question = match asking.iter().find(|s| s.ends_with('?')) {
         Some(q) => q.clone(),
         None if !topic.is_empty() => String::new(),
@@ -186,7 +186,7 @@ pub fn linked_item(r: &dyn Reader, prefix: &str, text: &str) -> Result<Option<St
     Ok(None)
 }
 
-/// Review S6: the item an ask with none bound is recorded on, only when its words name exactly one item and it
+/// The item an ask with none bound is recorded on, only when its words name exactly one item and it
 /// exists; a text naming two ("unlike CER-3, CER-4 …") is not guessed at.
 pub fn sole_item(r: &dyn Reader, prefix: &str, text: &str) -> Result<Option<String>> {
     match item_ids(prefix, text).as_slice() {
@@ -258,7 +258,7 @@ pub fn lint(text: &str) -> Vec<String> {
         .map(str::to_string)
         .collect();
     let has = |phrase: &[&str]| words.windows(phrase.len()).any(|w| w.iter().zip(phrase).all(|(a, b)| a == b));
-    // Review S7: whole words only ("promoted items" or "the council's checks" are plain words), and a loom command
+    // Whole words only ("promoted items" or "the council's checks" are plain words), and a loom command
     // only as one (`loom work show`, not "the loom workflow").
     for jargon in [&["promote", "it"][..], &["proof", "matrix"][..]] {
         let said = jargon.join(" ");
@@ -509,7 +509,7 @@ pub fn gate_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<G
         f.pr_title = p.title.clone();
         f.files_changed = p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32));
         if let Some(dm) = &domain {
-            // Final review N1: the paths the gate opened with, as the moot check reads them; today's loom.toml
+            // The paths the gate opened with, as the moot check reads them; today's loom.toml
             // only for a gate from before they were kept.
             let pats = match super::gate::opened_paths(r, &d.id)? {
                 Some(p) => p,
@@ -559,7 +559,7 @@ pub fn gate_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<G
             for e in r.evidence(w)?.iter().filter(|e| e.kind == EvidenceKind::Screenshot && e.ok) {
                 let text = format!("{} {}", e.reference.clone().unwrap_or_default(), e.body_md);
                 for img in images_in(&text) {
-                    // Review N2: a `~/` path is the reader's home; the board loads absolute paths only.
+                    // A `~/` path is the reader's home; the board loads absolute paths only.
                     let img = match img.strip_prefix("~/") {
                         Some(_) => crate::doc::join(std::path::Path::new("/"), &img).to_string_lossy().into_owned(),
                         None => img,
@@ -575,14 +575,14 @@ pub fn gate_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<G
     Ok(Some(f))
 }
 
-/// D-1023: who passed (or dropped) a merge gate that is not the owner's own answer, so it still waits on the owner:
+/// Who passed (or dropped) a merge gate that is not the owner's own answer, so it still waits on the owner:
 /// "agent:main in s1, context owner rule R-1". None for an open gate or one the owner answered.
 pub fn passed_by(r: &dyn Reader, d: &Decision) -> Result<Option<String>> {
     if d.gate_for != Some(GateFor::Merge) || d.state == DecisionState::Open || super::gate::answered_by_owner(d) {
         return Ok(None);
     }
     if d.state == DecisionState::Dropped {
-        // Dropped by loom only because its PR closed: reopened, it is simply open again (third review B2).
+        // Dropped by loom only because its PR closed: reopened, it is simply open again.
         if super::gate::dropped_for_closed_pr(r, &d.id)? {
             return Ok(None);
         }
@@ -633,7 +633,7 @@ mod tests {
         assert!(context.unwrap().ends_with("distinct from D-2 (which layout ships first)"));
     }
 
-    /// Review N1: the first question leads; a later one is a follow-up.
+    /// The first question leads; a later one is a follow-up.
     #[test]
     fn the_headline_is_the_first_question() {
         let (head, _) = headline("", "Ship the CSV export first? If yes, which columns? Reply here.");
@@ -670,7 +670,7 @@ mod tests {
         assert!(lint("Loom decide wait D-4 after this").len() == 1);
     }
 
-    /// Review S7: whole words and real subcommands only; an ask about the council itself is plain.
+    /// Whole words and real subcommands only; an ask about the council itself is plain.
     #[test]
     fn plain_words_that_contain_jargon_pass() {
         for ok in [

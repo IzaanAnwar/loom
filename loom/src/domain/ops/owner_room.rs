@@ -1,4 +1,4 @@
-//! The room opens on the owner's view (CER-316): what needs them, their desk, one status card per item in play and
+//! The room opens on the owner's view: what needs them, their desk, one status card per item in play and
 //! what changed since they last looked. Nothing here is posted by sessions: a status card is derived from the
 //! item's stage, PRs, proof matrix, release and feed; "since you looked" is a cursor the owner moves.
 
@@ -98,7 +98,7 @@ fn motion(r: &dyn Reader, ctx: &Ctx, work: &Work) -> Result<Motion> {
         states: ExecState::ALL.iter().copied().filter(|s| s.is_live()).collect(),
         ..Default::default()
     })?;
-    // CER-848: the live session that claims the item works on it (a handoff moves the claim), and a session's own
+    // The live session that claims the item works on it (a handoff moves the claim), and a session's own
     // run that still names an item another session claims (the sender of a handoff) does not.
     let claimed_by = r.claim(ClaimKind::Work, &work.id)?.map(|c| c.session_id);
     let mut working = Vec::new();
@@ -159,7 +159,7 @@ pub fn status_of(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemStatus> {
 }
 
 /// The items the overview reads facts for, at most `CANDIDATES_MAX`: those with a live run first, then the ones
-/// whose stage moved last (review S5: every item on Now was read before twelve were kept).
+/// whose stage moved last (every item on Now was read before twelve were kept).
 fn candidates(mut works: Vec<Work>, live: &BTreeSet<String>) -> Vec<Work> {
     let moved = |w: &Work| w.stage_since.or(w.state_since).unwrap_or(w.created_at);
     works.sort_by(|a, b| live.contains(&b.id).cmp(&live.contains(&a.id)).then(moved(b).cmp(&moved(a))));
@@ -267,7 +267,7 @@ mod tests {
         w
     }
 
-    // CER-316 review S5: the overview reads the facts of a bounded set of items, the live and the latest first.
+    // The overview reads the facts of a bounded set of items, the live and the latest first.
     #[test]
     fn the_items_in_play_are_chosen_from_a_bounded_set() {
         let works: Vec<Work> = (1..=60).map(|n| work(n, n as i64)).collect();

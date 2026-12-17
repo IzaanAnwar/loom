@@ -36,7 +36,7 @@ pub enum RunCmd {
         run: String,
     },
     /// Print a resume brief and start a child run that continues this one.
-    /// Resume a run, or with --all every resumable one (CER-488): each run that stopped unfinished whose worktree
+    /// Resume a run, or with --all every resumable one: each run that stopped unfinished whose worktree
     /// exists with a clean git status; the rest are listed with why.
     Resume {
         #[arg(required_unless_present = "all")]
@@ -331,7 +331,7 @@ fn a_startup_failure_reruns_the_whole_workflow() {
     assert_eq!(calls[1], ["run", "rerun", "42", "--repo", "acme/project"]);
 }
 
-/// CER-753: a workflow outside pull_request CI reruns only once the owner is proven; a refused proof reruns nothing.
+/// A workflow outside pull_request CI reruns only once the owner is proven; a refused proof reruns nothing.
 #[cfg(test)]
 #[test]
 fn a_rerun_outside_pr_ci_needs_the_owners_proof() {
@@ -354,7 +354,7 @@ fn dirty(dir: &std::path::Path) -> Option<bool> {
     out.status.success().then_some(!out.stdout.is_empty())
 }
 
-/// Review S2: where the run really worked. A subagent run's recorded cwd is its parent session's; its worktree is
+/// Where the run really worked. A subagent run's recorded cwd is its parent session's; its worktree is
 /// the one it added, else the checkout of its branch, else the recorded cwd.
 fn run_worktree(app: &mut App, r: &crate::domain::model::Run) -> Result<Option<String>> {
     let q = crate::store::EventQuery {

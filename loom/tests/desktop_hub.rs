@@ -96,7 +96,7 @@ fn the_old_cards_endpoint_keeps_its_shape() {
     assert!(old["cards"].is_array(), "the commitment board's shape: {old}");
     let items = HttpTransport::new(&url, &token).shared_items().unwrap();
     assert_eq!(items.iter().map(|item| item.title.as_str()).collect::<Vec<_>>(), ["Release notes"]);
-    // CER-769: the new item dialog offers the hub's people as assignees.
+    // The new item dialog offers the hub's people as assignees.
     let people = HttpTransport::new(&url, &token).teammates().unwrap();
     assert_eq!(people.iter().map(|person| person.id.as_str()).collect::<Vec<_>>(), ["alex"]);
     let _ = std::fs::remove_dir_all(dir);
@@ -408,7 +408,7 @@ fn the_live_feed_keeps_the_board_and_only_wakes_the_room() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// CER-789: the desktop's item panel edits, comments on and archives a shared item through the laptop's token; a
+/// The desktop's item panel edits, comments on and archives a shared item through the laptop's token; a
 /// stranger's request is refused.
 #[test]
 fn a_laptop_edits_comments_on_and_archives_a_shared_item() {
@@ -437,7 +437,7 @@ fn a_laptop_edits_comments_on_and_archives_a_shared_item() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// CER-773: the desktop's Insights page reads the hub's team insights and weekly charts, both from the hub's facts;
+/// The desktop's Insights page reads the hub's team insights and weekly charts, both from the hub's facts;
 /// an empty hub says so with zeroes, never invented numbers.
 #[test]
 fn the_desktop_reads_the_hub_team_insights() {

@@ -287,7 +287,7 @@ pub fn matches_pattern(cmd: &[String], pattern: &str) -> bool {
     let Some((prog, args)) = split_program(cmd) else { return false };
     let mut parts = pattern.split_whitespace();
     let Some(head) = parts.next() else { return false };
-    // Both sides by basename, as `split_program` gives the command's (review S6: `./mvnw` patterns).
+    // Both sides by basename, as `split_program` gives the command's (`./mvnw` patterns).
     if prog != basename(head) {
         return false;
     }
@@ -336,7 +336,7 @@ pub fn lock_wrapped(cmd: &[String]) -> Option<(&str, &[String])> {
 }
 
 /// For any `loom … -- <cmd>…` (`secret exec NAME --`, `lock run … --`, and whatever wrapper comes next): the command
-/// after the first `--`, which every guard inspects as if it were typed on its own (CER-481 review B2).
+/// after the first `--`, which every guard inspects as if it were typed on its own.
 pub fn loom_wrapped(cmd: &[String]) -> Option<&[String]> {
     let (prog, args) = split_program(cmd)?;
     if prog != "loom" {
@@ -368,7 +368,7 @@ pub fn git_sub(cmd: &[String]) -> Option<(&str, &[String])> {
 /// `--flag=value` or a short flag with its value attached, as gh's command finder reads them.
 const GH_BOOL_FLAGS: &[&str] = &["-h", "--help", "--version"];
 
-/// A `gh <group> <sub>` invocation's subcommand and its arguments. CER-629: flags such as `-R/--repo` may stand
+/// A `gh <group> <sub>` invocation's subcommand and its arguments. Flags such as `-R/--repo` may stand
 /// before the group or the subcommand (`gh pr -R owner/repo comment 7`); those lead the returned arguments.
 pub fn gh_sub<'a>(cmd: &'a [String], group: &str) -> Option<(&'a str, Vec<String>)> {
     let (prog, args) = split_program(cmd)?;

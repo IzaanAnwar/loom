@@ -1,4 +1,4 @@
-//! The owner's desk (CER-316): a private thread between the owner and each session, plus "everyone" (the owner's
+//! The owner's desk: a private thread between the owner and each session, plus "everyone" (the owner's
 //! words to every session). A thread is a read over the room's messages, never a store of its own: the owner's
 //! messages to one session or to all, and what a session writes to the owner (`loom desk say`, or a reply to the
 //! owner). The owner's unread count per thread is the room's read cursor for `desk:<thread>`.
@@ -252,7 +252,7 @@ pub fn parse(r: &dyn Reader, ctx: &Ctx, spec: &str) -> Result<String> {
 pub fn stream(r: &dyn Reader, ctx: &Ctx, spec: &str, before: Option<i64>) -> Result<Page> {
     let desk = parse(r, ctx, spec)?;
     let page = settings::count(r, ctx.cfg, "room.page")?.clamp(1, 500) as usize;
-    // Paged by seq over the whole log, not the room window, so older pages are there (review S6); each message is
+    // Paged by seq over the whole log, not the room window, so older pages are there; each message is
     // classified on its own.
     let mut memo = Memo::default();
     let mut mine: Vec<Event> = Vec::new();
@@ -281,7 +281,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, spec: &str, before: Option<i64>) -> Res
         }
     }
     // A full page continues before its oldest message; a scan that stopped at its cap before the log's start
-    // continues where it stopped, even with nothing found yet, so older history stays reachable (review r2 S6).
+    // continues where it stopped, even with nothing found yet, so older history stays reachable.
     let more = if mine.len() > page { Some(mine[page - 1].seq) } else { (!dry).then_some(cursor).flatten() };
     mine.truncate(page);
     mine.reverse();
@@ -349,7 +349,7 @@ const PARENTS_MAX: usize = 32;
 pub const UNRESOLVED: &str = "?";
 
 /// The desk thread a message is in, read on its own however old it is: a reply follows its parents, so one to a
-/// private message is private too (review S2: a recent-ids set leaked older desk messages into All).
+/// private message is private too (a recent-ids set leaked older desk messages into All).
 pub fn classify(r: &dyn Reader, cfg: &Config, e: &Event, memo: &mut Memo) -> Result<Option<String>> {
     classify_with(&cfg.me.id, e, memo, &mut |seq| r.event(seq))
 }
@@ -375,7 +375,7 @@ pub fn classify_with(
         }
         let Some(parent) = str_of(cur, "reply_to").map(str::to_string) else { break };
         // An ancestry that can't be read to its end (a parent missing or not a message, a cycle, a chain deeper
-        // than the walk) fails closed: private, never public (review r2 S2).
+        // than the walk) fails closed: private, never public.
         let unresolved = |known: &mut BTreeMap<String, String>| known.insert(parent.clone(), UNRESOLVED.to_string());
         let Some(seq) = parent.strip_prefix("M-").and_then(|n| n.parse::<i64>().ok()) else {
             unresolved(&mut known);
@@ -411,7 +411,7 @@ pub fn classify_with(
 }
 
 /// Whether the caller may read a message on desk thread `desk` (`None`: not private). The owner reads every thread,
-/// a session its own and Everyone, and nobody one whose ancestry is unresolved (review r3 S7).
+/// a session its own and Everyone, and nobody one whose ancestry is unresolved.
 pub fn visible(ctx: &Ctx, desk: Option<&str>) -> bool {
     visible_to(ctx.actor.kind == ActorKind::Agent, ctx.session_id.as_deref(), desk)
 }

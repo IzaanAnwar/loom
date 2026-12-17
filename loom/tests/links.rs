@@ -1,4 +1,4 @@
-//! CER-239: a PR links the items its title or body name over the one its branch names, a wrong link can be
+//! A PR links the items its title or body name over the one its branch names, a wrong link can be
 //! removed for good (`work unlink`), and the item's stage drops back to what its other facts give.
 
 mod common;
@@ -236,7 +236,7 @@ fn proposed(env: &mut Env, work: &str) -> Vec<String> {
     env.db.read(|r| loom::gh::sync::proposed_links(r, Some(work))).unwrap().into_iter().map(|l| l.url).collect()
 }
 
-/// CER-275: a teammate's PR naming an item by number (their branch `cer-5-…`, their body's `Work: CER-19`) is
+/// A teammate's PR naming an item by number (their branch `cer-5-…`, their body's `Work: CER-19`) is
 /// proposed, not linked, unless they are on the item; an earlier auto link of that kind comes off, and `work unlink`
 /// keeps a pair unlinked.
 #[test]
@@ -313,7 +313,7 @@ fn a_teammates_pr_naming_an_item_by_number_is_proposed_not_linked() {
     assert_eq!(links(&mut env, &url(ENG, 27)), std::slice::from_ref(&unrelated), "a link by hand stays");
     assert!(links(&mut env, &url(ENG, 31)).is_empty() && proposed(&mut env, &unrelated).is_empty());
 
-    // The sync's own takedown is no unlink (review F6): once Ana is on the item, her demoted PR links again.
+    // The sync's own takedown is no unlink: once Ana is on the item, her demoted PR links again.
     let later = eng_work(&mut env, "An item Ana joins later");
     let mut row = env.db.read(|r| r.pr(&url(ENG, 28))).unwrap().unwrap();
     (row.url, row.number, row.work_id, row.also_work) = (url(ENG, 32), 32, Some(later.clone()), vec![]);
@@ -333,7 +333,7 @@ fn a_teammates_pr_naming_an_item_by_number_is_proposed_not_linked() {
     assert!(links(&mut env, &url(ENG, 31)).is_empty(), "the dismissed pair stays unlinked");
 }
 
-/// CER-170: a QA deploy counts for every item a PR links, also one linked after the deploy was recorded (CER-147
+/// A QA deploy counts for every item a PR links, also one linked after the deploy was recorded (CER-147
 /// and CER-140 joined CER-146's PRs a day after their QA deploy and said "no QA deploy yet").
 #[test]
 fn an_item_linked_after_the_qa_deploy_shares_it() {

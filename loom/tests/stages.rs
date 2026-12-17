@@ -1,4 +1,4 @@
-//! CER-196: an item's stage follows what really happened to it, moves back when reality does, rolls up to its
+//! An item's stage follows what really happened to it, moves back when reality does, rolls up to its
 //! epic, and every surface reads it from complete queries.
 
 mod common;
@@ -239,7 +239,7 @@ fn workflow_only_merges_can_be_verified_without_a_qa_deploy() {
     }
 }
 
-/// CER-742: an item with an app PR and a prod-only infra PR (infra has a QA environment, but this change only goes
+/// An item with an app PR and a prod-only infra PR (infra has a QA environment, but this change only goes
 /// to prod). The infra merge never reaches QA; once the release that took it to prod passed its prod checks it no
 /// longer blocks QA verification, and the matrix says where it is.
 #[test]
@@ -288,7 +288,7 @@ fn a_prod_only_merge_past_its_prod_checks_lets_qa_be_verified() {
     assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
 }
 
-/// CER-742: a checked release that lists no PRs (recorded before ranges did) may still say what shipped, but it
+/// A checked release that lists no PRs (recorded before ranges did) may still say what shipped, but it
 /// never takes a merge past QA: only a release whose range lists the PR does.
 #[test]
 fn a_checked_release_without_a_pr_list_takes_no_merge_past_qa() {
@@ -383,7 +383,7 @@ fn in_prod_without_qa_verification_stays_in_review_and_says_so() {
     assert!(card(&mut env, &w).unverified);
 }
 
-/// D-642 (CER-493): an item whose release reached prod and passed its prod checks is done, even with no QA proof;
+/// An item whose release reached prod and passed its prod checks is done, even with no QA proof;
 /// the card still says it has none.
 #[test]
 fn a_release_that_passed_its_prod_checks_closes_its_items_with_a_no_qa_proof_mark() {
@@ -399,7 +399,7 @@ fn a_release_that_passed_its_prod_checks_closes_its_items_with_a_no_qa_proof_mar
     assert!(card(&mut env, &w).unverified, "it still says it has no QA proof");
 }
 
-/// CER-494 (Hoshi): prod-only infra PRs that shipped in two releases, both of which passed their prod checks, with
+/// Prod-only infra PRs that shipped in two releases, both of which passed their prod checks, with
 /// the dev proof on a sibling PR that never ships, reach Done under D-642 with no qa_verified evidence; an agent that
 /// tries to move such an item to Done is pointed at that path.
 #[test]
@@ -430,7 +430,7 @@ fn prod_only_prs_in_verified_releases_reach_done_without_qa_evidence() {
     assert!(card(&mut env, &w).unverified, "it says it has no QA proof");
 }
 
-/// Review S5: the items of a release merged into another reach Done when the one it went into passes its checks.
+/// The items of a release merged into another reach Done when the one it went into passes its checks.
 #[test]
 fn a_merged_releases_items_follow_the_release_it_went_into() {
     let mut env = Env::new("stages-rel-merged");
@@ -451,7 +451,7 @@ fn a_merged_releases_items_follow_the_release_it_went_into() {
     assert_eq!(stage(&mut env, &w), (Stage::InProd, WorkState::Done));
 }
 
-/// CER-506: a release whose own prod checks were never recorded counts as checked once a later release of the same
+/// A release whose own prod checks were never recorded counts as checked once a later release of the same
 /// service and tag family passes its checks: those ran against prod with its code still running. Another family's
 /// checks do not count.
 #[test]
@@ -723,7 +723,7 @@ fn a_merge_synced_after_the_release_that_carries_it_is_in_prod() {
     assert_eq!(stage(&mut env, &listed).0, Stage::InProd);
 }
 
-/// Review S1: an old two-service release with no PR list on its record keeps the merged-at reading for every item
+/// An old two-service release with no PR list on its record keeps the merged-at reading for every item
 /// after a one-service re-record amends it with that service's PR list; verifying it re-stages nothing back.
 #[test]
 fn an_amendment_s_pr_list_does_not_override_an_old_release() {
@@ -817,7 +817,7 @@ fn staleness_counts_acts_not_sync() {
     let _ = env.db.read(|r| r.works(&WorkQuery::default())).unwrap();
 }
 
-/// Persona audit 2026-11-07: CER-179 stayed blocked by CER-174 after CER-174 reached prod, because the
+/// CER-179 stayed blocked by CER-174 after CER-174 reached prod, because the
 /// blocker's coarse state (in review until QA verification) was read instead of its stage.
 #[test]
 fn a_blocker_in_prod_frees_what_waits_on_it() {
@@ -839,7 +839,7 @@ fn a_blocker_in_prod_frees_what_waits_on_it() {
     assert!(!line.contains("in_review"), "{line}");
 }
 
-/// Persona audit 2026-11-07: CER-150 shipped, yet showed building because its child CER-156 was still planned.
+/// CER-150 shipped, yet showed building because its child CER-156 was still planned.
 #[test]
 fn a_shipped_parent_is_not_held_back_by_a_child_nobody_started() {
     let mut env = Env::new("stages-parent-shipped");
@@ -877,7 +877,7 @@ fn a_shipped_parent_is_not_held_back_by_a_child_nobody_started() {
     assert_eq!((progress.parts, progress.children), (parts, 1));
 }
 
-/// Persona audit 2026-11-07: CER-201 showed building while its handoff said it was paused.
+/// CER-201 showed building while its handoff said it was paused.
 #[test]
 fn a_paused_item_says_paused_until_a_run_picks_it_up() {
     let mut env = Env::new("stages-paused");
@@ -910,7 +910,7 @@ fn next_line(env: &mut Env, id: &str) -> String {
         .unwrap()
 }
 
-/// Persona audit 2026-11-07: an agent read the brief and still had to work out what moves its item.
+/// An agent read the brief and still had to work out what moves its item.
 #[test]
 fn every_item_names_its_next_step_and_who_owns_it() {
     let mut env = Env::new("stages-next");
@@ -953,7 +953,7 @@ fn every_item_names_its_next_step_and_who_owns_it() {
     assert!(b.text.contains(&format!("waits on {}: Approve the copy (owner)", d.id)), "{}", b.text);
 }
 
-/// Persona audit 2026-11-07: "shipped" read 85 on the Overview, 65 on Progress and 45 on Insights, and each
+/// "shipped" read 85 on the Overview, 65 on Progress and 45 on Insights, and each
 /// merge showed twice under Moved. One definition (`kpi::metrics`) for one window now.
 #[test]
 fn overview_progress_insights_and_today_count_alike() {
@@ -992,7 +992,7 @@ fn overview_progress_insights_and_today_count_alike() {
     );
 }
 
-/// Persona audit 2026-11-07: Team credited every agent PR to the owner and Agents showed "Main agent" four times.
+/// Team credited every agent PR to the owner and Agents showed "Main agent" four times.
 #[test]
 fn team_and_agents_are_session_first() {
     let mut env = Env::new("stages-team");
@@ -1024,7 +1024,7 @@ fn team_and_agents_are_session_first() {
     assert_eq!(on.summary.as_deref(), Some("Tests green. Next: open the PR."));
 }
 
-/// Persona audit 2026-11-07: interrupted-run alarms stayed on items already in prod.
+/// Interrupted-run alarms stayed on items already in prod.
 #[test]
 fn an_interrupted_run_on_a_shipped_item_raises_no_alarm() {
     let mut env = Env::new("stages-moot");
@@ -1046,7 +1046,7 @@ fn an_interrupted_run_on_a_shipped_item_raises_no_alarm() {
     assert!(!listed(&mut env), "its item is in prod");
 }
 
-/// CER-493: the truth check sets an item whose stored stage fell behind its facts (a missed edge) to the facts,
+/// The truth check sets an item whose stored stage fell behind its facts (a missed edge) to the facts,
 /// leaves an owner's overriding move alone, releases claims of ended sessions and marks a quiet item stale.
 #[test]
 fn the_truth_check_keeps_the_board_true_by_itself() {
@@ -1082,7 +1082,7 @@ fn the_truth_check_keeps_the_board_true_by_itself() {
     assert!(later.line().unwrap().contains("quiet 3+ days"), "{:?}", later.line());
 }
 
-/// CER-645, review S5: a quiet session's claims go after two days, said as quiet, not ended, unless it still waits
+/// A quiet session's claims go after two days, said as quiet, not ended, unless it still waits
 /// on something (an open question it asked); after a week they go whatever it waits on.
 #[test]
 fn a_quiet_sessions_claims_go_after_two_days_unless_it_waits_on_the_owner() {
@@ -1127,7 +1127,7 @@ fn a_quiet_sessions_claims_go_after_two_days_unless_it_waits_on_the_owner() {
     assert!(!claimed(&mut env, &a), "a week quiet: it goes whatever it waits on");
 }
 
-/// CER-645: no fake "Building": an item building with nothing running and no fact for two days reads as paused.
+/// No fake "Building": an item building with nothing running and no fact for two days reads as paused.
 #[test]
 fn a_building_item_quiet_for_two_days_reads_paused() {
     let mut env = Env::new("stages-quiet-building");
@@ -1168,7 +1168,7 @@ fn recorded(env: &mut Env, who: &loom::cli::app::Caller, source: Source, id: &st
     });
 }
 
-/// CER-506: 12 hours after a release with no prod checks, which no later checked release covers, the truth check
+/// 12 hours after a release with no prod checks, which no later checked release covers, the truth check
 /// tells the room once: the session that recorded it, or everyone for one the sync detected. It names the items that
 /// wait and the command; it opens no decision; the release is marked on the board.
 #[test]
@@ -1237,7 +1237,7 @@ fn missing_prod_checks_are_told_to_the_room_once() {
     );
 }
 
-/// CER-503: the progress row replaced the hill chart. Each open epic reads as its percent and parts live, its
+/// The progress row replaced the hill chart. Each open epic reads as its percent and parts live, its
 /// date (the approved plan's forecast, else who owes the plan) and one status: on track, at risk with its
 /// reason (blocked from outside, no movement for days), not started, done this week. At risk first, then by date,
 /// not started last.
@@ -1299,7 +1299,7 @@ fn an_epics_row_says_how_much_is_live_when_and_whether_it_is_at_risk() {
     assert!(later.reasons.iter().any(|r| r.starts_with("no movement for ")), "{later:?}");
 }
 
-/// CER-493: an item's page carries its commits across repos with who made them, its files, mistakes and freshness.
+/// An item's page carries its commits across repos with who made them, its files, mistakes and freshness.
 #[test]
 fn an_items_full_page_carries_its_commits_files_and_mistakes() {
     let mut env = Env::new("stages-item-facts");
@@ -1357,7 +1357,7 @@ fn review_stale_mark_survives_the_next_sweep() {
     assert!(second.stale.contains_key(&w), "10 minutes later nothing happened, still stale: {:?}", second.stale);
 }
 
-/// Review S4: the sweep keeps the claims of a session paused on a usage limit (it comes back), and releases those of
+/// The sweep keeps the claims of a session paused on a usage limit (it comes back), and releases those of
 /// a session that truly ended.
 #[test]
 fn a_paused_sessions_claims_survive_the_sweep() {
@@ -1377,7 +1377,7 @@ fn a_paused_sessions_claims_survive_the_sweep() {
     assert!(!claims.iter().any(|c| c.target == w), "{claims:?}");
 }
 
-/// Review S7: the item page names the session that made a commit the sync also saw (not just the login), the fact
+/// The item page names the session that made a commit the sync also saw (not just the login), the fact
 /// that set its stage, its CI per head, the releases that carried it with their prod checks, and "no QA proof".
 #[test]
 fn an_items_page_says_who_committed_what_set_its_stage_and_how_it_shipped() {
@@ -1421,7 +1421,7 @@ fn an_items_page_says_who_committed_what_set_its_stage_and_how_it_shipped() {
     assert!(f.no_qa_proof);
 }
 
-/// CER-503: one epic, one progress number. CER-426 showed "6 of 8 done", "8 of 21 shipped", "43 of 100" and "86% of the
+/// One epic, one progress number. CER-426 showed "6 of 8 done", "8 of 21 shipped", "43 of 100" and "86% of the
 /// way up" at once. Its parts (each child, and its own work once it has a PR) live in prod are the one measure: the
 /// item page, the roadmap, the progress rows, Home, `today`, the plan report and the Jira card all say the same,
 /// and a note about the plan's own records never makes the status Red.
@@ -1554,7 +1554,7 @@ fn red_ci_on_the_head_wins_over_verified_and_the_verification_names_its_run() {
     assert!(!red.matrix.as_ref().unwrap().ready);
 }
 
-/// CER-503: a Jira card a manager can read. Where the work is comes first in plain words ("Partly live: 1 of 2
+/// A Jira card a manager can read. Where the work is comes first in plain words ("Partly live: 1 of 2
 /// parts", never "Stage: in prod" or "Released in REL-1"), then the date or who owes the plan for an item with parts,
 /// the risk in business words, who is on it; PR links and release ids sit under "For engineers". A partly live epic
 /// is in progress, a live one done.
@@ -1613,7 +1613,7 @@ fn a_jira_card_reads_for_a_manager_and_sits_in_the_right_column() {
     assert!(!live.block.iter().any(|l| l.starts_with("No date")), "a live card needs no date");
 }
 
-/// CER-511 F (the shape of a single item in a PR, no parts, no plan): its card reads for a manager. No "0 of 1 part"
+/// Its card reads for a manager. No "0 of 1 part"
 /// progress, no date line, no commands; people as people; and a human section from the item's outcome, context and
 /// proof, without its evidence notes.
 #[test]
@@ -1668,7 +1668,7 @@ fn a_single_item_in_a_pr_has_a_card_a_person_can_read() {
 
 // ---- review CER-503 repros ----
 
-/// R1, revised by CER-511 G: an epic whose own work went live last week with a follow-up nobody started reads the same
+/// An epic whose own work went live last week with a follow-up nobody started reads the same
 /// everywhere: live, Done on the Jira card, and finished in the progress rows (the follow-up is later work, as in
 /// `stage::rollup`).
 #[test]
@@ -1701,9 +1701,9 @@ fn review_partly_live_epic_from_last_week_is_missing_from_rows() {
     assert!(!rows.iter().any(|r| r.work.id == epic), "a finished epic leaves the progress rows");
 }
 
-/// CER-511 G (the shape of a shipped epic with a follow-up nobody started): its parts leave the follow-up out, as the
+/// Its parts leave the follow-up out, as the
 /// stage rollup does, so the card, the parts and the stage agree: live, Done. A parent still being built keeps its
-/// planned child as a part, but with nobody working on it the card is To Do (CER-547); a QA-verified epic with an
+/// planned child as a part, but with nobody working on it the card is To Do; a QA-verified epic with an
 /// unstarted follow-up maps to the QA-verified status.
 #[test]
 fn a_shipped_epic_does_not_count_a_follow_up_nobody_started() {
@@ -1769,7 +1769,7 @@ fn a_shipped_epic_does_not_count_a_follow_up_nobody_started() {
     assert_eq!((stage, status.as_deref()), (Stage::QaVerified, Some("Release Ready")));
 }
 
-/// R2: a plan whose likely date misses its deadline reads Red in the report, while the progress row printed in the
+/// A plan whose likely date misses its deadline reads Red in the report, while the progress row printed in the
 /// same report (and on Home, today, the Jira card) says "on track".
 #[test]
 fn review_report_red_but_row_on_track() {
@@ -1809,7 +1809,7 @@ fn review_report_red_but_row_on_track() {
     );
 }
 
-/// R3: a QA verification whose revision (unchecked for qa_verified) has a multi-byte character near byte 7 panics
+/// A QA verification whose revision (unchecked for qa_verified) has a multi-byte character near byte 7 panics
 /// the matrix (work show, the item page, next step).
 #[test]
 fn review_verified_by_non_ascii_revision_panics() {
@@ -1841,7 +1841,7 @@ fn review_verified_by_non_ascii_revision_panics() {
     eprintln!("{:?}", d.next);
 }
 
-/// R4: an epic being built on its own (a builder run on it, no PR yet) with its parts planned rolls up to Building,
+/// An epic being built on its own (a builder run on it, no PR yet) with its parts planned rolls up to Building,
 /// but its Jira card goes to To Do and its row says "not started".
 #[test]
 fn review_epic_building_without_pr_reads_planned() {

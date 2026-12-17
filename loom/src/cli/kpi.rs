@@ -1,4 +1,4 @@
-//! WI-4: KPIs. Grouping by person is refused.
+//! KPIs. Grouping by person is refused.
 
 use clap::Args;
 
@@ -8,7 +8,7 @@ use crate::kpi::{self, KpiBy, KpiReport};
 
 #[derive(Debug, Args)]
 pub struct KpiArgs {
-    /// `v3`: the v3 targets re-measured over --days, each with its source query (CER-490).
+    /// `v3`: the v3 targets re-measured over --days, each with its source query.
     #[arg(value_parser = ["v3"])]
     pub what: Option<String>,
     #[arg(long, default_value_t = 7)]

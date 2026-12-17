@@ -14,7 +14,7 @@ use crate::store::DecisionQuery;
 const POLL: Duration = Duration::from_millis(250);
 const HEARTBEAT: Duration = Duration::from_secs(60);
 
-/// What a decision or task shows the owner beyond its words (CER-316).
+/// What a decision or task shows the owner beyond its words.
 #[derive(Debug, clap::Args)]
 pub struct ShownArgs {
     /// A task's value the owner copies, `NAME=VALUE`, once per field in order (a DNS record's name, type and
@@ -106,7 +106,7 @@ pub enum DecideCmd {
         /// What the check saw ("dig returns the new TXT value").
         note: String,
     },
-    /// Show another session's open question to the owner in this session instead of asking a copy (CER-561): you
+    /// Show another session's open question to the owner in this session instead of asking a copy: you
     /// join it, and the owner's answer here (AskUserQuestion with its words and options, printed here) answers it.
     Present {
         id: String,
@@ -148,7 +148,7 @@ pub enum DecideCmd {
         #[arg(long = "from")]
         twin: Option<String>,
     },
-    /// CER-588: who may act on an answer, and what it lets them do (the owner's). A relay citing it is checked
+    /// Who may act on an answer, and what it lets them do (the owner's). A relay citing it is checked
     /// against this scope by `decide answer --relayed`; `decide scope D-n` alone shows it.
     Scope {
         id: String,
@@ -164,7 +164,7 @@ pub enum DecideCmd {
         #[arg(long, conflicts_with = "may")]
         pr_review: Option<String>,
     },
-    /// CER-588: kinds of approval the owner gave every time, at least --min times: candidates for a standing rule.
+    /// Kinds of approval the owner gave every time, at least --min times: candidates for a standing rule.
     Suggest {
         #[arg(long, default_value_t = 5)]
         min: usize,
@@ -215,7 +215,7 @@ pub enum DecideCmd {
     },
 }
 
-/// CER-745 review S6: the owner's own terminal answer to a gate asks their proof with loom's words for that gate, so
+/// The owner's own terminal answer to a gate asks their proof with loom's words for that gate, so
 /// a command another program typed into a terminal shows what it would pass.
 fn owner_gate_words(app: &mut App, id: &str, verb: &str) -> Result<()> {
     let words = app.read(|r, ctx| {
@@ -237,7 +237,7 @@ fn one(d: Decision) -> Result<Out> {
 }
 
 /// A `--body-file`'s text into the parts. A decision's file may carry labelled sections (`question::parse_sections`);
-/// a file without them, and a task's file, is the ask, with the same arity as without it (CER-308): with
+/// a file without them, and a task's file, is the ask, with the same arity as without it: with
 /// <WHAT> <UNBLOCKS> the file is the ask, with <WHAT> <ASK> <UNBLOCKS> it follows the ask.
 fn body_into(parts: &mut question::Parts, body: &str, kind: DecisionKind) {
     if kind != DecisionKind::Task {
@@ -397,7 +397,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             }
             (Some(answer), None) => {
                 let how = decide::How { relayed, context, head: None };
-                // CER-745: an agent's yes to a gate asks the owner's proof, showing loom's own words for the act.
+                // An agent's yes to a gate asks the owner's proof, showing loom's own words for the act.
                 let ask = app.read(|r, ctx| {
                     let d = crate::domain::ops::need_decision(r, &id)?;
                     match proven::needed(ctx, &d, &answer, &how) {

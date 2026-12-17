@@ -46,12 +46,12 @@ pub struct Need {
     /// The domain whose paths it is for; none for an area or risk gate.
     pub domain: Option<String>,
     /// That domain's path patterns when the gate opened: kept with the gate, so it is judged moot by the PR's files
-    /// against these, never because loom.toml changed later (re-review NEW-S2).
+    /// against these, never because loom.toml changed later.
     pub paths: Vec<String>,
 }
 
 /// `changed` is the PR's file count; when `files` is shorter (GitHub lists 100), every domain is gated,
-/// because the unseen files could be in any of them. So is every domain when `renamed` (final review S2): the list
+/// because the unseen files could be in any of them. So is every domain when `renamed`: the list
 /// has a renamed or copied file whose source path it doesn't give.
 pub fn merge_needs(
     cfg: &Config,
@@ -107,7 +107,7 @@ pub fn merge_needs(
 }
 
 /// A path gate opened with `paths` still holds for this list of the PR's files: one of them matches, or the list
-/// is cut short (`changed` is more than it holds) or has a renamed or copied file (`renamed`, final review S2), so
+/// is cut short (`changed` is more than it holds) or has a renamed or copied file (`renamed`), so
 /// an unseen path could.
 pub fn still_touches(paths: &[String], files: &[String], changed: Option<u32>, renamed: bool) -> bool {
     renamed

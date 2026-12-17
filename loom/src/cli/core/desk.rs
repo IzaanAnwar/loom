@@ -1,4 +1,4 @@
-//! `loom desk`: a session's private line to the owner (CER-316). The owner answers from the board's Room, and
+//! `loom desk`: a session's private line to the owner. The owner answers from the board's Room, and
 //! that answer reaches the session as the owner's, through the room's inbox and the wake path.
 
 use clap::Subcommand;

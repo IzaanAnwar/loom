@@ -63,7 +63,7 @@ fn table(items: &[PlanItem]) -> String {
 
 /// The plan as the owner will see it: owners proposed for unassigned items written in (the owner approves them with
 /// the plan, each with its why), and the planning report of that plan. A plan's `accepted` findings count only when
-/// the owner proposes it: an agent writing `accepted` into a plan accepts nothing (review S9).
+/// the owner proposes it: an agent writing `accepted` into a plan accepts nothing.
 pub fn planned(r: &dyn Reader, ctx: &Ctx, parent_id: &str, plan: &PlanFile) -> Result<(PlanFile, Report)> {
     let facts = super::plan_facts::facts(r, ctx.cfg, parent_id, plan, ctx.now)?;
     let proposed = planning::report_with(plan, &facts, ctx.is_human());
@@ -201,7 +201,7 @@ pub fn waits_on_owner(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) ->
     })
 }
 
-/// CER-637: plan approvals an agent answered relaying the owner that still wait on the owner's own Approve and
+/// Plan approvals an agent answered relaying the owner that still wait on the owner's own Approve and
 /// create (`waits_on_owner`, not open): Needs you keeps them, so the relayed answer never hides the owner's button.
 pub fn relayed(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
     let q = DecisionQuery {
@@ -211,7 +211,7 @@ pub fn relayed(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> {
     };
     let mut out = Vec::new();
     for d in r.decisions(&q)? {
-        // Cheap checks first (Needs you reads this on every load, CER-572): an Approve not given by the owner
+        // Cheap checks first (Needs you reads this on every load): an Approve not given by the owner
         // themselves, on a stored plan.
         if !d.answer.as_deref().is_some_and(approves) || super::gate::answered_by_owner(&d) {
             continue;
@@ -238,12 +238,12 @@ pub fn is_relayed(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
 }
 
 /// The board's "Approve and create": answers the proposal Approve and creates its children, in one transaction. A
-/// proposal an agent answered relaying the owner gets the owner's own answer in its place (CER-611).
+/// proposal an agent answered relaying the owner gets the owner's own answer in its place.
 pub fn approve(tx: &mut dyn Tx, ctx: &Ctx, parent_id: &str, decision_id: &str) -> Result<Decomposition> {
     approve_with(tx, ctx, parent_id, decision_id, &decide::How::default())
 }
 
-/// `approve`, saying where the owner approved it (CER-728: the owner's own prompt).
+/// `approve`, saying where the owner approved it (the owner's own prompt).
 pub fn approve_with(
     tx: &mut dyn Tx,
     ctx: &Ctx,
@@ -266,7 +266,7 @@ pub fn approve_with(
     work::decompose(tx, ctx, parent_id, None, Some(decision_id))
 }
 
-/// CER-489: an approved plan as it stands now: its items matched to the children it created, phases with their
+/// An approved plan as it stands now: its items matched to the children it created, phases with their
 /// checkpoints and where each stands, the forecast re-run on what is left against the baseline the owner approved,
 /// and the findings that hold today (a new overlap, a person now overloaded).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -334,7 +334,7 @@ pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePla
     let mut done_keys = Vec::new();
     for i in &mut left.items {
         let child = children.iter().find(|c| Some(c.id.as_str()) == i.existing.as_deref() || c.title == i.title);
-        // A child matched by title is the item's existing child, so the children check counts it (review B3/S9).
+        // A child matched by title is the item's existing child, so the children check counts it.
         if let Some(c) = child {
             i.existing = Some(c.id.clone());
         }
@@ -348,7 +348,7 @@ pub fn live(r: &dyn Reader, ctx: &Ctx, parent_id: &str) -> Result<Option<LivePla
             child: child.map(|c| c.id.clone()),
             stage: child.map(|c| c.stage),
         });
-        // Review B4: a done item keeps its kind (a finished checkpoint is still the plan's checkpoint); it takes no
+        // A done item keeps its kind (a finished checkpoint is still the plan's checkpoint); it takes no
         // time and no part in the checks.
         if done {
             done_keys.push(i.key.clone());

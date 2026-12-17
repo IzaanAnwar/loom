@@ -626,7 +626,7 @@ mod tests {
         assert_eq!(withhold_lines("plain\ntext"), "plain\ntext");
     }
 
-    /// CER-847: references to a secret are no secret: version refs, variables' names, workflow expressions.
+    /// References to a secret are no secret: version refs, variables' names, workflow expressions.
     #[test]
     fn version_refs_and_names_of_secrets_pass() {
         for text in [
@@ -647,7 +647,7 @@ mod tests {
         }
     }
 
-    /// CER-847: a value in a secret's own field that only looks like a name or a version may be a literal password:
+    /// A value in a secret's own field that only looks like a name or a version may be a literal password:
     /// it stays a guess for every caller (hub ingress, transcript export), never exempt.
     #[test]
     fn a_name_or_version_in_a_secrets_field_is_still_a_guess() {
@@ -668,7 +668,7 @@ mod tests {
         }
     }
 
-    /// CER-847: real secrets are still found, with the words around them; a match names its kind and length only,
+    /// Real secrets are still found, with the words around them; a match names its kind and length only,
     /// and says whether its shape alone proves it.
     #[test]
     fn real_secrets_are_still_found_and_never_repeated() {

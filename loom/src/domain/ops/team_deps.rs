@@ -1,4 +1,4 @@
-//! CER-632: an item here can wait on a teammate's item: a team outcome (`TEAM-n`) or a teammate's item under one
+//! An item here can wait on a teammate's item: a team outcome (`TEAM-n`) or a teammate's item under one
 //! (`person:ID`). A team outcome counts as merged at the first merge of any item under it and as shipped when the
 //! team board closes it (every item under it in prod); wait `--until shipped` for the whole outcome. Each link pass asks the hub when the items waited on merged and reached prod (from the facts their
 //! laptops share), and the session holding the waiting item (else this laptop's orchestrator) is told once, by

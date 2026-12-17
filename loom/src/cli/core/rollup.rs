@@ -1,6 +1,6 @@
-//! CER-574: `loom rollup`, the tables the board reads instead of the log (`schema.sql` v22): rebuild them from the
+//! `loom rollup`, the tables the board reads instead of the log (`schema.sql` v22): rebuild them from the
 //! log, and check that a rebuild gives the rows kept as events arrived. Nothing archives: full history stays in the
-//! log (review PR #106 r1 D-S2).
+//! log.
 
 use clap::Subcommand;
 use serde_json::json;
@@ -25,7 +25,7 @@ pub fn run(app: &mut App, cmd: RollupCmd) -> Result<Out> {
             Out::new(&json!({ "events": events }), format!("Rebuilt the rollups from {events} events."))
         }
         RollupCmd::Check => {
-            // Review PR #106 r2 D-S3: cheap counts that drifted from the log are rebuilt first, and said.
+            // Cheap counts that drifted from the log are rebuilt first, and said.
             let rebuilt = app.write(Source::Cli, |tx, _| tx.reconcile_rollups())?;
             if rebuilt {
                 eprintln!("loom: the rollups had drifted from the log (an older binary?); rebuilt them");
