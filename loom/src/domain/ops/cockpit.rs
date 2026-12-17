@@ -230,6 +230,7 @@ pub fn ask(tx: &mut dyn Tx, ctx: &Ctx, questions: &[Question], tool_use_id: Opti
             options: q.labels(),
             work: work.clone(),
             distinct_from: reask::distinct_from_text(&q.question),
+            follows: reask::follows_text(&q.question),
         };
         let m = reask::find(&*tx, ctx, &new)?;
         let v = match &m {

@@ -217,6 +217,11 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             return Err(Error::usage(super::question::missing_text(&gaps)));
         }
     }
+    let follows = existing(&*tx, &extra.follows)?;
+    if follows.len() < extra.follows.len() {
+        let unknown: Vec<&String> = extra.follows.iter().filter(|f| !follows.contains(f)).collect();
+        return Err(Error::usage(format!("--follows names no decision: {unknown:?}")));
+    }
     let mut links: Vec<String> = Vec::new();
     if agent && question {
         let new = super::reask::NewAsk {
@@ -225,6 +230,7 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             options: input.options.clone(),
             work: input.work_id.clone().or(super::cockpit::session_work(&*tx, ctx)?),
             distinct_from: extra.distinct_from.clone(),
+            follows: follows.clone(),
         };
         if let Some(m) = super::reask::find(&*tx, ctx, &new)? {
             match super::cockpit::verdict(&*tx, ctx, &m, false, (&input.what, &input.ask))? {
@@ -271,11 +277,6 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
     if !links.is_empty() {
         data["links"] = json!(links);
-    }
-    let follows = existing(&*tx, &extra.follows)?;
-    if follows.len() < extra.follows.len() {
-        let unknown: Vec<&String> = extra.follows.iter().filter(|f| !follows.contains(f)).collect();
-        return Err(Error::usage(format!("--follows names no decision: {unknown:?}")));
     }
     if !follows.is_empty() {
         data["follows"] = json!(follows);

@@ -299,6 +299,9 @@ pub struct NewAsk {
     pub work: Option<String>,
     /// Decisions the asker says this is not (`--distinct-from`, or "distinct from D-n" in a pop-up).
     pub distinct_from: Vec<String>,
+    /// Decisions the asker says this follows (`--follows`, or "follows D-n" in a pop-up): never matched unless it
+    /// asks the same question again unchanged.
+    pub follows: Vec<String>,
 }
 
 /// How many answered decisions an ask is compared with at most: the newest in the recent window (review r1 S7).
@@ -400,7 +403,8 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         // is the next question, not the same one: it was refused until the asker wrote "distinct from D-n".
         // Review PR #106 r1 A-S8: the same question with the same options stays a re-ask, whatever its title says.
         let unchanged = same_question(&ask.question, &ask.options, &d.ask, &d.options);
-        if follow_up(&ask.text, &d.id, d.state == DecisionState::Open, unchanged) {
+        let follows = ask.follows.iter().any(|x| x.eq_ignore_ascii_case(&d.id));
+        if (follows && !unchanged) || follow_up(&ask.text, &d.id, d.state == DecisionState::Open, unchanged) {
             continue;
         }
         // CER-851: a true repeat (the same words, or the same item and options) is one whatever it names.
