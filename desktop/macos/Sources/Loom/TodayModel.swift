@@ -204,10 +204,12 @@ final class TodayModel {
         let on: String?
         let text: String
     }
-    var agentFilter = AgentFilter.active
+    private(set) var agentFilter = AgentFilter.active
+    /// Which of them `agents` holds: the last answer stays on the page until the new one comes.
+    private(set) var agentsShown = AgentFilter.active
     var teammates: [Teammate] = []
     /// What a running action works on (an ask's, an item's or a setting's id): only its own buttons wait for it.
-    private(set) var acting: Set<String> = []
+    var acting: Set<String> = []
     /// Whether this Mac is linked to a hub, as the hub's own answer says.
     var hub: Hub { sharedError.map(Hub.failing) ?? hubLink }
     private var hubLink = Hub.checking
@@ -215,10 +217,14 @@ final class TodayModel {
     var page: Destination = .today {
         didSet { if oldValue != page { select(nil) } }
     }
+    /// The ask Today scrolls to, by its id or its item's, and the session Room opens, by its id or name: from a link,
+    /// an item's Open Ask or a session's card. The page takes it and clears it.
+    var wantedAsk: String?
+    var wantedSession: String?
+    /// What each page's operations last answered, so a page shows at once when it comes back.
+    @ObservationIgnored var answers: [JSON: JSON] = [:]
     /// The Insights tab ⌘K asked for by an old page's name (Releases, Reviews, Learning).
     var insightsTab: InsightsPage.Tab?
-    /// Unread room messages, for the sidebar.
-    var roomUnread = 0
 
     /// Who this laptop's loom belongs to.
     var me: TodaySnapshot.Person { snapshot?.me ?? TodaySnapshot.Person(id: "", name: "You") }
@@ -254,34 +260,43 @@ final class TodayModel {
         return shared.first { $0.id == id }
     }
 
+    /// Opens loom's database and follows it while the window is open. A failure is said and tried again, so a busy
+    /// database never leaves the page behind for good.
     func watch() async {
-        do {
-            let client = try DesktopClient()
-            self.client = client
-            var cursor = try await client.poll(after: -1).nextSeq
-            await loadSpaces()
-            await refresh()
-            if let url = (try? LaunchPaths(CommandLine.arguments))?.open { await open(url) }
-            var pause = Duration.milliseconds(350)
-            while !Task.isCancelled {
-                try await Task.sleep(for: pause)
-                var change: ChangePage
-                let previous = cursor
-                var refreshNeeded = false
-                repeat {
-                    change = try await client.poll(after: cursor)
-                    cursor = change.nextSeq
-                    refreshNeeded = refreshNeeded || change.changed
-                } while change.hasMore
-                let changed = refreshNeeded || cursor != previous
-                if changed { await refresh() }
-                // Agents write many times a second; reading after each write kept a processor core busy.
-                pause = changed ? .seconds(3) : .milliseconds(350)
+        var link = (try? LaunchPaths(CommandLine.arguments))?.open
+        while !Task.isCancelled {
+            do {
+                let client = try self.client ?? DesktopClient()
+                self.client = client
+                var cursor = try await client.poll(after: -1).nextSeq
+                await loadSpaces()
+                await refresh()
+                if let url = link {
+                    link = nil
+                    await open(url)
+                }
+                var pause = Duration.milliseconds(350)
+                while !Task.isCancelled {
+                    try await Task.sleep(for: pause)
+                    var change: ChangePage
+                    let previous = cursor
+                    var refreshNeeded = false
+                    repeat {
+                        change = try await client.poll(after: cursor)
+                        cursor = change.nextSeq
+                        refreshNeeded = refreshNeeded || change.changed
+                    } while change.hasMore
+                    let changed = refreshNeeded || cursor != previous
+                    if changed { await refresh() }
+                    // Agents write many times a second; reading after each write kept a processor core busy.
+                    pause = changed ? .seconds(3) : .milliseconds(350)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+                try? await Task.sleep(for: .seconds(3))
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 
@@ -295,15 +310,14 @@ final class TodayModel {
             )
             let today: TodaySnapshot = try await client.call("today.get", arguments: limits)
             if snapshot != today { snapshot = today }
-            let board: AgentBoard = try await client.call("agent.list", arguments: AgentQuery(done: agentFilter == .done))
+            let filter = agentFilter
+            let board: AgentBoard = try await client.call("agent.list", arguments: AgentQuery(done: filter == .done))
             if agents != board.items { agents = board.items }
+            if agentsShown != filter { agentsShown = filter }
             if liveSessions != board.sessions { liveSessions = board.sessions }
             if builders != board.builders { builders = board.builders }
             error = nil
             refreshCount += 1
-            if let channels: JSON = try? await client.call("room.channels") {
-                roomUnread = channels.array.reduce(0) { $0 + ($1["unread"].int ?? 0) }
-            }
             await reloadShared()
         } catch {
             self.error = error.localizedDescription
@@ -313,7 +327,6 @@ final class TodayModel {
     func showAgents(_ filter: AgentFilter) {
         guard filter != agentFilter else { return }
         agentFilter = filter
-        agents = []
         Task { await refresh() }
     }
 
@@ -362,8 +375,8 @@ final class TodayModel {
                 page = .agents
                 select(.agent(id))
             }
-        case "decision": page = .today
-        case "session": page = .room
+        case "decision": showAsk(id)
+        case "session": showSession(id)
         case "settings": openSettings()
         default:
             if let place = Destination(rawValue: host) { page = place }
@@ -371,6 +384,18 @@ final class TodayModel {
     }
 
     func openSettings() { settingsRequests += 1 }
+
+    /// Today, scrolled to an ask, by its own id or the item's it waits on.
+    func showAsk(_ id: String) {
+        page = .today
+        wantedAsk = id
+    }
+
+    /// Room, with one session's chat open, by its id or name.
+    func showSession(_ id: String) {
+        page = .room
+        wantedSession = id
+    }
 
     /// ⌥⌘I: hides the item panel, or shows the item it showed last.
     func togglePanel() {

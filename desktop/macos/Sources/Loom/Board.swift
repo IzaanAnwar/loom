@@ -323,11 +323,13 @@ extension TodayModel {
         }
     }
 
-    func editShared(_ id: String, _ fields: [String: JSONArg]) async {
+    @discardableResult
+    func editShared(_ id: String, _ fields: [String: JSONArg]) async -> Bool {
         var args = fields
         args["id"] = .string(id)
-        await perform("shared.edit", args)
+        let done = await perform("shared.edit", args)
         await reloadShared()
+        return done
     }
 
     func toggleLabel(_ label: String, on item: BoardItem) async {
@@ -346,20 +348,26 @@ extension TodayModel {
     }
 
     func setArchived(_ id: String, _ archived: Bool) async {
-        await perform("shared.archive", ["id": .string(id), "archived": .bool(archived)])
-        if archived, case .shared(id) = selection { select(nil) }
+        if await perform("shared.archive", ["id": .string(id), "archived": .bool(archived)]) {
+            notice = archived ? "Archived" : "Restored"
+            if archived, case .shared(id) = selection { select(nil) }
+        }
         await reloadShared()
     }
 
+    /// Runs a change to one item; a refusal is said on that item.
     @discardableResult
     private func perform(_ name: String, _ args: [String: JSONArg]) async -> Bool {
         guard let client else { return false }
+        let id: String? = if case .string(let id)? = args["id"] { id } else { nil }
+        if let id { acting.insert(id) }
+        defer { if let id { acting.remove(id) } }
         do {
             let _: Ignored = try await client.call(name, arguments: args)
             failure = nil
             return true
         } catch {
-            failure = Failure(on: nil, text: error.localizedDescription)
+            failure = Failure(on: id, text: error.localizedDescription)
             return false
         }
     }

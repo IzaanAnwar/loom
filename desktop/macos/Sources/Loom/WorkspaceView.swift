@@ -74,7 +74,7 @@ struct ItemWindow: View {
 
     var body: some View {
         ItemDetail(model: model, selection: selection)
-            .overlay(alignment: .bottom) { ActionResult(model: model) }
+            .overlay(alignment: .bottom) { if model.failure?.on != id { ActionResult(model: model) } }
             .navigationTitle(model.title(ofShared: id) ?? model.agents.first { $0.id == id }?.title ?? "Item")
     }
 }
@@ -195,9 +195,11 @@ struct NewItemView: View {
 }
 
 private extension TodayModel {
-    /// Whether the page shows this failure on the card it is about.
+    /// Whether the open item or the page shows this failure on the thing it is about.
     func showsInPlace(_ failure: Failure) -> Bool {
-        guard [.today, .room].contains(page), let snapshot, let id = failure.on else { return false }
+        guard let id = failure.on else { return false }
+        if selectedItem?.id == id { return true }
+        guard [.today, .room].contains(page), let snapshot else { return false }
         return snapshot.cards.contains { $0["id"].string == id } || snapshot.asks.contains { $0.id == id }
     }
 }

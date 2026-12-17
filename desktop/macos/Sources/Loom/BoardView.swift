@@ -115,7 +115,7 @@ private struct BoardFilter: View {
         Menu {
             Menu("Assignee") {
                 Toggle("No one", isOn: member(\.assigneeFilter, ""))
-                ForEach(model.allAssignees, id: \.self) { Toggle($0, isOn: member(\.assigneeFilter, $0)) }
+                ForEach(model.allAssignees, id: \.self) { Toggle(model.person($0), isOn: member(\.assigneeFilter, $0)) }
             }
             if !model.allLabels.isEmpty {
                 Menu("Label") {
@@ -317,7 +317,7 @@ struct CardFoot: View {
                 if let ended = item.ended {
                     Text(ended.sentence).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                 } else {
-                    StageTrack(stage: item.stage)
+                    StageTrack(stage: item.stage).accessibilityHidden(true)
                     Text(StageTrack.name(item.stage)).font(TextStyle.caption).foregroundStyle(Ink.secondary)
                 }
             }
@@ -370,7 +370,7 @@ struct StageBadge: View {
             if let ended {
                 Text(ended.sentence)
             } else {
-                StageTrack(stage: stage, width: 56)
+                StageTrack(stage: stage, width: 56).accessibilityHidden(true)
                 Text(StageTrack.name(stage))
             }
         }
@@ -555,7 +555,7 @@ struct ItemRow: View {
             StageBadge(stage: item.stage, ended: item.ended).frame(width: 150, alignment: .leading)
             Group {
                 if let assignee = item.assignee {
-                    HStack(spacing: 6) { Avatar(name: assignee); Text(assignee).lineLimit(1) }
+                    HStack(spacing: 6) { Avatar(name: assignee); Text(model.person(assignee)).lineLimit(1) }
                 } else if let health = item.health {
                     HStack(spacing: 6) { HealthDot(word: health.state); Text(health.session).lineLimit(1) }
                 } else {

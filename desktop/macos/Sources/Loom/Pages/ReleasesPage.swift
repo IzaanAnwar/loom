@@ -28,7 +28,7 @@ struct ReleasesStatus: View {
                 }
                 PageHeading(title: "Services", count: view["services"].count)
                 if view["services"].array.isEmpty { EmptyLine("No services are configured for releases.") }
-                ForEach(Array(view["services"].array.enumerated()), id: \.offset) { _, service in
+                ForEach(view["services"].array, id: \.["key"]) { service in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(service["key"].text).font(.headline)
@@ -63,7 +63,7 @@ struct ReleasesStatus: View {
                     .pagePanel()
                 }
                 PageHeading(title: "Recorded releases", count: view["releases"].count)
-                ForEach(Array(view["releases"].array.prefix(40).enumerated()), id: \.offset) { _, release in
+                ForEach(view["releases"].array.prefix(40), id: \.["id"]) { release in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(release["id"].text).font(.headline.monospaced())
@@ -103,11 +103,11 @@ struct ReleasesTrain: View {
                           systemImage: "arrow.triangle.2.circlepath").foregroundStyle(Ink.bad)
                 }
                 if train["services"].array.isEmpty { EmptyLine("Nothing merged waits for a release.") }
-                ForEach(Array(train["services"].array.enumerated()), id: \.offset) { _, service in
+                ForEach(train["services"].array, id: \.["key"]) { service in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(service["key"].text).font(.headline)
-                            Text("from \(service["tag"].string ?? "no tag yet")").foregroundStyle(.secondary).monospaced()
+                            Text(service["tag"].string.map { "since \($0)" } ?? "Never released").foregroundStyle(.secondary)
                             Spacer()
                             ToneChip(trainState(service["state"].string), tone: service["state"].string == "ready" ? .ok : service["state"].string == "blocked" ? .bad : .neutral)
                         }

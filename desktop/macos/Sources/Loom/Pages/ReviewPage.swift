@@ -78,7 +78,7 @@ struct ReviewProfiles: View {
         PageBody(data: data, title: "Review profiles") { profiles in
             PageScroll {
                 if profiles.array.isEmpty { EmptyLine("No repos are configured.") }
-                ForEach(Array(profiles.array.enumerated()), id: \.offset) { _, profile in
+                ForEach(profiles.array, id: \.["repo"]) { profile in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(profile["name"].text).font(.headline)

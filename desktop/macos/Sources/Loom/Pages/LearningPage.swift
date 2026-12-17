@@ -16,7 +16,7 @@ struct LearningRules: View {
                     let rows = rules.array.filter { $0["status"].string == status }
                     PageHeading(title: status == "proposed" ? "Proposed, waiting on you" : status.capitalized, count: rows.count)
                     if rows.isEmpty { EmptyLine(status == "proposed" ? "No rule waits for you." : "None.") }
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, rule in
+                    ForEach(rows, id: \.["id"]) { rule in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(rule["id"].text).font(.caption.monospaced()).foregroundStyle(.secondary)

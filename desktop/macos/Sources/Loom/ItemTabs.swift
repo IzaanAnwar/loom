@@ -29,9 +29,8 @@ struct ItemOverview: View {
                 if let card {
                     if editing {
                         Button("Cancel") { editing = false }.buttonStyle(.link)
-                        Button("Save") {
-                            editing = false
-                            Task { await model.editShared(card.id, ["body": .string(draft)]) }
+                        ActionButton("Save") {
+                            if await model.editShared(card.id, ["body": .string(draft)]) { editing = false }
                         }
                         .buttonStyle(.borderedProminent).controlSize(.small)
                         .keyboardShortcut(.return, modifiers: .command)

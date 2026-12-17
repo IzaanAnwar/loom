@@ -48,7 +48,6 @@ struct InsightsPage: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .navigationTitle("Insights")
-        .navigationSubtitle(tab.rawValue)
         .toolbar {
             ToolbarItem {
                 Picker("Report", selection: $tab) {
@@ -184,7 +183,8 @@ private struct InsightsTeam: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
                     PageStat(label: "merged", value: team["merged"].text)
                     PageStat(label: "released", value: team["released"].text)
-                    PageStat(label: "assigned to released", value: hours(team["assigned_to_released_h"].double), note: "median")
+                    PageStat(label: "median to release", value: hours(team["assigned_to_released_h"].double))
+                        .help("The median time from an item getting an owner to its release")
                     PageStat(label: "waiting on people", value: hours(team["waiting_on_people_h"].double))
                     PageStat(label: "tokens per merge", value: tokens(team["tokens_per_merge"].double))
                 }

@@ -8,23 +8,31 @@ struct TodayView: View {
     var body: some View {
         Group {
             if let board = model.snapshot {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        TodayHeader(board: board)
-                        // By width, not ViewThatFits: that measures unwrapped text, so one long ask would stack the columns.
-                        let columns = width >= 900
-                            ? AnyLayout(HStackLayout(alignment: .top, spacing: 28))
-                            : AnyLayout(VStackLayout(alignment: .leading, spacing: 28))
-                        columns {
-                            NeedsYouColumn(board: board, model: model).frame(maxWidth: .infinity, alignment: .topLeading)
-                            TodaySide(board: board, model: model).frame(maxWidth: width >= 900 ? 360 : .infinity, alignment: .topLeading)
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 24) {
+                            TodayHeader(board: board)
+                            // By width, not ViewThatFits: that measures unwrapped text, so one long ask would stack the columns.
+                            let columns = width >= 900
+                                ? AnyLayout(HStackLayout(alignment: .top, spacing: 28))
+                                : AnyLayout(VStackLayout(alignment: .leading, spacing: 28))
+                            columns {
+                                NeedsYouColumn(board: board, model: model).frame(maxWidth: .infinity, alignment: .topLeading)
+                                TodaySide(board: board, model: model).frame(maxWidth: width >= 900 ? 360 : .infinity, alignment: .topLeading)
+                            }
                         }
+                        .padding(.horizontal, width >= 700 ? Gap.page : Gap.xl)
+                        .padding(.top, Gap.l)
+                        .padding(.bottom, Gap.page)
+                        .frame(maxWidth: 1440, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.horizontal, width >= 700 ? Gap.page : Gap.xl)
-                    .padding(.top, Gap.l)
-                    .padding(.bottom, Gap.page)
-                    .frame(maxWidth: 1440, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: model.wantedAsk, initial: true) { _, wanted in
+                        guard let wanted else { return }
+                        model.wantedAsk = nil
+                        let ask = board.cards.map(Ask.init).first { $0.id == wanted || $0.workID == wanted }
+                        if let ask { reader.scrollTo(ask.id, anchor: .top) } else { model.notice = "That ask is no longer open" }
+                    }
                 }
             } else if let error = model.error {
                 ContentUnavailableView("Can’t open Loom", systemImage: "exclamationmark.triangle", description: Text(error))
@@ -175,7 +183,7 @@ private struct MovedToday: View {
         HStack(alignment: .top, spacing: 8) {
             Text(move.at.loomDate?.formatted(date: .omitted, time: .shortened) ?? "")
                 .font(TextStyle.caption).monospacedDigit().foregroundStyle(Ink.tertiary)
-                .frame(width: 44, alignment: .trailing)
+                .frame(width: 54, alignment: .trailing)
                 .padding(.top, 2)
             TimelineMark(tone: move.tone)
             VStack(alignment: .leading, spacing: 1) {

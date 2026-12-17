@@ -25,7 +25,7 @@ struct AgentTree: View {
                         let ids = Set(inSession.compactMap { $0["id"].string })
                         let roots = inSession.filter { run in run["parent_run_id"].string.map { !ids.contains($0) } ?? true }
                         Section {
-                            ForEach(roots, id: \.self) { run in
+                            ForEach(roots, id: \.["id"]) { run in
                                 runRow(run, all: inSession, depth: 0)
                             }
                         } header: {
@@ -69,7 +69,7 @@ struct AgentTree: View {
             }
             .padding(.leading, CGFloat(depth) * 14)
             .tag(AgentPick.run(run["id"].text))
-            ForEach(children, id: \.self) { child in runRow(child, all: all, depth: depth + 1) }
+            ForEach(children, id: \.["id"]) { child in runRow(child, all: all, depth: depth + 1) }
         })
     }
 }
@@ -124,7 +124,7 @@ private struct AgentsRunDetail: View {
                 }
                 if !view["children"].array.isEmpty {
                     PageHeading(title: "Subagents", count: view["children"].count)
-                    ForEach(view["children"].array, id: \.self) { child in
+                    ForEach(view["children"].array, id: \.["id"]) { child in
                         FactRow(title: view["names"][child["id"].text].string ?? child["kind"].text.sentence, subtitle: child["summary"].string) {
                             ToneChip(state: child["exec_state"].string)
                         }
@@ -201,7 +201,7 @@ private struct AgentsSessionDetail: View {
                     }
                 }
                 PageHeading(title: "Messages", count: view["messages"].count)
-                ForEach(view["messages"].array, id: \.self) { message in
+                ForEach(view["messages"].array, id: \.["id"]) { message in
                     FactRow(title: message["text"].text, subtitle: "\(message["from_name"].string ?? message["from_actor"].text) → \(message["to"].text)") {
                         Ago(value: message["at"])
                     }
@@ -292,7 +292,7 @@ struct AgentsCapacity: View {
             PageScroll {
                 Text(capacity["line"].text).foregroundStyle(.secondary)
                 PageHeading(title: "Limits", count: capacity["limits"].count)
-                ForEach(capacity["limits"].array, id: \.self) { limit in
+                ForEach(capacity["limits"].array, id: \.["name"]) { limit in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
                             Text(limit["name"].text.sentence)
@@ -307,7 +307,7 @@ struct AgentsCapacity: View {
                     }
                 }
                 PageHeading(title: "Locks", count: capacity["domains"].count)
-                ForEach(capacity["domains"].array, id: \.self) { domain in
+                ForEach(capacity["domains"].array, id: \.["name"]) { domain in
                     FactRow(title: domain["name"].text, subtitle: domain["lock"].isNull ? "Free" : "Held by process \(domain["lock"]["pid"].text) on \(domain["lock"]["host"].text)") {
                         Text(domain["mode"].text.sentence).foregroundStyle(.secondary)
                         if domain["conflict"].bool { ToneChip("Conflict", tone: .bad) }
@@ -333,9 +333,9 @@ struct InsightsPullRequests: View {
             PageScroll {
                 Text("Merged and open PRs over the last \(team["days"].text) days, counted from GitHub facts.").foregroundStyle(.secondary)
                 if team["people"].array.isEmpty { EmptyLine("No merged or open PRs in this window.") }
-                ForEach(team["people"].array, id: \.self) { person in
+                ForEach(team["people"].array, id: \.["id"]) { person in
                     DisclosureGroup {
-                        ForEach(person["merged"].array, id: \.self) { pr in
+                        ForEach(person["merged"].array, id: \.["url"]) { pr in
                             HStack {
                                 if let url = URL(string: pr["url"].string ?? "") { Link("\(pr["repo"].text)#\(pr["number"].text)", destination: url) }
                                 Text(pr["title"].text).lineLimit(1)
@@ -354,7 +354,7 @@ struct InsightsPullRequests: View {
                 let sessions = team["sessions"].array
                 if !sessions.isEmpty {
                     PageHeading(title: "By session", count: sessions.count)
-                    ForEach(sessions, id: \.self) { session in
+                    ForEach(sessions, id: \.["id"]) { session in
                         FactRow(title: session["name"].text) { Text("\(session["merged_count"].text) merged").monospacedDigit() }
                     }
                 }

@@ -12,6 +12,8 @@ struct RoomPage: View {
     @State private var waiting = PageData("secret.waiting")
     @State private var target: RoomTarget? = .channel("all")
     @State private var sendingSecret = false
+    /// Set to put the keyboard in the next message box shown.
+    @State private var writes = false
 
     var body: some View {
         ItemHost(model: model) {
@@ -30,11 +32,21 @@ struct RoomPage: View {
                 Button("Send a Secret", systemImage: "lock.shield") { sendingSecret = true }
                     .help(model.teammates.isEmpty ? "Link this Mac to a hub to send a teammate a secret" : "Send a teammate secret text: encrypted, opened once")
                     .disabled(model.teammates.isEmpty)
-                Button("Message Everyone", systemImage: "square.and.pencil") { target = .channel("all") }
+                Button("Message Everyone", systemImage: "square.and.pencil") {
+                    target = .channel("all")
+                    writes = true
+                }
                     .help("Write to everyone in the room")
             }
         }
         .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model) }
+        .task(id: "\(model.wantedSession ?? "")|\(who.value != nil)") {
+            guard let wanted = model.wantedSession, let members = who.value?["members"].array else { return }
+            model.wantedSession = nil
+            let session = members.first { $0["session_id"].string == wanted || $0["handle"].string == wanted }
+            if let id = session?["session_id"].string { target = .session(id) } else { model.notice = "That session has ended" }
+        }
+        .environment(\.composerFocus, $writes)
         .keepsFresh(who, model, every: 5)
         .keepsFresh(channels, model, every: 5)
         .keepsFresh(waiting, model, every: 15)
@@ -74,7 +86,8 @@ private extension JSON {
     }
 }
 
-private extension TodayModel {
+extension TodayModel {
+    /// A teammate's name, or the id where the hub gave none.
     func person(_ id: String) -> String { teammates.first { $0.id == id }?.label ?? id }
 }
 
@@ -141,10 +154,11 @@ private struct RoomList: View {
                     }
                 }
             }
-            ForEach(people.filter(online.contains), id: \.self) { person in
-                Section("\(model.person(person))’s sessions") {
-                    ForEach(teammates.filter { $0["address"].string?.hasPrefix(person + "/") == true }, id: \.["address"]) { session in
-                        RoomRow(name: session["address"].text.components(separatedBy: "/").dropFirst().joined(separator: "/"), detail: nil) {
+            if !teammates.isEmpty {
+                Section("Teammates’ sessions") {
+                    ForEach(teammates, id: \.["address"]) { session in
+                        let parts = session["address"].text.components(separatedBy: "/")
+                        RoomRow(name: parts.dropFirst().joined(separator: "/"), detail: model.person(parts[0])) {
                             HealthDot(word: session["status"].string)
                         }
                         .tag(RoomTarget.teammateSession(session["address"].text))
@@ -544,6 +558,11 @@ private struct RoomBubble: View {
     }
 }
 
+extension EnvironmentValues {
+    /// True while the next message box shown should take the keyboard.
+    @Entry var composerFocus: Binding<Bool> = .constant(false)
+}
+
 /// The message box at a conversation's foot. Return sends; a message that fails stays in the box.
 struct Composer<Extra: View>: View {
     let placeholder: String
@@ -552,6 +571,8 @@ struct Composer<Extra: View>: View {
     let send: () async -> Bool
     @ViewBuilder var extra: () -> Extra
     @State private var isSending = false
+    @FocusState private var isFocused: Bool
+    @Environment(\.composerFocus) private var wantsFocus
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -559,6 +580,7 @@ struct Composer<Extra: View>: View {
                 TextField(placeholder, text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...6)
+                    .focused($isFocused)
                     .onSubmit(submit)
                 extra()
                 SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty && !isSending, action: submit)
@@ -571,6 +593,11 @@ struct Composer<Extra: View>: View {
         }
         .padding(.horizontal, Gap.xl)
         .padding(.vertical, 12)
+        .onChange(of: wantsFocus.wrappedValue, initial: true) { _, wants in
+            guard wants else { return }
+            isFocused = true
+            wantsFocus.wrappedValue = false
+        }
     }
 
     private func submit() {

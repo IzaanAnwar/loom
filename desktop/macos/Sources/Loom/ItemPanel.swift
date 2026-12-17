@@ -56,6 +56,11 @@ struct ItemDetail: View {
                 LoadingMark()
             }
         }
+        .overlay(alignment: .bottom) {
+            if let item, let failure = model.failure, failure.on == item.id {
+                FloatingNote(text: failure.text, isError: true) { model.failure = nil }
+            }
+        }
         .onExitCommand { if isPanel { model.select(nil) } }
         .task(id: "\(selection)|\(model.refreshCount)") { await load() }
     }
@@ -135,6 +140,7 @@ struct ItemDetail: View {
             } else {
                 Text("Shared item").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
             }
+            if model.acting.contains(item.id) { ProgressView().controlSize(.mini).help("Saving") }
             Spacer(minLength: 4)
             CopyButton(help: "Copy for an agent: ID, title, stage, next step and links as Markdown",
                        symbol: "doc.on.clipboard") {
@@ -262,6 +268,12 @@ private struct StageBlock: View {
         .help("The stage comes from PRs, CI, QA and releases; a drag never moves it")
     }
 
+    /// The item the ask is about: itself, or the local one that carries out a shared item.
+    private var askOn: String {
+        let asked = (model.snapshot?.cards ?? []).compactMap { Ask(card: $0).workID }
+        return model.shared.first { $0.id == item.id }?.parts.map(\.link.localID).first(where: asked.contains) ?? item.id
+    }
+
     private var sinceLine: String? {
         let time = since.map { $0.formatted(Calendar.current.isDateInToday($0) ? .dateTime.hour().minute() : .dateTime.day().month().hour().minute()) }
         switch (time, cause) {
@@ -280,10 +292,12 @@ private struct StageBlock: View {
                 Text(ask == "merge_gate" ? "Waits on your merge approval" : ask == "review" ? "Waits on your review" : "Waits on your answer")
                     .font(TextStyle.callout).foregroundStyle(Ink.label)
                 Spacer(minLength: 4)
-                Button("Open ask") {
+                Button("Open Ask") {
                     openWindow(id: "main")
-                    model.page = .today
-                }.buttonStyle(.bordered).controlSize(.small)
+                    model.showAsk(askOn)
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+                .help("Shows it on Today, with what it needs from you")
             }
         } else if let health = item.health {
             HStack(spacing: 8) {
@@ -394,7 +408,7 @@ private struct Properties: View {
             ForEach(options, id: \.id) { Text($0.name).tag(Optional($0.id)) }
         }
         .labelsHidden()
-        .fixedSize()
+        .frame(maxWidth: 220, alignment: .leading)
     }
 
     private func row<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {

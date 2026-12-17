@@ -60,7 +60,7 @@ private struct AgentWork: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if !model.liveSessions.isEmpty { SessionStrip(model: model) }
-                if model.agentFilter == .done {
+                if model.agentsShown == .done {
                     FinishedAgents(model: model, items: items)
                 } else if items.isEmpty {
                     ContentUnavailableView("No agent work in flight", systemImage: "terminal",
@@ -76,7 +76,7 @@ private struct AgentWork: View {
     }
 }
 
-/// The live sessions, each with its health and what it is on. One opens its item, or a message to it when it has none.
+/// The live sessions, each with its health and what it is on. One opens its item, or its chat in Room when it has none.
 private struct SessionStrip: View {
     let model: TodayModel
     @State private var messaging: String?
@@ -86,7 +86,7 @@ private struct SessionStrip: View {
             HStack(spacing: 10) {
                 ForEach(model.liveSessions) { session in
                     Button {
-                        if let work = session.work { model.select(.agent(work.id)) } else { messaging = session.id }
+                        if let work = session.work { model.select(.agent(work.id)) } else { model.showSession(session.id) }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
@@ -109,8 +109,11 @@ private struct SessionStrip: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(session.work.map { "Open \($0.id)" } ?? "Message \(session.name)")
-                    .contextMenu { Button("Message \(session.name)…") { messaging = session.id } }
+                    .help(session.work.map { "Open \($0.id)" } ?? "Open \(session.name)’s chat")
+                    .contextMenu {
+                        Button("Message \(session.name)…") { messaging = session.id }
+                        Button("Open Its Chat") { model.showSession(session.id) }
+                    }
                     .popover(isPresented: Binding(get: { messaging == session.id }, set: { if !$0 { messaging = nil } }), arrowEdge: .bottom) {
                         SessionMessage(model: model, session: session) { messaging = nil }
                     }
@@ -331,7 +334,8 @@ private struct AgentWorkCard: View {
                 model.page = .board
                 model.select(.shared(shared))
             } label: {
-                Label(model.title(ofShared: shared) ?? "A shared item", systemImage: "rectangle.split.3x1").lineLimit(1)
+                let title = model.title(ofShared: shared)
+                Label(title.flatMap { $0 == card.title ? nil : $0 } ?? "On the shared board", systemImage: "rectangle.split.3x1").lineLimit(1)
             }
             .buttonStyle(.plain)
             .font(TextStyle.caption)

@@ -41,6 +41,8 @@ extension TodayModel {
         let item = selectedItem
         let shared = item?.kind == .shared
         let defaults = UserDefaults.standard
+        // Only these pages show one repo at a time.
+        let picksRepo = [.board, .agents].contains(page) && !shell.spaces.isEmpty
         var list: [AppAction] = [
             AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare) { [self] in create = true },
             AppAction(id: "refresh", menu: .file, title: "Refresh", symbol: "arrow.clockwise", key: "r") { [self] in
@@ -56,7 +58,7 @@ extension TodayModel {
                       symbol: "sidebar.right", key: "i", modifiers: [.command, .option],
                       isEnabled: selection != nil || lastSelection != nil) { [self] in togglePanel() },
             AppAction(id: "layout", menu: .view, title: "Switch Board and List", symbol: "rectangle.split.3x1", key: "l",
-                      modifiers: [.command, .shift]) {
+                      modifiers: [.command, .shift], isEnabled: page == .board) {
                 let current = defaults.choice(SettingKey.workLayout, default: WorkLayout.kanban)
                 defaults.set((current == .kanban ? WorkLayout.list : .kanban).rawValue, forKey: SettingKey.workLayout)
             },
@@ -70,13 +72,14 @@ extension TodayModel {
         }
 
         list += [
-            AppAction(id: "space.all", menu: .space, title: "All Repos", symbol: "square.grid.2x2", key: "0") { [self] in
+            AppAction(id: "space.all", menu: .space, title: "All Repos", symbol: "square.grid.2x2", key: "0",
+                      isEnabled: picksRepo) { [self] in
                 shell.spaceKey = nil
             },
             AppAction(id: "space.next", menu: .space, title: "Next Repo", symbol: "chevron.right", key: .rightArrow,
-                      modifiers: [.command, .option]) { [self] in showAdjacentSpace(1) },
+                      modifiers: [.command, .option], isEnabled: picksRepo) { [self] in showAdjacentSpace(1) },
             AppAction(id: "space.previous", menu: .space, title: "Previous Repo", symbol: "chevron.left", key: .leftArrow,
-                      modifiers: [.command, .option]) { [self] in showAdjacentSpace(-1) },
+                      modifiers: [.command, .option], isEnabled: picksRepo) { [self] in showAdjacentSpace(-1) },
 
             AppAction(id: "item.rename", menu: .item, title: "Rename", symbol: "pencil", key: "r", modifiers: [.command, .shift],
                       isEnabled: item != nil) { [self] in shell.renaming = selection },

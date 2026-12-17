@@ -103,6 +103,8 @@ final class PageData {
     let operation: String
     var args: JSON
     private(set) var value: JSON?
+    /// The arguments `value` answers.
+    private var shown: JSON?
     /// Why the last action failed.
     var error: String?
     /// Why the last load failed.
@@ -121,10 +123,17 @@ final class PageData {
     func load(_ model: TodayModel) async {
         guard let client = model.client else { return }
         let asked = args
+        let key: JSON = ["operation": .string(operation), "args": asked]
+        if shown != asked, let last = model.answers[key] {
+            value = last
+            shown = asked
+        }
         do {
             let answer: JSON = try await client.call(operation, arguments: asked)
+            model.answers[key] = answer
             guard asked == args else { return }
-            value = answer
+            if value != answer { value = answer }
+            shown = asked
             loadError = nil
         } catch {
             if asked == args { loadError = error.localizedDescription }
@@ -206,7 +215,7 @@ struct PageBody<Content: View>: View {
                 LoadingMark()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: data.value == nil ? .center : .topLeading)
         .overlay(alignment: .bottom) { note }
     }
 
@@ -317,15 +326,13 @@ struct Ago: View {
 struct PageStat: View {
     let label: String
     let value: String
-    var note: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value).font(TextStyle.display).monospacedDigit().foregroundStyle(Ink.label)
             Text(label).font(TextStyle.callout).foregroundStyle(Ink.secondary)
-            if let note { Text(note).font(TextStyle.caption).foregroundStyle(Ink.tertiary) }
         }
-        .frame(minWidth: 110, alignment: .leading)
+        .lineLimit(1)
         .pagePanel()
     }
 }
