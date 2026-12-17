@@ -1539,11 +1539,51 @@ fn a_subagent_resumed_under_a_new_process_is_tracked_under_it() {
         env.as_(&agent("s2", id), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
         assert_eq!(env.run(&run.id).exec_state, stopped, "a renewer that outlives its agent brings nothing back");
 
-        env.as_(&agent("s2", id), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some(id), || Some(now)));
+        env.as_(&agent("s2", id), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some(id), None, || Some(now)));
         assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "{id}: its own tool call does");
         env.as_(&session("s2"), ops::run::sweep);
         assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "{id}: and it is tracked under the new process");
     }
+}
+
+/// A start is the agent itself at work: its lost run is back at once, not at whichever heartbeat comes next. The
+/// process the runtime names for the agent is the one to watch; the runtime's own stands in only once that is gone.
+#[cfg(unix)]
+#[test]
+fn a_resumed_subagent_is_revived_by_its_start_and_watched_under_its_own_process() {
+    let mut env = two_sessions("room-agent-start");
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    let gone = exited.id();
+    exited.wait().unwrap();
+    let (own, host) = (std::process::id(), std::os::unix::process::parent_id());
+    let work = env.work("Run a worker");
+    let run = env.subagent("s2", "ag-1057", &work);
+    let tracked = |env: &mut Env| {
+        let key = format!("run.agent_pid.{}", run.id);
+        env.db.read(|r| r.meta(&key)).unwrap().map(|pid| pid.parse::<u32>().unwrap())
+    };
+    let start = |env: &mut Env, named, host| {
+        env.as_(&session("s2"), |tx, ctx| ops::run::resumed(tx, ctx, &run, named, || host));
+        tracked(env)
+    };
+    let call = |env: &mut Env, named, host| {
+        env.as_(&agent("s2", "ag-1057"), |tx, ctx| {
+            ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-1057"), named, || host)
+        });
+        tracked(env)
+    };
+
+    assert_eq!(start(&mut env, None, Some(gone)), Some(gone), "none recorded: the host's");
+    env.as_(&session("s2"), ops::run::sweep);
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Lost);
+    assert_eq!(start(&mut env, None, Some(host)), Some(host), "the recorded one is gone: the host's");
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "back with its start");
+
+    assert_eq!(call(&mut env, Some(own), None), Some(own), "a tool call's own process, though the recorded one lives");
+    assert_eq!(start(&mut env, None, Some(host)), Some(own), "the host's never replaces one that lives");
+    assert_eq!(call(&mut env, None, Some(host)), Some(own));
+    assert_eq!(start(&mut env, Some(host), None), Some(host), "a start's own process too");
+    assert_eq!(call(&mut env, Some(0), None), Some(host), "0 names no process");
 }
 
 #[test]

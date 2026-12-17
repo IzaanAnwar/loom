@@ -686,6 +686,7 @@ fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
     assert_eq!((state("ag-1"), state("ag-2")), ("lost".into(), "lost".into()));
     start("ag-1", now);
     assert_eq!(tracked("ag-1"), Some(now.to_string()), "SubagentStart of a run loom already has");
+    assert_eq!(state("ag-1"), "running", "and it is back before any tool call");
     for agent in ["ag-1", "ag-2"] {
         b.hook(
             "post-tool",
@@ -1451,7 +1452,7 @@ fn a_resumed_subagent_works_again_and_follows_its_new_item() {
     assert!(moved.is_some());
     env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
     assert_eq!(env.run(&run.id).exec_state, ExecState::Completed, "a lease renewer's heartbeat reopens nothing");
-    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa"), || None));
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa"), None, || None));
     let r = env.run(&run.id);
     assert_eq!((r.exec_state, r.work_id.as_deref()), (ExecState::Running, Some(second.as_str())));
     let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));
