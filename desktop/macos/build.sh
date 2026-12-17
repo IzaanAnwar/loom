@@ -4,7 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
-export MACOSX_DEPLOYMENT_TARGET=15.0
+export MACOSX_DEPLOYMENT_TARGET=26.0
 # The command line tools have no SwiftUI macros, so Xcode builds the app even when it isn't the selected one.
 if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p 2>/dev/null)" == */CommandLineTools ]]; then
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -32,6 +32,10 @@ export LOOM_RUST_ARCHIVE="$CARGO_TARGET_DIR/release/libloom_ffi.a"
 cd "$here"
 swift build -c release --product Loom
 bin="$(swift build -c release --show-bin-path)"
+# macOS draws an app by the SDK its binary names, so a wrong stamp means last year's controls.
+built="$(xcrun vtool -show-build "$bin/Loom" | awk '$1 == "sdk" { print $2 }')"
+wanted="$(xcrun --sdk macosx --show-sdk-version)"
+[[ "$built" == "$wanted" ]] || { echo "build.sh: the app is stamped for SDK $built, but it was built with $wanted" >&2; exit 1; }
 app="$here/.build/Loom.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Loom" "$app/Contents/MacOS/Loom"
