@@ -833,63 +833,28 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     if questions.is_empty() || input.session_id.is_none() {
         return Ok(silent());
     }
-    // CER-306: a question without its context is sent back before anything is recorded. CER-851: only that
-    // question; the call's others go on.
-    let min = app.read(|r, ctx| ops::question::min_words(r, ctx.cfg))?;
-    let mut notes: Vec<String> = Vec::new();
-    let (mut kept, mut kept_at) = (Vec::new(), Vec::new());
-    for (at, q) in questions {
-        let gaps = ops::question::pop_up_gaps(&q);
-        if gaps.is_empty() {
-            notes.extend(ops::question::pop_up_warning(min, &q));
-            kept.push(q);
-            kept_at.push(at);
-        } else {
-            let gaps: Vec<String> = gaps.into_iter().map(|g| format!("\"{}\": {g}", clip(&q.question, 60))).collect();
-            notes.push(ops::question::pop_up_refusal(&gaps));
-        }
-    }
-    if kept.is_empty() {
-        return Ok(guard_block(app, input, notes.join("\n")));
+    // CER-306: a question without its context is sent back before anything is recorded, with the whole call: the
+    // owner sees a call's questions together or not at all.
+    let gaps: Vec<(usize, String)> = questions
+        .iter()
+        .enumerate()
+        .flat_map(|(at, q)| ops::question::pop_up_gaps(q).into_iter().map(move |g| (at, g)))
+        .map(|(at, g)| (at, format!("\"{}\": {g}", clip(&questions[at].question, 60))))
+        .collect();
+    if !gaps.is_empty() {
+        let repeats = app.read(|r, ctx| ops::cockpit::repeats(r, ctx, &questions))?;
+        return Ok(guard_block(app, input, call_refusal(&questions, &gaps, &repeats)));
     }
     let tool_use = input.tool_use_id.clone();
-    let (asked, away, hold) = app.write(Source::Hook, |tx, ctx| {
-        let asked = ops::cockpit::ask(tx, ctx, &kept, tool_use.as_deref())?;
+    let (asked, away, hold, min) = app.write(Source::Hook, |tx, ctx| {
+        let asked = ops::cockpit::ask(tx, ctx, &questions, tool_use.as_deref())?;
         let away = ops::cockpit::owner_away(&*tx, ctx)?;
-        Ok((asked, away, ops::settings::duration(&*tx, ctx.cfg, "cockpit.hold")?.min(Duration::from_secs(1800))))
+        let hold = ops::settings::duration(&*tx, ctx.cfg, "cockpit.hold")?.min(Duration::from_secs(1800));
+        Ok((asked, away, hold, ops::question::min_words(&*tx, ctx.cfg)?))
     })?;
-    let mut questions = Vec::new();
-    let mut live = Vec::new();
-    let mut shown_at = Vec::new();
-    for ((q, a), at) in kept.into_iter().zip(asked).zip(kept_at) {
-        match a {
-            ops::cockpit::Asked::Refused { reason, .. } => notes.push(format!("loom: {reason}")),
-            a => {
-                if let ops::cockpit::Asked::Opened { note: Some(n), decision } = &a {
-                    notes.push(format!("{decision}: {n}"));
-                }
-                questions.push(q);
-                live.push(a);
-                shown_at.push(at);
-            }
-        }
+    if asked.iter().any(|a| matches!(a, ops::cockpit::Asked::Refused { .. })) {
+        return Ok(guard_block(app, input, call_refusal(&questions, &[], &asked)));
     }
-    if questions.is_empty() {
-        return Ok(guard_block(app, input, notes.join("\n")));
-    }
-    let asked = live;
-    // The questions the owner sees: those not refused, by their place in the call, as the call gave them.
-    let shown = |input: &Input| {
-        let mut updated = input.tool_input.clone();
-        if let Some(list) = updated.get_mut("questions").and_then(Value::as_array_mut) {
-            let mut at = 0;
-            list.retain(|_| {
-                at += 1;
-                shown_at.contains(&(at - 1))
-            });
-        }
-        updated
-    };
     let ids: Vec<&str> = asked.iter().map(|a| a.decision()).collect();
     let started = std::time::Instant::now();
     loop {
@@ -901,8 +866,8 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
                     other => format!("{} (the owner in loom)", other.decision()),
                 })
                 .collect();
-            let mut updated = shown(input);
-            updated["answers"] = Value::Object(keyed_as_asked(input, &shown_at, answers));
+            let mut updated = input.tool_input.clone();
+            updated["answers"] = Value::Object(keyed_as_asked(input, answers));
             return Ok(reply(json!({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "allow",
@@ -915,28 +880,50 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    notes.insert(
-        0,
-        format!("loom recorded this as {}; the owner can also answer it on the board's Now page.", ids.join(", ")),
-    );
-    let note = notes.join("\n");
-    if questions.len() == input.tool_input.get("questions").and_then(Value::as_array).map_or(0, Vec::len) {
-        return Ok(reply(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}})));
-    }
-    Ok(reply(json!({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "allow",
-        "permissionDecisionReason": "loom left out the questions it refused",
-        "updatedInput": shown(input),
-        "additionalContext": note,
-    }})))
+    let mut notes =
+        vec![format!("loom recorded this as {}; the owner can also answer it on the board's Now page.", ids.join(", "))];
+    notes.extend(questions.iter().filter_map(|q| ops::question::pop_up_warning(min, q)));
+    notes.extend(asked.iter().filter_map(|a| match a {
+        ops::cockpit::Asked::Opened { note: Some(n), decision } => Some(format!("{decision}: {n}")),
+        _ => None,
+    }));
+    Ok(reply(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": notes.join("\n")}})))
 }
 
-/// The answers keyed by each question exactly as the call gave it, its spacing kept, at its place `at` in the call
-/// (review of #8 round 2, S15): loom compares questions trimmed, but Claude Code finds an answer by its own text.
-fn keyed_as_asked(input: &Input, at: &[usize], answers: Vec<String>) -> serde_json::Map<String, Value> {
-    let raw = |i: usize| input.tool_input.pointer(&format!("/questions/{i}/question")).and_then(Value::as_str);
-    at.iter().zip(answers).filter_map(|(&i, a)| Some((raw(i)?.to_string(), Value::String(a)))).collect()
+/// Why a call of the question box is refused whole: what each question at fault lacks (`gaps`, by its place) or
+/// repeats (the refusals in `asked`), and that the others can go again as they are.
+fn call_refusal(
+    questions: &[ops::cockpit::Question],
+    gaps: &[(usize, String)],
+    asked: &[ops::cockpit::Asked],
+) -> String {
+    let mut at: std::collections::BTreeSet<usize> = gaps.iter().map(|(at, _)| *at).collect();
+    let mut lines = Vec::new();
+    if !gaps.is_empty() {
+        let gaps: Vec<String> = gaps.iter().map(|(_, g)| g.clone()).collect();
+        lines.push(ops::question::pop_up_refusal(&gaps));
+    }
+    for a in asked {
+        if let ops::cockpit::Asked::Refused { reason, at: place, .. } = a {
+            at.insert(*place);
+            lines.push(format!("loom: \"{}\": {reason}", clip(&questions[*place].question, 60)));
+        }
+    }
+    let fine = questions.len() - at.len();
+    if fine > 0 {
+        lines.push(format!(
+            "The call's other {fine} question(s) were fine, but the owner sees a call whole or not at all, so nothing \
+             was shown or recorded: send them again unchanged with this fixed, or left out."
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The answers keyed by each question exactly as the call gave it, its spacing kept: loom compares questions trimmed,
+/// but Claude Code finds an answer by its own text.
+fn keyed_as_asked(input: &Input, answers: Vec<String>) -> serde_json::Map<String, Value> {
+    let asked = input.tool_input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str());
+    asked.filter(|q| !q.trim().is_empty()).map(str::to_string).zip(answers.into_iter().map(Value::String)).collect()
 }
 
 fn topic_text(work: Option<&str>, headline: &str) -> String {

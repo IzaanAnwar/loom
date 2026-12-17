@@ -39,7 +39,7 @@ fn the_same_question_from_another_session_is_refused_and_its_answer_reaches_it()
     env.advance(2);
     let same = question("free disk is 9 GB -- clean the go cache", &["Leave it", "Clean it"]);
     match ask(&mut env, "s2", &same, "tu-2") {
-        Asked::Refused { decision: d, reason } => {
+        Asked::Refused { decision: d, reason, .. } => {
             assert_eq!(d, decision);
             assert!(reason.contains(&format!("loom decide wait {decision}")), "{reason}");
             assert!(reason.contains(&format!("loom decide reword {decision}")), "{reason}");
@@ -947,7 +947,7 @@ fn overlapping_scopes_are_refused_never_joined() {
     let Asked::Opened { decision, .. } = ask(&mut env, "s1", &first, "tu-12") else { panic!("opened") };
     let second = on("CER-1/3");
     match ask(&mut env, "s1", &second, "tu-13") {
-        Asked::Refused { decision: d, reason } => {
+        Asked::Refused { decision: d, reason, .. } => {
             assert_eq!(d, decision);
             assert!(reason.contains(&decision), "{reason}");
         }
@@ -980,7 +980,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
 
     let drop = question(&format!("{w}: Drop the old table?"), &opts);
     match ask(&mut env, "s2", &drop, "tu-2") {
-        Asked::Refused { decision: d, reason } => {
+        Asked::Refused { decision: d, reason, .. } => {
             assert_eq!(d, decision);
             assert!(reason.contains("Approve") && reason.contains(&format!("distinct from {decision}")), "{reason}");
             assert!(!reason.contains("Act on that answer") && reason.contains("not yours"), "{reason}");
