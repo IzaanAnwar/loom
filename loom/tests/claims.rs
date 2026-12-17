@@ -240,4 +240,19 @@ fn a_note_in_a_scratchpad_leaves_a_passing_run_standing() {
     assert!(env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "notes are not edits");
     wrote(&mut env, "/Users/me/Work/acme/loom/src/totals.rs");
     assert!(!env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "a source edit after the run is");
+
+    // A checkout that sits in a temporary folder (or under `.claude/`) is still the run's source.
+    let mut input = start(&w);
+    input.cwd = Some("/private/tmp/wt/acme".into());
+    input.enforce = false;
+    let run = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
+    let (rid, sid) = (run.id.clone(), run.session_id.clone().unwrap());
+    ran(&mut env, &run, "cargo test", true);
+    env.emit(&session(&sid), Source::Hook, |ctx| {
+        NewEvent::new(ty::FILE_CHANGED, &ctx.actor.id, Source::Hook)
+            .session(Some(&sid))
+            .run(Some(&rid))
+            .subject("/private/tmp/wt/acme/src/totals.rs")
+    });
+    assert!(!env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "an edit in the run's checkout is");
 }

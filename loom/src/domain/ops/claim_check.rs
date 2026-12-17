@@ -55,10 +55,12 @@ fn pass_now(runs: &[Event]) -> bool {
 const NOT_SOURCE: &[&str] =
     &["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/", "/scratchpad/", "/.claude/", "/AppData/Local/Temp/"];
 
-/// An edit that can change what the tests test: a commit, or a file written outside `NOT_SOURCE`.
-fn is_source_edit(e: &Event) -> bool {
+/// An edit that can change what the tests test: a commit, a file in the run's own checkout (`checkout`, which may
+/// itself sit in a temporary folder), or a file written outside `NOT_SOURCE`.
+fn is_source_edit(e: &Event, checkout: Option<&str>) -> bool {
     let path = e.subject.as_deref().unwrap_or("").replace('\\', "/");
-    e.kind != ty::FILE_CHANGED || !NOT_SOURCE.iter().any(|d| path.starts_with(d) || path.contains(d))
+    let mine = checkout.is_some_and(|c| path.starts_with(&format!("{}/", c.replace('\\', "/").trim_end_matches('/'))));
+    e.kind != ty::FILE_CHANGED || mine || !NOT_SOURCE.iter().any(|d| path.starts_with(d) || path.contains(d))
 }
 
 /// Whether the run's tests pass after its last edit to source (a commit, or a file outside temporary folders), as
@@ -70,7 +72,9 @@ pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
         newest_first: true,
         ..Default::default()
     };
-    let last_edit = r.events(&edits)?.into_iter().find(is_source_edit).map(|e| e.seq).unwrap_or(0);
+    let checkout = r.run(run_id)?.and_then(|run| run.cwd);
+    let last_edit =
+        r.events(&edits)?.into_iter().find(|e| is_source_edit(e, checkout.as_deref())).map(|e| e.seq).unwrap_or(0);
     let after = r.events(&EventQuery {
         run_id: Some(run_id.to_string()),
         kinds: vec![ty::TEST_RAN.into()],
