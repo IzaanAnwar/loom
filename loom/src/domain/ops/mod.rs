@@ -25,6 +25,7 @@ pub mod desk;
 pub mod digest;
 pub mod directory;
 pub mod doc;
+pub mod doing;
 pub mod evidence;
 pub mod epic_rows;
 pub mod feed;

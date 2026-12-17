@@ -188,8 +188,9 @@ impl Runtime {
                     let history = item_history(&events);
                     let timeline = crate::views::timeline(r, ctx, &detail.work.id, &events, &history)?;
                     let handoff = loom::domain::ops::handoff::get(r, &detail.work.id)?;
+                    let short = loom::domain::ops::epic_rows::short_name(&detail.work.title);
                     Ok(json!({
-                        "detail": detail, "shared_id": shared_id, "history": history, "timeline": timeline, "handoff": handoff,
+                        "detail": detail, "short": short, "shared_id": shared_id, "history": history, "timeline": timeline, "handoff": handoff,
                     }))
                 })
             }
@@ -244,7 +245,9 @@ impl Runtime {
                     _ => hub.jira_shared(arguments(args)?)?,
                 };
                 self.keep(&hub, &item)?;
-                value(item)
+                // The changed item in the shape `shared.list` gives it, so the page puts it in place as it is.
+                let marked = self.app.read(|r, ctx| crate::views::mark_shared(r, ctx, json!([item])))?;
+                Ok(marked.as_array().and_then(|cards| cards.first()).cloned().unwrap_or(Value::Null))
             }
             Operation::ChangesPoll => {
                 let denied = self.live_link.as_ref().and_then(desktop::LiveLink::denied);

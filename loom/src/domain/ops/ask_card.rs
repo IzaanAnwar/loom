@@ -142,6 +142,15 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     (clip(&head, 220), (!seen.is_empty()).then(|| clip(&seen.join(" · "), 240)))
 }
 
+/// An ask as a list names it: what it is about, without its "From X, CER-n (…):" lead, as a short name.
+pub fn short_name(what: &str) -> String {
+    let (_, topic) = split_from(what);
+    let first = sentences(&topic).into_iter().next().unwrap_or(topic);
+    let name = super::epic_rows::short_name(first.trim_end_matches('.'));
+    let mut chars = name.chars();
+    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
+
 /// A "why it matters" loom wrote, not the asker: the pop-up's old "Nami's next step (on CER-n)", its "CER-n “…”
 /// waits on this answer", or none. The card says it afresh from the item (where it stands now), as no chip.
 pub fn placeholder_why(why: &str) -> bool {
@@ -601,6 +610,18 @@ pub fn passed_by(r: &dyn Reader, d: &Decision) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ask_is_named_by_what_it_is_about() {
+        for (what, name) in [
+            ("From Aki, ENG-298 (Jira OPS-181): run the prod restore drill. The runbook draft is below; everything is in place.", "Run the prod restore drill"),
+            ("Cloud credit balance and expiry, from Kai's cost review", "Cloud credit balance and expiry, from Kai's cost review"),
+            ("Remove our leftover lock on the preprod state; from Nami, ENG-895 (cookie fix)", "Remove our leftover lock on the preprod state"),
+            ("Is the new page right?", "Is the new page right?"),
+        ] {
+            assert_eq!(short_name(what), name);
+        }
+    }
 
     /// D-1014's words: the headline is its header and the sentence that asks; "From Nami, CER-607 …" is context.
     #[test]

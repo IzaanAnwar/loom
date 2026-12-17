@@ -10,11 +10,12 @@ use loom::cli::app::App;
 use loom::clock::Ts;
 use loom::contract::{AgentLinkArgs, HistoryEntry};
 use loom::domain::event::ty;
-use loom::domain::model::{DecisionKind, DecisionState, Event, LimitStatus, Stage};
+use loom::domain::model::{Event, LimitStatus, Stage};
 use loom::domain::ops::feed::{FeedFilter, FeedLine};
-use loom::domain::ops::{self, Ctx, today_board};
+use loom::domain::ops::doing::{Ask, Doing, Health};
+use loom::domain::ops::{self, Ctx, epic_rows, today_board};
 use loom::error::Result;
-use loom::store::{DecisionQuery, EventQuery, Reader, RunQuery};
+use loom::store::{EventQuery, Reader};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -22,10 +23,6 @@ use serde_json::{Value, json};
 pub(crate) const FLIGHT_LIMIT: usize = 4;
 /// Days merged work may wait for a release before Today nudges.
 pub(crate) const SHIP_DAYS: u32 = 2;
-/// A live session silent this long reads as quiet.
-const QUIET_MINUTES: i64 = 10;
-/// One silent this long is no longer live.
-const GONE_MINUTES: i64 = 24 * 60;
 /// Moved today shows at most this many lines.
 const MOVED_SHOWN: usize = 12;
 /// An item's timeline reads this many of its newest feed lines.
@@ -44,90 +41,6 @@ pub(crate) struct TodayArgs {
     pub ship_days: Option<u32>,
 }
 
-/// The session on an item and how it is doing: working, quiet for a while, or waiting on the owner.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct Health {
-    pub session: String,
-    pub state: &'static str,
-    pub minutes: i64,
-}
-
-/// What the board marks on each item: the open ask on it (owner only) and the live session on it.
-pub(crate) struct Marks {
-    asks: BTreeMap<String, &'static str>,
-    health: BTreeMap<String, Health>,
-}
-
-impl Marks {
-    pub(crate) fn read(r: &dyn Reader, ctx: &Ctx, owner: bool) -> Result<Self> {
-        let mut asks = BTreeMap::new();
-        let mut waiting = BTreeMap::new();
-        if owner {
-            let open = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
-            for decision in open {
-                if let Some(session) = &decision.asked_by_session {
-                    waiting.insert(session.clone(), ());
-                }
-                if let Some(work) = decision.work_id {
-                    let kind = ask_kind(decision.kind, decision.gate_for.map(|g| g.to_string()).as_deref());
-                    asks.entry(work).or_insert(kind);
-                }
-            }
-        }
-        let mut health = BTreeMap::new();
-        let runs = r.runs(&RunQuery { states: ops::live_states(), newest_first: true, ..Default::default() })?;
-        for run in runs {
-            let (Some(work), Some(session_id)) = (run.work_id, run.session_id) else { continue };
-            if health.contains_key(&work) {
-                continue;
-            }
-            let Some(session) = r.session(&session_id)? else { continue };
-            let minutes = (ctx.now.unix_ms() - run.last_seen_at.unix_ms()).max(0) / MINUTE_MS;
-            let Some(state) = session_state(waiting.contains_key(&session_id), minutes) else { continue };
-            health.insert(work, Health { session: ops::msg::session_label(&session), state, minutes });
-        }
-        Ok(Self { asks, health })
-    }
-
-    /// Adds `ask` and `health` to one serialized row.
-    fn mark(&self, row: &mut Value) {
-        let Some(id) = row.get("id").and_then(Value::as_str).map(str::to_owned) else { return };
-        if let Some(kind) = self.asks.get(&id) {
-            row["ask"] = json!(kind);
-        }
-        if let Some(health) = self.health.get(&id) {
-            row["health"] = json!(health);
-        }
-    }
-
-    fn mark_all(&self, rows: &mut Value) {
-        for row in rows.as_array_mut().into_iter().flatten() {
-            self.mark(row);
-        }
-    }
-}
-
-/// An ask as the owner names it on a card.
-/// How a session is doing, or nothing once it has been silent for a day: its program is gone, whatever its run says.
-fn session_state(waits: bool, minutes: i64) -> Option<&'static str> {
-    match minutes {
-        _ if waits => Some("waits"),
-        ..QUIET_MINUTES => Some("working"),
-        QUIET_MINUTES..GONE_MINUTES => Some("quiet"),
-        _ => None,
-    }
-}
-
-fn ask_kind(kind: DecisionKind, gate: Option<&str>) -> &'static str {
-    match (gate, kind) {
-        (Some("merge"), _) => "merge_gate",
-        (Some(_), _) => "gate",
-        (None, DecisionKind::Review) => "review",
-        (None, DecisionKind::Approval) => "approval",
-        _ => "decision",
-    }
-}
-
 /// `today.get`: the core's Today with the ask cards in full, why decisions are hidden, in-flight work grouped and
 /// checked against the limit, and what moved today.
 pub(crate) fn today(app: &mut App, args: TodayArgs) -> Result<Value> {
@@ -137,11 +50,7 @@ pub(crate) fn today(app: &mut App, args: TodayArgs) -> Result<Value> {
     app.read(|r, ctx| {
         let board = today_board::read(r, ctx)?;
         let owner = board.owner;
-        let marks = Marks::read(r, ctx, owner)?;
         let mut view = serde_json::to_value(&board)?;
-        for list in ["blocked", "today", "in_progress", "done_today"] {
-            marks.mark_all(&mut view[list]);
-        }
         let cards: Vec<_> = board.decisions.iter().map(|d| ops::cockpit::card(r, ctx, &d.row)).collect::<Result<_>>()?;
         view["cards"] = serde_json::to_value(cards)?;
         view["hidden"] = if owner { Value::Null } else { hidden(r, ctx, in_agent, agent_session.as_deref())? };
@@ -310,10 +219,8 @@ fn day_start(ctx: &Ctx) -> Ts {
 /// builder slots in use.
 pub(crate) fn agent_board(app: &mut App, done: bool) -> Result<Value> {
     app.read(|r, ctx| {
-        let owner = ctx.is_human() && ctx.actor.id == ctx.cfg.me.id;
-        let marks = Marks::read(r, ctx, owner)?;
-        let mut items = serde_json::to_value(today_board::agent_board(r, done)?)?;
-        marks.mark_all(&mut items);
+        let doing = Doing::read(r, ctx, today_board::reads_as_owner(ctx))?;
+        let mut items = serde_json::to_value(today_board::agent_board(r, ctx, &doing, done)?)?;
         for row in items.as_array_mut().into_iter().flatten() {
             if let Some(id) = row.get("id").and_then(Value::as_str)
                 && let Some(shared) = today_board::linked_id(r, id)?
@@ -326,82 +233,28 @@ pub(crate) fn agent_board(app: &mut App, done: bool) -> Result<Value> {
             .into_iter()
             .find(|limit| limit.name == "builders")
             .map(|limit| json!({"load": limit.load, "limit": limit.limit, "full": limit.status == LimitStatus::Full}));
-        Ok(json!({"items": items, "sessions": sessions(r, ctx, owner)?, "builders": builders}))
+        Ok(json!({"items": items, "sessions": doing.sessions(), "builders": builders}))
     })
 }
 
-/// One live session for the strip on Agents.
-#[derive(Debug, Serialize)]
-struct LiveSession {
-    id: String,
-    name: String,
-    state: &'static str,
-    minutes: i64,
-    work: Option<Value>,
-}
-
-fn sessions(r: &dyn Reader, ctx: &Ctx, owner: bool) -> Result<Vec<LiveSession>> {
-    let waiting: Vec<String> = if owner {
-        r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?
-            .into_iter()
-            .filter_map(|d| d.asked_by_session)
-            .collect()
-    } else {
-        vec![]
-    };
-    let mut by_session: BTreeMap<String, (Ts, Option<String>)> = BTreeMap::new();
-    for run in r.runs(&RunQuery { states: ops::live_states(), newest_first: true, ..Default::default() })? {
-        let Some(session) = run.session_id else { continue };
-        let entry = by_session.entry(session).or_insert((run.last_seen_at, None));
-        if run.last_seen_at > entry.0 {
-            entry.0 = run.last_seen_at;
-        }
-        if entry.1.is_none() {
-            entry.1 = run.work_id;
-        }
-    }
-    let mut out = Vec::new();
-    for (id, (seen, work)) in by_session {
-        let Some(session) = r.session(&id)? else { continue };
-        let minutes = (ctx.now.unix_ms() - seen.unix_ms()).max(0) / MINUTE_MS;
-        let Some(state) = session_state(waiting.contains(&id), minutes) else { continue };
-        let work = match work {
-            Some(w) => r.work(&w)?.map(|w| json!({"id": w.id, "title": w.title, "stage": w.stage})),
-            None => None,
-        };
-        out.push(LiveSession { name: ops::msg::session_label(&session), id, state, minutes, work });
-    }
-    let rank = |s: &LiveSession| match s.state {
-        "waits" => 0,
-        "quiet" => 1,
-        _ => 2,
-    };
-    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.name.cmp(&b.name)));
-    Ok(out)
-}
-
-/// `shared.list`: the cached shared cards, each with the ask waiting on this laptop's items that carry it out and
-/// the health of the session on them.
-pub(crate) fn mark_shared(r: &dyn Reader, ctx: &Ctx, cards: Value) -> Result<Value> {
-    let owner = ctx.is_human() && ctx.actor.id == ctx.cfg.me.id;
-    let marks = Marks::read(r, ctx, owner)?;
-    let mut by_shared: BTreeMap<String, (Option<&'static str>, Option<Health>)> = BTreeMap::new();
-    let local: Vec<&String> = marks.asks.keys().chain(marks.health.keys()).collect();
-    for id in local {
+/// `shared.list`: the cached shared cards by their short names, each with the ask waiting on this laptop's items that
+/// carry it out and the health of the session on them.
+pub(crate) fn mark_shared(r: &dyn Reader, ctx: &Ctx, mut cards: Value) -> Result<Value> {
+    let doing = Doing::read(r, ctx, today_board::reads_as_owner(ctx))?;
+    let mut by_shared: BTreeMap<String, (Option<&Ask>, Option<&Health>)> = BTreeMap::new();
+    for id in doing.works() {
         let Some(shared) = today_board::linked_id(r, id)? else { continue };
         let entry = by_shared.entry(shared.to_string()).or_default();
-        if entry.0.is_none() {
-            entry.0 = marks.asks.get(id).copied();
-        }
-        if entry.1.is_none() {
-            entry.1 = marks.health.get(id).cloned();
-        }
+        entry.0 = entry.0.or(doing.ask(id));
+        entry.1 = entry.1.or(doing.health(id));
     }
-    let mut cards = cards;
     for card in cards.as_array_mut().into_iter().flatten() {
+        let Some(title) = card.get("title").and_then(Value::as_str) else { continue };
+        card["short"] = json!(epic_rows::short_name(title));
         let Some((ask, health)) = card.get("id").and_then(Value::as_str).and_then(|id| by_shared.get(id)) else { continue };
         if let Some(ask) = ask {
-            card["ask"] = json!(ask);
+            card["ask"] = json!(ask.kind);
+            card["ask_id"] = json!(ask.ask_id);
         }
         if let Some(health) = health {
             card["health"] = json!(health);
@@ -652,15 +505,6 @@ mod tests {
         assert_eq!(words(&Value::Null), "none");
     }
 
-    /// A session silent for a day is gone, unless it still waits on the owner's answer.
-    #[test]
-    fn a_session_quiet_for_a_day_is_no_longer_live() {
-        assert_eq!(session_state(false, 3), Some("working"));
-        assert_eq!(session_state(false, 38), Some("quiet"));
-        assert_eq!(session_state(false, 23_978), None);
-        assert_eq!(session_state(true, 23_978), Some("waits"));
-    }
-
     /// Moved today names each item once, at its latest move, before it is cut to length.
     #[test]
     fn an_item_that_moved_twice_today_shows_its_latest_move() {
@@ -686,13 +530,5 @@ mod tests {
         assert_eq!((plan.title.as_str(), plan.detail.as_deref()), ("Plan: Later → Now", Some("By you")));
         let person = edit_entry(&change("accountable_id", Value::Null, json!("maya"), "maya"), "sam");
         assert_eq!((person.title.as_str(), person.detail.as_deref()), ("Assignee: none → maya", Some("By maya")));
-    }
-
-    #[test]
-    fn asks_are_named_by_their_gate_first() {
-        assert_eq!(ask_kind(DecisionKind::Approval, Some("merge")), "merge_gate");
-        assert_eq!(ask_kind(DecisionKind::Decision, Some("release")), "gate");
-        assert_eq!(ask_kind(DecisionKind::Review, None), "review");
-        assert_eq!(ask_kind(DecisionKind::Decision, None), "decision");
     }
 }

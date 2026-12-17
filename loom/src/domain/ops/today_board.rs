@@ -4,13 +4,14 @@ use serde::Serialize;
 use time::macros::format_description;
 use time::{Date, OffsetDateTime};
 
-use super::{Ctx, home, msg, need_work, question};
+use super::doing::{Ask, Doing, Health, Place};
+use super::{Ctx, epic_rows, home, msg, need_work, question};
 use crate::clock::Ts;
 use crate::contract::{AgentItemLink, AgentPart, SharedId};
 use crate::domain::model::{CiState, Horizon, LimitStatus, Pr, PrState, Stage, Work, WorkState};
 use crate::domain::{project, stage};
 use crate::error::{Error, Result};
-use crate::store::{EventQuery, PrQuery, Reader, RunQuery, Tx, WorkQuery};
+use crate::store::{EventQuery, PrQuery, Reader, Tx, WorkQuery};
 
 const DATE: &[time::format_description::FormatItem<'static>] = format_description!("[year]-[month]-[day]");
 const SNOOZE: &str = "today.snooze.";
@@ -47,6 +48,16 @@ pub struct Row {
     /// The session running it now, else the person accountable for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    /// The item as people call it.
+    pub short: String,
+    /// Where it sits; nothing for a planned or finished item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    /// The open ask on it: the owner's reading only.
+    #[serde(flatten)]
+    pub ask: Option<Ask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<Health>,
 }
 
 impl std::ops::Deref for Row {
@@ -66,35 +77,23 @@ pub struct RowPr {
     pub ci: CiState,
 }
 
-/// Builds rows: the live sessions are read once, each item's PRs as it comes.
-struct Rows {
-    live: BTreeMap<String, String>,
-}
-
-impl Rows {
-    fn new(r: &dyn Reader) -> Result<Self> {
-        let mut live = BTreeMap::new();
-        for run in r.runs(&RunQuery { states: super::live_states(), newest_first: true, ..Default::default() })? {
-            if let (Some(work), Some(session)) = (run.work_id, run.session_id)
-                && !live.contains_key(&work)
-                && let Some(session) = r.session(&session)?
-            {
-                live.insert(work, msg::session_label(&session));
-            }
-        }
-        Ok(Self { live })
-    }
-
-    fn row(&self, r: &dyn Reader, work: Work) -> Result<Row> {
-        let prs = r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?;
-        let pr = prs
-            .into_iter()
-            .filter(|pr| pr.state != PrState::Closed)
-            .max_by_key(|pr| (pr.state != PrState::Merged, pr.opened_at, pr.number))
-            .map(|pr| RowPr { repo: pr.repo, number: pr.number, url: pr.url, state: pr.state, ci: pr.ci });
-        let on = self.live.get(&work.id).cloned().or_else(|| work.accountable_id.clone());
-        Ok(Row { work, pr, on })
-    }
+/// One row: what is going on is read once for all of them, each item's PRs as it comes.
+fn row(r: &dyn Reader, ctx: &Ctx, doing: &Doing, work: Work) -> Result<Row> {
+    let prs = r.prs(&PrQuery { work_id: Some(work.id.clone()), ..Default::default() })?;
+    let pr = prs
+        .into_iter()
+        .filter(|pr| pr.state != PrState::Closed)
+        .max_by_key(|pr| (pr.state != PrState::Merged, pr.opened_at, pr.number));
+    let health = doing.health(&work.id).cloned();
+    Ok(Row {
+        short: epic_rows::short_name(&work.title),
+        place: doing.place(&work, pr.as_ref(), ctx.now),
+        ask: doing.ask(&work.id).cloned(),
+        on: health.as_ref().map(|h| h.session.clone()).or_else(|| work.accountable_id.clone()),
+        health,
+        pr: pr.map(|pr| RowPr { repo: pr.repo, number: pr.number, url: pr.url, state: pr.state, ci: pr.ci }),
+        work,
+    })
 }
 
 /// Which Today list an item belongs in, if any.
@@ -169,10 +168,15 @@ fn offset_at(configured: Option<i16>) -> impl Fn(Ts) -> i16 {
     move |t: Ts| configured.unwrap_or_else(|| crate::sys::local_offset_minutes(t.unix_ms().div_euclid(1000)))
 }
 
+/// Whether the reader is the owner, who alone sees what waits on the owner.
+pub fn reads_as_owner(ctx: &Ctx) -> bool {
+    ctx.is_human() && ctx.actor.id == ctx.cfg.me.id
+}
+
 pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
     let (day, start) = day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes));
     let mut board = TodayBoard::new(day);
-    board.owner = ctx.is_human() && ctx.actor.id == ctx.cfg.me.id;
+    board.owner = reads_as_owner(ctx);
     if board.owner {
         let needs = home::needs_me(r, ctx)?;
         board.decisions = needs
@@ -194,14 +198,14 @@ pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
         .filter(|(_, date)| Date::parse(date, DATE).is_ok_and(|until| day < until))
         .filter_map(|(key, _)| key.strip_prefix(SNOOZE).map(str::to_owned))
         .collect();
-    let rows = Rows::new(r)?;
+    let doing = Doing::read(r, ctx, board.owner)?;
     for work in r.works(&WorkQuery { horizons: vec![Horizon::Now], done_since: Some(start), ..Default::default() })? {
         if snoozed.contains(&work.id) {
             continue;
         }
         let touched = touched.contains(&work.id) || (start..=ctx.now).contains(&work.created_at);
         if let Some(slot) = TodayBoard::slot(&work, &ctx.actor.id, touched, start, ctx.now) {
-            let row = rows.row(r, work)?;
+            let row = row(r, ctx, &doing, work)?;
             board.list(slot).push(row);
         }
     }
@@ -222,7 +226,7 @@ pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
 }
 
 /// The agent board: items still being worked on, or with `done` the newest finished ones; newest first.
-pub fn agent_board(r: &dyn Reader, done: bool) -> Result<Vec<Row>> {
+pub fn agent_board(r: &dyn Reader, ctx: &Ctx, doing: &Doing, done: bool) -> Result<Vec<Row>> {
     let states = if done {
         vec![WorkState::Done, WorkState::Cancelled]
     } else {
@@ -233,8 +237,7 @@ pub fn agent_board(r: &dyn Reader, done: bool) -> Result<Vec<Row>> {
     if done {
         works.truncate(DONE_SHOWN);
     }
-    let rows = Rows::new(r)?;
-    works.into_iter().map(|work| rows.row(r, work)).collect()
+    works.into_iter().map(|work| row(r, ctx, doing, work)).collect()
 }
 
 pub fn snooze(tx: &mut dyn Tx, ctx: &Ctx, id: &str, until: &str) -> Result<Date> {
