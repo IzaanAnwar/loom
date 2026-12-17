@@ -689,6 +689,8 @@ pub(crate) mod fake {
         pub denies: Cell<bool>,
         /// How many reads reached it.
         pub reads: Cell<usize>,
+        /// What happens while the person looks at the next read's prompt.
+        pub meanwhile: RefCell<Option<Box<dyn FnOnce()>>>,
     }
 
     thread_local! {
@@ -726,6 +728,9 @@ pub(crate) mod fake {
     impl Store for Fake {
         fn read(&self, account: &str) -> Reply<Option<String>> {
             self.reads.set(self.reads.get() + 1);
+            if let Some(happens) = self.meanwhile.take() {
+                happens();
+            }
             if self.denies.get() {
                 return Err(Some(super::denied()));
             }

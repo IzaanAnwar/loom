@@ -362,8 +362,9 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
     Ok(Opened { waiting: w, name, bytes: p.bytes })
 }
 
-/// `take` of a file into `dir` under its name (never over an existing file), 0600; the path. The file is made first:
-/// one that can't be saved there stays on the hub.
+/// `take` of a file into `dir`, 0600, under the name it was sealed with; the path. It is written under a name of its own
+/// first, made before the hub is asked: one that can't be saved there stays on the hub, and only that file is ever
+/// removed, whatever appears in `dir` while the person answers a prompt.
 pub fn take_into(
     app: &mut App,
     source: Source,
@@ -371,19 +372,47 @@ pub fn take_into(
     dir: &std::path::Path,
 ) -> Result<(Opened, std::path::PathBuf)> {
     use std::io::Write;
-    let name = w.name.as_deref().and_then(e2e::clean_name).unwrap_or_else(|| format!("{}.bin", w.id));
-    let path = dir.join(name);
-    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &path)
-        .map_err(|e| Error::usage(format!("cannot write {}: {e}; it still waits for you", path.display())))?;
+    let listed = dir.join(file_name(w.name.as_deref(), &w.id));
+    let unsaved = |e: &dyn std::fmt::Display| {
+        Error::usage(format!("cannot write {}: {e}; it still waits for you", listed.display()))
+    };
+    if listed.symlink_metadata().is_ok() {
+        return Err(unsaved(&"a file is already there"));
+    }
+    let part = dir.join(format!(".loom-{}.part", crate::server::random_hex(8)?));
+    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &part)
+        .map_err(|e| unsaved(&e))?;
     let saved = take(app, source, &w.id).and_then(|o| {
         f.write_all(&o.bytes)?;
-        Ok(o)
+        let path = publish(&part, dir, &file_name(o.name.as_deref(), &w.id), &o.bytes)?;
+        Ok((o, path))
     });
-    match saved {
-        Ok(o) => Ok((o, path)),
-        Err(e) => {
-            let _ = std::fs::remove_file(&path);
-            Err(e)
+    let _ = std::fs::remove_file(&part);
+    saved
+}
+
+fn file_name(name: Option<&str>, id: &str) -> String {
+    name.and_then(e2e::clean_name).unwrap_or_else(|| format!("{id}.bin"))
+}
+
+/// Gives the file at `part` its `name` in `dir`, never over another: the hub has deleted its copy by now, so a name
+/// taken meanwhile gets a number (`report-1.txt`). A disk without hard links gets a new file with the same `bytes`.
+fn publish(part: &std::path::Path, dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf> {
+    use std::io::{ErrorKind::AlreadyExists, Write};
+    let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
+    for n in 0..1000 {
+        let path = dir.join(if n == 0 { name.to_string() } else { format!("{stem}-{n}{ext}") });
+        let made = std::fs::hard_link(part, &path).or_else(|e| {
+            if e.kind() == AlreadyExists {
+                return Err(e);
+            }
+            crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &path)?.write_all(bytes)
+        });
+        match made {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == AlreadyExists => {}
+            Err(e) => return Err(Error::usage(format!("cannot write {}: {e}", path.display()))),
         }
     }
+    Err(Error::usage(format!("{} has too many files named {name}", dir.display())))
 }

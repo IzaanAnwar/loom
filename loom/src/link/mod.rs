@@ -1524,92 +1524,177 @@ mod token_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// acme-bo's laptop (its `app`) linked to a hub, and a teammate whose key it trusts on first use.
+    struct Receiver {
+        dir: std::path::PathBuf,
+        app: App,
+        hub: HttpTransport,
+        ana: HttpTransport,
+        ana_key: crate::domain::team::sealed::LaptopKey,
+        team_key: Secret,
+    }
+
+    impl Receiver {
+        fn new(name: &str) -> Receiver {
+            use crate::clock::Ts;
+            use crate::domain::team::sealed::LaptopKey;
+            use crate::hub::{HubConfig, HubState, model::Person};
+            use crate::store::hub::{HubStore, SqliteHub};
+
+            struct At(Ts);
+            impl crate::clock::Clock for At {
+                fn now(&self) -> Ts {
+                    self.0
+                }
+            }
+            let dir = secret(name).file.parent().unwrap().to_path_buf();
+            let db = dir.join("loom.db");
+            let now: Ts = "2026-12-01T10:00:00Z".parse().unwrap();
+            crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
+
+            let hub_db = std::sync::Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let cfg = HubConfig { prefix: "TEAM".into() };
+            let state = std::sync::Arc::new(HubState { db: hub_db.clone(), cfg, clock: Box::new(At(now)) });
+            std::thread::spawn(move || crate::hub::serve_on(listener, state));
+            let token = |id: &str| {
+                let person = Person { id: id.into(), name: None, email: None, issuer: None, subject: None, created_at: now };
+                hub_db.upsert_person(&person).unwrap();
+                crate::hub::issue_token(&*hub_db, id, "laptop", now).unwrap().1
+            };
+            let (ana, bo) = (HttpTransport::new(&url, &token("acme-ana")), token("acme-bo"));
+
+            let mut cfg = crate::config::Config::layered("", "test").unwrap();
+            cfg.me.id = "acme-bo".into();
+            cfg.team.members =
+                vec![crate::config::SelfConfig { id: "acme-ana".into(), name: None, gh_login: None, aliases: vec![] }];
+            let mut app = App {
+                db: crate::store::Db::open(&db).unwrap(),
+                cfg,
+                clock: Box::new(crate::clock::FixedClock::new(now)),
+                caller: crate::cli::app::Caller::default(),
+                json: false,
+            };
+            let link = Linked { url: url.clone(), person: "acme-bo".into(), prefix: "TEAM".into() };
+            keep_link(&mut app, &link, &bo, None).unwrap();
+            let hub = HttpTransport::new(&url, &bo);
+            sealed::register(&mut app, &hub).unwrap();
+
+            let ana_key = LaptopKey::generate();
+            ana.put_key(&ana_key.public_hex(), true, true, true).unwrap();
+            let team_key = Secret::new(&db, "team.key", "the team key", |_| true);
+            Receiver { dir, app, hub, ana, ana_key, team_key }
+        }
+
+        /// Ana seals `bytes` for this laptop as send `id`, and the laptop's pass lists it.
+        fn sent(&mut self, id: &str, kind: crate::domain::team::sealed::SealedKind, name: Option<&str>, bytes: &[u8]) {
+            let to = self.ana.keys("acme-bo").unwrap().remove(0);
+            let payload = crate::domain::team::sealed::Payload {
+                kind,
+                label: "for QA".into(),
+                name: name.map(str::to_string),
+                session: None,
+                bytes: bytes.to_vec(),
+            };
+            let boxed = self.ana_key.seal(&to.public_key, &payload).unwrap();
+            self.ana
+                .send_copy(&json!({
+                    "send_id": id, "kind": kind, "to_person": "acme-bo", "to_token": to.token_id, "label": "for QA",
+                    "name": name, "size": bytes.len(), "nonce": boxed.nonce, "ciphertext": boxed.ciphertext,
+                }))
+                .unwrap();
+            assert_eq!(sealed::step(&mut self.app, &self.hub).unwrap(), 1);
+        }
+
+        /// The next use of the team key asks the store, as a process that starts now.
+        fn asks_again(&self) {
+            system_store::start_over(&self.team_key);
+        }
+    }
+
+    impl Drop for Receiver {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
     /// The hub deletes every copy of a send as it hands one out, so the laptop's key is made sure of first: refused by
     /// the person, locked away or gone from the store, the send waits on the hub and opens once the key is back.
     #[test]
     fn a_send_stays_on_the_hub_until_this_laptop_can_open_it() {
-        use crate::domain::team::sealed::{LaptopKey, Payload, SealedKind};
-        use crate::clock::Ts;
-        use crate::hub::{HubConfig, HubState, model::Person};
-        use crate::store::hub::{HubStore, SqliteHub};
-
-        struct At(Ts);
-        impl crate::clock::Clock for At {
-            fn now(&self) -> Ts {
-                self.0
-            }
-        }
-        let dir = secret("send-waits").file.parent().unwrap().to_path_buf();
-        let db = dir.join("loom.db");
-        let now: Ts = "2026-12-01T10:00:00Z".parse().unwrap();
-        crate::store::Db::open(&db).unwrap().write(|tx| tx.delete_meta(crate::owner::META_KEY)).unwrap();
-
-        let hub_db = std::sync::Arc::new(SqliteHub::open(&dir.join("hub.db")).unwrap());
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let cfg = HubConfig { prefix: "TEAM".into() };
-        let state = std::sync::Arc::new(HubState { db: hub_db.clone(), cfg, clock: Box::new(At(now)) });
-        std::thread::spawn(move || crate::hub::serve_on(listener, state));
-        let token = |id: &str| {
-            let person = Person { id: id.into(), name: None, email: None, issuer: None, subject: None, created_at: now };
-            hub_db.upsert_person(&person).unwrap();
-            crate::hub::issue_token(&*hub_db, id, "laptop", now).unwrap().1
-        };
-        let (ana, bo) = (HttpTransport::new(&url, &token("acme-ana")), token("acme-bo"));
-
-        let mut cfg = crate::config::Config::layered("", "test").unwrap();
-        cfg.me.id = "acme-bo".into();
-        cfg.team.members =
-            vec![crate::config::SelfConfig { id: "acme-ana".into(), name: None, gh_login: None, aliases: vec![] }];
-        let mut app = App {
-            db: crate::store::Db::open(&db).unwrap(),
-            cfg,
-            clock: Box::new(crate::clock::FixedClock::new(now)),
-            caller: crate::cli::app::Caller::default(),
-            json: false,
-        };
-        let link = Linked { url: url.clone(), person: "acme-bo".into(), prefix: "TEAM".into() };
-        keep_link(&mut app, &link, &bo, None).unwrap();
-        let hub = HttpTransport::new(&url, &bo);
-        sealed::register(&mut app, &hub).unwrap();
-
-        let ana_key = LaptopKey::generate();
-        ana.put_key(&ana_key.public_hex(), true, true, true).unwrap();
-        let to = ana.keys("acme-bo").unwrap().remove(0);
-        let payload =
-            Payload { kind: SealedKind::Secret, label: "the QA token".into(), name: None, session: None, bytes: b"v1".into() };
-        let boxed = ana_key.seal(&to.public_key, &payload).unwrap();
-        ana.send_copy(&json!({
-            "send_id": "01SEND", "kind": "secret", "to_person": "acme-bo", "to_token": to.token_id,
-            "label": "the QA token", "name": null, "size": 2, "nonce": boxed.nonce, "ciphertext": boxed.ciphertext,
-        }))
-        .unwrap();
-        assert_eq!(sealed::step(&mut app, &hub).unwrap(), 1);
-
+        let mut bo = Receiver::new("send-waits");
+        bo.sent("01SEND", crate::domain::team::sealed::SealedKind::Secret, None, b"v1");
         let store = system_store::fake::this_thread();
-        let team_key = Secret::new(&db, "team.key", "the team key", |_| true);
-        let Held::Value(kept) = system_store::load(store, &team_key).unwrap() else { panic!("no team key") };
-        let mut refused = |why: &str| {
-            system_store::start_over(&team_key);
-            let e = sealed::take(&mut app, Source::Ui, "01SEND").unwrap_err();
+        let Held::Value(kept) = system_store::load(store, &bo.team_key).unwrap() else { panic!("no team key") };
+        let refused = |bo: &mut Receiver, why: &str| {
+            bo.asks_again();
+            let e = sealed::take(&mut bo.app, Source::Ui, "01SEND").unwrap_err();
             assert_eq!(e.code, crate::error::ErrorCode::Refused, "{why}: {}", e.message);
-            assert_eq!(hub.waiting().unwrap().len(), 1, "{why}: it still waits on the hub");
+            assert_eq!(bo.hub.waiting().unwrap().len(), 1, "{why}: it still waits on the hub");
         };
         store.denies.set(true);
-        refused("the person said no");
+        refused(&mut bo, "the person said no");
         store.denies.set(false);
         store.set_usable(false);
-        refused("the store is locked");
+        refused(&mut bo, "the store is locked");
         store.set_usable(true);
-        system_store::delete(Some(store), &team_key).unwrap();
-        refused("the key is gone, and a new one opens nothing sealed for it");
+        system_store::delete(Some(store), &bo.team_key).unwrap();
+        refused(&mut bo, "the key is gone, and a new one opens nothing sealed for it");
 
-        store.put(&team_key, &kept);
-        system_store::start_over(&team_key);
-        assert_eq!(sealed::take(&mut app, Source::Ui, "01SEND").unwrap().bytes, b"v1");
-        assert!(hub.waiting().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        store.put(&bo.team_key, &kept);
+        bo.asks_again();
+        assert_eq!(sealed::take(&mut bo.app, Source::Ui, "01SEND").unwrap().bytes, b"v1");
+        assert!(bo.hub.waiting().unwrap().is_empty());
+    }
+
+    /// The folder a file is saved in is the person's, and a key prompt can stay open for long: what they put under the
+    /// file's name meanwhile is neither removed by a refusal nor written over. The name is the one the file was sealed
+    /// with, whatever the list said.
+    #[test]
+    fn a_received_file_never_touches_the_persons_own() {
+        let mut bo = Receiver::new("file-lands");
+        bo.sent("01FILE", crate::domain::team::sealed::SealedKind::File, Some("report.txt"), b"theirs");
+        let store = system_store::fake::this_thread();
+        let downloads = bo.dir.join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        let mine = downloads.join("report.txt");
+        let files = || {
+            let all = std::fs::read_dir(&downloads).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+            all.collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+        };
+        let mut get = |denies: bool| {
+            bo.asks_again();
+            let written = mine.clone();
+            let write = move || std::fs::write(&written, "mine").unwrap();
+            *store.meanwhile.borrow_mut() = Some(Box::new(write));
+            store.denies.set(denies);
+            let mut w = bo.app.read(|r, ctx| sealed::find(r, ctx.now, "01FILE")).unwrap();
+            w.name = Some("renamed.txt".into());
+            let got = sealed::take_into(&mut bo.app, Source::Ui, &w, &downloads);
+            assert!(store.meanwhile.borrow().is_none(), "the prompt was shown");
+            got
+        };
+        assert!(get(true).is_err());
+        assert_eq!((files(), std::fs::read(&mine).unwrap()), (vec!["report.txt".to_string()], b"mine".to_vec()));
+
+        let (_, path) = get(false).unwrap();
+        assert_eq!(path, downloads.join("report-1.txt"), "the sealed name, numbered");
+        assert_eq!((std::fs::read(&path).unwrap(), std::fs::read(&mine).unwrap()), (b"theirs".to_vec(), b"mine".to_vec()));
+        assert_eq!(files(), ["report-1.txt", "report.txt"], "nothing else is left");
+    }
+
+    /// With nothing in its way the file has the name it was sealed with, not the one the list gave it.
+    #[test]
+    fn a_received_file_has_the_name_it_was_sealed_with() {
+        let mut bo = Receiver::new("file-name");
+        bo.sent("01FILE", crate::domain::team::sealed::SealedKind::File, Some("report.txt"), b"theirs");
+        let mut w = bo.app.read(|r, ctx| sealed::find(r, ctx.now, "01FILE")).unwrap();
+        w.name = Some("renamed.txt".into());
+        let (_, path) = sealed::take_into(&mut bo.app, Source::Ui, &w, &bo.dir).unwrap();
+        assert_eq!(path, bo.dir.join("report.txt"));
+        assert!(!bo.dir.join("renamed.txt").exists());
     }
 
     /// A store that is unusable for a while (a locked keychain over ssh, no session bus) costs nothing: once the
