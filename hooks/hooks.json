@@ -82,6 +82,16 @@
         ]
       },
       {
+        "matcher": "SubagentHandback",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/loom-hook.sh pre-handback",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Read|Grep|Glob|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|mcp__.*__createJiraIssue",
         "hooks": [
           {

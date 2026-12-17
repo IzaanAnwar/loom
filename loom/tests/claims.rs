@@ -256,3 +256,234 @@ fn a_note_in_a_scratchpad_leaves_a_passing_run_standing() {
     });
     assert!(!env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "an edit in the run's checkout is");
 }
+
+/// CER-856: a hand-back that says the tests pass with no passing run after the last edit is sent back once, with the
+/// claim, the last edit and the failing commands; the next hand-back of the run goes through.
+#[test]
+fn an_unproven_claim_is_sent_back_once_per_run_with_what_is_missing() {
+    let mut env = Env::new("claims-gate");
+    env.start_session("s1");
+    let w = env.work("Invoice totals");
+    let run = env.builder("s1", &w).unwrap();
+    let rid = run.id.clone();
+    let report = "Done: totals fixed. All tests pass.\n\nOwner needed: None";
+    let gate = |env: &mut Env, report: &str| {
+        let (rid, report) = (rid.clone(), report.to_string());
+        env.as_(&session("s1"), move |tx, _| ops::claim_check::gate(tx, &rid, &report))
+    };
+
+    assert_eq!(gate(&mut env, "Done: copy changed.\n\nOwner needed: None"), None, "no test claim, nothing to prove");
+    fact(&mut env, &run, ty::FILE_CHANGED, None);
+    ran(&mut env, &run, "cargo test", false);
+    let why = gate(&mut env, report).expect("unproven: sent back");
+    assert!(why.contains("\"All tests pass\""), "{why}");
+    assert!(why.contains("your last edit, src/billing.rs"), "{why}");
+    assert!(why.contains("the newest run of `cargo test` failed"), "{why}");
+    assert!(why.contains("once per run"), "{why}");
+    assert_eq!(gate(&mut env, report), None, "asked once per run: the second hand-back goes through");
+
+    // Another run is asked on its own; one with no test run since its last edit says so.
+    let other = env.builder("s1", &w).unwrap();
+    let oid = other.id.clone();
+    fact(&mut env, &other, ty::FILE_CHANGED, None);
+    let unproven = env.db.read(|r| ops::claim_check::unproven(r, &oid, report)).unwrap().unwrap();
+    assert!(unproven.contains("loom recorded no test run after your last edit"), "{unproven}");
+    ran(&mut env, &other, "cargo test", true);
+    assert_eq!(env.db.read(|r| ops::claim_check::unproven(r, &oid, report)).unwrap(), None, "proven: nothing asked");
+    let oid2 = oid.clone();
+    let asked = env.as_(&session("s1"), move |tx, _| ops::claim_check::gate(tx, &oid2, report));
+    assert_eq!(asked, None, "a proven claim is never refused");
+}
+
+/// The real binary: pre-handback refuses an unproven hand-back once, SubagentStop keeps a plain-text final report
+/// going once, and a background test job read back finished is the passing run that proves a claim.
+mod through_the_hooks {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+
+    use loom::store::{Db, EventQuery, Store};
+    use serde_json::{Value, json};
+
+    use super::common::{T0, temp_dir};
+
+    const SID: &str = "s-claims-0001";
+
+    struct Bin {
+        dir: PathBuf,
+    }
+
+    impl Drop for Bin {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Bin {
+        fn new(name: &str) -> Bin {
+            let dir = temp_dir(name);
+            let cfg = include_str!("../fixtures/test-loom.toml")
+                .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]");
+            std::fs::write(dir.join("loom.toml"), cfg).unwrap();
+            drop(Db::open(&dir.join("data/loom.db")).unwrap());
+            let b = Bin { dir };
+            b.hook("session-start", json!({"session_id": SID, "cwd": b.dir, "source": "startup"}));
+            b
+        }
+
+        fn hook(&self, name: &str, input: Value) -> Value {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_loom"))
+                .args(["hook", name])
+                .env("LOOM_DB", self.dir.join("data/loom.db"))
+                .env("LOOM_CONFIG", self.dir.join("loom.toml"))
+                .env("LOOM_NOW", T0)
+                .env_remove("LOOM_SESSION")
+                .env_remove("LOOM_AGENT")
+                .env_remove("LOOM_RUN")
+                .env_remove("LOOM_ACTOR")
+                .env_remove("CLAUDE_CODE_SESSION_ID")
+                .env_remove("CLAUDECODE")
+                .env_remove("CODEX_THREAD_ID")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap() }
+        }
+
+        /// A builder subagent `agent`, started through pre-agent and SubagentStart.
+        fn builder(&self, agent: &str) {
+            self.hook(
+                "pre-agent",
+                json!({"session_id": SID, "cwd": self.dir, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                       "tool_use_id": format!("t-{agent}"),
+                       "tool_input": {"prompt": "Kind: builder\nBuild the refunds",
+                                      "subagent_type": "general-purpose"}}),
+            );
+            self.hook(
+                "subagent-start",
+                json!({"session_id": SID, "agent_id": agent, "agent_type": "general-purpose",
+                       "hook_event_name": "SubagentStart"}),
+            );
+        }
+
+        fn post(&self, agent: &str, id: &str, tool: &str, input: Value, response: Value) {
+            self.hook(
+                "post-tool",
+                json!({"session_id": SID, "agent_id": agent, "cwd": self.dir, "hook_event_name": "PostToolUse",
+                       "tool_name": tool, "tool_use_id": id, "tool_input": input, "tool_response": response}),
+            );
+        }
+
+        fn edit(&self, agent: &str, id: &str) {
+            self.post(agent, id, "Edit", json!({"file_path": "/w/acme/src/refunds.rs"}), json!({}));
+        }
+
+        fn hand_back(&self, agent: &str, id: &str, report: &str) -> Value {
+            self.hook(
+                "pre-handback",
+                json!({"session_id": SID, "agent_id": agent, "cwd": self.dir, "hook_event_name": "PreToolUse",
+                       "tool_name": "SubagentHandback", "tool_use_id": id, "tool_input": {"message": report}}),
+            )
+        }
+
+        fn stop(&self, agent: &str, report: &str, again: bool) -> Value {
+            self.hook(
+                "subagent-stop",
+                json!({"session_id": SID, "agent_id": agent, "hook_event_name": "SubagentStop",
+                       "stop_hook_active": again, "last_assistant_message": report}),
+            )
+        }
+
+        fn count(&self, kind: &str) -> usize {
+            let mut db = Db::open(&self.dir.join("data/loom.db")).unwrap();
+            db.read(|r| r.events(&EventQuery { kinds: vec![kind.to_string()], ..Default::default() })).unwrap().len()
+        }
+    }
+
+    fn denial(v: &Value) -> Option<String> {
+        v.pointer("/hookSpecificOutput/permissionDecisionReason").and_then(Value::as_str).map(str::to_string)
+    }
+
+    const REPORT: &str = "Done: refunds built. All tests pass.\n\nOwner needed: None";
+
+    #[test]
+    fn a_hand_back_with_an_unproven_claim_is_refused_once() {
+        let b = Bin::new("claims-handback");
+        b.builder("a1");
+        b.edit("a1", "e1");
+        let refused = denial(&b.hand_back("a1", "h1", REPORT)).expect("refused");
+        assert!(refused.contains("\"All tests pass\"") && refused.contains("/w/acme/src/refunds.rs"), "{refused}");
+        assert_eq!(b.hand_back("a1", "h2", REPORT), Value::Null, "once per run");
+        assert_eq!(b.hand_back("a9", "h3", REPORT), Value::Null, "an agent loom has no run for goes through");
+    }
+
+    #[test]
+    fn a_background_test_job_read_back_finished_proves_the_claim() {
+        let b = Bin::new("claims-job");
+        b.builder("a1");
+        b.edit("a1", "e1");
+        b.post(
+            "a1",
+            "c1",
+            "Bash",
+            json!({"command": "cargo test -p loom", "run_in_background": true}),
+            json!({"backgroundTaskId": "job-1"}),
+        );
+        assert_eq!(b.count("test.ran"), 0, "a launch is no run");
+        b.post("a1", "c2", "TaskOutput", json!({"task_id": "job-1"}), json!({"task": {"status": "running"}}));
+        assert_eq!(b.count("test.ran"), 0, "still running");
+        b.post(
+            "a1",
+            "c3",
+            "TaskOutput",
+            json!({"task_id": "job-1"}),
+            json!({"task": {"status": "completed", "exitCode": 0}}),
+        );
+        assert_eq!(b.count("test.ran"), 1, "read back finished: one run");
+        b.post(
+            "a1",
+            "c4",
+            "TaskOutput",
+            json!({"task_id": "job-1"}),
+            json!({"task": {"status": "completed", "exitCode": 0}}),
+        );
+        assert_eq!(b.count("test.ran"), 1, "a second read of the same job is no new run");
+        assert_eq!(b.hand_back("a1", "h1", REPORT), Value::Null, "proven: the hand-back goes through");
+
+        // A failing job is a failing run: the claim is sent back.
+        b.builder("a2");
+        b.edit("a2", "e2");
+        let go = json!({"command": "go test ./...", "run_in_background": true});
+        b.post("a2", "c5", "Bash", go, json!({"backgroundTaskId": "job-2"}));
+        let failed = json!({"task": {"status": "failed", "exitCode": 1}});
+        b.post("a2", "c6", "TaskOutput", json!({"task_id": "job-2"}), failed);
+        let refused = denial(&b.hand_back("a2", "h2", REPORT)).expect("refused");
+        assert!(refused.contains("the newest run of `go test ./...` failed"), "{refused}");
+    }
+
+    #[test]
+    fn a_plain_text_final_report_is_kept_going_once_then_recorded() {
+        let b = Bin::new("claims-stop");
+        b.builder("a1");
+        b.edit("a1", "e1");
+        assert_eq!(b.stop("a1", "Still working on it; tests pass so far.", false), Value::Null, "a progress note");
+        let kept = b.stop("a1", REPORT, false);
+        assert_eq!(kept["decision"], json!("block"), "{kept}");
+        assert!(kept["reason"].as_str().unwrap().contains("\"All tests pass\""), "{kept}");
+        assert_eq!(b.count("claim.unproven"), 0, "not recorded while it can still run them");
+        assert_eq!(b.stop("a1", REPORT, false), Value::Null, "once per run");
+        assert_eq!(b.count("claim.unproven"), 1, "the claim that still stands is recorded");
+
+        b.builder("a2");
+        b.edit("a2", "e2");
+        b.post("a2", "c1", "Bash", json!({"command": "cargo test"}), json!({"stdout": "test result: ok. 3 passed"}));
+        assert_eq!(b.stop("a2", REPORT, false), Value::Null, "proven by a foreground run after the edit");
+        b.builder("a3");
+        b.edit("a3", "e3");
+        assert_eq!(b.stop("a3", REPORT, true), Value::Null, "a stop the hook already kept going is never blocked");
+    }
+}
