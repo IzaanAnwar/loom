@@ -537,20 +537,22 @@ fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
             json!({"session_id": "s1", "cwd": landing, "prompt": "go on", "hook_event_name": "UserPromptSubmit"}),
         ))
     };
-    let stop = |reply: &str| {
+    let stop_as = |reply: &str, retry: bool| {
         b.hook(
             "stop",
-            json!({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": false,
+            json!({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": retry,
                    "last_assistant_message": reply}),
         )
     };
+    let stop = |reply: &str| stop_as(reply, false);
     let listed = prompt();
     assert!(listed.contains("These items need the owner (1 open)"), "{listed}");
     assert!(!listed.contains("belong to other sessions"), "counted at start only: {listed}");
     let again = prompt();
     assert!(!again.contains("These items need the owner") && !again.contains("unchanged"), "{again}");
     assert_eq!(stop("done")["decision"], "block", "the first reply presents the list");
-    assert_eq!(stop("Needs you:\n1. approve the pricing table"), Value::Null);
+    // Claude Code sends the corrected reply's Stop with `stop_hook_active`: it never blocks, and its block counts.
+    assert_eq!(stop_as("Needs you:\n1. approve the pricing table", true), Value::Null);
     assert_eq!(stop("done"), Value::Null, "the same list again needs no block");
     b.json(&["decide", "answer", &first, "Yes"], &[]);
     assert_eq!(stop("done"), Value::Null, "nothing left to present");

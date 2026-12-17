@@ -1529,10 +1529,12 @@ fn stop(app: &mut App, input: &Input) -> Result<Out> {
 }
 
 fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
+    let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
+    // The reply after a block: a corrected "Needs you" block is recorded, and nothing blocks a second time.
     if input.stop_hook_active {
+        needs_you(app, input, sid)?;
         return Ok(silent());
     }
-    let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let reason = match needs_you(app, input, sid)? {
         Some(r) => Some(r),
         None if input.agent_id.is_none() => handoff_nudge(app, sid)?,
