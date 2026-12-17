@@ -323,6 +323,10 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         parts.extend(crate::cli::core::plugin::stale_note());
         Ok(text::capped(&parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"), BRIEF_CAP))
     })?;
+    // Only the messages whose line survived the cap are read; the rest wait for `loom room read`.
+    app.write(Source::Hook, |tx, ctx| {
+        ops::briefing::ack_shown(tx, ctx, &brief, |m| text.contains(&format!("\n  {} ", m.id)))
+    })?;
     Ok(added_context(input, "SessionStart", text))
 }
 

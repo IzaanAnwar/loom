@@ -412,11 +412,20 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
     b.text = super::question::named(&*tx, &text(&b, ctx.now))?;
     if mark {
         tx.set_meta(&cursor_key(&sid), &seq.to_string())?;
-        // Broadcasts are a count in the brief, so they stay unread for `loom room read`.
-        let shown: Vec<String> = b.messages.iter().filter(|m| !msg::is_broadcast(m)).map(|m| m.id.clone()).collect();
-        msg::ack(tx, ctx, &sid, &shown)?;
     }
     Ok(b)
+}
+
+/// Marks read the brief's messages to the session by name that `shown` says the reader saw, when the reader is that
+/// session. Broadcasts are a count in the brief, so they stay unread for `loom room read`; with none shown, nothing
+/// is marked.
+pub fn ack_shown(tx: &mut dyn Tx, ctx: &Ctx, b: &Briefing, shown: impl Fn(&msg::Message) -> bool) -> Result<()> {
+    let ids: Vec<String> =
+        b.messages.iter().filter(|m| !msg::is_broadcast(m) && shown(m)).map(|m| m.id.clone()).collect();
+    if ids.is_empty() || ctx.session_id.as_deref() != Some(b.session_id.as_str()) {
+        return Ok(());
+    }
+    msg::ack(tx, ctx, &b.session_id, &ids).map(|_| ())
 }
 
 /// Newest first; the rest are one `loom rule list` away.

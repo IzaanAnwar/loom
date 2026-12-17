@@ -17,7 +17,13 @@ pub struct BriefArgs {
 
 pub fn brief(app: &mut App, args: BriefArgs) -> Result<Out> {
     let session = args.session.or_else(|| app.caller.session_id.clone());
-    let b = app.write(Source::Cli, |tx, ctx| briefing::brief(tx, ctx, session.as_deref(), !args.peek))?;
+    let b = app.write(Source::Cli, |tx, ctx| {
+        let b = briefing::brief(tx, ctx, session.as_deref(), !args.peek)?;
+        if !args.peek {
+            briefing::ack_shown(tx, ctx, &b, |_| true)?;
+        }
+        Ok(b)
+    })?;
     let text = b.text.clone();
     Out::new(&b, text)
 }
