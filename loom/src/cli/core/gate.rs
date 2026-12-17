@@ -8,7 +8,8 @@ use crate::error::Result;
 
 #[derive(Debug, Subcommand)]
 pub enum GateCmd {
-    /// Exit 5 while a gate for the transition is open.
+    /// Exit 5 while a gate for the transition is open; before a merge (`--pr`), until the PR is ready and the
+    /// caller may merge it.
     #[command(group(ArgGroup::new("subject").required(true).args(["work", "pr"])))]
     Check {
         #[arg(long)]
@@ -45,52 +46,40 @@ pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
         }
     };
     let g = app.read(|r, ctx| gate::check(r, ctx, work.as_deref(), pr.as_deref(), before))?;
-    let text = if g.ok { format!("No open {before} gate.") } else { closed_by(&g) };
+    let text = match (g.ok, &g.ready) {
+        (true, Some(r)) => format!("{} is ready to merge.", r.label),
+        (true, None) => format!("No open {before} gate."),
+        (false, _) => closed_by(&g),
+    };
     let exit = if g.ok { 0 } else { 5 };
     Ok(Out::new(&g, text)?.exit(exit))
 }
 
-/// Why the transition is refused, with what clears each part (the failing council check and its command).
+/// Why the transition is refused, with what clears each part.
 pub fn closed_by(g: &GateCheck) -> String {
     let mut t = Vec::new();
+    if let Some(why) = &g.refused {
+        t.push(format!("Not yours to merge: {why}"));
+    }
+    if let Some(o) = &g.claimed_by {
+        t.push(format!("Claimed by session {}", o.claim.session_id));
+    }
+    if let Some(r) = g.ready.as_ref().filter(|r| !r.ready) {
+        t.push(format!("{} is not ready to merge yet:", r.label));
+        t.extend(r.missing.iter().map(|m| format!("  {m}")));
+    }
     if !g.open.is_empty() {
         t.push(format!("Open {} gates:", g.before));
     }
     for d in &g.open {
         t.push(text::decision_line(d));
-        let approved = d.answer.as_deref().is_some_and(|a| ops::decide::gate_approves(d.kind, &d.options, a));
-        if d.state == DecisionState::Dropped {
-            // A merge gate dropped while its PR is open still waits on the owner (no supersede for agents).
-            t.push("  dropped while its PR is open, not by the owner's answer: waits on the owner's own Approve on \
-                    Needs you"
-                .to_string());
-        } else if approved && d.state != DecisionState::Open {
-            let by = d.answer_from.as_ref().map(ops::decide::describe).or(d.answered_by.clone()).unwrap_or_default();
-            t.push(format!("  approved by {by}, not the owner: waits on the owner's own Approve on Needs you"));
-        } else if let Some(a) = d.answer.as_deref().filter(|_| d.state != DecisionState::Open && g.before == GateFor::Merge) {
-            // An owner-held merge gate waits on their Approve on Needs you; no terminal supersede needed.
-            t.push(format!("  answered \"{a}\", not a yes: waits on the owner's Approve on Needs you"));
-        } else if let Some(a) = d.answer.as_deref().filter(|_| d.state != DecisionState::Open) {
+        if let Some(a) = d.answer.as_deref().filter(|_| d.state != DecisionState::Open) {
             t.push(format!(
                 "  answered \"{a}\", not a yes; if the owner approves: `loom decide supersede {} --answer Approve \
                  --reason \"...\"`",
                 d.id
             ));
         }
-        for w in g.waiting.iter().filter(|w| w.decision == d.id) {
-            t.extend(w.why.iter().map(|y| format!("  {y}")));
-            t.extend(w.failing.iter().filter_map(|c| c.fix.as_ref().map(|f| format!("  to clear {}: {f}", c.name))));
-        }
-    }
-    if let Some(v) = g.council.as_ref().filter(|v| !v.passed) {
-        t.push(format!("The council no longer passes {} at its head:", v.label));
-        for c in v.checks.iter().filter(|c| c.mark != crate::domain::ops::council::Mark::Pass) {
-            let fix = c.fix.as_deref().map(|f| format!("; to clear: {f}")).unwrap_or_default();
-            t.push(format!("  {}: {}{fix}", c.name, c.why));
-        }
-    }
-    if let Some(o) = &g.claimed_by {
-        t.push(format!("Claimed by session {}", o.claim.session_id));
     }
     t.join("\n")
 }

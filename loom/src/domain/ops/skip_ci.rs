@@ -166,9 +166,9 @@ pub fn ask(
     Ok(view(d, asked))
 }
 
-/// The owner's own "Merge now" for `pr` at its current head, as the council's CI check and a merge gate's stage
-/// read it. A PR whose checks failed passes only when every check failing now was named in the question (review
-/// Naming one failure never covers another).
+/// The owner's own "Merge now" for `pr` at its current head, as the council's CI check reads it. A PR whose checks
+/// failed passes only when every check failing now was named in the question: naming one failure never covers
+/// another.
 pub fn approved_for(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
     let (Some(work), Some(head)) = (pr.work_id.as_deref(), pr.head_sha.as_deref()) else { return Ok(None) };
     let Some((d, a)) = for_head(r, work, &pr.url, head)? else { return Ok(None) };

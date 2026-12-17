@@ -244,11 +244,11 @@ fn a_typed_approve_never_passes_a_gate() {
     let work = env.work("Billing export");
     let input = DecisionAsk {
         kind: DecisionKind::Approval,
-        what: "Merge gate: acme-app#9 changes billing".into(),
-        ask: "Approve the merge?".into(),
-        unblocks: "the merge".into(),
+        what: "Release the billing export".into(),
+        ask: "Approve the release?".into(),
+        unblocks: "the release".into(),
         options: vec!["Approve".into(), "Hold".into()],
-        gate_for: Some(GateFor::Merge),
+        gate_for: Some(GateFor::Release),
         work_id: Some(work),
     };
     let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input)).id;

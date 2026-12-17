@@ -19,7 +19,7 @@ use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
-use crate::gh::gate::glob_match;
+use crate::gh::glob::glob_match;
 use crate::store::{PrQuery, Reader, Tx};
 
 const LOCAL: &str = "files.";

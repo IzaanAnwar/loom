@@ -1,9 +1,8 @@
 //! The council (`[[council.check]]` in loom.toml): checks computed from loom's facts for one PR at one head. Each
-//! result is recorded as a `council.checked` fact when it changes; a merge gate the sync opened passes on its own
-//! once every check that applies to its PR passes on the PR's current head and none needs the owner.
+//! result is recorded as a `council.checked` fact when it changes. A PR is ready to merge once every merge check that
+//! applies to it passes on its current head (`ops::merge`).
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::gate::{names_other_pr, same_sha, short};
 use super::{Ctx, emit};
@@ -11,8 +10,8 @@ use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::gh::gate::glob_match;
-use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, Tx};
+use crate::gh::glob::glob_match;
+use crate::store::{EventQuery, PrQuery, Reader, Tx};
 
 pub const ACTOR: &str = "service:council";
 
@@ -35,7 +34,7 @@ pub enum CheckKind {
     MigrationUnique,
     /// A passing `deploy_audit` (templates/deploy-audit.md) on the head, or for a release after the last merge.
     DeployAudit,
-    /// Always the owner's call: the gate reaches the owner, never passes on its own.
+    /// The owner's look: passes once the owner looked at this PR (`merge::LOOK`), once per PR.
     Owner,
 }
 
@@ -71,7 +70,7 @@ pub struct CheckConfig {
     pub on_head: bool,
     pub why: Option<String>,
     /// An evidence_flag check whose latest flagged evidence failed (an honest self-check that didn't pass) needs
-    /// the owner instead of failing: the gate reaches the owner with the failure shown.
+    /// the owner instead of failing: only the owner merges the PR then, with the failure shown.
     #[serde(default = "yes")]
     pub owner_on_fail: bool,
 }
@@ -475,8 +474,57 @@ fn fix_for(cfg: &Config, c: &CheckConfig, pr: &Pr, work: &str) -> String {
         CheckKind::DeployAudit => {
             format!("`loom evidence add --work {work} --kind deploy_audit --file <filled templates/deploy-audit.md>`")
         }
-        CheckKind::Owner => format!("the owner answers the gate (`loom decide list --work {work}`)"),
+        CheckKind::Owner => format!(
+            "the owner looks at it once: loom asks when its other checks pass, or the owner merges it himself \
+             (`loom decide list --work {work}`)"
+        ),
     }
+}
+
+/// A check loom runs before every merge whatever loom.toml lists.
+fn built_in(id: &str, name: &str, kind: CheckKind) -> CheckConfig {
+    CheckConfig {
+        id: id.to_string(),
+        kind,
+        name: Some(name.to_string()),
+        flag: None,
+        when: When::Merge,
+        repos: Vec::new(),
+        paths: Vec::new(),
+        domains: Vec::new(),
+        areas: Vec::new(),
+        types: Vec::new(),
+        on_head: true,
+        why: None,
+        owner_on_fail: true,
+    }
+}
+
+impl CheckConfig {
+    fn applies_everywhere(&self) -> bool {
+        self.repos.is_empty()
+            && self.paths.is_empty()
+            && self.domains.is_empty()
+            && self.areas.is_empty()
+            && self.types.is_empty()
+    }
+}
+
+/// The checks of `when`: loom.toml's, and before a merge an independent review and CI on the head, even where
+/// loom.toml lists none for every PR.
+fn checks_of(cfg: &Config, when: When) -> Vec<CheckConfig> {
+    let mut out: Vec<CheckConfig> = cfg.council.check.iter().filter(|c| c.when == when).cloned().collect();
+    if when == When::Merge {
+        for (id, name, kind) in [
+            ("loom-review", "Independent review on head", CheckKind::ReviewOnHead),
+            ("loom-ci", "CI green on head", CheckKind::CiOnHead),
+        ] {
+            if !out.iter().any(|c| c.kind == kind && c.applies_everywhere()) {
+                out.insert(0, built_in(id, name, kind));
+            }
+        }
+    }
+    out
 }
 
 /// The checks of `when` that apply to `pr` on `work`, each at the PR's current head.
@@ -484,7 +532,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
     let evidence = pr_evidence(r, pr, &work.id)?;
     let head = pr.head_sha.as_deref();
     let mut checks = Vec::new();
-    for c in cfg.council.check.iter().filter(|c| c.when == when && applies(cfg, c, pr, work)) {
+    for c in checks_of(cfg, when).iter().filter(|c| applies(cfg, c, pr, work)) {
         let (ok, why, link) = match c.kind {
             CheckKind::ReviewOnHead => {
                 let (ok, why, e) = review_on(r, cfg, &evidence, pr, head)?;
@@ -516,15 +564,19 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::Owner => {
-                let why = c.why.clone().unwrap_or_else(|| "the owner decides this one".into());
+                let why = c.why.clone().unwrap_or_else(|| "the owner looks at this one".into());
+                let looked = super::merge::looked(r, pr)?;
                 checks.push(CheckResult {
                     id: c.id.clone(),
                     name: c.name.clone().unwrap_or_else(|| c.id.clone()),
                     kind: c.kind,
-                    mark: Mark::Owner,
-                    why,
+                    mark: if looked.is_some() { Mark::Pass } else { Mark::Owner },
+                    why: match &looked {
+                        Some(d) => format!("{why}: the owner looked ({d})"),
+                        None => why,
+                    },
                     link: None,
-                    fix: Some(fix_for(cfg, c, pr, &work.id)),
+                    fix: looked.is_none().then(|| fix_for(cfg, c, pr, &work.id)),
                 });
                 continue;
             }
@@ -570,98 +622,16 @@ fn council_actor() -> Actor {
     }
 }
 
-/// Records the merge council of each open PR on the item (only `pr` when given) as a `council.checked` fact when its
-/// result at the head changed, and passes the item's ready gates on a PR whose council passed with no owner check,
-/// unless merge gates are the owner's alone (`gates.owner_only`, the default).
-pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, pr: Option<&str>) -> Result<()> {
-    if ctx.cfg.council.check.is_empty() {
-        return Ok(());
-    }
-    let Some(work) = tx.work(work_id)? else { return Ok(()) };
-    let q = PrQuery { work_id: Some(work_id.to_string()), states: vec![PrState::Open], ..Default::default() };
-    let prs: Vec<Pr> = tx.prs(&q)?.into_iter().filter(|p| pr.is_none_or(|u| u == p.url)).collect();
-    if prs.is_empty() {
-        return Ok(());
-    }
+/// Records the merge council of `pr` on `work_id` as a `council.checked` fact when its result at the head changed.
+pub fn record(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, v: &Verdict) -> Result<()> {
     if tx.actor(ACTOR)?.is_none() {
         tx.upsert_actor(&council_actor())?;
     }
     let council =
         Ctx { actor: council_actor(), session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() };
-    for p in prs {
-        let v = evaluate(&*tx, ctx.cfg, &p, &work, When::Merge)?;
-        // An owner rule passes the gate when nothing fails; it never stands in for an owner-only check.
-        let rule = super::rule::passing_gate(&*tx, ctx.cfg, GateFor::Merge, repo_key(ctx.cfg, &p).as_deref())?;
-        let by_rule = rule.as_ref().filter(|_| v.checks.iter().all(|c| c.mark == Mark::Pass));
-        if v.checks.is_empty() && by_rule.is_none() {
-            continue;
-        }
-        let marks: Vec<String> = v.checks.iter().map(|c| format!("{}={:?}", c.id, c.mark)).collect();
-        let key = format!("council:{}:{}:{}", p.url, v.head.as_deref().unwrap_or("-"), marks.join(","));
-        let ev = council.event(ty::COUNCIL_CHECKED).work(Some(work_id)).subject(p.url.clone()).dedupe(key);
-        let ev = ev.outcome(if v.passed { "ok" } else { "fail" }).data(serde_json::to_value(&v)?);
-        let recorded = if v.checks.is_empty() { None } else { emit(tx, &council, ev)? };
-        if !v.passed && by_rule.is_none() {
-            continue;
-        }
-        // With merge gates the owner's alone, the council records its checks (the gate card shows them) but
-        // never answers a gate, and no gate rule stands in for the owner.
-        if super::settings::gates_owner_only(&*tx, ctx.cfg)? {
-            continue;
-        }
-        let gates = tx.decisions(&DecisionQuery {
-            work_id: Some(work_id.to_string()),
-            states: vec![DecisionState::Open],
-            gate_for: Some(GateFor::Merge),
-            ..Default::default()
-        })?;
-        for d in gates
-            .iter()
-            .filter(|d| d.stage == Some(GateStage::Ready) && super::gate::pr_of(&d.unblocks) == Some(p.url.as_str()))
-        {
-            let from = AnswerFrom {
-                via: AnswerVia::Council,
-                actor: ACTOR.to_string(),
-                session_id: None,
-                handle: None,
-                relayed: false,
-                context: match by_rule {
-                    Some(x) => Some(format!("{}: {}", x.id, x.text)),
-                    None => recorded.as_ref().map(|e| format!("event {}", e.seq)),
-                },
-                head: v.head.clone(),
-                replaced: None,
-                reason: None,
-            };
-            let checks: Vec<&str> = v.checks.iter().map(|c| c.id.as_str()).collect();
-            let data = json!({"answer": "Approve", "from": from, "checks": checks});
-            let ev = council.event(ty::DECISION_ANSWERED).decision(&d.id).work(d.work_id.as_deref());
-            emit(tx, &council, ev.outcome("ok").data(data))?;
-        }
-    }
+    let marks: Vec<String> = v.checks.iter().map(|c| format!("{}={:?}", c.id, c.mark)).collect();
+    let key = format!("council:{}:{}:{}", v.pr, v.head.as_deref().unwrap_or("-"), marks.join(","));
+    let ev = council.event(ty::COUNCIL_CHECKED).work(Some(work_id)).subject(v.pr.clone()).dedupe(key);
+    emit(tx, &council, ev.outcome(if v.passed { "ok" } else { "fail" }).data(serde_json::to_value(v)?))?;
     Ok(())
-}
-
-/// Before a merge: the council at the PR's current head for each gate the council passed at an older head. A gate
-/// it passed stays passed only while the council still passes on the head being merged.
-pub fn recheck(r: &dyn Reader, cfg: &Config, pr_url: &str) -> Result<Option<Verdict>> {
-    let Some(pr) = r.pr(pr_url)? else { return Ok(None) };
-    let Some(work) = pr.work_id.as_deref().map(|w| r.work(w)).transpose()?.flatten() else { return Ok(None) };
-    let passed_by_council = r
-        .decisions(&DecisionQuery {
-            work_id: Some(work.id.clone()),
-            gate_for: Some(GateFor::Merge),
-            states: vec![DecisionState::Answered, DecisionState::Done],
-            ..Default::default()
-        })?
-        .into_iter()
-        .any(|d| {
-            super::gate::pr_of(&d.unblocks) == Some(pr_url)
-                && d.answer_from.as_ref().is_some_and(|f| f.via == AnswerVia::Council)
-        });
-    if !passed_by_council {
-        return Ok(None);
-    }
-    let v = evaluate(r, cfg, &pr, &work, When::Merge)?;
-    Ok((!v.checks.is_empty()).then_some(v))
 }

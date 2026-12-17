@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run: tests/loom-gh.test.sh (builds loom; a fake gh stands for GitHub, so nothing is read from or written to it)
 # WI-4 proofs through the real binary: sync fills pr and is idempotent, other authors' PRs are read-only,
-# merge-when-green.sh stops on an open gate and records the merge once, KPIs refuse a person grouping,
+# merge-when-green.sh waits until a PR is ready and records the merge once, KPIs refuse a person grouping,
 # release record reads a fixture clone.
 set -euo pipefail
 r="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,7 +12,7 @@ if [[ -z "${LOOM_BIN:-}" ]]; then
 fi
 mkdir -p "$t/bin" "$t/clones"
 ln -s "$LOOM_BIN" "$t/bin/loom"
-# The owner answers the gate from this script, which runs under Claude Code: no agent ancestry here.
+# The owner merges from this script, which runs under Claude Code: no agent ancestry here.
 sed -e "s#^clones = .*#clones = \"$t/clones\"#" -e 's#^ancestors = .*#ancestors = []#' "$r/loom/fixtures/test-loom.toml" >"$t/loom.toml"
 export PATH="$t/bin:$PATH" LOOM_DB="$t/loom.db" LOOM_CONFIG="$t/loom.toml" LOOM_NOW="2026-11-03T12:00:00Z"
 unset LOOM_SESSION LOOM_AGENT LOOM_RUN LOOM_ACTOR CLAUDE_CODE_SESSION_ID CLAUDECODE
@@ -41,6 +41,10 @@ search() {
     s="$(jq --arg h "$h" '(.data.open.nodes[] | select(.number == 540)) |= (.headRefOid = $h
           | .commits.nodes[0].commit.oid = $h | .updatedAt = "2026-11-03T12:00:45Z")' <<<"$s")"
   fi
+  if [[ -f "$FAKE_DIR/green-560" ]]; then
+    s="$(jq '(.data.open.nodes[] | select(.number == 560)) |= (.commits.nodes[0].commit.statusCheckRollup.state = "SUCCESS"
+          | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [])' <<<"$s")"
+  fi
   if [[ -f "$FAKE_DIR/merged-560" ]]; then
     jq '(.data.open.nodes[] | select(.number == 560)) |= (.state = "MERGED" | .mergedAt = "2026-11-03T12:05:00Z"
           | .closedAt = "2026-11-03T12:05:00Z" | .mergeCommit = {"oid": "m3rg3d560"})
@@ -55,7 +59,9 @@ case "$*" in
       | {data: {r0: {nameWithOwner: .repository.nameWithOwner, pullRequest: .}}}';;
   "api graphql -f query="*"is:issue"*) echo '{"data": {}}';;
   "api graphql -f query="*) search;;
-  "pr view"*"state,isDraft"*) echo "OPEN false CLEAN release abc123";;
+  "pr view"*"state,isDraft"*)
+    search | jq -r --argjson n "$3" '[.data.open.nodes[], .data.done.nodes[]] | map(select(.number == $n))[0]
+      | "OPEN false CLEAN \(.baseRefName) \(.headRefOid)"';;
   "api repos/"*"/compare/"*) echo 0;;
   "pr checks"*) echo '[{"name":"build","bucket":"pass"}]';;
   "pr merge"*) touch "$FAKE_DIR/merged-560"; echo merged;;
@@ -81,13 +87,10 @@ chk "awaiting: own open PR on the owner, team PR on the team" "$(q "select await
 chk "the draft waits on nobody" "$(q 'select awaiting from pr where number = 561')" none
 chk "each PR keeps the branch it merges into" "$(q "select base from pr where number in (560, 120) order by number")" "$(printf 'patch-release\nrelease')"
 chk "the PR moves its work to in_review" "$(loom --json work show "$w_alerts" | jq -r .work.state)" in_review
-chk "the billing paths of #560 and every domain of #562 open merge gates" "$(jq '.gates_opened | length' <<<"$s")" 4
-chk "a PR whose 140 files were cut at 100 gates every domain" "$(q "select count(*) from decision where state = 'open' and what like 'Merge gate: acme-app#562 changes %'")" 3
+chk "billing paths and a cut-short file list ask the owner nothing" "$(q "select count(*) from decision")" 0
 code=0; loom gate check --pr "$app/562" --before merge >/dev/null 2>&1 || code=$?
-chk "so its gate check exits 5" "$code" 5
-gate="$(jq -r '.gates_opened[0]' <<<"$s")"
-chk "the gates the sync opened wait on review" "$(q "select count(*) from decision where stage = 'awaiting_review'")" 4
-chk "review.owner counts neither the owner's own PRs (CER-242) nor gates still waiting on review" "$(loom --json capacity | jq -r '.limits[] | select(.name == "review.owner") | .load')" 0
+chk "a PR with no review is not ready: its merge check exits 5" "$code" 5
+chk "review.owner doesn't count the owner's own PRs (CER-242)" "$(loom --json capacity | jq -r '.limits[] | select(.name == "review.owner") | .load')" 0
 chk "the stale PR is its own number, not owner load" "$(loom --json capacity | jq -r '.limits[] | select(.name == "review.stale") | .load')" 1
 loom capacity | grep -q 'stale 1' && ok "the capacity line shows stale 1" || bad "capacity line: $(loom capacity)"
 chk "review.team counts the team PR" "$(loom --json capacity | jq -r '.limits[] | select(.name == "review.team") | .load')" 1
@@ -100,7 +103,6 @@ chk "pr list --state merged" "$(loom --json pr list --state merged | jq -c 'map(
 s2="$(loom --json sync gh)"
 chk "a rerun adds no events" "$(q 'select count(*) from event')" "$events"
 chk "a rerun reports none" "$(jq .events <<<"$s2")" 0
-chk "a rerun opens no gate" "$(jq '.gates_opened | length' <<<"$s2")" 0
 LOOM_NOW="2026-11-03T12:00:30Z" loom --json sync gh --if-stale 60s | jq -e .skipped >/dev/null && ok "--if-stale skips a fresh sync" || bad "--if-stale"
 chk "the skipped sync made no call" "$(grep -c 'is:pr is:open' "$FAKE_LOG")" 2
 
@@ -118,14 +120,19 @@ chk "merge-when-green refuses a PR without a work item" "$code" 5
 grep -q 'no loom work item' "$t/err" && ok "and says to link one" || bad "no-work message: $(cat "$t/err")"
 
 code=0; loom gate check --pr "$app/560" --before merge >/dev/null 2>&1 || code=$?
-chk "gate check exits 5 while the gate is open" "$code" 5
+chk "gate check exits 5 while the PR is red and unreviewed" "$code" 5
 code=0; "$r/scripts/merge-when-green.sh" acme/acme-app 560 >/dev/null 2>"$t/err" || code=$?
-chk "merge-when-green exits 5 with the gate open" "$code" 5
+chk "merge-when-green exits 5 while it is not ready" "$code" 5
 chk "and does not merge" "$(grep -c 'gh pr merge' "$FAKE_LOG" || true)" 0
 
-loom decide answer "$gate" "Approve" >/dev/null
-code=0; "$r/scripts/merge-when-green.sh" acme/acme-app 560 >"$t/out" 2>"$t/err" || code=$?
-chk "merge-when-green merges once the owner approved" "$code" 0
+touch "$FAKE_DIR/green-560"
+loom sync gh --pr "$app/560" >/dev/null
+loom evidence add --work "$w_alerts" --kind review --pass --ref "$app/560" --revision 3f9a2c1d0e --note "two reviewers" >/dev/null
+chk "ready: one line for the owner, no approval" "$(q "select count(*) from decision where state = 'open' and what like 'Ready to merge: app#560%'")" 1
+# The owner's "merge it", relayed: the same command merges it whoever runs this script.
+code=0; loom pr merge "$app/560" --relayed --context "the owner in this test: merge it" >"$t/out" 2>"$t/err" || code=$?
+chk "a handed-over PR merges once it is ready" "$code" 0
+chk "and its Ready line is gone" "$(q "select count(*) from decision where state = 'open' and what like 'Ready to merge: app#560%'")" 0
 chk "pr.merged once" "$(q "select count(*) from event where type = 'pr.merged' and subject = '$app/560'")" 1
 LOOM_NOW="2026-11-03T12:10:00Z" loom sync gh >/dev/null
 chk "the minute sync adds no second pr.merged" "$(q "select count(*) from event where type = 'pr.merged' and subject = '$app/560'")" 1

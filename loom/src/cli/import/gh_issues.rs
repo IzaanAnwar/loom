@@ -217,17 +217,7 @@ pub fn apply(tx: &mut dyn Tx, ctx: &Ctx, snaps: &[Snapshot]) -> Result<ImportRep
                         emit(tx, &now, ev.data(json!({"reason": "completed"})))?;
                     } else {
                         let why = format!("{ext_ref} closed on GitHub as not planned");
-                        // An item whose open PR waits on the owner's merge gate is the owner's to cancel.
-                        match work::cancel(tx, &now, &w.id, &why) {
-                            Err(e) if e.code == crate::error::ErrorCode::Refused => {
-                                report.warnings.push(format!("{} not cancelled: {}", w.id, e.message));
-                                report.unchanged.push(w.id);
-                                continue;
-                            }
-                            done => {
-                                done?;
-                            }
-                        }
+                        work::cancel(tx, &now, &w.id, &why)?;
                     }
                     report.changed.push(w.id);
                 }

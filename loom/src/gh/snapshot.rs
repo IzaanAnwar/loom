@@ -16,23 +16,10 @@ pub struct Snapshot {
     /// "Review round N" headings in the body.
     pub body_rounds: u32,
     pub failed_checks: Vec<String>,
-    /// The first 100 changed paths.
-    pub files: Vec<String>,
-    /// How many files the PR changes; more than `files` holds means the list is cut short.
-    pub changed_files: Option<u32>,
     /// The head's last commits, oldest first.
     pub commits: Vec<SeenCommit>,
     /// The checks on the head once they all finished.
     pub ci_run: Option<CiRun>,
-    /// The base branch's tip per GitHub (`baseRefOid`).
-    pub base_oid: Option<String>,
-    /// GitHub's list has a renamed or copied file, whose source path it doesn't give: the list
-    /// doesn't show every path the PR touches.
-    pub renamed: bool,
-    /// The repo's trunk tips per GitHub (`Data::trunk_tips`), as (branch, commit id); set by the sync.
-    pub trunk_tips: Vec<(String, String)>,
-    /// The repo's default branch per GitHub; set by the sync.
-    pub default_branch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,10 +128,6 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     }
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     let files: Vec<String> = n.files.as_ref().map(|f| f.iter().map(|p| p.path.clone()).collect()).unwrap_or_default();
-    let renamed = n
-        .files
-        .as_ref()
-        .is_some_and(|f| f.iter().any(|p| matches!(p.change_type.as_deref(), Some("RENAMED" | "COPIED"))));
     let detail = PrDetail {
         reviews: latest,
         requested: requested.clone(),
@@ -157,7 +140,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
             .map(|i| super::issue_ref(&i.repository.name_with_owner, i.number))
             .collect(),
         author_login: login.clone(),
-        files: files.clone(),
+        files,
         changed_files: n.changed_files,
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
@@ -224,22 +207,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         }
         _ => None,
     };
-    Snapshot {
-        pr,
-        own,
-        closed_at: n.closed_at,
-        reviews,
-        body_rounds,
-        failed_checks,
-        files,
-        changed_files: n.changed_files,
-        commits,
-        ci_run,
-        base_oid: n.base_ref_oid.clone(),
-        renamed,
-        trunk_tips: Vec::new(),
-        default_branch: None,
-    }
+    Snapshot { pr, own, closed_at: n.closed_at, reviews, body_rounds, failed_checks, commits, ci_run }
 }
 
 /// GitHub's commit rollup can include deployment runs on a tag or branch other than the PR's head ref.
@@ -366,7 +334,6 @@ mod tests {
         let now: Ts = "2026-11-04T12:00:00Z".parse().unwrap();
         let who = || Who { self_login: None, author_id: None, work_id: None, stale_before: None };
         let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now);
-        assert_eq!(open.files.len(), 2, "the gates still read them");
         assert_eq!(open.pr.detail.files.len(), 2, "the council reads an open PR's paths (migration numbers)");
         node["state"] = "MERGED".into();
         let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now);

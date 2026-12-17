@@ -111,9 +111,9 @@ fn blocked_by_deps_gates_and_notes() {
         kind: DecisionKind::Approval,
         what: "Approve copy".into(),
         ask: "Approve".into(),
-        unblocks: "merge".into(),
+        unblocks: "release".into(),
         options: vec![],
-        gate_for: Some(GateFor::Merge),
+        gate_for: Some(GateFor::Release),
         work_id: Some(b.clone()),
     };
     let d = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &gate));
@@ -323,29 +323,6 @@ fn owner_review_load_counts_only_what_the_owner_owes() {
     let cap = env.db.read(|r| ops::capacity::compute(r, &human().resolve(r, &env.cfg, now, Source::Cli)?)).unwrap();
     assert_eq!(cap.limits.iter().find(|l| l.name == "review.owner").unwrap().load, 1);
 
-    // A ready gate on a PR that merged since waits on nobody.
-    let mut merged = awaiting_owner_pr(&env, 8, &me);
-    merged.state = PrState::Merged;
-    env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
-    let gate = DecisionAsk {
-        kind: DecisionKind::Approval,
-        what: "Merge gate: app#8 changes billing paths".into(),
-        ask: "Approve the billing change".into(),
-        unblocks: format!("{w} merge ({})", merged.url),
-        options: vec!["Approve".into(), "Hold".into()],
-        gate_for: Some(GateFor::Merge),
-        work_id: Some(w.clone()),
-    };
-    let d = env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &gate));
-    let id = d.id.clone();
-    env.emit(&human(), Source::Sync, |ctx| {
-        NewEvent::new(ty::DECISION_STAGED, &ctx.actor.id, Source::Sync)
-            .decision(&id)
-            .data(serde_json::json!({"to": "ready", "why": "reviewed"}))
-    });
-    let now = env.now();
-    let cap = env.db.read(|r| ops::capacity::compute(r, &human().resolve(r, &env.cfg, now, Source::Cli)?)).unwrap();
-    assert_eq!(cap.limits.iter().find(|l| l.name == "review.owner").unwrap().load, 1, "the merged PR's gate");
 }
 
 #[test]
@@ -469,9 +446,9 @@ fn rebuild_reproduces_every_derived_column() {
         kind: DecisionKind::Approval,
         what: "Approve".into(),
         ask: "ok?".into(),
-        unblocks: "merge".into(),
+        unblocks: "release".into(),
         options: vec![],
-        gate_for: Some(GateFor::Merge),
+        gate_for: Some(GateFor::Release),
         work_id: Some(b.clone()),
     };
     let d = env.as_(&agent("s1", "ag-a"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));

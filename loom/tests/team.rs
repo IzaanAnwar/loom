@@ -1012,58 +1012,6 @@ fn cer632_hand_overs_are_held_and_refused_when_switched_off() {
     assert!(err.message.contains("team.handoffs = off"), "{}", err.message);
 }
 
-/// A hand-over the teammate accepted leaves an item whose open PR waits on the owner's merge gate on
-/// this board, and the owner is told why on the item.
-#[test]
-fn a_gated_item_stays_on_accept_and_the_owner_is_told_why() {
-    let (mut a, mut b, hub) = two_laptops("n5gate");
-    a.cfg.me.gh_login = Some("ana-gh".into());
-    let wa = a.work("Invoices");
-    let url = "https://github.com/acme/acme-app/pull/561";
-    let node = serde_json::json!({
-        "repository": {"nameWithOwner": "acme/acme-app"},
-        "number": 561, "title": "feat: invoices", "url": url, "state": "OPEN", "isDraft": false,
-        "createdAt": "2026-11-03T09:00:00Z", "mergedAt": null, "closedAt": null, "body": format!("Work: {wa}"),
-        "headRefName": format!("{}-invoices", wa.to_lowercase()), "headRefOid": "1234567abcd", "baseRefName": "release",
-        "author": {"login": "ana-gh", "__typename": "User"}, "mergeCommit": null, "reviewDecision": null,
-        "reviews": {"nodes": []}, "commits": {"nodes": []}, "reviewRequests": {"nodes": []},
-        "closingIssuesReferences": {"nodes": []}, "files": {"nodes": [{"path": "README.md"}]},
-        "updatedAt": "2026-11-03T09:00:00Z", "changedFiles": 1
-    });
-    let resp: loom::gh::node::Response =
-        serde_json::from_value(serde_json::json!({"data": {"open": {"nodes": [node]}}})).unwrap();
-    let at = a.now();
-    a.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
-    assert_eq!(a.db.read(|r| r.pr(url)).unwrap().unwrap().work_id.as_deref(), Some(wa.as_str()));
-    let ask = loom::domain::input::DecisionAsk {
-        kind: DecisionKind::Approval,
-        what: "Merge the invoices change".into(),
-        ask: "Approve the merge?".into(),
-        unblocks: format!("{wa} merge ({url})"),
-        options: vec!["Approve".into(), "Hold".into()],
-        gate_for: Some(GateFor::Merge),
-        work_id: Some(wa.clone()),
-    };
-    a.as_(&session("a1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
-    let p = Post {
-        kind: Kind::Handoff,
-        to: Some("bo/Umi".into()),
-        text: "yours from here".into(),
-        work: Some(wa.clone()),
-        ..Default::default()
-    };
-    a.as_(&session("a1"), |tx, ctx| msg::post(tx, ctx, &p));
-    sync(&mut a, &hub);
-    sync(&mut b, &hub);
-    let h = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).expect("Umi has the hand-over");
-    b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &h.id, None));
-    sync(&mut b, &hub);
-    sync(&mut a, &hub);
-    assert_ne!(a.state(&wa).state, WorkState::Cancelled, "its PR waits on the owner's gate: it stays");
-    let told = owner_notices(&mut a);
-    assert!(told.iter().any(|t| t.contains(&format!("{wa} stays on this board")) && t.contains(url)), "{told:?}");
-}
-
 /// A confirmed false positive (`--confirm-public`) is for a message that stays on this laptop: a teammate's
 /// laptop checks the text again, so the refusal says to reword it rather than offering the confirmation.
 #[test]

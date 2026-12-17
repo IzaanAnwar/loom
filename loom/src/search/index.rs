@@ -16,7 +16,7 @@ use super::transcript::{self, Log};
 use crate::clock::{Clock, Ts};
 use crate::config::Config;
 use crate::error::Result;
-use crate::gh::gate::glob_match;
+use crate::gh::glob::glob_match;
 use crate::store::search::{AllIds, SearchDb};
 
 pub const CURSOR: &str = "search.cursor";

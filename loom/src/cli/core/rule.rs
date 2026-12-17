@@ -2,15 +2,14 @@ use clap::Subcommand;
 
 use crate::cli::app::{App, Out};
 use crate::domain::model::*;
-use crate::domain::ops::{cockpit, rule, settings};
+use crate::domain::ops::{cockpit, merge, proven, rule, settings};
 use crate::error::Result;
 use crate::store::DecisionQuery;
 
 #[derive(Debug, Subcommand)]
 pub enum RuleCmd {
     /// Record an owner rule, in the owner's words (`--source`). The owner's is in force at once; an agent's is
-    /// proposed until the owner confirms it. `--when` words plus `--answer` let it answer the questions it covers;
-    /// `--gate merge` passes merge gates in its scope once nothing fails.
+    /// proposed until the owner confirms it. `--when` words plus `--answer` let it answer the questions it covers.
     Add {
         text: String,
         #[arg(long)]
@@ -22,8 +21,6 @@ pub enum RuleCmd {
         when_words: Vec<String>,
         #[arg(long)]
         answer: Option<String>,
-        #[arg(long)]
-        gate: Option<GateFor>,
     },
     /// The rules in force and proposed (`--all` adds retired ones).
     List {
@@ -49,22 +46,14 @@ pub enum RuleCmd {
 
 pub fn run(app: &mut App, cmd: RuleCmd) -> Result<Out> {
     match cmd {
-        RuleCmd::Add { text, source, scope, when_words, answer, gate } => {
-            let n = rule::NewRule { text, source, scope, when_words, answer, gate, proposed: false };
+        RuleCmd::Add { text, source, scope, when_words, answer } => {
+            let n = rule::NewRule { text, source, scope, when_words, answer, proposed: false };
             let r = app.write(Source::Cli, |tx, ctx| rule::add(tx, ctx, &n))?;
-            let mut next = if r.status == RuleStatus::Proposed {
+            let next = if r.status == RuleStatus::Proposed {
                 format!("\nnext: the owner confirms it on the board's Rules page or with `loom rule confirm {}`", r.id)
             } else {
                 String::new()
             };
-            // While merge gates are the owner's alone, a merge-gate rule passes nothing.
-            let key = settings::GATES_OWNER_ONLY;
-            if gate == Some(GateFor::Merge) && app.read(|r, ctx| settings::gates_owner_only(r, ctx.cfg))? {
-                next.push_str(&format!(
-                    "\nnote: merge gates are the owner's alone ({key} = on): this rule passes no merge gate until the \
-                     owner turns that off (`loom setting set {key} off`)"
-                ));
-            }
             Out::new(&r, format!("{}{next}", rule::line(&r)))
         }
         RuleCmd::List { all } => {
@@ -141,6 +130,17 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
                 return Err(crate::error::Error::usage("give a value, or --default to go back to loom.toml's"));
             }
             let value = if default { None } else { value };
+            // Who merges is the owner's: an agent's change goes through only on his proof, showing what it does.
+            let agent = app.read(|_, ctx| Ok(ctx.actor.kind == ActorKind::Agent))?;
+            if agent && key == merge::AGENT_REPOS {
+                let words = proven::setting_prompt(&key, value.as_deref().unwrap_or_default())
+                    .ok_or_else(|| crate::error::Error::usage("too many repos to show in one dialog"))?;
+                let p = proven::Proven::by(words, None, &crate::owner::prove_fresh)?;
+                let s = app.write(Source::Cli, |tx, ctx| {
+                    settings::set_proven(tx, ctx, value.as_deref(), why.as_deref(), &p)
+                })?;
+                return Out::new(&s, setting_line(&s));
+            }
             let s = app.write(Source::Cli, |tx, ctx| settings::set(tx, ctx, &key, value.as_deref(), why.as_deref()))?;
             Out::new(&s, setting_line(&s))
         }

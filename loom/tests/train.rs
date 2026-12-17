@@ -1,5 +1,5 @@
-//! The proof matrix per item, the release train per service with its tag order, the council that passes
-//! merge gates on evidence, and decision provenance with supersede and conflict detection.
+//! The proof matrix per item, the release train per service with its tag order, the council whose checks make a PR
+//! ready to merge, and decision provenance with supersede and conflict detection.
 
 mod common;
 
@@ -34,23 +34,8 @@ fn open_pr(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &s
 fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &str, files: &[&str], base: &str) {
     env.advance(1);
     let files: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
-    // GitHub's own commit ids for the base and the trunks: the clone's origin refs, as pushed.
-    let clone = env.dir.join("clones").join("acme-app");
-    let tip = |b: &str| {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&clone)
-            .args(["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{b}")])
-            .output()
-            .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let mut repository = json!({"nameWithOwner": repo});
-    if let Some(oid) = tip("release") {
-        repository["t0"] = json!({"name": "release", "target": {"oid": oid}});
-    }
     let node = json!({
-        "repository": repository, "baseRefOid": tip(base),
+        "repository": {"nameWithOwner": repo},
         "number": n, "title": format!("{work}: change"), "url": url(repo, n), "state": "OPEN", "isDraft": false,
         "createdAt": "2026-11-03T09:00:00Z", "mergedAt": null, "closedAt": null, "body": "",
         "headRefName": format!("{}-change-{n}", work.to_lowercase()), "headRefOid": head, "baseRefName": base,
@@ -183,14 +168,19 @@ fn the_train(env: &mut Env) -> train::Train {
     env.db.read(|r| train::train(r, &cfg, now, None)).unwrap()
 }
 
-fn gates(env: &mut Env, work: &str) -> Vec<Decision> {
-    let q = DecisionQuery { work_id: Some(work.into()), gates_only: true, ..Default::default() };
-    env.db.read(|r| r.decisions(&q)).unwrap()
+/// The owner's merge check of `pr`.
+fn gate_check(env: &mut Env, pr: &str) -> GateCheck {
+    env.try_as(&human(), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(pr), GateFor::Merge)).unwrap()
 }
 
-fn gate_check(env: &mut Env, pr: &str) -> GateCheck {
-    env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(pr), GateFor::Merge))
-        .unwrap()
+fn ready(env: &mut Env, pr: &str) -> ops::merge::Readiness {
+    gate_check(env, pr).ready.expect("a merge check of a synced PR says where it stands")
+}
+
+fn ready_line(env: &mut Env, pr: &str) -> Option<Decision> {
+    let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
+    let suffix = format!("({pr})");
+    env.db.read(|r| r.decisions(&q)).unwrap().into_iter().find(|d| d.what.starts_with(ops::merge::READY) && d.unblocks.ends_with(&suffix))
 }
 
 fn needs_me(env: &mut Env) -> ops::home::NeedsMe {
@@ -371,54 +361,24 @@ fn the_train_tags_services_in_the_order_their_items_need() {
     assert_eq!(app.untracked[0].acked.as_deref(), Some("docs only"));
 }
 
-/// D-1023 off: the council passes merge gates itself, the flow before every gate came to the owner.
-fn council_passes_gates(env: &mut Env) {
-    env.as_(&human(), |tx, ctx| {
-        ops::settings::set(tx, ctx, ops::settings::GATES_OWNER_ONLY, Some("off"), Some("the council's own flow"))
-    });
-}
-
-/// With merge gates the owner's alone (the default), the council records its checks but never answers a gate:
-/// a ready gate whose council passed waits on the owner, and the merge waits on the owner's own yes.
+/// A PR is ready once the council passes on its head, each result a fact; a new head needs its own review.
 #[test]
-fn the_council_never_passes_a_merge_gate_the_owner_owns() {
-    let mut env = Env::new("train-council-owner-only");
-    let w = env.work("Invoices");
-    let pr = url(APP, 560);
-    open_pr(&mut env, APP, 560, &w, "aaaaaaa1111", "SUCCESS", &["src/lib/payments/invoice.ts"]);
-    review(&mut env, &w, "aaaaaaa1111");
-    let g = gates(&mut env, &w).remove(0);
-    assert_eq!((g.state, g.stage), (DecisionState::Open, Some(GateStage::Ready)), "{g:?}");
-    assert!(needs_me(&mut env).decisions.iter().any(|r| r.decision.id == g.id), "it reaches the owner");
-    assert!(!gate_check(&mut env, &pr).ok);
-    env.as_(&human(), |tx, ctx| decide::answer(tx, ctx, &g.id, "Approve"));
-    assert!(gate_check(&mut env, &pr).ok, "the owner's yes passes it");
-}
-
-#[test]
-fn a_merge_gate_passes_itself_once_the_council_passes_on_the_head() {
+fn a_pr_is_ready_once_the_council_passes_on_its_head() {
     let mut env = Env::new("train-council");
-    council_passes_gates(&mut env);
     let w = env.work("Invoices");
     let pr = url(APP, 560);
     open_pr(&mut env, APP, 560, &w, "aaaaaaa1111", "SUCCESS", &["src/lib/payments/invoice.ts"]);
-    let g = &gates(&mut env, &w)[0];
-    assert_eq!((g.state, g.stage), (DecisionState::Open, Some(GateStage::AwaitingReview)));
     assert!(!gate_check(&mut env, &pr).ok);
+    assert!(ready_line(&mut env, &pr).is_none());
 
     review(&mut env, &w, "aaaaaaa1111");
-    let g = &gates(&mut env, &w)[0];
-    assert_eq!(g.state, DecisionState::Answered, "review and CI on the head pass the council: {g:?}");
-    let from = g.answer_from.as_ref().unwrap();
-    assert_eq!((from.via, from.head.as_deref()), (AnswerVia::Council, Some("aaaaaaa1111")));
-    assert_eq!(g.answered_by.as_deref(), Some(council::ACTOR));
-    assert!(needs_me(&mut env).decisions.is_empty(), "the owner never saw it");
-    assert!(gate_check(&mut env, &pr).ok);
+    assert!(gate_check(&mut env, &pr).ok, "review and CI on the head");
+    assert!(ready_line(&mut env, &pr).is_some(), "one line for the owner, no approval");
 
     open_pr(&mut env, APP, 560, &w, "bbbbbbb2222", "SUCCESS", &["src/lib/payments/invoice.ts"]);
     let check = gate_check(&mut env, &pr);
-    assert!(!check.ok, "the council passed an older head");
-    let v = check.council.unwrap();
+    assert!(!check.ok, "the review was of an older head");
+    let v = check.ready.unwrap().council.unwrap();
     assert!(v.checks.iter().any(|c| c.id == "review" && c.mark == council::Mark::Fail), "{v:?}");
     review(&mut env, &w, "bbbbbbb2222");
     assert!(gate_check(&mut env, &pr).ok);
@@ -432,14 +392,13 @@ fn a_merge_gate_passes_itself_once_the_council_passes_on_the_head() {
 }
 
 #[test]
-fn a_failing_check_keeps_the_gate_off_the_owner_and_money_ui_reaches_the_owner() {
+fn a_failing_check_holds_the_merge_and_money_ui_waits_for_the_owners_look_when_an_agent_merges() {
     let mut env = Env::new("train-council-owner");
-    council_passes_gates(&mut env);
     let bug = env.work_with(WorkCreate { title: "Refund bug".into(), kind: Some(WorkType::Bug), ..Default::default() });
+    let pr = url(APP, 570);
     open_pr(&mut env, APP, 570, &bug, "aaaaaaa1111", "SUCCESS", &["src/lib/payments/refund.ts"]);
     review(&mut env, &bug, "aaaaaaa1111");
-    let g = gates(&mut env, &bug).remove(0);
-    assert_eq!((g.state, g.stage), (DecisionState::Open, Some(GateStage::AwaitingReview)));
+    assert!(!gate_check(&mut env, &pr).ok, "a bug needs its failing test");
     evidence(
         &mut env,
         &session("s1"),
@@ -450,9 +409,10 @@ fn a_failing_check_keeps_the_gate_off_the_owner_and_money_ui_reaches_the_owner()
         &["fails-without-fix"],
     )
     .unwrap();
-    assert_eq!(gates(&mut env, &bug)[0].state, DecisionState::Answered);
+    assert!(gate_check(&mut env, &pr).ok);
 
     let ui = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    let pricing = url(APP, 571);
     open_pr(&mut env, APP, 571, &ui, "ccccccc3333", "SUCCESS", &["src/routes/pricing/plans.svelte"]);
     review(&mut env, &ui, "ccccccc3333");
     evidence(
@@ -465,17 +425,16 @@ fn a_failing_check_keeps_the_gate_off_the_owner_and_money_ui_reaches_the_owner()
         &["ui_rubric"],
     )
     .unwrap();
-    let g = gates(&mut env, &ui).remove(0);
-    assert_eq!((g.state, g.stage), (DecisionState::Open, Some(GateStage::Ready)), "money UI is the owner's");
-    assert!(needs_me(&mut env).decisions.iter().any(|d| d.decision.id == g.id));
+    let r = ready(&mut env, &pricing);
+    assert!(r.ready && r.owner_look, "the owner looks when he merges it himself");
     let cfg = env.cfg.clone();
     let v = env
         .db
         .read(|r| {
-            council::evaluate(r, &cfg, &r.pr(&url(APP, 571))?.unwrap(), &ops::need_work(r, &ui)?, council::When::Merge)
+            council::evaluate(r, &cfg, &r.pr(&pricing)?.unwrap(), &ops::need_work(r, &ui)?, council::When::Merge)
         })
         .unwrap();
-    assert!(v.needs_owner && !v.passed);
+    assert!(v.needs_owner && !v.passed, "an agent's merge waits for his look");
 }
 
 #[test]
@@ -580,7 +539,7 @@ fn answers_keep_their_provenance_and_conflicts_are_caught() {
     env.as_(&human(), |tx, ctx| decide::done(tx, ctx, &b.id));
     assert!(env.db.read(|r| decide::conflicts(r, T0.parse().unwrap())).unwrap().is_empty(), "closed: not listed");
 
-    let g = ask(&mut env, "Merge gate", Some(&w), Some(GateFor::Merge));
+    let g = ask(&mut env, "Release gate", Some(&w), Some(GateFor::Release));
     env.as_(&human(), |tx, ctx| decide::answer(tx, ctx, &g.id, "Approve"));
     let how = decide::How { relayed: true, context: Some("M-9".into()), head: None };
     let r = env.try_as(&session("s2"), Source::Cli, |tx, ctx| decide::supersede(tx, ctx, &g.id, "Hold", "x", &how));
@@ -1034,13 +993,9 @@ fn council_only(env: &mut Env, ids: &[&str]) {
     env.cfg.council.check.retain(|c| ids.contains(&c.id.as_str()));
 }
 
-fn open_gate(env: &mut Env, work: &str) -> Decision {
-    gates(env, work).into_iter().find(|d| d.state == DecisionState::Open).expect("an open gate")
-}
-
-/// "update branch" merges the base into a reviewed PR; its gate stays ready (the same patch).
+/// "update branch" merges the base into a reviewed PR; it stays ready (the same patch).
 #[test]
-fn a_gate_stays_ready_over_an_update_branch_merge() {
+fn a_pr_stays_ready_over_an_update_branch_merge() {
     let mut env = Env::new("train-gate-carry");
     env.cfg.council.check.clear();
     let c = AppClone::new(&env);
@@ -1054,16 +1009,15 @@ fn a_gate_stays_ready_over_an_update_branch_merge() {
     let w = env.work("Carry");
     open_pr(&mut env, APP, 519, &w, &reviewed, "SUCCESS", &["src/lib/payments/a.ts"]);
     review(&mut env, &w, &reviewed);
-    assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::Ready));
+    assert!(ready(&mut env, &url(APP, 519)).ready);
     open_pr(&mut env, APP, 519, &w, &updated, "SUCCESS", &["src/lib/payments/a.ts"]);
-    assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::Ready), "the review still holds");
+    assert!(ready(&mut env, &url(APP, 519)).ready, "the review still holds");
 }
 
-/// A grouped PR's review recorded on its second item counts for the gate on its first.
+/// A grouped PR's review recorded on its second item counts for the PR on its first.
 #[test]
-fn review_on_a_grouped_prs_other_item_counts_for_its_gate() {
+fn review_on_a_grouped_prs_other_item_counts_for_it() {
     let mut env = Env::new("train-gate-grouped");
-    council_passes_gates(&mut env);
     council_only(&mut env, &["review", "ci", "rollback-note"]);
     let (first, second) = (env.work("Primary"), env.work("Secondary"));
     let pr = url(APP, 530);
@@ -1080,13 +1034,12 @@ fn review_on_a_grouped_prs_other_item_counts_for_its_gate() {
         flags: vec![],
     };
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
-    let g = gates(&mut env, &first).remove(0);
-    assert_eq!(g.state, DecisionState::Answered, "the council passed it on the second item's review: {g:?}");
+    assert!(ready(&mut env, &pr).ready, "the second item's review counts");
 }
 
-/// An honest self-rubric that failed sends the gate to the owner instead of holding it.
+/// An honest self-rubric that failed is the owner's: he may merge it himself, its agent never does.
 #[test]
-fn a_failed_rubric_sends_the_gate_to_the_owner() {
+fn a_failed_rubric_is_the_owners_to_merge() {
     let mut env = Env::new("train-gate-rubric");
     let ui =
         env.work_with(WorkCreate { title: "Settings page".into(), areas: vec!["ui".into()], ..Default::default() });
@@ -1103,9 +1056,14 @@ fn a_failed_rubric_sends_the_gate_to_the_owner() {
         flags: vec!["ui_rubric".into()],
     };
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
-    let g = open_gate(&mut env, &ui);
-    assert_eq!(g.stage, Some(GateStage::Ready), "{g:?}");
-    assert!(needs_me(&mut env).decisions.iter().any(|d| d.decision.id == g.id));
+    let pr = url(APP, 572);
+    assert!(ready(&mut env, &pr).ready, "the owner sees the failure on his Ready line and decides");
+    let line = ready_line(&mut env, &pr).expect("on Needs you");
+    assert!(needs_me(&mut env).decisions.iter().any(|d| d.decision.id == line.id));
+    let agent = ops::merge::Merger::Agent;
+    let cfg = env.cfg.clone();
+    let r = env.db.read(|r| ops::merge::readiness(r, &cfg, &r.pr(&pr)?.unwrap(), agent)).unwrap();
+    assert!(!r.ready && r.missing.iter().any(|m| m.contains("the owner decides")), "{:?}", r.missing);
 }
 
 /// A gate check names the failing council check and the command that clears it.
@@ -1118,13 +1076,11 @@ fn a_gate_check_names_the_failing_check_and_its_command() {
     review(&mut env, &bug, "aaaaaaa5730");
     let check = gate_check(&mut env, &pr);
     assert!(!check.ok);
-    let w = &check.waiting[0];
-    assert_eq!(w.stage, GateStage::AwaitingReview);
-    let c = w.failing.iter().find(|c| c.id == "fails-without-fix").expect("the failing check");
-    let fix = c.fix.as_deref().unwrap();
-    assert!(fix.contains(&format!("loom evidence add --work {bug} --kind manual --flag fails_without_fix")), "{fix}");
+    let missing = check.ready.as_ref().unwrap().missing.join("\n");
+    let fix = format!("loom evidence add --work {bug} --kind manual --flag fails_without_fix");
+    assert!(missing.contains("A test that fails without the fix") && missing.contains(&fix), "{missing}");
     let text = loom::cli::core::gate::closed_by(&check);
-    assert!(text.contains("to clear A test that fails without the fix: `loom evidence add"), "{text}");
+    assert!(text.contains("is not ready to merge yet") && text.contains("; to clear: `loom evidence add"), "{text}");
 }
 
 /// A new migration at or below the target branch's highest is refused before merge.
@@ -1159,66 +1115,6 @@ fn a_migration_below_the_targets_highest_fails() {
     open_pr(&mut env, DOMAINS, 801, &a, "ccccccc8011", "SUCCESS", &["internal/db/migrations/000200_orders.up.sql"]);
     let v = eval(&mut env, 801);
     assert_eq!(v.checks.iter().find(|c| c.id == "migration-number").unwrap().mark, council::Mark::Pass);
-}
-
-/// A PR into a branch behind release shows release's files too; only its own change opens a gate.
-/// A gate GitHub's list opened (no clone then) stays, though: only GitHub's own list for the PR leaving the paths
-/// drops one (D-1023), never the local clone.
-#[test]
-fn gate_paths_are_the_prs_own_change_not_a_stale_bases() {
-    let mut env = Env::new("train-gate-own-files");
-    env.cfg.council.check.clear();
-    let c = AppClone::new(&env);
-    c.checkout(&["-b", "patch-release"]);
-    c.checkout(&["release"]);
-    c.commit("src/lib/payments/audit.ts", "audited\n", "a billing change already on release");
-    c.checkout(&["-b", "cer-1-x"]);
-    let head = c.commit("a.ts", "one\nTWO\nthree\n", "the change");
-    c.push();
-    let w = env.work("Own change");
-    let files = ["a.ts", "src/lib/payments/audit.ts"];
-    let clone = c.dir.clone();
-    let away = clone.with_extension("away");
-    std::fs::rename(&clone, &away).unwrap();
-    open_pr_into(&mut env, APP, 590, &w, &head, "SUCCESS", &files, "patch-release");
-    assert_eq!(
-        open_gate(&mut env, &w).what,
-        "Merge gate: acme-app#590 changes billing paths",
-        "no clone: GitHub's list"
-    );
-    std::fs::rename(&away, &clone).unwrap();
-    open_pr_into(&mut env, APP, 590, &w, &head, "SUCCESS", &files, "patch-release");
-    assert_eq!(open_gate(&mut env, &w).what, "Merge gate: acme-app#590 changes billing paths", "the clone drops nothing");
-    let w2 = env.work("Own change, read with the clone");
-    open_pr_into(&mut env, APP, 593, &w2, &head, "SUCCESS", &files, "patch-release");
-    let open: Vec<Decision> = gates(&mut env, &w2).into_iter().filter(|d| d.state == DecisionState::Open).collect();
-    assert!(open.is_empty(), "the billing file is release's, not this PR's: {open:?}");
-}
-
-/// A gate dropped because the PR's own change left a protected path opens again once it touches it.
-#[test]
-fn a_dropped_gate_reopens_when_the_change_touches_the_path_again() {
-    let mut env = Env::new("train-gate-reopen");
-    env.cfg.council.check.clear();
-    let c = AppClone::new(&env);
-    c.checkout(&["-b", "cer-1-x"]);
-    let first = c.commit("src/lib/payments/fee.ts", "fee\n", "a billing change");
-    c.push();
-    let w = env.work("Reopen");
-    open_pr(&mut env, APP, 591, &w, &first, "SUCCESS", &["src/lib/payments/fee.ts"]);
-    assert_eq!(open_gate(&mut env, &w).what, "Merge gate: acme-app#591 changes billing paths");
-    git(&c.dir, &["rm", "-q", "src/lib/payments/fee.ts"], None);
-    git(&c.dir, &["commit", "-q", "-m", "drop it"], None);
-    let second = c.commit("a.ts", "one\nTWO\nthree\n", "an unprotected change");
-    c.push();
-    open_pr(&mut env, APP, 591, &w, &second, "SUCCESS", &["a.ts"]);
-    assert!(gates(&mut env, &w).iter().all(|d| d.state != DecisionState::Open), "moot now");
-    let third = c.commit("src/lib/payments/fee.ts", "fee again\n", "billing again");
-    c.push();
-    open_pr(&mut env, APP, 591, &w, &third, "SUCCESS", &["a.ts", "src/lib/payments/fee.ts"]);
-    let g = open_gate(&mut env, &w);
-    assert_eq!(g.what, "Merge gate: acme-app#591 changes billing paths");
-    assert!(!gate_check(&mut env, &url(APP, 591)).ok, "the merge is held again");
 }
 
 /// A merge that only respaces the PR's own lines is still a change of its own (patch ids fold
@@ -1295,10 +1191,8 @@ fn a_flag_naming_another_pr_by_short_ref_doesnt_count() {
         flags: vec!["old_client_compat".into()],
     };
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
-    let g = gates(&mut env, &first).remove(0);
-    assert_eq!(g.state, DecisionState::Open, "another PR's flag: {g:?}");
-    let check = gate_check(&mut env, &pr);
-    assert!(check.waiting[0].failing.iter().any(|c| c.id == "old-clients"), "{:?}", check.waiting);
+    let r = ready(&mut env, &pr);
+    assert!(!r.ready && r.missing.iter().any(|m| m.starts_with("Old clients noted")), "another PR's flag: {:?}", r.missing);
 }
 
 /// A merge that moves the reviewed edit into an identical block elsewhere keeps the patch id
@@ -1363,55 +1257,10 @@ fn a_review_is_for_the_head_it_names_never_the_current_one() {
     };
     let e = env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input(&format!("{pr}@aaaaaaa5320"))));
     assert_eq!(e.revision.as_deref(), Some("aaaaaaa5320"), "the annotated head is kept");
-    assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::AwaitingReview), "the old head's review");
+    assert!(!ready(&mut env, &pr).ready, "the old head's review");
     let bare = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &input(&pr)));
     assert_eq!(bare.unwrap_err().exit, 2, "a review names the head it read");
-    assert_eq!(open_gate(&mut env, &w).stage, Some(GateStage::AwaitingReview));
-}
-
-/// A sync of PR `n` in `state` ("CLOSED" or "OPEN"), as `open_pr` does it for an open one.
-fn pr_in_state(env: &mut Env, n: i64, work: &str, head: &str, files: &[&str], state: &str) {
-    env.advance(1);
-    let files: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
-    let closed = (state == "CLOSED").then(|| env.now().to_string());
-    let node = json!({
-        "repository": {"nameWithOwner": APP},
-        "number": n, "title": format!("{work}: change"), "url": url(APP, n), "state": state, "isDraft": false,
-        "createdAt": "2026-11-03T09:00:00Z", "mergedAt": null, "closedAt": closed, "body": "",
-        "headRefName": format!("{}-change-{n}", work.to_lowercase()), "headRefOid": head, "baseRefName": "release",
-        "author": {"login": "owner-login", "__typename": "User"}, "mergeCommit": null, "reviewDecision": null,
-        "reviews": {"nodes": []},
-        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}}]},
-        "reviewRequests": {"nodes": []}, "closingIssuesReferences": {"nodes": []},
-        "files": {"nodes": files},
-        "updatedAt": env.now().to_string(), "changedFiles": files.len()
-    });
-    let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
-    let at = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
-}
-
-/// Closing a PR drops its gate; reopening it brings the same gate back (none is
-/// asked twice), and the merge is held.
-#[test]
-fn f_s2_a_reopened_pr_asks_its_closed_gate_again() {
-    let mut env = Env::new("train-gate-close-reopen");
-    env.cfg.council.check.clear();
-    let c = AppClone::new(&env);
-    c.checkout(&["-b", "cer-1-x"]);
-    let head = c.commit("src/lib/payments/fee.ts", "fee\n", "a billing change");
-    c.push();
-    let w = env.work("Reopen after close");
-    let files = ["src/lib/payments/fee.ts"];
-    open_pr(&mut env, APP, 592, &w, &head, "SUCCESS", &files);
-    assert_eq!(open_gate(&mut env, &w).what, "Merge gate: acme-app#592 changes billing paths");
-    pr_in_state(&mut env, 592, &w, &head, &files, "CLOSED");
-    assert!(gates(&mut env, &w).iter().all(|d| d.state != DecisionState::Open), "closed: the gate is dropped");
-    pr_in_state(&mut env, 592, &w, &head, &files, "OPEN");
-    let all = gates(&mut env, &w);
-    assert_eq!(all.len(), 1, "no second gate: {all:?}");
-    let g = gate_check(&mut env, &url(APP, 592));
-    assert!(!g.ok && g.open.iter().any(|d| d.id == all[0].id), "the same gate holds the merge again");
+    assert!(!ready(&mut env, &pr).ready);
 }
 
 #[test]
@@ -1435,7 +1284,7 @@ fn a_review_carries_over_an_empty_retrigger_commit() {
 }
 
 #[test]
-fn a_tag_deploy_failure_leaves_a_pr_with_no_ci_ready_for_its_gate() {
+fn a_tag_deploy_failure_leaves_a_pr_with_no_ci_ready() {
     let mut env = Env::new("gate-no-pr-ci");
     council_only(&mut env, &["ci"]);
     let work = env.work("Invoice alerts");
@@ -1452,10 +1301,10 @@ fn a_tag_deploy_failure_leaves_a_pr_with_no_ci_ready_for_its_gate() {
     let response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let now = env.now();
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &response, now, None));
-    // A gate is ready only once its head is reviewed; the tag deploy's failure must not hold it after that.
+    // A PR is ready only once its head is reviewed; the tag deploy's failure must not hold it after that.
     review(&mut env, &work, "3f9a2c1d0e");
 
-    assert_eq!(open_gate(&mut env, &work).stage, Some(GateStage::Ready));
+    assert!(ready(&mut env, &url(APP, 560)).ready);
     let matrix = matrix(&mut env, &work);
     assert!(matrix.council.iter().flat_map(|verdict| &verdict.checks)
         .any(|check| check.why == "no checks run on this repo"));

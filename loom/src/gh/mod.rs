@@ -4,7 +4,7 @@
 pub mod api;
 pub mod client;
 pub mod cmd;
-pub mod gate;
+pub mod glob;
 pub mod heads;
 pub mod host;
 pub mod jira_note;
@@ -308,8 +308,6 @@ pub struct SyncReport {
     pub repos: Vec<String>,
     pub prs_seen: u32,
     pub events: u32,
-    /// Policy gates this sync opened.
-    pub gates_opened: Vec<String>,
     pub open_own: u32,
     /// Other authors' open PRs: shown read-only.
     pub open_team: u32,

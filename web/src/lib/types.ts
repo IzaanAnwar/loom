@@ -2269,38 +2269,33 @@ export interface NowCard extends DecisionRow {
   for_agents?: string[];
   /** Who asks, by name. */
   asker: string;
-  /** A merge gate: what its PR gives the owner to judge. */
-  gate?: GateFacts;
+  /** A merge line ("Ready to merge", the owner's look): what its PR gives the owner to judge. */
+  merge?: MergeFacts;
   /** When the owner asked for a plainer explanation, until the asker reworded it. */
   explain_asked?: string;
   /** The owner's earlier answers on the same item, or to a decision it names. */
   earlier?: { id: string; what: string; answer: string; at?: string | null }[];
   /** "Its asker ended 30 Nov; the answer still reaches CER-525". */
   liveness?: string;
-  /** Open three days or more: still needed? Never a merge gate. */
+  /** Open three days or more: still needed? Never a gate. */
   still_needed: boolean;
-  /** D-1023: a merge gate someone else passed or dropped ("passed by agent:main in s1"): it waits on the owner. */
-  passed_by?: string;
-  /** The owner's Hold (or other words) on such a gate, or on any merge gate whose PR is open, and whether a live session behind its PR was told. */
-  held?: { said: string; at: string; told: boolean };
 }
 
-/** CER-645: what a merge gate's PR gives the owner to judge. */
-export interface GateFacts {
+/** What the PR on a merge line gives the owner to judge. */
+export interface MergeFacts {
   pr_url: string;
   pr_label: string;
   pr_title?: string;
   reason: string;
   files_changed?: number;
-  matched?: string[];
   review: string;
   review_ok: boolean;
   rounds: number;
   ci: 'green' | 'red' | 'running' | 'none';
   summary?: string[];
   screenshots?: string[];
-  ui: boolean;
-  domain?: string;
+  /** The owner looks at its screenshots before it merges. */
+  look: boolean;
 }
 export interface Now {
   away: boolean;

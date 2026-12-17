@@ -444,9 +444,10 @@ pub fn answer_from(tx: &dyn Tx, ev: &Event) -> Result<AnswerFrom> {
     })
 }
 
-/// A gate the sync opens starts out waiting on review; every other decision is the owner's as soon as it is asked.
+/// A merge gate the sync opened (before merges stopped asking) started out waiting on review, so its history
+/// replays the same; every other decision is the owner's as soon as it is asked.
 pub fn initial_stage(asked_by: &str, gate_for: Option<GateFor>) -> Option<GateStage> {
-    (gate_for.is_some() && asked_by == crate::gh::sync::ACTOR).then_some(GateStage::AwaitingReview)
+    (gate_for == Some(GateFor::Merge) && asked_by == crate::gh::sync::ACTOR).then_some(GateStage::AwaitingReview)
 }
 
 fn work_id(ev: &Event) -> Result<&str> {

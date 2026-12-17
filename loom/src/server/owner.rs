@@ -66,7 +66,6 @@ pub struct RuleNew {
     #[serde(default)]
     pub when_words: Vec<String>,
     pub answer: Option<String>,
-    pub gate: Option<GateFor>,
 }
 
 pub async fn add_rule(State(s): State<Shared>, Body(req): Body<RuleNew>) -> ApiResult<Json<Rule>> {
@@ -76,7 +75,6 @@ pub async fn add_rule(State(s): State<Shared>, Body(req): Body<RuleNew>) -> ApiR
         scope: req.scope,
         when_words: req.when_words,
         answer: req.answer,
-        gate: req.gate,
         proposed: false,
     };
     Ok(Json(s.db.write(move |tx, ctx| ops::rule::add(tx, ctx, &n)).await?))

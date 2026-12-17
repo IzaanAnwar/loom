@@ -15,7 +15,7 @@ use crate::hub::board::{DECISION_ANSWERED, DECISION_ASKED, ITEM_LEFT, ITEM_STAGE
 use crate::hub::cards::{PR_CI, PR_CLOSED, PR_OPENED, PR_REVIEWED, RELEASE_PROD};
 use crate::hub::insights::{FLAKE, MISTAKE, PR_MERGED, USAGE};
 use crate::hub::model::Fact;
-use crate::store::{DecisionQuery, PrQuery, Reader};
+use crate::store::{PrQuery, Reader};
 
 /// Turns a local event into the facts the hub may have (none for most). `sent` is the outcome each item was last
 /// sent under: a move leaves that one, whatever the tree says by the time the link runs.
@@ -287,7 +287,7 @@ impl AllowList {
         let work = r.work(&work_id)?;
         let repo = work.as_ref().and_then(|w| w.repo.clone());
         if e.kind == ty::PR_UPDATED {
-            return held_again(r, e, Some(outcome), child, repo);
+            return Ok(vec![]);
         }
         Ok(match e.kind.as_str() {
             ty::WORK_CREATED => {
@@ -395,39 +395,6 @@ fn flake_repo(e: &Event) -> Option<String> {
 const DECISION_KINDS: [&str; 5] =
     [ty::DECISION_ASKED, ty::DECISION_ANSWERED, ty::DECISION_DONE, ty::DECISION_DROPPED, ty::DECISION_SUPERSEDED];
 
-/// A merge gate that waits on the owner again, as the hub hears it: asked (its words), at the event's time.
-fn asked_again(e: &Event, fact_id: String, d: &Decision, outcome: Option<String>, child: Option<String>, repo: Option<String>) -> Fact {
-    let mut f = loose(e, DECISION_ASKED, outcome, child, repo.clone(), json!({"decision": d.id, "text": export(&d.what, 300), "product": repo}));
-    f.id = fact_id;
-    f
-}
-
-/// A PR reopened: each of its merge gates that holds again (one loom dropped when the PR closed) waits on
-/// the owner on the hub too.
-fn held_again(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Option<String>, repo: Option<String>) -> Result<Vec<Fact>> {
-    let state_changed =
-        e.data.get("changed").and_then(Value::as_array).is_some_and(|c| c.iter().any(|x| x.as_str() == Some("state")));
-    let Some(url) = e.subject.clone().filter(|u| state_changed && u.starts_with("https://")) else { return Ok(vec![]) };
-    if !r.pr(&url)?.is_some_and(|p| matches!(p.state, PrState::Open | PrState::Draft)) {
-        return Ok(vec![]);
-    }
-    let q = DecisionQuery {
-        gate_for: Some(GateFor::Merge),
-        states: vec![DecisionState::Dropped, DecisionState::Answered, DecisionState::Done],
-        unblocks_pr: Some(url.clone()),
-        ..Default::default()
-    };
-    let mut out = Vec::new();
-    for d in r.decisions(&q)? {
-        if crate::domain::ops::gate::pr_of(&d.unblocks) == Some(url.as_str())
-            && crate::domain::ops::gate::merge_gate_holds(r, &d)?
-        {
-            out.push(asked_again(e, format!("{}:{}", e.id, d.id), &d, outcome.clone(), child.clone(), repo.clone()));
-        }
-    }
-    Ok(out)
-}
-
 /// An owner question with its words (masked, cut short) and the repo it is about; an answer says only
 /// whether it was a no on a gate or approval, with the owner's reason, never the answer's value. A question closed
 /// without an answer (done, dropped, superseded) closes on the hub too: an answer fact with only how it closed.
@@ -441,23 +408,18 @@ fn decision_fact(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Opti
     };
     let d = r.decision(&id)?;
     if let Some(how) = closed {
-        if let Some(d) = &d
-            && crate::domain::ops::gate::merge_gate_holds(r, d)?
-        {
-            return Ok(Some(asked_again(e, e.id.clone(), d, outcome, child, repo)));
-        }
         return Ok(Some(loose(e, DECISION_ANSWERED, outcome, child, repo, json!({"decision": id, "closed": how}))));
     }
     if e.kind == ty::DECISION_ASKED {
         let text = d.as_ref().map(|d| export(&d.what, 300)).unwrap_or_default();
-        return Ok(Some(loose(e, DECISION_ASKED, outcome, child, repo.clone(), json!({"decision": id, "text": text, "product": repo}))));
-    }
-    // A merge gate answered by anyone but the owner, answered Hold, or dropped while it still holds
-    // waits on the owner: the hub hears it asked again, never answered.
-    if let Some(d) = &d
-        && crate::domain::ops::gate::merge_gate_holds(r, d)?
-    {
-        return Ok(Some(asked_again(e, e.id.clone(), d, outcome, child, repo)));
+        return Ok(Some(loose(
+            e,
+            DECISION_ASKED,
+            outcome,
+            child,
+            repo.clone(),
+            json!({"decision": id, "text": text, "product": repo}),
+        )));
     }
     let mut data = json!({"decision": id});
     if let Some(d) = &d
@@ -478,7 +440,7 @@ impl AllowList {
         let Some(w) = r.work(work_id)? else { return Ok(vec![]) };
         let repo = w.repo.clone();
         if e.kind == ty::PR_UPDATED {
-            return held_again(r, e, None, Some(w.id.clone()), repo);
+            return Ok(vec![]);
         }
         let titled = e.kind == ty::WORK_EDITED
             && e.data.get("fields").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some("title")));

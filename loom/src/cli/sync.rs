@@ -59,7 +59,6 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 repos: Vec::new(),
                 prs_seen: 0,
                 events: 0,
-                gates_opened: Vec::new(),
                 open_own: 0,
                 open_team: 0,
                 awaiting_owner: 0,
@@ -105,9 +104,6 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
         report.awaiting_team,
         report.stale
     );
-    if !report.gates_opened.is_empty() {
-        text.push_str(&format!("\ngates opened: {}", report.gates_opened.join(", ")));
-    }
     for e in &report.errors {
         text.push_str(&format!("\nGitHub: {e}"));
     }
@@ -117,7 +113,7 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
 /// Syncs the one PR at `url` (a full PR URL).
 pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
     let (owner, name, number) = app.cfg.gh.own_pr(url)?;
-    let query = client::pr_query(&owner, &name, number, &app.cfg.gate.merge.trunks);
+    let query = client::pr_query(&owner, &name, number);
     let fetched_at = app.clock.now();
     let t = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
     let resp = client::run(&query, t)?;

@@ -323,17 +323,17 @@ fn sessions_claim_their_work_and_another_session_cannot_merge_their_pr() {
     let mine = env
         .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(url), GateFor::Merge))
         .unwrap();
-    assert!(mine.ok);
+    assert!(mine.claimed_by.is_none(), "its own session's claim never stops it");
     let owner_says = env
         .try_as(&human(), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(url), GateFor::Merge))
         .unwrap();
-    assert!(owner_says.ok, "the owner's own merge isn't blocked");
+    assert!(owner_says.claimed_by.is_none(), "the owner's own merge isn't blocked by a claim");
 
     env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
     let granted = env
         .try_as(&session("s2"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(url), GateFor::Merge))
         .unwrap();
-    assert!(!granted.ok, "full access doesn't lift the cross-session merge guard");
+    assert!(granted.claimed_by.is_some(), "full access doesn't lift the cross-session merge guard");
     let grab = env.try_as(&session("s2"), Source::Cli, |tx, ctx| {
         ops::claim::claim(tx, ctx, ClaimKind::Pr, url, ClaimHow::Explicit, None)
     });
@@ -348,7 +348,7 @@ fn sessions_claim_their_work_and_another_session_cannot_merge_their_pr() {
     let after = env
         .try_as(&session("s2"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(url), GateFor::Merge))
         .unwrap();
-    assert!(after.ok, "released by the owner");
+    assert!(after.claimed_by.is_none(), "released by the owner");
 
     env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "exit", None));
     let gone = env.db.read(|r| ops::claim::owner(r, T0.parse().unwrap(), ClaimKind::Work, &w)).unwrap();
@@ -392,41 +392,6 @@ fn home_puts_lost_runs_first_groups_sessions_and_says_why_work_waits() {
     let blocked = row(&c).unwrap();
     assert_eq!((blocked.status.as_str(), blocked.why.as_str()), ("blocked", "waits on the owner's copy"));
     assert!(row(&a).is_none(), "a busy item isn't up next");
-}
-
-#[test]
-fn a_merge_gate_holds_its_own_pr_only() {
-    let mut env = Env::new("lineage-gate-per-pr");
-    let w = env.work("Two PRs");
-    let (a, b) = ("https://github.com/acme/w/pull/1", "https://github.com/acme/w/pull/2");
-    for url in [a, b] {
-        let mut pr = merged_pr(&w, env.now());
-        pr.url = url.into();
-        pr.number = url.rsplit('/').next().unwrap().parse().unwrap();
-        pr.state = PrState::Open;
-        env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
-    }
-    let ask = loom::domain::input::DecisionAsk {
-        kind: DecisionKind::Approval,
-        what: "Merge gate: w#1 changes schema paths".into(),
-        ask: "Approve".into(),
-        unblocks: format!("{w} merge ({a})"),
-        options: vec![],
-        gate_for: Some(GateFor::Merge),
-        work_id: Some(w.clone()),
-    };
-    env.as_(&human(), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
-    let check = |env: &mut Env, url: &str| {
-        env.try_as(&human(), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(url), GateFor::Merge))
-            .unwrap()
-            .ok
-    };
-    assert!(!check(&mut env, a), "its own PR waits");
-    assert!(check(&mut env, b), "another PR on the item doesn't");
-    let item = env
-        .try_as(&human(), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, Some(&w), None, GateFor::Merge))
-        .unwrap();
-    assert!(!item.ok, "the item as a whole still has an open gate");
 }
 
 #[test]

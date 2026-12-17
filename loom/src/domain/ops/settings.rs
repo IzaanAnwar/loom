@@ -34,20 +34,9 @@ pub struct Spec {
     pub about: &'static str,
 }
 
-/// Owner decision: every merge gate comes to the owner. Off goes back to agents, the council and gate rules passing
-/// gates after review.
-pub const GATES_OWNER_ONLY: &str = "gates.owner_only";
-
-/// Whether merge gates are the owner's alone (`gates.owner_only`, on by default). Only the owner's own stored
-/// setting turns it off: a config file (loom.toml, `LOOM_CONFIG`) never does, since an agent can write one.
-pub fn gates_owner_only(r: &dyn Reader, _cfg: &crate::config::Config) -> Result<bool> {
-    owner_only_stored(r)
-}
-
-/// `gates_owner_only` from the store alone, for readers without a config (the link's facts).
-pub fn owner_only_stored(r: &dyn Reader) -> Result<bool> {
-    Ok(stored(r)?.get(GATES_OWNER_ONLY).is_none_or(|v| v.trim() != "off"))
-}
+/// Who merges ready PRs is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an
+/// agent can write one, and an agent changes it only with the owner's proof (`set_proven`).
+const OWNER_OWN: &str = super::merge::AGENT_REPOS;
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -111,10 +100,10 @@ pub const SPECS: &[Spec] = &[
         about: "While you are away, a session's question waits this long for your answer on the Now page",
     },
     Spec {
-        key: GATES_OWNER_ONLY,
-        kind: Kind::Flag,
-        fallback: "on",
-        about: "Merge gates are yours alone: no agent, council check or rule passes one, and a PR merges only on your own Approve (on the board or in a terminal), once an independent review passed on its head",
+        key: OWNER_OWN,
+        kind: Kind::Text,
+        fallback: "",
+        about: "Repos (keys or names, comma separated, * for all) whose ready PRs the agent that owns them merges; every other repo's ready PR waits on Needs you for you to merge",
     },
     Spec {
         key: "cockpit.away_after",
@@ -298,8 +287,7 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 }
 
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
-    // Who passes merge gates has no config default; the built-in "on" stands until the owner sets it.
-    if s.key == GATES_OWNER_ONLY {
+    if s.key == OWNER_OWN {
         return s.fallback.to_string();
     }
     cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
@@ -375,12 +363,37 @@ fn check(s: &Spec, value: &str) -> Result<String> {
 /// The owner changes a setting (`None` goes back to the default); in force at the next read.
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
-    // Who passes merge gates is the owner's own call: an agent under full access never changes it.
-    if key == GATES_OWNER_ONLY && !ctx.is_human() {
+    if key == OWNER_OWN && !ctx.is_human() {
         return Err(Error::refused(format!(
-            "{GATES_OWNER_ONLY} is the owner's own: only they change it, in a terminal or on the board's Settings"
+            "{OWNER_OWN} is the owner's own: he changes it in a terminal or on the board's Settings, or confirms an \
+             agent's `loom setting set` with his system check"
         )));
     }
+    write(tx, &ctx, key, value, why)
+}
+
+/// An agent's change to who merges, once the owner confirmed loom's words for that exact value
+/// (`proven::setting_prompt`): recorded as his.
+pub fn set_proven(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    value: Option<&str>,
+    why: Option<&str>,
+    proven: &super::proven::Proven,
+) -> Result<Setting> {
+    let value = value.map(|v| normalized(OWNER_OWN, v)).transpose()?;
+    let words = super::proven::setting_prompt(OWNER_OWN, value.as_deref().unwrap_or_default());
+    if words.as_deref() != Some(proven.prompt()) {
+        return Err(Error::refused(format!(
+            "the owner confirmed \"{}\", not this change: nothing was recorded",
+            proven.prompt()
+        )));
+    }
+    let owner = Ctx { actor: super::self_actor(ctx.cfg), grant: None, on_behalf_of: None, ..ctx.clone() };
+    write(tx, &owner, OWNER_OWN, value.as_deref(), why)
+}
+
+fn write(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
     let s = spec(key)?;
     let mut all = stored(&*tx)?;
     let value = value.map(|v| check(s, v)).transpose()?;
@@ -393,7 +406,7 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Opti
     if let Some(w) = why.map(str::trim).filter(|w| !w.is_empty()) {
         data["why"] = json!(w);
     }
-    emit(tx, &ctx, ctx.event(ty::SETTING_SET).subject(key).data(data))?;
+    emit(tx, ctx, ctx.event(ty::SETTING_SET).subject(key).data(data))?;
     Ok(list(&*tx, ctx.cfg)?.into_iter().find(|x| x.key == key).expect("a known key"))
 }
 

@@ -4,7 +4,6 @@
   "repos": ["acme/acme-domains", "acme/acme-app"],
   "prs_seen": 5,
   "events": 9,
-  "gates_opened": ["D-9"],
   "open_own": 2,
   "open_team": 1,
   "awaiting_owner": 1,

@@ -203,15 +203,13 @@ has "PreCompact tells the summarizer not to copy a secret's value" "never copy a
 has "and to name where it lives" "the environment variable, the Key Vault entry or the file path" "$out"
 chk "PreCompact stays short" "$(( ${#out} < 400 ))" 1
 # Decisions in context and the Stop check
-LOOM_ACTOR=service:gh "$LOOM_BIN" decide ask "Merge gate: w#12 changes billing paths" "Approve" \
-  "merge (https://github.com/acme/w/pull/12)" --kind approval --gate merge >/dev/null
-out="$(hook context user-prompt-submit | jq -r .hookSpecificOutput.additionalContext)"
-has "a gate nobody holds falls to the one live session, counted while it waits on review" "1 approval waiting on review" "$out"
-chk "nothing is listed for the owner yet" "$(grep -c 'These items need the owner' <<<"$out" || true)" 0
+code=0; LOOM_ACTOR=service:gh "$LOOM_BIN" decide ask "Merge gate: w#12 changes billing paths" "Approve" \
+  "merge (https://github.com/acme/w/pull/12)" --kind approval --gate merge >/dev/null 2>&1 || code=$?
+chk "merges ask nobody: a merge gate is refused" "$code" 3
 # The script's commit on CER-1 above left its handoff note stale: the first Stop nudges it, once.
 has "the first Stop nudges a stale handoff note" "the handoff note of CER-1 is older than its last commit" \
   "$(hook stop stop-without-block | jq -r .reason)"
-chk "Stop doesn't ask to list a gate waiting on review" "$(hook stop stop-without-block)" ""
+chk "Stop asks nothing more" "$(hook stop stop-without-block)" ""
 chk "an agent's question without its context is refused" "$(LOOM_SESSION=$S1 "$LOOM_BIN" decide ask "Approve it" "yes or no" "CER merge" --option Yes --option No >/dev/null 2>&1; echo $?)" 2
 LOOM_SESSION=$S1 "$LOOM_BIN" decide ask "From Kaze, CER-7: approve it" "yes or no" "CER merge" --situation "CI is green" \
   --option Yes --does "merges it now" --option No --does "it waits" >/dev/null

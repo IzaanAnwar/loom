@@ -45,10 +45,10 @@
   const ASK_CUT = 900;
   const CUT = 400;
   /** The ask's body, when it says more than the headline. A gate's is the panel below. */
-  const body = $derived(!card.gate && card.ask_plain.trim() && card.ask_plain.trim() !== card.headline.trim() ? card.ask_plain : '');
+  const body = $derived(!card.merge && card.ask_plain.trim() && card.ask_plain.trim() !== card.headline.trim() ? card.ask_plain : '');
   const rows = $derived(card.diff ? diffLines(card.diff.before, card.diff.after) : []);
   const details = $derived(
-    !!(body || card.situation || card.fields?.length || card.diff || card.verify || card.gate || card.earlier?.length || card.descriptions.some(Boolean)),
+    !!(body || card.situation || card.fields?.length || card.diff || card.verify || card.merge || card.earlier?.length || card.descriptions.some(Boolean)),
   );
 
   let open = $state(false);
@@ -144,10 +144,8 @@
   <h3 id="q-{card.id}" class="headline">{card.headline}</h3>
   {#if card.origin}<p class="origin" data-origin>{card.origin}</p>{/if}
 
-  {#if card.liveness || card.explain_asked || explained || stillNeeded || card.passed_by || card.held}
+  {#if card.liveness || card.explain_asked || explained || stillNeeded}
     <ul class="flags">
-      {#if card.passed_by}<li class="warn" data-passed-by>Earlier {card.passed_by}; merge gates are yours now, so it waits for your answer</li>{/if}
-      {#if card.held}<li data-held>You said “{card.held.said}” {agoText(card.held.at, clock.now)}; {card.held.told ? 'the builder was told' : 'no session holds its PR, so nobody was told'}</li>{/if}
       {#if card.explain_asked || explained}<li data-explain-asked>You asked for a plainer explanation{card.explain_asked ? ` ${agoText(card.explain_asked, clock.now)}` : ''}; the asker rewords it here</li>{/if}
       {#if card.liveness || stillNeeded}
         <li class="warn" data-liveness={card.liveness ? '' : undefined} data-still-needed={stillNeeded ? '' : undefined}>
@@ -172,8 +170,8 @@
   {#if full}
     {#if card.situation}<div class="part" data-part="situation"><span class="tag">Now</span><Markdown text={card.situation} cut={CUT} /></div>{/if}
 
-    {#if card.gate}
-      {@const g = card.gate}
+    {#if card.merge}
+      {@const g = card.merge}
       <section class="gate" data-gate aria-label="What the PR holds">
         <p class="pr"><a href={g.pr_url} target="_blank" rel="noopener noreferrer">{g.pr_label}</a>{#if g.pr_title}<span>{g.pr_title}</span>{/if}</p>
         <p class="reason">{g.reason}</p>
@@ -183,12 +181,9 @@
         <dl class="facts">
           <div><dt>Review</dt><dd class:ok={g.review_ok} class:bad={!g.review_ok}>{g.review}{g.rounds ? ` · ${g.rounds} ${g.rounds === 1 ? 'round' : 'rounds'}` : ''}</dd></div>
           <div><dt>Checks</dt><dd class:ok={g.ci === 'green'} class:bad={g.ci === 'red'}>{CI_WORD[g.ci] ?? g.ci}</dd></div>
-          {#if g.files_changed != null}<div><dt>Files</dt><dd>{g.files_changed} changed{g.matched?.length ? `; ${g.matched.length} behind this gate` : ''}</dd></div>{/if}
+          {#if g.files_changed != null}<div><dt>Files</dt><dd>{g.files_changed} changed</dd></div>{/if}
         </dl>
-        {#if g.matched?.length}
-          <ul class="files" aria-label="Files behind this gate">{#each g.matched as f (f)}<li><code>{f}</code></li>{/each}</ul>
-        {/if}
-        {#if g.ui}
+        {#if g.look}
           {#if g.screenshots?.length}
             <div class="shots" aria-label="Screenshots">
               {#each g.screenshots as p (p)}
@@ -199,7 +194,7 @@
               {/each}
             </div>
           {:else}
-            <p class="warn-line" data-no-shots>No screenshots on the item yet. Ask for them with Explain more before you approve.</p>
+            <p class="warn-line" data-no-shots>No screenshots on the item yet. Ask for them with Explain more before it merges.</p>
           {/if}
         {/if}
       </section>
@@ -423,17 +418,11 @@
     color: var(--text-2);
   }
   .summary,
-  .files,
   .earlier ul {
     margin: 0;
     padding-left: 18px;
     display: grid;
     gap: 2px;
-  }
-  .files code {
-    font-family: var(--mono);
-    font-size: var(--text-xs);
-    overflow-wrap: anywhere;
   }
   .facts {
     display: grid;

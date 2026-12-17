@@ -1,5 +1,5 @@
 //! Owner rules as data (v3): typed, scoped records of what the owner decided once, in the owner's own words. They
-//! show in every brief, answer the owner questions they cover, and pass the gates they name once nothing fails.
+//! show in every brief and answer the owner questions they cover.
 
 use serde_json::json;
 
@@ -18,7 +18,6 @@ pub struct NewRule {
     pub scope: String,
     pub when_words: Vec<String>,
     pub answer: Option<String>,
-    pub gate: Option<GateFor>,
     /// Recorded as a proposal whoever adds it (a seed from memory files waits for the owner, line by line).
     pub proposed: bool,
 }
@@ -64,7 +63,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, n: &NewRule) -> Result<Rule> {
         source: source.into(),
         when_words: words,
         answer: n.answer.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string),
-        gate: n.gate,
+        gate: None,
         added_by: ctx.actor.id.clone(),
         added_session: ctx.session_id.clone(),
         added_at: ctx.now,
@@ -234,19 +233,6 @@ fn actor() -> Actor {
         linear_id: None,
         is_self: false,
     }
-}
-
-/// The active rule that passes an owner-only council check for this gate kind in this repo.
-pub fn passing_gate(
-    r: &dyn Reader,
-    cfg: &crate::config::Config,
-    gate: GateFor,
-    repo: Option<&str>,
-) -> Result<Option<Rule>> {
-    let loom = loom_repo(r, cfg)?;
-    Ok(r.rules(false)?
-        .into_iter()
-        .find(|x| x.status == RuleStatus::Active && x.gate == Some(gate) && covers_with(&loom, x, repo)))
 }
 
 /// One line for a brief.

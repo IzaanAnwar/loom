@@ -101,9 +101,7 @@ pub fn decisions_for(all: &[Decision], briefs: &Briefs, others: usize) -> String
     if !waiting.is_empty() {
         let n = waiting.len();
         parts.push(format!(
-            "{n} approval{} waiting on review ({}): not the owner's yet, so leave {} out of \"Needs you\". loom \
-             shows each to the owner once its PR's checks are green and a review passed for its head (`loom evidence \
-             add --work <item> --kind review --pass`, or `loom decide ready <id>`).",
+            "{n} approval{} waiting on review ({}): not the owner's yet, so leave {} out of \"Needs you\".",
             if n == 1 { "" } else { "s" },
             waiting.join(", "),
             if n == 1 { "it" } else { "them" },

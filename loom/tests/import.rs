@@ -164,7 +164,7 @@ fn owner_needs_come_in_with_their_answers_once() {
 
     let first = report(db.ok(&["import", "owner-needs", "--file", file]));
     assert_eq!(first.created.len(), 3, "{first:?}");
-    assert_eq!(first.warnings.len(), 1, "the gate warning: {first:?}");
+    assert!(first.warnings.is_empty(), "merges ask nobody: a gate comes in as a plain decision: {first:?}");
     let again = report(db.ok(&["import", "owner-needs", "--file", file]));
     assert!(again.created.is_empty());
     assert_eq!(again.unchanged, first.created);
@@ -181,7 +181,7 @@ fn owner_needs_come_in_with_their_answers_once() {
     let freeze = all.iter().find(|d| d["what"] == "Pick the Linear freeze date").unwrap();
     assert_eq!(
         (&freeze["kind"], &freeze["state"], &freeze["gate_for"]),
-        (&"decision".into(), &"open".into(), &"merge".into())
+        (&"decision".into(), &"open".into(), &serde_json::Value::Null)
     );
     assert_eq!(freeze["options"], serde_json::json!(["Today", "Tomorrow"]));
     let note = all.iter().find(|d| d["kind"] == "note").unwrap();

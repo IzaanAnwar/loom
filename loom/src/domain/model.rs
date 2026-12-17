@@ -415,7 +415,7 @@ pub enum BlockReason {
 }
 
 impl BlockReason {
-    /// One line a person or an agent reads: "waits on CER-4 (in pr)", "merge gate D-9", the note.
+    /// One line a person or an agent reads: "waits on CER-4 (in pr)", "release gate D-9", the note.
     pub fn text(&self) -> String {
         match self {
             BlockReason::Dep { work_id, stage, .. } => format!("waits on {work_id} ({})", stage.words()),
@@ -785,7 +785,7 @@ pub struct Decision {
     /// Only on gates sync opens: they reach the owner once `ready` (green checks and a review on the PR's head).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<GateStage>,
-    /// The PR head the latest review or `decide ready` was for.
+    /// The PR head the latest review was for (merge gates the sync opened before merges stopped asking).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_head: Option<String>,
     /// Where the standing answer came from (v13): who, through which surface, which session, the context.
@@ -1569,12 +1569,12 @@ pub struct GateCheck {
     /// Before a merge: the other live session that owns the PR (not ok while it does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<crate::domain::ops::claim::Owner>,
-    /// Before a merge whose gate the council passed: the council at the head being merged (not ok unless it passes).
+    /// Before a merge: where the PR stands on its current head, with what is still missing (not ok until ready).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub council: Option<crate::domain::ops::council::Verdict>,
-    /// Each open gate the sync opened: why it still waits on review, and what clears each failing check.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub waiting: Vec<crate::domain::ops::gate::Waiting>,
+    pub ready: Option<crate::domain::ops::merge::Readiness>,
+    /// Before a merge: why this caller never merges the PR (someone else's PR, or the owner merges it); no wait clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// `status --json`; `status --line` prints `line`.

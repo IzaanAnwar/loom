@@ -1,7 +1,6 @@
 //! An agent's command passes a gate only with a fresh owner proof.
 //! The system's dialog shows loom's own words for the act, built from the decision's facts (the gate, its PR and head,
-//! its item and risk), never from text an agent wrote. One proof is one answer: for that decision, and for a merge gate
-//! at that head. A new head holds the merge again until the next proof.
+//! its item and risk), never from text an agent wrote. One proof is one answer, for that decision.
 
 use super::{Ctx, decide, need_decision, self_actor};
 use crate::domain::event::ty;
@@ -28,19 +27,10 @@ impl Proven {
     }
 }
 
-/// loom's words for approving gate `d` now, and its PR's head: from the decision's own facts only. A merge gate whose
-/// PR has no head loom has seen is refused: a proof for no head would pass every later one.
+/// loom's words for approving gate `d` now, and its PR's head: from the decision's own facts only.
 pub fn gate_prompt(r: &dyn Reader, d: &Decision) -> Result<(String, Option<String>)> {
     let (text, head) = gate_facts(r, d)?;
-    let text = format!("approve {text}");
-    if d.gate_for == Some(GateFor::Merge) && head.is_none() {
-        return Err(Error::refused(format!(
-            "{} gates a merge whose PR head loom hasn't synced, so a confirmation couldn't name the commit it \
-             approves: the owner passes it on the board, or run `loom sync` and ask again",
-            d.id
-        )));
-    }
-    Ok((text, head))
+    Ok((format!("approve {text}"), head))
 }
 
 /// What the owner's own terminal act on gate `d` (`verb`: answer, drop) shows: its facts, with or without a head.
@@ -48,7 +38,7 @@ pub fn gate_words(r: &dyn Reader, d: &Decision, verb: &str) -> Result<String> {
     Ok(format!("{verb} {}", gate_facts(r, d)?.0))
 }
 
-/// The gate as loom names it ("the merge gate D-12 for acme/app#5 at 1a2b3c4 on CER-12 (risk high)"), and its head.
+/// The gate as loom names it ("the release gate D-12 for acme/app#5 at 1a2b3c4 on CER-12 (risk high)"), and its head.
 fn gate_facts(r: &dyn Reader, d: &Decision) -> Result<(String, Option<String>)> {
     let Some(gate) = d.gate_for else {
         return Err(Error::usage(format!("{} is not a gate", d.id)));
@@ -105,13 +95,9 @@ pub fn needed(ctx: &Ctx, d: &Decision, answer: &str, how: &decide::How) -> bool 
 }
 
 /// The owner's answer to gate `id`, given by the proof the agent's command asked for. Refused when the gate or its
-/// PR's head changed since the owner confirmed. A merge gate the owner approved at an older head is approved again.
+/// PR's head changed since the owner confirmed.
 pub fn answer(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, proven: &Proven) -> Result<super::Outcome<Decision>> {
-    let (d, owner, how) = checked(tx, ctx, id, answer, proven)?;
-    if matches!(d.state, DecisionState::Answered | DecisionState::Done) && head_moved(&*tx, &d)? {
-        let reason = "a new head needs a new owner proof";
-        return Ok(Ok(decide::supersede(tx, &owner, id, answer, reason, &how)?));
-    }
+    let (_, owner, how) = checked(tx, ctx, id, answer, proven)?;
     decide::answer_with(tx, &owner, id, answer, &how)
 }
 
@@ -163,19 +149,6 @@ fn checked<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>, id: &str, answer: &str, proven: &
     Ok((d, owner, how))
 }
 
-/// A merge gate answered with an owner proof for a head its PR no longer has: it holds the merge again.
-pub fn head_moved(r: &dyn Reader, d: &Decision) -> Result<bool> {
-    let Some(proved) = d.answer_from.as_ref().filter(|f| f.via != AnswerVia::Council).and_then(|f| f.head.as_deref())
-    else {
-        return Ok(false);
-    };
-    if d.gate_for != Some(GateFor::Merge) {
-        return Ok(false);
-    }
-    let now = super::gate::pr_of(&d.unblocks).map(|u| r.pr(u)).transpose()?.flatten().and_then(|p| p.head_sha);
-    Ok(!now.as_deref().is_some_and(|h| super::gate::same_sha(h, proved)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,11 +191,19 @@ pub fn config_prompt(changes: &[(String, String)]) -> Option<String> {
     Some(format!("change loom's owner config: {}", each.join(", ")))
 }
 
-/// loom's words for one setting as it will be stored (`settings::normalized`): `key = value`. None when the value
-/// is too long to show whole in one dialog.
+/// loom's words for one setting as it will be stored (`settings::normalized`): `key = value`, or for who merges what
+/// it does ("Let agents merge ready PRs in app"). None when the value is too long to show whole in one dialog.
 pub fn setting_prompt(key: &str, value: &str) -> Option<String> {
     if value.chars().count() > CONFIG_VALUE_CHARS || value.contains('\n') {
         return None;
+    }
+    if key == super::merge::AGENT_REPOS {
+        let repos: Vec<String> = value.split(',').map(str::trim).filter(|r| !r.is_empty()).map(shown).collect();
+        return Some(match repos.as_slice() {
+            [] => "Merge every ready PR yourself (agents merge none)".to_string(),
+            [all] if all == "*" => "Let agents merge ready PRs in every repo".to_string(),
+            r => format!("Let agents merge ready PRs in {} (you merge the rest)", r.join(", ")),
+        });
     }
     Some(format!("change the loom setting {} = {}", shown(key), shown(value)))
 }

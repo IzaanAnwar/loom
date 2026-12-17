@@ -183,13 +183,6 @@ pub enum DecideCmd {
     },
     /// Answers that disagree: a later answer refused against the standing one, or one question answered two ways.
     Conflicts,
-    /// Mark a gate the sync opened as reviewed at its PR's current head; it reaches the owner once the
-    /// head's checks are green.
-    Ready {
-        id: String,
-        #[arg(long)]
-        note: Option<String>,
-    },
     Done {
         id: String,
     },
@@ -471,28 +464,6 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 })
                 .collect();
             Out::new(&cs, if lines.is_empty() { "No conflicting answers.".to_string() } else { lines.join("\n") })
-        }
-        DecideCmd::Ready { id, note } => {
-            if let Some(url) = app.read(|r, _| Ok(decide::get(r, &id)?.gate_pr()))?
-                && let Err(e) = crate::cli::sync::sync_pr(app, &url)
-            {
-                eprintln!("loom: could not sync {url} ({}); using the head loom has", e.message);
-            }
-            let d = app.write(Source::Cli, |tx, ctx| decide::ready(tx, ctx, &id, note.as_deref()))?;
-            let mut line = text::decision_line(&d);
-            if d.waits_on_review()
-                && let Some(url) = d.gate_pr()
-            {
-                let ws =
-                    app.read(|r, ctx| crate::domain::ops::gate::waiting_on(r, ctx, std::slice::from_ref(&d), &url))?;
-                for w in ws {
-                    line.push_str(&format!("\nstill waiting on review: {}", w.why.join("; ")));
-                    for c in w.failing {
-                        line.push_str(&format!("\n  to clear {}: {}", c.name, c.fix.unwrap_or_default()));
-                    }
-                }
-            }
-            Out::new(&d, line)
         }
         DecideCmd::Done { id } => one(app.write(Source::Cli, |tx, ctx| decide::done(tx, ctx, &id))?),
         DecideCmd::Check { id, pass, fail, note } => {

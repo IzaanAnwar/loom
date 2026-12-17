@@ -195,95 +195,6 @@ fn hub_facts(h: &Hub) -> Vec<loom::hub::model::Fact> {
     h.db.facts_since(&loom::hub::FACT_KINDS, "2000-01-01T00:00:00Z".parse().unwrap()).unwrap()
 }
 
-/// A merge gate an agent answered, the owner answered Hold, or loom dropped when its PR closed and
-/// that holds again on reopen, waits on the owner on the team hub too, never "answered"; the owner's own yes clears it.
-#[test]
-fn the_hub_shows_a_held_merge_gate_as_waiting_on_the_owner() {
-    let h = start_hub("hub-held-gate");
-    let ana = person(&h, "acme-ana");
-    let now: Ts = T0.parse().unwrap();
-    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Invoices export", Some("acme-app".into()), Some("acme-ana".into()), now)
-        .unwrap();
-    let mut a = laptop(&h.dir, "a");
-    link_to(&mut a, &h, "acme-ana");
-    let to_a = HttpTransport::new(&h.url, &ana);
-    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
-    let c1 = work(&mut a, "the task", Some("TEAM-1"));
-    let url = "https://github.com/acme/acme-app/pull/77".to_string();
-    let mut pr = Pr {
-        url: url.clone(),
-        repo: "acme/acme-app".into(),
-        number: 77,
-        author_id: None,
-        branch: Some("x".into()),
-        base: Some("main".into()),
-        work_id: Some(c1.clone()),
-        also_work: vec![],
-        title: Some("the change".into()),
-        state: PrState::Open,
-        review: PrReview::None,
-        awaiting: PrAwaiting::None,
-        review_rounds: 1,
-        ci: CiState::Success,
-        checks: json!([]),
-        head_sha: Some(format!("{:040x}", 77)),
-        merge_sha: None,
-        opened_at: Some(now),
-        merged_at: None,
-        synced_at: now,
-        detail: Default::default(),
-    };
-    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
-    let ask = DecisionAsk {
-        kind: DecisionKind::Approval,
-        what: "Merge gate: acme-app#77 changes billing paths".into(),
-        ask: "Approve the merge?".into(),
-        unblocks: format!("the merge of acme-app#77 ({url})"),
-        options: vec!["Approve".into(), "Hold".into()],
-        gate_for: Some(GateFor::Merge),
-        work_id: Some(c1.clone()),
-    };
-    let d = a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &ask)).unwrap();
-    let waiting = |a: &mut App| {
-        while link::pass(a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
-        let b = hub::board::board(&*h.db, now).unwrap();
-        b.outcomes.iter().find(|v| v.outcome.id == "TEAM-1").unwrap().waiting_on_owner
-    };
-    assert_eq!(waiting(&mut a), 1, "asked");
-
-    // (A non-owner's yes holds the same way: gate_stage's owner-only test checks `merge_gate_holds` on it.)
-    let holds = |a: &mut App, id: &str| a.read(|r, _| ops::gate::merge_gate_holds(r, &ops::need_decision(r, id)?)).unwrap();
-    // The owner holds it: still waiting on the owner. The owner's own yes clears it.
-    a.write(Source::Cli, |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Hold").map(|_| ())).unwrap();
-    assert!(holds(&mut a, &d.id));
-    assert_eq!(waiting(&mut a), 1, "Hold keeps it waiting");
-    a.write(Source::Cli, |tx, ctx| {
-        ops::decide::supersede(tx, ctx, &d.id, "Approve", "the owner approves", &Default::default()).map(|_| ())
-    })
-    .unwrap();
-    assert!(!holds(&mut a, &d.id));
-    assert_eq!(waiting(&mut a), 0, "the owner approved");
-
-    // A second PR's gate: loom drops it when the PR closes, and it holds again once the PR reopens.
-    let url2 = "https://github.com/acme/acme-app/pull/78".to_string();
-    pr.url = url2.clone();
-    pr.number = 78;
-    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
-    let ask2 = DecisionAsk { unblocks: format!("the merge of acme-app#78 ({url2})"), what: "Merge gate: acme-app#78 changes billing paths".into(), ..ask };
-    let d2 = a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &ask2)).unwrap();
-    assert_eq!(waiting(&mut a), 1);
-    pr.state = PrState::Closed;
-    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
-    a.write(Source::Sync, |tx, ctx| ops::gate::retire_closed_pr(tx, ctx, &url2)).unwrap();
-    assert_eq!(waiting(&mut a), 0, "closed: nothing to merge");
-    a.clock = Box::new(FixedClock::new(now.plus(std::time::Duration::from_secs(3600))));
-    pr.state = PrState::Open;
-    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
-    gh(&mut a, ty::PR_UPDATED, &c1, &url2, json!({"changed": ["state"]}));
-    assert!(holds(&mut a, &d2.id));
-    assert_eq!(waiting(&mut a), 1, "reopened: waiting on the owner again");
-}
-
 #[test]
 fn an_assigned_outcome_reaches_the_laptop_rolls_up_from_facts_and_closes_only_in_prod() {
     let h = start_hub("hub-e2e");
@@ -2332,10 +2243,9 @@ fn a_cancelled_card_leaves_the_board_and_its_laptop_item_is_cancelled() {
 }
 
 /// Only a card's creator, its owner or the hub's host closes or cancels it; a shipped card stays
-/// shipped; on the laptop an item in prod, or one whose PR waits on the owner's merge gate, is never cancelled, and
-/// a cancel is the hub's act, not the laptop owner's.
+/// shipped; on the laptop an item in prod is never cancelled, and a cancel is the hub's act, not the laptop owner's.
 #[test]
-fn ending_a_card_is_its_peoples_call_and_never_undoes_shipped_or_gated_work() {
+fn ending_a_card_is_its_peoples_call_and_never_undoes_shipped_work() {
     use loom::hub::cards;
     let h = start_hub("hub-cancel-guard");
     let ana = person(&h, "acme-ana");
@@ -2355,44 +2265,9 @@ fn ending_a_card_is_its_peoples_call_and_never_undoes_shipped_or_gated_work() {
     assert!(shipped.message.contains("shipped"), "{}", shipped.message);
     assert_eq!(h.db.outcome("TEAM-5").unwrap().unwrap().closed_at, Some(now), "the shipped date stays");
 
-    // TEAM-2 is in prod on the laptop; TEAM-3 has a PR waiting on the owner's merge gate.
+    // TEAM-2 is in prod on the laptop.
     let child = work(&mut a, "the docs", Some("TEAM-2"));
     ship(&mut a, &child, 41);
-    let url = "https://github.com/acme/acme-app/pull/88".to_string();
-    let pr = Pr {
-        url: url.clone(),
-        repo: "acme/acme-app".into(),
-        number: 88,
-        author_id: None,
-        branch: Some("team-3-x".into()),
-        base: Some("main".into()),
-        work_id: Some("TEAM-3".into()),
-        also_work: vec![],
-        title: Some("billing".into()),
-        state: PrState::Open,
-        review: PrReview::None,
-        awaiting: PrAwaiting::None,
-        review_rounds: 1,
-        ci: CiState::Success,
-        checks: json!([]),
-        head_sha: Some(format!("{:040x}", 88)),
-        merge_sha: None,
-        opened_at: Some(now),
-        merged_at: None,
-        synced_at: now,
-        detail: Default::default(),
-    };
-    a.write(Source::Sync, |tx, _| tx.upsert_pr(&pr)).unwrap();
-    let gate = DecisionAsk {
-        kind: DecisionKind::Approval,
-        what: "Merge gate: acme-app#88 changes billing paths".into(),
-        ask: "Approve the merge?".into(),
-        unblocks: format!("the merge of acme-app#88 ({url})"),
-        options: vec!["Approve".into(), "Hold".into()],
-        gate_for: Some(GateFor::Merge),
-        work_id: Some("TEAM-3".into()),
-    };
-    a.write(Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &gate)).unwrap();
 
     for (id, by) in [("TEAM-2", "acme-ana"), ("TEAM-3", "acme-lead"), ("TEAM-4", cards::HUB_ADMIN)] {
         cards::end(&*h.db, by, id, cards::CANCELLED, "not needed", now).unwrap();
@@ -2400,7 +2275,7 @@ fn ending_a_card_is_its_peoples_call_and_never_undoes_shipped_or_gated_work() {
     link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
     let item = |a: &mut App, id: &str| a.read(|r, _| ops::need_work(r, id)).unwrap();
     assert_ne!(item(&mut a, "TEAM-2").state, WorkState::Cancelled, "work in prod stays");
-    assert_ne!(item(&mut a, "TEAM-3").state, WorkState::Cancelled, "a PR waiting on the merge gate keeps its item");
+    assert_eq!(item(&mut a, "TEAM-3").state, WorkState::Cancelled);
     assert_eq!(item(&mut a, "TEAM-4").state, WorkState::Cancelled);
     let by = a
         .read(|r, _| {

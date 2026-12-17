@@ -253,7 +253,7 @@
                       {#if c.liveness}<span class="gone" title={c.liveness}>asker gone</span>{/if}
                       {#if c.explain_asked}<span class="gone">explanation asked</span>{/if}
                       {#if c.owner_confirms}<span class="gone">said yes for you · needs you</span>{/if}
-                      {#if c.unblocks && c.why_given && !c.gate}<span class="blocks" title={c.unblocks}>blocks {first(c.unblocks)}</span>{/if}
+                      {#if c.unblocks && c.why_given && !c.merge}<span class="blocks" title={c.unblocks}>blocks {first(c.unblocks)}</span>{/if}
                     </span>
                     <span class="age" title={c.opened_at}>{agoText(c.opened_at, clock.now)}</span>
                     {#if answers(c).length}
