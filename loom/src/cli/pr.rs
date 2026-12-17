@@ -3,6 +3,7 @@
 use clap::{Subcommand, ValueEnum};
 
 use crate::cli::app::{App, Out};
+use crate::cli::hook;
 use crate::domain::model::PrState;
 use crate::error::{Error, Result};
 use crate::gh::SyncedPr;
@@ -89,13 +90,23 @@ pub fn run(app: &mut App, cmd: PrCmd) -> Result<Out> {
 }
 
 /// `loom pr merge`: the built-in merge-when-green.sh on `<owner/name> <N>`, its output and exit code passed through.
-/// The script works on github.com, so a GitHub Enterprise host is refused before it runs.
-fn merge(app: &App, pr: &str, args: &[String]) -> Result<Out> {
+/// The script works on github.com, so a GitHub Enterprise host is refused before it runs. A session gets what the hook
+/// gives one that runs the script itself: a refusal of another live session's PR (exit 5, as the script's), and a
+/// warning for each claimed area the merge lands in.
+fn merge(app: &mut App, pr: &str, args: &[String]) -> Result<Out> {
     let url = app.cfg.gh.pr_url(pr)?;
     if !url.starts_with("https://github.com/") {
         return Err(Error::usage(format!("`loom pr merge` merges github.com PRs only; {url} is on another host")));
     }
     let (owner, name, n) = crate::gh::parse_pr_url(&url)?;
+    if let Some(sid) = app.caller.session_id.clone() {
+        if let Some(reason) = app.read(|r, ctx| hook::merge_refusal(r, ctx, &url, &sid))? {
+            return Err(Error { exit: 5, ..Error::refused(reason) });
+        }
+        for warning in app.read(|r, ctx| hook::merge_warnings(r, ctx, &url, &sid))? {
+            eprintln!("{warning}");
+        }
+    }
     let status = std::process::Command::new("bash")
         .arg("-c")
         .arg(MERGE_WHEN_GREEN)

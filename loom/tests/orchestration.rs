@@ -679,9 +679,9 @@ fn ask_about_routes_to_who_knows_the_item() {
     env.start_session("s1");
     env.start_session("s2");
     let w = env.work("Pricing table");
-    let about = |env: &mut Env, id: &str| {
-        read(env, &session("s2"), |r, ctx| ops::msg::about(r, ctx, id))
-    };
+    let about_by = |env: &mut Env, who: &str, id: &str| read(env, &session(who), |r, ctx| ops::msg::about(r, ctx, id));
+    env.start_session("s3");
+    let about = |env: &mut Env, id: &str| about_by(env, "s3", id);
     assert_eq!(about(&mut env, &w).to, "owner");
     env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, "where it stands", false));
     let a = about(&mut env, &w);
@@ -689,6 +689,24 @@ fn ask_about_routes_to_who_knows_the_item() {
     assert!(a.why.contains("wrote"), "{a:?}");
     env.as_(&session("s2"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Explicit, None).map(|_| ()));
     assert_eq!(about(&mut env, &w).to, "s2", "the live holder first");
+    // Nobody is sent their own question: the holder's goes to who wrote the handoff, the writer's to the holder, and
+    // the only one who knows asks the owner.
+    assert_eq!(about_by(&mut env, "s2", &w).to, "s1");
+    assert_eq!(about_by(&mut env, "s1", &w).to, "s2");
+    env.as_(&session("s2"), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Work, &w).map(|_| ()));
+    assert_eq!(about_by(&mut env, "s1", &w).to, "owner");
+    let ask = loom::domain::input::DecisionAsk {
+        kind: DecisionKind::Decision,
+        what: "Price table".into(),
+        ask: "Keep the old table?".into(),
+        unblocks: "the pricing page".into(),
+        options: vec![],
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let d = env.as_(&session("s2"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    assert_eq!(about(&mut env, &d.id).to, "s2", "the live asker of a decision");
+    assert_eq!(about_by(&mut env, "s2", &d.id).to, "s1", "not the asker itself");
 }
 
 #[test]
@@ -1182,6 +1200,7 @@ fn a_branch_named_for_an_item_must_be_the_callers_item() {
 
 /// CER-308 (Yuki 12): a merge warns about a path claim only when the PR's own diff touches it, not because its
 /// branch update merged in someone else's change.
+#[cfg(unix)]
 #[test]
 fn a_merge_warns_only_when_its_own_diff_lands_in_a_path_claim() {
     let b = Bin::new("orch-merge-area");
@@ -1221,6 +1240,45 @@ fn a_merge_warns_only_when_its_own_diff_lands_in_a_path_claim() {
         |n: i64| context_of(&b.bash("s2", &landing, &format!("scripts/merge-when-green.sh acme/acme-landing {n}")));
     assert!(!merge(131).contains("is claimed by session"), "its own diff is outside the claim");
     assert!(merge(132).contains("repo:acme-landing src/blog/** is claimed"), "{}", merge(132));
+
+    // `loom pr merge` gives the same warning itself, whichever way the PR is named, and still runs the script.
+    for (spec, warned) in [
+        ("acme/acme-landing#132", true),
+        ("acme-landing#132", true),
+        ("https://github.com/acme/acme-landing/pull/132", true),
+        ("acme/acme-landing#131", false),
+    ] {
+        let out = b.cmd(&["pr", "merge", spec, "--", "--help"], &[("LOOM_SESSION", "s2")]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(said.contains("repo:acme-landing src/blog/** is claimed"), warned, "{spec}: {said}");
+        assert_eq!(out.status.code(), Some(0), "{spec}: a warning, not a refusal: {said}");
+    }
+}
+
+/// `loom pr merge` refuses a PR another live session claims before anything runs, by whatever name it is given, as
+/// the hook refuses the script; the PR's own session may merge it.
+#[cfg(unix)]
+#[test]
+fn pr_merge_refuses_another_live_sessions_pr() {
+    let b = Bin::new("orch-merge-claimed");
+    let landing = b.clone_dir("acme-landing");
+    b.start("s1", &landing);
+    b.start("s2", &landing);
+    let url = "https://github.com/acme/acme-landing/pull/140";
+    b.json(&["session", "claim", "pr", url], &[("LOOM_SESSION", "s1")]);
+    let merge = |sid: &str, spec: &str| {
+        b.cmd(&["pr", "merge", spec, "--", "--help"], &[("LOOM_SESSION", sid)]).output().unwrap()
+    };
+    let hook = b.bash("s2", &landing, "scripts/merge-when-green.sh acme/acme-landing 140");
+    let reason = hook.pointer("/hookSpecificOutput/permissionDecisionReason").and_then(Value::as_str).unwrap();
+    for spec in [url, "acme/acme-landing#140", "acme-landing#140"] {
+        let out = merge("s2", spec);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(5), "{spec}: {said}");
+        assert!(said.contains(reason) && out.stdout.is_empty(), "{spec}: the hook's own words, nothing run: {said}");
+    }
+    let own = merge("s1", url);
+    assert_eq!(own.status.code(), Some(0), "its own session: {own:?}");
 }
 
 /// CER-485 (B-12): a whole-repo claim warns a push only when the claimer's own worktrees change one of its files, not

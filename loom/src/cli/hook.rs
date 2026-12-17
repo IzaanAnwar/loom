@@ -956,18 +956,8 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         }
     }
     for url in policy::merges(command) {
-        let owner = app.read(|r, ctx| ops::claim::owner(r, ctx.now, ClaimKind::Pr, &url))?;
-        if let Some(o) = owner.filter(|o| o.claim.session_id != sid) {
-            let name = o.session_name.as_deref().map(|n| format!(" (\"{n}\")")).unwrap_or_default();
-            return Ok(guard_block(
-                app,
-                input,
-                format!(
-                    "{url} belongs to another live session, {}{name}: loom refuses to merge another session's PR. \
-                 Leave it to that session, or ask the owner to release the claim (`loom session release pr {url}`).",
-                    o.claim.session_id
-                ),
-            ));
+        if let Some(reason) = app.read(|r, ctx| merge_refusal(r, ctx, &url, sid))? {
+            return Ok(guard_block(app, input, reason));
         }
     }
     if let Some(id) = input.tool_use_id.as_deref() {
@@ -1007,6 +997,25 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context},
         "systemMessage": text,
     })))
+}
+
+/// Why session `sid` may not merge the PR at `url`: another live session claims it. The same for a command that runs
+/// the merge script and for `loom pr merge`.
+pub fn merge_refusal(r: &dyn Reader, ctx: &Ctx, url: &str, sid: &str) -> Result<Option<String>> {
+    let owner = ops::claim::owner(r, ctx.now, ClaimKind::Pr, url)?.filter(|o| o.claim.session_id != sid);
+    Ok(owner.map(|o| {
+        let name = o.session_name.as_deref().map(|n| format!(" (\"{n}\")")).unwrap_or_default();
+        format!(
+            "{url} belongs to another live session, {}{name}: loom refuses to merge another session's PR. Leave it to \
+             that session, or ask the owner to release the claim (`loom session release pr {url}`).",
+            o.claim.session_id
+        )
+    }))
+}
+
+/// The claimed areas a merge of the PR at `url` lands in, as the hook warns of them for the merge script.
+pub fn merge_warnings(r: &dyn Reader, ctx: &Ctx, url: &str, sid: &str) -> Result<Vec<String>> {
+    claimed_areas(r, ctx, &coord::merge_of(url).into_iter().collect::<Vec<_>>(), "", sid)
 }
 
 /// CER-258: a branch named for an item is that item's: refused when the item doesn't exist or isn't this session's
@@ -1072,22 +1081,22 @@ fn merged_files(r: &dyn Reader, url: &str) -> Result<Option<Vec<String>>> {
     Ok(r.pr(url)?.filter(whole).map(|p| p.detail.files))
 }
 
-/// Warnings for a command that runs into another session's area claim or release lease. Nothing is refused.
-fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) -> Result<Vec<String>> {
-    let repo_of = |explicit: Option<&str>, dir: Option<&str>| -> Option<String> {
-        if let Some(full) = explicit {
-            return full.rsplit('/').next().map(str::to_string);
-        }
-        let dir = dir.unwrap_or(cwd);
-        ctx.cfg
-            .gh
-            .repo_for_path(dir)
-            .or_else(|| system::origin_repo(dir).and_then(|full| full.rsplit('/').next().map(str::to_string)))
+/// The repo a directory belongs to: a configured checkout, else its `origin` remote's name.
+fn repo_in(ctx: &Ctx, dir: &str) -> Option<String> {
+    let origin = || system::origin_repo(dir).and_then(|full| full.rsplit('/').next().map(str::to_string));
+    ctx.cfg.gh.repo_for_path(dir).or_else(origin)
+}
+
+/// The sessions, here and on teammates' laptops, whose claimed areas `touches` land in.
+fn claimed_areas(r: &dyn Reader, ctx: &Ctx, touches: &[coord::Touch], cwd: &str, sid: &str) -> Result<Vec<String>> {
+    let repo_of = |t: &coord::Touch| match &t.repo {
+        Some(full) => full.rsplit('/').next().map(str::to_string),
+        None => repo_in(ctx, t.dir.as_deref().unwrap_or(cwd)),
     };
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for t in coord::touches(command, cwd) {
-        let Some(repo) = repo_of(t.repo.as_deref(), t.dir.as_deref()) else { continue };
+    for t in touches {
+        let Some(repo) = repo_of(t) else { continue };
         let mut hits = ops::area::conflicts(r, ctx.now, &repo, None, Some(sid))?;
         let files = if hits.is_empty() {
             None
@@ -1130,9 +1139,9 @@ fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) 
     }
     // CER-632: teammates' claims, as the last link pass brought them.
     let team_claims = !ops::team_reach::known(r)?.claims.is_empty();
-    for t in coord::touches(command, cwd).into_iter().filter(|_| team_claims) {
+    for t in touches.iter().filter(|_| team_claims) {
         let dir = t.dir.as_deref().unwrap_or(cwd);
-        let repo = repo_of(t.repo.as_deref(), t.dir.as_deref());
+        let repo = repo_of(t);
         let branch = if t.what == "merge" { None } else { system::current_branch(dir) };
         let files = match (t.what, t.pr.as_deref()) {
             ("merge", Some(url)) => merged_files(r, url)?,
@@ -1146,12 +1155,19 @@ fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) 
             }
         }
     }
+    Ok(out)
+}
+
+/// Warnings for a command that runs into another session's area claim or release lease. Nothing is refused.
+fn coordination(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: &str, sid: &str) -> Result<Vec<String>> {
+    let mut out = claimed_areas(r, ctx, &coord::touches(command, cwd), cwd, sid)?;
+    let mut seen = std::collections::BTreeSet::new();
     let leases = ops::lock::release_leases(r, ctx.now)?;
     for cut in coord::release_tags(command, cwd, &ctx.cfg.coord.prod_tags) {
-        let Some(repo) = repo_of(None, cut.dir.as_deref()) else { continue };
+        let Some(repo) = repo_in(ctx, cut.dir.as_deref().unwrap_or(cwd)) else { continue };
         let Some((key, _)) = ctx.cfg.gh.resolve(&repo) else { continue };
         let domain = format!("{}{key}", ops::lock::RELEASE);
-        if !seen.insert((domain.clone(), "tag")) {
+        if !seen.insert(domain.clone()) {
             continue;
         }
         if cut.leased.is_some() {
