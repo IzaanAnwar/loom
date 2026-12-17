@@ -22,7 +22,7 @@ struct SearchResults: View {
         let commands = model.actions.filter { $0.isEnabled && $0.menu != .navigate && $0.id != "search" }.map { action in
             Entry(kind: .command, title: action.title, detail: action.shortcutText, symbol: action.symbol, run: action.run)
         }
-        let places = Destination.allCases.flatMap { page in
+        let places = Destination.places.flatMap { page in
             ([page.title] + page.aliases).map { name in
                 Entry(kind: .place, title: name, detail: name == page.title ? "⌘\(String(page.shortcut.character))" : "in \(page.title)",
                       symbol: page.symbol) {

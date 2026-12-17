@@ -10,20 +10,23 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        List(selection: Binding<Row?>(get: { .page(model.page) }, set: pick)) {
-            ForEach(Destination.allCases) { page in
+        List(selection: Binding<Row?>(get: { model.page == .agent ? model.shownAgent.map(Row.agent) : .page(model.page) }, set: pick)) {
+            ForEach(Destination.places) { page in
                 Label(page.title, systemImage: page.symbol)
                     .badge(badge(for: page))
                     .help("\(page.title) (⌘\(String(page.shortcut.character)))")
                     .tag(Row.page(page))
+                    .listRowSeparator(.hidden)
             }
             if !model.liveSessions.isEmpty {
                 Section("Agents") {
                     ForEach(model.liveSessions) { session in
                         AgentLine(session: session)
                             .tag(Row.agent(session.id))
+                            .listRowSeparator(.hidden)
                             .contextMenu {
-                                Button("Open Its Chat") { model.showSession(session.id) }
+                                Button("Open Its Page") { model.showAgent(session.id) }
+                                Button("Open Its Chat in Room") { model.showSession(session.id) }
                                 if let ask = session.askID { Button("Show What It Asks") { model.showAsk(ask) } }
                                 if let work = session.work { Button("Open \(work.short)") { openWork(work.id) } }
                             }
@@ -37,7 +40,7 @@ struct SidebarView: View {
     private func pick(_ row: Row?) {
         switch row {
         case .page(let page)?: model.page = page
-        case .agent(let id)?: model.showSession(id)
+        case .agent(let id)?: model.showAgent(id)
         case nil: break
         }
     }
@@ -81,7 +84,7 @@ private struct AgentLine: View {
             .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(session.name).lineLimit(1)
-                Text(session.line).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                Text(session.line).font(.system(size: 11.5)).foregroundStyle(.secondary).fadesOut()
             }
         }
         .padding(.vertical, 2)

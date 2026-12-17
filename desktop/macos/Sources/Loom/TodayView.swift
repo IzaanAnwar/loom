@@ -1,37 +1,44 @@
 import SwiftUI
 
-/// Today: what needs the owner first, complete and answerable; then what moved and what is in flight.
+/// Today: one headline, the asks oldest first with one open at a time, then what is being worked on, then what
+/// finished today.
 struct TodayView: View {
     let model: TodayModel
-    @State private var width: CGFloat = 0
 
     var body: some View {
         Group {
             if let board = model.snapshot {
                 ScrollViewReader { reader in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 24) {
-                            TodayHeader(board: board)
-                            // By width, not ViewThatFits: that measures unwrapped text, so one long ask would stack the columns.
-                            let columns = width >= 900
-                                ? AnyLayout(HStackLayout(alignment: .top, spacing: 28))
-                                : AnyLayout(VStackLayout(alignment: .leading, spacing: 28))
-                            columns {
-                                NeedsYouColumn(board: board, model: model).frame(maxWidth: .infinity, alignment: .topLeading)
-                                TodaySide(board: board, model: model).frame(maxWidth: width >= 900 ? 360 : .infinity, alignment: .topLeading)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(headline(board)).font(.system(size: 22, weight: .semibold)).tracking(-0.33).foregroundStyle(Ink.label)
+                                .padding(.bottom, 3)
+                            Text(lead(board)).foregroundStyle(Ink.secondary).padding(.bottom, 22)
+                            if board.owner {
+                                NeedList(model: model, needs: Need.all(board))
+                            } else if let hidden = board.hidden {
+                                HiddenCard(hidden: hidden)
                             }
+                            ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
+                                        none: "No agent is on an item right now.")
+                            ItemSection(model: model, title: "Finished today", items: board.doneToday.map(BoardItem.init),
+                                        none: "Nothing finished yet today.", finished: true)
                         }
-                        .padding(.horizontal, width >= 700 ? Gap.page : Gap.xl)
-                        .padding(.top, Gap.l)
-                        .padding(.bottom, Gap.page)
-                        .frame(maxWidth: 1440, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 22)
+                        .frame(maxWidth: 760, alignment: .leading)
+                        .frame(maxWidth: .infinity)
                     }
                     .onChange(of: model.wantedAsk, initial: true) { _, wanted in
                         guard let wanted else { return }
+                        let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
+                        if let need {
+                            model.openNeed = need.id
+                            reader.scrollTo(need.id, anchor: .top)
+                        } else {
+                            model.notice = "That ask is no longer open"
+                        }
                         model.wantedAsk = nil
-                        let ask = board.cards.map(Ask.init).first { $0.id == wanted || $0.workID == wanted }
-                        if let ask { reader.scrollTo(ask.id, anchor: .top) } else { model.notice = "That ask is no longer open" }
                     }
                 }
             } else if let error = model.error {
@@ -41,24 +48,11 @@ struct TodayView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .navigationTitle("Today")
         .navigationSubtitle(Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
     }
-}
 
-/// The page title says the count; one line under it says what makes it up.
-private struct TodayHeader: View {
-    let board: TodaySnapshot
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).largeTitleStyle().foregroundStyle(Ink.label)
-            Text(summary).font(TextStyle.body).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var title: String {
+    private func headline(_ board: TodaySnapshot) -> String {
         guard board.owner else { return "Today" }
         switch board.needsYouCount {
         case 0: return "Nothing needs you"
@@ -67,126 +61,205 @@ private struct TodayHeader: View {
         }
     }
 
-    private var summary: String {
-        var parts: [String] = []
-        if board.owner {
-            let asks = board.cards.count + board.asks.count
-            if asks > 0 { parts.append(plural(asks, "ask") + " from your sessions") }
-            if !board.reviews.isEmpty { parts.append(plural(board.reviews.count, "review")) }
-        }
-        var line = parts.isEmpty ? "" : parts.joined(separator: " and ") + ". "
-        let moved = board.movedToday.count
-        line += moved == 0 ? "Nothing moved yet today" : "\(plural(moved, "item")) moved today"
-        let flying = board.inFlight.count
-        line += ", and \(flying) \(flying == 1 ? "is" : "are") in flight"
-        if board.flight.warnings.contains(where: { $0.kind == "over_limit" }) {
-            line += ", over your limit of \(board.flight.limit) building and in review"
-        }
-        return line + "."
+    private func lead(_ board: TodaySnapshot) -> String {
+        if !board.owner { return "Your asks show only in the window you open yourself." }
+        return board.needsYouCount > 0 ? "The oldest comes first. Open one, pick an answer, send it." : "Agents will ask here when they are stuck."
     }
 }
 
-/// Needs you: gates first, then the oldest asks, each in full with its answer; then the session questions, the
-/// reviews and anything blocked.
-private struct NeedsYouColumn: View {
-    let board: TodaySnapshot
+/// Something waiting on the owner: an ask, a session's question, or a review.
+struct Need: Identifiable {
+    enum Kind {
+        case ask(Ask)
+        case question(RoomAsk)
+        case review(ReviewLink)
+    }
+
+    let kind: Kind
+
+    var id: String {
+        switch kind {
+        case .ask(let ask): ask.id
+        case .question(let message): message.id
+        case .review(let review): review.url.absoluteString
+        }
+    }
+
+    var short: String {
+        switch kind {
+        case .ask(let ask): ask.short
+        case .question(let message): message.short ?? message.text
+        case .review(let review): "Review \(review.title ?? review.url.lastPathComponent)"
+        }
+    }
+
+    var from: String? {
+        switch kind {
+        case .ask(let ask): ask.asker
+        case .question(let message): message.fromName
+        case .review: nil
+        }
+    }
+
+    var at: Date? {
+        switch kind {
+        case .ask(let ask): ask.openedAt
+        case .question(let message): message.at.loomDate
+        case .review(let review): review.openedAt?.loomDate
+        }
+    }
+
+    /// The item it is about.
+    var work: String? {
+        switch kind {
+        case .ask(let ask): ask.workID
+        case .question(let message): message.work
+        case .review: nil
+        }
+    }
+
+    /// Everything waiting on the owner, the oldest first.
+    static func all(_ board: TodaySnapshot) -> [Need] {
+        let needs = board.cards.map { Need(kind: .ask(Ask(card: $0))) } + board.asks.map { Need(kind: .question($0)) }
+            + board.reviews.map { Need(kind: .review($0)) }
+        return needs.sorted { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }
+    }
+}
+
+/// The asks, one open at a time. One loom accepted fades and the rest close up; the next one opens.
+struct NeedList: View {
     let model: TodayModel
+    let needs: [Need]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHead(title: "Needs you", count: board.owner ? board.needsYouCount : nil) {
-                if board.owner && board.needsYouCount > 1 {
-                    Text("Gates first, then oldest").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-                }
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(needs) { need in
+                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id)
+                    .id(need.id)
+                    .transition(.opacity)
             }
-            if board.owner {
-                if board.needsYouCount == 0 && board.blocked.isEmpty {
-                    Text("Nothing waits on you. New asks from your sessions show here first.")
-                        .font(TextStyle.body).foregroundStyle(Ink.secondary)
-                        .padding(.vertical, 6)
+        }
+        .animation(Motion.fold, value: needs.map(\.id))
+        .onChange(of: needs.map(\.id), initial: true) { _, ids in
+            if model.openNeed.map(ids.contains) != true { model.openNeed = ids.first }
+        }
+    }
+}
+
+/// One ask: its short name, who asked and how long ago; open, everything to answer it.
+private struct NeedRow: View {
+    let model: TodayModel
+    let need: Need
+    let isFirst: Bool
+    @State private var isHovered = false
+
+    private var isOpen: Bool { model.openNeed == need.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(Motion.fold) { model.openNeed = isOpen ? nil : need.id }
+            } label: {
+                HStack(spacing: 11) {
+                    Circle().fill(Ink.ask).frame(width: 7, height: 7).padding(.horizontal, 4.5)
+                    Text(need.short).fontWeight(.medium).foregroundStyle(Ink.label).fadesOut()
+                    Text([need.from, need.at.map(age)].compactMap { $0 }.joined(separator: ", "))
+                        .font(.system(size: 12)).foregroundStyle(Ink.tertiary).fixedSize()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Ink.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
                 }
-                let asks = Ask.ordered(board.cards)
-                ForEach(asks) { ask in AskCard(ask: ask, model: model, isFirst: ask.id == asks.first?.id) }
-                ForEach(board.asks) { message in QuestionCard(message: message, model: model) }
-                if !board.reviews.isEmpty { ReviewsGroup(reviews: board.reviews) }
-            } else if let hidden = board.hidden {
-                HiddenCard(hidden: hidden)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 42)
+                .contentShape(Rectangle())
             }
-            if !board.blocked.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    MiniHead(title: "Blocked", count: board.blocked.count)
-                    ForEach(board.blocked) { card in TodayRow(card: card, model: model) }
-                }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 4)
-                .surface(Radius.group)
+            .buttonStyle(.plain)
+            .help(need.short)
+            .accessibilityLabel("\(need.short), from \(need.from ?? "loom")")
+            .accessibilityValue(isOpen ? "open" : "closed")
+            if isOpen {
+                content
+                    .padding(.leading, 35)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(isOpen ? Ink.card : isHovered ? Ink.fill.opacity(0.5) : .clear))
+        .overlay { if isOpen { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Ink.line) } }
+        .onHover { isHovered = $0 }
+        .animation(Motion.hover, value: isHovered)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch need.kind {
+        case .ask(let ask): AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
+        case .question(let message): QuestionCard(message: message, model: model, inList: true)
+        case .review(let review):
+            HStack(spacing: 10) {
+                if let number = review.number { Text("#\(String(number))").foregroundStyle(Ink.tertiary) }
+                ToneChip(ci: review.ci)
+                Link("Open the Pull Request", destination: review.url)
             }
         }
     }
 }
 
-/// The right column: the day's moves, then what is in flight grouped by what it waits on, with the limit on top.
-private struct TodaySide: View {
-    let board: TodaySnapshot
+/// A section of item lines under a small heading.
+struct ItemSection: View {
     let model: TodayModel
+    let title: String
+    let items: [BoardItem]
+    let none: String
+    var finished = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            MovedToday(moves: board.movedToday, model: model)
-            InFlightSection(board: board, model: model)
-            if !board.today.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHead(title: "Planned today", count: board.today.count)
-                    VStack(spacing: 0) {
-                        ForEach(board.today.prefix(6)) { card in TodayRow(card: card, model: model) }
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .surface(Radius.group)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
+                .padding(.horizontal, 10).padding(.top, 24).padding(.bottom, 6)
+                .accessibilityAddTraits(.isHeader)
+            if items.isEmpty {
+                Text(none).foregroundStyle(Ink.tertiary).padding(.horizontal, 12).padding(.vertical, 10)
             }
+            ForEach(items) { item in ItemLine(model: model, item: item, finished: finished) }
         }
     }
 }
 
-/// What moved today, as a short timeline of facts: a stage reached, a merge, a failed CI.
-private struct MovedToday: View {
-    let moves: [TodaySnapshot.Moved]
+/// One item as a line that opens it beside the page.
+struct ItemLine: View {
     let model: TodayModel
+    let item: BoardItem
+    var finished = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHead(title: "Moved today", count: moves.isEmpty ? nil : moves.count)
-            if moves.isEmpty {
-                Text("Nothing moved yet. Merges, QA deploys, releases and failed CI show here as they happen.")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(moves) { move in
-                    Button { model.select(.agent(move.work)) } label: { line(move) }
-                        .buttonStyle(.plain)
-                        .help("\(move.work) · \(move.title)")
-                }
-            }
+        Button {
+            model.select(model.selection == item.selection ? nil : item.selection)
+        } label: {
+            WorkRow(model: model, item: item, finished: finished)
         }
+        .buttonStyle(RowPress(isSelected: model.selection == item.selection))
+        .contextMenu { ItemMenu(model: model, item: item) }
     }
+}
 
-    private func line(_ move: TodaySnapshot.Moved) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(move.at.loomDate?.formatted(date: .omitted, time: .shortened) ?? "")
-                .font(TextStyle.caption).monospacedDigit().foregroundStyle(Ink.tertiary)
-                .frame(width: 54, alignment: .trailing)
-                .padding(.top, 2)
-            TimelineMark(tone: move.tone)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(move.title).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(2)
-                Text([move.what, move.detail].compactMap { $0 }.joined(separator: " · "))
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
+/// A line's surface: a fill while hovered, a deeper one while pressed or open.
+struct RowPress: ButtonStyle {
+    let isSelected: Bool
+    @State private var isHovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 10)
+            .frame(minHeight: 38)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected || configuration.isPressed ? Ink.fill : isHovered ? Ink.fill.opacity(0.5) : .clear))
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
+            .animation(Motion.hover, value: isHovered)
+            .animation(Motion.press, value: configuration.isPressed)
     }
 }
 
@@ -209,117 +282,6 @@ struct TimelineMark: View {
             .frame(width: 18, height: 18)
             .background(Circle().fill(bg))
             .accessibilityHidden(true)
-    }
-}
-
-/// In flight: the limit's warning first, then Building, In review, and the merged work waiting to ship folded into
-/// one line.
-private struct InFlightSection: View {
-    let board: TodaySnapshot
-    let model: TodayModel
-    @State private var showsMerged = false
-
-    private static let shown = 8
-
-    var body: some View {
-        let flight = board.inFlight
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHead(title: "In flight", count: flight.count)
-            ForEach(board.flight.warnings, id: \.self) { warning in
-                Banner(title: warning.title, detail: warning.detail) {
-                    if warning.kind == "over_limit" {
-                        Button("Open Agents") { model.page = .work }.buttonStyle(.link)
-                    }
-                }
-            }
-            ForEach(board.warnings, id: \.self) { warning in
-                Label(warning, systemImage: "gauge.with.dots.needle.67percent")
-                    .font(TextStyle.callout).foregroundStyle(Ink.secondary)
-            }
-            if flight.count == 0 {
-                Text("Nothing is building or in review.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    let building = Array(flight.building.prefix(Self.shown))
-                    let review = Array(flight.inReview.prefix(max(0, Self.shown - building.count)))
-                    if !flight.building.isEmpty {
-                        MiniHead(title: "Building", count: flight.building.count)
-                        ForEach(building) { card in TodayRow(card: card, model: model) }
-                    }
-                    if !flight.inReview.isEmpty {
-                        MiniHead(title: "In review", count: flight.inReview.count)
-                        ForEach(review) { card in TodayRow(card: card, model: model) }
-                    }
-                    let hidden = flight.building.count - building.count + flight.inReview.count - review.count
-                    if hidden > 0 {
-                        moreLine("\(hidden) more building or in review", symbol: "arrow.right") { model.page = .work }
-                    }
-                    if !flight.merged.isEmpty {
-                        MiniHead(title: "Merged, waiting to ship", count: flight.merged.count)
-                        if showsMerged {
-                            ForEach(flight.merged.prefix(12)) { card in TodayRow(card: card, model: model) }
-                        }
-                        moreLine(showsMerged ? "Show less" : mergedSummary(flight.merged),
-                                 symbol: showsMerged ? "chevron.up" : "chevron.down") { showsMerged.toggle() }
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 6)
-                .surface(Radius.group)
-            }
-        }
-    }
-
-    /// "Webhook retries, CSV import and 7 more".
-    private func mergedSummary(_ cards: [AgentCard]) -> String {
-        let named = cards.prefix(2).map(\.title)
-        let rest = cards.count - named.count
-        return rest > 0 ? named.joined(separator: ", ") + " and \(rest) more" : named.joined(separator: " and ")
-    }
-
-    private func moreLine(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text(title).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 4)
-                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
-            }
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(Ink.secondary)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// One item on Today: its health dot, its title and one trailing fact.
-struct TodayRow: View {
-    let card: AgentCard
-    let model: TodayModel
-
-    var body: some View {
-        ListRow(isSelected: model.selection == .agent(card.id), action: { model.select(.agent(card.id)) }) {
-            HealthDot(word: card.health?.state)
-            Text(card.title).foregroundStyle(Ink.label).lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            trailing
-        }
-        .help("\(card.id) · \(card.title)")
-    }
-
-    @ViewBuilder
-    private var trailing: some View {
-        if card.ask != nil {
-            ToneChip("Waits on you", tone: .ask)
-        } else if let health = card.health {
-            Text(health.words).font(TextStyle.caption).foregroundStyle(health.state == "waits" ? Ink.ask : Ink.tertiary).lineLimit(1)
-        } else if let pr = card.pr {
-            Text(pr.words).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
-        } else {
-            Text(StageTrack.name(card.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-        }
     }
 }
 

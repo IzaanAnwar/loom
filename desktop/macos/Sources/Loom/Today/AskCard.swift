@@ -11,6 +11,17 @@ struct Ask: Identifiable {
     var id: String { card["id"].text }
     var gate: String? { card["gate_for"].string }
     var headline: String { card["headline"].string ?? card["what"].text }
+    /// A long ask's opening: up to its first heading, or its first 600 characters at a paragraph's end.
+    var lead: String {
+        let text = ask
+        guard text.count > 600 else { return text }
+        if let heading = text.range(of: "\n#") { return String(text[..<heading.lowerBound]).trimmed }
+        let cut = text.prefix(600)
+        return String(cut.range(of: "\n\n", options: .backwards).map { cut[..<$0.lowerBound] } ?? cut).trimmed + "…"
+    }
+
+    /// The ask as a list names it.
+    var short: String { card["short"].string?.nilIfEmpty ?? headline }
     var ask: String { card["ask_plain"].string ?? card["ask"].text }
     var situation: String? { card["situation"].string?.nilIfEmpty }
     var why: String? { card["why_given"].bool ? card["why"].string?.nilIfEmpty : nil }
@@ -56,11 +67,6 @@ struct Ask: Identifiable {
         }
     }
 
-    /// Gates first, then the oldest: the order Today lists them.
-    static func ordered(_ cards: [JSON]) -> [Ask] {
-        let asks = cards.map(Ask.init)
-        return asks.filter { $0.gate != nil } + asks.filter { $0.gate == nil }
-    }
 }
 
 /// A proposed plan: the items that approving it creates.
@@ -91,7 +97,10 @@ struct AskCard: View {
     let model: TodayModel
     /// The first card on the page takes ⌘↩, so the shortcut never answers one out of sight.
     var isFirst = false
+    /// Open in a list whose line already names it and says who asked: the card shows only what follows.
+    var inList = false
     @State private var picked: Int?
+    @State private var showsAll = false
     @State private var replying = false
     @State private var reply = ""
     @State private var rejecting = false
@@ -100,19 +109,38 @@ struct AskCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            header
-            Text(ask.headline)
-                .font(TextStyle.title)
-                .foregroundStyle(Ink.label)
-                .fixedSize(horizontal: false, vertical: true)
+            if !inList { header }
+            if !inList || ask.headline != ask.short {
+                Text(ask.headline)
+                    .font(inList ? TextStyle.body : TextStyle.title)
+                    .foregroundStyle(inList ? Ink.secondary : Ink.label)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let situation = ask.situation {
                 MarkdownText(situation).font(TextStyle.body).foregroundStyle(Ink.secondary)
             }
             if let plan = ask.plan {
                 PlanSummary(plan: plan)
             } else {
-                if ask.ask != ask.headline {
-                    MarkdownText(ask.ask).font(TextStyle.body).foregroundStyle(Ink.label)
+                if ask.card["kind"].string == "command" {
+                    Text(ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Ink.label)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill.opacity(0.6)))
+                        .overlay(alignment: .topTrailing) {
+                            CopyButton(help: "Copy the command") { ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask }.padding(6)
+                        }
+                } else if ask.ask != ask.headline {
+                    MarkdownText(showsAll ? ask.ask : ask.lead).font(TextStyle.body).foregroundStyle(Ink.label)
+                    if ask.lead != ask.ask {
+                        Button(showsAll ? "Show Less" : "Show the Full Text") { showsAll.toggle() }
+                            .buttonStyle(.link)
+                            .help("A long text: its opening shows first")
+                    }
                 }
                 if let why = ask.why {
                     MarkdownText("Why it matters: \(why)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
@@ -125,10 +153,11 @@ struct AskCard: View {
             InPlaceFailure(model: model, id: ask.id)
         }
         .textSelection(.enabled)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
+        .padding(.horizontal, inList ? 0 : 18)
+        .padding(.vertical, inList ? 0 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .surface(Radius.group)
+        .background { if !inList { RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(Ink.card) } }
+        .overlay { if !inList { RoundedRectangle(cornerRadius: Radius.group, style: .continuous).strokeBorder(Ink.line) } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(ask.kind): \(ask.headline)")
     }
@@ -462,10 +491,23 @@ struct AskFacts: View {
 struct QuestionCard: View {
     let message: RoomAsk
     let model: TodayModel
+    var inList = false
     @State private var reply = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !inList { head }
+            MarkdownText(message.text).font(TextStyle.body).foregroundStyle(inList ? Ink.secondary : Ink.label)
+            replyBox
+            InPlaceFailure(model: model, id: message.id)
+        }
+        .padding(.horizontal, inList ? 0 : 18)
+        .padding(.vertical, inList ? 0 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .off(model.acting.contains(message.id) ? "Sending your reply" : nil)
+    }
+
+    private var head: some View {
             HStack(spacing: 8) {
                 Label("Question", systemImage: "bubble.left").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.ask)
                 if let work = message.work { Text(work).font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
@@ -475,7 +517,9 @@ struct QuestionCard: View {
                         .font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                 }
             }
-            MarkdownText(message.text).font(TextStyle.body).foregroundStyle(Ink.label)
+    }
+
+    private var replyBox: some View {
             HStack(spacing: 8) {
                 Text("Reply").font(TextStyle.body).foregroundStyle(Ink.tertiary)
                 TextField("", text: $reply, prompt: Text("Your answer"), axis: .vertical)
@@ -489,13 +533,6 @@ struct QuestionCard: View {
             .frame(minHeight: 34)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
-            InPlaceFailure(model: model, id: message.id)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .surface(Radius.group)
-        .off(model.acting.contains(message.id) ? "Sending your reply" : nil)
     }
 
     private func send() {
@@ -527,39 +564,6 @@ struct SendButton: View {
         .help(help)
         .off(isEnabled ? nil : "Write something first")
         .accessibilityLabel(help.components(separatedBy: " (").first ?? help)
-    }
-}
-
-/// Reviews other people asked of the owner, as one compact group.
-struct ReviewsGroup: View {
-    let reviews: [ReviewLink]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            MiniHead(title: "Reviews waiting on you", count: reviews.count)
-            ForEach(reviews) { review in
-                Link(destination: review.url) {
-                    HStack(spacing: 10) {
-                        if let number = review.number { Text("#\(number)").font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
-                        Text(review.title ?? review.url.lastPathComponent).foregroundStyle(Ink.label).lineLimit(1)
-                        Spacer(minLength: 8)
-                        ToneChip(ci: review.ci)
-                        if let at = review.openedAt?.loomDate {
-                            Text(at, format: .relative(presentation: .numeric, unitsStyle: .narrow)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-                        }
-                    }
-                    .font(TextStyle.body)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 34)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Open \(review.url.absoluteString)")
-            }
-        }
-        .padding(.horizontal, 6)
-        .padding(.bottom, 4)
-        .surface(Radius.group)
     }
 }
 

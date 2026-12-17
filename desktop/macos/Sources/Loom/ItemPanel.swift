@@ -269,6 +269,32 @@ private struct Steps: View {
     }
 }
 
+/// A value changed from a menu: plain text like the values beside it, with a small chevron to say it opens.
+struct ValueMenu<Value: Hashable>: View {
+    let title: String
+    let current: String
+    let options: [(Value, String)]
+    let pick: (Value) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(options, id: \.0) { option in Button(option.1) { pick(option.0) } }
+        } label: {
+            HStack(spacing: 4) {
+                Text(current).lineLimit(1).foregroundStyle(Ink.label)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(title)
+        .accessibilityValue(current)
+    }
+}
+
 /// What people own: assignee or session, plan, module, labels and repo.
 private struct Properties: View {
     let model: TodayModel
@@ -341,10 +367,9 @@ private struct Properties: View {
                 }
             }
             row("Plan") {
-                Picker("Plan", selection: Binding(get: { item.lane }, set: { lane in Task { await model.move(item, to: lane, before: nil) } })) {
-                    ForEach(Lane.allCases) { Text($0.title).tag($0) }
+                ValueMenu(title: "Plan", current: item.lane.title, options: Lane.allCases.map { ($0, $0.title) }) { lane in
+                    Task { await model.move(item, to: lane, before: nil) }
                 }
-                .labelsHidden().fixedSize()
                 .help("Moves it between Now, Next and Later (⌘] and ⌘[). Its stage stays what the facts say.")
             }
             if let card {
@@ -390,21 +415,16 @@ private struct Properties: View {
     private func choice(
         _ title: String, _ value: String?, options: [(id: String, name: String)], none: String = "None", set: @escaping (String?) async -> Void
     ) -> some View {
-        Picker(title, selection: Binding(get: { value }, set: { picked in Task { await set(picked) } })) {
-            Text(none).tag(String?.none)
-            if let value, !options.contains(where: { $0.id == value }) {
-                Text(model.title(ofShared: value) ?? value).tag(Optional(value))
-            }
-            ForEach(options, id: \.id) { Text($0.name).tag(Optional($0.id)) }
+        let current = value.map { value in options.first { $0.id == value }?.name ?? model.title(ofShared: value) ?? value } ?? none
+        return ValueMenu(title: title, current: current, options: [(String?.none, none)] + options.map { (Optional($0.id), $0.name) }) { picked in
+            Task { await set(picked) }
         }
-        .labelsHidden()
-        .frame(maxWidth: 220, alignment: .leading)
     }
 
     private func row<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
         GridRow {
             Text(title).foregroundStyle(Ink.tertiary).frame(width: 104, alignment: .leading)
-            value().frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            value().foregroundStyle(Ink.label).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         }
     }
 }

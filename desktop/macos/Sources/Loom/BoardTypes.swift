@@ -38,12 +38,14 @@ struct OwnerAsk: Decodable, Identifiable, Equatable {
 struct RoomAsk: Decodable, Identifiable, Equatable {
     let id: String
     let text: String
+    /// What it asks, in a few words.
+    let short: String?
     let fromName: String?
     let at: String
     /// The item it is about.
     let work: String?
     enum CodingKeys: String, CodingKey {
-        case id, text, at, work
+        case id, text, at, work, short
         case fromName = "from_name"
     }
 }

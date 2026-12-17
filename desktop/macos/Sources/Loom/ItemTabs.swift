@@ -11,7 +11,20 @@ struct ItemOverview: View {
     @State private var editing = false
     @State private var draft = ""
 
-    private var body_: String { card?.body ?? detail?.detail.work.body ?? "" }
+    /// The description, without a first paragraph that only repeats the title shown above it.
+    private var body_: String {
+        let text = card?.body ?? detail?.detail.work.body ?? ""
+        var paragraphs = text.components(separatedBy: "\n\n")
+        let title = item.title.trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if let index = paragraphs.firstIndex(where: { !$0.trimmed.hasPrefix("#") }),
+           paragraphs[index].trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == title {
+            paragraphs.remove(at: index)
+            if index > 0, paragraphs[index - 1].trimmed.hasPrefix("#"), paragraphs.indices.contains(index) == false || paragraphs[index].trimmed.hasPrefix("#") {
+                paragraphs.remove(at: index - 1)
+            }
+        }
+        return paragraphs.joined(separator: "\n\n")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -57,8 +70,8 @@ struct ItemOverview: View {
                 MarkdownText(body_).font(TextStyle.body).foregroundStyle(Ink.label)
             }
         }
-        .padding(14)
-        .surface(Radius.group)
+        .padding(.vertical, 14)
+        .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
     }
 
     @ViewBuilder
@@ -91,7 +104,7 @@ struct ItemOverview: View {
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 4)
-            .surface(Radius.group)
+            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
         } else if let shared = detail?.sharedID {
             VStack(alignment: .leading, spacing: 0) {
                 MiniHead(title: "Carries out")
@@ -108,7 +121,7 @@ struct ItemOverview: View {
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 4)
-            .surface(Radius.group)
+            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
         }
     }
 
@@ -156,7 +169,7 @@ struct ItemOverview: View {
                     MiniHead(title: "Handoff note")
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(handoff.updatedBy) · \(handoff.updatedAt.shortTime)").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-                        MarkdownText(handoff.body).font(TextStyle.callout)
+                        MarkdownText(handoff.body).font(TextStyle.callout).foregroundStyle(Ink.label)
                     }
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
@@ -164,7 +177,7 @@ struct ItemOverview: View {
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 4)
-            .surface(Radius.group)
+            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
         }
     }
 

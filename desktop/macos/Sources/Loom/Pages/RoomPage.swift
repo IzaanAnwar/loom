@@ -309,7 +309,7 @@ private struct RoomCatchUp: View {
 }
 
 /// Messages oldest first with a line for each day. It opens on the newest, and follows new ones while it shows them.
-private struct MessageList<Row: View>: View {
+struct MessageList<Row: View>: View {
     let messages: [JSON]
     var earlier: (() async -> Void)?
     @ViewBuilder var row: (JSON) -> Row
@@ -519,7 +519,7 @@ private struct RoomConversation: View {
 }
 
 /// A message in a conversation, with what it is about, its replies, and a way to reply.
-private struct RoomBubble: View {
+struct RoomBubble: View {
     let post: JSON
     let me: TodaySnapshot.Person
     var reply: (() -> Void)?

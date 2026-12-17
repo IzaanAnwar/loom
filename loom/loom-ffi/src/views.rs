@@ -51,8 +51,17 @@ pub(crate) fn today(app: &mut App, args: TodayArgs) -> Result<Value> {
         let board = today_board::read(r, ctx)?;
         let owner = board.owner;
         let mut view = serde_json::to_value(&board)?;
-        let cards: Vec<_> = board.decisions.iter().map(|d| ops::cockpit::card(r, ctx, &d.row)).collect::<Result<_>>()?;
-        view["cards"] = serde_json::to_value(cards)?;
+        let mut cards = Vec::new();
+        for decision in &board.decisions {
+            let mut card = serde_json::to_value(ops::cockpit::card(r, ctx, &decision.row)?)?;
+            card["short"] = json!(ops::ask_card::short_name(&decision.row.decision.what));
+            cards.push(card);
+        }
+        view["cards"] = json!(cards);
+        for ask in view["asks"].as_array_mut().into_iter().flatten() {
+            let short = ask.get("text").and_then(Value::as_str).map(ops::ask_card::short_name);
+            ask["short"] = json!(short);
+        }
         view["hidden"] = if owner { Value::Null } else { hidden(r, ctx, in_agent, agent_session.as_deref())? };
         let groups = in_flight(&view["in_progress"]);
         view["flight"] = flight(&groups, ctx.cfg.me.id.trim(), ctx.now.unix_ms(), limit, ship_days);
@@ -488,6 +497,18 @@ mod tests {
         assert_eq!(today["flight"]["limit"], FLIGHT_LIMIT);
         let board = agent_board(&mut app, false).unwrap();
         assert!(board["items"].as_array().unwrap().is_empty() && board["sessions"].as_array().unwrap().is_empty());
+        let ask = loom::domain::input::DecisionAsk {
+            kind: loom::domain::model::DecisionKind::Decision,
+            what: "From Nami, ENG-4 (export): keep hidden columns out? They are off by default.".into(),
+            ask: "Keep hidden columns out of the file?".into(),
+            unblocks: "The export".into(),
+            options: vec!["Yes".into(), "No".into()],
+            gate_for: None,
+            work_id: None,
+        };
+        app.write(loom::domain::model::Source::Cli, |tx, ctx| ops::decide::ask(tx, ctx, &ask)).unwrap();
+        let asked = super::today(&mut app, TodayArgs::default()).unwrap();
+        assert_eq!(asked["cards"][0]["short"], "Keep hidden columns out?", "an ask is named by what it is about: {asked}");
         drop(app);
         let _ = std::fs::remove_dir_all(dir);
     }

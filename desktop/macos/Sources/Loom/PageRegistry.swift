@@ -8,6 +8,11 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
     case room
     case insights
     case docs
+    /// One agent's page; which one is the model's `shownAgent`.
+    case agent
+
+    /// The places the sidebar lists, in order.
+    static let places: [Destination] = [.today, .work, .room, .insights, .docs]
 
     var id: String { rawValue }
 
@@ -18,6 +23,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .room: "Room"
         case .insights: "Insights"
         case .docs: "Docs"
+        case .agent: "Agent"
         }
     }
 
@@ -28,12 +34,13 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .room: "bubble.left"
         case .insights: "chart.bar"
         case .docs: "doc.text"
+        case .agent: "person"
         }
     }
 
     /// ⌘1 to ⌘5, in sidebar order.
     var shortcut: KeyEquivalent {
-        KeyEquivalent(Character("\((Destination.allCases.firstIndex(of: self) ?? 0) + 1)"))
+        KeyEquivalent(Character("\((Destination.places.firstIndex(of: self) ?? 0) + 1)"))
     }
 
     /// What each place holds, under the names people look for.
@@ -44,6 +51,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .room: ["Chat", "Messages", "Threads", "Secrets"]
         case .insights: ["Releases", "Reviews", "Learning", "Rules", "Mistakes", "KPIs", "Quality", "Team", "Sessions", "Coordination", "Capacity"]
         case .docs: ["Documents", "Plans", "Notes"]
+        case .agent: []
         }
     }
 
@@ -55,6 +63,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .room: RoomPage(model: model)
         case .insights: InsightsPage(model: model)
         case .docs: DocsPage(model: model)
+        case .agent: AgentPage(model: model, id: model.shownAgent ?? "")
         }
     }
 }

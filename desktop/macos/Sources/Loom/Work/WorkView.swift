@@ -183,21 +183,24 @@ private struct WorkList: View {
     var body: some View {
         List(selection: Binding(get: { model.selection }, set: { model.select($0) })) {
             ForEach(groups.filter { !$0.items.isEmpty || $0.lane != nil }) { group in
-                Section {
-                    ForEach(expanded(group).wrappedValue ? group.items : []) { item in
-                        WorkRow(model: model, item: item)
-                            .tag(item.selection)
-                            .listRowSeparator(.hidden)
-                            .draggable(item.id)
-                            .dropDestination(for: String.self) { ids, _ in _ = drop(ids, on: group, before: item.id) }
-                    }
-                    if group.items.isEmpty {
-                        Text(model.shell.hasFilters ? "No matching items" : "Nothing planned. Drag an item here.")
-                            .foregroundStyle(.tertiary)
-                            .dropDestination(for: String.self) { ids, _ in _ = drop(ids, on: group, before: nil) }
-                    }
-                } header: {
-                    GroupHead(group: group, isOpen: expanded(group))
+                // The heading is a line of its own, not a section header: the list draws a rule under headers.
+                GroupHead(group: group, isOpen: expanded(group))
+                    .frame(height: 36)
+                    .listRowSeparator(.hidden)
+                    .selectionDisabled()
+                    .dropDestination(for: String.self) { ids, _ in _ = drop(ids, on: group, before: nil) }
+                ForEach(expanded(group).wrappedValue ? group.items : []) { item in
+                    WorkRow(model: model, item: item)
+                        .tag(item.selection)
+                        .listRowSeparator(.hidden)
+                        .draggable(item.id)
+                        .dropDestination(for: String.self) { ids, _ in _ = drop(ids, on: group, before: item.id) }
+                }
+                if group.items.isEmpty {
+                    Text(model.shell.hasFilters ? "No matching items" : "Nothing planned. Drag an item here.")
+                        .foregroundStyle(.tertiary)
+                        .listRowSeparator(.hidden)
+                        .selectionDisabled()
                 }
             }
         }
@@ -261,19 +264,20 @@ private struct GroupHead: View {
 
 /// One item on a line: its status, its short name, its PR or what it waits for, its repo and how long it has been
 /// where it is.
-private struct WorkRow: View {
+struct WorkRow: View {
     let model: TodayModel
     let item: BoardItem
+    var finished = false
 
     var body: some View {
         HStack(spacing: 11) {
-            StatusMark(place: item.place, stage: item.stage, ended: item.ended)
+            StatusMark(place: finished ? .readyToShip : item.place, stage: item.stage, ended: item.ended)
             if model.shell.renaming == item.selection {
                 TitleField(title: item.title, font: .body) { title in
                     if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
                 }
             } else {
-                Text(item.short).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                Text(item.short).fadesOut()
             }
             ItemFact(item: item)
             Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")

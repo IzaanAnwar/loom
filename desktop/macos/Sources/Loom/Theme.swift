@@ -9,10 +9,6 @@ enum SettingKey {
     static let workLayout = "workLayout"
     static let workGrouping = "workGrouping"
     static let lastSpace = "lastSpace"
-    /// Building plus In review per person before Today warns (4).
-    static let flightLimit = "flightLimit"
-    /// Days merged work may wait for a release before Today nudges (2).
-    static let shipDays = "shipDays"
 }
 
 extension UserDefaults {

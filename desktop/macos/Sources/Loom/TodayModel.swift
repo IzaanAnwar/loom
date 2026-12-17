@@ -144,65 +144,18 @@ struct TodaySnapshot: Decodable, Equatable {
     var cards: [JSON]
     /// Why this window shows no decisions (`agent_session`, `no_owner`, `not_owner`); nil in the owner's own window.
     let hidden: JSON?
-    /// In-flight work by what it waits on.
-    let inFlight: InFlight
-    /// The per-person limit and the ship nudge, each with its cause and way out.
-    let flight: Flight
-    /// The day's moves: stages reached and CI that failed, newest first.
-    let movedToday: [Moved]
     /// Who this laptop's loom belongs to.
     let me: Person
 
     enum CodingKeys: String, CodingKey {
-        case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, flight, me
+        case date, owner, decisions, asks, reviews, blocked, today, warnings, cards, hidden, me
         case inProgress = "in_progress"
         case doneToday = "done_today"
-        case inFlight = "in_flight"
-        case movedToday = "moved_today"
     }
 
     struct Person: Decodable, Hashable {
         let id: String
         let name: String
-    }
-
-    struct InFlight: Decodable, Equatable {
-        let building: [AgentCard]
-        let inReview: [AgentCard]
-        let merged: [AgentCard]
-
-        var count: Int { building.count + inReview.count + merged.count }
-
-        enum CodingKeys: String, CodingKey {
-            case building, merged
-            case inReview = "in_review"
-        }
-    }
-
-    struct Flight: Decodable, Equatable {
-        struct Warning: Decodable, Hashable {
-            let kind: String
-            let title: String
-            let detail: String
-        }
-        let limit: Int
-        let shipDays: Int
-        let warnings: [Warning]
-
-        enum CodingKeys: String, CodingKey {
-            case limit, warnings
-            case shipDays = "ship_days"
-        }
-    }
-
-    struct Moved: Decodable, Identifiable, Hashable {
-        let at: String
-        let work: String
-        let title: String
-        let tone: String
-        let what: String
-        let detail: String?
-        var id: String { "\(at)|\(work)|\(what)" }
     }
 
     /// Asks, room questions and reviews: the one count every surface shows.
@@ -245,6 +198,10 @@ final class TodayModel {
     /// The ask Today scrolls to, by its id or its item's, and the session Room opens, by its id or name: from a link,
     /// an item's Open Ask or a session's card. The page takes it and clears it.
     var wantedAsk: String?
+    /// The ask open on Today and on an agent's page: one at a time.
+    var openNeed: String?
+    /// The agent whose page shows, by its session's id.
+    var shownAgent: String?
     var wantedSession: String?
     /// What each page's operations last answered, so a page shows at once when it comes back.
     @ObservationIgnored var answers: [JSON: JSON] = [:]
@@ -348,12 +305,7 @@ final class TodayModel {
     func refresh(facts: Bool = true) async {
         guard let client else { return }
         do {
-            let defaults = UserDefaults.standard
-            let limits = TodayArgs(
-                flightLimit: (defaults.object(forKey: SettingKey.flightLimit) as? Int) ?? 4,
-                shipDays: (defaults.object(forKey: SettingKey.shipDays) as? Int) ?? 2
-            )
-            let today: TodaySnapshot = try await client.call("today.get", arguments: limits)
+            let today: TodaySnapshot = try await client.call("today.get")
             if snapshot != today { snapshot = today }
             let filter = agentFilter
             let board: AgentBoard = try await client.call("agent.list", arguments: AgentQuery(done: filter == .done))
@@ -451,6 +403,12 @@ final class TodayModel {
         wantedAsk = id
     }
 
+    /// An agent's page, by its session's id.
+    func showAgent(_ id: String) {
+        shownAgent = id
+        page = .agent
+    }
+
     /// Room, with one session's chat open, by its id or name.
     func showSession(_ id: String) {
         page = .room
@@ -527,15 +485,5 @@ final class TodayModel {
         } catch {
             return error.localizedDescription
         }
-    }
-}
-
-private struct TodayArgs: Encodable {
-    let flightLimit: Int
-    let shipDays: Int
-
-    enum CodingKeys: String, CodingKey {
-        case flightLimit = "flight_limit"
-        case shipDays = "ship_days"
     }
 }

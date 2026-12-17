@@ -64,7 +64,7 @@ extension TodayModel {
                       modifiers: [.command, .shift], isEnabled: shell.hasFilters) { [self] in shell.clearFilters() },
         ]
 
-        for page in Destination.allCases {
+        for page in Destination.places {
             list.append(AppAction(id: "page.\(page.rawValue)", menu: .navigate, title: page.title, symbol: page.symbol,
                                   key: page.shortcut) { [self] in self.page = page })
         }

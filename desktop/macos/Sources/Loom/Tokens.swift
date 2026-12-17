@@ -57,7 +57,6 @@ enum Ink {
 
 /// The type scale: SF Pro at the mockup's sizes. Nothing below 11 pt.
 enum TextStyle {
-    static let largeTitle = Font.system(size: 26, weight: .bold)
     static let display = Font.system(size: 22, weight: .bold)
     static let title = Font.system(size: 15, weight: .semibold)
     static let headline = Font.system(size: 13, weight: .semibold)
@@ -85,7 +84,6 @@ enum Radius {
 }
 
 extension View {
-    func largeTitleStyle() -> some View { font(TextStyle.largeTitle).tracking(-0.39) }
     func displayStyle() -> some View { font(TextStyle.display).tracking(-0.22) }
 
     /// A card or group on solid colour, with a hairline and a soft shadow; Increase Contrast draws a stronger edge.
@@ -342,6 +340,22 @@ struct ActionButton<Title: View>: View {
         }
         .disabled(running)
         .help(running ? "Working on it" : "")
+    }
+}
+
+extension Text {
+    /// One line that fades out at the end when it is longer than its room, instead of ending in "…".
+    func fadesOut() -> some View {
+        lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            .mask {
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 22)
+                }
+            }
     }
 }
 
