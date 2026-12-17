@@ -4,7 +4,7 @@
 //! timeline of facts, edits and stage changes with their causes. Both desktop apps read these, so the grouping and
 //! the words live here once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use loom::cli::app::App;
 use loom::clock::Ts;
@@ -24,6 +24,8 @@ pub(crate) const FLIGHT_LIMIT: usize = 4;
 pub(crate) const SHIP_DAYS: u32 = 2;
 /// A live session silent this long reads as quiet.
 const QUIET_MINUTES: i64 = 10;
+/// One silent this long is no longer live.
+const GONE_MINUTES: i64 = 24 * 60;
 /// Moved today shows at most this many lines.
 const MOVED_SHOWN: usize = 12;
 /// An item's timeline reads this many of its newest feed lines.
@@ -81,13 +83,7 @@ impl Marks {
             }
             let Some(session) = r.session(&session_id)? else { continue };
             let minutes = (ctx.now.unix_ms() - run.last_seen_at.unix_ms()).max(0) / MINUTE_MS;
-            let state = if waiting.contains_key(&session_id) {
-                "waits"
-            } else if minutes >= QUIET_MINUTES {
-                "quiet"
-            } else {
-                "working"
-            };
+            let Some(state) = session_state(waiting.contains_key(&session_id), minutes) else { continue };
             health.insert(work, Health { session: ops::msg::session_label(&session), state, minutes });
         }
         Ok(Self { asks, health })
@@ -112,6 +108,16 @@ impl Marks {
 }
 
 /// An ask as the owner names it on a card.
+/// How a session is doing, or nothing once it has been silent for a day: its program is gone, whatever its run says.
+fn session_state(waits: bool, minutes: i64) -> Option<&'static str> {
+    match minutes {
+        _ if waits => Some("waits"),
+        ..QUIET_MINUTES => Some("working"),
+        QUIET_MINUTES..GONE_MINUTES => Some("quiet"),
+        _ => None,
+    }
+}
+
 fn ask_kind(kind: DecisionKind, gate: Option<&str>) -> &'static str {
     match (gate, kind) {
         (Some("merge"), _) => "merge_gate",
@@ -213,7 +219,7 @@ fn flight(groups: &Groups, me: &str, now_ms: i64, limit: usize, ship_days: u32) 
     if waiting > 0 {
         let items = if waiting == 1 { "1 merged item has".to_owned() } else { format!("{waiting} merged items have") };
         warnings.push(json!({"kind": "waiting_to_ship", "count": waiting,
-            "title": format!("{items} waited more than {ship_days} days to ship"),
+            "title": format!("{items} waited more than {ship_days} {} to ship", if ship_days == 1 { "day" } else { "days" }),
             "detail": "A release to QA or prod moves them on."}));
     }
     json!({"limit": limit, "ship_days": ship_days, "load": load, "warnings": warnings})
@@ -251,9 +257,16 @@ fn moved_today(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Moved>> {
             }
         }
     }
+    Ok(latest_moves(moved))
+}
+
+/// The newest move of each item, newest first.
+fn latest_moves(mut moved: Vec<Moved>) -> Vec<Moved> {
     moved.sort_by(|a, b| b.at.cmp(&a.at));
+    let mut seen = BTreeSet::new();
+    moved.retain(|line| seen.insert(line.work.clone()));
     moved.truncate(MOVED_SHOWN);
-    Ok(moved)
+    moved
 }
 
 fn moved_line(line: &FeedLine) -> Option<Moved> {
@@ -351,13 +364,7 @@ fn sessions(r: &dyn Reader, ctx: &Ctx, owner: bool) -> Result<Vec<LiveSession>> 
     for (id, (seen, work)) in by_session {
         let Some(session) = r.session(&id)? else { continue };
         let minutes = (ctx.now.unix_ms() - seen.unix_ms()).max(0) / MINUTE_MS;
-        let state = if waiting.contains(&id) {
-            "waits"
-        } else if minutes >= QUIET_MINUTES {
-            "quiet"
-        } else {
-            "working"
-        };
+        let Some(state) = session_state(waiting.contains(&id), minutes) else { continue };
         let work = match work {
             Some(w) => r.work(&w)?.map(|w| json!({"id": w.id, "title": w.title, "stage": w.stage})),
             None => None,
@@ -428,16 +435,26 @@ pub(crate) fn timeline(r: &dyn Reader, ctx: &Ctx, work: &str, events: &[Event], 
         });
     }
     for change in history.iter().filter(|c| c.field != "stage") {
-        out.push(Entry {
-            at: change.at,
-            kind: "edit",
-            tone: "plain",
-            title: format!("{}: {} → {}", field_name(&change.field), words(&change.old), words(&change.new)),
-            detail: Some(change.actor.clone()),
-        });
+        out.push(edit_entry(change, ctx.cfg.me.id.trim()));
     }
     out.sort_by(|a, b| b.at.cmp(&a.at));
     Ok(out)
+}
+
+/// An edit a person or an agent made. A description is only named: both its versions would fill the page.
+fn edit_entry(change: &HistoryEntry, me: &str) -> Entry {
+    let field = field_name(&change.field);
+    let title = match change.field.as_str() {
+        "body_md" | "body" => format!("{field} edited"),
+        "horizon" | "plan" => format!("{field}: {} → {}", capitalized(&words(&change.old)), capitalized(&words(&change.new))),
+        _ => format!("{field}: {} → {}", words(&change.old), words(&change.new)),
+    };
+    let by = match change.actor.as_str() {
+        actor if actor == me => "By you".to_owned(),
+        actor if actor.starts_with("agent:") => "By an agent".to_owned(),
+        actor => format!("By {actor}"),
+    };
+    Entry { at: change.at, kind: "edit", tone: "plain", title, detail: Some(by) }
 }
 
 fn stage_entry(r: &dyn Reader, line: &FeedLine, events: &[Event]) -> Result<Entry> {
@@ -499,7 +516,7 @@ fn stage_name(stage: &str) -> String {
     match stage.parse::<Stage>() {
         Ok(Stage::Planned) => "Planned",
         Ok(Stage::Building) => "Building",
-        Ok(Stage::InPr) => "In PR",
+        Ok(Stage::InPr) => "In review",
         Ok(Stage::Merged) => "Merged",
         Ok(Stage::OnQa) => "On QA",
         Ok(Stage::QaVerified) => "Verified",
@@ -517,14 +534,16 @@ fn field_name(field: &str) -> String {
         "accountable_id" | "assignee" => "Assignee".into(),
         "parent_id" | "parent" => "Module".into(),
         "areas" => "Areas".into(),
-        other => {
-            let mut words = other.replace('_', " ");
-            if let Some(first) = words.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            words
-        }
+        other => capitalized(&other.replace('_', " ")),
     }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut text = text.to_owned();
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
 }
 
 fn words(value: &Value) -> String {
@@ -594,6 +613,8 @@ mod tests {
         assert_eq!(warnings[0]["title"], "You have 6 in Building and In review; your limit is 4");
         assert_eq!(warnings[1]["title"], "2 merged items have waited more than 2 days to ship");
         assert_eq!(view["load"]["maya"], 1);
+        let tight = flight(&groups, "sam", now.unix_ms(), 8, 1);
+        assert_eq!(tight["warnings"][0]["title"], "2 merged items have waited more than 1 day to ship");
         let calm = flight(&groups, "sam", now.unix_ms(), 8, 30);
         assert!(calm["warnings"].as_array().unwrap().is_empty(), "{calm}");
     }
@@ -622,13 +643,49 @@ mod tests {
     fn stage_moves_read_as_facts() {
         assert_eq!(stage_move("on_qa"), ("ok", "Reached QA".to_owned()));
         assert_eq!(stage_move("merged"), ("merged", "Merged".to_owned()));
-        assert_eq!(stage_name("in_pr"), "In PR");
+        assert_eq!(stage_name("in_pr"), "In review");
         assert_eq!(stage_name("someday"), "someday");
         assert_eq!(cause_words(ty::PR_MERGED), "the PR merged");
         assert_eq!(field_name("horizon"), "Plan");
         assert_eq!(field_name("risk_level"), "Risk level");
         assert_eq!(words(&json!(["a", "b"])), "a, b");
         assert_eq!(words(&Value::Null), "none");
+    }
+
+    /// A session silent for a day is gone, unless it still waits on the owner's answer.
+    #[test]
+    fn a_session_quiet_for_a_day_is_no_longer_live() {
+        assert_eq!(session_state(false, 3), Some("working"));
+        assert_eq!(session_state(false, 38), Some("quiet"));
+        assert_eq!(session_state(false, 23_978), None);
+        assert_eq!(session_state(true, 23_978), Some("waits"));
+    }
+
+    /// Moved today names each item once, at its latest move, before it is cut to length.
+    #[test]
+    fn an_item_that_moved_twice_today_shows_its_latest_move() {
+        let moved = |work: &str, at: &str, what: &str| Moved {
+            at: at.parse().unwrap(), work: work.into(), title: work.into(), tone: "stage", what: what.into(), detail: None,
+        };
+        let mut day: Vec<Moved> = (0..MOVED_SHOWN).map(|n| moved("A-1", &format!("2026-12-16T11:{:02}:00Z", n + 10), "CI failed")).collect();
+        day.push(moved("A-1", "2026-12-16T12:00:00Z", "Merged"));
+        day.push(moved("A-2", "2026-12-16T09:00:00Z", "PR opened"));
+        let shown: Vec<(String, String)> = latest_moves(day).into_iter().map(|m| (m.work, m.what)).collect();
+        assert_eq!(shown, [("A-1".to_owned(), "Merged".to_owned()), ("A-2".to_owned(), "PR opened".to_owned())]);
+    }
+
+    /// An edited description is named, never printed in full, and an edit says whether an agent or a person made it.
+    #[test]
+    fn edits_read_in_plain_words() {
+        let change = |field: &str, old: Value, new: Value, actor: &str| HistoryEntry {
+            field: field.into(), old, new, actor: actor.into(), at: "2026-12-16T12:00:00Z".parse().unwrap(),
+        };
+        let body = edit_entry(&change("body_md", json!("## Why\n| a | b |"), json!("## Why not"), "agent:main"), "sam");
+        assert_eq!((body.title.as_str(), body.detail.as_deref()), ("Description edited", Some("By an agent")));
+        let plan = edit_entry(&change("plan", json!("later"), json!("now"), "sam"), "sam");
+        assert_eq!((plan.title.as_str(), plan.detail.as_deref()), ("Plan: Later → Now", Some("By you")));
+        let person = edit_entry(&change("accountable_id", Value::Null, json!("maya"), "maya"), "sam");
+        assert_eq!((person.title.as_str(), person.detail.as_deref()), ("Assignee: none → maya", Some("By maya")));
     }
 
     #[test]
