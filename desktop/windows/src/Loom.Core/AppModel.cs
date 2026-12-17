@@ -52,7 +52,10 @@ public sealed class AppModel
     public IEnumerable<BoardItem> SharedItems => Shared.Select(BoardItem.From);
     public IEnumerable<BoardItem> AgentItems => Agents.Select(BoardItem.From);
     public Space? CurrentSpace => Spaces.FirstOrDefault(s => s.Key == Filter.SpaceKey);
-    public bool IsActing { get; private set; }
+    private readonly HashSet<string> acting = [];
+
+    /// <summary>Whether an action on this ask, item or message is still running. Only that one waits for it.</summary>
+    public bool IsActingOn(string id) => acting.Contains(id);
 
     /// <summary>The loom sequence the app has applied; pages that cache answers reload when it moves.</summary>
     public long Cursor { get; private set; } = -1;
@@ -65,35 +68,44 @@ public sealed class AppModel
 
     private void Notify() => Changed?.Invoke();
 
-    /// <summary>Loads everything, then follows loom's changes until <paramref name="stop"/> is cancelled.</summary>
+    /// <summary>How long after a failed read the app tries again.</summary>
+    private static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(3);
+
+    /// <summary>Loads everything, then follows loom's changes until <paramref name="stop"/> is cancelled. A failed read
+    /// is said and tried again.</summary>
     public async Task WatchAsync(CancellationToken stop)
     {
-        try
+        while (!stop.IsCancellationRequested)
         {
-            Cursor = (await core.PollAsync(-1)).NextSeq;
-            await RefreshAsync();
-            while (!stop.IsCancellationRequested)
+            try
             {
-                await Task.Delay(pollEvery, stop);
-                var previous = Cursor;
-                var refresh = false;
-                ChangePage page;
-                do
+                Cursor = (await core.PollAsync(-1)).NextSeq;
+                await RefreshAsync();
+                while (!stop.IsCancellationRequested)
                 {
-                    page = await core.PollAsync(Cursor);
-                    Cursor = page.NextSeq;
-                    refresh |= page.Changed;
-                } while (page.HasMore);
-                if (refresh || Cursor != previous) await RefreshAsync();
+                    await Task.Delay(pollEvery, stop);
+                    var previous = Cursor;
+                    var refresh = false;
+                    ChangePage page;
+                    do
+                    {
+                        page = await core.PollAsync(Cursor);
+                        Cursor = page.NextSeq;
+                        refresh |= page.Changed;
+                    } while (page.HasMore);
+                    if (refresh || Cursor != previous) await RefreshAsync();
+                }
             }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (LoomException error)
-        {
-            Error = error.Message;
-            Notify();
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (LoomException error)
+            {
+                Error = error.Message;
+                Notify();
+                await Task.Delay(RetryEvery, stop).ContinueWith(_ => { }, TaskScheduler.Default);
+            }
         }
     }
 
@@ -289,8 +301,8 @@ public sealed class AppModel
     /// <summary>Runs a page operation (explain, done, drop, a room reply) and refreshes; true when it went through.</summary>
     public async Task<bool> ActAsync(string operation, object args, string? done = null)
     {
-        if (IsActing) return false;
-        IsActing = true;
+        var on = ActsOn(operation, args);
+        if (!acting.Add(on)) return false;
         Notify();
         try
         {
@@ -305,17 +317,27 @@ public sealed class AppModel
         }
         finally
         {
-            IsActing = false;
+            acting.Remove(on);
             await RefreshAsync();
         }
+    }
+
+    /// <summary>What an action is on: a plan's decision, an item or ask, the message it replies to, or itself.</summary>
+    private static string ActsOn(string operation, object args)
+    {
+        var sent = JsonSerializer.SerializeToElement(args);
+        foreach (var field in new[] { "decision", "id", "reply_to" })
+        {
+            if (sent.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String) return value.GetString()!;
+        }
+        return operation;
     }
 
     /// <summary>Answers a decision. A gate or an owner setting shows Windows Hello with loom's own words first; loom
     /// records the answer only when the owner passes it.</summary>
     public async Task<bool> AnswerAsync(string id, string answer)
     {
-        if (IsActing) return false;
-        IsActing = true;
+        if (!acting.Add(id)) return false;
         Notify();
         try
         {
@@ -329,15 +351,14 @@ public sealed class AppModel
         }
         finally
         {
-            IsActing = false;
+            acting.Remove(id);
             await RefreshAsync();
         }
     }
 
     public async Task<bool> NewItemAsync(string title, string body, string? assignee, string? parent, string horizon)
     {
-        if (IsActing) return false;
-        IsActing = true;
+        if (!acting.Add("shared.create")) return false;
         Notify();
         try
         {
@@ -354,7 +375,7 @@ public sealed class AppModel
         }
         finally
         {
-            IsActing = false;
+            acting.Remove("shared.create");
             Notify();
         }
     }
@@ -377,8 +398,7 @@ public sealed class AppModel
 
     public async Task<string> SetSettingAsync(string key, string value)
     {
-        if (IsActing) return "Loom is busy.";
-        IsActing = true;
+        if (!acting.Add(key)) return "This setting is still being saved.";
         try
         {
             await core.CallAsync("settings.set", new { key, value });
@@ -390,7 +410,7 @@ public sealed class AppModel
         }
         finally
         {
-            IsActing = false;
+            acting.Remove(key);
             Notify();
         }
     }

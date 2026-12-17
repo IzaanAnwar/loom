@@ -92,11 +92,22 @@ public sealed class AgentsPage : Page
                 "quiet" => $"quiet {session.Minutes} min",
                 _ => session.Minutes < 1 ? "working · now" : $"working · {session.Minutes} min",
             };
-            var card = Ui.Card(Ui.Column(4,
+            var content = Ui.Column(4,
                 Ui.Columns("auto, *, auto", Ui.Dot(session.State), Ui.Text(session.Name, 14, FontWeights.SemiBold).Margin(6, 0, 0, 0),
                     Ui.Caption(words, session.State == "working" ? Ui.TextTertiary : Ui.Caution)),
-                Ui.Caption(session.Work?.Title ?? "No item")), 10).Width(230).Id($"session-{session.Id}", $"{session.Name}, {words}");
-            row.Children.Add(card);
+                Ui.Caption(session.Work?.Title ?? "Between items"));
+            var card = Ui.Subtle(content, () =>
+            {
+                if (session.Work is { } work) Shell.Open(new AppModel.Selection.Agent(work.Id));
+                else _ = Message(session);
+            });
+            card.Background = Ui.CardBackground;
+            card.BorderBrush = Ui.CardStroke;
+            card.BorderThickness = new Thickness(1);
+            card.CornerRadius = new CornerRadius(10);
+            card.Padding = new Thickness(10);
+            row.Children.Add(card.Width(230).Id($"session-{session.Id}", $"{session.Name}, {words}")
+                .Tip(session.Work is { } on ? $"Open {on.Id}" : $"Message {session.Name}"));
         }
         return Ui.Scroll(row, horizontal: true).Id("live-sessions");
     }

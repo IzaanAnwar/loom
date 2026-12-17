@@ -336,7 +336,7 @@ public static class AskCard
                 .Tip(gate is null ? $"Same as: loom decide answer {id} {answer}" : $"Asks for Windows Hello. Same as: loom decide answer {id} Approve"));
             actions.Children.Add(Ui.Button("Reject…", () => _ = Reject(shell, id)).Id($"reject-{id}").Tip($"Same as: loom decide answer {id} Reject"));
         }
-        foreach (var button in actions.Children.OfType<Button>()) button.IsEnabled = !model.IsActing;
+        foreach (var button in actions.Children.OfType<Button>()) button.IsEnabled = !model.IsActingOn(id);
 
         var quiet = Ui.Row(4);
         if (card.Field("explain_asked") is null or { ValueKind: JsonValueKind.Null })
