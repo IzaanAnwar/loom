@@ -348,6 +348,8 @@ fn a_brief_says_what_changed_since_the_session_last_looked() {
     assert_eq!(b.messages.len(), 1);
     assert_eq!(b.others.len(), 1, "s2 works in the same repo");
     assert!(b.text.len() < 1536, "under 1.5 KB: {}\n{}", b.text.len(), b.text);
+    // `loom brief` marks read what it showed (`ack_shown`); the brief itself only moves the cursor.
+    env.as_(&session("s1"), |tx, ctx| ops::briefing::ack_shown(tx, ctx, &b, |_| true));
 
     let quiet = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, None, true));
     assert!(quiet.answered.is_empty() && quiet.died.is_empty() && quiet.messages.is_empty(), "seen once");

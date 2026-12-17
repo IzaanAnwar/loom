@@ -2083,10 +2083,20 @@ fn a_question_box_batch_refuses_only_its_bad_question() {
             {"label": "Keep", "description": "the drill runs tonight on the copy from two days ago"}]},
         {"question": third, "header": "Drill", "options": [{"label": "Move"}, {"label": "Keep"}]},
     ]);
-    let out = ask("t3", batch);
+    let out = ask("t3", batch.clone());
     let h = &out["hookSpecificOutput"];
     assert_eq!(h["permissionDecision"], "allow", "{out}");
     let shown: Vec<&str> =
         h["updatedInput"]["questions"].as_array().unwrap().iter().filter_map(|q| q["question"].as_str()).collect();
     assert_eq!(shown, vec![format!("  {third} ").as_str()], "only the first entry, as given: {out}");
+
+    // Review of #8 round 2, S15: answered in loom, the answer is keyed by the question as the call gave it, spacing
+    // and all, since that is the text Claude Code looks it up by.
+    let note = h["additionalContext"].as_str().unwrap();
+    let id: String = note.split("recorded this as ").nth(1).unwrap().chars().take_while(|c| *c == 'D' || *c == '-' || c.is_ascii_digit()).collect();
+    let (code, _, said) = b.json(&["decide", "answer", &id, "Move"], &[]);
+    assert_eq!(code, 0, "{said}");
+    let out = ask("t4", batch);
+    let answers = &out["hookSpecificOutput"]["updatedInput"]["answers"];
+    assert_eq!(answers[format!("  {third} ")], "Move", "keyed as asked: {out}");
 }

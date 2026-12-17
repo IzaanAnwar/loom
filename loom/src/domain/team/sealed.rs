@@ -166,7 +166,8 @@ impl LaptopKey {
     }
 
     /// This laptop's key for the database `db`, from `store` (`App::secret_store`): made there the first time.
-    /// Without a store (a test database) it is in `team.key` next to `db`. Where the store can't be used it is in that
+    /// Without a store (a test database) it is in `team.key` in the vault folder beside `db` (an older build's copy
+    /// beside `db` moves there). Where the store can't be used it is in that
     /// file too, with a warning, unless `mark` says the key is in the store: then the store is needed and this laptop
     /// never makes a second key. A new key is marked under its lock before it is put, and the
     /// mark is read again after the store answered, so a process that waited on the lock while another made the key
@@ -195,6 +196,7 @@ impl LaptopKey {
                 None => system_store::warn_file(&secret),
             }
         }
+        secret.adopt_legacy()?;
         LaptopKey::load_or_create_file(&secret.file)
     }
 
@@ -209,6 +211,7 @@ impl LaptopKey {
     fn load_or_create_file(path: &Path) -> Result<LaptopKey> {
         use std::io::Write;
         let dir = path.parent().unwrap_or(Path::new("."));
+        crate::system_store::private_folder(dir)?;
         for _ in 0..3 {
             match std::fs::metadata(path) {
                 Ok(m) => {
@@ -353,9 +356,12 @@ mod tests {
         let a = LaptopKey::load_or_create(None, &db, &mut Mark::default()).unwrap();
         let b = LaptopKey::load_or_create(None, &db, &mut Mark::default()).unwrap();
         assert_eq!(a.public_hex(), b.public_hex());
-        let mode = std::fs::metadata(dir.join(KEY_FILE)).unwrap().permissions().mode() & 0o777;
+        let file = dir.join("vault").join(KEY_FILE);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        std::fs::set_permissions(dir.join(KEY_FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(std::fs::metadata(dir.join("vault")).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(!dir.join(KEY_FILE).exists(), "nothing beside the database");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(
             LaptopKey::load_or_create(None, &db, &mut Mark::default()).err().is_some_and(|e| e.message.contains("chmod 600")),
             "a readable key is refused"
@@ -382,7 +388,7 @@ mod tests {
         let store = Fake::default();
         let moved = LaptopKey::load_or_create(Some(&store), &db, &mut Mark::default()).unwrap();
         assert_eq!(moved.public_hex(), old.public_hex(), "the file's key moved in");
-        assert!(!dir.join(KEY_FILE).exists(), "the old file is gone");
+        assert!(!dir.join(KEY_FILE).exists() && !dir.join("vault").join(KEY_FILE).exists(), "the old file is gone");
         assert_eq!(LaptopKey::load_or_create(Some(&store), &db, &mut Mark::default()).unwrap().public_hex(), old.public_hex());
 
         let fresh = Fake::default();
@@ -390,7 +396,7 @@ mod tests {
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         let made = LaptopKey::load_or_create(Some(&fresh), &other, &mut Mark::default()).unwrap();
         assert_eq!(LaptopKey::load_or_create(Some(&fresh), &other, &mut Mark::default()).unwrap().public_hex(), made.public_hex());
-        assert!(fresh.only().is_some() && !other.with_file_name(KEY_FILE).exists(), "made in the store only");
+        assert!(fresh.only().is_some() && !other.with_file_name("vault").join(KEY_FILE).exists(), "made in the store only");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -458,7 +464,7 @@ mod tests {
         let mut waited = MarkedWhileWaiting(&store);
         let e = LaptopKey::load_or_create(Some(&store), &db, &mut waited).err().expect("refused");
         assert!(e.message.contains("can't be used now"), "{}", e.message);
-        assert!(!dir.join(KEY_FILE).exists(), "no second key in a file");
+        assert!(!dir.join("vault").join(KEY_FILE).exists(), "no second key in a file");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -469,12 +475,20 @@ mod tests {
         let dir = scratch("file");
         let db = dir.join("loom.db");
         let a = LaptopKey::load_or_create(Some(&Fake::unusable()), &db, &mut Mark::default()).unwrap();
-        assert!(dir.join(KEY_FILE).exists());
+        assert!(dir.join("vault").join(KEY_FILE).exists());
         if cfg!(unix) {
-            assert_eq!(crate::sys::mode(&std::fs::metadata(dir.join(KEY_FILE)).unwrap()), Some(0o600));
+            assert_eq!(crate::sys::mode(&std::fs::metadata(dir.join("vault").join(KEY_FILE)).unwrap()), Some(0o600));
         }
         assert_eq!(LaptopKey::load_or_create(Some(&Fake::unusable()), &db, &mut Mark::default()).unwrap().public_hex(), a.public_hex());
         assert_eq!(LaptopKey::load_or_create(None, &db, &mut Mark::default()).unwrap().public_hex(), a.public_hex());
+
+        // An older build's key beside the database is this laptop's key: it moves into the vault folder.
+        let older = dir.join("older").join("loom.db");
+        std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+        let kept = LaptopKey::generate();
+        std::fs::write(older.with_file_name(KEY_FILE), to_hex(&kept.secret.to_bytes())).unwrap();
+        assert_eq!(LaptopKey::load_or_create(None, &older, &mut Mark::default()).unwrap().public_hex(), kept.public_hex());
+        assert!(!older.with_file_name(KEY_FILE).exists() && older.with_file_name("vault").join(KEY_FILE).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

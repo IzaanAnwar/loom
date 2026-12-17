@@ -632,19 +632,14 @@ pub fn set_away(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Presenc
     Ok(p)
 }
 
-/// The answers to give Claude Code for these decisions, once every one is answered: {question: answer}.
-pub fn answers_for(
-    r: &dyn Reader,
-    questions: &[Question],
-    asked: &[Asked],
-) -> Result<Option<serde_json::Map<String, Value>>> {
-    let mut out = serde_json::Map::new();
-    for (q, a) in questions.iter().zip(asked) {
+/// The answers to give Claude Code for these decisions, once every one is answered: one per question, in order. The
+/// caller keys each by its question as the call gave it, untrimmed (Claude Code matches its own text).
+pub fn answers_for(r: &dyn Reader, questions: &[Question], asked: &[Asked]) -> Result<Option<Vec<String>>> {
+    let mut out = Vec::new();
+    for a in asked.iter().take(questions.len()) {
         let d = need_decision(r, a.decision())?;
         match (&d.state, reask::owner_answer(&d)) {
-            (DecisionState::Answered | DecisionState::Done, Some(ans)) => {
-                out.insert(q.question.clone(), Value::String(ans));
-            }
+            (DecisionState::Answered | DecisionState::Done, Some(ans)) => out.push(ans),
             _ => return Ok(None),
         }
     }

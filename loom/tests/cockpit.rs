@@ -1035,6 +1035,25 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
     }
 }
 
+/// Review of #8 round 2, S16: a pop-up that only adds the follow-up note ("follows D-n") to the question it follows
+/// asks that question again: it is matched to it, never opened as a second decision.
+#[test]
+fn a_pop_up_that_only_adds_the_follow_up_note_is_the_same_question() {
+    let mut env = Env::new("cockpit-follows-note");
+    env.start_session("s1");
+    env.start_session("s2");
+    let opts = ["Clean it", "Leave it"];
+    let q = question("Free disk is 9 GB. Clean the Go cache?", &opts);
+    let Asked::Opened { decision, .. } = ask(&mut env, "s1", &q, "tu-1") else { panic!("opened") };
+    let again = question(&format!("Free disk is 9 GB. Clean the Go cache? (follows {decision})"), &opts);
+    match ask(&mut env, "s2", &again, "tu-2") {
+        Asked::Opened { decision: d, .. } => panic!("{d} opened though it only adds the note to {decision}"),
+        other => assert_eq!(other.decision(), decision, "{other:?}"),
+    }
+    let changed = question(&format!("Free disk is 9 GB. Clean the npm cache too? (follows {decision})"), &opts);
+    assert!(matches!(ask(&mut env, "s2", &changed, "tu-3"), Asked::Opened { .. }), "a changed follow-up is its own");
+}
+
 /// Final review F2: sessions that waited on a decision hear when it is dropped or its answer changes, not only when
 /// it is answered.
 #[test]

@@ -458,8 +458,16 @@ fn item_text(i: &ItemLine) -> String {
 pub struct Parts {
     pub head: String,
     pub mine: String,
-    pub messages: String,
+    /// The messages part line by line, each direct message's row with that message's id, so a reader that cuts the
+    /// text knows which rows it showed whole.
+    pub messages: Vec<(Option<String>, String)>,
     pub rest: String,
+}
+
+impl Parts {
+    pub fn messages_text(&self) -> String {
+        self.messages.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n")
+    }
 }
 
 pub fn parts(b: &Briefing, now: Ts) -> Parts {
@@ -516,11 +524,11 @@ pub fn parts(b: &Briefing, now: Ts) -> Parts {
         b.messages.iter().partition(|m| msg::is_broadcast(m));
     let mut m = Vec::new();
     if !direct.is_empty() {
-        m.push(format!("Messages ({}):", msg::AGENTS_ARE_DATA));
-        m.extend(direct.iter().map(|x| format!("  {}", clip(&msg::listed_line(x), 300))));
+        m.push((None, format!("Messages ({}):", msg::AGENTS_ARE_DATA)));
+        m.extend(direct.iter().map(|x| (Some(x.id.clone()), format!("  {}", clip(&msg::listed_line(x), 300)))));
     }
     if !broadcasts.is_empty() {
-        m.push(format!("{} message(s) to all or to a repo: `loom room read`", broadcasts.len()));
+        m.push((None, format!("{} message(s) to all or to a repo: `loom room read`", broadcasts.len())));
     }
     let mut rest = Vec::new();
     if !b.others.is_empty() {
@@ -538,10 +546,11 @@ pub fn parts(b: &Briefing, now: Ts) -> Parts {
         rest.push("Mistakes that repeat in your repos (`loom mistake classes`):".into());
         rest.extend(b.lessons.iter().map(|l| format!("  {}", clip(l, LINE))));
     }
-    Parts { head: head.join("\n"), mine: t.join("\n"), messages: m.join("\n"), rest: rest.join("\n") }
+    Parts { head: head.join("\n"), mine: t.join("\n"), messages: m, rest: rest.join("\n") }
 }
 
 fn text(b: &Briefing, now: Ts) -> String {
     let p = parts(b, now);
-    [p.head, p.mine, p.messages, p.rest].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+    let messages = p.messages_text();
+    [p.head, p.mine, messages, p.rest].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
 }

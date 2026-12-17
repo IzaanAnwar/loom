@@ -212,6 +212,38 @@ pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
     shell::expand(&line).into_iter().map(|s| s.words).collect()
 }
 
+/// What an environment variable is for one command: as inherited, set to a value, or unset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VarIs {
+    Inherited,
+    Set(String),
+    Unset,
+}
+
+/// `var` as the first simple command of `command` that `pick` takes sees it: its own `NAME=` words (also after
+/// `env`) and `env -u`, else an `export` or `unset` before it in the line, else inherited. None when `pick` takes
+/// none.
+pub fn shell_var_at(command: &[String], var: &str, pick: impl Fn(&[String]) -> bool) -> Option<VarIs> {
+    let mut exported = VarIs::Inherited;
+    for words in shell_simples(command) {
+        let p = shell::prefix(&words);
+        if pick(&words) {
+            let own = p.assigned.iter().rev().find(|(n, _)| *n == var).map(|(_, v)| VarIs::Set(v.unwrap_or("").into()));
+            let own = own.or_else(|| (p.clears_env || p.unset.contains(&var)).then_some(VarIs::Unset));
+            return Some(own.unwrap_or(exported));
+        }
+        let Some((prog, args)) = p.program.split_first() else { continue };
+        for a in args {
+            match (shell::basename(prog), shell::assignment(a)) {
+                ("export", (n, Some(v))) if n == var => exported = VarIs::Set(v.into()),
+                ("unset", (n, None)) if n == var => exported = VarIs::Unset,
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 fn silent() -> Out {
     Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
 }
@@ -311,12 +343,24 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         let named = |t: String| ops::question::named(r, &t);
         let items: Vec<String> = brief.items.iter().map(|i| i.id.clone()).collect();
         let (runs, more) = resumable(r, ctx, sid, &items)?;
+        // Each messages line is named on its own, so every direct message's row keeps its span through to the cap.
+        let (mut messages, mut rows) = (String::new(), Vec::new());
+        for (id, line) in &b.messages {
+            if !messages.is_empty() {
+                messages.push('\n');
+            }
+            let start = messages.len();
+            messages.push_str(&named(line.clone())?);
+            rows.extend(id.clone().map(|id| (id, start..messages.len())));
+        }
         let mut parts = vec![named(b.head)?];
         parts.extend(warning);
         parts.extend(packet);
         parts.push(shown(r, ctx.now, Some(sid))?.text());
         parts.push(named(b.mine)?);
-        parts.push(named(b.messages)?);
+        let at: usize = parts.iter().filter(|p| !p.is_empty()).map(|p| p.len() + 2).sum();
+        let rows: Vec<_> = rows.into_iter().map(|(id, span)| (id, at + span.start..at + span.end)).collect();
+        parts.push(messages);
         if !adopted.adopted.is_empty() {
             parts.push(format!(
                 "{} owner action(s) for sessions that have ended now come to this session.",
@@ -328,12 +372,12 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         parts.push(format!("loom: {}", ops::capacity::compute(r, ctx)?.line));
         parts.push(text::room_join(&ops::room::who(r, ctx, false)?));
         parts.extend(crate::cli::core::plugin::stale_note());
-        Ok(text::capped(&parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"), BRIEF_CAP))
+        let full = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
+        Ok((text::capped(&full, BRIEF_CAP), text::rows_kept(&full, BRIEF_CAP, &rows)))
     })?;
-    // Only the messages whose line survived the cap are read; the rest wait for `loom room read`.
-    app.write(Source::Hook, |tx, ctx| {
-        ops::briefing::ack_shown(tx, ctx, &brief, |m| text.contains(&format!("\n  {} ", m.id)))
-    })?;
+    let (text, kept) = text;
+    // Only the messages whose row survived the cap whole are read; the rest wait for `loom room read`.
+    app.write(Source::Hook, |tx, ctx| ops::briefing::ack_shown(tx, ctx, &brief, |m| kept.contains(&m.id)))?;
     Ok(added_context(input, "SessionStart", text))
 }
 
@@ -890,7 +934,7 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
                 })
                 .collect();
             let mut updated = shown(input);
-            updated["answers"] = Value::Object(answers);
+            updated["answers"] = Value::Object(keyed_as_asked(input, &shown_at, answers));
             return Ok(reply(json!({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "allow",
@@ -918,6 +962,13 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         "updatedInput": shown(input),
         "additionalContext": note,
     }})))
+}
+
+/// The answers keyed by each question exactly as the call gave it, its spacing kept, at its place `at` in the call
+/// (review of #8 round 2, S15): loom compares questions trimmed, but Claude Code finds an answer by its own text.
+fn keyed_as_asked(input: &Input, at: &[usize], answers: Vec<String>) -> serde_json::Map<String, Value> {
+    let raw = |i: usize| input.tool_input.pointer(&format!("/questions/{i}/question")).and_then(Value::as_str);
+    at.iter().zip(answers).filter_map(|(&i, a)| Some((raw(i)?.to_string(), Value::String(a)))).collect()
 }
 
 fn topic_text(work: Option<&str>, headline: &str) -> String {

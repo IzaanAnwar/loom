@@ -402,13 +402,14 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         // CER-584: naming an answered decision while asking something else (other options, or "follow-up to D-n")
         // is the next question, not the same one: it was refused until the asker wrote "distinct from D-n".
         // Review PR #106 r1 A-S8: the same question with the same options stays a re-ask, whatever its title says.
-        let unchanged = same_question(&ask.question, &ask.options, &d.ask, &d.options);
+        // Review of #8 round 2, S16: the follow-up note itself ("follows D-n") is not a change to the question.
+        let unchanged = same_question(&without_follows(&ask.question), &ask.options, &without_follows(&d.ask), &d.options);
         let follows = ask.follows.iter().any(|x| x.eq_ignore_ascii_case(&d.id));
         if (follows && !unchanged) || follow_up(&ask.text, &d.id, d.state == DecisionState::Open, unchanged) {
             continue;
         }
         // CER-851: a true repeat (the same words, or the same item and options) is one whatever it names.
-        let found = if same_question(&ask.question, &ask.options, &d.ask, &d.options) {
+        let found = if unchanged {
             Some((How::Same, 100))
         } else if same_item_and_labels(me, other, &sa, &sb) {
             Some((How::SameItem, 100))
@@ -486,6 +487,39 @@ pub fn distinct_from_text(text: &str) -> Vec<String> {
 /// CER-851: the decisions a question says it follows ("follow-up to D-12", "follows D-12"), as `--follows` says it.
 pub fn follows_text(text: &str) -> Vec<String> {
     ids_after(text, &["follow-up to ", "follow up to ", "follows "])
+}
+
+/// `text`'s words without its follow-up notes ("follows D-12", "follow-up to D-3/D-4", "follows D-1 to D-9"), as
+/// `same_question` compares words: a question that only adds the note asks the same thing.
+fn without_follows(text: &str) -> String {
+    let words: Vec<String> =
+        text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let id_at = |j: usize| words.get(j).is_some_and(|w| w == "d") && words.get(j + 1).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let lead = if words[i] == "follows" {
+            1
+        } else if words.get(i..i + 3).is_some_and(|w| w == ["follow", "up", "to"]) {
+            3
+        } else {
+            0
+        };
+        let mut j = i + lead;
+        while lead > 0 && id_at(j) {
+            j += 2;
+            if words.get(j).is_some_and(|w| w == "to") && id_at(j + 1) {
+                j += 1;
+            }
+        }
+        if j > i + lead {
+            i = j;
+            continue;
+        }
+        out.push(&words[i]);
+        i += 1;
+    }
+    out.join(" ")
 }
 
 /// The longest range "D-a to D-b" is read as: a wider one names its two ends only.

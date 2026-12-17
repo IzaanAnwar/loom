@@ -95,8 +95,8 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
             "Commands may not set, unset or export loom's attribution or location variables or an agent runtime's \
              session markers ({var} here): loom works out who runs each call itself. Run `loom` without it. A loom \
              built from source (not the installed `loom`) may take `LOOM_DB` in a temporary folder, and `LOOM_CONFIG` \
-             and `LOOM_NOW` beside it: `LOOM_DB=/tmp/x/loom.db LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom ...`. `loom \
-             doctor` shows which binary, settings folder and database a session uses."
+             there beside it: `LOOM_DB=/tmp/x/loom.db LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom ...`; \
+             `LOOM_NOW` pins the clock on such a scratch database only. `loom doctor` shows which binary, settings folder and database a session uses."
         ));
     }
     if simples.iter().any(|s| reads_the_keychain_item(&s.words)) {
@@ -267,8 +267,9 @@ fn is_protected(name: &str) -> bool {
 /// leading `NAME=` word, `env NAME=`, `env -u`, `env -i`, export, unset, declare, …), in any command it runs, `bash
 /// -c` scripts included; text inside other words (a commit message, a grep pattern) is not one. `LOOM_DB` set to a
 /// file in a temporary folder is allowed when nothing in the line runs the installed `loom`, and `LOOM_CONFIG` so
-/// too beside such a `LOOM_DB` (a config alone could name the real database). `LOOM_NOW` pins the clock, which
-/// decides whether a grant has expired, so it is set only beside such a `LOOM_DB`: never for the live database.
+/// too beside such a `LOOM_DB` (a config alone could name the real database). `LOOM_NOW` is honoured only on a
+/// scratch database (`clock::for_db`), so the live database's clock never moves whatever a line sets; refusing it in
+/// a line that runs the installed `loom` is only a tripwire that says so early.
 fn loom_env_write(simples: &[Simple], paths: &Paths, cwd: &str) -> Option<String> {
     // HOME and XDG_CONFIG_HOME pick loom's config and database: a line that runs loom or merge-when-green may not
     // change them.
@@ -305,11 +306,11 @@ fn loom_env_write(simples: &[Simple], paths: &Paths, cwd: &str) -> Option<String
             let allowed = match *name {
                 LOOM_DB => scratch(*value),
                 LOOM_CONFIG => scratch(*value) && scratch_db,
-                LOOM_NOW => scratch_db || value.is_none_or(str::is_empty),
                 _ => false,
             };
+            let installed_only = runs_installed && *name == LOOM_NOW;
             let loom_home = runs_loom && matches!(*name, "HOME" | "XDG_CONFIG_HOME");
-            (is_protected(name) || *name == LOOM_NOW || loom_home) && !allowed
+            (is_protected(name) || installed_only || loom_home) && !allowed
         })
         .map(|(name, _)| name.to_string())
 }
@@ -1173,7 +1174,8 @@ mod tests {
         for cmd in [
             "LOOM_BIN=./target/debug/loom bash tests/hooks.test.sh",
             "LOOM_E2E_PORT=7999 node e2e/run.js",
-            "export LOOM_NOW=2026-01-01T00:00:00Z LOOM_DB=/tmp/x/loom.db; ./target/debug/loom status",
+            "export LOOM_NOW=2026-01-01T00:00:00Z; ./target/debug/loom status",
+            "LOOM_NOW=2030-01-01T00:00:00Z cargo run -- grant status",
             "LOOM_DB=/tmp/x/loom.db ./target/debug/loom work new t --repo r --type chore",
             "export LOOM_DB=/tmp/s/loom.db LOOM_CONFIG=/tmp/s/loom.toml; ./loom-dev work list",
             "env LOOM_DB=/tmp/x.db cargo run -- status",
@@ -1194,8 +1196,6 @@ mod tests {
             "LOOM_DB=/tmp/x.db LOOM_CONFIG=/Users/me/.config/loom/loom.toml ./target/debug/loom status",
             "LOOM_NOW=2026-01-01T00:00:00Z loom decide list",
             "export LOOM_NOW=2026-01-01T00:00:00Z; ./target/debug/loom status && loom status",
-            "export LOOM_NOW=2026-01-01T00:00:00Z; ./target/debug/loom status",
-            "LOOM_NOW=2030-01-01T00:00:00Z cargo run -- grant status",
             "LOOM_NOW=2030-01-01T00:00:00Z LOOM_DB=/tmp/x.db loom grant status",
         ] {
             assert!(deny(&c, cmd, &Fixed(None)).is_some(), "{cmd} allowed");
