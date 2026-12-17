@@ -151,7 +151,7 @@ private struct InsightsChart: View {
                 .chartYAxis {
                     AxisMarks { value in
                         AxisGridLine()
-                        AxisValueLabel { if let n = value.as(Double.self) { Text(n, format: .number.notation(.compactName)) } }
+                        AxisValueLabel { if let n = value.as(Double.self) { Text(short(n)) } }
                     }
                 }
                 .frame(height: 170)
@@ -202,7 +202,7 @@ private struct InsightsTeam: View {
                     PageStat(label: "median to release", value: hours(team["assigned_to_released_h"].double))
                         .help("The median time from an item getting an owner to its release")
                     PageStat(label: "waiting on people", value: hours(team["waiting_on_people_h"].double))
-                    PageStat(label: "tokens per merge", value: tokens(team["tokens_per_merge"].double))
+                    PageStat(label: "tokens per merge", value: short(team["tokens_per_merge"].double))
                 }
                 PageHeading(title: "Each member", count: insights["people"].count)
                 if insights["people"].object.isEmpty {
@@ -226,7 +226,7 @@ private struct InsightsTeam: View {
                                 Text(n["reverts"].text).monospacedDigit()
                                 Text(n["mistakes_escaped"].text).monospacedDigit()
                                 Text(n["mistakes_caught"].text).monospacedDigit()
-                                Text(tokens(n["tokens_per_merge"].double))
+                                Text(short(n["tokens_per_merge"].double))
                             }
                         }
                     }
@@ -269,7 +269,7 @@ private struct InsightsTeam: View {
                 if !models.isEmpty {
                     ForEach(Array(models.enumerated()), id: \.offset) { _, row in
                         FactRow(title: row["model"].text) {
-                            Text(tokens(row["tokens"].double)).monospacedDigit()
+                            Text(short(row["tokens"].double)).monospacedDigit()
                             Text(String(format: "$%.2f", row["cost_usd"].double ?? 0)).monospacedDigit()
                         }
                     }
@@ -288,14 +288,6 @@ private struct InsightsTeam: View {
     }
 }
 
-/// Tokens as "12k" or "3.4M".
-private func tokens(_ value: Double?) -> String {
-    guard let value else { return "—" }
-    if value >= 1_000_000 { return String(format: "%.1fM", value / 1_000_000) }
-    if value >= 1000 { return String(format: "%.0fk", value / 1000) }
-    return String(Int(value))
-}
-
 private struct InsightsLocal: View {
     let model: TodayModel
     @State private var window = "90d"
@@ -308,7 +300,7 @@ private struct InsightsLocal: View {
             PageScroll {
                     InsightsChart(title: "Finished", counts: "Items done, released and PRs merged, per week", since: starts.first,
                                   data: ["done", "released", "merged_prs"].flatMap { key in
-                                      weeks.compactMap { week in week["start"].date.map { InsightsPoint(week: $0, series: key.words, value: week[key].double ?? 0) } }
+                                      weeks.compactMap { week in week["start"].date.map { InsightsPoint(week: $0, series: key == "merged_prs" ? "merged PRs" : key.words, value: week[key].double ?? 0) } }
                                   })
                     InsightsChart(title: "Agent runs", counts: "Agent runs, and those that failed, per week", since: starts.first,
                                   data: ["runs", "runs_failed"].flatMap { key in
@@ -345,7 +337,7 @@ private struct InsightsLocal: View {
                     PageHeading(title: "Models", count: value["models"].count)
                     ForEach(Array(value["models"].array.enumerated()), id: \.offset) { _, row in
                         FactRow(title: row["model"].text, subtitle: plural(row["runs"].int ?? 0, "run")) {
-                            Text(tokens(["tokens_in", "tokens_out", "cache_read", "cache_write"].compactMap { row[$0].double }.reduce(0, +))).monospacedDigit()
+                            Text(short(["tokens_in", "tokens_out", "cache_read", "cache_write"].compactMap { row[$0].double }.reduce(0, +))).monospacedDigit()
                         }
                     }
                     PageHeading(title: "Items that used the most", count: value["items"].count)
@@ -354,7 +346,7 @@ private struct InsightsLocal: View {
                             ItemLink(id: row["work_id"].text, title: row["title"].string)
                             Spacer()
                             Text(plural(row["runs"].int ?? 0, "run")).foregroundStyle(.secondary)
-                            Text(tokens(["tokens_in", "tokens_out"].compactMap { row[$0].double }.reduce(0, +))).monospacedDigit()
+                            Text(short(["tokens_in", "tokens_out"].compactMap { row[$0].double }.reduce(0, +))).monospacedDigit()
                         }
                     }
             }
@@ -428,7 +420,7 @@ private struct InsightsKpi: View {
         switch unit {
         case "seconds": return hours(value / 3600)
         case "ratio": return String(format: "%.0f%%", value * 100)
-        case "tokens": return tokens(value)
+        case "tokens": return short(value)
         case "per_week": return String(format: "%.1f / week", value)
         default: return value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
         }

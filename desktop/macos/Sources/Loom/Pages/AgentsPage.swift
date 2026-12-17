@@ -114,7 +114,7 @@ private struct AgentsRunDetail: View {
                     GridRow { Text("Folder").foregroundStyle(.secondary); Text(run["cwd"].text).lineLimit(1).truncationMode(.middle) }
                     GridRow {
                         Text("Tokens").foregroundStyle(.secondary)
-                        Text("\(run["tokens_in"].text) in · \(run["tokens_out"].text) out · \(run["cache_read"].text) cached")
+                        Text("\(short(run["tokens_in"].double)) in · \(short(run["tokens_out"].double)) out · \(short(run["cache_read"].double)) cached")
                     }
                     if let ended = run["end_reason"].string { GridRow { Text("Ended").foregroundStyle(.secondary); Text(ended) } }
                 }
@@ -247,7 +247,7 @@ struct AgentsCoord: View {
                     Text("Held by \(coord["qa"]["session_name"].string ?? "a session") for \(coord["qa"]["pr_label"].string ?? "its work")")
                 }
                 list("Queue", coord["queue"]) { row in
-                    FactRow(title: row["session"].string ?? "A session", subtitle: row["work_id"].string) {
+                    FactRow(title: row["session"].string ?? "A session", subtitle: row["work_id"].string.map(model.named)) {
                         Text("#\(row["position"].text)").monospacedDigit()
                         Ago(value: row["since"])
                     }
@@ -258,7 +258,7 @@ struct AgentsCoord: View {
                     }
                 }
                 list("Overlaps", coord["overlaps"]) { overlap in
-                    FactRow(title: overlap["what"].string ?? overlap["repo"].text, subtitle: overlap["items"].array.compactMap(\.string).joined(separator: ", ")) {
+                    FactRow(title: overlap["what"].string ?? overlap["repo"].text, subtitle: overlap["items"].array.compactMap(\.string).map(model.named).joined(separator: ", ")) {
                         EmptyView()
                     }
                 }
@@ -308,14 +308,14 @@ struct AgentsCapacity: View {
                 }
                 PageHeading(title: "Locks", count: capacity["domains"].count)
                 ForEach(capacity["domains"].array, id: \.["name"]) { domain in
-                    FactRow(title: domain["name"].text, subtitle: domain["lock"].isNull ? "Free" : "Held by process \(domain["lock"]["pid"].text) on \(domain["lock"]["host"].text)") {
+                    FactRow(title: domain["name"].text.sentence, subtitle: domain["lock"].isNull ? "Free" : "Held by process \(domain["lock"]["pid"].text) on \(domain["lock"]["host"].text)") {
                         Text(domain["mode"].text.sentence).foregroundStyle(.secondary)
                         if domain["conflict"].bool { ToneChip("Conflict", tone: .bad) }
                     }
                 }
                 PageHeading(title: "Queued", count: capacity["queued"].count)
                 ForEach(capacity["queued"].array, id: \.self) { row in
-                    FactRow(title: row["session_name"].string ?? row["work_id"].string ?? "A run", subtitle: row["session_name"].isNull ? nil : row["work_id"].string) { Ago(value: row["since"]) }
+                    FactRow(title: row["session_name"].string ?? "A run", subtitle: row["work_id"].string.map(model.named)) { Ago(value: row["since"]) }
                 }
             }
         }

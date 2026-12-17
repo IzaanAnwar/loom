@@ -107,7 +107,7 @@ struct LearningMistakes: View {
                 }
                 HStack(alignment: .top, spacing: 14) {
                     counts("By kind", stats["by_kind"])
-                    counts("By repo", stats["by_repo"])
+                    counts("By repo", stats["by_repo"], areNames: true)
                     counts("Found by", stats["by_detected_by"])
                 }
                 PageHeading(title: "Records", count: page["mistakes"].count)
@@ -153,7 +153,7 @@ struct LearningMistakes: View {
                 ToneChip(state: mistake["outcome"].string)
                 if let repo = mistake["repo"].string { Text(repo).foregroundStyle(.secondary) }
                 Spacer()
-                if let work = mistake["work_id"].string { ItemLink(id: work) }
+                if let work = mistake["work_id"].string { ItemLink(id: work, title: model.agents.first { $0.id == work }?.title) }
                 Ago(value: mistake["at"])
                 Button("Note…") { note = ""; fix = ""; detectedBy = mistake["detected_by"].string ?? ""; noting = mistake }
             }
@@ -167,12 +167,12 @@ struct LearningMistakes: View {
         .pagePanel()
     }
 
-    private func counts(_ title: String, _ rows: JSON) -> some View {
+    private func counts(_ title: String, _ rows: JSON, areNames: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.headline)
             if rows.array.isEmpty { EmptyLine("None.") }
             ForEach(Array(rows.array.prefix(8).enumerated()), id: \.offset) { _, row in
-                HStack { Text(row["key"].text.sentence); Spacer(); Text(row["n"].text).monospacedDigit() }.font(.callout)
+                HStack { Text(areNames ? row["key"].text : row["key"].text.sentence); Spacer(); Text(row["n"].text).monospacedDigit() }.font(.callout)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)

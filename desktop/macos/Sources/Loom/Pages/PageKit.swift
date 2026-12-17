@@ -621,6 +621,17 @@ func plural(_ count: Int, _ noun: String, _ many: String? = nil) -> String {
     "\(count.formatted()) \(count == 1 ? noun : many ?? noun + "s")"
 }
 
+/// A large number in a few characters, "410K" or "2.1M", the same in every region, or a dash for none.
+func short(_ value: Double?) -> String {
+    guard let value else { return "—" }
+    return value.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US")))
+}
+
+extension TodayModel {
+    /// An item by its title and id, or the id alone when it is not among the agent items here.
+    func named(_ id: String) -> String { agents.first { $0.id == id }.map { "\($0.title) · \(id)" } ?? id }
+}
+
 /// How long ago in minutes, as "38 min", "5 h" or "3 days".
 func span(minutes: Int) -> String {
     if minutes < 60 { return "\(minutes) min" }

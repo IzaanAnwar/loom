@@ -338,7 +338,7 @@ private struct RunTreeRow: View {
                 ToneChip(state: run["exec_state"].string)
                 if let model = run["model"].string { Text(model).font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                Text("\(tokens) tokens").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text("\(short((run["tokens_in"].double ?? 0) + (run["tokens_out"].double ?? 0))) tokens").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 Text("seen").font(.caption).foregroundStyle(.secondary)
                 Ago(value: run["last_seen_at"])
             }
@@ -348,11 +348,6 @@ private struct RunTreeRow: View {
             }
         }
         .padding(.leading, CGFloat(depth) * 18)
-    }
-
-    private var tokens: String {
-        let total = (run["tokens_in"].double ?? 0) + (run["tokens_out"].double ?? 0)
-        return total >= 1000 ? String(format: "%.0fk", total / 1000) : String(Int(total))
     }
 }
 
