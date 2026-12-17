@@ -130,13 +130,13 @@ pub struct App {
     pub json: bool,
 }
 
-/// Whether owner proof is on for this database: off only for a test database. Only then may loom keep or read a
-/// GitHub sign-in in the system's store (`gh::host::configure`).
-pub fn proves_owner(db: &mut Db) -> Result<bool> {
-    Ok(db.read(|r| r.meta(crate::owner::META_KEY))?.as_deref() != Some("off"))
-}
-
 impl App {
+    /// Where this database keeps its hub token and team key: the system's store, unless it is a test database
+    /// (`Db::proves_owner`). Decided by the database, never by the process, so the CLI and the desktop agree.
+    pub fn secret_store(&self) -> Result<Option<&'static dyn crate::system_store::Store>> {
+        Ok(crate::system_store::for_db(self.db.proves_owner()?))
+    }
+
     /// CER-784: a key rename that stopped half way is put right on load (`release::reconcile_keys`).
     fn reconcile_release_keys(&mut self) -> Result<()> {
         if self.read(|r, _| r.meta(crate::gh::release::KEYS_MOVING))?.is_some() {
@@ -163,7 +163,7 @@ impl App {
         app.ensure_self()?;
         app.replay_if_pending()?;
         app.reconcile_release_keys()?;
-        let off = !proves_owner(&mut app.db)?;
+        let off = !app.db.proves_owner()?;
         crate::owner::set_mode(if off { crate::owner::Mode::Off } else { crate::owner::Mode::Required });
         crate::gh::host::configure(&app.cfg.gh, !off);
         app.read_as_caller();
@@ -180,7 +180,7 @@ impl App {
         app.ensure_self()?;
         app.replay_if_pending()?;
         app.reconcile_release_keys()?;
-        let proves = proves_owner(&mut app.db)?;
+        let proves = app.db.proves_owner()?;
         // An embedded instance (the desktop) binds GitHub on its own thread only.
         crate::gh::host::configure_thread(&app.cfg.gh, proves);
         app.read_as_caller();

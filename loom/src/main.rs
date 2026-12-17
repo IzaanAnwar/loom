@@ -16,7 +16,7 @@ fn main() -> ExitCode {
             if let Some(h) = hint {
                 eprintln!("\nhint: {h}");
             }
-            if let Some(h) = cli::flag_hint(&args, &e) {
+            if let Some(h) = cli::flag_hint(&args, &e).or_else(|| cli::subcommand_hint(&args, &e)) {
                 eprintln!("hint: {h}");
             }
             return ExitCode::from(if e.use_stderr() { 2 } else { 0 });

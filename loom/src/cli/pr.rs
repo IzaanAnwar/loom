@@ -3,8 +3,9 @@
 use clap::{Subcommand, ValueEnum};
 
 use crate::cli::app::{App, Out};
+use crate::cli::hook;
 use crate::domain::model::PrState;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::gh::SyncedPr;
 use crate::store::PrQuery;
 
@@ -24,7 +25,23 @@ pub enum PrCmd {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Merge a PR once its checks pass on the current base and its gates are clear: runs loom's
+    /// merge-when-green.sh with the PR's repo and number, from any folder. Its flags go after `--`.
+    #[command(after_help = "Examples:
+  loom pr merge app#41
+  loom pr merge acme/acme-app#41 -- --owner-skip-ci
+  loom pr merge https://github.com/acme/acme-app/pull/41 -- --no-ci")]
+    Merge {
+        /// The PR: its URL, owner/name#N, or a [gh.repos] key or repo name with #N.
+        pr: String,
+        /// merge-when-green.sh's flags: --no-ci, --ignore-check NAME, --keep-branch, --owner-skip-ci, an issue URL.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
+
+/// The merge script, built in so `loom pr merge` runs the same one from any folder.
+const MERGE_WHEN_GREEN: &str = include_str!("../../../scripts/merge-when-green.sh");
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum StateFilter {
@@ -36,7 +53,10 @@ pub enum StateFilter {
 }
 
 pub fn run(app: &mut App, cmd: PrCmd) -> Result<Out> {
-    let PrCmd::List { mine, state, repo, limit } = cmd;
+    let (mine, state, repo, limit) = match cmd {
+        PrCmd::List { mine, state, repo, limit } => (mine, state, repo, limit),
+        PrCmd::Merge { pr, args } => return merge(app, &pr, &args),
+    };
     let states = match state {
         None => vec![PrState::Open, PrState::Draft],
         Some(StateFilter::All) => PrState::ALL.to_vec(),
@@ -67,4 +87,36 @@ pub fn run(app: &mut App, cmd: PrCmd) -> Result<Out> {
         .collect::<Vec<_>>()
         .join("\n");
     Out::new(&prs, text)
+}
+
+/// `loom pr merge`: the built-in merge-when-green.sh on `<owner/name> <N>`, its output and exit code passed through.
+/// The script works on github.com, so a GitHub Enterprise host is refused before it runs. A session gets what the hook
+/// gives one that runs the script itself: a refusal of another live session's PR (exit 5, as the script's), and a
+/// warning for each claimed area the merge lands in.
+fn merge(app: &mut App, pr: &str, args: &[String]) -> Result<Out> {
+    let url = app.cfg.gh.pr_url(pr)?;
+    if !url.starts_with("https://github.com/") {
+        return Err(Error::usage(format!("`loom pr merge` merges github.com PRs only; {url} is on another host")));
+    }
+    let (owner, name, n) = crate::gh::parse_pr_url(&url)?;
+    let (refusal, warnings) = app.read(|r, ctx| {
+        let Some(sid) = ctx.session_id.as_deref() else { return Ok((None, Vec::new())) };
+        Ok((hook::merge_refusal(r, ctx, &url, sid)?, hook::merge_warnings(r, ctx, &url, sid)?))
+    })?;
+    if let Some(reason) = refusal {
+        return Err(Error { exit: 5, ..Error::refused(reason) });
+    }
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    let status = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(MERGE_WHEN_GREEN)
+        .arg("merge-when-green.sh")
+        .arg(format!("{owner}/{name}"))
+        .arg(n.to_string())
+        .args(args)
+        .status()
+        .map_err(|e| Error::internal(format!("cannot run bash for merge-when-green.sh: {e}")))?;
+    Ok(Out::silent().exit(status.code().unwrap_or(1)))
 }

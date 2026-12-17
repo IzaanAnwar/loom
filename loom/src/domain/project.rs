@@ -639,8 +639,11 @@ struct Gathered {
     releases: Vec<Event>,
     /// Every release record and amendment: the PRs each release's git range carries.
     release_events: Vec<Event>,
-    /// Releases that passed their prod checks, by id.
+    /// The seq the facts were gathered up to.
+    upto: i64,
+    /// Releases that passed their prod checks, by id: as of `upto`, and as of the event before it.
     verified: BTreeSet<String>,
+    verified_before: BTreeSet<String>,
     prs: Vec<Pr>,
     evidence: Vec<Evidence>,
     children: Vec<Work>,
@@ -677,6 +680,36 @@ pub fn checked_releases(r: &dyn Reader, upto: i64) -> Result<BTreeSet<String>> {
     Ok(crate::gh::release::prod_checked(&tags, &verified))
 }
 
+/// The release records and amendments among `release_events` that name item `id` as of `upto`. CER-587: a release
+/// the item was unlinked from after it claimed it no longer counts for it.
+fn naming(r: &dyn Reader, id: &str, upto: i64, release_events: &[Event]) -> Result<Vec<Event>> {
+    let unlinked: Vec<(String, i64)> = r
+        .events(&EventQuery {
+            kinds: vec![ty::RELEASE_UNLINKED.to_string()],
+            work_id: Some(id.to_string()),
+            before_seq: Some(upto + 1),
+            ..Default::default()
+        })?
+        .into_iter()
+        .filter_map(|e| e.subject.clone().map(|s| (s, e.seq)))
+        .collect();
+    Ok(release_events
+        .iter()
+        .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
+        .filter(|e| !unlinked.iter().any(|(rel, seq)| Some(rel.as_str()) == e.subject.as_deref() && *seq > e.seq))
+        .cloned()
+        .collect())
+}
+
+/// The release records and amendments that name item `id` now, as the stage reads them.
+pub fn releases_naming(r: &dyn Reader, id: &str) -> Result<Vec<Event>> {
+    let all = r.events(&EventQuery {
+        kinds: vec![ty::RELEASE_RECORDED.to_string(), ty::RELEASE_AMENDED.to_string()],
+        ..Default::default()
+    })?;
+    naming(r, id, i64::MAX - 1, &all)
+}
+
 fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Result<Gathered> {
     let work = tx.work(id)?.ok_or_else(|| Error::internal(format!("event for missing work {id}")))?;
     let events = tx.events(&EventQuery {
@@ -690,24 +723,19 @@ fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Re
         before_seq: Some(upto + 1),
         ..Default::default()
     })?;
-    // CER-587: a release the item was unlinked from after it claimed it no longer counts for it.
-    let unlinked: Vec<(String, i64)> = tx
-        .events(&EventQuery {
-            kinds: vec![ty::RELEASE_UNLINKED.to_string()],
-            work_id: Some(id.to_string()),
-            before_seq: Some(upto + 1),
-            ..Default::default()
-        })?
-        .into_iter()
-        .filter_map(|e| e.subject.clone().map(|s| (s, e.seq)))
-        .collect();
-    let releases = release_events
-        .iter()
-        .filter(|e| e.data.get("work_ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|w| w == id)))
-        .filter(|e| !unlinked.iter().any(|(rel, seq)| Some(rel.as_str()) == e.subject.as_deref() && *seq > e.seq))
-        .cloned()
-        .collect();
+    let releases = naming(tx, id, upto, &release_events)?;
     let verified = checked_releases(tx, upto)?;
+    // Only a release event at `upto` itself can change which releases are checked.
+    let at_upto = EventQuery {
+        kinds: [ty::RELEASE_RECORDED, ty::RELEASE_AMENDED, ty::RELEASE_VERIFIED, ty::RELEASE_MERGED]
+            .map(str::to_string)
+            .to_vec(),
+        after_seq: Some(upto - 1),
+        before_seq: Some(upto + 1),
+        ..Default::default()
+    };
+    let verified_before =
+        if tx.events(&at_upto)?.is_empty() { verified.clone() } else { checked_releases(tx, upto - 1)? };
     let mut prs = Vec::new();
     for url in events.iter().filter(|e| e.kind.starts_with("pr.")).filter_map(|e| e.subject.as_deref()) {
         if !prs.iter().any(|p: &Pr| p.url == url)
@@ -722,7 +750,18 @@ fn gather(tx: &dyn Reader, id: &str, upto: i64, upto_ts: crate::clock::Ts) -> Re
         // A replay sees every row: children created after this event don't count yet.
         .filter(|c| c.id != id && c.created_at <= upto_ts)
         .collect();
-    Ok(Gathered { evidence: tx.evidence(id)?, work, events, releases, release_events, verified, prs, children })
+    Ok(Gathered {
+        evidence: tx.evidence(id)?,
+        work,
+        events,
+        releases,
+        release_events,
+        upto,
+        verified,
+        verified_before,
+        prs,
+        children,
+    })
 }
 
 const OPEN_STATES: [&str; 4] = ["backlog", "todo", "in_progress", "in_review"];
@@ -748,7 +787,8 @@ impl Gathered {
             ..Default::default()
         };
         let newest = self.releases.iter().filter(|e| e.seq <= upto && counts(e)).max_by_key(|e| e.seq);
-        f.release_checked = newest.and_then(|e| e.subject.as_deref()).is_some_and(|id| self.verified.contains(id));
+        let verified = if upto < self.upto { &self.verified_before } else { &self.verified };
+        f.release_checked = newest.and_then(|e| e.subject.as_deref()).is_some_and(|id| verified.contains(id));
         let deployed_ids: BTreeSet<&str> = evs
             .iter()
             .filter(|e| e.kind == ty::EVIDENCE_ADDED && data_str(e, "kind") == Some("qa_deploy"))
@@ -788,6 +828,7 @@ impl Gathered {
                                         cfg.deploy.merge_ships(cfg.gh.resolve(&p.repo).map(|(k, _)| k).as_deref())
                                     }),
                                 released: false,
+                                prod_checked: false,
                                 revert: row.and_then(|p| p.title.as_deref()).is_some_and(|t| revert_of(t).is_some()),
                                 reverted: false,
                             });
@@ -840,7 +881,7 @@ impl Gathered {
                     || num.as_ref().is_some_and(|(repo, n)| *repo == row.repo && *n == row.number)
             });
         }
-        self.mark_released(&mut f, upto, &counts);
+        self.mark_released(&mut f, upto, &counts, verified);
         for c in &self.children {
             let stage = match child {
                 Some((id, before)) if id == c.id => before,
@@ -857,7 +898,7 @@ impl Gathered {
     /// A merged PR is released when a release naming the item carries it: listed in that release's git range, or,
     /// for a release recorded before ranges listed PRs, merged (on GitHub, or as loom saw it) before the release. Only
     /// a release whose own record lists PRs is decided by its list; a later amendment's list adds to the fallback.
-    fn mark_released(&self, f: &mut Facts, upto: i64, counts: &dyn Fn(&Event) -> bool) {
+    fn mark_released(&self, f: &mut Facts, upto: i64, counts: &dyn Fn(&Event) -> bool, verified: &BTreeSet<String>) {
         let naming: Vec<&Event> = self.releases.iter().filter(|e| e.seq <= upto && counts(e)).collect();
         if naming.is_empty() {
             return;
@@ -874,12 +915,18 @@ impl Gathered {
         }
         for p in f.prs.iter_mut().filter(|p| p.state == PrState::Merged) {
             let merged_at = self.prs.iter().find(|r| r.url == p.url).and_then(|r| r.merged_at);
-            p.released = naming.iter().any(|e| {
-                let id = e.subject.as_deref().unwrap_or_default();
+            let ids = naming.iter().filter_map(|e| e.subject.as_deref().map(|id| (id, e)));
+            let (mut released, mut checked) = (false, false);
+            for (id, e) in ids {
                 let in_list = listed.get(id).is_some_and(|urls| urls.contains(p.url.as_str()));
                 let before = p.merged_seq.is_some_and(|m| m < e.seq) || merged_at.is_some_and(|m| m < e.ts);
-                in_list || (!decided.contains(id) && before)
-            });
+                released |= in_list || (!decided.contains(id) && before);
+                // CER-742: past QA only by a checked release whose own range lists the PR; a release with no list
+                // may say what shipped, but never exempts a merge from its QA deploy.
+                checked |= in_list && verified.contains(id);
+            }
+            p.released = released;
+            p.prod_checked = checked;
         }
     }
 }
@@ -890,6 +937,15 @@ type Revert = (Option<String>, Option<(String, i64)>);
 /// The title a `Revert "…"` PR reverts.
 pub fn revert_of(title: &str) -> Option<&str> {
     title.strip_prefix("Revert \"").map(|t| t.strip_suffix('"').unwrap_or(t))
+}
+
+/// CER-742: the merged PRs of an item that a release whose prod checks passed lists in its range: past QA, so none of
+/// them waits on a QA deploy.
+pub fn past_qa(r: &dyn Reader, cfg: &Config, work: &Work) -> Result<BTreeSet<String>> {
+    // Its children's stages don't matter here, so none are read in.
+    let g = gather(r, &work.id, i64::MAX - 1, work.created_at)?;
+    let f = g.facts(cfg, i64::MAX - 1, None);
+    Ok(f.prs.into_iter().filter(|p| p.prod_checked).map(|p| p.url).collect())
 }
 
 /// CER-503: the stage an item's own work gives, its children left out: an epic's own PRs as one of its parts.

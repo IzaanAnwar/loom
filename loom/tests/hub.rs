@@ -909,6 +909,64 @@ fn a_refused_fact_is_set_aside_and_the_queue_moves_on() {
     assert!(again.offline.is_none() && again.facts == 0, "the queue moved on: {again:?}");
 }
 
+/// CER-734: a fact the hub set aside goes again with `link retry` once the hub takes it (after a hub fix): it leaves
+/// the set-aside list and lands on the hub. One the hub still refuses stays, with the new reason.
+#[test]
+fn a_set_aside_fact_is_sent_again_once_the_hub_takes_it() {
+    struct Picky<'a> {
+        inner: &'a HttpTransport,
+        refuse: std::cell::Cell<Option<&'static str>>,
+        bad: String,
+    }
+    impl link::HubLink for Picky<'_> {
+        fn outcomes(&self) -> loom::error::Result<Vec<Outcome>> {
+            self.inner.outcomes()
+        }
+        fn push_facts(&self, facts: &[loom::hub::model::Fact]) -> loom::error::Result<()> {
+            match self.refuse.get() {
+                Some(why) if facts.iter().any(|f| f.work_id.as_deref() == Some(self.bad.as_str())) => {
+                    Err(loom::error::Error::usage(why))
+                }
+                _ => self.inner.push_facts(facts),
+            }
+        }
+    }
+    let h = start_hub("hub-retry");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Export", None, Some("acme-ana".into()), now).unwrap();
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    let bad = work(&mut a, "a task the old hub refused", Some("TEAM-1"));
+    let hub = Picky { inner: &to_a, refuse: std::cell::Cell::new(Some("the old hub's bug")), bad: bad.clone() };
+    let p = link::pass(&mut a, &hub, &link::rules::AllowList).unwrap();
+    assert_eq!(p.set_aside.len(), 1, "{p:?}");
+    let on_hub = |h: &Hub| -> Vec<String> { h.db.outcome_items("TEAM-1").unwrap().into_iter().map(|i| i.work_id).collect() };
+    assert!(!on_hub(&h).contains(&bad));
+
+    hub.refuse.set(Some("still refused"));
+    let again = link::retry(&mut a, &hub, &[], &mut || false).unwrap();
+    assert_eq!((again.sent.len(), again.refused.clone()), (0, p.set_aside.clone()));
+    let rows = a.read(|r, _| link::set_aside(r)).unwrap();
+    assert_eq!(rows[0].1["reason"], "still refused", "the hub's new reason is kept");
+
+    hub.refuse.set(None);
+    // The item went private since: it is not sent, and stays set aside.
+    a.cfg.link.private.repos = vec!["acme-app".into()];
+    let private = link::retry(&mut a, &hub, &[], &mut || false).unwrap();
+    assert_eq!((private.sent.len(), private.private.clone()), (0, p.set_aside.clone()));
+    assert!(!on_hub(&h).contains(&bad), "nothing private left the laptop");
+    a.cfg.link.private.repos.clear();
+    let unknown = link::retry(&mut a, &hub, &["F-none".into()], &mut || false).unwrap_err();
+    assert_eq!(unknown.code, loom::error::ErrorCode::NotFound);
+    let fixed = link::retry(&mut a, &hub, &p.set_aside, &mut || false).unwrap();
+    assert_eq!(fixed.sent, p.set_aside);
+    assert!(a.read(|r, _| link::set_aside(r)).unwrap().is_empty(), "off the set-aside list");
+    assert!(on_hub(&h).contains(&bad), "the hub has it now");
+}
+
 /// Round 5: a busy or slow hub (429, 408, 425) is not a refusal. The queue stays, nothing is set aside, the batch
 /// isn't fanned out fact by fact, and Retry-After is honoured.
 #[test]
@@ -1163,6 +1221,41 @@ fn link_passes_take_turns() {
     while link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap().facts > 0 {}
     let ids = |o: &str| -> Vec<String> { h.db.outcome_items(o).unwrap().into_iter().map(|i| i.work_id).collect() };
     assert_eq!((ids("TEAM-1"), ids("TEAM-2"), ids("TEAM-3")), (vec![], vec![], vec![c.clone()]));
+}
+
+/// CER-849: `loom link sync` while another pass holds the link waits for it to end and then runs its own pass, never
+/// reporting the hub out of reach; one that waited too long says another pass still runs.
+#[test]
+fn link_sync_waits_for_a_running_pass() {
+    let h = start_hub("hub-sync-waits");
+    let ana = person(&h, "acme-ana");
+    let now: Ts = T0.parse().unwrap();
+    hub::create_outcome(&*h.db, "TEAM", "acme-lead", "Export", None, Some("acme-ana".into()), now).unwrap();
+    let mut a = laptop(&h.dir, "a");
+    link_to(&mut a, &h, "acme-ana");
+    let to_a = HttpTransport::new(&h.url, &ana);
+    let held = |a: &mut App| {
+        let until = a.clock.now().plus(std::time::Duration::from_secs(300));
+        a.write(Source::Sync, |tx, _| tx.set_meta("link.lease", &format!("another|{until}"))).unwrap();
+    };
+    held(&mut a);
+    let mut other = laptop(&h.dir, "a");
+    let mut looks = 0;
+    let mut wait = || {
+        looks += 1;
+        // The running pass ends.
+        other.write(Source::Sync, |tx, _| tx.delete_meta("link.lease")).unwrap();
+        true
+    };
+    let p = link::pass_in_turn(&mut a, &to_a, &link::rules::AllowList, &mut wait).unwrap();
+    assert_eq!(looks, 1);
+    assert!(p.offline.is_none(), "{p:?}");
+    assert_eq!(p.outcomes, vec!["TEAM-1".to_string()], "the pass itself ran");
+
+    held(&mut a);
+    let err = link::pass_in_turn(&mut a, &to_a, &link::rules::AllowList, &mut || false).unwrap_err();
+    assert_eq!(err.code, loom::error::ErrorCode::Timeout);
+    assert!(err.message.contains("another link pass") && !err.message.contains("out of reach"), "{}", err.message);
 }
 
 /// Round 6: a long Jira sync renews its lease before each Jira call, so no second sync starts behind it; and a sync
@@ -1969,8 +2062,18 @@ fn cer632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_swit
 
 /// A sealed copy made by hand, as a teammate's modified client could: `box_name` inside, `hub_name` on the hub.
 fn hand_sealed(h: &Hub, from: &str, token: &str, to: &str, box_name: &str, hub_name: &str) -> String {
-    use loom::domain::team::sealed::{LaptopKey, Payload, SealedKind};
-    let k = LaptopKey::load_or_create(&h.dir.join(from)).unwrap();
+    use loom::domain::team::sealed::{KeyMark, LaptopKey, Payload, SealedKind};
+    /// A test database keeps its key in a file, so the store's mark is never asked.
+    struct NoMark;
+    impl KeyMark for NoMark {
+        fn is_set(&mut self) -> loom::error::Result<bool> {
+            Ok(false)
+        }
+        fn set(&mut self) -> loom::error::Result<()> {
+            Ok(())
+        }
+    }
+    let k = LaptopKey::load_or_create(None, &h.dir.join(from).join("loom.db"), &mut NoMark).unwrap();
     let dest = h.db.keys_of(to).unwrap().remove(0);
     let p = Payload { kind: SealedKind::File, label: "logs".into(), name: Some(box_name.into()), session: None, bytes: b"x".to_vec() };
     let b = k.seal(&dest.public_key, &p).unwrap();
@@ -2004,13 +2107,57 @@ fn cer632_a_received_file_never_lands_outside_its_folder() {
     let dir = h.dir.join("downloads");
     std::fs::create_dir_all(&dir).unwrap();
     for id in [&up, &abs] {
-        let o = sealed::take(&mut b, Source::Ui, id).unwrap();
-        let path = sealed::save(&o, &dir).unwrap();
+        let w = b.read(|r, _| sealed::find(r, now, id)).unwrap();
+        let (_, path) = sealed::take_into(&mut b, Source::Ui, &w, &dir).unwrap();
         assert_eq!(path.parent(), Some(dir.as_path()), "{}", path.display());
     }
     assert!(!h.dir.join("escaped.txt").exists());
     let err = sealed::take(&mut b, Source::Ui, &swapped).unwrap_err();
     assert!(err.message.contains("doesn't match"), "{}", err.message);
+}
+
+/// A file is checked to be one and to have a place before the hub hands it out, which deletes it there.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_saved_stays_on_the_hub() {
+    use loom::domain::team::sealed::SealedKind;
+    use loom::link::sealed;
+    let h = start_hub("hub-unsaved");
+    let ana_token = person(&h, "acme-ana");
+    let bo_token = person(&h, "acme-bo");
+    let (mut a, to_a) = team_laptop(&h, "ana", "acme-ana", "acme-bo", &ana_token);
+    let (mut b, to_b) = team_laptop(&h, "bo", "acme-bo", "acme-ana", &bo_token);
+    link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+    let f = sealed::send(&mut a, Source::Ui, SealedKind::File, "acme-bo", "run logs", Some("run.log"), b"ok".into()).unwrap();
+    link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
+
+    let config = h.dir.join("bo.toml");
+    let own = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = []").replacen("[self]\nid = \"", "[self]\nid = \"acme-bo\"\n# \"", 1).replacen("id = \"ana\"", "id = \"acme-ana\"", 1);
+    std::fs::write(&config, own).unwrap();
+    let loom = |args: &[&str]| {
+        let mut c = person_cli(&h.dir.join("bo").join("loom.db"), &config);
+        c.args(args).output().unwrap()
+    };
+    let full = h.dir.join("full");
+    std::fs::create_dir_all(&full).unwrap();
+    std::fs::write(full.join("run.log"), "mine").unwrap();
+    for (args, why) in [
+        (vec!["room", "secret", "show", &f.id], "is a file"),
+        (vec!["room", "file", "get", &f.id, "--out", full.to_str().unwrap()], "still waits for you"),
+        (vec!["room", "file", "get", &f.id, "--out", "/no/such/folder"], "still waits for you"),
+    ] {
+        let out = loom(&args);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && err.contains(why), "{args:?}: {err}");
+        assert_eq!(to_b.waiting().unwrap().len(), 1, "{args:?}");
+    }
+    assert_eq!(std::fs::read(full.join("run.log")).unwrap(), b"mine");
+    let free = h.dir.join("free");
+    std::fs::create_dir_all(&free).unwrap();
+    let out = loom(&["room", "file", "get", &f.id, "--out", free.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read(free.join("run.log")).unwrap(), b"ok");
 }
 
 /// Review of #113, M3: a file at the full 10 MB cap crosses the hub.
@@ -2268,4 +2415,153 @@ fn ending_a_card_is_its_peoples_call_and_never_undoes_shipped_or_gated_work() {
     assert_eq!(by.len(), 1);
     assert_eq!(by[0].0, "service:hub", "the hub's act, not the laptop owner's");
     assert!(by[0].1.as_str().unwrap_or_default().contains("by hub-admin"), "{:?}", by[0].1);
+}
+
+/// A pseudo terminal: the side a person types at and reads from, and the side a program gets.
+#[cfg(unix)]
+fn terminal() -> (std::fs::File, std::fs::File) {
+    use std::os::fd::FromRawFd;
+    use std::ptr::null_mut;
+    let (mut person, mut program) = (0, 0);
+    // SAFETY: openpty fills the two descriptors, each then owned by one File; the name and settings may be null.
+    unsafe {
+        assert_eq!(libc::openpty(&mut person, &mut program, null_mut(), null_mut(), null_mut()), 0);
+        libc::fcntl(person, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(program, libc::F_SETFD, libc::FD_CLOEXEC);
+        (std::fs::File::from_raw_fd(person), std::fs::File::from_raw_fd(program))
+    }
+}
+
+/// `loom` on the database `db`, run by a person: nothing of a session around it.
+#[cfg(unix)]
+fn person_cli(db: &std::path::Path, config: &std::path::Path) -> std::process::Command {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_loom"));
+    c.env("LOOM_DB", db).env("LOOM_CONFIG", config).env("LOOM_NOW", T0);
+    for k in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID"] {
+        c.env_remove(k);
+    }
+    c
+}
+
+/// What a program writes to the terminal whose person's side is `person`, as it comes.
+#[cfg(unix)]
+fn watch(person: &std::fs::File) -> std::sync::mpsc::Receiver<String> {
+    use std::io::Read;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut screen = person.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 1024];
+        while let Ok(n @ 1..) = screen.read(&mut chunk) {
+            let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
+        }
+    });
+    rx
+}
+
+/// Waits until `child` asks for the token; what it showed until then.
+#[cfg(unix)]
+fn asked(child: &mut std::process::Child, screen: &std::sync::mpsc::Receiver<String>) -> String {
+    let mut shown = String::new();
+    while !shown.contains("laptop token") {
+        match screen.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(text) => shown.push_str(&text),
+            Err(_) => {
+                let _ = child.kill();
+                panic!("it never asked for the token: {shown}");
+            }
+        }
+    }
+    shown
+}
+
+/// Waits for `child` to end.
+#[cfg(unix)]
+fn ended(child: &mut std::process::Child) -> std::process::ExitStatus {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => return status,
+            None if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                panic!("it did not end");
+            }
+        }
+    }
+}
+
+/// Ctrl-C at the token prompt ends the program and leaves the terminal showing what is typed.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_at_the_token_prompt_brings_the_echo_back() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    let dir = temp_dir("hub-prompt-interrupted");
+    let config = dir.join("loom.toml");
+    std::fs::write(&config, TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = []")).unwrap();
+    let (person, program) = terminal();
+    let echoes = |terminal: &std::fs::File| {
+        // SAFETY: termios is plain data that tcgetattr fills for a descriptor this test owns.
+        unsafe {
+            let mut now: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(terminal.as_raw_fd(), &mut now), 0);
+            now.c_lflag & libc::ECHO != 0
+        }
+    };
+    let mut cmd = person_cli(&dir.join("loom.db"), &config);
+    cmd.args(["link", "join", "http://127.0.0.1:9"]);
+    cmd.stdin(program.try_clone().unwrap()).stdout(program.try_clone().unwrap()).stderr(program.try_clone().unwrap());
+    let mut child = cmd.spawn().unwrap();
+    let screen = watch(&person);
+    asked(&mut child, &screen);
+    assert!(!echoes(&program), "hidden while it asks");
+    // SAFETY: the signal Ctrl-C sends, to a child this test started and has not waited for.
+    assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) }, 0);
+    assert_eq!(ended(&mut child).signal(), Some(libc::SIGINT), "ended by the signal, as any program is");
+    assert!(echoes(&program), "and the terminal shows what is typed again");
+}
+
+/// `link join` run by a person asks for the token, takes one line (no end-of-file key) and never shows it, so the
+/// command the hub's page gives holds no token. Piped, it takes what the pipe holds.
+#[cfg(unix)]
+#[test]
+fn link_join_asks_for_the_token_at_a_terminal_and_takes_it_from_a_pipe() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let h = start_hub("hub-join-prompt");
+    let token = person(&h, "acme-ana");
+    let config = h.dir.join("loom.toml");
+    std::fs::write(&config, TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = []")).unwrap();
+    let join = |name: &str| {
+        let dir = h.dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = person_cli(&dir.join("loom.db"), &config);
+        c.args(["link", "join", &h.url]);
+        c
+    };
+    let linked = |name: &str| {
+        let mut db = Db::open(&h.dir.join(name).join("loom.db")).unwrap();
+        db.read(|r| link::linked(r)).unwrap().map(|l| l.person)
+    };
+
+    let (mut person, program) = terminal();
+    let mut cmd = join("typed");
+    cmd.stdin(program.try_clone().unwrap()).stdout(program.try_clone().unwrap()).stderr(program);
+    let mut child = cmd.spawn().unwrap();
+    drop(cmd);
+    let screen = watch(&person);
+    let mut shown = asked(&mut child, &screen);
+    writeln!(person, "{token}").unwrap();
+    let status = ended(&mut child);
+    while let Ok(text) = screen.recv_timeout(std::time::Duration::from_millis(500)) {
+        shown.push_str(&text);
+    }
+    assert!(status.success(), "{shown}");
+    assert!(!shown.contains(&token), "the token showed on the terminal");
+    assert_eq!(linked("typed").as_deref(), Some("acme-ana"));
+
+    let mut child = join("piped").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{token}").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(linked("piped").as_deref(), Some("acme-ana"));
 }

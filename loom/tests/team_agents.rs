@@ -406,6 +406,18 @@ fn uc9_an_attachment_reaches_a_teammates_session_as_data_and_the_hub_holds_only_
     for bytes in [&raw, &wal] {
         assert!(!String::from_utf8_lossy(bytes).contains("fixture missing"), "the hub holds no plaintext");
     }
+    // Without the laptop's key it stays on the hub: taking it would delete it unread.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let key = h.dir.join("acme-bo").join("team.key");
+        let hub = link::HttpTransport::new(&h.url, &b.token);
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = link::attach::step(&mut b.app, &hub).unwrap_err();
+        assert!(err.message.contains("chmod 600"), "{}", err.message);
+        assert_eq!(hub.waiting().unwrap().len(), 1);
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     assert_eq!(b.pass().attachments, 1);
     assert_eq!(b.pass().attachments, 0, "taken once");
     let umi = b.inbox("b1");

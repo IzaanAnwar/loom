@@ -236,16 +236,47 @@ pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Op
     Ok(Some(if out.is_empty() { "blocked by something not recorded".into() } else { out.join("; ") }))
 }
 
-/// What the item waits on, its own blocker first, then each open part's: `sub-item "X" (CER-13) blocked: …`. The
+/// What the item waits on, its own blocker first, then each open part's: `sub-item "X" (CER-13) blocked: …`, and
+/// `GROUPED` or more parts with the same blocker as one line where the first of them stands (`grouped_waits`). The
 /// item page's Facts, the progress row and `work show` read it, so none says "waits on nothing" beside a blocked part.
 pub fn waits(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Vec<String>> {
     let mut out: Vec<String> = blocked_why(r, cfg, now, w)?.into_iter().collect();
+    let mut parts = Vec::new();
     for k in r.works(&WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })? {
         if let Some(why) = blocked_why(r, cfg, now, &k)? {
-            out.push(part_waits(&k, &why));
+            parts.push((k, why));
         }
     }
+    out.extend(grouped_waits(&parts));
     Ok(out)
+}
+
+/// Parts that wait on the same thing this often are said once.
+const GROUPED: usize = 3;
+/// The ids a grouped line names before "and N more".
+const GROUP_IDS: usize = 5;
+
+/// One line per blocked part, in order, except that `GROUPED` or more with the same blocker are one line where the
+/// first of them stands: `17 sub-items (CER-1, CER-2, … and 12 more) waits on "X" (CER-765), held by Kaze`.
+pub fn grouped_waits(parts: &[(Work, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut said: Vec<&str> = Vec::new();
+    for (k, why) in parts {
+        let same: Vec<&Work> = parts.iter().filter(|(_, w)| w == why).map(|(p, _)| p).collect();
+        if same.len() < GROUPED {
+            out.push(part_waits(k, why));
+        } else if !said.contains(&why.as_str()) {
+            said.push(why);
+            let ids: Vec<&str> = same.iter().take(GROUP_IDS).map(|p| p.id.as_str()).collect();
+            let mut list = ids.join(", ");
+            let more = same.len().saturating_sub(GROUP_IDS);
+            if more > 0 {
+                list.push_str(&format!(" and {more} more"));
+            }
+            out.push(format!("{} sub-items ({list}) {why}", same.len()));
+        }
+    }
+    out
 }
 
 /// A part's blocker as the parent says it: `sub-item "Expose the counter" (CER-13) blocked: …`.

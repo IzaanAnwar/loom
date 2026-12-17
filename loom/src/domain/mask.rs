@@ -230,31 +230,87 @@ const PROSE_SECRET_WORDS: [&str; 9] =
 
 /// What makes `text` look like it carries a credential, if anything: a known token format, a private key, URL
 /// credentials, a JWT, or a secret-named key followed by a value that looks generated (`password: Hunter22`).
-/// Prose about secrets ("the token is in the Keychain") passes.
+/// Prose about secrets ("the token is in the Keychain") passes, and so do a workflow expression (`secrets.NPM_TOKEN`)
+/// and, beside a login word or arrow, a version ref (`checkout@v3 -> checkout@v4`).
 pub fn credential_in(text: &str) -> Option<&'static str> {
+    credential_found(text).map(|f| f.what)
+}
+
+/// What `credential_found` matched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub what: &'static str,
+    /// How long the matched value is; nothing of the value itself.
+    pub chars: usize,
+    /// The shape alone proves a secret (a known token format, a private key, a password in a URL, a JWT, a bearer
+    /// token); otherwise it is read from the words around a value, which a person may overrule.
+    pub certain: bool,
+}
+
+impl Found {
+    fn certain(what: &'static str, word: &str) -> Found {
+        Found { what, chars: word.chars().count(), certain: true }
+    }
+
+    fn guess(what: &'static str, word: &str) -> Found {
+        Found { what, chars: word.chars().count(), certain: false }
+    }
+}
+
+/// What a word's shape alone proves it is: a known token format, an AWS key id, a password in a URL or a JWT, found
+/// anywhere in the word (an assignment's value, a URL's query, a quoted string).
+fn certain_shape(w: &str) -> Option<&'static str> {
+    if TOKEN_PREFIXES.iter().any(|p| w.find(p).is_some_and(|at| token_run(&w[at + p.len()..]) >= 10))
+        || w.find("AKIA").is_some_and(|at| {
+            let id = &w[at + 4..];
+            id.as_bytes().get(..16).is_some_and(|bytes| bytes.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        })
+    {
+        return Some("an access token");
+    }
+    if mask_url_credentials(w) != w {
+        return Some("a password in a URL");
+    }
+    jwt_in(w).then_some("a JWT")
+}
+
+/// A JWT anywhere in a word, where `eyJ` starts the word or follows a character that is no letter or digit, or an
+/// escape of one (`%3D`, `\u0022`): three base64url parts, the first two starting `eyJ`, 40 characters or more.
+fn jwt_in(w: &str) -> bool {
+    let b = w.as_bytes();
+    let hex = |s: &[u8]| s.iter().all(u8::is_ascii_hexdigit);
+    w.match_indices("eyJ").any(|(at, _)| {
+        let free = at == 0
+            || !b[at - 1].is_ascii_alphanumeric()
+            || (at >= 3 && b[at - 3] == b'%' && hex(&b[at - 2..at]))
+            || (at >= 6 && &b[at - 6..at - 4] == b"\\u" && hex(&b[at - 4..at]));
+        let run: &str = w[at..].split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))).next().unwrap_or("");
+        let parts: Vec<&str> = run.split('.').collect();
+        // A JWT's header and payload are both JSON objects, so both start `eyJ`.
+        free && parts.len() == 3 && parts[1].starts_with("eyJ") && run.len() >= 40
+    })
+}
+
+/// `credential_in`, with what matched.
+pub fn credential_found(text: &str) -> Option<Found> {
     if text.contains("PRIVATE KEY-----") {
-        return Some("a private key");
+        return Some(Found::certain("a private key", "-----BEGIN PRIVATE KEY-----"));
     }
     let words: Vec<&str> = text.split_whitespace().collect();
     for (i, raw) in words.iter().enumerate() {
         let w = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
-        if TOKEN_PREFIXES.iter().any(|p| w.find(p).is_some_and(|at| token_run(&w[at + p.len()..]) >= 10))
-            || w.find("AKIA").is_some_and(|at| {
-                let id = &w[at + 4..];
-                id.as_bytes().get(..16).is_some_and(|bytes| bytes.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
-            })
+        if let Some(what) = certain_shape(w) {
+            return Some(Found::certain(what, w));
+        }
+        if raw.eq_ignore_ascii_case("bearer")
+            && let Some(v) = words.get(i + 1).filter(|v| generated(v))
         {
-            return Some("an access token");
+            return Some(Found::certain("a bearer token", v));
         }
-        if mask_url_credentials(w) != w {
-            return Some("a password in a URL");
-        }
-        if w.starts_with("eyJ") && w.matches('.').count() == 2 && w.len() >= 40 {
-            return Some("a JWT");
-        }
-        if raw.eq_ignore_ascii_case("bearer") && words.get(i + 1).is_some_and(|v| generated(v)) {
-            return Some("a bearer token");
-        }
+    }
+    // Only once no word is a secret by its shape: a guess must never hide a certain match after it.
+    for (i, raw) in words.iter().enumerate() {
+        let w = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
         let lower = w.to_ascii_lowercase();
         let value = if let Some((key, value)) = w.split_once(['=', ':']) {
             prose_secret(key)
@@ -272,12 +328,48 @@ pub fn credential_in(text: &str) -> Option<&'static str> {
         let key = w.split_once(['=', ':']).map(|(k, _)| k).unwrap_or(w);
         let short = SHORT_SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str());
         // `PASS: <path>` is a test verdict; a short key needs a password-looking value and not upper case.
-        let looks = |v: &str| if short { key != key.to_ascii_uppercase() && pair_secret(v) } else { generated(v) };
-        if value.is_some_and(looks) {
-            return Some("a secret-named value");
+        // In a secret's own field a reference also names its secret the way references do: in capitals, or in
+        // lower-case words with no digits (`secrets.NPM_TOKEN`, `steps.auth.outputs.token`).
+        let named = |v: &str| {
+            expression(v)
+                && v.rsplit('.').next().is_some_and(|n| {
+                    n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                        || n.chars().all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '-'))
+                })
+        };
+        let looks = |v: &str| {
+            !named(v) && if short { key != key.to_ascii_uppercase() && pair_secret(v) } else { generated(v) }
+        };
+        if let Some(v) = value.filter(|v| looks(v)) {
+            return Some(Found::guess("a secret-named value", v));
         }
     }
     text.lines().find_map(credential_pair).or_else(|| stacked_login(text))
+}
+
+/// A value written as a reference no secret can be mistaken for: a workflow expression, `secrets.NAME`,
+/// `vars.NAME`, `env.NAME`, `inputs.NAME` or `steps.ID.outputs.NAME` (names of letters, digits, `_` and `-`), whole.
+/// A bare name or version in a secret's field stays under the usual checks.
+fn expression(v: &str) -> bool {
+    let v = v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
+    let Some((scope, path)) = v.split_once('.') else { return false };
+    let name = |n: &str| {
+        n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    };
+    ["secrets", "vars", "env", "inputs", "steps"].contains(&scope) && path.split('.').all(name)
+}
+
+/// `name@version` with a lower-case name (a package, an action, `owner/action`): the version a `v` and a number
+/// (`v4`, `v4.2.1`), a dotted number (`18.3.1`) or a commit (7 to 40 hex digits). `Summer@2024` is no ref.
+fn version_ref(v: &str) -> bool {
+    let Some((name, version)) = v.rsplit_once('@') else { return false };
+    let named = !name.is_empty()
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_./".contains(c));
+    let number = |s: &str| !s.is_empty() && s.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    let commit = (7..=40).contains(&version.len()) && version.chars().all(|c| c.is_ascii_hexdigit());
+    named && (version.strip_prefix('v').is_some_and(number) || (version.contains('.') && number(version)) || commit)
 }
 
 const PAIR_ARROWS: [&str; 3] = ["->", "→", "/"];
@@ -285,18 +377,21 @@ const PAIR_WORDS: [&str; 6] = ["login", "creds", "credentials", "user", "usernam
 
 /// A login pasted as a pair: `<name> -> <value>`, `<name> / <value>`, or a login word followed later on the
 /// line by a value. The value must look like a password (`pair_secret`), so `main -> release` passes.
-fn credential_pair(line: &str) -> Option<&'static str> {
+fn credential_pair(line: &str) -> Option<Found> {
     let words: Vec<&str> = line.split_whitespace().collect();
     for (i, w) in words.iter().enumerate() {
-        if i > 0 && PAIR_ARROWS.contains(w) && words.get(i + 1).is_some_and(|v| pair_secret(v)) {
-            return Some("a login and password");
+        if i > 0
+            && PAIR_ARROWS.contains(w)
+            && let Some(v) = words.get(i + 1).filter(|v| loose_secret(v))
+        {
+            return Some(Found::guess("a login and password", v));
         }
     }
     let login = words.iter().position(|w| {
         let w = w.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
         PAIR_WORDS.contains(&w.as_str())
     })?;
-    words[login + 1..].iter().any(|v| pair_secret(v)).then_some("a login and password")
+    words[login + 1..].iter().find(|v| loose_secret(v)).map(|v| Found::guess("a login and password", v))
 }
 
 /// `text` with each line that carries a credential replaced by `[withheld: looks like …]`: what `credential_in`
@@ -307,7 +402,7 @@ pub fn withhold_lines(text: &str) -> String {
     for (i, line) in lines.iter().enumerate() {
         let stacked = || {
             let t = line.trim();
-            !t.is_empty() && !t.contains(char::is_whitespace) && pair_secret(t) && {
+            !t.is_empty() && !t.contains(char::is_whitespace) && loose_secret(t) && {
                 let above = lines[..i].iter().rev().filter(|l| !l.trim().is_empty()).take(3).copied();
                 let window: Vec<&str> = above.collect::<Vec<_>>().into_iter().rev().chain([*line]).collect();
                 stacked_login(&window.join("\n")).is_some()
@@ -324,10 +419,10 @@ pub fn withhold_lines(text: &str) -> String {
 
 /// A password alone on its line under a login: one of the 3 lines above is a single word (the user name) or
 /// names a login or a secret.
-fn stacked_login(text: &str) -> Option<&'static str> {
+fn stacked_login(text: &str) -> Option<Found> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines.iter().enumerate().find_map(|(i, line)| {
-        let alone = !line.contains(char::is_whitespace) && pair_secret(line);
+        let alone = !line.contains(char::is_whitespace) && loose_secret(line);
         let under_login = lines[i.saturating_sub(3)..i].iter().any(|above| {
             !above.contains(char::is_whitespace)
                 || above.split_whitespace().any(|w| {
@@ -335,7 +430,7 @@ fn stacked_login(text: &str) -> Option<&'static str> {
                     PAIR_WORDS.contains(&w.as_str()) || prose_secret(&w)
                 })
         });
-        (alone && under_login).then_some("a login and password")
+        (alone && under_login).then(|| Found::guess("a login and password", line))
     })
 }
 
@@ -353,7 +448,7 @@ fn price(v: &str) -> bool {
 /// a price or a `repo#123` ref.
 fn pair_secret(v: &str) -> bool {
     let v = v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | ':' | '.' | '(' | ')' | '*' | '_'));
-    if !generated(v) || v.contains('/') || v.contains("${") || v.contains("$(") || price(v) {
+    if !generated(v) || v.contains('/') || v.contains("${") || v.contains("$(") || price(v) || expression(v) {
         return false;
     }
     if v.split_once('@').is_some_and(|(user, host)| !user.is_empty() && host.contains('.')) {
@@ -364,6 +459,13 @@ fn pair_secret(v: &str) -> bool {
     }
     let inner: Vec<char> = v.chars().collect();
     inner[1..inner.len() - 1].iter().any(|c| "!@#$%^&*".contains(*c))
+}
+
+/// `pair_secret` for a word found beside a login word or an arrow, not in a secret's own field: a version ref there
+/// (`checkout@v3 -> checkout@v4`) is no password.
+fn loose_secret(v: &str) -> bool {
+    let bare = v.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | ':' | '.' | '(' | ')' | '*' | '_'));
+    pair_secret(v) && !version_ref(bare)
 }
 
 /// Short names a password goes by, matched whole (`pass` inside "bypass" or "passed" is not one).
@@ -411,7 +513,7 @@ pub fn for_export(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{credential_in, mask_command, withhold_lines};
+    use super::{credential_found, credential_in, mask_command, withhold_lines};
 
     #[test]
     fn masks() {
@@ -522,5 +624,86 @@ mod tests {
              [withheld: looks like a login and password]"
         );
         assert_eq!(withhold_lines("plain\ntext"), "plain\ntext");
+    }
+
+    /// CER-847: references to a secret are no secret: version refs, variables' names, workflow expressions.
+    #[test]
+    fn version_refs_and_names_of_secrets_pass() {
+        for text in [
+            "the Actions outage: checkout@v3 -> checkout@v4 and setup-node@v4.1.0 for the admin user",
+            "bumped actions/checkout@v3 / actions/checkout@v4",
+            "Pinned:\ncache@v4",
+            "the API key is GEMINI_API_KEY in the vault",
+            "token: secrets.NPM_TOKEN and secret: ${{ secrets.GH_PAT }}",
+            "the login user uses react@18.3.1 and tool@1a2b3c4",
+            "password: steps.auth.outputs.token",
+            "token: steps.app-token.outputs.token",
+            "api_key: inputs.api-key",
+            "NPM_TOKEN: secrets.npm_token",
+            "see docs.eyJxxxxxxxxxxxxxxxxxxxxxxxxxxx.example.com",
+            "https://example.com/a-eyJabcdefghijklmnopqrstuvwxyzabcdefgh.png.v2",
+        ] {
+            assert_eq!(credential_found(text), None, "{text}");
+        }
+    }
+
+    /// CER-847: a value in a secret's own field that only looks like a name or a version may be a literal password:
+    /// it stays a guess for every caller (hub ingress, transcript export), never exempt.
+    #[test]
+    fn a_name_or_version_in_a_secrets_field_is_still_a_guess() {
+        for text in [
+            "api_key=OPENAI_API_KEY",
+            "password: SUPER_SECRET_2",
+            "password=tool@v4.2.1",
+            "pwd: toolkit@v4",
+            "pw=reactdom@v18",
+            "token: secrets.NPM_TOKEN!x",
+            "password: env.Pr0d-Passw0rd",
+            "password: secrets.Hunter2x",
+            "password: vars.Pr0dPass",
+            "password: secrets.hunter2x",
+        ] {
+            let f = credential_found(text).unwrap_or_else(|| panic!("{text}"));
+            assert!(!f.certain, "{text}: {f:?}");
+        }
+    }
+
+    /// CER-847: real secrets are still found, with the words around them; a match names its kind and length only,
+    /// and says whether its shape alone proves it.
+    #[test]
+    fn real_secrets_are_still_found_and_never_repeated() {
+        let token = format!("ghp_{}", "A1b2C3d4e5".repeat(4));
+        let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{}.sig", "eyJzdWIiOiIxIn0".repeat(2));
+        let certain = [
+            format!("here: {token}"),
+            "db at postgres://app:pa55word@db.internal/app".to_string(),
+            jwt.clone(),
+            format!("SESSION_TOKEN={jwt}"),
+            format!("SESSION_TOKEN=\"{jwt}\""),
+            format!("callback https://app.example.com/cb?access_token={jwt}&x=1"),
+            format!("TOKEN=\\\"{jwt}\\\""),
+            format!("token='{jwt}'"),
+            format!("next=%2Fcb%3Faccess_token%3D{jwt}"),
+            format!("\\u0022{jwt}\\u0022"),
+            format!("the token is {jwt}"),
+            "Authorization: Bearer abcDEF123456789".to_string(),
+        ];
+        for text in &certain {
+            let f = credential_found(text).unwrap_or_else(|| panic!("{text}"));
+            assert!(f.certain, "{text}: {f:?}");
+        }
+        let behind_a_guess = format!("the token is {token}");
+        assert!(credential_found(&behind_a_guess).unwrap().certain, "a guess never hides a token after it");
+        let guessed = [
+            ("password: Hunter22!", "Hunter22!"),
+            ("login admin -> S3cr3t!x", "S3cr3t!x"),
+            ("creds: deploy / Winter@2024", "Winter@2024"),
+            ("api_key=sk-AbC123xyz789QwE", "sk-AbC123xyz789QwE"),
+            ("the token is a8F3kL9qZ2", "a8F3kL9qZ2"),
+        ];
+        for (text, word) in guessed {
+            let f = credential_found(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!((f.certain, f.chars), (false, word.chars().count()), "{text}: {f:?}");
+        }
     }
 }

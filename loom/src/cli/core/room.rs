@@ -20,6 +20,7 @@ pub enum RoomCmd {
     /// Who is here: busy, idle or quiet, the item each works on, what it is doing in plain words, what it waits on
     /// and owes. Sessions quiet for over a day are listed in one line each with their unread count and who closes
     /// them; --all shows them in full.
+    #[command(alias = "list")]
     Who {
         #[arg(long)]
         all: bool,
@@ -51,11 +52,22 @@ pub enum RoomCmd {
         attach: Option<std::path::PathBuf>,
     },
     /// Ask a member something that needs a reply; --wait blocks until it arrives.
+    #[command(after_help = "Examples:
+  loom room ask --to Kaze \"Is CER-12 still yours? I would take its PR review.\"
+  loom room ask --to Kaze --work CER-12 --wait 10m \"Which branch has the fix?\"
+  loom room ask \"Done with the tests; shall I push?\"   (a subagent: reaches its parent)
+  loom room reply --to M-41 \"yes, push\"   (the answer side)")]
     Ask {
         /// As for `say`; a subagent without it asks its parent session.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "about")]
         to: Option<String>,
+        /// Ask whoever knows about this item or decision (CER-n, D-n): the live session that holds it, else the last
+        /// session that wrote its handoff, else the owner.
+        #[arg(long)]
+        about: Option<String>,
+        /// The question, in plain words.
         text: Option<String>,
+        /// The work item it is about (its thread).
         #[arg(long)]
         work: Option<String>,
         /// Confirm that a local message matched a credential heuristic by mistake.
@@ -132,10 +144,12 @@ pub enum RoomCmd {
     },
     /// Unread messages in full, marked seen; with ids, those (read or not). With none unread, the ones the hooks
     /// already showed you in the last 30 minutes.
+    #[command(aliases = ["log", "tail"])]
     Read { ids: Vec<String> },
     /// One message with its receipts (delivered, seen) and replies.
     Show { id: String },
     /// Every message about a work item, with its pins and artefacts.
+    #[command(alias = "history")]
     Thread { work: String },
     /// Search every message (all of history), pin and artefact for some text.
     Search {
@@ -295,26 +309,11 @@ fn waiting_text(app: &mut App) -> Result<Out> {
     Out::new(&list, text)
 }
 
-/// The value on stdin; typed at a terminal, one line with echo off so it stays out of the scrollback.
-fn read_secret() -> Result<String> {
-    use std::io::{IsTerminal, Read};
-    let stdin = std::io::stdin();
-    if !stdin.is_terminal() {
-        let mut value = String::new();
-        stdin.lock().read_to_string(&mut value)?;
-        return Ok(value.trim_end_matches(['\n', '\r']).to_string());
-    }
-    eprint!("The value (not shown, Enter ends it): ");
-    let read = crate::sys::read_hidden_line();
-    eprintln!();
-    Ok(read?.trim_end_matches(['\n', '\r']).to_string())
-}
-
 fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
     use crate::domain::team::sealed::SealedKind;
     match cmd {
         SecretCmd::Send { to, label } => {
-            let value = read_secret()?;
+            let value = crate::sys::read_secret("The value")?;
             let s = crate::link::sealed::send(app, Source::Cli, SealedKind::Secret, &to, &label, None, value.into_bytes())?;
             let line = format!(
                 "{}: \"{}\" sent to {}, end-to-end encrypted to {} laptop(s); it waits 24h for them",
@@ -324,10 +323,11 @@ fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
         }
         SecretCmd::List => waiting_text(app),
         SecretCmd::Show { id } => {
-            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
-            if o.waiting.kind != SealedKind::Secret {
+            let now = app.clock.now();
+            if app.read(|r, _| crate::link::sealed::find(r, now, &id))?.kind != SealedKind::Secret {
                 return Err(Error::usage(format!("{id} is a file: `loom room file get {id}`")));
             }
+            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
             let value = String::from_utf8_lossy(&o.bytes).to_string();
             let text = format!(
                 "\"{}\" from {} (shown once; the hub no longer has it):\n{value}",
@@ -363,21 +363,11 @@ fn sealed_file(app: &mut App, cmd: FileCmd) -> Result<Out> {
                 None => std::env::current_dir()?,
             };
             let now = app.clock.now();
-            let w = app
-                .read(|r, _| crate::link::sealed::waiting(r, now))?
-                .into_iter()
-                .find(|w| w.id == id.trim())
-                .ok_or_else(|| Error::not_found("file waiting for you", &id))?;
+            let w = app.read(|r, _| crate::link::sealed::find(r, now, &id))?;
             if w.kind != SealedKind::File {
                 return Err(Error::usage(format!("{id} is a secret: `loom room secret show {id}`")));
             }
-            // Checked before the hub hands it out: a file that can't be saved here would be lost.
-            let name = w.name.clone().unwrap_or_else(|| format!("{}.bin", w.id));
-            if dir.join(&name).exists() || !dir.is_dir() {
-                return Err(Error::usage(format!("{} exists or {} is no folder: pick another --out", name, dir.display())));
-            }
-            let o = crate::link::sealed::take(app, Source::Cli, &id)?;
-            let path = crate::link::sealed::save(&o, &dir)?;
+            let (o, path) = crate::link::sealed::take_into(app, Source::Cli, &w, &dir)?;
             let line = format!("\"{}\" from {} saved to {} (the hub no longer has it)", o.waiting.label, o.waiting.from, path.display());
             Out::new(&json!({"id": o.waiting.id, "path": path, "from": o.waiting.from}), line)
         }
@@ -914,17 +904,25 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 None => Out::new(&s, line),
             }
         }
-        RoomCmd::Ask { to, text, work, by: deadline, wait: wait_arg, timeout, covered_by, confirm_public: confirmed } => {
+        RoomCmd::Ask { to, about, text, work, by: deadline, wait: wait_arg, timeout, covered_by, confirm_public: confirmed } => {
             confirm_public(app, confirmed)?;
             let (text, block, timeout) = ask_wait(text, wait_arg, &timeout)?;
-            let s = app.write(Source::Cli, |tx, ctx| {
+            let (s, routed) = app.write(Source::Cli, |tx, ctx| {
                 let by = by(deadline.as_deref(), ctx.now)?;
+                let routed = about.as_deref().map(|id| msg::about(&*tx, ctx, id)).transpose()?;
+                let to = routed.as_ref().map(|a| a.to.clone()).or(to);
+                let work = work.or_else(|| about.as_ref().filter(|id| !id.to_uppercase().starts_with("D-")).cloned());
                 let p = Post { kind: Kind::Request, to, text, work, by, covered_by, confirm_public: confirmed, ..Default::default() };
-                msg::post(tx, ctx, &p)
+                Ok((msg::post(tx, ctx, &p)?, routed))
             })?;
             sync_send(app, &s);
+            let via = routed.as_ref().map(|a| {
+                let handoff = a.handoff.as_deref().map(|h| format!("\nits handoff: {h}")).unwrap_or_default();
+                format!(" (to {}: {}){handoff}", a.to, a.why)
+            });
+            let via = via.unwrap_or_default();
             if !block {
-                let line = format!("{}; `loom room wait {}` blocks for the reply", sent_line(&s), s.id);
+                let line = format!("{}{via}; `loom room wait {}` blocks for the reply", sent_line(&s), s.id);
                 return Out::new(&s, line);
             }
             let reply = wait(app, &s.id, timeout)?;

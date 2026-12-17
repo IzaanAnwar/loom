@@ -389,6 +389,140 @@ fn credentials_are_refused_and_the_owner_is_asked_to_paste_them() {
     assert_eq!(bad.unwrap_err().exit, 2, "the name of a secret, never its value");
 }
 
+/// CER-848: `room who` and an item's card follow handoffs and completion: once the receiver accepts, the item is on
+/// the receiver, not on the sender whose own run still names it, and a finished item is on nobody.
+#[test]
+fn who_and_the_items_owner_follow_a_handoff_and_drop_finished_items() {
+    let mut env = two_sessions("room-who-handoff");
+    let w = env.work("handed over");
+    let run = env.start_session("s1");
+    env.as_(&session("s1"), |tx, ctx| ops::run::bind(tx, ctx, &run.id, &w, None, Some(RunKind::Session)));
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    let on = |env: &mut Env, handle: &str| {
+        let who = read(env, |r, ctx| room::who(r, ctx, false));
+        who.members.iter().find(|m| m.handle == handle).unwrap().work.clone()
+    };
+    let working = |env: &mut Env, id: &str| read(env, |r, ctx| ops::owner_room::status_of(r, ctx, id)).working;
+    assert_eq!(on(&mut env, "acme-12"), vec![w.clone()]);
+    assert_eq!(working(&mut env, &w), vec!["acme-12".to_string()]);
+
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("acme-a0".into()),
+        text: "yours from here".into(),
+        work: Some(w.clone()),
+        ..Default::default()
+    };
+    let id = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &p)).id;
+    env.as_(&session("s2"), |tx, ctx| room::ack(tx, ctx, &id, None));
+    assert!(on(&mut env, "acme-12").is_empty(), "the sender's run still names it, but the item moved");
+    assert_eq!(on(&mut env, "acme-a0"), vec![w.clone()]);
+    assert_eq!(working(&mut env, &w), vec!["acme-a0".to_string()]);
+
+    let req = loom::domain::input::MoveRequest { to: WorkState::Done, reason: Some("shipped".into()), accept: true };
+    env.as_(&human(), |tx, ctx| ops::work::move_with(tx, ctx, &w, &req));
+    assert!(on(&mut env, "acme-a0").is_empty(), "a finished item drops off");
+    assert!(on(&mut env, "acme-12").is_empty());
+    env.as_(&session("s2"), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Work, &w));
+    assert!(working(&mut env, &w).is_empty(), "the sender's run doesn't come back on a finished item's card");
+}
+
+/// A PR held through its branch by a third live session stays with it when a handoff names the PR: the claim on the
+/// branch counts as the PR's, as everywhere else.
+#[test]
+fn a_handoff_leaves_a_pr_another_session_holds_through_its_branch() {
+    let mut env = two_sessions("room-handoff-branch");
+    env.start_session("s3");
+    let w = env.work("handed over");
+    let url = "https://github.com/acme/acme-app/pull/9".to_string();
+    let now = env.now();
+    let pr = Pr {
+        also_work: vec![],
+        url: url.clone(),
+        repo: "acme/acme-app".into(),
+        number: 9,
+        author_id: None,
+        branch: Some("cer-1-third".into()),
+        base: Some("main".into()),
+        work_id: None,
+        title: Some("Third".into()),
+        state: PrState::Open,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::None,
+        checks: serde_json::json!([]),
+        head_sha: None,
+        merge_sha: None,
+        opened_at: Some(now),
+        merged_at: None,
+        synced_at: now,
+        detail: Default::default(),
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    env.as_(&session("s3"), |tx, ctx| {
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, "cer-1-third", ClaimHow::Auto, None)
+    });
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    let detail = HandoffDetail { prs: vec![url.clone()], ..Default::default() };
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("acme-a0".into()),
+        text: "yours from here".into(),
+        work: Some(w.clone()),
+        detail: Some(serde_json::to_value(detail).unwrap()),
+        ..Default::default()
+    };
+    let id = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &p)).id;
+    let acked = env.as_(&session("s2"), |tx, ctx| room::ack(tx, ctx, &id, None));
+    let t = acked.transfer.unwrap();
+    assert!(t.kept.iter().any(|o| o.claim.session_id == "s3"), "{t:?}");
+    assert!(!t.moved.iter().any(|c| c.target == url), "{t:?}");
+}
+
+/// CER-847: a refusal says what matched and how long it is, never any of it. A guess can be overruled only by the
+/// owner's `--confirm-public` from their own terminal, never by an agent; a known token format never.
+#[test]
+fn a_guessed_credential_says_what_matched_and_only_the_owner_overrules_it() {
+    let mut env = two_sessions("room-not-secret");
+    let post = |text: &str, confirm_public: bool| msg::Post {
+        to: Some("acme-a0".into()),
+        text: text.into(),
+        confirm_public,
+        ..Default::default()
+    };
+    let guess = "the QA admin's new login is Upd4ted!2025";
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(guess, false))).unwrap_err();
+    assert_eq!(err.exit, 3);
+    assert!(err.message.contains("a value of 12 characters"), "{}", err.message);
+    let secret: Vec<char> = "Upd4ted!2025".chars().collect();
+    for part in secret.windows(3).map(|w| w.iter().collect::<String>()) {
+        assert!(!err.message.contains(&part), "nothing of the value ({part}): {}", err.message);
+    }
+    assert!(err.message.contains("--confirm-public"), "{}", err.message);
+    let agent = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
+    assert!(agent.is_err(), "an agent can't confirm a false positive");
+    let sent = env.as_(&human(), |tx, ctx| msg::post(tx, ctx, &post(guess, true)));
+    assert_eq!(sent.recipients, vec!["s2".to_string()], "the owner's confirmation sends it");
+    let w = env.work("Rotate the QA login");
+    let handoff = msg::Post { kind: Kind::Handoff, work: Some(w), ..post(guess, false) };
+    let err = env.try_as(&session("s1"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &handoff)).unwrap_err();
+    assert!(err.message.contains("reword it without the value"), "a handoff takes no override: {}", err.message);
+    assert!(!err.message.contains("can send it with"), "{}", err.message);
+
+    let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{}.sig", "eyJzdWIiOiIxIn0".repeat(2));
+    let quoted = format!("set SESSION_TOKEN=\"{jwt}\" on the runner");
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&quoted, true))).unwrap_err();
+    assert!(err.message.contains("a JWT"), "a quoted assignment is no guess: {}", err.message);
+    let token = format!("the token is ghp_{}", "A1b2C3d4e5".repeat(4));
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| msg::post(tx, ctx, &post(&token, true))).unwrap_err();
+    assert_eq!(err.exit, 3, "a known token format is refused all the same");
+    assert!(!err.message.contains("--confirm-public"), "{}", err.message);
+
+    let refs = "the Actions outage: checkout@v3 -> checkout@v4; the API key is GEMINI_API_KEY";
+    env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &post(refs, false)));
+}
+
 #[test]
 fn presence_shows_busy_idle_and_quiet_members() {
     let mut env = two_sessions("room-presence");
@@ -1331,25 +1465,26 @@ fn r1_d_s1_no_table_leaks_another_sessions_desk_words_to_db_query() {
     env.db.set_viewer(None);
     let hidden = readonly::hidden(&path, &kinds, &seen, upto).unwrap();
     assert!(!hidden.seqs.is_empty(), "the desk message is hidden from s2");
-    let (tables, _) = readonly::query(
+    let tables = readonly::query(
         &path,
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
         &[],
         usize::MAX,
     )
-    .unwrap();
+    .unwrap()
+    .rows;
     let mut checked = 0;
     for t in tables.iter().filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_string)) {
-        let (cols, _) =
-            readonly::query(&path, &format!("SELECT name FROM pragma_table_info('{t}')"), &[], usize::MAX).unwrap();
+        let cols =
+            readonly::query(&path, &format!("SELECT name FROM pragma_table_info('{t}')"), &[], usize::MAX).unwrap().rows;
         for c in cols.iter().filter_map(|r| r.get("name").and_then(|v| v.as_str())) {
             let sql = format!(
                 // The word's tail: FTS5 stores a term after the prefix it shares with the term before it.
                 "SELECT count(*) AS n FROM \"{t}\" WHERE instr(CAST(\"{c}\" AS BLOB), CAST('cobaltlaunch' AS BLOB)) > 0"
             );
             let got = readonly::query_as_agent(&path, &sql, &hidden, 10);
-            if let Ok((rows, _)) = got {
-                let n = rows[0].get("n").and_then(|v| v.as_i64()).unwrap_or(0);
+            if let Ok(got) = got {
+                let n = got.rows[0].get("n").and_then(|v| v.as_i64()).unwrap_or(0);
                 assert_eq!(n, 0, "{t}.{c} gives an agent another session's desk words");
             }
             checked += 1;
@@ -1363,5 +1498,106 @@ fn r1_d_s1_no_table_leaks_another_sessions_desk_words_to_db_query() {
         &hidden,
         10,
     );
-    assert!(m.as_ref().map_or(true, |(rows, _)| rows.is_empty()), "{m:?}");
+    assert!(m.as_ref().map_or(true, |t| t.rows.is_empty()), "{m:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sweeper_closes_a_killed_agent_run_without_waiting_for_a_heartbeat() {
+    let mut env = two_sessions("room-agent-exited");
+    let work = env.work("Run a worker");
+    let run = env.subagent("s2", "ag-deadbeef", &work);
+    let mut process = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    env.as_(&agent("s2", "ag-deadbeef"), |tx, _| ops::run::track_agent_process(tx, &run, process.id()));
+    process.kill().unwrap();
+    process.wait().unwrap();
+    let lost = env.as_(&session("s2"), ops::run::sweep);
+    assert!(lost.iter().any(|lost| lost.id == run.id && lost.exec_state == ExecState::Lost));
+}
+
+/// A subagent whose session was reopened under a new process works again at its next tool call, whether the sweep had
+/// marked its run lost or it had completed, and the next sweep leaves it running. A heartbeat that isn't the agent's
+/// own (a lock's renewer thread) brings neither back.
+#[cfg(unix)]
+#[test]
+fn a_subagent_resumed_under_a_new_process_is_tracked_under_it() {
+    let mut env = two_sessions("room-agent-resumed");
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    let old = exited.id();
+    exited.wait().unwrap();
+    let now = std::process::id();
+    for (id, completed) in [("ag-1057", false), ("ag-d04e", true)] {
+        let work = env.work("Run a worker");
+        let run = env.subagent("s2", id, &work);
+        env.as_(&agent("s2", id), |tx, _| ops::run::track_agent_process(tx, &run, old));
+        if completed {
+            env.as_(&session("s2"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
+        }
+        env.as_(&session("s2"), ops::run::sweep);
+        let stopped = if completed { ExecState::Completed } else { ExecState::Lost };
+        assert_eq!(env.run(&run.id).exec_state, stopped);
+
+        env.as_(&agent("s2", id), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
+        assert_eq!(env.run(&run.id).exec_state, stopped, "a renewer that outlives its agent brings nothing back");
+
+        env.as_(&agent("s2", id), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some(id), None, || Some(now)));
+        assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "{id}: its own tool call does");
+        env.as_(&session("s2"), ops::run::sweep);
+        assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "{id}: and it is tracked under the new process");
+    }
+}
+
+/// A start is the agent itself at work: its lost run is back at once, not at whichever heartbeat comes next. The
+/// process the runtime names for the agent is the one to watch; the runtime's own stands in only once that is gone.
+#[cfg(unix)]
+#[test]
+fn a_resumed_subagent_is_revived_by_its_start_and_watched_under_its_own_process() {
+    let mut env = two_sessions("room-agent-start");
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    let gone = exited.id();
+    exited.wait().unwrap();
+    let (own, host) = (std::process::id(), std::os::unix::process::parent_id());
+    let work = env.work("Run a worker");
+    let run = env.subagent("s2", "ag-1057", &work);
+    let tracked = |env: &mut Env| {
+        let key = format!("run.agent_pid.{}", run.id);
+        env.db.read(|r| r.meta(&key)).unwrap().map(|pid| pid.parse::<u32>().unwrap())
+    };
+    let start = |env: &mut Env, named, host| {
+        env.as_(&session("s2"), |tx, ctx| ops::run::resumed(tx, ctx, &run, named, || host));
+        tracked(env)
+    };
+    let call = |env: &mut Env, named, host| {
+        env.as_(&agent("s2", "ag-1057"), |tx, ctx| {
+            ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-1057"), named, || host)
+        });
+        tracked(env)
+    };
+
+    assert_eq!(start(&mut env, None, Some(gone)), Some(gone), "none recorded: the host's");
+    env.as_(&session("s2"), ops::run::sweep);
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Lost);
+    assert_eq!(start(&mut env, None, Some(host)), Some(host), "the recorded one is gone: the host's");
+    assert_eq!(env.run(&run.id).exec_state, ExecState::Running, "back with its start");
+
+    assert_eq!(call(&mut env, Some(own), None), Some(own), "a tool call's own process, though the recorded one lives");
+    assert_eq!(start(&mut env, None, Some(host)), Some(own), "the host's never replaces one that lives");
+    assert_eq!(call(&mut env, None, Some(host)), Some(own));
+    assert_eq!(start(&mut env, Some(host), None), Some(host), "a start's own process too");
+    assert_eq!(call(&mut env, Some(0), None), Some(host), "0 names no process");
+}
+
+#[test]
+fn naming_a_subagent_keeps_the_parent_session_handle() {
+    let mut env = two_sessions("room-agent-rename");
+    let work = env.work("Read local history");
+    let run = env.subagent("s2", "ag-77aa88bb", &work);
+    let caller = agent("s2", "ag-77aa88bb");
+    let name = env.as_(&caller, |tx, ctx| ops::names::name_agent(tx, ctx, &run, "History"));
+    assert_eq!(name, "acme-a0/History");
+    let who = read(&mut env, |r, ctx| room::who(r, ctx, false));
+    assert!(who.members.iter().any(|member| member.handle == "acme-a0/History"));
+    assert!(who.members.iter().any(|member| member.handle == "acme-a0"));
+    let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, &name, "Check the history"));
+    assert_eq!(sent.recipients, ["s2/ag-77aa88bb"]);
 }

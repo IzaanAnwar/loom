@@ -654,6 +654,72 @@ impl Bin {
     }
 }
 
+/// The hooks keep a resumed subagent's process current: SubagentStart for a run loom already has, and a tool call of
+/// one whose recorded process is gone.
+#[cfg(unix)]
+#[test]
+fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
+    let b = Bin::new("coord-resumed-process", 3);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let mut exited = Command::new("true").spawn().unwrap();
+    let old = exited.id();
+    exited.wait().unwrap();
+    let now = std::process::id();
+    let start = |agent: &str, pid: u32| {
+        b.hook(
+            "subagent-start",
+            json!({"session_id": "s1", "agent_id": agent, "agent_pid": pid, "agent_type": "general-purpose",
+                   "hook_event_name": "SubagentStart"}),
+        )
+    };
+    let state = |agent: &str| {
+        let runs = b.json(&["run", "list"], &[]).1;
+        let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == agent).cloned();
+        run.unwrap()["exec_state"].as_str().unwrap().to_string()
+    };
+    let tracked = |agent: &str| {
+        let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+        db.read(|r| r.meta(&format!("run.agent_pid.{}", r.run_by_agent(agent)?.unwrap().id))).unwrap()
+    };
+    start("ag-1", old);
+    start("ag-2", old);
+    assert_eq!((state("ag-1"), state("ag-2")), ("lost".into(), "lost".into()));
+    start("ag-1", now);
+    assert_eq!(tracked("ag-1"), Some(now.to_string()), "SubagentStart of a run loom already has");
+    assert_eq!(state("ag-1"), "running", "and it is back before any tool call");
+    for agent in ["ag-1", "ag-2"] {
+        b.hook(
+            "post-tool",
+            json!({"session_id": "s1", "cwd": "/w", "agent_id": agent, "agent_pid": now, "hook_event_name": "PostToolUse",
+                   "tool_name": "Read", "tool_use_id": format!("t-{agent}"), "tool_input": {}, "tool_response": {}}),
+        );
+        assert_eq!(tracked(agent), Some(now.to_string()), "{agent}");
+        assert_eq!(state(agent), "running", "{agent}");
+    }
+}
+
+/// `loom session name` from a subagent renames only that subagent's handle; it cannot
+/// rename its session with `--session`, an agent with no run is refused, and the session itself still renames.
+#[test]
+fn session_name_routes_to_the_calling_subagent_or_its_session() {
+    let b = Bin::new("session-name-routing", 2);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.subagent("ag-1", "general-purpose");
+    assert_eq!(b.json(&["session", "name", "Parent"], &[("LOOM_SESSION", "s1")]).0, 0);
+    let agent = [("LOOM_SESSION", "s1"), ("LOOM_AGENT", "ag-1")];
+    let (code, out, err) = b.json(&["session", "name", "History"], &agent);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out["handle"], "Parent/History", "{out}");
+    let (code, _, err) = b.json(&["session", "name", "Other", "--session", "s1"], &agent);
+    assert_ne!(code, 0, "a subagent cannot rename its session: {err}");
+    let (code, _, err) = b.json(&["session", "name", "Ghost"], &[("LOOM_SESSION", "s1"), ("LOOM_AGENT", "ag-none")]);
+    assert_ne!(code, 0, "an agent with no run renames nothing: {err}");
+    let who = b.json(&["room", "who"], &[("LOOM_SESSION", "s1")]).1;
+    let handles: Vec<&str> = who["members"].as_array().unwrap().iter().filter_map(|m| m["handle"].as_str()).collect();
+    assert!(handles.contains(&"Parent") && handles.contains(&"Parent/History"), "{who}");
+    assert!(!handles.iter().any(|h| h.starts_with("Other") || h.starts_with("Ghost")), "{who}");
+}
+
 #[test]
 fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
     let b = Bin::new("review-scope", 2);
@@ -730,6 +796,35 @@ fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
     assert!(!denied("repo-wide", "s1", "gh pr review 8 --approve -R github.com/acme/acme-app"));
     grant("acme/acme-app#8");
     assert!(denied("superseded-scope", "s1", approve));
+}
+
+/// A `Kind: reviewer` run needs the owner's grant like any other, its own item's PR included, and the refusal names
+/// the grant to ask for.
+#[test]
+fn a_reviewer_run_without_a_grant_is_refused() {
+    let b = Bin::new("coord-reviewer-run", 3);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let (code, w, err) = b.json(&["work", "new", "Reminders", "--repo", "acme-app", "--type", "feature"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let w = w["work"]["id"].as_str().unwrap().to_string();
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    let mut theirs = pr(41, "cer-9-x", "release", &[]);
+    theirs.work_id = Some(w.clone());
+    theirs.author_id = Some("ana".into());
+    let url = theirs.url.clone();
+    db.write(|tx| tx.upsert_pr(&theirs)).unwrap();
+    b.agent("t1", &format!("Work: {w}\nKind: reviewer\nReview the PR."), "general-purpose");
+    b.subagent("ag-1", "general-purpose");
+    let runs = b.json(&["run", "list"], &[]).1;
+    let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == "ag-1").unwrap().clone();
+    assert_eq!((run["kind"].as_str(), run["work_id"].as_str()), (Some("reviewer"), Some(w.as_str())), "{run}");
+    let out = b.hook("pre-bash", json!({"session_id": "s1", "agent_id": "ag-1", "cwd": "/w",
+        "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t2",
+        "tool_input": {"command": format!("gh pr review --approve {url}")}}));
+    let out = &out["hookSpecificOutput"];
+    assert_eq!(out["permissionDecision"], "deny", "{out}");
+    let why = out["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.contains("--pr-review") && why.contains("#41"), "{why}");
 }
 
 #[test]
@@ -1386,7 +1481,7 @@ fn a_resumed_subagent_works_again_and_follows_its_new_item() {
     assert!(moved.is_some());
     env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
     assert_eq!(env.run(&run.id).exec_state, ExecState::Completed, "a lease renewer's heartbeat reopens nothing");
-    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa")));
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa"), None, || None));
     let r = env.run(&run.id);
     assert_eq!((r.exec_state, r.work_id.as_deref()), (ExecState::Running, Some(second.as_str())));
     let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));
@@ -1716,7 +1811,7 @@ fn r3_s1_quiet_commits_are_seen_by_head_moving() {
     };
     let weakened = || {
         let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened' ORDER BY seq"], &[]);
-        v.as_array().cloned().unwrap_or_default().iter().map(|r| r["c"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()
+        v["rows"].as_array().cloned().unwrap_or_default().iter().map(|r| r["c"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()
     };
     let drop_assert = |f: &str| {
         std::fs::write(repo.join(format!("tests/{f}.rs")), "#[test]\nfn t() {\n}\n").unwrap();
@@ -1793,7 +1888,8 @@ fn a_background_commit_is_scanned_when_its_job_ends() {
             &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
             &[],
         )
-        .1
+        .1["rows"]
+            .clone()
     };
 
     b.hook("pre-bash", launch("PreToolUse"));
@@ -1862,9 +1958,9 @@ fn an_unpolled_background_commit_is_scanned_at_session_end_on_its_own_branch() {
         &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
         &[],
     );
-    assert_eq!(rows, json!([{"sha": background}]), "the job's commit is flagged though its end was never polled");
+    assert_eq!(rows["rows"], json!([{"sha": background}]), "the job's commit is flagged though its end was never polled");
     let (_, left, _) = b.json(&["db", "query", "SELECT key FROM meta WHERE key LIKE 'hook.background_head.%'"], &[]);
-    assert_eq!(left, json!([]));
+    assert_eq!(left["rows"], json!([]));
 }
 
 /// Review PR #106 r4 S1: committing and pushing in one call still shows the weakening: commits already on a remote
@@ -1906,7 +2002,7 @@ fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
     b.hook("post-tool", input("PostToolUse"));
     let sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
     let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened'"], &[]);
-    let rows = v.as_array().cloned().unwrap_or_default();
+    let rows = v["rows"].as_array().cloned().unwrap_or_default();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(sha.starts_with(rows[0]["c"].as_str().unwrap_or("-")), "{rows:?} names {sha}");
 }
@@ -1965,5 +2061,92 @@ fn r5_fetched_upstream_commits_are_not_attributed() {
     b.hook("post-tool", input("PostToolUse"));
     assert_ne!(git(&repo, &["rev-list", "--count", "HEAD"], &[]).trim(), "2", "the merge brought the upstream commit");
     let (_, v, _) = b.json(&["db", "query", "SELECT count(*) AS n FROM event WHERE type = 'tests.weakened'"], &[]);
-    assert_eq!(v[0]["n"].as_i64(), Some(0), "the upstream weakening isn't this item's: {v}");
+    assert_eq!(v["rows"][0]["n"].as_i64(), Some(0), "the upstream weakening isn't this item's: {v}");
+}
+
+/// The owner sees a call's questions together or not at all: one that lacks context or repeats an earlier question
+/// refuses the whole call, says which to fix and that the others were fine, and records nothing. A question that only
+/// names an earlier decision is asked, linked to it, and its origin is loom's to record.
+#[test]
+fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
+    let b = Bin::new("coord-ask-batch", 1);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let opts = json!([{"label": "Clean", "description": "frees 9 GB; the next build takes 4 minutes longer"},
+                      {"label": "Leave", "description": "nothing changes; the disk stays at 9 GB free"}]);
+    let long = "The build cache on this laptop holds 9 GB and the disk has 9 GB free, so the next large build may \
+                fail before it ends. Should the cache be cleaned now, before the release build starts this afternoon?";
+    let ask = |id: &str, questions: Value| {
+        b.hook("pre-ask", json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion", "tool_use_id": id, "tool_input": {"questions": questions}}))
+            ["hookSpecificOutput"].clone()
+    };
+    let decisions = || b.json(&["db", "query", "SELECT count(*) AS n FROM decision"], &[]).1["rows"][0]["n"].as_i64();
+    let refused = |h: &Value, want: &[&str]| {
+        assert_eq!(h["permissionDecision"], "deny", "{h}");
+        assert!(h.get("updatedInput").is_none(), "{h}");
+        let why = h["permissionDecisionReason"].as_str().unwrap();
+        for w in want {
+            assert!(why.contains(w), "{w}: {why}");
+        }
+    };
+    let first = ask("t1", json!([{"question": long, "header": "Disk", "options": opts}]));
+    let note = first["additionalContext"].as_str().unwrap_or_default().to_string();
+    assert!(note.contains("recorded this as D-1"), "no origin needed, loom records it: {first}");
+    let (code, _, out) = b.json(&["decide", "answer", "D-1", "Clean"], &[]);
+    assert_eq!(code, 0, "{out}");
+
+    // One question too short, the other complete.
+    let other = "Unlike D-1 about the cache, the release notes for the landing site still mention the old price. \
+                 Should they be updated to the new price before the tag goes out this afternoon?";
+    let notes = json!({"question": other, "header": "Notes", "options": [
+        {"label": "Update", "description": "the notes show the new price"},
+        {"label": "Keep", "description": "the notes keep the old price"}]});
+    let h = ask("t2", json!([{"question": "Clean it?", "header": "Disk", "options": opts}, notes]));
+    refused(&h, &["\"Clean it?\": context", "other 1 question(s) were fine"]);
+    assert_eq!(decisions(), Some(1), "nothing recorded for a call that was not shown");
+
+    // One question repeats another session's open decision, alone or beside a short one.
+    b.hook("session-start", json!({"session_id": "s2", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let drill = "The staging backup from last night failed twice with a disk quota error, so tonight's restore drill \
+                 has no fresh copy to use. Should the drill move to tomorrow morning instead?";
+    let drill = json!({"question": drill, "header": "Drill", "options": [
+        {"label": "Move", "description": "the drill runs tomorrow at nine on a fresh backup"},
+        {"label": "Keep", "description": "the drill runs tonight on the copy from two days ago"}]});
+    let asked = b.hook("pre-ask", json!({"session_id": "s2", "cwd": "/w", "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion", "tool_use_id": "o1", "tool_input": {"questions": [drill]}}));
+    assert!(asked["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("D-2"), "{asked}");
+    let h = ask("t3", json!([drill, notes]));
+    refused(&h, &["\"The staging backup", "D-2", "other 1 question(s) were fine"]);
+    let h = ask("t4", json!([drill, notes, {"question": "Clean it?", "header": "Disk", "options": opts}]));
+    refused(&h, &["\"Clean it?\": context", "\"The staging backup", "other 1 question(s) were fine"]);
+    let h = ask("t5", json!([{"question": "Clean it?", "header": "Disk", "options": opts}]));
+    refused(&h, &["\"Clean it?\": context"]);
+    assert!(!h["permissionDecisionReason"].as_str().unwrap().contains("were fine"), "there was no other: {h}");
+    assert_eq!(decisions(), Some(2));
+    // The refusal says the answer will reach the session, so it waits on that decision.
+    let waits = |who: &str| {
+        let q = format!("SELECT count(*) AS n FROM event WHERE type='decision.waiting' AND decision_id='D-2' AND session_id='{who}'");
+        b.json(&["db", "query", &q], &[]).1["rows"][0]["n"].as_i64()
+    };
+    assert_eq!(waits("s1"), Some(1));
+    b.hook("session-start", json!({"session_id": "s3", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let short = json!({"question": "Clean it?", "header": "Disk", "options": opts});
+    let h = b.hook("pre-ask", json!({"session_id": "s3", "cwd": "/w", "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion", "tool_use_id": "o2", "tool_input": {"questions": [drill, short]}}));
+    refused(&h["hookSpecificOutput"], &["\"Clean it?\": context", "\"The staging backup"]);
+    assert_eq!((waits("s3"), decisions()), (Some(1), Some(2)), "it waits for D-2's answer, and asks nothing itself");
+
+    // The good one alone is asked, linked to the decision it names; `allow` comes only with the owner's answer,
+    // keyed by the question as the call gave it, spacing and all, since that is the text it is looked up by.
+    let spaced = format!("  {other} ");
+    let call = json!([{"question": spaced, "header": "Notes", "options": notes["options"]}]);
+    let h = ask("t6", call.clone());
+    let note = h["additionalContext"].as_str().unwrap();
+    assert!(h.get("permissionDecision").is_none(), "shown as it was given: {h}");
+    assert!(note.contains("D-3") && note.contains("names D-1") && note.contains("linked"), "{note}");
+    let (code, _, said) = b.json(&["decide", "answer", "D-3", "Update"], &[]);
+    assert_eq!(code, 0, "{said}");
+    let h = ask("t7", call);
+    assert_eq!(h["permissionDecision"], "allow", "{h}");
+    assert_eq!(h["updatedInput"]["answers"], json!({spaced: "Update"}), "keyed as asked: {h}");
 }

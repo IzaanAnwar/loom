@@ -432,7 +432,8 @@ CREATE TABLE IF NOT EXISTS mistake (
   caused_by       TEXT,                     -- the merged PR that brought it in
   files           TEXT NOT NULL DEFAULT '[]',
   leak            INTEGER NOT NULL DEFAULT 0 CHECK (leak IN (0, 1)),
-  should_catch_at TEXT                      -- the earliest [[layer]] that could have caught it (correct pass)
+  should_catch_at TEXT,                     -- the earliest [[layer]] that could have caught it (correct pass)
+  source          TEXT CHECK (source IN ('loom_guard', 'harness', 'repeated_failure'))  -- v24; none: loom's
 );
 CREATE INDEX IF NOT EXISTS mistake_at ON mistake (at);
 CREATE INDEX IF NOT EXISTS mistake_outcome ON mistake (outcome, at);

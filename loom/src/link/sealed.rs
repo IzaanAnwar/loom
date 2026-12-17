@@ -13,10 +13,10 @@ use crate::cli::app::App;
 use crate::clock::Ts;
 use crate::domain::model::Source;
 use crate::domain::ops::{self, Ctx, emit};
-use crate::domain::team::sealed::{self as e2e, Boxed, LaptopKey, Payload, SealedKind};
+use crate::domain::team::sealed::{self as e2e, Boxed, KeyMark, LaptopKey, Payload, SealedKind};
 use crate::error::{Error, Result};
 use crate::hub::model::{LaptopKey as HubKey, SealedCopy, SealedWaiting};
-use crate::store::{EventQuery, Reader, Tx};
+use crate::store::{Db, EventQuery, Reader, Store as _, Tx};
 
 pub const SENT: &str = "team.sealed.sent";
 pub const ARRIVED: &str = "team.sealed.arrived";
@@ -57,9 +57,27 @@ impl HttpTransport {
     }
 }
 
-pub(crate) fn key(app: &App) -> Result<LaptopKey> {
-    let dir = app.db.path().parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    LaptopKey::load_or_create(&dir)
+/// Set once this database's team key is in the system's store: from then on a store that can't be used is an error
+/// to fix, never a reason to make a second key in a file.
+const KEY_IN_STORE: &str = "team.key_in_store";
+
+pub(crate) fn key(app: &mut App) -> Result<LaptopKey> {
+    let store = app.secret_store()?;
+    let path = app.db.path().to_path_buf();
+    LaptopKey::load_or_create(store, &path, &mut Marked(&mut app.db))
+}
+
+/// The database's `KEY_IN_STORE` row.
+pub(crate) struct Marked<'a>(pub(crate) &'a mut Db);
+
+impl KeyMark for Marked<'_> {
+    fn is_set(&mut self) -> Result<bool> {
+        Ok(self.0.read(|r| r.meta(KEY_IN_STORE))?.is_some())
+    }
+
+    fn set(&mut self) -> Result<()> {
+        self.0.write(|tx| tx.set_meta(KEY_IN_STORE, "1"))
+    }
 }
 
 /// What this laptop takes now, by its owner's switches.
@@ -274,20 +292,33 @@ pub struct Opened {
     pub bytes: Vec<u8>,
 }
 
+/// The send `id` waiting for the person here. A caller that opens only one kind checks it on this, before `take`.
+pub fn find(r: &dyn Reader, now: Ts, id: &str) -> Result<Waiting> {
+    waiting(r, now)?
+        .into_iter()
+        .find(|w| w.id == id.trim())
+        .ok_or_else(|| Error::not_found("secret or file waiting for you", id))
+}
+
 /// The person opens one send: the hub hands out this laptop's copy and deletes every copy; it is opened with this
-/// laptop's key and checked against what the hub said it was.
+/// laptop's key and checked against what the hub said it was. Whatever opening needs is made sure of before the hub
+/// is asked, so a send that can't be opened now stays there.
 pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
     let now = app.clock.now();
-    let w = app.write(source, |tx, ctx| {
+    let (w, me) = app.write(source, |tx, ctx| {
         person_only(ctx, "opening a teammate's secret or file")?;
-        let w = waiting(&*tx, now)?
-            .into_iter()
-            .find(|w| w.id == id.trim())
-            .ok_or_else(|| Error::not_found("secret or file waiting for you", id))?;
+        let w = find(&*tx, now, id)?;
         ops::settings::need_flag(&*tx, ctx.cfg, w.kind.setting(), &format!("receiving a {}", w.kind.as_str()))?;
-        Ok(w)
+        Ok((w, super::linked(&*tx)?.map(|l| l.person).unwrap_or_default()))
     })?;
     let hub = super::need_hub(app)?;
+    let key = key(app)?;
+    if !hub.keys(&me)?.iter().any(|k| k.public_key == key.public_hex()) {
+        return Err(Error::refused(
+            "this laptop's team key is not the one the hub has for it, so it can't open what was sealed for that one. \
+             It still waits: open it on another of your laptops, or ask for it again after `loom link sync`",
+        ));
+    }
     if app.read(|r, _| super::pins::pins(r, Some(&w.from)))?.is_empty() {
         let keys = hub.keys(&w.from)?;
         app.write(source, |tx, ctx| super::pins::trusted(tx, ctx, &w.from, &keys).map(|_| ()))?;
@@ -313,7 +344,7 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
         )));
     }
     let p =
-        key(app)?.open(&copy.from_key, &Boxed { nonce: copy.nonce.clone(), ciphertext: copy.ciphertext.clone() })?;
+        key.open(&copy.from_key, &Boxed { nonce: copy.nonce.clone(), ciphertext: copy.ciphertext.clone() })?;
     let name = p.name.as_deref().and_then(e2e::clean_name);
     if p.kind.as_str() != copy.kind
         || p.label != copy.label
@@ -331,13 +362,57 @@ pub fn take(app: &mut App, source: Source, id: &str) -> Result<Opened> {
     Ok(Opened { waiting: w, name, bytes: p.bytes })
 }
 
-/// Writes an opened file into `dir` under its name (never over an existing file), 0600; the path.
-pub fn save(o: &Opened, dir: &std::path::Path) -> Result<std::path::PathBuf> {
+/// `take` of a file into `dir`, 0600, under the name it was sealed with; the path. It is written under a name of its own
+/// first, made before the hub is asked: one that can't be saved there stays on the hub, and only that file is ever
+/// removed, whatever appears in `dir` while the person answers a prompt.
+pub fn take_into(
+    app: &mut App,
+    source: Source,
+    w: &Waiting,
+    dir: &std::path::Path,
+) -> Result<(Opened, std::path::PathBuf)> {
     use std::io::Write;
-    let name = o.name.as_deref().and_then(e2e::clean_name).unwrap_or_else(|| format!("{}.bin", o.waiting.id));
-    let path = dir.join(&name);
-    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &path)
-        .map_err(|e| Error::usage(format!("cannot write {}: {e}", path.display())))?;
-    f.write_all(&o.bytes)?;
-    Ok(path)
+    let listed = dir.join(file_name(w.name.as_deref(), &w.id));
+    let unsaved = |e: &dyn std::fmt::Display| {
+        Error::usage(format!("cannot write {}: {e}; it still waits for you", listed.display()))
+    };
+    if listed.symlink_metadata().is_ok() {
+        return Err(unsaved(&"a file is already there"));
+    }
+    let part = dir.join(format!(".loom-{}.part", crate::server::random_hex(8)?));
+    let mut f = crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &part)
+        .map_err(|e| unsaved(&e))?;
+    let saved = take(app, source, &w.id).and_then(|o| {
+        f.write_all(&o.bytes)?;
+        let path = publish(&part, dir, &file_name(o.name.as_deref(), &w.id), &o.bytes)?;
+        Ok((o, path))
+    });
+    let _ = std::fs::remove_file(&part);
+    saved
+}
+
+fn file_name(name: Option<&str>, id: &str) -> String {
+    name.and_then(e2e::clean_name).unwrap_or_else(|| format!("{id}.bin"))
+}
+
+/// Gives the file at `part` its `name` in `dir`, never over another: the hub has deleted its copy by now, so a name
+/// taken meanwhile gets a number (`report-1.txt`). A disk without hard links gets a new file with the same `bytes`.
+fn publish(part: &std::path::Path, dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf> {
+    use std::io::{ErrorKind::AlreadyExists, Write};
+    let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
+    for n in 0..1000 {
+        let path = dir.join(if n == 0 { name.to_string() } else { format!("{stem}-{n}{ext}") });
+        let made = std::fs::hard_link(part, &path).or_else(|e| {
+            if e.kind() == AlreadyExists {
+                return Err(e);
+            }
+            crate::sys::open_private(std::fs::OpenOptions::new().write(true).create_new(true), &path)?.write_all(bytes)
+        });
+        match made {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == AlreadyExists => {}
+            Err(e) => return Err(Error::usage(format!("cannot write {}: {e}", path.display()))),
+        }
+    }
+    Err(Error::usage(format!("{} has too many files named {name}", dir.display())))
 }

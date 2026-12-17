@@ -24,8 +24,15 @@ const HEAVY: &str = "heavy";
 pub enum LockCmd {
     /// Hold the domain's lease while the command runs; exits with the command's code. `release:<service>` is the
     /// lease a prod tag for that service is cut under.
+    #[command(after_help = "Examples:
+  loom lock run heavy -- cargo test --locked
+  loom lock run heavy --fresh -- sh -c 'cd loom && FOO=1 cargo test 2>&1 | tail -20'
+  loom lock run devserver --ttl 2h -- pnpm dev
+  loom lock run release:app -- git push origin rel-v1.2.3")]
     Run {
+        /// The domain to hold: heavy, qa, devserver, release:<service> (`loom lock list` shows the held ones).
         domain: String,
+        /// How long the lease lasts unless renewed; it renews while the command runs.
         #[arg(long, default_value = "30m")]
         ttl: String,
         /// Give up waiting after this long (exit 3); default waits forever for the lease, and `[guard] wait` for
@@ -42,9 +49,13 @@ pub enum LockCmd {
         /// Skip the Docker check `[guard] docker_commands` puts before a Testcontainers run.
         #[arg(long)]
         no_docker_check: bool,
+        /// The command after `--`, run as given (no shell: wrap a line with pipes, redirections or `VAR=x` words in
+        /// `sh -c '...'`).
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// The leases held now: domain, pid, host, since, until and command.
+    #[command(aliases = ["status", "show"])]
     List,
 }
 
@@ -118,9 +129,18 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
+/// The command matches `[guard] docker_commands` and runs its tests, or a `sh -c` script it runs (the shape the
+/// heavy-run refusal suggests) holds one that does. A script that names any `DOCKER_` variable may point its tests at
+/// another daemon than the one the check probes, so it gets no check.
+fn needs_docker(patterns: &[String], command: &[String]) -> bool {
+    let scripted = crate::cli::hook::shell_simples(command);
+    let names_docker = scripted.iter().flatten().any(|w| w.contains("DOCKER_"));
+    runs_docker_tests(patterns, command) || (!names_docker && scripted.iter().any(|c| runs_docker_tests(patterns, c)))
+}
+
 /// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test`, `-xtest` and
 /// `--exclude-task[=] test` skip them; Maven's skip flags are in the patterns).
-fn needs_docker(patterns: &[String], command: &[String]) -> bool {
+fn runs_docker_tests(patterns: &[String], command: &[String]) -> bool {
     fn excluded<'a>(command: &'a [String], i: usize, a: &'a str) -> Option<&'a str> {
         match a {
             "-x" | "--exclude-task" => command.get(i + 1).map(String::as_str),
@@ -184,8 +204,23 @@ fn hold(
         if domain == HEAVY {
             wait_for_machine(app, wait.map(|w| w.saturating_sub(started.elapsed())), pid, &host)?;
         }
+        let mut said_cleanup = false;
         loop {
-            match app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, priority, &holder_alive))? {
+            let turn = match app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority))? {
+                Turn::Cleanup(pruner) => {
+                    if !said_cleanup {
+                        eprintln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
+                        said_cleanup = true;
+                    }
+                    if wait.is_some_and(|w| started.elapsed() >= w) {
+                        return Err(give_up_on_cleanup(app, domain, pid, &host, pruner));
+                    }
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+                Turn::Lock(turn) => turn,
+            };
+            match turn {
                 Ok(_) => {
                     let others: Vec<String> = app
                         .read(|r, ctx| lock::held(r, domain, ctx.now))?
@@ -274,6 +309,30 @@ fn hold(
     Ok(code)
 }
 
+/// A heavy slot's turn: none while another process prunes the shared Cargo targets (its cleanup lease), else the
+/// queue's answer.
+pub(in crate::cli::core) enum Turn {
+    Cleanup(i64),
+    Lock(std::result::Result<crate::domain::model::Lock, (crate::domain::model::Lock, lock::Place)>),
+}
+
+pub(in crate::cli::core) fn take_turn(tx: &mut dyn crate::store::Tx, ctx: &crate::domain::ops::Ctx, claim: &Claim, priority: i64) -> Result<Turn> {
+    if claim.domain == HEAVY
+        && let Some(pruner) = super::clean::cargo::cleaning(&*tx, ctx.now, claim.pid, claim.host)?
+    {
+        // The run keeps its place in the queue while it waits for the cleanup.
+        lock::stay_queued(tx, ctx, claim, priority)?;
+        return Ok(Turn::Cleanup(pruner));
+    }
+    lock::acquire_in_turn(tx, ctx, claim, priority, &holder_alive).map(Turn::Lock)
+}
+
+/// A run held back by another process's Cargo cleanup whose wait ran out leaves the queue and times out.
+pub(in crate::cli::core) fn give_up_on_cleanup(app: &mut App, domain: &str, pid: i64, host: &str, pruner: i64) -> Error {
+    let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, host));
+    Error::new(ErrorCode::Timeout, format!("{domain} waits for pid {pruner}'s Cargo cleanup"))
+}
+
 fn machine_has_room(app: &mut App, pid: i64, host: &str) -> Result<bool> {
     let others = app
         .read(|r, ctx| lock::held(r, HEAVY, ctx.now))?
@@ -299,25 +358,22 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             .filter(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some())
             .count() as u32;
         let (facts, mut v) = crate::server::machine::admit(&app.cfg, others);
+        if !v.ok && said != v.why {
+            eprintln!("{}", machine_wait_message(&v, limit));
+            said = v.why.clone();
+        }
         if !cleaned {
             cleaned = true;
-            if super::clean::auto(app, facts.disk_free_bytes) {
-                v = crate::server::machine::admit(&app.cfg, others).1;
-            }
+            super::clean::cargo::before_heavy(app);
+            let (cleaned_facts, _) = crate::server::machine::admit(&app.cfg, others);
+            super::clean::auto(app, cleaned_facts.disk_free_bytes.or(facts.disk_free_bytes));
+            v = crate::server::machine::admit(&app.cfg, others).1;
         }
         if v.ok {
             if !said.is_empty() {
                 eprintln!("loom: the machine has room again; starting");
             }
             return Ok(());
-        }
-        if said != v.why {
-            eprintln!(
-                "loom: waiting for the machine before this heavy run: {} (`loom health` shows it; up to {}s)",
-                v.why,
-                limit.as_secs()
-            );
-            said = v.why.clone();
         }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
@@ -328,6 +384,34 @@ fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str)
             .with_details(serde_json::json!({"limit": "machine", "verdict": v})));
         }
         std::thread::sleep(GUARD_POLL.min(left));
+    }
+}
+
+fn machine_wait_message(verdict: &crate::domain::health::Verdict, limit: Duration) -> String {
+    let cleanup = if verdict.checks.iter().any(|check| check.name == "disk" && !check.ok) {
+        "; preview reclaimable space with `loom clean`, then run `loom clean --apply`"
+    } else {
+        ""
+    };
+    format!(
+        "loom: waiting for the machine before this heavy run: {} (`loom health` shows it; up to {}s{cleanup})",
+        verdict.why, limit.as_secs()
+    )
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_low_disk_message_has_the_reason_and_cleanup_commands() {
+        let facts = crate::domain::health::Facts { disk_free_bytes: Some(8 * (1 << 30) + 300 * (1 << 20)), ..Default::default() };
+        let mut guard = crate::domain::health::GuardConfig::default();
+        guard.min_disk_gb = 10.0;
+        let verdict = crate::domain::health::verdict(&facts, &guard);
+        let message = machine_wait_message(&verdict, Duration::from_secs(60));
+        assert!(message.contains("free disk 8.3 GB (needs 10 GB)"), "{message}");
+        assert!(message.contains("`loom clean`") && message.contains("`loom clean --apply`"));
     }
 }
 
@@ -428,6 +512,11 @@ fn exit_code(s: std::process::ExitStatus) -> i32 {
 /// The lease outlives a killed `loom`: its command runs in its own process group.
 pub(crate) fn holder_alive(l: &crate::domain::model::Lock) -> bool {
     signal_zero(&l.pid.to_string()) || l.child_pid.is_some_and(|c| signal_zero(&format!("-{c}")))
+}
+
+/// Whether process `pid` on this host is alive.
+pub(crate) fn pid_alive(pid: i64) -> bool {
+    signal_zero(&pid.to_string())
 }
 
 fn signal_zero(target: &str) -> bool {
@@ -544,6 +633,36 @@ mod docker_tests {
         assert!(needs_docker(&patterns, &cmd("./mvnw verify")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test")));
         assert!(!needs_docker(&patterns, &cmd("cargo test")));
+    }
+
+    /// The heavy-run refusal suggests `sh -c '<line>'`: the Maven or Gradle run inside it still gets the check.
+    #[test]
+    fn a_wrapped_test_run_needs_docker() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        let wrapped = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        assert!(needs_docker(&patterns, &wrapped("cd app && mvn -B -ntp test")));
+        assert!(needs_docker(&patterns, &wrapped("./gradlew test 2>&1 | tail -40")));
+        assert!(!needs_docker(&patterns, &wrapped("mvn -DskipTests install")));
+        assert!(!needs_docker(&patterns, &wrapped("cargo test")));
+    }
+
+    /// A script that names a `DOCKER_` variable may use another daemon than the one the check would probe, so it gets
+    /// no check rather than a refusal on a guess; a run given as a command of its own is always checked.
+    #[test]
+    fn a_script_that_names_a_docker_variable_gets_no_check() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        let wrapped = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        for script in [
+            "DOCKER_HOST=tcp://127.0.0.1:2375 mvn test",
+            "DOCKER_HOST=\"$DOCKER_HOST\" mvn test",
+            "export DOCKER_HOST=unix:///tmp/d.sock; cd app && mvn test",
+            "env -u DOCKER_HOST ./gradlew test",
+            "DOCKER_CONTEXT=colima ./gradlew test",
+        ] {
+            assert!(!needs_docker(&patterns, &wrapped(script)), "{script}");
+        }
+        assert!(needs_docker(&patterns, &cmd("env DOCKER_HOST=tcp://h:2375 mvn test")));
+        assert!(needs_docker(&patterns, &wrapped("cd app && mvn test")));
     }
 
     /// Review S5: a Maven or Gradle run that skips its tests needs no Docker.

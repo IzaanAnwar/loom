@@ -316,6 +316,13 @@ pub fn duration(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Resul
     parse_duration(&v).or_else(|_| parse_duration(spec(key)?.fallback))
 }
 
+/// Whether `key` is at loom's own default: nobody set it, the user's config file does not set it (even to the
+/// built-in value), and no other layer changed it from the built-in value.
+pub fn is_default(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<bool> {
+    let s = spec(key)?;
+    Ok(!stored(r)?.contains_key(key) && !cfg.user_settings.contains(key) && default_of(cfg, s) == s.fallback)
+}
+
 /// A flag setting: on unless it is set (or defaults) to `off`.
 pub fn flag(r: &dyn Reader, cfg: &crate::config::Config, key: &str) -> Result<bool> {
     Ok(get(r, cfg, key)?.trim() != "off")

@@ -229,12 +229,92 @@ fn workflow_only_merges_can_be_verified_without_a_qa_deploy() {
         };
         let result = env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &input));
         if needs_qa {
-            assert!(result.unwrap_err().message.contains("no passing QA deploy"));
+            let message = result.unwrap_err().message;
+            assert!(message.contains("qa_verified evidence was not stored"));
+            assert!(message.contains("no passing QA deploy"));
         } else {
             assert!(result.unwrap().ok);
             assert_eq!(stage(&mut env, &input.work_id), (Stage::QaVerified, WorkState::Done));
         }
     }
+}
+
+/// CER-742: an item with an app PR and a prod-only infra PR (infra has a QA environment, but this change only goes
+/// to prod). The infra merge never reaches QA; once the release that took it to prod passed its prod checks it no
+/// longer blocks QA verification, and the matrix says where it is.
+#[test]
+fn a_prod_only_merge_past_its_prod_checks_lets_qa_be_verified() {
+    use ops::proof::{CellKey, Mark};
+
+    const INFRA: &str = "acme/acme-infra";
+    let mut env = Env::new("stages-prod-only");
+    let w = env.work("Registry cleanup");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "Registry cleanup in the app");
+    pr(&mut env, INFRA, 2, &[&w], PrState::Merged, "Delete the prod registry");
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    env.advance(1);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED)
+            .subject("REL-1")
+            .data(json!({"tags": {"infra": "ent.v0.2.18"}, "work_ids": [&w], "prs": [url(INFRA, 2)]}))
+    });
+    let verify = EvidenceAdd {
+        work_id: w.clone(),
+        kind: EvidenceKind::QaVerified,
+        proof_n: None,
+        revision: Some(sha(1)),
+        reference: None,
+        body_md: qa_body(&sha(1)),
+        ok: true,
+        flags: vec![],
+    };
+    let refused = env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &verify)).unwrap_err();
+    assert!(refused.message.contains("acme-infra#2"), "unchecked in prod, it still waits: {}", refused.message);
+    assert_eq!(stage(&mut env, &w).0, Stage::Merged);
+
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-1"));
+    assert_eq!(stage(&mut env, &w).0, Stage::OnQa, "only the app merge on QA waits now");
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let cell = env
+        .db
+        .read(|r| {
+            let mut detail = ops::work::show(r, &w)?;
+            ops::proof::fill(r, &cfg, now, &mut detail)?;
+            Ok(detail.matrix.unwrap().cells.into_iter().find(|c| c.key == CellKey::QaDeploy).unwrap())
+        })
+        .unwrap();
+    assert_eq!(cell.mark, Mark::Yes, "{}", cell.text);
+    assert!(env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &verify)).unwrap().ok);
+    assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
+}
+
+/// CER-742: a checked release that lists no PRs (recorded before ranges did) may still say what shipped, but it
+/// never takes a merge past QA: only a release whose range lists the PR does.
+#[test]
+fn a_checked_release_without_a_pr_list_takes_no_merge_past_qa() {
+    const INFRA: &str = "acme/acme-infra";
+    let mut env = Env::new("stages-legacy-release");
+    let w = env.work("Registry cleanup");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "Registry cleanup in the app");
+    pr(&mut env, INFRA, 2, &[&w], PrState::Merged, "Delete the prod registry");
+    evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
+    env.advance(1);
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-1").data(json!({"tags": {"app": "v9"}, "work_ids": [&w]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-1"));
+    let verify = EvidenceAdd {
+        work_id: w.clone(),
+        kind: EvidenceKind::QaVerified,
+        proof_n: None,
+        revision: Some(sha(1)),
+        reference: None,
+        body_md: qa_body(&sha(1)),
+        ok: true,
+        flags: vec![],
+    };
+    let refused = env.try_as(&sync(), Source::Cli, |tx, ctx| ops::evidence::add(tx, ctx, &verify)).unwrap_err();
+    assert!(refused.message.contains("acme-infra#2"), "{}", refused.message);
 }
 
 #[test]
@@ -1849,4 +1929,17 @@ fn a_missed_deadline_reads_the_same_on_the_report_home_today_and_jira() {
     assert!(home.late && home.status == ops::epic_rows::Status::AtRisk, "{home:?}");
     assert!(today.contains("at risk: likely ready"), "{today}");
     assert!(card.contains("At risk: likely ready") && !card.contains("On track"), "{card}");
+}
+
+#[test]
+fn qa_revision_ignores_a_hex_scratchpad_path() {
+    let body = qa_body("3f9a2c1 (/0123456789abcdef0123456789abcdef01234567)");
+    assert!(ops::evidence::verification_problems(&body).is_empty());
+    assert_eq!(ops::evidence::revision_of(&body).as_deref(), Some("3f9a2c1"));
+    // Markdown around the SHA still trims away; a path word is skipped whole.
+    assert_eq!(ops::evidence::revision_of(&qa_body("**3f9a2c1**")).as_deref(), Some("3f9a2c1"));
+    assert_eq!(ops::evidence::revision_of(&qa_body("3f9a2c1 scratch/0123456789abcdef")).as_deref(), Some("3f9a2c1"));
+    // A path is dropped before `=` splits a word, so it never supplies a revision.
+    assert_eq!(ops::evidence::revision_of(&qa_body("/tmp/run=3f9a2c1")), None);
+    assert_eq!(ops::evidence::revision_of(&qa_body("sha=3f9a2c1 /tmp/run=0123456789ab")).as_deref(), Some("3f9a2c1"));
 }

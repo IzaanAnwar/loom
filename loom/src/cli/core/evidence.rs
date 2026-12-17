@@ -9,16 +9,28 @@ use crate::domain::ops::evidence;
 use crate::error::{Error, Result};
 use crate::store::PrQuery;
 
+macro_rules! examples {
+    () => {
+        "Examples:
+  loom evidence add --work CER-12 --kind review --ref app#41 --revision 3f2a1c9e --note \"reviewed: no blockers\"
+  loom evidence add --work CER-12 --kind qa_verified --file verification.md --dry-run
+  loom evidence add --work CER-12 --kind test --revision 3f2a1c9e --fail --note \"2 of 90 failed: path.rs\""
+    };
+}
+
 #[derive(Debug, Subcommand)]
 pub enum EvidenceCmd {
     /// Record evidence; a qa_verified file must be a filled-in templates/verification.md, a deploy_audit file a
     /// filled-in templates/deploy-audit.md, a pre_merge_e2e file a filled-in templates/pre-merge-e2e.md.
-    #[command(after_long_help = concat!(
-        "qa_verified --file (templates/verification.md; check it first with --dry-run):\n\n",
+    #[command(after_help = examples!(), after_long_help = concat!(
+        examples!(),
+        "\n\nqa_verified --file (templates/verification.md; check it first with --dry-run):\n\n",
         include_str!("../../../../templates/verification.md"),
         "\ndeploy_audit --file: templates/deploy-audit.md; pre_merge_e2e --file: templates/pre-merge-e2e.md."
     ))]
     Add(AddArgs),
+    /// Show an evidence record, including its author and revision.
+    Show { id: String },
     List {
         #[arg(long)]
         work: String,
@@ -27,8 +39,10 @@ pub enum EvidenceCmd {
 
 #[derive(Debug, Args)]
 pub struct AddArgs {
+    /// The work item it is for (CER-n).
     #[arg(long)]
     pub work: String,
+    /// What the evidence is.
     #[arg(long)]
     pub kind: EvidenceKind,
     /// The proof number (1-based) this evidence covers.
@@ -43,6 +57,7 @@ pub struct AddArgs {
     /// Free text: the whole body, or a note after the --file body.
     #[arg(long)]
     pub note: Option<String>,
+    /// Where it can be checked: a PR (repo#n or its URL), a CI run's URL, a file or a link.
     #[arg(long = "ref")]
     pub reference: Option<String>,
     /// This replaces a wrong entry (its id): the old one stays in the history, marked superseded, and stops counting.
@@ -121,6 +136,16 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             let verdict = if e.ok { "passing" } else { "failing" };
             Out::new(&e, format!("Recorded {verdict} {} evidence {} on {}", e.kind, e.id, e.work_id))
         }
+        EvidenceCmd::Show { id } => {
+            let e = app.read(|r, _| r.evidence_item(&id)?.ok_or_else(|| Error::not_found("evidence", &id)))?;
+            let text = format!(
+                "{} {} on {} ({})\nRecorded by: {} at {}\nRevision: {}\nReference: {}\n\n{}",
+                e.id, e.kind, e.work_id, if e.ok { "passing" } else { "failing" },
+                e.created_by, e.created_at, e.revision.as_deref().unwrap_or("-"),
+                e.reference.as_deref().unwrap_or("-"), e.body_md
+            );
+            Out::new(&e, text)
+        }
         EvidenceCmd::List { work } => {
             let items = app.read(|r, _| {
                 crate::domain::ops::need_work(r, &work)?;
@@ -129,7 +154,7 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             let text: Vec<String> = items
                 .iter()
                 .map(|e| {
-                    format!("{} {:<11} {} {}", e.created_at, e.kind.as_str(), if e.ok { "ok  " } else { "FAIL" }, e.id)
+                    format!("{} {:<11} {} {:<40} {}", e.created_at, e.kind.as_str(), if e.ok { "ok  " } else { "FAIL" }, e.revision.as_deref().unwrap_or("-"), e.id)
                 })
                 .collect();
             Out::new(&items, if text.is_empty() { "No evidence.".to_string() } else { text.join("\n") })

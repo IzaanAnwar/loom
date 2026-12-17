@@ -247,23 +247,11 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
         }
     }
     let work_claims = r.claims(None)?;
-    let owners: BTreeMap<_, _> = work_claims
-        .iter()
-        .filter(|claim| claim.kind == ClaimKind::Work)
-        .map(|claim| (claim.target.clone(), claim.session_id.clone()))
-        .collect();
-    let finished: BTreeSet<_> = r
-        .works(&crate::store::WorkQuery { states: vec![WorkState::Done, WorkState::Cancelled], ..Default::default() })?
-        .into_iter()
-        .map(|work| work.id)
-        .collect();
-    let visible = |id: &str, session: &str| {
-        !finished.contains(id) && owners.get(id).is_none_or(|owner| owner == session)
-    };
     let mut all_claims: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
     for c in work_claims {
         all_claims.entry(c.session_id.clone()).or_default().push(c);
     }
+    let on = OnItems::read(r, &all_claims);
     let mut members = Vec::new();
     for s in &sessions {
         let main = Member::main(&s.id);
@@ -277,10 +265,9 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
         let activity: BTreeMap<String, RunActivity> =
             r.run_activity(&run_ids)?.into_iter().map(|a| (a.run_id.clone(), a)).collect();
         let session_act = session_run.and_then(|run| activity.get(&run.id));
-        let mut work: BTreeSet<String> =
+        let claimed: BTreeSet<String> =
             claims.iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target.clone()).collect();
-        work.extend(session_run.and_then(|run| run.work_id.clone()));
-        work.retain(|id| visible(id, &s.id));
+        let work = on.of_session(claimed.into_iter().collect(), session_run.and_then(|run| run.work_id.clone()), &s.id)?;
         let (status, since) = match presence(r, &s.id)? {
             _ if ctx.now.secs_since(s.last_seen_at) > quiet_after => ("quiet".to_string(), Some(s.last_seen_at)),
             Some((state, since)) => (state, Some(since)),
@@ -297,7 +284,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             since,
             last_seen_at: s.last_seen_at,
             is_orchestrator: s.is_orchestrator,
-            work: work.into_iter().collect(),
+            work,
             doing: session_act.and_then(doing),
             running: running(&calls, &main, ctx.now, session_act.and_then(|a| a.action_at)),
             waiting_on: Vec::new(),
@@ -322,7 +309,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             let m = Member { session: s.id.clone(), agent: run.agent_id.clone() };
             let act = activity.get(&run.id);
             let mut row = RoomMember {
-                handle: format!("{label}/{}", super::names::agent_name_among(run, &session_runs)),
+                handle: format!("{label}/{}", super::names::agent_name_among(r, run, &session_runs)?),
                 session_id: s.id.clone(),
                 agent_id: run.agent_id.clone(),
                 parent: Some(label.clone()),
@@ -336,7 +323,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 since: Some(run.started_at),
                 last_seen_at: run.last_seen_at,
                 is_orchestrator: false,
-                work: run.work_id.iter().filter(|id| visible(id, &s.id)).cloned().collect(),
+                work: on.open(run.work_id.clone())?,
                 doing: act.and_then(doing),
                 running: running(&calls, &m, ctx.now, act.and_then(|a| a.action_at)),
                 waiting_on: Vec::new(),
@@ -372,6 +359,43 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
     };
     let teammates = super::team_chat::teammates(r, ctx)?;
     Ok(Room { me, members, teammates, supervisor: supervisor(r, ctx.now)?, messages })
+}
+
+/// CER-848: which items a member is on. A finished item (done or cancelled) is on nobody, and a session's own run
+/// names an item another session claims only because a handoff moved the claim: the item is the receiver's.
+struct OnItems<'a> {
+    r: &'a dyn Reader,
+    /// Each claimed item's session.
+    claimed: BTreeMap<String, String>,
+}
+
+impl<'a> OnItems<'a> {
+    fn read(r: &'a dyn Reader, claims: &BTreeMap<String, Vec<Claim>>) -> OnItems<'a> {
+        let claimed = claims
+            .values()
+            .flatten()
+            .filter(|c| c.kind == ClaimKind::Work)
+            .map(|c| (c.target.clone(), c.session_id.clone()))
+            .collect();
+        OnItems { r, claimed }
+    }
+
+    /// The items still open.
+    fn open(&self, items: impl IntoIterator<Item = String>) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for w in items {
+            if !self.r.work(&w)?.is_some_and(|w| matches!(w.state, WorkState::Done | WorkState::Cancelled)) {
+                out.push(w);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The open items `session` claims, and its own run's item unless another session claims that one.
+    fn of_session(&self, claimed: Vec<String>, run: Option<String>, session: &str) -> Result<Vec<String>> {
+        let run = run.filter(|w| self.claimed.get(w).is_none_or(|s| s == session) && !claimed.contains(w));
+        self.open(claimed.into_iter().chain(run))
+    }
 }
 
 /// What members wait on, read once for the whole room, every wait from a recorded fact: an owner decision it asked,

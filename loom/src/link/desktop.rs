@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -17,6 +17,7 @@ use crate::domain::team::rules::PresenceRow;
 use crate::error::{Error, Result};
 use crate::hub::{desktop::FeedPage, http};
 use crate::store::{Reader, Tx};
+use crate::system_store;
 
 const PAUSE: Duration = Duration::from_millis(500);
 const EXCHANGE: Duration = Duration::from_secs(2);
@@ -237,7 +238,7 @@ fn sent_key(hub: &HttpTransport, key: &str) -> String {
 
 /// The token on disk is no longer the one this connection uses, or belongs to another hub (`link join` stored a new
 /// one): reconnect with it.
-fn credential_changed(app: &App, hub: &HttpTransport) -> bool {
+fn credential_changed(app: &mut App, hub: &HttpTransport) -> bool {
     read_token(app, &hub.url).map_or(true, |token| token != hub.token)
 }
 
@@ -250,11 +251,44 @@ fn publish_if_changed(app: &mut App, hub: &HttpTransport, meta: &str, key: &str,
     Ok(())
 }
 
-pub struct LiveLink(Arc<AtomicBool>);
+/// The background link; dropping it stops it.
+pub struct LiveLink {
+    stopped: Arc<AtomicBool>,
+    /// The hub token's refusal, from reading the link.
+    denied: Denied,
+}
+
+impl LiveLink {
+    /// Why the link can't reach the hub when the person refused loom the hub token (Deny on macOS's Keychain
+    /// prompt): the loop has no one to tell, so the desktop shows it. A team-key Deny is not shown here: the passes
+    /// that use the key fail quietly, as before, and macOS asks again later.
+    pub fn denied(&self) -> Option<Error> {
+        self.denied.get()
+    }
+}
 
 impl Drop for LiveLink {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The link's last refusal of a secret, until a pass gets past it.
+#[derive(Clone, Default)]
+struct Denied(Arc<Mutex<Option<Error>>>);
+
+impl Denied {
+    fn note<T>(&self, result: &Result<T>) {
+        let Ok(mut denied) = self.0.lock() else { return };
+        match result {
+            Ok(_) => *denied = None,
+            Err(e) if system_store::is_denied(e) => *denied = Some(e.clone()),
+            Err(_) => {}
+        }
+    }
+
+    fn get(&self) -> Option<Error> {
+        self.0.lock().ok().and_then(|d| d.clone())
     }
 }
 
@@ -263,6 +297,8 @@ impl Drop for LiveLink {
 pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Result<LiveLink> {
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
+    let denied = Denied::default();
+    let noted = denied.clone();
     let watch = ConfigWatch::new(config_file);
     std::thread::Builder::new().name("loom-shared-link".into()).spawn(move || {
         let Ok(mut app) = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)) else { return };
@@ -270,8 +306,11 @@ pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Re
         let mut live = Live { config: watch, ..Default::default() };
         while !stop.load(Ordering::Relaxed) {
             // An error while `link join` is between storing a new hub's token and committing its URL: wait, never connect.
-            if let Ok(Some(hub)) = linked_hub(&mut app) {
-                let _ = connected(&mut app, &hub, &runtime, &stop, &mut live);
+            let linked = linked_hub(&mut app);
+            noted.note(&linked);
+            if let Ok(Some(hub)) = linked {
+                let pass = connected(&mut app, &hub, &runtime, &stop, &mut live);
+                noted.note(&pass);
                 if pull(&mut app, &hub).unwrap_or(false) {
                     live.wake = true;
                 }
@@ -280,7 +319,7 @@ pub fn spawn(database: PathBuf, cfg: Config, config_file: Option<PathBuf>) -> Re
             std::thread::sleep(PAUSE);
         }
     })?;
-    Ok(LiveLink(stopped))
+    Ok(LiveLink { stopped, denied })
 }
 
 /// The background link's timers: parts and presence every couple of seconds, a full pass every minute, and a room
@@ -385,6 +424,19 @@ fn connected(app: &mut App, hub: &HttpTransport, rt: &tokio::runtime::Runtime, s
 mod tests {
     use super::*;
 
+    /// The person's Deny stays shown until a pass gets past it; any other failure leaves it as it was.
+    #[test]
+    fn a_denied_secret_is_shown_until_a_pass_gets_past_it() {
+        let denied = Denied::default();
+        let refusal: Result<()> = Err(system_store::denied());
+        denied.note(&refusal);
+        assert!(denied.get().is_some_and(|e| system_store::is_denied(&e)));
+        denied.note::<()>(&Err(Error::internal("the hub is down")));
+        assert!(denied.get().is_some(), "an outage doesn't hide the refusal");
+        denied.note(&Ok(()));
+        assert!(denied.get().is_none(), "a pass that got through clears it");
+    }
+
     /// A room backoff keeps the wake and retries at the hub's deadline; only a pass that ran
     /// through clears it.
     #[test]
@@ -405,14 +457,14 @@ mod tests {
     /// connection still using the old one.
     #[test]
     fn what_was_sent_is_remembered_per_credential() {
-        let (old, new) = (HttpTransport::new("https://hub.example", "old"), HttpTransport::new("https://hub.example", "new"));
+        let (old, new) = (HttpTransport::new("https://hub.example", "lhub_old"), HttpTransport::new("https://hub.example", "lhub_new"));
         assert_ne!(sent_key(&old, "parts"), sent_key(&new, "parts"));
-        assert_eq!(sent_key(&old, "parts"), sent_key(&HttpTransport::new("https://hub.example", "old"), "parts"));
-        assert!(!sent_key(&old, "parts").contains("old"), "the token itself is never stored");
+        assert_eq!(sent_key(&old, "parts"), sent_key(&HttpTransport::new("https://hub.example", "lhub_old"), "parts"));
+        assert!(!sent_key(&old, "parts").contains("lhub_old"), "the token itself is never stored");
 
         let dir = std::env::temp_dir().join(format!("loom-link-credential-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let app = App {
+        let mut app = App {
             db: crate::store::Db::open(&dir.join("loom.db")).unwrap(),
             cfg: Config::layered("", "test").unwrap(),
             clock: Box::new(crate::clock::FixedClock::new("2026-01-01T12:00:00Z".parse().unwrap())),
@@ -420,10 +472,10 @@ mod tests {
             json: false,
         };
         let token_file = dir.join(super::super::TOKEN_FILE);
-        super::super::write_token(&token_file, "https://hub.example", "old").unwrap();
-        assert!(!credential_changed(&app, &old));
-        super::super::write_token(&token_file, "https://hub.example", "new").unwrap();
-        assert!(credential_changed(&app, &old));
+        super::super::write_token(&token_file, "https://hub.example", "lhub_old").unwrap();
+        assert!(!credential_changed(&mut app, &old));
+        super::super::write_token(&token_file, "https://hub.example", "lhub_new").unwrap();
+        assert!(credential_changed(&mut app, &old));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -449,7 +501,7 @@ mod tests {
 
         super::super::write_token(&token_file, "https://new.example", "lhub_new").unwrap();
         assert!(linked_hub(&mut app).is_err(), "the new token waits for its URL");
-        assert!(credential_changed(&app, &old), "the open connection ends");
+        assert!(credential_changed(&mut app, &old), "the open connection ends");
 
         app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &link("https://new.example"))).unwrap();
         let new = linked_hub(&mut app).unwrap().unwrap();

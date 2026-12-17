@@ -6,6 +6,8 @@
 //! removed by `loom clean --apply`, and never one with uncommitted, untracked or ignored files (caches aside) or
 //! commits that are on no remote and in no merged PR.
 
+pub(super) mod cargo;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 

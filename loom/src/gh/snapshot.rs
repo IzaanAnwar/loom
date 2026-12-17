@@ -109,13 +109,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     };
     let commit = n.commits.iter().next().map(|c| &c.commit);
     let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
-    let ci = match rollup.map(|r| r.state.as_str()) {
-        None => CiState::None,
-        Some("SUCCESS") => CiState::Success,
-        Some("FAILURE" | "ERROR") => CiState::Failure,
-        Some(_) => CiState::Pending,
-    };
-    let contexts: Vec<&CheckContext> = rollup.map(|r| r.contexts.iter().collect()).unwrap_or_default();
+    let (ci, contexts) = pr_checks(rollup, &n.head_ref_name);
     let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
     let failed_checks = contexts
         .iter()
@@ -167,6 +161,10 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         changed_files: n.changed_files,
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
+        unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())
+            .filter(|check| unrelated_push(check, &n.head_ref_name))
+            .filter_map(|check| check.details_url.clone())
+            .collect(),
     };
     let pr = Pr {
         also_work: Vec::new(),
@@ -241,6 +239,48 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         renamed,
         trunk_tips: Vec::new(),
         default_branch: None,
+    }
+}
+
+/// GitHub's commit rollup can include deployment runs on a tag or branch other than the PR's head ref.
+fn pr_checks<'a>(rollup: Option<&'a super::node::Rollup>, head_ref: &str) -> (CiState, Vec<&'a CheckContext>) {
+    let Some(rollup) = rollup else { return (CiState::None, Vec::new()) };
+    let contexts: Vec<_> =
+        rollup.contexts.checks.iter().filter(|check| !unrelated_push(check, head_ref)).collect();
+    let state = match rollup.state.as_str() {
+        "SUCCESS" => CiState::Success,
+        "FAILURE" | "ERROR" => CiState::Failure,
+        _ => CiState::Pending,
+    };
+    if contexts.len() == rollup.contexts.checks.iter().count()
+        || rollup.contexts.page_info.as_ref().is_some_and(|page| page.has_next_page)
+    {
+        return (state, contexts);
+    }
+    let filtered_state = if contexts.is_empty() {
+        CiState::None
+    } else if contexts.iter().any(|c| matches!(check_state(c), CiState::Failure)) {
+        CiState::Failure
+    } else if contexts.iter().any(|c| matches!(check_state(c), CiState::Pending)) {
+        CiState::Pending
+    } else {
+        CiState::Success
+    };
+    (filtered_state, contexts)
+}
+
+fn unrelated_push(check: &CheckContext, head_ref: &str) -> bool {
+    check.check_suite.as_ref().is_some_and(|suite| {
+        suite.workflow_run.as_ref().and_then(|run| run.event.as_deref()) == Some("push")
+            && suite.branch.as_ref().is_some_and(|branch| branch.name != head_ref)
+    })
+}
+
+fn check_state(check: &CheckContext) -> CiState {
+    match (check.state.as_deref(), check.status.as_deref(), check.conclusion.as_deref()) {
+        (Some("SUCCESS"), _, _) | (_, Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED")) => CiState::Success,
+        (Some("FAILURE" | "ERROR"), _, _) | (_, Some("COMPLETED"), Some(_)) => CiState::Failure,
+        _ => CiState::Pending,
     }
 }
 
@@ -357,4 +397,20 @@ mod tests {
         assert_eq!(awaiting(PrState::Open, false, &ask(&["team:backend"]), me, true), PrAwaiting::Team);
         assert_eq!(awaiting(PrState::Draft, true, &[], me, true), PrAwaiting::None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_tag_deploy_failure_does_not_count_as_pr_ci() {
+    let rollup = serde_json::from_value(json!({
+        "state": "FAILURE",
+        "contexts": {"nodes": [{
+            "name": "Deploy", "status": "COMPLETED", "conclusion": "FAILURE",
+            "checkSuite": {"branch": {"name": "v1.2.3"}, "workflowRun": {"event": "push"}}
+        }]}
+    })).unwrap();
+    let (state, checks) = pr_checks(Some(&rollup), "feature");
+    assert_eq!(state, CiState::None);
+    assert!(checks.is_empty());
+    assert_eq!(pr_checks(Some(&rollup), "v1.2.3").0, CiState::Failure);
 }

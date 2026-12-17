@@ -456,16 +456,19 @@ fn secret_send(app: &mut App, a: SecretSendArgs) -> Result<Value> {
 fn secret_open(app: &mut App, id: &str) -> Result<Value> {
     use loom::domain::team::sealed::SealedKind;
     app.read(|_, ctx| require_owner(ctx))?;
-    let opened = loom::link::sealed::take(app, Source::Ui, id)?;
-    let w = &opened.waiting;
+    let now = app.clock.now();
+    let w = app.read(|r, _| loom::link::sealed::find(r, now, id))?;
     match w.kind {
-        SealedKind::Secret => Ok(json!({
-            "id": w.id, "kind": "secret", "label": w.label, "from": w.from,
-            "value": String::from_utf8_lossy(&opened.bytes),
-        })),
+        SealedKind::Secret => {
+            let opened = loom::link::sealed::take(app, Source::Ui, id)?;
+            Ok(json!({
+                "id": w.id, "kind": "secret", "label": w.label, "from": w.from,
+                "value": String::from_utf8_lossy(&opened.bytes),
+            }))
+        }
         SealedKind::File | SealedKind::Attachment => {
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or_else(|| Error::usage("no home folder"))?;
-            let path = loom::link::sealed::save(&opened, &home.join("Downloads"))?;
+            let (_, path) = loom::link::sealed::take_into(app, Source::Ui, &w, &home.join("Downloads"))?;
             Ok(json!({"id": w.id, "kind": "file", "label": w.label, "from": w.from, "saved": path}))
         }
     }

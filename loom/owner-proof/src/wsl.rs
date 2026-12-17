@@ -30,6 +30,23 @@ pub fn plain(reason: &str) -> String {
     reason.chars().filter(|c| c.is_ascii_alphanumeric() || " .,:-".contains(*c)).collect()
 }
 
+/// The `WSL_INTEROP` value passed on to Windows PowerShell (CER-658): only WSL's own socket,
+/// `/run/WSL/<digits>_interop`, and only while root owns it (`owner` gives a socket's owner), so the caller's
+/// environment can't point the call at a socket of its own.
+pub fn interop(value: Option<&str>, owner: impl Fn(&std::path::Path) -> Option<u32>) -> Option<String> {
+    let v = value?;
+    let digits = v.strip_prefix("/run/WSL/")?.strip_suffix("_interop")?;
+    let shaped = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+    (shaped && owner(std::path::Path::new(v)) == Some(0)).then(|| v.to_string())
+}
+
+/// The owner of the socket at `path`, not following a link; none for anything else.
+#[cfg(unix)]
+pub fn root_socket(path: &std::path::Path) -> Option<u32> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_socket()).map(|m| m.uid())
+}
+
 /// Whether Windows Hello under WSL shows `reason` as given: only when nothing in it is cut (CER-745 review S3).
 pub fn shows(reason: &str) -> bool {
     plain(reason) == reason
@@ -77,7 +94,7 @@ pub fn authenticate(powershell: &std::path::Path, reason: &str) -> Result<(), St
     let child = Command::new(powershell)
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(&script(reason))])
         .env_clear()
-        .envs(crate::plain_env(&["WSL_INTEROP"]))
+        .envs(interop(std::env::var("WSL_INTEROP").ok().as_deref(), root_socket).map(|v| ("WSL_INTEROP", v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -103,6 +120,25 @@ mod tests {
         assert!(!shows("approve the prod gate D-12 on CER-12 (risk low)"));
         assert!(!shows("change loom's owner config: agent.ancestors = []"));
         assert!(shows("confirm an owner action in loom"));
+    }
+
+    /// CER-658: only WSL's own interop socket, owned by root, is passed on.
+    #[test]
+    fn only_wsls_root_owned_interop_socket_is_passed_on() {
+        let root = |_: &std::path::Path| Some(0);
+        assert_eq!(interop(Some("/run/WSL/123_interop"), root).as_deref(), Some("/run/WSL/123_interop"));
+        for v in ["/tmp/x_interop", "/run/WSL/12a_interop", "/run/WSL/_interop", "/run/WSL/../1_interop", "/run/WSL/1"] {
+            assert_eq!(interop(Some(v), root), None, "{v}");
+        }
+        assert_eq!(interop(Some("/run/WSL/123_interop"), |_| Some(1000)), None, "not root's");
+        assert_eq!(interop(Some("/run/WSL/123_interop"), |_| None), None, "no socket there");
+        assert_eq!(interop(None, root), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_file_is_no_interop_socket() {
+        assert_eq!(root_socket(std::path::Path::new("/etc/hosts")), None);
     }
 
     #[test]

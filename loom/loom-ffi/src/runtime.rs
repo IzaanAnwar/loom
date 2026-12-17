@@ -122,7 +122,8 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 pub(crate) struct Runtime {
     app: App,
     poller: ChangePoller,
-    _live_link: Option<desktop::LiveLink>,
+    /// The background link; its refusal of a secret is what `shared.list` answers while it stands.
+    live_link: Option<desktop::LiveLink>,
     /// The config file this instance runs on, which the repo picker writes; with none (loom's built-in defaults) the
     /// picker makes the user's file, and the instance runs on it from then on.
     config_file: Option<PathBuf>,
@@ -156,7 +157,7 @@ impl Runtime {
         } else {
             Some(desktop::spawn(paths.database, app.cfg.clone(), config_file.clone())?)
         };
-        Ok(Self { app, poller, _live_link: live_link, config_file, sign_in: None })
+        Ok(Self { app, poller, live_link, config_file, sign_in: None })
     }
 
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
@@ -218,6 +219,9 @@ impl Runtime {
             Operation::SettingsSet => value(set_setting(&mut self.app, arguments(args)?)?),
             Operation::SharedList => {
                 empty(args)?;
+                if let Some(denied) = self.live_link.as_ref().and_then(desktop::LiveLink::denied) {
+                    return Err(denied);
+                }
                 self.app.read(|r, ctx| crate::views::mark_shared(r, ctx, value(desktop::cached(r)?)?))
             }
             Operation::SharedCreate
@@ -242,7 +246,10 @@ impl Runtime {
                 self.keep(&hub, &item)?;
                 value(item)
             }
-            Operation::ChangesPoll => value(self.poller.poll(arguments(args)?)?),
+            Operation::ChangesPoll => {
+                let denied = self.live_link.as_ref().and_then(desktop::LiveLink::denied);
+                value(self.poller.poll(arguments(args)?, denied)?)
+            }
             Operation::GithubStatus => {
                 empty(args)?;
                 value(github::status(&self.app.cfg.gh))
@@ -456,19 +463,24 @@ struct ChangePoller {
     db: Db,
     version: Option<i64>,
     drained: Option<i64>,
+    /// The link's refusal of a secret as the last poll saw it: it lives outside the database, so its appearing or
+    /// clearing is a change of its own, and the board reloads `shared.list` to show it.
+    denied: Option<String>,
 }
 
 impl ChangePoller {
     fn new(app: &App, path: &Path) -> Result<Self> {
-        Ok(Self { db: app.embedded_reader(path)?, version: None, drained: None })
+        Ok(Self { db: app.embedded_reader(path)?, version: None, drained: None, denied: None })
     }
 
-    fn poll(&mut self, args: ChangesArgs) -> Result<ChangesPage> {
+    fn poll(&mut self, args: ChangesArgs, denied: Option<Error>) -> Result<ChangesPage> {
         if args.after_seq < -1 || !(1..=1000).contains(&args.limit) {
             return Err(Error::usage("poll needs a cursor of -1 or greater and a limit from 1 to 1000"));
         }
         let version = self.db.data_version()?;
-        let changed = self.version != Some(version);
+        let denied = denied.map(|e| e.message);
+        let changed = self.version != Some(version) || self.denied != denied;
+        self.denied = denied;
         if args.after_seq == -1 {
             let next_seq = self.db.read(|r| r.last_seq())?;
             self.version = Some(version);
@@ -552,6 +564,24 @@ mod tests {
         github::configure_thread(&gh, true);
         assert!(github::repos(&gh).is_err() && !github::keychain_allowed(), "a later setup never undoes the isolation");
         drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The link's refusal of a secret lives outside the database, so its appearing or clearing is itself a change:
+    /// the board reloads `shared.list` and shows it even while the database stays idle.
+    #[test]
+    fn a_refused_secret_appearing_or_clearing_is_a_change() {
+        let dir = scratch("refusal-poll");
+        let database = dir.join("loom.db");
+        let app = App::open_embedded(Config::layered("", "test").unwrap(), &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let mut poller = ChangePoller::new(&app, &database).unwrap();
+        let args = |after_seq| ChangesArgs { after_seq, limit: 10 };
+        let start = poller.poll(args(-1), None).unwrap().next_seq;
+        assert!(!poller.poll(args(start), None).unwrap().changed, "an idle database");
+        let refused = || Some(loom::system_store::denied());
+        assert!(poller.poll(args(start), refused()).unwrap().changed, "the refusal appeared");
+        assert!(!poller.poll(args(start), refused()).unwrap().changed, "shown once");
+        assert!(poller.poll(args(start), None).unwrap().changed, "the refusal cleared");
         let _ = std::fs::remove_dir_all(dir);
     }
 

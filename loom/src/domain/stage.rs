@@ -19,6 +19,9 @@ pub struct PrFact {
     /// A prod release naming the item carries it: its git range lists the PR, or, for a release recorded before
     /// ranges listed PRs, the PR merged before the release was recorded.
     pub released: bool,
+    /// A release that carries it passed its prod checks: it is past QA, so it never waits on a QA deploy nor holds
+    /// the item's QA verification back (CER-742: a prod-only change in a repo that has a QA environment).
+    pub prod_checked: bool,
     /// It is a `Revert "…"` PR, or a merged revert names it.
     pub revert: bool,
     pub reverted: bool,
@@ -100,7 +103,8 @@ fn own_stage(f: &Facts) -> Settled {
     } else {
         let last_merge = merged.iter().filter_map(|p| p.merged_seq).max().unwrap_or(0);
         let qa: Vec<&&PrFact> = merged.iter().filter(|p| p.needs_qa).collect();
-        let last_qa_merge = qa.iter().filter_map(|p| p.merged_seq).max().unwrap_or(0);
+        let waiting: Vec<&&&PrFact> = qa.iter().filter(|p| !p.prod_checked).collect();
+        let last_qa_merge = waiting.iter().filter_map(|p| p.merged_seq).max().unwrap_or(0);
         // Which release carries which PR, not the order loom saw the events in: a merge synced late is still shipped.
         let released = f.released.is_some() && merged.iter().all(|p| p.released || p.installed);
         let verified = latest_qa.is_some_and(|(s, ok)| ok && s > last_qa_merge);
@@ -112,7 +116,7 @@ fn own_stage(f: &Facts) -> Settled {
             }
             if verified {
                 Stage::QaVerified
-            } else if qa.iter().all(|p| p.deployed) {
+            } else if waiting.iter().all(|p| p.deployed) {
                 Stage::OnQa
             } else {
                 Stage::Merged
@@ -258,6 +262,7 @@ mod tests {
             deployed: false,
             installed: false,
             released: false,
+            prod_checked: false,
             revert: false,
             reverted: false,
         }
@@ -348,6 +353,28 @@ mod tests {
         // A later merge that needs no QA (docs, a prod-only path) leaves the verification standing.
         f.prs[1].needs_qa = false;
         assert_eq!(stage(&f), QaVerified);
+    }
+
+    /// CER-742: one PR of a multi-repo item is a prod-only change in a repo that has QA, so it never reaches QA; once
+    /// its release passed its prod checks it no longer holds the item: the other PR's QA deploy and verification do.
+    #[test]
+    fn a_prod_checked_merge_does_not_hold_qa_back() {
+        let app = PrFact { deployed: true, ..merged(5) };
+        let infra = PrFact { released: true, ..merged(6) };
+        let mut f = Facts { prs: vec![app.clone(), infra.clone()], released: Some(8), ..Default::default() };
+        assert_eq!(stage(&f), Merged, "its release is not checked yet");
+        f.prs[1].prod_checked = true;
+        assert_eq!(stage(&f), OnQa, "the app merge on QA is all that waits");
+        f.qa = vec![(9, true)];
+        assert_eq!(stage(&f), QaVerified);
+        let alone = Facts {
+            prs: vec![PrFact { prod_checked: true, ..infra }],
+            released: Some(8),
+            release_checked: true,
+            ..Default::default()
+        };
+        let settled = settle(&alone);
+        assert_eq!((settled.stage, settled.unverified), (InProd, true), "in prod, still without QA proof");
     }
 
     #[test]

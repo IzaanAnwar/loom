@@ -16,4 +16,5 @@ pub mod search;
 pub mod server;
 pub mod store;
 pub mod sys;
+pub mod system_store;
 pub mod vault;

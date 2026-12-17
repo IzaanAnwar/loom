@@ -344,6 +344,25 @@ test('inbox and settings', async ({ page }) => {
   await shot(page, 'settings');
 });
 
+test('a new laptop token and the command that asks for it are copied apart', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await mock(page);
+  await page.route('**/hub/api/tokens', (route) =>
+    route.request().method() === 'POST' ? route.fulfill({ json: { token: 'lhub_demo' } }) : route.fallback(),
+  );
+  await page.goto('/hub/#settings');
+  await page.getByRole('button', { name: 'New laptop token' }).click();
+  await page.getByLabel('Laptop name').fill('New laptop');
+  await page.getByRole('button', { name: 'Make token' }).click();
+  const once = page.locator('[data-new-token]');
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await once.getByRole('button', { name: 'Copy command' }).click();
+  await expect.poll(clipboard).toBe(`loom link join ${new URL(page.url()).origin}`);
+  await once.getByRole('button', { name: 'Copy token' }).click();
+  await expect.poll(clipboard).toBe('lhub_demo');
+  await shot(page, 'settings-token');
+});
+
 test('insights mounts the team charts', async ({ page }) => {
   await mock(page);
   await page.goto('/hub/#insights');

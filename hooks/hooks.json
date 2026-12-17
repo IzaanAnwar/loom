@@ -30,6 +30,11 @@
             "type": "command",
             "command": "cat \"${CLAUDE_PLUGIN_ROOT}\"/hooks/compact-instructions.md",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/loom-hook.sh pre-compact",
+            "timeout": 10
           }
         ]
       }

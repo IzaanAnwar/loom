@@ -2,8 +2,8 @@
 //! elements (never a character's name), unique among live sessions; a subagent is `<session>/<role>-<n>`.
 
 use crate::domain::model::{ExecState, Run, RunKind};
-use crate::error::Result;
-use crate::store::{Reader, RunQuery};
+use crate::error::{Error, Result};
+use crate::store::{Reader, RunQuery, Tx};
 
 const WORDS: &[&str] = &[
     "Kaze", "Hikari", "Raijin", "Sora", "Tsuki", "Hoshi", "Kumo", "Yuki", "Ren", "Akira", "Haru", "Mizu", "Kai",
@@ -42,11 +42,18 @@ pub fn role(run: &Run) -> String {
 pub fn agent_name(r: &dyn Reader, run: &Run) -> Result<String> {
     let Some(session) = run.session_id.clone() else { return Ok(format!("{}-1", role(run))) };
     let all = r.runs(&RunQuery { session_id: Some(session), states: ExecState::ALL.to_vec(), ..Default::default() })?;
-    Ok(agent_name_among(run, &all))
+    agent_name_among(r, run, &all)
 }
 
 /// `agent_name` from every run of the run's session, read once for all of its agents (CER-566).
-pub fn agent_name_among(run: &Run, session_runs: &[Run]) -> String {
+pub fn agent_name_among(r: &dyn Reader, run: &Run, session_runs: &[Run]) -> Result<String> {
+    if let Some(name) = r.meta(&format!("run.agent_name.{}", run.id))? {
+        return Ok(name);
+    }
+    Ok(default_agent_name(run, session_runs))
+}
+
+fn default_agent_name(run: &Run, session_runs: &[Run]) -> String {
     let role = role(run);
     if run.session_id.is_none() {
         return format!("{role}-1");
@@ -58,6 +65,36 @@ pub fn agent_name_among(run: &Run, session_runs: &[Run]) -> String {
     same.sort_by(|a, b| a.started_at.cmp(&b.started_at).then(a.id.cmp(&b.id)));
     let n = same.iter().position(|x| x.id == run.id).map_or(same.len() + 1, |i| i + 1);
     format!("{role}-{n}")
+}
+
+/// The caller's subagent run, when the runtime attributed the call to one.
+pub fn caller_agent(r: &dyn Reader, ctx: &super::Ctx) -> Result<Option<Run>> {
+    let Some(id) = &ctx.run_id else { return Ok(None) };
+    Ok(r.run(id)?.filter(|run| run.agent_id.is_some() && run.session_id == ctx.session_id))
+}
+
+/// Rename a subagent handle without touching its parent session.
+pub fn name_agent(tx: &mut dyn Tx, ctx: &super::Ctx, run: &Run, name: &str) -> Result<String> {
+    if caller_agent(tx, ctx)?.as_ref().map(|caller| &caller.id) != Some(&run.id) {
+        return Err(Error::refused("a subagent can only rename its own handle"));
+    }
+    let name = name.trim();
+    super::claim::check_session_name(name)?;
+    let siblings = tx.runs(&RunQuery {
+        session_id: run.session_id.clone(),
+        states: ExecState::ALL.to_vec(),
+        ..Default::default()
+    })?;
+    for sibling in siblings.iter().filter(|sibling| sibling.id != run.id && sibling.agent_id.is_some()) {
+        if agent_name_among(tx, sibling, &siblings)?.eq_ignore_ascii_case(name)
+            || super::msg::agent_part(sibling).eq_ignore_ascii_case(name)
+            || role(sibling).eq_ignore_ascii_case(name)
+        {
+            return Err(Error::refused("another subagent already uses that handle"));
+        }
+    }
+    tx.set_meta(&format!("run.agent_name.{}", run.id), name)?;
+    run_name(tx, run)
 }
 
 /// How people name a run: its session (`Kaze`) for the session's own run, `Kaze/builder-1` for a subagent.

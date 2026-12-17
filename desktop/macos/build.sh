@@ -5,6 +5,11 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=15.0
+# The command line tools have no SwiftUI macros, so Xcode builds the app even when it isn't the selected one.
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p 2>/dev/null)" == */CommandLineTools ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    [[ -d "$DEVELOPER_DIR" ]] || { echo "build.sh: install Xcode first; the command line tools can't build the app" >&2; exit 1; }
+fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$here/.build/rust}"
 mkdir -p "$CARGO_TARGET_DIR"
 CARGO_TARGET_DIR="$(cd "$CARGO_TARGET_DIR" && pwd)"

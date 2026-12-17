@@ -135,7 +135,7 @@ pub fn measure(db: &Path, owner: &str, now: Ts, days: u32) -> Result<V3> {
 
     let mut views: Vec<(String, u64)> = Vec::new();
     let sql = "SELECT key, value FROM meta WHERE key LIKE 'pageview.%' AND substr(key, 10, 10) >= substr(?1, 1, 10)";
-    let (rows, _) = crate::store::readonly::query(db, sql, &[since.to_string()], usize::MAX)?;
+    let rows = crate::store::readonly::query(db, sql, &[since.to_string()], usize::MAX)?.rows;
     for row in rows {
         let key = row.get("key").and_then(|v| v.as_str()).unwrap_or_default();
         let page = key.splitn(3, '.').nth(2).unwrap_or_default().to_string();

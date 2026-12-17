@@ -88,7 +88,7 @@ pub fn parse_tag_arg(cfg: &GhConfig, arg: &str) -> Result<TagArg> {
     Ok(TagArg { key, repo, prev, tag })
 }
 
-fn is_tag_name(t: &str) -> bool {
+pub(super) fn is_tag_name(t: &str) -> bool {
     !t.is_empty()
         && !t.starts_with('-')
         && !t.contains("..")
@@ -126,6 +126,187 @@ pub(crate) fn version(tag: &str) -> Option<(&str, Vec<u64>)> {
     Some((&tag[..start], parts?))
 }
 
+/// A prod release's version: `N`, `N.N`, `N.N.N` or `N.N.N.N`, digits only.
+fn numeric_version(s: &str) -> Option<Vec<u64>> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() > 4 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    parts.iter().map(|p| p.parse().ok()).collect()
+}
+
+/// A tag as a prod release of one of `prefixes` (each `[coord] prod_tags` glob's literal prefix, the part before its
+/// `*`, and the families of recorded releases): the tag is the prefix followed by exactly `v?N(.N){0,3}`, and its
+/// family is the prefix with that `v`. Anything else after the prefix (a suffix, a later `v`, `/`, `@`) is no prod
+/// release: `rel-v1.0.0` is one of `rel-v`, `rel-v1.0.0-rc1`, `rel-v2-rc.1.2` and `rel-v1.0.0/rc1` are none. The
+/// longest prefix wins.
+pub(crate) fn prod_version(tag: &str, prefixes: &[String]) -> Option<(String, Vec<u64>)> {
+    prefixes
+        .iter()
+        .filter_map(|p| {
+            let rest = tag.strip_prefix(p.as_str())?;
+            let (v, rest) = match rest.strip_prefix(['v', 'V']) {
+                Some(r) => (&rest[..1], r),
+                None => ("", rest),
+            };
+            numeric_version(rest).map(|n| (format!("{p}{v}"), n))
+        })
+        .max_by_key(|(family, _)| family.len())
+}
+
+/// The family of a recorded release's tag, for a key no `[coord] prod_tags` glob names: the tag is
+/// `<prefix>v?N(.N){0,3}`, the prefix empty or ending in a character that is no letter or digit, and the family is
+/// the prefix with its `v` (`rel-v0.3.19` is of `rel-v`, `obs.v0.9.66` of `obs.v`, `2026.12.01` of ``). A tag of no
+/// such shape starts no family.
+pub(crate) fn recorded_family(tag: &str) -> Option<String> {
+    let family = (0..=tag.len()).filter(|&i| tag.is_char_boundary(i)).find_map(|i| {
+        let prefix = &tag[..i];
+        let free = prefix.is_empty() || prefix.ends_with(|c: char| !c.is_ascii_alphanumeric());
+        free.then(|| prod_version(tag, &[prefix.to_string()]).map(|(family, _)| family)).flatten()
+    })?;
+    // A family holds no version of its own: `rel-v1.0.0-rc.1` would make `rel-v1.0.0-rc.` one, and its next rc a
+    // release.
+    let stem = family.strip_suffix(['v', 'V']);
+    (!holds_version(stem.unwrap_or(&family), stem.is_none())).then_some(family)
+}
+
+/// Whether a family's stem `s` holds a version: a number that starts `s`, follows a character that is no letter or
+/// digit, or follows such a `v`, and is `v`-marked (`v1`), dotted (`1.0.0`, `2026.12.01`), followed by a word
+/// (`23-rc.`), or any such number when the family has no `v` of its own (`release-5-`, so `release-5-1` is no
+/// release). `app-2-` (of `app-2-v`), `app2-` and `x86-` hold none.
+fn holds_version(s: &str, bare: bool) -> bool {
+    let b = s.as_bytes();
+    let free = |j: usize| j == 0 || !b[j - 1].is_ascii_alphanumeric();
+    (0..b.len()).filter(|&i| b[i].is_ascii_digit()).any(|i| {
+        let marked = i > 0 && matches!(b[i - 1], b'v' | b'V') && free(i - 1);
+        let len = b[i..].iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
+        let dotted = s[i..i + len].trim_end_matches('.').contains('.');
+        let worded = s[i + len..].bytes().any(|c| c.is_ascii_alphabetic());
+        marked || (free(i) && (dotted || worded || bare))
+    })
+}
+
+#[cfg(test)]
+mod prod_version_tests {
+    use super::*;
+
+    const GLOBS: [&str; 5] = ["rel-v*", "release-*", "app-*", "obs.v*", "x86-v*"];
+
+    fn prefixes() -> Vec<String> {
+        GLOBS.iter().map(|g| g.split('*').next().unwrap().to_string()).collect()
+    }
+
+    /// Every tag the reviews named, and the shapes around them: only a prefix followed by a numeric version is prod.
+    #[test]
+    fn only_a_prefix_and_a_numeric_version_is_a_prod_release() {
+        let prod: [(&str, &str, &[u64]); 10] = [
+            ("rel-v0.3.19", "rel-v", &[0, 3, 19]),
+            ("rel-v1.0.0", "rel-v", &[1, 0, 0]),
+            ("rel-v2", "rel-v", &[2]),
+            ("rel-v1.2.3.4", "rel-v", &[1, 2, 3, 4]),
+            ("release-2026.12.01", "release-", &[2026, 12, 1]),
+            ("release-v3.1", "release-v", &[3, 1]),
+            ("app-1.2.0", "app-", &[1, 2, 0]),
+            ("obs.v0.9.66", "obs.v", &[0, 9, 66]),
+            ("x86-v3", "x86-v", &[3]),
+            ("app-0.0.1", "app-", &[0, 0, 1]),
+        ];
+        for (tag, family, v) in prod {
+            assert_eq!(prod_version(tag, &prefixes()), Some((family.to_string(), v.to_vec())), "{tag}");
+        }
+        let not_prod = [
+            "rel-v1.0.0-rc1",
+            "rel-v2-rc.1.2",
+            "rel-v1.2.3-rc1+build5",
+            "rel-v1.0.1+build5",
+            "rel-v1.0.0/rc1",
+            "rel-v1.0.0@x",
+            "rel-v1.0rc1",
+            "rel-v1.0.0.dev2",
+            "rel-v1.0.0-hotfix1",
+            "rel-v1.2.3.4.5",
+            "rel-v",
+            "rel-v.1",
+            "rel-v1..2",
+            "rel-v1.",
+            "release-1.0.0-rc.v2",
+            "release-2026.12.01-hotfix.v2",
+            "release-2026.12.01-1",
+            "release-2026.12.01-1+b2",
+            "release-1-rc-v2",
+            "app-1.2.0-beta-v2",
+            "app-2-v1.0.0",
+            "app2-v1.0.0",
+            "core.v0.8.49-rc.2",
+            "obs.v0.9.66-1",
+            "x86-v3a",
+            "pre.v0.8.47",
+            "v1.2.3",
+            "2026.12.01",
+            "rel-1.0.0",
+            "release-",
+        ];
+        for tag in not_prod {
+            assert_eq!(prod_version(tag, &prefixes()), None, "{tag}");
+        }
+        assert!(not_prod.len() + prod.len() >= 30);
+    }
+
+    /// A recorded release's family by the strict grammar, for keys no glob names.
+    #[test]
+    fn a_recorded_family_is_its_prefix_and_v() {
+        for (tag, family) in [
+            ("rel-v0.3.19", Some("rel-v")),
+            ("obs.v0.9.66", Some("obs.v")),
+            ("2026.12.01", Some("")),
+            ("app2-v1.0.0", Some("app2-v")),
+            ("app-2-v1.0.0", Some("app-2-v")),
+            ("x86-v3", Some("x86-v")),
+            ("rel-v1.0.0-rc1", None),
+            ("rel-v1.0.0/rc1", None),
+            ("hotfix", None),
+            ("rel-v1.0.0-rc.1", None),
+            ("core.v0.8.49-rc.2", None),
+            ("v2-beta.1", None),
+            ("release-2026.12.01-1", None),
+            ("app-v1.0.0-beta.1", None),
+            ("v1.2.0+build.5", None),
+            ("release-23-rc.2", None),
+            ("release-5-1", None),
+        ] {
+            assert_eq!(recorded_family(tag).as_deref(), family, "{tag}");
+        }
+    }
+
+    /// No tag whose remainder after the prefix is anything but `v?` and dotted digits is ever prod: seeded random
+    /// remainders built from digits, dots, letters and the separators tags carry.
+    #[test]
+    fn no_non_numeric_remainder_is_ever_prod() {
+        let alphabet: Vec<char> = "0123456789..vVrcab-+_/@x".chars().collect();
+        let mut seed: u64 = 0x5eed_1234_abcd_0001;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let strict = |rest: &str| {
+            let r = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
+            let parts: Vec<&str> = r.split('.').collect();
+            parts.len() <= 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        };
+        for _ in 0..20_000 {
+            let len = 1 + (next() % 12) as usize;
+            let rest: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            for p in prefixes() {
+                let tag = format!("{p}{rest}");
+                let got = prod_version(&tag, &[p.clone()]);
+                assert_eq!(got.is_some(), strict(&rest), "{tag}");
+            }
+        }
+    }
+}
+
 /// The highest tag with the same prefix and a lower version, so `rel-v0.3.19` follows `rel-v0.3.18`
 /// and pre-release tags (`v1.2.0-rc1`) never count. `read_range` asks it of the tags recorded as released
 /// first: a tag that failed and never deployed is not where the next release starts.
@@ -140,8 +321,15 @@ pub fn prev_tag(tags: &[&str], tag: &str) -> Option<String> {
 /// The range `prev..tag`: `prev` is the one given, else the newest lower tag recorded as released for this key
 /// (`released`), else the highest lower tag in the clone.
 pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String, Range)> {
+    read_tag_range(dir, arg, released, false)
+}
+
+pub(super) fn read_tag_range(dir: &Path, arg: &TagArg, released: &[&str], allow_first: bool) -> Result<(String, Range)> {
     if !dir.join(".git").exists() {
         return Err(Error::usage(format!("no git clone at {}", dir.display())));
+    }
+    if !is_tag_name(&arg.tag) {
+        return Err(Error::usage("invalid release tag"));
     }
     ensure_tag(dir, &arg.tag)?;
     let prev = match arg.prev.clone().or_else(|| prev_tag(released, &arg.tag)) {
@@ -149,18 +337,26 @@ pub fn read_range(dir: &Path, arg: &TagArg, released: &[&str]) -> Result<(String
             ensure_tag(dir, &p)?;
             p
         }
+        // A service's first release, recorded by the sync: an older tag in the clone may never have deployed, so the
+        // range is the tag's whole history.
+        None if allow_first => String::new(),
         None => {
             let list = git(dir, &["tag", "--list"])?;
             let tags: Vec<&str> = list.lines().collect();
-            prev_tag(&tags, &arg.tag).ok_or_else(|| {
-                Error::usage(format!(
-                    "no earlier tag than {} in {}; pass {}=<prev>..{}",
-                    arg.tag, arg.repo, arg.key, arg.tag
-                ))
-            })?
+            match prev_tag(&tags, &arg.tag) {
+                Some(prev) => prev,
+                None => {
+                    return Err(Error::usage(format!(
+                        "no earlier tag than {} in {}; pass {}=<prev>..{}",
+                        arg.tag, arg.repo, arg.key, arg.tag
+                    )));
+                }
+            }
         }
     };
-    let log = git(dir, &["log", "--format=%H%x1f%s%x1f%b%x1e", &format!("refs/tags/{prev}..refs/tags/{}", arg.tag)])?;
+    let tip = format!("refs/tags/{}", arg.tag);
+    let rev = if prev.is_empty() { tip } else { format!("refs/tags/{prev}..{tip}") };
+    let log = git(dir, &["log", "--format=%H%x1f%s%x1f%b%x1e", &rev])?;
     Ok((prev, parse_log(&log)))
 }
 
@@ -214,14 +410,21 @@ fn range_prs(r: &dyn Reader, web: &str, repo: &str, range: &Range) -> Result<Vec
 
 /// Work items the range links to that exist, in id order.
 pub fn shipped_work(r: &dyn Reader, prefix: &str, prs: &[String], range: &Range) -> Result<Vec<String>> {
-    let mut ids: Vec<String> = Vec::new();
+    let mut ids = Vec::new();
+    let mut rejected = BTreeSet::new();
     for url in prs {
-        if let Some(p) = r.pr(url)? {
-            ids.extend(p.work_id.into_iter().chain(p.also_work));
-        }
+        let Some(pr) = r.pr(url)? else { continue };
+        let linked: Vec<_> = pr.work_id.into_iter().chain(pr.also_work).collect();
+        let named = pr.detail.named.into_iter()
+            .chain(link::work_from_title(pr.title.as_deref().unwrap_or_default(), prefix))
+            .chain(pr.branch.as_deref().and_then(|branch| link::work_from_branch(branch, prefix)));
+        // A release must respect the PR sync's link decision, even when the merge copied the same foreign id.
+        rejected.extend(named.filter(|id| !linked.contains(id)));
+        ids.extend(linked);
     }
-    ids.extend(range.branches.iter().filter_map(|b| link::work_from_branch(b, prefix)));
-    ids.extend(link::work_from_text(&range.text, prefix, link::SHIPPED_KEYWORDS));
+    let inferred = range.branches.iter().filter_map(|branch| link::work_from_branch(branch, prefix))
+        .chain(link::work_from_text(&range.text, prefix, link::SHIPPED_KEYWORDS));
+    ids.extend(inferred.filter(|id| !rejected.contains(id)));
     let mut out = Vec::new();
     for id in ids {
         if !out.contains(&id) && r.work(&id)?.is_some() {
@@ -355,7 +558,10 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
         && held.iter().all(|(_, _, r)| r.is_some_and(|r| r.id == first.id))
     {
         let mut release = (*first).clone();
-        let added: Vec<String> = work_ids.into_iter().filter(|w| !release.work_ids.contains(w)).collect();
+        let unlinked = unlinked_from(&*tx, &release.id)?;
+        let added: Vec<String> = work_ids.into_iter()
+            .filter(|work| !release.work_ids.contains(work) && !unlinked.contains(work))
+            .collect();
         if !added.is_empty() {
             release.work_ids.extend(added.iter().cloned());
             release.work_ids.sort();
@@ -381,6 +587,9 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
     let rollback: BTreeMap<String, Rollback> = shipped
         .iter()
         .filter_map(|s| {
+            if s.prev.is_empty() {
+                return None;
+            }
             let steps = ctx.cfg.rollback_steps(&s.key, &s.prev, &s.tag)?;
             Some((s.key.clone(), Rollback { prev: s.prev.clone(), steps }))
         })
@@ -405,6 +614,12 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
             .dedupe(format!("{}:{}", ty::RELEASE_RECORDED, key.join(","))),
     )?;
     Ok(ReleaseRecorded { release, existing: false, shipped, added: Vec::new(), amended: Vec::new() })
+}
+
+/// The items `release unlink` took off release `id`.
+fn unlinked_from(r: &dyn Reader, id: &str) -> Result<BTreeSet<String>> {
+    let query = EventQuery { kinds: vec![ty::RELEASE_UNLINKED.to_string()], subject: Some(id.to_string()), ..Default::default() };
+    Ok(r.events(&query)?.into_iter().filter_map(|event| event.work_id).collect())
 }
 
 /// Set (to when) while a config change moves releases to renamed keys, until its file is written.
@@ -547,7 +762,10 @@ pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Relea
             "{into} does not hold {k} {t}; a release merges only into one holding all its tags"
         )));
     }
-    for w in &dup.work_ids {
+    // An item unlinked from the survivor stays off it: the duplicate's claim does not bring it back.
+    let unlinked = unlinked_from(&*tx, &keep.id)?;
+    let moved: Vec<String> = dup.work_ids.iter().filter(|w| !unlinked.contains(*w)).cloned().collect();
+    for w in &moved {
         if !keep.work_ids.contains(w) {
             keep.work_ids.push(w.clone());
         }
@@ -561,7 +779,7 @@ pub fn merge(tx: &mut dyn Tx, ctx: &Ctx, from: &str, into: &str) -> Result<Relea
         ctx,
         ctx.event(ty::RELEASE_MERGED)
             .subject(from)
-            .data(json!({"into": into, "work_ids": dup.work_ids}))
+            .data(json!({"into": into, "work_ids": moved}))
             .dedupe(format!("{}:{from}", ty::RELEASE_MERGED)),
     )?;
     Ok(keep)
@@ -708,9 +926,19 @@ pub fn status(r: &dyn Reader, cfg: &GhConfig) -> Result<Vec<ServiceStatus>> {
             let entry = cfg.repos.get(key);
             let repo = entry.map(|entry| GhConfig::repo_name(entry).to_string());
             let full = entry.and_then(|entry| cfg.repo_full(entry).ok());
-            let mut tagged = releases.iter().filter_map(|r| r.tags.get(key).map(|t| (r, t)));
-            let latest = tagged.next();
-            let before = tagged.map(|(_, t)| t).find(|t| Some(*t) != latest.map(|(_, l)| l)).cloned();
+            let tagged: Vec<_> = releases.iter().filter_map(|r| r.tags.get(key).map(|t| (r, t))).collect();
+            // Versions compete within a tag family. Independent families have no common version sequence.
+            let latest = tagged.iter().copied().find(|(_, tag)| {
+                version(tag).is_none_or(|(family, current)| !tagged.iter().any(|(_, other)| {
+                    version(other).is_some_and(|(other_family, other_version)| {
+                        family == other_family && current < other_version
+                    })
+                }))
+            });
+            let before = latest.and_then(|(_, tag)| {
+                let tags: Vec<_> = tagged.iter().map(|(_, tag)| tag.as_str()).collect();
+                prev_tag(&tags, tag)
+            });
             let since = latest.map(|(r, _)| r.recorded_at);
             let installed = match (latest, full.as_deref()) {
                 (None, Some(full)) => installs.get(full).cloned(),
@@ -893,6 +1121,42 @@ mod tests {
         assert_eq!((a.prev.as_deref(), a.tag.as_str()), (Some("rel-v0.1.16"), "rel-v0.1.17"));
         assert!(parse_tag_arg(&c, "cm=--upload-pack=x").is_err());
         assert!(parse_tag_arg(&c, "zz=v1").is_err());
+    }
+
+    /// With no earlier tag, a first tag reads its whole history only when allowed (a key that has no
+    /// release at all); otherwise it asks for the range.
+    #[test]
+    fn a_first_tag_reads_its_whole_history_only_when_allowed() {
+        let dir = std::env::temp_dir().join(format!("loom-first-tag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "feat: alerts (#12)"]);
+        git(&["tag", "rel-v0.1.0"]);
+        let arg = TagArg { key: "app".into(), repo: "acme-app".into(), prev: None, tag: "rel-v0.1.0".into() };
+        let (prev, range) = read_tag_range(&dir, &arg, &[], true).unwrap();
+        assert_eq!((prev.as_str(), range.commits, range.prs.as_slice()), ("", 2, &[12][..]));
+        let refused = read_tag_range(&dir, &arg, &["edge.v0.1.0"], false).unwrap_err();
+        assert!(refused.message.contains("no earlier tag than rel-v0.1.0"), "{}", refused.message);
+        // An older local tag that never deployed doesn't start a service's first release; a manual record uses it.
+        git(&["commit", "-q", "--allow-empty", "-m", "feat: search (#13)"]);
+        git(&["tag", "rel-v0.2.0"]);
+        let arg = TagArg { tag: "rel-v0.2.0".into(), ..arg };
+        let (prev, range) = read_tag_range(&dir, &arg, &[], true).unwrap();
+        assert_eq!((prev.as_str(), range.prs.as_slice()), ("", &[12, 13][..]), "the whole history");
+        let (prev, range) = read_tag_range(&dir, &arg, &[], false).unwrap();
+        assert_eq!((prev.as_str(), range.prs.as_slice()), ("rel-v0.1.0", &[13][..]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
