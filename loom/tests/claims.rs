@@ -218,41 +218,24 @@ fn r3_s2_a_weakening_clears_only_on_a_review_of_a_descendant() {
     assert_eq!(card_flags(&mut env, &w).1, None, "a review of a descendant clears it");
 }
 
-/// A file written to a scratchpad or a temporary folder (a report, a log) is no edit to what the tests test: a
-/// passing run before it still proves the claim; an edit to a source file after it does not.
+/// Every edit after a pass unproves it, wherever the file is: a second checkout in a temporary folder holds the code
+/// the tests ran on as well as the run's own folder does.
 #[test]
-fn a_note_in_a_scratchpad_leaves_a_passing_run_standing() {
-    let mut env = Env::new("claims-scratchpad");
+fn an_edit_in_a_temporary_checkout_unproves_an_earlier_pass() {
+    let mut env = Env::new("claims-temp-checkout");
     env.start_session("s1");
     let w = env.work("Invoice totals");
-    let run = env.builder("s1", &w).unwrap();
-    let wrote = |env: &mut Env, path: &str| {
-        let (rid, sid, path) = (run.id.clone(), run.session_id.clone().unwrap(), path.to_string());
-        env.emit(&session(&sid), Source::Hook, move |ctx| {
+    let mut input = start(&w);
+    input.cwd = Some("/Users/me/repo".into());
+    let run = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
+    for path in ["/tmp/wt/src/lib.rs", "/Users/me/repo/.claude/worktrees/wt/src/lib.rs"] {
+        ran(&mut env, &run, "cargo test", true);
+        let rid = run.id.clone();
+        assert!(env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "passed before {path}");
+        let (rid, sid) = (run.id.clone(), run.session_id.clone().unwrap());
+        env.emit(&session(&sid), Source::Hook, |ctx| {
             NewEvent::new(ty::FILE_CHANGED, &ctx.actor.id, Source::Hook).session(Some(&sid)).run(Some(&rid)).subject(path)
         });
-    };
-    wrote(&mut env, "/Users/me/Work/acme/loom/src/totals.rs");
-    ran(&mut env, &run, "cargo test", true);
-    wrote(&mut env, "/private/tmp/claude-501/-Users-me/abc/scratchpad/report.md");
-    wrote(&mut env, "/tmp/run.log");
-    let rid = run.id.clone();
-    assert!(env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "notes are not edits");
-    wrote(&mut env, "/Users/me/Work/acme/loom/src/totals.rs");
-    assert!(!env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "a source edit after the run is");
-
-    // A checkout that sits in a temporary folder (or under `.claude/`) is still the run's source.
-    let mut input = start(&w);
-    input.cwd = Some("/private/tmp/wt/acme".into());
-    input.enforce = false;
-    let run = env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
-    let (rid, sid) = (run.id.clone(), run.session_id.clone().unwrap());
-    ran(&mut env, &run, "cargo test", true);
-    env.emit(&session(&sid), Source::Hook, |ctx| {
-        NewEvent::new(ty::FILE_CHANGED, &ctx.actor.id, Source::Hook)
-            .session(Some(&sid))
-            .run(Some(&rid))
-            .subject("/private/tmp/wt/acme/src/totals.rs")
-    });
-    assert!(!env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "an edit in the run's checkout is");
+        assert!(!env.db.read(|r| ops::claim_check::tests_proven(r, &rid)).unwrap(), "edited since: {path}");
+    }
 }
