@@ -44,14 +44,14 @@ struct ItemDetail: View {
                         case .thread: ItemThread(model: model, item: item, card: shared)
                         }
                     }
-                    .padding(.horizontal, isPanel ? 16 : 28)
-                    .padding(.top, 4)
-                    .padding(.bottom, 20)
+                    .padding(.horizontal, isPanel ? 20 : 28)
+                    .padding(.top, 2)
+                    .padding(.bottom, 40)
                     .frame(maxWidth: isPanel ? .infinity : 760, alignment: .leading)
                 }
                 .scrollIndicators(.automatic)
             } else if let failure {
-                ContentUnavailableView("Can’t open this item", systemImage: "exclamationmark.triangle", description: Text(failure))
+                ErrorState(title: "Can’t open this item", reason: failure) { await load() }
             } else {
                 LoadingMark()
             }
@@ -132,52 +132,53 @@ struct ItemDetail: View {
         }
     }
 
+    /// The item's id and, on the right, its own window, the ••• menu and close; level with the page's bar.
     private func header(_ item: BoardItem) -> some View {
-        HStack(spacing: 10) {
-            if let id = item.shortID {
-                Text(id).font(TextStyle.mono).foregroundStyle(Ink.tertiary).textSelection(.enabled)
-                CopyButton(help: "Copy ID") { id }
-            } else {
-                Text("Shared item").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+        HStack(spacing: 2) {
+            Group {
+                if let id = item.shortID {
+                    Text(id).font(TextStyle.mono).foregroundStyle(Ink.tertiary).textSelection(.enabled)
+                } else {
+                    Text("Shared item").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                }
             }
-            if model.acting.contains(item.id) { ProgressView().controlSize(.mini).help("Saving") }
+            .padding(.trailing, 6)
+            if model.acting.contains(item.id) { Spinner(size: 11).help("Saving") }
             Spacer(minLength: 4)
-            CopyButton(help: "Copy for an agent: ID, title, stage, next step and links as Markdown",
-                       symbol: "doc.on.clipboard") {
-                model.agentBrief(for: item)
-            }
             if isPanel {
                 IconButton("macwindow", help: "Open in its own window (⌘O)") { model.openWindow(selection) }
             }
             Menu {
                 Button("Rename") { model.shell.renaming = selection }
-                Button("Copy Link") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(item.link, forType: .string)
-                }
-                Button("Copy ID") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(item.id, forType: .string)
-                }
+                Button("Copy for an Agent") { copy(model.agentBrief(for: item)) }
+                Button("Copy Link") { copy(item.link) }
+                Button("Copy ID") { copy(item.id) }
                 if let card = shared {
                     ShareLink("Share Link", item: card.link)
                     Divider()
                     Button(card.archivedAt == nil ? "Archive" : "Restore") { Task { await model.setArchived(card.id, card.archivedAt == nil) } }
                 }
             } label: {
-                Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly)
+                Label("More actions", systemImage: "ellipsis")
             }
             .menuStyle(.button)
-            .buttonStyle(.borderless)
+            .buttonStyle(.icon)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Rename, archive, share link and more")
+            .help("Rename, copy, share and archive")
             if isPanel {
                 IconButton("xmark", help: "Close (Esc)") { model.select(nil) }
             }
         }
-        .padding(.horizontal, isPanel ? 16 : 28)
-        .frame(height: 40)
+        .padding(.leading, isPanel ? 20 : 28)
+        .padding(.trailing, isPanel ? 12 : 20)
+        .frame(height: 52)
+        .background(WindowDragArea())
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func load() async {
@@ -327,10 +328,12 @@ private struct Properties: View {
             HStack(spacing: 8) {
                 if item.ask != nil {
                     Button("Answer It") { model.showAsk(item.id) }
+                        .buttonStyle(.secondary)
                         .help(item.askName ?? "Shows the ask on Today")
                 }
                 if let session {
                     Button("Message \(session.name)") { messaging = true }
+                        .buttonStyle(.secondary)
                         .popover(isPresented: $messaging, arrowEdge: .bottom) {
                             SessionMessage(model: model, session: session) { messaging = false }
                         }
@@ -340,7 +343,7 @@ private struct Properties: View {
     }
 
     private var fields: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 10) {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) {
             row("Where it is") {
                 Text(whereItIs).help(cause.map { "It moved here \($0)" } ?? "Its stage comes from PRs, CI, QA and releases")
             }

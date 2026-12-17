@@ -398,10 +398,10 @@ struct MiniHead: View {
             Text(title)
             if let count { Text("\(count)").fontWeight(.medium).foregroundStyle(Ink.tertiary).monospacedDigit() }
         }
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(Ink.secondary)
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(Ink.tertiary)
         .padding(.horizontal, 10)
-        .padding(.top, 12)
+        .padding(.top, 14)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityAddTraits(.isHeader)

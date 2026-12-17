@@ -37,15 +37,15 @@ struct ItemOverview: View {
     private var description: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Description").font(TextStyle.headline).foregroundStyle(Ink.label)
+                Text("Description").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
                 Spacer()
                 if let card {
                     if editing {
-                        Button("Cancel") { editing = false }.buttonStyle(.link)
+                        Button("Cancel") { editing = false }.buttonStyle(.quietLink)
                         ActionButton("Save") {
                             if await model.editShared(card.id, ["body": .string(draft)]) { editing = false }
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.small)
+                        .buttonStyle(.primary)
                         .keyboardShortcut(.return, modifiers: .command)
                     } else {
                         IconButton("pencil", help: "Edit the description") {
@@ -139,8 +139,9 @@ struct ItemOverview: View {
                         HStack(spacing: 10) {
                             Text("#\(String(pr.number))").font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                             Text(pr.title ?? pr.repo).foregroundStyle(Ink.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                            if pr.state == "merged" { ToneChip("Merged", tone: .merged) } else { ToneChip(ci: pr.ci) }
-                            ToneChip(review: pr.review)
+                            Text(prWords(pr)).font(TextStyle.callout)
+                                .foregroundStyle(pr.state != "merged" && pr.ci == "failure" ? Ink.bad : Ink.tertiary)
+                                .lineLimit(1).fixedSize()
                         }
                         .font(TextStyle.body)
                         .padding(.horizontal, 10)
@@ -178,6 +179,17 @@ struct ItemOverview: View {
             .padding(.horizontal, 6)
             .padding(.bottom, 4)
             .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
+        }
+    }
+
+    /// A PR's state in a few quiet words; only a failure takes colour.
+    private func prWords(_ pr: PullRequestInfo) -> String {
+        if pr.state == "merged" { return "Merged" }
+        switch pr.ci {
+        case "failure": return "Checks failed"
+        case "success": return "Checks passed"
+        case "pending": return "Checks running"
+        default: return pr.state.sentence
         }
     }
 
