@@ -1,0 +1,27 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object/claim",
+ "title": "The claim projection.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "const": "claim"
+  },
+  "holder": {
+   "type": "string"
+  },
+  "item": {
+   "type": "string"
+  },
+  "released": {
+   "type": "boolean"
+  }
+ },
+ "required": [
+  "type",
+  "holder",
+  "item",
+  "released"
+ ],
+ "additionalProperties": false
+}

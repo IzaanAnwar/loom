@@ -111,4 +111,7 @@ pub enum Refused {
     BadSig,
     /// Not a weft/1 submission: not an object, a required field missing or mistyped, or a stamp key in it.
     Malformed(String),
+    /// The hub is closed (its commit ledger is unavailable, or it is in recovery): nothing is judged, acked or run
+    /// (spec Appendix B `hub_closed`).
+    HubClosed,
 }

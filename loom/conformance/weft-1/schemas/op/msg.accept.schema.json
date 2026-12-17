@@ -1,0 +1,6 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/msg.accept",
+ "title": "The body of msg.accept.",
+ "type": "object"
+}

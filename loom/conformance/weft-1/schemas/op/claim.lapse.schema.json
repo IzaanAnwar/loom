@@ -1,0 +1,6 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/claim.lapse",
+ "title": "The body of claim.lapse.",
+ "type": "object"
+}

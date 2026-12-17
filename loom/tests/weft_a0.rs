@@ -123,7 +123,12 @@ impl Space {
         }
         hub.enroll_uv("uk_ana_phone", "ana", IZ_PHONE);
         hub.enroll_uv("uk_mia_phone", "mia", MIA_PHONE);
-        Space { hub, ana, ana_laptop, kaze, mia, vetter, broker }
+        hub.set_admin("ana");
+        let mut s = Space { hub, ana, ana_laptop, kaze, mia, vetter, broker };
+        // The space's policy: the vetter service is the authority for CI facts (F1, one authority per key).
+        let policy = s.ana.send(&mut s.hub, "policy.set", "policy", json!({"authorities": {"ci:*": VETTER}}), &[]);
+        assert_eq!(policy.verdict, Verdict::Accepted);
+        s
     }
 
     fn tick(&mut self, ms: i64) {

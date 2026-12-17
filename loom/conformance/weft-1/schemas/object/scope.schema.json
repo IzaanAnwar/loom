@@ -1,0 +1,33 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object/scope",
+ "title": "The scope projection.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "const": "scope"
+  },
+  "creator": {
+   "type": "string"
+  },
+  "objects": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "readers": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "type",
+  "creator",
+  "objects",
+  "readers"
+ ],
+ "additionalProperties": false
+}

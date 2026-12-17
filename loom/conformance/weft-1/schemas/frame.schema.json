@@ -1,0 +1,154 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/frame",
+ "title": "One frame of a reader's delivery stream (spec 5.7).",
+ "oneOf": [
+  {
+   "type": "object",
+   "properties": {
+    "record": {
+     "const": true
+    },
+    "hub_seq": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "hub_at": {
+     "type": "string",
+     "format": "weft-ts"
+    },
+    "rid": {
+     "type": "string",
+     "format": "weft-hash"
+    },
+    "submission": {
+     "type": "object"
+    },
+    "verdict": {
+     "$ref": "weft:schema/verdict"
+    },
+    "moved": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "objects": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "weft:schema/object"
+     }
+    }
+   },
+   "required": [
+    "record",
+    "hub_seq",
+    "hub_at",
+    "rid",
+    "submission",
+    "verdict",
+    "moved",
+    "objects"
+   ],
+   "additionalProperties": false
+  },
+  {
+   "type": "object",
+   "properties": {
+    "scope_refresh": {
+     "const": true
+    },
+    "hub_seq": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "objects": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "object",
+      "properties": {
+       "head": {
+        "type": "string"
+       },
+       "state": {
+        "$ref": "weft:schema/object"
+       }
+      },
+      "required": [
+       "head",
+       "state"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "scope_refresh",
+    "hub_seq",
+    "objects"
+   ],
+   "additionalProperties": false
+  },
+  {
+   "type": "object",
+   "properties": {
+    "forget": {
+     "const": true
+    },
+    "hub_seq": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "forget",
+    "hub_seq",
+    "ids"
+   ],
+   "additionalProperties": false
+  },
+  {
+   "type": "object",
+   "properties": {
+    "snapshot": {
+     "const": true
+    },
+    "hub_seq": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "objects": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "object",
+      "properties": {
+       "head": {
+        "type": "string"
+       },
+       "state": {
+        "$ref": "weft:schema/object"
+       }
+      },
+      "required": [
+       "head",
+       "state"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "snapshot",
+    "hub_seq",
+    "objects"
+   ],
+   "additionalProperties": false
+  }
+ ]
+}

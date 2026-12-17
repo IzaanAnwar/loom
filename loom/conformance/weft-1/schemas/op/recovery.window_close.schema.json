@@ -1,0 +1,6 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/recovery.window_close",
+ "title": "The body of recovery.window_close.",
+ "type": "object"
+}

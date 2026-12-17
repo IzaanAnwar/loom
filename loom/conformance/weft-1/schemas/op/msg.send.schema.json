@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/msg.send",
+ "title": "The body of msg.send.",
+ "type": "object",
+ "properties": {
+  "to": {
+   "type": "string",
+   "format": "weft-principal"
+  },
+  "claims": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "to"
+ ],
+ "additionalProperties": true
+}

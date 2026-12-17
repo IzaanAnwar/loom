@@ -170,7 +170,7 @@ fn printable(s: &str) -> bool {
 }
 
 /// `prefix` then a 26-character Crockford base32 ULID.
-fn ulid_after(s: &str, prefix: &str) -> bool {
+pub fn ulid_after(s: &str, prefix: &str) -> bool {
     s.strip_prefix(prefix).is_some_and(|u| {
         u.len() == 26 && u.bytes().all(|b| b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b)))
     })

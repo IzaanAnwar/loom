@@ -1,0 +1,15 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/wait.fire",
+ "title": "The body of wait.fire.",
+ "type": "object",
+ "properties": {
+  "epoch": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "actions": {}
+ },
+ "required": [],
+ "additionalProperties": true
+}

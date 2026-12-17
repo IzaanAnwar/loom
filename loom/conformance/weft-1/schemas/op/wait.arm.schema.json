@@ -1,0 +1,21 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/wait.arm",
+ "title": "The body of wait.arm.",
+ "type": "object",
+ "properties": {
+  "bound_to": {
+   "type": "string",
+   "format": "weft-ref"
+  },
+  "deadline": {
+   "type": "string",
+   "format": "weft-ts"
+  }
+ },
+ "required": [
+  "bound_to",
+  "deadline"
+ ],
+ "additionalProperties": true
+}

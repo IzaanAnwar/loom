@@ -1,0 +1,33 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/deliver",
+ "title": "A deliver answer: frames after the cursor and the watermark considered.",
+ "type": "object",
+ "properties": {
+  "writer_epoch": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "through_seq": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "fold_version": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "frames": {
+   "type": "array",
+   "items": {
+    "$ref": "weft:schema/frame"
+   }
+  }
+ },
+ "required": [
+  "writer_epoch",
+  "through_seq",
+  "fold_version",
+  "frames"
+ ],
+ "additionalProperties": false
+}

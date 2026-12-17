@@ -17,6 +17,37 @@ const STATEMENT_CACHE: usize = 256;
 const MMAP_BYTES: i64 = 1 << 30;
 /// Meta key set when a migration needs the log replayed (`ops::rebuild`), cleared by the replay.
 pub const REPLAY_KEY: &str = "rebuild.pending";
+
+const WEFT_OBJECT_COLS: &str = "obj, type, head, hub_seq, state, legacy, event_seq";
+
+fn weft_object_row(r: &Row) -> rusqlite::Result<crate::weft::local::WeftObject> {
+    let state: String = r.get(4)?;
+    Ok(crate::weft::local::WeftObject {
+        obj: r.get(0)?,
+        ty: r.get(1)?,
+        head: r.get(2)?,
+        hub_seq: r.get::<_, Option<i64>>(3)?.map(|n| n as u64),
+        state: serde_json::from_str(&state).unwrap_or(serde_json::Value::Null),
+        legacy: r.get(5)?,
+        event_seq: r.get(6)?,
+    })
+}
+
+/// v25 (CER-859): the columns a weft op's event carries (null on every event written before or outside Weft).
+const WEFT_EVENT_COLUMNS: [(&str, &str); 12] = [
+    ("cid", "TEXT"),
+    ("rid", "TEXT"),
+    ("hlc", "TEXT"),
+    ("hub_seq", "INTEGER"),
+    ("hub_at", "TEXT"),
+    ("writer_epoch", "INTEGER"),
+    ("author_device", "TEXT"),
+    ("author_seq", "INTEGER"),
+    ("prev_author", "TEXT"),
+    ("sig", "TEXT"),
+    ("uv", "TEXT"),
+    ("op_status", "TEXT"),
+];
 /// A table's statement in the schema, created under `as_name` (SQLite's table rebuild: copy, drop, rename).
 fn table_as(name: &str, as_name: &str) -> String {
     let head = format!("CREATE TABLE IF NOT EXISTS {name} (");
@@ -260,7 +291,31 @@ impl SqliteStore {
                     if has_table && !has_fact_seq {
                         store.conn.execute_batch("ALTER TABLE work_activity ADD COLUMN fact_seq INTEGER")?;
                     }
+                    // v25 (CER-859): weft ops are events; the old tables gain a ULID beside their per-laptop number.
+                    let weft_new = v >= 1 && !has("event", "rid")?;
                     store.conn.execute_batch(SCHEMA)?;
+                    for (col, ty) in WEFT_EVENT_COLUMNS {
+                        if !has("event", col)? {
+                            store.conn.execute_batch(&format!("ALTER TABLE event ADD COLUMN {col} {ty}"))?;
+                        }
+                    }
+                    for table in ["decision", "work", "rule"] {
+                        if !has(table, "uid")? {
+                            store.conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN uid TEXT"))?;
+                        }
+                    }
+                    store.conn.execute_batch(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS event_rid ON event (rid) WHERE rid IS NOT NULL; \
+                         CREATE INDEX IF NOT EXISTS event_hub_seq ON event (hub_seq) WHERE hub_seq IS NOT NULL;",
+                    )?;
+                    // The weft cache is a projection of the whole log (older events through the read aliases), so
+                    // the first open after the step replays it, as v10 did for stages.
+                    if weft_new && !stages_new && !feed_new {
+                        store.conn.execute(
+                            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'v25')",
+                            [REPLAY_KEY],
+                        )?;
+                    }
                     if rollups_new {
                         rebuild_rollups(&store.conn)?;
                     }
@@ -1568,6 +1623,53 @@ impl Reader for SqliteTx<'_> {
         self.one("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0))
     }
 
+    fn weft_object(&self, obj: &str) -> Result<Option<crate::weft::local::WeftObject>> {
+        self.one(&format!("SELECT {WEFT_OBJECT_COLS} FROM weft_object WHERE obj = ?"), [obj], weft_object_row)
+    }
+
+    fn weft_objects(&self, ty: Option<&str>) -> Result<Vec<crate::weft::local::WeftObject>> {
+        self.many(
+            &format!("SELECT {WEFT_OBJECT_COLS} FROM weft_object WHERE ?1 IS NULL OR type = ?1 ORDER BY obj"),
+            [ty],
+            weft_object_row,
+        )
+    }
+
+    fn weft_cursor(&self, space: &str) -> Result<Option<crate::weft::local::WeftCursor>> {
+        self.one(
+            "SELECT space, reader, through_seq, writer_epoch, fold_version FROM weft_cursor WHERE space = ?",
+            [space],
+            |r| {
+                Ok(crate::weft::local::WeftCursor {
+                    space: r.get(0)?,
+                    reader: r.get(1)?,
+                    through_seq: r.get::<_, i64>(2)? as u64,
+                    writer_epoch: r.get::<_, i64>(3)? as u64,
+                    fold_version: r.get::<_, i64>(4)? as u32,
+                })
+            },
+        )
+    }
+
+    fn weft_outbox(&self, space: &str) -> Result<Vec<serde_json::Value>> {
+        let rows: Vec<String> = self.many(
+            "SELECT submission FROM weft_outbox WHERE space = ? ORDER BY author_device, author_seq",
+            [space],
+            |r| r.get(0),
+        )?;
+        rows.iter().map(|t| serde_json::from_str(t).map_err(|e| Error::internal(format!("weft_outbox: {e}")))).collect()
+    }
+
+    fn weft_chain(&self, device: &str) -> Result<Option<(u64, String)>> {
+        self.one("SELECT last_seq, last_cid FROM weft_chain WHERE device = ?", [device], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))
+        })
+    }
+
+    fn weft_event_hub_seq(&self, seq: i64) -> Result<Option<u64>> {
+        Ok(self.one("SELECT hub_seq FROM event WHERE seq = ?", [seq], |r| r.get::<_, Option<i64>>(0))?.flatten().map(|n| n as u64))
+    }
+
     fn meta_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
         self.many("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key", [prefix], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -2446,6 +2548,90 @@ impl Tx for SqliteTx<'_> {
 
     fn delete_meta(&mut self, key: &str) -> Result<()> {
         self.c.execute("DELETE FROM meta WHERE key = ?", [key])?;
+        Ok(())
+    }
+
+    fn weft_stamp_event(&mut self, seq: i64, c: &crate::weft::local::WeftColumns) -> Result<()> {
+        self.c.execute(
+            "UPDATE event SET cid = ?, rid = ?, hlc = ?, hub_seq = ?, hub_at = ?, writer_epoch = ?, author_device = ?, \
+             author_seq = ?, prev_author = ?, sig = ?, uv = ?, op_status = ? WHERE seq = ?",
+            params![
+                c.cid,
+                c.rid,
+                c.hlc,
+                c.hub_seq.map(|n| n as i64),
+                c.hub_at,
+                c.writer_epoch.map(|n| n as i64),
+                c.author_device,
+                c.author_seq.map(|n| n as i64),
+                c.prev_author,
+                c.sig,
+                c.uv,
+                c.op_status,
+                seq
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn weft_put_object(&mut self, o: &crate::weft::local::WeftObject) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO weft_object (obj, type, head, hub_seq, state, legacy, event_seq) VALUES (?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (obj) DO UPDATE SET type = excluded.type, head = excluded.head, hub_seq = excluded.hub_seq, \
+             state = excluded.state, legacy = excluded.legacy, event_seq = excluded.event_seq",
+            params![o.obj, o.ty, o.head, o.hub_seq.map(|n| n as i64), json_text(&o.state), o.legacy, o.event_seq],
+        )?;
+        Ok(())
+    }
+
+    fn weft_drop_object(&mut self, obj: &str) -> Result<()> {
+        self.c.execute("DELETE FROM weft_object WHERE obj = ?", [obj])?;
+        Ok(())
+    }
+
+    fn weft_clear_objects(&mut self) -> Result<()> {
+        self.c.execute("DELETE FROM weft_object", [])?;
+        Ok(())
+    }
+
+    fn weft_set_cursor(&mut self, c: &crate::weft::local::WeftCursor) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO weft_cursor (space, reader, through_seq, writer_epoch, fold_version) VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT (space) DO UPDATE SET reader = excluded.reader, through_seq = excluded.through_seq, \
+             writer_epoch = excluded.writer_epoch, fold_version = excluded.fold_version",
+            params![c.space, c.reader, c.through_seq as i64, c.writer_epoch as i64, c.fold_version as i64],
+        )?;
+        Ok(())
+    }
+
+    fn weft_queue(&mut self, space: &str, sub: &serde_json::Value, at: Ts) -> Result<()> {
+        use serde_json::Value;
+        let field = |k: &str| sub.get(k).and_then(Value::as_str).map(str::to_string);
+        self.c.execute(
+            "INSERT INTO weft_outbox (op_id, space, author_device, author_seq, submission, queued_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+            params![
+                field("id"),
+                space,
+                sub.pointer("/author/device").and_then(Value::as_str),
+                sub.get("author_seq").and_then(Value::as_i64),
+                json_text(sub),
+                at
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn weft_dequeue(&mut self, op_id: &str) -> Result<bool> {
+        Ok(self.c.execute("DELETE FROM weft_outbox WHERE op_id = ?", [op_id])? > 0)
+    }
+
+    fn weft_set_chain(&mut self, device: &str, seq: u64, cid: &str) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO weft_chain (device, last_seq, last_cid) VALUES (?, ?, ?) \
+             ON CONFLICT (device) DO UPDATE SET last_seq = excluded.last_seq, last_cid = excluded.last_cid",
+            params![device, seq as i64, cid],
+        )?;
         Ok(())
     }
 
@@ -3365,7 +3551,7 @@ impl Tx for SqliteTx<'_> {
 
     fn reset_projections(&mut self) -> Result<()> {
         self.c.execute_batch(
-            "DELETE FROM feed_work; DELETE FROM feed;
+            "DELETE FROM feed_work; DELETE FROM feed; DELETE FROM weft_object;
              UPDATE work SET state = 'todo', state_since = NULL, overridden = 0, block_note = NULL, blocked = 0, \
                  blocked_reasons = '[]', exec_summary = '{\"worst\":null,\"counts\":{}}', released_in = NULL, \
                  horizon = 'now', plan_rank = NULL, stage = 'planned', stage_since = NULL, stage_cause = NULL;
@@ -3389,6 +3575,7 @@ impl Tx for SqliteTx<'_> {
              tokens_out, cache_read, cache_write, tokens_exact) FROM run ORDER BY id",
             "SELECT json_array('decision', id, state, answer, answered_by, answered_at, closed_at, stage, reviewed_head, \
              answer_from) FROM decision ORDER BY id",
+            "SELECT json_array('weft_object', obj, type, head, hub_seq, state, legacy) FROM weft_object ORDER BY obj",
         ];
         let mut out = Vec::new();
         for q in queries {

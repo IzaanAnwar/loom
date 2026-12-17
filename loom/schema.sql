@@ -789,3 +789,41 @@ CREATE TABLE IF NOT EXISTS event_archive (
   subject TEXT,
   data    TEXT NOT NULL
 );
+-- v25 (CER-859, Weft A0): the device's cache of the hub's weft state. Weft ops are events (the event table gains
+-- nullable `cid`, `rid`, `hlc`, `hub_seq`, `hub_at`, `writer_epoch`, `author_device`, `author_seq`, `prev_author`,
+-- `sig`, `uv` and `op_status`; `decision`, `work` and `rule` gain a nullable `uid`, all added by the migration),
+-- and `weft_object` is their projection: rebuilt from the log like every projection, older event types folded
+-- through the read aliases (`weft::alias`).
+CREATE TABLE IF NOT EXISTS weft_object (
+  obj         TEXT PRIMARY KEY,
+  type        TEXT NOT NULL,              -- ask, fact, claim, message, wait, grant, approval, action, scope
+  head        TEXT,                       -- rid of the last accepted op on it (none for a legacy object)
+  hub_seq     INTEGER,                    -- the position that last changed it
+  state       TEXT NOT NULL,              -- the projection, as the hub served it (`weft::hub::state_json`)
+  legacy      INTEGER NOT NULL DEFAULT 0, -- folded from an older event type through a read alias
+  event_seq   INTEGER NOT NULL            -- the event that last changed it
+);
+CREATE INDEX IF NOT EXISTS weft_object_type ON weft_object (type, obj);
+-- Operational state (not reset by a rebuild): the delivery watermark per space, and ops made here and not yet judged.
+CREATE TABLE IF NOT EXISTS weft_cursor (
+  space        TEXT PRIMARY KEY,
+  reader       TEXT NOT NULL,
+  through_seq  INTEGER NOT NULL,
+  writer_epoch INTEGER NOT NULL,
+  fold_version INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS weft_outbox (
+  op_id         TEXT PRIMARY KEY,
+  space         TEXT NOT NULL,
+  author_device TEXT NOT NULL,
+  author_seq    INTEGER NOT NULL,
+  submission    TEXT NOT NULL,
+  queued_at     TEXT NOT NULL,
+  UNIQUE (author_device, author_seq)
+);
+-- A device's own hash chain: the last `author_seq` it issued and that op's cid (`prev_author` of the next).
+CREATE TABLE IF NOT EXISTS weft_chain (
+  device   TEXT PRIMARY KEY,
+  last_seq INTEGER NOT NULL,
+  last_cid TEXT NOT NULL
+);

@@ -1,0 +1,25 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/grant.activate",
+ "title": "The body of grant.activate.",
+ "type": "object",
+ "properties": {
+  "budget": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "expires_at": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "string",
+     "format": "weft-ts"
+    }
+   ]
+  }
+ },
+ "required": [],
+ "additionalProperties": true
+}

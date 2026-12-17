@@ -1,0 +1,59 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/uv",
+ "title": "A uv proof in one of the two weft/1 formats (spec 9.1).",
+ "oneOf": [
+  {
+   "type": "object",
+   "properties": {
+    "alg": {
+     "const": "se-p256"
+    },
+    "key": {
+     "type": "string"
+    },
+    "value": {
+     "type": "string",
+     "format": "base64"
+    }
+   },
+   "required": [
+    "alg",
+    "key",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  {
+   "type": "object",
+   "properties": {
+    "alg": {
+     "const": "webauthn"
+    },
+    "key": {
+     "type": "string"
+    },
+    "authenticator_data": {
+     "type": "string",
+     "format": "base64url"
+    },
+    "client_data_json": {
+     "type": "string",
+     "format": "base64url"
+    },
+    "signature": {
+     "type": "string",
+     "format": "base64url"
+    }
+   },
+   "required": [
+    "alg",
+    "key",
+    "authenticator_data",
+    "client_data_json",
+    "signature"
+   ],
+   "additionalProperties": false
+  }
+ ]
+}

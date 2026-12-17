@@ -1,0 +1,15 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/ask.answer",
+ "title": "The body of ask.answer.",
+ "type": "object",
+ "properties": {
+  "option": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "option"
+ ],
+ "additionalProperties": true
+}

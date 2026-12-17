@@ -1,0 +1,28 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/policy.set",
+ "title": "The body of policy.set.",
+ "type": "object",
+ "properties": {
+  "authorities": {
+   "type": "object",
+   "additionalProperties": {
+    "anyOf": [
+     {
+      "type": "null"
+     },
+     {
+      "type": "string",
+      "format": "weft-principal"
+     }
+    ]
+   }
+  },
+  "fold_version": {
+   "type": "integer",
+   "minimum": 1
+  }
+ },
+ "required": [],
+ "additionalProperties": false
+}

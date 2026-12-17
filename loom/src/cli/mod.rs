@@ -11,6 +11,7 @@ pub mod release;
 pub mod search;
 pub mod sync;
 pub mod transcript;
+pub mod weft;
 
 use clap::{Parser, Subcommand};
 
@@ -298,6 +299,76 @@ pub enum Command {
     /// Leases on exclusive domains (heavy, qa).
     #[command(subcommand)]
     Lock(core::lock::LockCmd),
+    /// Weft 1 plumbing: a submission's ids, the op registry, refs, schemas, this device's weft cache and outbox.
+    #[command(subcommand)]
+    Weft(weft::WeftCmd),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Ask(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Ruling(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Fact(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Probe(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Wait(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Promise(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Dissent(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Slice(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Bet(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Send(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Reply(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Readback(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Accept(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Presence(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Who(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Diff(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Snapshot(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Resolve(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Device(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Approve(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Node(weft::Stub),
+    /// Weft (spec §10.2), not built yet: says which CER-859 package builds it.
+    #[command(hide = true)]
+    Mcp(weft::Stub),
+
     /// The shared QA slot: a PR borrows it for its pre-merge E2E (`loom qa borrow app#526 --for 45m`), then returns it.
     #[command(subcommand)]
     Qa(core::qa::QaCmd),
@@ -473,6 +544,30 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Coord(a) => core::coord::coord(app, a),
         C::Clean(a) => core::clean::run_cmd(app, a),
         C::Lock(c) => core::lock::run(app, c),
+        C::Weft(c) => weft::run(app, c),
+        C::Ask(a) => weft::not_built("ask", &a),
+        C::Ruling(a) => weft::not_built("ruling", &a),
+        C::Fact(a) => weft::not_built("fact", &a),
+        C::Probe(a) => weft::not_built("probe", &a),
+        C::Wait(a) => weft::not_built("wait", &a),
+        C::Promise(a) => weft::not_built("promise", &a),
+        C::Dissent(a) => weft::not_built("dissent", &a),
+        C::Slice(a) => weft::not_built("slice", &a),
+        C::Bet(a) => weft::not_built("bet", &a),
+        C::Send(a) => weft::not_built("send", &a),
+        C::Reply(a) => weft::not_built("reply", &a),
+        C::Readback(a) => weft::not_built("readback", &a),
+        C::Accept(a) => weft::not_built("accept", &a),
+        C::Presence(a) => weft::not_built("presence", &a),
+        C::Who(a) => weft::not_built("who", &a),
+        C::Diff(a) => weft::not_built("diff", &a),
+        C::Snapshot(a) => weft::not_built("snapshot", &a),
+        C::Resolve(a) => weft::not_built("resolve", &a),
+        C::Device(a) => weft::not_built("device", &a),
+        C::Approve(a) => weft::not_built("approve", &a),
+        C::Node(a) => weft::not_built("node", &a),
+        C::Mcp(a) => weft::not_built("mcp", &a),
+
         C::Qa(c) => core::qa::run(app, c),
         C::Inbox(a) => core::inbox::run(app, a),
         C::Brief(a) => core::msg::brief(app, a),

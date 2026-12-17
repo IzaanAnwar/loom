@@ -1,0 +1,62 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/ask.open",
+ "title": "The body of ask.open.",
+ "type": "object",
+ "properties": {
+  "addressee": {
+   "type": "string",
+   "format": "weft-principal"
+  },
+  "kind": {
+   "enum": [
+    "choice",
+    "decision",
+    "gate",
+    "review",
+    "task",
+    "permission",
+    "rating"
+   ]
+  },
+  "options": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "class": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4
+     }
+    },
+    "required": [
+     "id",
+     "class"
+    ],
+    "additionalProperties": true
+   }
+  },
+  "default": {
+   "type": "string"
+  },
+  "deadline": {
+   "type": "string",
+   "format": "weft-ts"
+  },
+  "facts": {
+   "type": "array",
+   "items": {
+    "type": "string",
+    "format": "weft-ref"
+   }
+  }
+ },
+ "required": [
+  "addressee"
+ ],
+ "additionalProperties": true
+}

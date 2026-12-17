@@ -1,0 +1,15 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/recovery.window_open",
+ "title": "The body of recovery.window_open.",
+ "type": "object",
+ "properties": {
+  "length_ms": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 3600000
+  }
+ },
+ "required": [],
+ "additionalProperties": false
+}

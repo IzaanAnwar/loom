@@ -1,0 +1,28 @@
+[
+ {
+  "name": "op challenge (the spike's vector)",
+  "kind": "op",
+  "cid": "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "challenge": "1da7b9d3ab302eb98af6c1c5538c81a5c3368db1d339f64c92a77f0be3ac123a"
+ },
+ {
+  "name": "op challenge of the CORE-002 submission",
+  "kind": "op",
+  "cid": "sha256-bnu5gtxa7o6gllwtydfg7ottowws5tuyfhb62jgana3k2gytyj7a",
+  "challenge": "a5fb44ddf338daf83788cbc8885a76641fab73bd97c73d345a4e3dccbef859b0"
+ },
+ {
+  "name": "approval challenge",
+  "kind": "approval",
+  "intent": {
+   "approval_id": "apr_01KCTD0TESTVECT0R000000001",
+   "ask": "ask_01KCTD0TESTVECT0R000000002",
+   "channel_device": "device:01KCTD0TESTVECT0R000000003",
+   "digest": "sha256-skawhyranlbxfsospwtewcmdzjvn7hk5cs3e4lqpjax7seazvlca",
+   "expires_at": "2026-12-16T15:30:00.000Z",
+   "requester": "agent:ana/Kaze#01KCTD0A/builder-26#01KCTD0B",
+   "space": "space:acme"
+  },
+  "challenge": "9f18dde7bf7a5c758bca520061485195dff6242c801428d62f9927a34a38f15a"
+ }
+]

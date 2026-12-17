@@ -1,0 +1,53 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object/grant",
+ "title": "The grant projection.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "const": "grant"
+  },
+  "grantor": {
+   "type": "string"
+  },
+  "budget": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "reserved": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "revoked_at": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "integer"
+    }
+   ]
+  },
+  "expires_at": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "integer"
+    }
+   ]
+  },
+  "expired": {
+   "type": "boolean"
+  }
+ },
+ "required": [
+  "type",
+  "grantor",
+  "budget",
+  "reserved",
+  "expired"
+ ],
+ "additionalProperties": false
+}

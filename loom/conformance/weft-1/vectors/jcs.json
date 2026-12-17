@@ -1,0 +1,162 @@
+[
+ {
+  "input": "{\"numbers\": [333333333.33333329, 1E30, 4.50, 2e-3, 0.000000000000000000000000001], \"string\": \"\\u20ac$\\u000F\\u000aA\\u0027\\u0042\\u0022\\u005c\\u005c\\u0022/\", \"literals\": [null, true, false]}",
+  "canonical": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+ },
+ {
+  "input": "{\"\\u20ac\": \"Euro Sign\", \"\\u000d\": \"Carriage Return\", \"\\ufb33\": \"Hebrew Letter Dalet With Dagesh\", \"1\": \"One\", \"\\ud83d\\ude00\": \"Emoji: Grinning Face\", \"\\u0080\": \"Control\", \"\\u00f6\": \"Latin Small Letter O With Diaeresis\"}",
+  "canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}"
+ },
+ {
+  "input": "{}",
+  "canonical": "{}"
+ },
+ {
+  "input": "[]",
+  "canonical": "[]"
+ },
+ {
+  "input": "null",
+  "canonical": "null"
+ },
+ {
+  "input": "true",
+  "canonical": "true"
+ },
+ {
+  "input": "false",
+  "canonical": "false"
+ },
+ {
+  "input": "0",
+  "canonical": "0"
+ },
+ {
+  "input": "-0",
+  "canonical": "0"
+ },
+ {
+  "input": "1",
+  "canonical": "1"
+ },
+ {
+  "input": "-1",
+  "canonical": "-1"
+ },
+ {
+  "input": "0.1",
+  "canonical": "0.1"
+ },
+ {
+  "input": "1.5",
+  "canonical": "1.5"
+ },
+ {
+  "input": "-1.0",
+  "canonical": "-1"
+ },
+ {
+  "input": "1e21",
+  "canonical": "1e+21"
+ },
+ {
+  "input": "1e20",
+  "canonical": "100000000000000000000"
+ },
+ {
+  "input": "1e-6",
+  "canonical": "0.000001"
+ },
+ {
+  "input": "1e-7",
+  "canonical": "1e-7"
+ },
+ {
+  "input": "123e-20",
+  "canonical": "1.23e-18"
+ },
+ {
+  "input": "9007199254740992",
+  "canonical": "9007199254740992"
+ },
+ {
+  "input": "9007199254740993",
+  "canonical": "9007199254740992"
+ },
+ {
+  "input": "18446744073709551615",
+  "canonical": "18446744073709552000"
+ },
+ {
+  "input": "5e-324",
+  "canonical": "5e-324"
+ },
+ {
+  "input": "1.7976931348623157e308",
+  "canonical": "1.7976931348623157e+308"
+ },
+ {
+  "input": "2.2250738585072014e-308",
+  "canonical": "2.2250738585072014e-308"
+ },
+ {
+  "input": "100",
+  "canonical": "100"
+ },
+ {
+  "input": "1E2",
+  "canonical": "100"
+ },
+ {
+  "input": "0.000001",
+  "canonical": "0.000001"
+ },
+ {
+  "input": "12345678.9",
+  "canonical": "12345678.9"
+ },
+ {
+  "input": "\"\\u0000\\u001f\\u007f\"",
+  "canonical": "\"\\u0000\\u001f\""
+ },
+ {
+  "input": "\"\\u2028\\u2029\"",
+  "canonical": "\"  \""
+ },
+ {
+  "input": "\"caf\\u00e9 \\ud83d\\ude80\"",
+  "canonical": "\"café 🚀\""
+ },
+ {
+  "input": "\"tab\\u0009here\\u000anew\\u000dline\\u000c\\u0008\"",
+  "canonical": "\"tab\\there\\nnew\\rline\\f\\b\""
+ },
+ {
+  "input": "{\"b\": 1, \"a\": {\"d\": [3, 2, {\"z\": null, \"y\": true}], \"c\": \"x\"}}",
+  "canonical": "{\"a\":{\"c\":\"x\",\"d\":[3,2,{\"y\":true,\"z\":null}]},\"b\":1}"
+ },
+ {
+  "input": "  { \"a\" : [ 1 , 2 ] ,\"b\":\"  spaced  \" }  ",
+  "canonical": "{\"a\":[1,2],\"b\":\"  spaced  \"}"
+ },
+ {
+  "input": "{\"\\ud800\\udc00\": 1, \"\\uffff\": 2, \"\\ue000\": 3}",
+  "canonical": "{\"𐀀\":1,\"\":3,\"￿\":2}"
+ },
+ {
+  "input": "[[[]], {}, [{}], \"\"]",
+  "canonical": "[[[]],{},[{}],\"\"]"
+ },
+ {
+  "input": "{\"weft\":\"1\",\"op\":\"ask.open\",\"n\":[1.0,10.0,0.5]}",
+  "canonical": "{\"n\":[1,10,0.5],\"op\":\"ask.open\",\"weft\":\"1\"}"
+ },
+ {
+  "input": "-1e-7",
+  "canonical": "-1e-7"
+ },
+ {
+  "input": "[0.30000000000000004, 1e-5, 25, 1.25e+25]",
+  "canonical": "[0.30000000000000004,0.00001,25,1.25e+25]"
+ }
+]

@@ -22,7 +22,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -172,6 +172,18 @@ pub struct IssueQuery {
 }
 
 pub trait Reader {
+    /// v25 (CER-859): one object of the device's weft cache.
+    fn weft_object(&self, obj: &str) -> Result<Option<crate::weft::local::WeftObject>>;
+    /// The cached objects of one weft type (`ask`, `claim`, ...), or all, by id.
+    fn weft_objects(&self, ty: Option<&str>) -> Result<Vec<crate::weft::local::WeftObject>>;
+    fn weft_cursor(&self, space: &str) -> Result<Option<crate::weft::local::WeftCursor>>;
+    /// The outbox of a space, in `author_seq` order per device.
+    fn weft_outbox(&self, space: &str) -> Result<Vec<serde_json::Value>>;
+    /// A device's own chain head: its last `author_seq` and that op's cid.
+    fn weft_chain(&self, device: &str) -> Result<Option<(u64, String)>>;
+    /// The hub position an op's event recorded.
+    fn weft_event_hub_seq(&self, seq: i64) -> Result<Option<u64>>;
+
     fn meta(&self, key: &str) -> Result<Option<String>>;
     /// Every meta row whose key starts with `prefix`, by key.
     fn meta_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>>;
@@ -358,6 +370,7 @@ pub struct StageFact {
     pub first_at: Ts,
     pub last_at: Ts,
     pub times: i64,
+
 }
 
 pub trait Tx: Reader {
@@ -374,6 +387,16 @@ pub trait Tx: Reader {
 
     /// Appends one event. `None` when its `dedupe` key already exists (nothing is written).
     fn insert_event(&mut self, ev: &NewEvent, id: &str, ts: Ts) -> Result<Option<Event>>;
+    /// v25 (CER-859): fills an op event's weft columns.
+    fn weft_stamp_event(&mut self, seq: i64, cols: &crate::weft::local::WeftColumns) -> Result<()>;
+    fn weft_put_object(&mut self, o: &crate::weft::local::WeftObject) -> Result<()>;
+    fn weft_drop_object(&mut self, obj: &str) -> Result<()>;
+    fn weft_clear_objects(&mut self) -> Result<()>;
+    fn weft_set_cursor(&mut self, c: &crate::weft::local::WeftCursor) -> Result<()>;
+    fn weft_queue(&mut self, space: &str, sub: &serde_json::Value, at: Ts) -> Result<()>;
+    /// Takes a judged op out of the outbox; whether it was there.
+    fn weft_dequeue(&mut self, op_id: &str) -> Result<bool>;
+    fn weft_set_chain(&mut self, device: &str, seq: u64, cid: &str) -> Result<()>;
     fn set_delivered(&mut self, seqs: &[i64], session_id: &str, at: Ts) -> Result<Vec<i64>>;
     fn set_inbox_target(&mut self, seq: i64, session_id: &str) -> Result<()>;
 

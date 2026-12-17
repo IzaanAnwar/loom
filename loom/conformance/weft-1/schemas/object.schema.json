@@ -1,0 +1,34 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object",
+ "title": "Any projection, by its type.",
+ "oneOf": [
+  {
+   "$ref": "weft:schema/object/ask"
+  },
+  {
+   "$ref": "weft:schema/object/fact"
+  },
+  {
+   "$ref": "weft:schema/object/claim"
+  },
+  {
+   "$ref": "weft:schema/object/message"
+  },
+  {
+   "$ref": "weft:schema/object/wait"
+  },
+  {
+   "$ref": "weft:schema/object/grant"
+  },
+  {
+   "$ref": "weft:schema/object/approval"
+  },
+  {
+   "$ref": "weft:schema/object/intent"
+  },
+  {
+   "$ref": "weft:schema/object/scope"
+  }
+ ]
+}

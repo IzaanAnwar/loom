@@ -1,0 +1,46 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/approval-intent",
+ "title": "The seven-field approval intent (spec 9.1, 6.3.6): one byte form under JCS.",
+ "type": "object",
+ "properties": {
+  "approval_id": {
+   "type": "string",
+   "format": "weft-approval-id"
+  },
+  "ask": {
+   "type": "string",
+   "format": "weft-ask-id"
+  },
+  "channel_device": {
+   "type": "string",
+   "format": "weft-device"
+  },
+  "digest": {
+   "type": "string",
+   "format": "weft-hash"
+  },
+  "expires_at": {
+   "type": "string",
+   "format": "weft-ts"
+  },
+  "requester": {
+   "type": "string",
+   "format": "weft-principal"
+  },
+  "space": {
+   "type": "string",
+   "format": "weft-space"
+  }
+ },
+ "required": [
+  "approval_id",
+  "ask",
+  "channel_device",
+  "digest",
+  "expires_at",
+  "requester",
+  "space"
+ ],
+ "additionalProperties": false
+}

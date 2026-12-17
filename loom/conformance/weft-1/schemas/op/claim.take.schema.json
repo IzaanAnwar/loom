@@ -1,0 +1,15 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/claim.take",
+ "title": "The body of claim.take.",
+ "type": "object",
+ "properties": {
+  "item": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "item"
+ ],
+ "additionalProperties": true
+}

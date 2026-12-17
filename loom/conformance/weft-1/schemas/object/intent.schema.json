@@ -1,0 +1,44 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object/intent",
+ "title": "The intent projection.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "const": "intent"
+  },
+  "approval": {
+   "type": "string"
+  },
+  "grant": {
+   "type": "string"
+  },
+  "executor": {
+   "type": "string"
+  },
+  "at": {
+   "type": "integer"
+  },
+  "start_by": {
+   "type": "integer"
+  },
+  "started": {
+   "type": "boolean"
+  },
+  "lapsed": {
+   "type": "boolean"
+  },
+  "result": {}
+ },
+ "required": [
+  "type",
+  "approval",
+  "grant",
+  "executor",
+  "at",
+  "start_by",
+  "started",
+  "lapsed"
+ ],
+ "additionalProperties": false
+}

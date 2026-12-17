@@ -1,0 +1,100 @@
+[
+ {
+  "name": "with uv a",
+  "submission": {
+   "weft": "1",
+   "op": "ask.open",
+   "id": "op_01JFB3X7QK2V9D4M8N6P0R1S2T",
+   "obj": "ask_01JFB3X7QJ8W2E5F7G9H1J3K4L",
+   "space": "space:acme",
+   "author": {
+    "principal": "session:ana/Kaze#01JFB2C4",
+    "device": "device:01JD9M2T7K3S4V5W6X7Y8Z9A0B",
+    "sponsor": "person:ana"
+   },
+   "at": "2026-12-17T09:14:03.120Z",
+   "hlc": "2026-12-17T09:14:03.120Z.000003",
+   "author_seq": 48211,
+   "seen_seq": 90211,
+   "fold_version": 1,
+   "expect_head": null,
+   "body": {
+    "addressee": "person:ana",
+    "headline": "Ship the café fix now?",
+    "options": [
+     {
+      "id": "ship",
+      "class": 1
+     }
+    ]
+   },
+   "refs": [
+    "weft:work/itm_01JF0A"
+   ],
+   "taint": [],
+   "cid": "sha256-bnu5gtxa7o6gllwtydfg7ottowws5tuyfhb62jgana3k2gytyj7a",
+   "sig": {
+    "alg": "ed25519",
+    "key": "dk_1",
+    "value": "c2lnbmF0dXJl"
+   },
+   "uv": {
+    "alg": "se-p256",
+    "key": "uk_1",
+    "value": "AAAA"
+   }
+  },
+  "jcs": "{\"at\":\"2026-12-17T09:14:03.120Z\",\"author\":{\"device\":\"device:01JD9M2T7K3S4V5W6X7Y8Z9A0B\",\"principal\":\"session:ana/Kaze#01JFB2C4\",\"sponsor\":\"person:ana\"},\"author_seq\":48211,\"body\":{\"addressee\":\"person:ana\",\"headline\":\"Ship the café fix now?\",\"options\":[{\"class\":1,\"id\":\"ship\"}]},\"cid\":\"sha256-bnu5gtxa7o6gllwtydfg7ottowws5tuyfhb62jgana3k2gytyj7a\",\"expect_head\":null,\"fold_version\":1,\"hlc\":\"2026-12-17T09:14:03.120Z.000003\",\"id\":\"op_01JFB3X7QK2V9D4M8N6P0R1S2T\",\"obj\":\"ask_01JFB3X7QJ8W2E5F7G9H1J3K4L\",\"op\":\"ask.open\",\"refs\":[\"weft:work/itm_01JF0A\"],\"seen_seq\":90211,\"sig\":{\"alg\":\"ed25519\",\"key\":\"dk_1\",\"value\":\"c2lnbmF0dXJl\"},\"space\":\"space:acme\",\"taint\":[],\"uv\":{\"alg\":\"se-p256\",\"key\":\"uk_1\",\"value\":\"AAAA\"},\"weft\":\"1\"}",
+  "cid": "sha256-bnu5gtxa7o6gllwtydfg7ottowws5tuyfhb62jgana3k2gytyj7a",
+  "rid": "sha256-dlcbchmuboeawrqxnfz2rlgr6exdtyvtsvsljijlhvnp4gvxgkta"
+ },
+ {
+  "name": "with uv b",
+  "submission": {
+   "weft": "1",
+   "op": "ask.open",
+   "id": "op_01JFB3X7QK2V9D4M8N6P0R1S2T",
+   "obj": "ask_01JFB3X7QJ8W2E5F7G9H1J3K4L",
+   "space": "space:acme",
+   "author": {
+    "principal": "session:ana/Kaze#01JFB2C4",
+    "device": "device:01JD9M2T7K3S4V5W6X7Y8Z9A0B",
+    "sponsor": "person:ana"
+   },
+   "at": "2026-12-17T09:14:03.120Z",
+   "hlc": "2026-12-17T09:14:03.120Z.000003",
+   "author_seq": 48211,
+   "seen_seq": 90211,
+   "fold_version": 1,
+   "expect_head": null,
+   "body": {
+    "addressee": "person:ana",
+    "headline": "Ship the café fix now?",
+    "options": [
+     {
+      "id": "ship",
+      "class": 1
+     }
+    ]
+   },
+   "refs": [
+    "weft:work/itm_01JF0A"
+   ],
+   "taint": [],
+   "cid": "sha256-bnu5gtxa7o6gllwtydfg7ottowws5tuyfhb62jgana3k2gytyj7a",
+   "sig": {
+    "alg": "ed25519",
+    "key": "dk_1",
+    "value": "c2lnbmF0dXJl"
+   },
+   "uv": {
+    "alg": "se-p256",
+    "key": "uk_1",
+    "value": "BBBB"
+   }
+  },
+  "jcs": "{\"at\":\"2026-12-17T09:14:03.120Z\",\"author\":{\"device\":\"device:01JD9M2T7K3S4V5W6X7Y8Z9A0B\",\"principal\":\"session:ana/Kaze#01JFB2C4\",\"sponsor\":\"person:ana\"},\"author_seq\":48211,\"body\":{\"addressee\":\"person:ana\",\"headline\":\"Ship the café fix now?\",\"options\":[{\"class\":1,\"id\":\"ship\"}]},\"cid\":\"sha256-bnu5gtxa7o6gllwtydfg7ottowws5tuyfhb62jgana3k2gytyj7a\",\"expect_head\":null,\"fold_version\":1,\"hlc\":\"2026-12-17T09:14:03.120Z.000003\",\"id\":\"op_01JFB3X7QK2V9D4M8N6P0R1S2T\",\"obj\":\"ask_01JFB3X7QJ8W2E5F7G9H1J3K4L\",\"op\":\"ask.open\",\"refs\":[\"weft:work/itm_01JF0A\"],\"seen_seq\":90211,\"sig\":{\"alg\":\"ed25519\",\"key\":\"dk_1\",\"value\":\"c2lnbmF0dXJl\"},\"space\":\"space:acme\",\"taint\":[],\"uv\":{\"alg\":\"se-p256\",\"key\":\"uk_1\",\"value\":\"BBBB\"},\"weft\":\"1\"}",
+  "cid": "sha256-bnu5gtxa7o6gllwtydfg7ottowws5tuyfhb62jgana3k2gytyj7a",
+  "rid": "sha256-fthnirvjkoyfeun3p4t2rliadcmgerpz32qjhwtqbxqppq7a4eyq"
+ }
+]

@@ -1,0 +1,194 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/submission",
+ "title": "A weft/1 submission (spec 5.1, week1-contracts 2.1): what a device sends; never a stamp key.",
+ "type": "object",
+ "properties": {
+  "weft": {
+   "const": "1"
+  },
+  "op": {
+   "type": "string",
+   "format": "weft-op"
+  },
+  "id": {
+   "type": "string",
+   "minLength": 4
+  },
+  "obj": {
+   "type": "string",
+   "minLength": 1
+  },
+  "space": {
+   "type": "string",
+   "minLength": 1
+  },
+  "author": {
+   "type": "object",
+   "properties": {
+    "principal": {
+     "type": "string",
+     "format": "weft-principal"
+    },
+    "device": {
+     "type": "string",
+     "minLength": 1
+    },
+    "sponsor": {
+     "type": "string",
+     "format": "weft-principal"
+    },
+    "on_behalf_of": {
+     "type": "string",
+     "format": "weft-principal"
+    },
+    "grant": {
+     "type": "string",
+     "format": "weft-ref"
+    }
+   },
+   "required": [
+    "principal",
+    "device"
+   ],
+   "additionalProperties": false
+  },
+  "at": {
+   "type": "string",
+   "format": "weft-ts"
+  },
+  "hlc": {
+   "type": "string",
+   "format": "weft-hlc"
+  },
+  "author_seq": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "prev_author": {
+   "type": "string",
+   "format": "weft-hash"
+  },
+  "deps": {
+   "type": "array",
+   "items": {
+    "type": "string",
+    "format": "weft-hash"
+   }
+  },
+  "seen_seq": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "fold_version": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "expect_head": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string",
+      "format": "weft-hash"
+     }
+    }
+   ]
+  },
+  "body": {
+   "type": "object"
+  },
+  "refs": {
+   "type": "array",
+   "items": {
+    "anyOf": [
+     {
+      "type": "string",
+      "format": "weft-ref"
+     },
+     {
+      "type": "string",
+      "format": "weft-blob"
+     }
+    ]
+   }
+  },
+  "taint": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "provenance": {
+   "type": "object",
+   "properties": {
+    "event_id": {
+     "type": "string"
+    },
+    "adapter_sig": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "event_id",
+    "adapter_sig"
+   ],
+   "additionalProperties": false
+  },
+  "cid": {
+   "type": "string",
+   "format": "weft-hash"
+  },
+  "sig": {
+   "type": "object",
+   "properties": {
+    "alg": {
+     "const": "ed25519"
+    },
+    "key": {
+     "type": "string"
+    },
+    "value": {
+     "type": "string",
+     "format": "base64"
+    }
+   },
+   "required": [
+    "alg",
+    "key",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "uv": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "$ref": "weft:schema/uv"
+    }
+   ]
+  }
+ },
+ "required": [
+  "weft",
+  "op",
+  "id",
+  "obj",
+  "space",
+  "author",
+  "at",
+  "hlc",
+  "author_seq",
+  "seen_seq",
+  "fold_version",
+  "body",
+  "cid",
+  "sig"
+ ],
+ "additionalProperties": false
+}

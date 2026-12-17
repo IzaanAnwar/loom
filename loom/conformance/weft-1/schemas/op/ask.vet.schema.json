@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/ask.vet",
+ "title": "The body of ask.vet.",
+ "type": "object",
+ "properties": {
+  "revision": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "unresolved": {
+   "type": "boolean"
+  },
+  "timeout": {
+   "type": "boolean"
+  }
+ },
+ "required": [],
+ "additionalProperties": true
+}

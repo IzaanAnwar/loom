@@ -1,0 +1,15 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/ask.join",
+ "title": "The body of ask.join.",
+ "type": "object",
+ "properties": {
+  "into": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "into"
+ ],
+ "additionalProperties": true
+}

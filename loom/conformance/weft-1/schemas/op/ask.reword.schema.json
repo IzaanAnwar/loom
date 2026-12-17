@@ -1,0 +1,17 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/ask.reword",
+ "title": "The body of ask.reword.",
+ "type": "object",
+ "properties": {
+  "facts": {
+   "type": "array",
+   "items": {
+    "type": "string",
+    "format": "weft-ref"
+   }
+  }
+ },
+ "required": [],
+ "additionalProperties": true
+}

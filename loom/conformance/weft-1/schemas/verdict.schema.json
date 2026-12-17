@@ -1,0 +1,38 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/verdict",
+ "title": "A final verdict (week1-contracts 2.2).",
+ "anyOf": [
+  {
+   "const": "accepted"
+  },
+  {
+   "type": "object",
+   "properties": {
+    "conflict": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "conflict"
+   ],
+   "additionalProperties": false
+  },
+  {
+   "type": "object",
+   "properties": {
+    "rejected": {
+     "type": "string",
+     "format": "weft-reject"
+    },
+    "live": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "rejected"
+   ],
+   "additionalProperties": false
+  }
+ ]
+}

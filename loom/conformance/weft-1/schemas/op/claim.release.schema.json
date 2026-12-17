@@ -1,0 +1,6 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/claim.release",
+ "title": "The body of claim.release.",
+ "type": "object"
+}

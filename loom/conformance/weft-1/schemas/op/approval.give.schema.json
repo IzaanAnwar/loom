@@ -1,0 +1,19 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/approval.give",
+ "title": "The body of approval.give.",
+ "type": "object",
+ "properties": {
+  "grant": {
+   "type": "string"
+  },
+  "intent": {
+   "$ref": "weft:schema/approval-intent"
+  }
+ },
+ "required": [
+  "grant",
+  "intent"
+ ],
+ "additionalProperties": true
+}

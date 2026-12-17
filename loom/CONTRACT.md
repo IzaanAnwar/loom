@@ -670,40 +670,78 @@ items age out of Today and remain in the agent board’s history. Use
 or `loom work link-shared ENG-42 shared:01ARZ3NDEKTSV4RRFFQ69G5FAV` to link
 it to the shared board.
 
-## Weft 1: the hub fold (CER-859, A0)
+## Weft 1: the hub fold and the device cache (CER-859, A0)
 
 `src/weft/` is the reference implementation of Weft 1's record and verdict contract (the spec and
-`week1-contracts.md` §2 of the CER-859 brief). It is a library inside loom; nothing in the CLI, the board or the
-database uses it yet.
+`week1-contracts.md` §2 of the CER-859 brief). The hub is an in-process model; the durable writer, the stream and
+the CLI verbs land with the later packages, each named where it applies.
 
 - **Bytes** (`weft::jcs`, `weft::id`): RFC 8785 canonical JSON; `cid` = `sha256-` + 52 lowercase unpadded base32
   characters of SHA-256 over the submission without `cid`, `sig` and `uv`; `rid` the same over the whole submission;
   `sig.value` padded base64 Ed25519 over `"weft/1 op\n" + cid`; the uv challenges `SHA-256("weft/1 uv\n" || cid)` and
   `SHA-256("weft/1 approve\n" || JCS(intent))` for an intent of exactly seven string fields in their one-byte-form
   shapes. A submission carrying a stamp key (`rid`, `hub_seq`, `hub_at`, `writer_epoch`, `verdict`) is refused.
-- **HLC** (`weft::hlc`): `YYYY-MM-DDTHH:MM:SS.mmmZ.cccccc`, a display hint; no decision reads it.
-- **Registry** (`weft::registry`): each op's author kinds, uv need and fold version; every timer and executor op
-  (`ask.default`, `wait.timeout`, `grant.expire`, `action.lapsed`, ...) is the active writer's alone.
-- **The hub** (`weft::hub::Hub::submit`): checks in the spec's order: cid and signature (refused, never stored);
-  one submission per op id (an identical retry returns the original stamp; another `rid` is
-  `duplicate_id_conflict`); device enrolled, not revoked, bound to the author's person; `prerequisite_lost` for a
-  `deps` entry naming the same device's op that was not accepted; op type, fold version and fields in the pinned
-  version; author kind; the object's own authority (addressee, asker, holder, grantor, lease holder at its epoch
-  before `lease_until`); uv from the author's key bound to that device; `provenance_used`; `prerequisite_joined`;
-  `missing_head` and `conflict` over every object the op changes; then the fold's legality, invariants and gating
-  checks at `hub_at`. All objects change or none. `hub_at = max(previous + 1 ms, clock)`.
-- **Folds** (`weft::fold`): Ask (vetting, the one delivery predicate, the urgent-gate and vetting-timeout paths with
-  R3+ effects waiting for vetting, default, supersede from `defaulted` and from `closed` on a default with a
-  follow-up), Fact, Claim and handoff, Wait leases and fires, Grant, Approval and the attempt state machine
-  (`authorize` consumes the approval and reserves budget; `start` once, by the executor, before `start_by`, not after
-  a revocation; `action.lapsed` releases the budget), devices and read scopes.
-- **Delivery and cache** (`Hub::deliver`, `weft::cache::Cache`): per reader, records it may read with
-  `scope_refresh` and `forget` at each access change in order, a `through_seq` watermark as the cursor, conflicts
-  whose winner the reader can't read shown as "lost to a change you cannot see", read-checked `get_blob`; the device
-  outbox sends tentative ops in `author_seq` order.
+- **HLC** (`weft::hlc`): `YYYY-MM-DDTHH:MM:SS.mmmZ.cccccc`, a display hint; no decision reads it. **Refs**
+  (`weft::refs`): `weft:<type>/<id>[@version][#rid][?query]`; only a fact takes `@version`, only a `rid` pins an op.
+- **uv** (`uv`): exactly two formats. `se-p256`: ECDSA P-256 over the 32-byte challenge, strict DER, low S, the key
+  enrolled as SPKI DER. `webauthn`: ES256 with UP=1, UV=1, BE=0, BS=0, a `webauthn.get` client data with the exact
+  origin, no cross-origin, the challenge as unpadded base64url, over `authData || SHA-256(clientDataJSON)`. High S
+  and backup-eligible credentials are refused. A uv key enrolled with its material is checked this way; the model's
+  check function only covers keys enrolled without one.
+- **Registry** (`weft::registry`): every op of spec Appendix A with its author kinds and uv need (`Conditional`
+  when the object decides: an answer on a gate or permission ask). Every timer and executor op is the writer's alone.
+- **Folds** (`weft::fold`): the dispatcher has one arm per registry op, routing it to `fold/<type>.rs` (ask, fact,
+  claim, message, wait, grant, approval, action, access, writer) or to the package that builds it (`Route::Pending`,
+  refused as `not_in_fold_version` until then). Facts have one authority per key, from `policy.authorities` (a
+  person is the authority for what they declare); anyone else's assert is accepted as a claim on the fact: no
+  version, no head moved, never current. A fact is current at `hub_at` only before `observed_at + valid_for_ms`.
+  Grants and approvals expire at their time in every authority check; `grant.expire` and `approval.expire` only book
+  it. An approval op is signed by its intent's `channel_device` and names its own id in the intent.
+- **The hub** (`weft::hub::Hub::submit`): refused (never stored) when the cid or signature is bad, the submission is
+  malformed, or the hub is closed (its ledger out). Otherwise judged in the spec's order: one submission per op id
+  (an identical retry returns the original stamp; another `rid` is `duplicate_id_conflict`); device enrolled, not
+  revoked, bound to the author's person; `prerequisite_lost`; op type, fold version, fields and a built fold; author
+  kind; object authority; uv; `provenance_used`; `prerequisite_joined`; `missing_head` and `conflict` over every
+  object the op changes; then the fold's legality, invariants and gating checks at `hub_at`. All objects change or
+  none. `hub_at = max(previous + 1 ms, clock)`.
+- **Timers** (`Hub::due`, `run_timers`, `restart`, `close_window`): asks' defaults and escalations and waits'
+  timeouts are work timers, held while a reconnect window is open and run at `recovery.window_close` in due order;
+  grant and approval expiry and the execution cutoff (`action.lapsed`) are security expiries, never held. Side effects
+  (`Hub::effects`) come only from accepted records.
+- **Delivery** (`Hub::deliver`, `want`, `diff`, `get_blob`): per reader, each record projected for it: a conflict
+  whose winner it can't read shows "lost to a change you cannot see", a rejection only to its author's person, a
+  multi-object op only with the objects it may read (`expect_head` and `weft:` refs taken out; reduced to
+  `{weft, op, id, redacted}` when its own object is unreadable), with the post-state of each object it changed.
+  `scope_refresh` and `forget` at each access change in order; a cursor older than retention gets a snapshot.
+  `through_seq` is the cursor. `want` answers missing for unknown and unreadable alike; `diff` coalesces to each
+  object's latest state within a byte budget and says `more`.
+- **Device cache** (`weft::cache::Cache` in memory, `weft::local` in loom's database): a delivery is written as events
+  (each record as an event named for its op, source `sync`, dedupe `weft:<rid>`, the event's weft columns filled;
+  access changes as `weft.scope_refresh`, `weft.forget`, `weft.snapshot`), and `project::apply` folds every event into
+  `weft_object` through `weft::local::apply`, so `loom rebuild` replays it. A binary that doesn't know the pinned fold
+  version shows ops as opaque and pushes nothing. The outbox (`weft_outbox`) keeps ops made here in the device's
+  chain order (`weft_chain`: next `author_seq` and `prev_author`) until their verdict comes back; `weft::chain::check`
+  finds gaps and forks in the hub's log of a device's ops.
+- **Read aliases** (`weft::alias`): `decision.*`, `rule.*` and `msg.sent` read as `ask.*`, `ruling.*` and `msg.send`
+  with the fields they have; the cache folds decisions into legacy asks (`legacy: true`). Nothing is backfilled: the
+  v25 step asks for one replay, as v10 did.
+- **Schema step v25**: the event table gains nullable `cid`, `rid`, `hlc`, `hub_seq`, `hub_at`, `writer_epoch`,
+  `author_device`, `author_seq`, `prev_author`, `sig`, `uv`, `op_status`; `decision`, `work` and `rule` gain a
+  nullable `uid`; new tables `weft_object` (a projection), `weft_cursor`, `weft_outbox`, `weft_chain` (operational).
+- **Schemas** (`conformance/weft-1/schemas/`, `weft::schema`): the envelope, uv, verdict, stamp, record, frame and
+  deliver, every judged op's body (the fields its fold reads; lanes add the rest of their op's spec fields), the
+  approval intent and every projection. They ship in the binary; the validator supports the keywords the files use
+  and refuses any other.
+- **CLI**: `loom weft id FILE|-` (canonical bytes, `cid`, `rid`; exit 2 when the stated cid doesn't match),
+  `loom weft ops`, `loom weft ref TEXT`, `loom weft schema [NAME [FILE]]` (exit 2 when invalid), `loom weft cache
+  [--type T]`, `loom weft outbox SPACE`. The spec §10.2 verbs (`ask`, `ruling`, `fact`, `probe`, `wait`, `promise`,
+  `dissent`, `slice`, `bet`, `send`, `reply`, `readback`, `accept`, `presence`, `who`, `diff`, `snapshot`, `resolve`,
+  `device`, `approve`, `node`, `mcp`) are hidden until built: each answers `unimplemented` (exit 1) with the package
+  that builds it in `details`, and writes nothing.
 
 `src/vcs/` mirrors loom vcs's seven extension traits (`ext`) and its shared ids (`ids`: `wc_<ULID>`, jj change ids,
 128-hex op ids, `ResumeRef {working_copy, change, op}`) until `loom-vcs-core` is a dependency.
 
-The contract fixtures A0-F1 to A0-F13 are `tests/weft_a0.rs`; A0-F0's byte vectors are unit tests in `weft::jcs` and
-`weft::id`.
+The contract fixtures A0-F1 to A0-F13 are `tests/weft_a0.rs`; CORE-001 to CORE-023 (spec §11.3), fact claims and the
+schema validation of every fixture are `tests/weft_core.rs`, with the byte vectors in `conformance/weft-1/vectors/`
+(computed by an independent implementation); the database cache is `tests/weft_local.rs`.

@@ -1,0 +1,63 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object/wait",
+ "title": "The wait projection.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "const": "wait"
+  },
+  "armed_by": {
+   "type": "string"
+  },
+  "bound_to": {
+   "type": "string"
+  },
+  "deadline": {
+   "type": "integer"
+  },
+  "state": {
+   "enum": [
+    "armed",
+    "fired",
+    "done",
+    "timed_out",
+    "cancelled"
+   ]
+  },
+  "evaluator": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string"
+    },
+    "epoch": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "until": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "device",
+    "epoch",
+    "until"
+   ],
+   "additionalProperties": false
+  },
+  "planned": {
+   "type": "array"
+  }
+ },
+ "required": [
+  "type",
+  "armed_by",
+  "bound_to",
+  "deadline",
+  "state",
+  "evaluator",
+  "planned"
+ ],
+ "additionalProperties": false
+}

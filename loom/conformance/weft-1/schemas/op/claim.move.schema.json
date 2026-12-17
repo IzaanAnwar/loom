@@ -1,0 +1,16 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/claim.move",
+ "title": "The body of claim.move.",
+ "type": "object",
+ "properties": {
+  "to": {
+   "type": "string",
+   "format": "weft-principal"
+  }
+ },
+ "required": [
+  "to"
+ ],
+ "additionalProperties": true
+}

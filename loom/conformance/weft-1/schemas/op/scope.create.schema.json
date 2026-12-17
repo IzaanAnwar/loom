@@ -1,0 +1,16 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/scope.create",
+ "title": "The body of scope.create.",
+ "type": "object",
+ "properties": {
+  "objects": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [],
+ "additionalProperties": true
+}

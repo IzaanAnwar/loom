@@ -1,0 +1,23 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/action.intent",
+ "title": "The body of action.intent.",
+ "type": "object",
+ "properties": {
+  "approval": {
+   "type": "string"
+  },
+  "executor": {
+   "type": "string",
+   "format": "weft-principal"
+  },
+  "start_by": {
+   "type": "integer"
+  }
+ },
+ "required": [
+  "approval",
+  "executor"
+ ],
+ "additionalProperties": false
+}

@@ -1,5 +1,9 @@
 //! Applies one event to the projection columns. `emit` calls it live; `rebuild` replays every event.
 //! It reads only rows and events that precede the event, so a replay lands on the same columns.
+//!
+//! Weft (CER-859) splits the fold in two: the hub judges each op once, in `hub_seq` order, against its current state
+//! (`weft::hub`, over `weft/fold/<type>.rs`); this device applies what the hub committed, and folds loom's older event
+//! types through read aliases, into its weft cache (`weft::local::apply`, called for every event here).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -410,6 +414,9 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
         }
         _ => {}
     }
+    // The device side of Weft (CER-859): ops the hub committed, its access changes, and older event types read through
+    // the weft aliases fold into the device's weft cache. The judging half is the hub's (`weft::hub`).
+    crate::weft::local::apply(tx, ev)?;
     super::feed::project(tx, cfg, ev)?;
     Ok(a)
 }

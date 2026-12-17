@@ -1,0 +1,24 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/wait.lease",
+ "title": "The body of wait.lease.",
+ "type": "object",
+ "properties": {
+  "device": {
+   "type": "string"
+  },
+  "epoch": {
+   "type": "integer",
+   "minimum": 2
+  },
+  "lease_until": {
+   "type": "integer"
+  }
+ },
+ "required": [
+  "device",
+  "epoch",
+  "lease_until"
+ ],
+ "additionalProperties": false
+}

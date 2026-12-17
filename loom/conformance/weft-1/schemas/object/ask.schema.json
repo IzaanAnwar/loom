@@ -1,0 +1,138 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object/ask",
+ "title": "The ask projection.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "const": "ask"
+  },
+  "asker": {
+   "type": "string"
+  },
+  "addressee": {
+   "type": "string"
+  },
+  "kind": {
+   "type": "string"
+  },
+  "state": {
+   "enum": [
+    "vetting",
+    "open",
+    "needs_rewrite",
+    "held",
+    "confirmed",
+    "defaulted",
+    "escalated",
+    "withdrawn",
+    "closed",
+    "superseded",
+    "joined"
+   ]
+  },
+  "revision": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "facts": {
+   "type": "array",
+   "items": {
+    "type": "array"
+   }
+  },
+  "vetted": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "integer"
+    }
+   ]
+  },
+  "unvetted": {
+   "type": "boolean"
+  },
+  "opened_at": {
+   "type": "integer"
+  },
+  "deadline": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "integer"
+    }
+   ]
+  },
+  "default": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "string"
+    }
+   ]
+  },
+  "options": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 4
+   }
+  },
+  "answer": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "string"
+    }
+   ]
+  },
+  "by_default": {
+   "type": "boolean"
+  },
+  "follow_up": {
+   "type": "boolean"
+  },
+  "joined_into": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "string"
+    }
+   ]
+  },
+  "effect_waits": {
+   "type": "boolean"
+  },
+  "legacy": {
+   "type": "boolean"
+  }
+ },
+ "required": [
+  "type",
+  "asker",
+  "addressee",
+  "kind",
+  "state",
+  "revision",
+  "facts",
+  "vetted",
+  "unvetted",
+  "opened_at",
+  "options",
+  "by_default",
+  "follow_up",
+  "effect_waits"
+ ],
+ "additionalProperties": false
+}

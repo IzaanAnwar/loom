@@ -15,6 +15,7 @@ test-fault = []
 ammonia = "4.2.4"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "json", "matched-path", "ws"] }
 base64 = "0.22.1"
+ciborium = "0.2.2"
 clap = { version = "4.6.7", features = ["derive"] }
 crypto_box = "0.9.1"
 csv = "1.4.0"
@@ -25,6 +26,7 @@ getrandom = "0.4.3"
 mime_guess = "2.0.5"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 owner-proof = { path = "owner-proof" }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
 rusqlite = { version = "0.41.1", features = ["bundled", "hooks"] }

@@ -1,0 +1,6 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/op/action.result",
+ "title": "The body of action.result.",
+ "type": "object"
+}

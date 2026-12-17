@@ -1,0 +1,82 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object/fact",
+ "title": "The fact projection.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "const": "fact"
+  },
+  "authority": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "string"
+    }
+   ]
+  },
+  "version": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "value": {},
+  "basis": {
+   "enum": [
+    "observed",
+    "derived",
+    "declared",
+    "claimed"
+   ]
+  },
+  "observed_at": {
+   "type": "integer"
+  },
+  "valid_for_ms": {
+   "anyOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "integer"
+    }
+   ]
+  },
+  "retracted": {
+   "type": "boolean"
+  },
+  "claims": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "by": {
+      "type": "string"
+     },
+     "value": {},
+     "at": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "by",
+     "value",
+     "at"
+    ],
+    "additionalProperties": false
+   }
+  }
+ },
+ "required": [
+  "type",
+  "authority",
+  "version",
+  "value",
+  "basis",
+  "observed_at",
+  "retracted",
+  "claims"
+ ],
+ "additionalProperties": false
+}

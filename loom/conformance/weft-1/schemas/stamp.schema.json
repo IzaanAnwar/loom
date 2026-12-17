@@ -1,0 +1,35 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/stamp",
+ "title": "What the hub writes beside a submission; no hash covers it.",
+ "type": "object",
+ "properties": {
+  "rid": {
+   "type": "string",
+   "format": "weft-hash"
+  },
+  "hub_seq": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "hub_at": {
+   "type": "string",
+   "format": "weft-ts"
+  },
+  "writer_epoch": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "verdict": {
+   "$ref": "weft:schema/verdict"
+  }
+ },
+ "required": [
+  "rid",
+  "hub_seq",
+  "hub_at",
+  "writer_epoch",
+  "verdict"
+ ],
+ "additionalProperties": false
+}

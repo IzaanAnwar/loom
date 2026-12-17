@@ -1,0 +1,19 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/record",
+ "title": "A stored record: {submission, stamp}.",
+ "type": "object",
+ "properties": {
+  "submission": {
+   "$ref": "weft:schema/submission"
+  },
+  "stamp": {
+   "$ref": "weft:schema/stamp"
+  }
+ },
+ "required": [
+  "submission",
+  "stamp"
+ ],
+ "additionalProperties": false
+}

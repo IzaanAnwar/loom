@@ -1,0 +1,39 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "weft:schema/object/approval",
+ "title": "The approval projection.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "const": "approval"
+  },
+  "approver": {
+   "type": "string"
+  },
+  "grant": {
+   "type": "string"
+  },
+  "expires_at": {
+   "type": "integer"
+  },
+  "consumed": {
+   "type": "boolean"
+  },
+  "voided": {
+   "type": "boolean"
+  },
+  "expired": {
+   "type": "boolean"
+  }
+ },
+ "required": [
+  "type",
+  "approver",
+  "grant",
+  "expires_at",
+  "consumed",
+  "voided",
+  "expired"
+ ],
+ "additionalProperties": false
+}
