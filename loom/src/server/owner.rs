@@ -168,7 +168,7 @@ pub async fn open_sealed(State(s): State<Shared>, Path(id): Path<String>) -> Api
         let mut app = crate::cli::app::App {
             db: crate::store::Db::open(&path)?,
             cfg,
-            clock: crate::clock::for_db(&path)?,
+            clock: crate::clock::from_env()?,
             caller: crate::cli::app::Caller::default(),
             json: false,
         };

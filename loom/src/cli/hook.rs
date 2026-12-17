@@ -212,38 +212,6 @@ pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
     shell::expand(&line).into_iter().map(|s| s.words).collect()
 }
 
-/// What an environment variable is for one command: as inherited, set to a value, or unset.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VarIs {
-    Inherited,
-    Set(String),
-    Unset,
-}
-
-/// `var` as the first simple command of `command` that `pick` takes sees it: its own `NAME=` words (also after
-/// `env`) and `env -u`, else an `export` or `unset` before it in the line, else inherited. None when `pick` takes
-/// none.
-pub fn shell_var_at(command: &[String], var: &str, pick: impl Fn(&[String]) -> bool) -> Option<VarIs> {
-    let mut exported = VarIs::Inherited;
-    for words in shell_simples(command) {
-        let p = shell::prefix(&words);
-        if pick(&words) {
-            let own = p.assigned.iter().rev().find(|(n, _)| *n == var).map(|(_, v)| VarIs::Set(v.unwrap_or("").into()));
-            let own = own.or_else(|| (p.clears_env || p.unset.contains(&var)).then_some(VarIs::Unset));
-            return Some(own.unwrap_or(exported));
-        }
-        let Some((prog, args)) = p.program.split_first() else { continue };
-        for a in args {
-            match (shell::basename(prog), shell::assignment(a)) {
-                ("export", (n, Some(v))) if n == var => exported = VarIs::Set(v.into()),
-                ("unset", (n, None)) if n == var => exported = VarIs::Unset,
-                _ => {}
-            }
-        }
-    }
-    None
-}
-
 fn silent() -> Out {
     Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
 }

@@ -94,7 +94,7 @@ fn serve(dir: PathBuf, now: &str, env: &[(&str, &str)]) -> Server {
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let port = line.split("127.0.0.1:").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).unwrap();
-    let token = std::fs::read_to_string(dir.join("vault").join("serve.token")).unwrap();
+    let token = std::fs::read_to_string(dir.join("serve.token")).unwrap();
     Server { child, port: port.parse().unwrap(), token, dir }
 }
 
@@ -133,11 +133,8 @@ fn auth_checks() {
     let json = ("Content-Type", "application/json");
     let preview = r#"{"body_md": "**bold** <script>alert(1)</script>"}"#;
 
-    let mode = loom::sys::mode(&std::fs::metadata(s.dir.join("vault").join("serve.token")).unwrap());
+    let mode = loom::sys::mode(&std::fs::metadata(s.dir.join("serve.token")).unwrap());
     assert_eq!(mode, if cfg!(unix) { Some(0o600) } else { None }, "token file mode");
-    let folder = loom::sys::mode(&std::fs::metadata(s.dir.join("vault")).unwrap());
-    assert_eq!(folder, if cfg!(unix) { Some(0o700) } else { None }, "in a folder only its owner enters");
-    assert!(!s.dir.join("serve.token").exists(), "never beside the database");
 
     assert_eq!(request(&s, "GET", "/api/board", &[], "").status, 401, "no cookie");
     assert_eq!(request(&s, "GET", "/", &[("Cookie", "loom_token=wrong")], "").status, 401, "wrong cookie");
@@ -548,7 +545,7 @@ fn board_shows_done_for_the_last_14_days_unless_asked_for_more() {
 #[test]
 fn the_panel_contract_holds() {
     let s = start("panel");
-    let token = std::fs::read_to_string(s.dir.join("vault").join("serve.token")).expect("serve.token with LOOM_TOKEN_STORE=file");
+    let token = std::fs::read_to_string(s.dir.join("serve.token")).expect("serve.token with LOOM_TOKEN_STORE=file");
     assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()), "{token:?}");
 
     let probe = request(&s, "GET", "/login", &[], "");
@@ -808,7 +805,7 @@ fn a_real_database_never_writes_the_boards_token_to_a_file() {
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(3), "refused: {said}");
     assert!(said.contains("only for test databases"), "{said}");
-    assert!(!dir.join("serve.token").exists() && !dir.join("vault").join("serve.token").exists(), "no token file");
+    assert!(!dir.join("serve.token").exists(), "no token file");
 }
 
 // CER-611: an agent relaying the owner's "approved" answers a plan approval; the CLI won't create the plan on it,
@@ -869,8 +866,7 @@ fn the_search_index_builds_while_the_token_read_waits() {
         T0,
         &["work", "new", "Orders for TLDs whose registry asks an extra question", "--repo", "r", "--type", "chore"],
     );
-    std::fs::create_dir_all(dir.join("vault")).unwrap();
-    let fifo = dir.join("vault").join("serve.token");
+    let fifo = dir.join("serve.token");
     let c = std::ffi::CString::new(fifo.display().to_string()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     let mut child = loom(&dir, T0)
@@ -952,7 +948,7 @@ fn a_reexec_after_install_hands_the_token_over_and_keeps_indexing() {
     let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(first.contains(&format!("127.0.0.1:{port}")), "{first}");
 
-    let token = dir.join("vault").join("serve.token");
+    let token = dir.join("serve.token");
     std::fs::remove_file(&token).unwrap();
     let c = std::ffi::CString::new(token.display().to_string()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);

@@ -7,8 +7,8 @@
 //!   account=<account>.
 //!
 //! The account is the database path for the board token and `<database path>#<file name>` for the other secrets, so
-//! every database keeps its own. A secret's file (in the vault folder, `VAULT_DIR`) is moved into the store the first
-//! time it is read, then deleted. A file whose value differs from the store's is never deleted: it moves in when it is the
+//! every database keeps its own. A secret's old file next to the database is moved into the store the first time it
+//! is read, then deleted. A file whose value differs from the store's is never deleted: it moves in when it is the
 //! newer one (the hub token's, written only while the store can't be used), and otherwise stays as it is.
 //!
 //! Only the Keychain asks before another program reads an item. Any program running as the user reads the
@@ -25,23 +25,6 @@ use crate::error::{Error, Result};
 
 pub const SERVICE: &str = "loom";
 pub use system::UNAVAILABLE;
-/// The folder beside the database that holds what is kept in files where no system store is used: the vault's values
-/// (`vault::Store::File`) and the files loom's own secrets fall back to, with every temporary copy made while one is
-/// written. Only its owner can enter it (0700) and each file is 0600: that is the protection at rest. The hooks'
-/// refusals of agents' reads there are a tripwire on top (D-1742).
-pub const VAULT_DIR: &str = "vault";
-
-/// The vault folder of the database `db`.
-pub fn vault_dir(db: &Path) -> PathBuf {
-    db.parent().map(|d| d.join(VAULT_DIR)).unwrap_or_else(|| PathBuf::from(VAULT_DIR))
-}
-
-/// Makes `dir` (a vault folder) only its owner can enter, made 0700 when missing and narrowed to it when not.
-pub fn private_folder(dir: &Path) -> Result<()> {
-    crate::sys::create_private_dir(dir)?;
-    crate::sys::make_private_dir(dir)?;
-    Ok(())
-}
 /// Held while a secret is read, moved or made, so two first uses never make or keep two different values.
 const LOCK_FILE: &str = "secrets.lock";
 
@@ -91,15 +74,12 @@ fn system() -> &'static dyn Store {
     fake::this_thread()
 }
 
-/// One secret of one database: its item in the store, and its file in the vault folder, which held it before and
+/// One secret of one database: its item in the store, and its file next to the database, which held it before and
 /// still holds it where no store is used.
 pub struct Secret {
     /// What it is, for messages: "the hub token".
     pub what: &'static str,
-    /// `<vault folder>/<file>`: 0600 in a 0700 folder.
     pub file: PathBuf,
-    /// Where older builds kept the file, next to the database: moved into the vault folder when found.
-    legacy: PathBuf,
     account: String,
     valid: fn(&str) -> bool,
     /// What the value is read under (the hub token: the link it belongs to). This process's copy read under
@@ -113,9 +93,9 @@ pub struct Secret {
 impl Secret {
     /// A secret whose account is `<database path>#<file>`.
     pub fn new(db: &Path, file: &str, what: &'static str, valid: fn(&str) -> bool) -> Secret {
-        let legacy = db.parent().map(|d| d.join(file)).unwrap_or_else(|| PathBuf::from(file));
+        let file_path = db.parent().map(|d| d.join(file)).unwrap_or_else(|| PathBuf::from(file));
         let account = format!("{}#{file}", db_account(db));
-        Secret { what, file: vault_dir(db).join(file), legacy, account, valid, under: String::new(), newer_in_file: false }
+        Secret { what, file: file_path, account, valid, under: String::new(), newer_in_file: false }
     }
 
     /// A secret whose file, when it differs from the store, is the newer value (`newer_in_file`).
@@ -133,49 +113,8 @@ impl Secret {
         Secret { account: db_account(db), ..Secret::new(db, file, what, valid) }
     }
 
-    /// Where older builds kept the file, beside the database.
-    pub fn legacy(&self) -> &Path {
-        &self.legacy
-    }
-
-    /// Moves the file an older build kept beside the database into the vault folder, in one rename so no copy is
-    /// left beside the data. Where the vault folder has one too, the old copy moves over it when it is the newer
-    /// value (`newer_in_file`: only an older build writes it now), goes when it holds the same value, and otherwise
-    /// stays as it is (a differing team key is never deleted).
-    pub(crate) fn adopt_legacy(&self) -> Result<()> {
-        match fs::symlink_metadata(&self.legacy) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
-            Ok(_) => {}
-        }
-        if let Some(dir) = self.file.parent() {
-            private_folder(dir)?;
-        }
-        if self.file.exists() && !self.newer_in_file {
-            if fs::read(&self.legacy)? == fs::read(&self.file)? {
-                remove(&self.legacy)?;
-            }
-            return Ok(());
-        }
-        fs::rename(&self.legacy, &self.file)?;
-        crate::sys::make_private(&self.file)?;
-        Ok(())
-    }
-
-    /// Removes its file and the copy an older build left beside the database, except a copy holding another value
-    /// than `kept` (the one now in the store) of a secret whose file never wins: a differing team key is never deleted.
-    fn remove_files(&self, kept: Option<&str>) -> Result<()> {
-        remove(&self.file)?;
-        let differs = kept.is_some_and(|v| fs::read_to_string(&self.legacy).is_ok_and(|l| l.trim() != v));
-        if self.newer_in_file || !differs {
-            remove(&self.legacy)?;
-        }
-        Ok(())
-    }
-
     /// The value in its file, trimmed, when the file holds a valid one.
     pub fn read_file(&self) -> Result<Option<String>> {
-        self.adopt_legacy()?;
         match fs::read_to_string(&self.file) {
             Ok(s) if (self.valid)(s.trim()) => Ok(Some(s.trim().to_string())),
             Ok(_) => Ok(None),
@@ -184,10 +123,10 @@ impl Secret {
         }
     }
 
-    /// Writes `value` to its file, which only its owner can read (0600), in the vault folder (0700).
+    /// Writes `value` to its file, which only its owner can read (0600).
     pub fn write_file(&self, value: &str) -> Result<()> {
         if let Some(dir) = self.file.parent().filter(|d| !d.as_os_str().is_empty()) {
-            private_folder(dir)?;
+            fs::create_dir_all(dir)?;
         }
         let mut f = crate::sys::open_private(OpenOptions::new().write(true).create(true).truncate(true), &self.file)?;
         crate::sys::make_private(&self.file)?;
@@ -364,7 +303,7 @@ pub fn delete(store: Option<&dyn Store>, s: &Secret) -> Result<bool> {
         Some(Err(None)) => false,
         Some(Err(Some(e))) => return named(s, Err(e)),
     };
-    s.remove_files(None)?;
+    remove(&s.file)?;
     Ok(cleared)
 }
 
@@ -417,7 +356,7 @@ fn put(store: &dyn Store, s: &Secret, value: &str) -> Result<Held> {
     }
     match store.read(&s.account) {
         Ok(Some(stored)) if stored == value => {
-            s.remove_files(Some(value))?;
+            remove(&s.file)?;
             Ok(Held::Value(stored))
         }
         Ok(_) => Err(Error::internal(format!("the system's store did not keep {}", s.what))),
@@ -427,8 +366,7 @@ fn put(store: &dyn Store, s: &Secret, value: &str) -> Result<Held> {
 }
 
 fn locked<T>(s: &Secret, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    // Beside the database, where every build takes it.
-    let path = s.legacy.with_file_name(LOCK_FILE);
+    let path = s.file.with_file_name(LOCK_FILE);
     let lock = crate::sys::open_private(OpenOptions::new().write(true).create(true).truncate(false), &path)?;
     lock.lock()?;
     f()
@@ -533,14 +471,14 @@ mod keychain {
             let secret = Secret::board(&db, "serve.token", "the board's token", hex);
             let item = Item(secret.account.clone());
             let old = "ab".repeat(32);
-            std::fs::write(secret.legacy(), &old).unwrap();
+            std::fs::write(&secret.file, &old).unwrap();
 
             let Some(first) = load_or_create(&System, &secret, || Ok("cd".repeat(32))).unwrap() else {
                 eprintln!("no usable Keychain here; skipping");
                 return;
             };
             assert_eq!(first, old, "the file's token moved into the Keychain");
-            assert!(!secret.file.exists() && !secret.legacy().exists(), "the token file is deleted after the move");
+            assert!(!secret.file.exists(), "the token file is deleted after the move");
             assert_eq!(get_generic_password(SERVICE, &item.0).unwrap(), old.as_bytes());
 
             let again = load_or_create(&System, &secret, || Ok("cd".repeat(32))).unwrap().unwrap();
@@ -913,7 +851,7 @@ mod tests {
         let real = fs::canonicalize(&dir).unwrap().join("loom.db").display().to_string();
         assert_eq!(Secret::board(&db, "serve.token", "the board's token", hex).account, real);
         assert_eq!(Secret::new(&db, "hub.token", "the hub token", hex).account, format!("{real}#hub.token"));
-        assert_eq!(Secret::new(&db, "team.key", "the team key", hex).file, dir.join("vault").join("team.key"));
+        assert_eq!(Secret::new(&db, "team.key", "the team key", hex).file, dir.join("team.key"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -922,10 +860,10 @@ mod tests {
         let dir = scratch("move");
         let s = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex);
         let old = "ab".repeat(32);
-        fs::write(s.legacy(), &old).unwrap();
+        fs::write(&s.file, &old).unwrap();
         let store = Fake::default();
         assert_eq!(load(&store, &s).unwrap(), Held::Value(old.clone()));
-        assert!(!s.file.exists() && !s.legacy().exists(), "the old file is gone");
+        assert!(!s.file.exists(), "the old file is gone");
         assert_eq!(store.only().as_deref(), Some(old.as_str()));
         assert_eq!(load(&store, &s).unwrap(), Held::Value(old.clone()), "later: read from the store");
         fs::write(&s.file, "cd".repeat(32)).unwrap();
@@ -972,7 +910,7 @@ mod tests {
     fn an_unusable_store_says_so_and_keeps_the_old_file() {
         let dir = scratch("none");
         let s = Secret::new(&dir.join("loom.db"), "hub.token", "the hub token", hex);
-        s.write_file(&"cd".repeat(32)).unwrap();
+        fs::write(&s.file, "cd".repeat(32)).unwrap();
         assert_eq!(load(&Fake::unusable(), &s).unwrap(), Held::NoStore);
         assert_eq!(load_or_create(&Fake::unusable(), &s, || Ok("ef".repeat(32))).unwrap(), None);
         assert!(!keep(&Fake::unusable(), &s, &"ef".repeat(32)).unwrap());
@@ -1002,10 +940,9 @@ mod tests {
         let store = Fake::default();
         assert!(keep(&store, &s, &"ab".repeat(32)).unwrap());
         s.write_file(&"cd".repeat(32)).unwrap();
-        fs::write(s.legacy(), "ef".repeat(32)).unwrap();
         delete(Some(&store), &s).unwrap();
         assert_eq!(store.only(), None);
-        assert!(!s.file.exists() && !s.legacy().exists(), "an older build's copy beside the database goes too");
+        assert!(!s.file.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

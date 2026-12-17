@@ -159,8 +159,7 @@ impl App {
         }
         let mut db = db;
         attribute_agent(&mut db, &mut caller)?;
-        let clock = clock::for_db(db.path())?;
-        let mut app = App { db, cfg, clock, caller, json };
+        let mut app = App { db, cfg, clock: clock::from_env()?, caller, json };
         app.ensure_self()?;
         app.replay_if_pending()?;
         app.reconcile_release_keys()?;

@@ -4,10 +4,12 @@
 //! vault (`vault/` in the data directory) and the files a secret falls back to where the system's credential store
 //! can't be used (`SECRET_FILES`) are not read either.
 
-/// The names of the files that hold a secret where the system's store can't be used (the board's token, the hub
-/// token and the team key), refused beside the database, where older builds kept them. loom keeps them in the vault
-/// folder now, owner-only: that protects them; these refusals are a tripwire (D-1742).
-const SECRET_FILES: &[&str] = &["serve.token", "hub.token", "team.key"];
+/// The files beside the database that hold a secret where the system's store can't be used (the board's token, the
+/// hub token and the team key), each 0600 as loom has always written them, and every temporary copy a write of one
+/// makes (`hub.token.new.<pid>.<tag>`, `.team.key.<pid>.<tag>`): any file there whose name starts with one of these.
+/// A fixed list of loom's own names. Refusing agents' reads of them is a tripwire, not the protection: a recursive
+/// search of the data directory with Bash still reads them, and the file mode is what protects them at rest.
+const SECRET_FILES: &[&str] = &["serve.token", "hub.token", "team.key", ".team.key"];
 
 pub struct Paths {
     data_dir: Vec<String>,
@@ -99,13 +101,15 @@ impl Paths {
             || self.config_dir.as_ref().is_some_and(|d| within(&parts, d, None, self.windows))
     }
 
-    /// The secrets vault's folder or a file in it (`<data dir>/vault/…`), a secret's fallback file (`SECRET_FILES`),
-    /// or a glob or `**` that could name one.
+    /// The secrets vault's folder or a file in it (`<data dir>/vault/…`), a secret's fallback file or a temporary copy
+    /// of one (a name in the data directory that starts with one of `SECRET_FILES`), or a glob or `**` that could name
+    /// one.
     pub fn is_secret(&self, path: &str) -> bool {
         let parts = components(path);
-        ["vault"].iter().chain(SECRET_FILES).any(|name| {
+        let staged = parts.get(self.data_dir.len()).filter(|name| SECRET_FILES.iter().any(|f| name.starts_with(f)));
+        ["vault"].iter().chain(SECRET_FILES).map(|n| n.to_string()).chain(staged.cloned()).any(|name| {
             let mut secret = self.data_dir.clone();
-            secret.push(name.to_string());
+            secret.push(name);
             within(&parts, &secret, None, self.windows)
         })
     }
@@ -461,6 +465,11 @@ mod tests {
             "/Users/me/.local/share/acme/team.key",
             "/Users/me/.local/share/acme/serve.token",
             "/Users/me/.local/share/acme/*.token",
+            // Review of #8 round 3, S2: the temporary copies a write of one makes, and an older build's leftovers.
+            "/Users/me/.local/share/acme/hub.token.new.4242.ab12",
+            "/Users/me/.local/share/acme/hub.token.new",
+            "/Users/me/.local/share/acme/.team.key.4242.ab12",
+            "/Users/me/.local/share/acme/serve.token.old",
         ] {
             assert!(p.is_secret(path), "{path}");
         }
@@ -470,6 +479,9 @@ mod tests {
             "/Users/me/.local/share/acme/artefacts/*",
             "/Users/me/.local/share/other/vault/API_KEY",
             "/Users/me/Work/repo/team.key",
+            "/Users/me/Work/repo/hub.token.new.1.ab",
+            "/Users/me/.local/share/acme/artefacts/hub.token.new.1.ab",
+            "/Users/me/.local/share/acme/my-hub.token",
         ] {
             assert!(!p.is_secret(path), "{path}");
         }
