@@ -1447,6 +1447,36 @@ fn a_plan_with_blocking_findings_is_refused_and_an_approved_one_is_followed_live
     assert_eq!(live.phases[0].checkpoints, vec![("first-reminder".to_string(), false)]);
 }
 
+/// A plan's card lists what approving it creates, by key and in words. An agent passing on the owner's yes creates
+/// nothing, so the card stays and says who said so, until the owner's own approval creates the items.
+#[test]
+fn a_plan_card_stays_until_the_owner_s_own_yes_creates_its_items() {
+    let mut env = Env::new("orch-plan-card");
+    env.start_session("s1");
+    let parent = env.work("Reminders");
+    let d = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &parent, &plan_file()));
+    let mail = d.ask.lines().find(|l| l.starts_with("| mail |")).unwrap();
+    assert!(mail.ends_with("| core |"), "the item it comes after by key, not by an id it may not get: {mail}");
+    let card = |env: &mut Env| {
+        let cards = read(env, &human(), |r, ctx| ops::cockpit::now(r, ctx)).cards;
+        cards.into_iter().find(|c| c.row.decision.id == d.id)
+    };
+    let open = card(&mut env).unwrap();
+    let plan = open.plan.unwrap();
+    assert_eq!(open.headline, "Plan for \u{201c}Reminders\u{201d}");
+    assert_eq!(plan.items.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["core", "mail", "first-reminder"]);
+    assert_eq!((plan.items[1].after.clone(), plan.relayed_by), (vec!["core".to_string()], None));
+    assert!(plan.forecast.starts_with("Likely ") && plan.forecast.contains(" working day"), "{}", plan.forecast);
+    assert!(plan.notes.iter().all(|n| !n.contains("warn") && !n.contains("concentration:")), "{:?}", plan.notes);
+
+    let how = ops::decide::How { relayed: true, context: Some("the owner said yes in this chat".into()), head: None };
+    env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how)?);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &d.id, "Approve"));
+    assert!(card(&mut env).unwrap().plan.unwrap().relayed_by.is_some(), "answering it again creates nothing");
+    env.as_(&human(), |tx, ctx| ops::proposal::approve(tx, ctx, &parent, &d.id));
+    assert!(card(&mut env).is_none());
+}
+
 /// CER-491: the management report of an approved plan comes from live data: status by rule with its reason, dates
 /// in plain words, the work by phase, what moved since the last report it was sent, blockers by what they wait on,
 /// decisions; a secret in a title never reaches it. Reading it changes nothing; recording it sets the baseline.

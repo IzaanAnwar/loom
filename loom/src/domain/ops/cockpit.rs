@@ -778,6 +778,9 @@ pub struct Card {
     /// A merge gate: what its PR gives you to judge.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate: Option<super::ask_card::GateFacts>,
+    /// A proposed plan: the items that approving it creates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<super::proposal::PlanCard>,
     /// When you asked for a plainer explanation ("Explain more"), until the asker reworded it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain_asked: Option<Ts>,
@@ -873,9 +876,11 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
     } else {
         (ac::without_commands(&given), true)
     };
-    let (headline, origin) = match &gate {
-        Some(g) => (super::ask_card::gate_headline(g), Some(d.what.clone())),
-        None => ac::headline(&d.what, &d.ask),
+    let plan = super::proposal::plan_card(r, ctx, &d)?;
+    let (headline, origin) = match (&gate, &plan, &row.work) {
+        (Some(g), ..) => (super::ask_card::gate_headline(g), Some(d.what.clone())),
+        (None, Some(_), Some(w)) => (format!("Plan for \u{201c}{}\u{201d}", w.title), None),
+        _ => ac::headline(&d.what, &d.ask),
     };
     let command = matches!(d.kind, DecisionKind::Command | DecisionKind::Task);
     let mut for_agents = Vec::new();
@@ -958,6 +963,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         diff: brief.diff.clone(),
         verify: brief.verify.clone(),
         gate,
+        plan,
         explain_asked,
         earlier: ac::earlier(r, &d)?,
         liveness: ac::liveness(r, ctx.now, &d)?,

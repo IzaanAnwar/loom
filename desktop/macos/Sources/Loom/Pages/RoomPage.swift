@@ -547,7 +547,7 @@ private struct RoomMessagePane: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(view["message"]["text"].text).textSelection(.enabled)
+                        MarkdownText(view["message"]["text"].text)
                         PageHeading(title: "Receipts", count: view["receipts"].count)
                         if view["receipts"].array.isEmpty { EmptyLine("Not delivered yet.") }
                         ForEach(view["receipts"].array, id: \.self) { receipt in
@@ -566,7 +566,7 @@ private struct RoomMessagePane: View {
                         ForEach(view["replies"].array, id: \.self) { message in
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack { Text(message["from_name"].string ?? message["from_actor"].text).font(.caption.bold()); Spacer(); Ago(value: message["at"]) }
-                                Text(message["text"].text).textSelection(.enabled)
+                                MarkdownText(message["text"].text)
                             }
                         }
                     }

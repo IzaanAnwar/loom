@@ -19,6 +19,7 @@ struct Ask: Identifiable {
     var openedAt: Date? { card["opened_at"].date }
     var options: [String] { card["options"].array.compactMap(\.string) }
     var descriptions: [String] { card["descriptions"].array.compactMap(\.string) }
+    var plan: AskPlan? { card["plan"].isNull ? nil : AskPlan(card: card["plan"]) }
     var prURL: URL? { card["gate"]["pr_url"].string.flatMap(URL.init(string:)) }
 
     /// What kind of ask it is, as its label says it.
@@ -58,6 +59,29 @@ struct Ask: Identifiable {
     }
 }
 
+/// A proposed plan: the items that approving it creates.
+struct AskPlan {
+    let card: JSON
+
+    struct Item {
+        let key: String, title: String, facts: String
+    }
+
+    var parent: String { card["parent"].text }
+    var forecast: String { card["forecast"].text }
+    var notes: [String] { card["notes"].array.compactMap(\.string) }
+    var relayedBy: String? { card["relayed_by"].string }
+
+    var items: [Item] {
+        card["items"].array.map { item in
+            let after = item["after"].array.compactMap(\.string)
+            let facts = [item["type"].string, item["repo"].string, item["owner"].string,
+                         after.isEmpty ? nil : "after " + after.joined(separator: ", ")]
+            return Item(key: item["key"].text, title: item["title"].text, facts: facts.compactMap { $0 }.joined(separator: " · "))
+        }
+    }
+}
+
 struct AskCard: View {
     let ask: Ask
     let model: TodayModel
@@ -76,17 +100,20 @@ struct AskCard: View {
                 .foregroundStyle(Ink.label)
                 .fixedSize(horizontal: false, vertical: true)
             if let situation = ask.situation {
-                Text(situation).font(TextStyle.body).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                MarkdownText(situation).font(TextStyle.body).foregroundStyle(Ink.secondary)
             }
-            if ask.ask != ask.headline {
-                Text(ask.ask).font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
-            }
-            if let why = ask.why {
-                Text("Why it matters: \(why)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let plan = ask.plan {
+                PlanSummary(plan: plan)
+            } else {
+                if ask.ask != ask.headline {
+                    MarkdownText(ask.ask).font(TextStyle.body).foregroundStyle(Ink.label)
+                }
+                if let why = ask.why {
+                    MarkdownText("Why it matters: \(why)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                }
             }
             AskFacts(card: ask.card)
-            if ask.gate == nil && ask.options.count > 1 { options }
+            if ask.gate == nil && ask.plan == nil && ask.options.count > 1 { options }
             if replying { replyField }
             actions
         }
@@ -165,12 +192,12 @@ struct AskCard: View {
 
     private var replyField: some View {
         HStack(spacing: 8) {
-            TextField("Answer in your own words", text: $reply, axis: .vertical)
+            TextField(ask.plan == nil ? "Answer in your own words" : "What should change", text: $reply, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...5)
                 .focused($replyFocused)
-                .onSubmit { answer(reply) }
-            SendButton(help: "Send this answer (↩)", isEnabled: !reply.trimmed.isEmpty) { answer(reply) }
+                .onSubmit(sendReply)
+            SendButton(help: "Send this answer (↩)", isEnabled: !reply.trimmed.isEmpty, action: sendReply)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -181,7 +208,19 @@ struct AskCard: View {
 
     private var actions: some View {
         HStack(spacing: 8) {
-            if ask.gate != nil || ask.options.count <= 1 {
+            if let plan = ask.plan {
+                Button {
+                    Task {
+                        await model.act("plan.approve", ["id": .string(plan.parent), "decision": .string(ask.id)],
+                                        done: "\(plural(plan.items.count, "item")) created under \(plan.parent)")
+                    }
+                } label: {
+                    Label("Approve and create \(plural(plan.items.count, "item"))", systemImage: "touchid")
+                }
+                .buttonStyle(.loomPrimary)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("Asks for Touch ID, then creates the items under \(plan.parent)")
+            } else if ask.gate != nil || ask.options.count <= 1 {
                 let approve = ask.gate != nil ? ask.approveTitle : (ask.options.first ?? "Approve")
                 Button {
                     answer(ask.gate != nil ? "Approve" : approve)
@@ -211,11 +250,11 @@ struct AskCard: View {
                 .buttonStyle(.loomPlain)
                 .help("Ask the session to explain this in plainer words")
             }
-            Button(replying ? "Cancel" : "Reply") {
+            Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for changes") {
                 withAnimation(.easeOut(duration: 0.16)) { replying.toggle() }
             }
             .buttonStyle(.loomPlain)
-            .help("Answer in your own words")
+            .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")
             if let url = ask.prURL {
                 Link(destination: url) { Label("Open PR", systemImage: "arrow.up.right") }
                     .buttonStyle(.loomPlain)
@@ -265,6 +304,21 @@ struct AskCard: View {
         .padding(14)
     }
 
+    /// A plan's reply turns it down with what to change. One already answered for the owner gets that answer replaced.
+    private func sendReply() {
+        guard let plan = ask.plan else { return answer(reply) }
+        let change = reply.trimmed
+        guard !change.isEmpty else { return }
+        guard plan.relayedBy != nil else { return answer("Change it: \(change)") }
+        Task {
+            let args: JSON = ["id": .string(ask.id), "answer": .string("Change it: \(change)"), "reason": .string(change)]
+            if await model.act("decision.supersede", args, done: "Asked for changes") {
+                reply = ""
+                replying = false
+            }
+        }
+    }
+
     private func answer(_ text: String) {
         let text = text.trimmed
         guard !text.isEmpty else { return }
@@ -278,6 +332,42 @@ struct AskCard: View {
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// A plan on its card: each item with what it comes after, the forecast, and what to know before saying yes.
+private struct PlanSummary: View {
+    let plan: AskPlan
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let by = plan.relayedBy {
+                Text("\(by) told loom you said yes. The items are created once you approve here.")
+                    .font(TextStyle.body).foregroundStyle(Ink.ask).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(plan.items.enumerated()), id: \.offset) { index, item in
+                    if index > 0 { Rectangle().fill(Ink.line).frame(height: 1) }
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(TextStyle.body).foregroundStyle(Ink.label)
+                            Text(item.facts).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Text(item.key).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+            .padding(.horizontal, 12)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.grouped))
+            Label(plan.forecast, systemImage: "calendar").font(TextStyle.callout).foregroundStyle(Ink.secondary)
+            ForEach(plan.notes, id: \.self) { note in
+                Label(note, systemImage: "exclamationmark.triangle").font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -366,8 +456,7 @@ struct QuestionCard: View {
                         .font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                 }
             }
-            Text(message.text).font(TextStyle.body).foregroundStyle(Ink.label).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            MarkdownText(message.text).font(TextStyle.body).foregroundStyle(Ink.label)
             HStack(spacing: 8) {
                 Text("Reply").font(TextStyle.body).foregroundStyle(Ink.tertiary)
                 TextField("", text: $reply, prompt: Text("Your answer"), axis: .vertical)

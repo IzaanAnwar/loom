@@ -249,7 +249,12 @@ private struct SidebarResizeHandle: View {
 private struct WindowControls: NSViewRepresentable {
     let isHidden: Bool
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        // A new window focuses its first button, which draws a focus ring nobody asked for; Tab still starts there.
+        DispatchQueue.main.async { view.window?.makeFirstResponder(nil) }
+        return view
+    }
 
     func updateNSView(_ view: NSView, context: Context) {
         let hidden = isHidden

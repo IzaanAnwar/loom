@@ -289,7 +289,7 @@ struct PageStat: View {
     }
 }
 
-/// Markdown as the reader sees it: headings, lists, links and code, selectable.
+/// Markdown as the reader sees it: headings, lists, tables, links and code, selectable.
 struct MarkdownText: View {
     let source: String
     init(_ source: String) { self.source = source }
@@ -304,7 +304,10 @@ struct MarkdownText: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private enum Block { case heading(Int, String), code(String), text(String), item(String, checked: Bool?) }
+    private enum Block {
+        case heading(Int, String), code(String), text(String), item(String, checked: Bool?)
+        case table(head: [String], rows: [[String]])
+    }
 
     private var blocks: [Block] {
         var out: [Block] = []
@@ -313,9 +316,24 @@ struct MarkdownText: View {
         func flush() {
             if !paragraph.isEmpty { out.append(.text(paragraph.joined(separator: "\n"))); paragraph = [] }
         }
-        for line in source.components(separatedBy: "\n") {
+        let lines = source.components(separatedBy: "\n")
+        var next = 0
+        while next < lines.count {
+            let line = lines[next]
+            next += 1
+            if code == nil, next < lines.count, let head = Self.cells(line), Self.isRule(lines[next], columns: head.count) {
+                flush()
+                next += 1
+                var rows: [[String]] = []
+                while next < lines.count, let row = Self.cells(lines[next]) {
+                    rows.append(head.indices.map { row.indices.contains($0) ? row[$0] : "" })
+                    next += 1
+                }
+                out.append(.table(head: head, rows: rows))
+                continue
+            }
             if line.hasPrefix("```") {
-                if let lines = code { out.append(.code(lines.joined(separator: "\n"))); code = nil }
+                if let open = code { out.append(.code(open.joined(separator: "\n"))); code = nil }
                 else { flush(); code = [] }
                 continue
             }
@@ -334,9 +352,24 @@ struct MarkdownText: View {
                 paragraph.append(line)
             }
         }
-        if let lines = code { out.append(.code(lines.joined(separator: "\n"))) }
+        if let open = code { out.append(.code(open.joined(separator: "\n"))) }
         flush()
         return out
+    }
+
+    /// A table row's cells: "| a | b |", where "\\|" is a bar inside a cell. Nil when the line is no row.
+    private static func cells(_ line: String) -> [String]? {
+        let bare = line.trimmingCharacters(in: .whitespaces)
+        guard bare.count > 1, bare.hasPrefix("|"), bare.hasSuffix("|") else { return nil }
+        let bar = "\u{0}"
+        return bare.dropFirst().dropLast().replacingOccurrences(of: "\\|", with: bar).components(separatedBy: "|")
+            .map { $0.replacingOccurrences(of: bar, with: "|").trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// The line under a table's head: "|---|:--:|".
+    private static func isRule(_ line: String, columns: Int) -> Bool {
+        guard let cells = cells(line), cells.count == columns else { return false }
+        return cells.allSatisfy { $0.contains("-") && $0.allSatisfy { "-: ".contains($0) } }
     }
 
     /// "- [ ] x", "- [x] x", "- x", "* x" or "1. x" as a list item; a checkbox item says whether it is checked.
@@ -378,7 +411,30 @@ struct MarkdownText: View {
             .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
         case .text(let text):
             Text(inline(text)).fixedSize(horizontal: false, vertical: true)
+        case .table(let head, let rows):
+            table(head: head, rows: rows)
         }
+    }
+
+    private func table(head: [String], rows: [[String]]) -> some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 0) {
+            GridRow {
+                ForEach(head.indices, id: \.self) { column in
+                    Text(inline(head[column])).font(TextStyle.caption).foregroundStyle(Ink.tertiary).padding(.vertical, 6)
+                }
+            }
+            ForEach(rows.indices, id: \.self) { row in
+                Rectangle().fill(Ink.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                GridRow {
+                    ForEach(head.indices, id: \.self) { column in
+                        Text(inline(rows[row][column])).fixedSize(horizontal: false, vertical: true).padding(.vertical, 6)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.grouped))
+        .padding(.vertical, 2)
     }
 
     private func inline(_ text: String) -> AttributedString {

@@ -32,7 +32,7 @@ structured error. These are the named operations for the first desktop app.
 
 | Name | Args | Result |
 |---|---|---|
-| `today.get` | `{flight_limit?, ship_days?}` | Today sections, the owner's ask cards in full (`cards`), why decisions are hidden (`hidden`), in-flight work by what it waits on (`in_flight`), the per-person limit and ship nudge (`flight`), the day's moves (`moved_today`) and workload warnings |
+| `today.get` | `{flight_limit?, ship_days?}` | Today sections, the owner's ask cards in full (`cards`; a proposed plan's carries its items as `plan`, approved with `plan.approve`), why decisions are hidden (`hidden`), in-flight work by what it waits on (`in_flight`), the per-person limit and ship nudge (`flight`), the day's moves (`moved_today`) and workload warnings |
 | `agent.list` | `{done?}` | `{items, sessions, builders}`: local agent cards still going (or with `done` the newest finished), each with its open `ask` and session `health`; the live sessions; builder slots in use |
 | `team.list` | `{}` | The hub's people `{id, name}` |
 | `agent.get` | `{id}` | Local item, its whole history, its `timeline` (facts, edits and stage changes with their causes), handoff note and links |

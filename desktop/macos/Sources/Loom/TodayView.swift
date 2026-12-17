@@ -3,6 +3,7 @@ import SwiftUI
 /// Today: what needs the owner first, complete and answerable; then what moved and what is in flight.
 struct TodayView: View {
     let model: TodayModel
+    @State private var width: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,21 +19,19 @@ struct TodayView: View {
                                 .padding(.horizontal, Gap.page)
                                 .padding(.top, 22)
                                 .padding(.bottom, 8)
-                            ViewThatFits(in: .horizontal) {
-                                HStack(alignment: .top, spacing: 28) {
-                                    NeedsYouColumn(board: board, model: model).frame(minWidth: 480, maxWidth: .infinity)
-                                    TodaySide(board: board, model: model).frame(minWidth: 320, maxWidth: 400)
-                                }
-                                VStack(alignment: .leading, spacing: 28) {
-                                    NeedsYouColumn(board: board, model: model)
-                                    TodaySide(board: board, model: model)
-                                }
+                            // By width, not ViewThatFits: that measures unwrapped text, so one long ask would stack the columns.
+                            let columns = width >= 900
+                                ? AnyLayout(HStackLayout(alignment: .top, spacing: 28))
+                                : AnyLayout(VStackLayout(alignment: .leading, spacing: 28))
+                            columns {
+                                NeedsYouColumn(board: board, model: model).frame(maxWidth: .infinity)
+                                TodaySide(board: board, model: model).frame(maxWidth: width >= 900 ? 360 : .infinity)
                             }
                             .padding(.horizontal, Gap.page)
                             .padding(.top, 16)
                             .padding(.bottom, Gap.page)
                         }
-                        .frame(maxWidth: 1240, alignment: .leading)
+                        .frame(maxWidth: 1440, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else if let error = model.error {
@@ -42,6 +41,7 @@ struct TodayView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
     }
 }

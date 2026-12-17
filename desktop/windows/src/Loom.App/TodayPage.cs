@@ -290,13 +290,24 @@ public static class AskCard
             Ui.Caption($"{(asker is null ? "Asked" : $"{asker} asked")} {Ui.Ago(card.Str("opened_at"))}", Ui.TextTertiary));
         var column = Ui.Column(10, header, Ui.Text(headline, 18, FontWeights.SemiBold, wrap: true));
         if (card.Str("situation") is { Length: > 0 } situation) column.Children.Add(Ui.Prose(situation, Ui.TextSecondary));
-        if (ask != headline) column.Children.Add(Ui.Prose(ask));
-        if (card.Bool("why_given") && card.Str("why") is { Length: > 0 } why) column.Children.Add(Ui.Prose($"Why it matters: {why}", Ui.TextSecondary, 12));
+        var plan = card.Field("plan") is { ValueKind: JsonValueKind.Object } found ? found : (JsonElement?)null;
+        if (plan is { } proposed) column.Children.Add(Plan(proposed));
+        else if (ask != headline) column.Children.Add(Ui.Prose(ask));
+        if (plan is null && card.Bool("why_given") && card.Str("why") is { Length: > 0 } why) column.Children.Add(Ui.Prose($"Why it matters: {why}", Ui.TextSecondary, 12));
         if (Facts(card) is { } facts) column.Children.Add(facts);
 
         var picked = 0;
         var actions = Ui.Row(8);
-        if (gate is null && options.Count > 1)
+        if (plan is { } create)
+        {
+            var parent = create.Str("parent") ?? "";
+            var count = create.List("items").Count();
+            var items = count == 1 ? "1 item" : $"{count} items";
+            actions.Children.Add(Ui.Button($"Approve and create {items}",
+                () => _ = model.ActAsync("plan.approve", new { id = parent, decision = id }, $"{items} created under {parent}"), accent: true)
+                .Id($"approve-{id}").Tip($"Asks for Windows Hello, then creates the items under {parent}"));
+        }
+        else if (gate is null && options.Count > 1)
         {
             var radios = new RadioButtons().Id($"options-{id}");
             for (var index = 0; index < options.Count; index++)
@@ -333,7 +344,10 @@ public static class AskCard
             quiet.Children.Add(Plain("Explain more", () => _ = model.ActAsync("decision.explain", new { id }, "Asked for a plainer explanation"))
                 .Id($"explain-{id}").Tip("Ask the session to explain this in plainer words"));
         }
-        quiet.Children.Add(Plain("Reply", () => _ = Reply(shell, id)).Id($"reply-{id}").Tip("Answer in your own words"));
+        quiet.Children.Add(plan is { } changing
+            ? Plain("Ask for changes", () => _ = Change(shell, id, changing.Str("relayed_by") is not null)).Id($"reply-{id}")
+                .Tip("Say what should change; nothing is created")
+            : Plain("Reply", () => _ = Reply(shell, id)).Id($"reply-{id}").Tip("Answer in your own words"));
         if (card.Field("gate")?.Str("pr_url") is { } url) quiet.Children.Add(Plain("Open PR", () => Ui.Open(url)).Tip(url));
         var more = new DropDownButton { Content = Ui.Icon("", 14), Background = Ui.Transparent, BorderBrush = Ui.Transparent }
             .Id($"more-{id}", $"More actions for {id}");
@@ -344,6 +358,29 @@ public static class AskCard
         quiet.Children.Add(more);
         column.Children.Add(Ui.Columns("auto, *, auto", actions, new Grid(), quiet));
         return Ui.Card(column, 16, 12).Id($"ask-{id}", $"{kind}: {headline}");
+    }
+
+    /// <summary>A proposed plan: each item with what it comes after, the forecast, and what to know before saying yes.</summary>
+    private static FrameworkElement Plan(JsonElement plan)
+    {
+        var column = Ui.Column(10);
+        if (plan.Str("relayed_by") is { } by)
+        {
+            column.Children.Add(Ui.Prose($"{by} told loom you said yes. The items are created once you approve here.", Ui.Caution));
+        }
+        var items = Ui.Column(10);
+        foreach (var item in plan.List("items"))
+        {
+            var after = string.Join(", ", item.List("after").Select(a => a.GetString()));
+            var facts = new[] { item.Str("type"), item.Str("repo"), item.Str("owner"), after.Length > 0 ? $"after {after}" : null };
+            items.Children.Add(Ui.Columns("*, auto",
+                Ui.Column(2, Ui.Prose(item.Str("title") ?? ""), Ui.Prose(string.Join(" · ", facts.Where(f => f is not null)), Ui.TextTertiary, 12)),
+                Ui.Mono(item.Str("key") ?? "", Ui.TextTertiary)));
+        }
+        column.Children.Add(new Border { Child = items, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(8), Background = Ui.SubtleFill });
+        column.Children.Add(Ui.Prose(plan.Str("forecast") ?? "", Ui.TextSecondary, 12));
+        foreach (var note in plan.List("notes")) column.Children.Add(Ui.Prose(note.GetString() ?? "", Ui.TextSecondary, 12));
+        return column;
     }
 
     /// <summary>The gate's CI, review and reason, the asker's fields with copy buttons, a before and after, the check.</summary>
@@ -401,6 +438,16 @@ public static class AskCard
         var reason = await Act.Ask(shell, $"Reject {id}", "Why (the session reads it)", multiline: true);
         if (reason is null) return;
         await shell.Model.AnswerAsync(id, string.IsNullOrWhiteSpace(reason) ? "Reject" : $"Reject: {reason.Trim()}");
+    }
+
+    /// <summary>Turns a plan down with what to change. One already answered for the owner gets that answer replaced.</summary>
+    private static async Task Change(MainWindow shell, string id, bool answered)
+    {
+        var text = (await Act.Ask(shell, $"Ask for changes to {id}", "What should change", multiline: true))?.Trim();
+        if (string.IsNullOrEmpty(text)) return;
+        var answer = $"Change it: {text}";
+        if (answered) await shell.Model.ActAsync("decision.supersede", new { id, answer, reason = text }, "Asked for changes");
+        else await shell.Model.AnswerAsync(id, answer);
     }
 
     private static async Task Reply(MainWindow shell, string id)

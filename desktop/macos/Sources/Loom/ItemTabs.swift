@@ -405,7 +405,7 @@ struct MessageRow: View {
                         Text(date.formatted(date: .omitted, time: .shortened)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                     }
                 }
-                Text(text).font(TextStyle.body).foregroundStyle(Ink.label).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                MarkdownText(text).font(TextStyle.body).foregroundStyle(Ink.label)
                 if let receipt {
                     Label(receipt, systemImage: receipt.hasPrefix("Read") ? "checkmark.circle" : "checkmark")
                         .font(TextStyle.caption).foregroundStyle(Ink.tertiary)
