@@ -1326,6 +1326,10 @@ fn pr_merge_runs_merge_when_green_on_the_named_pr() {
     let flag = cli.run(T0, &["pr", "merge", "acme/acme-app#7", "--", "--bogus"]);
     assert_eq!(flag.status.code(), Some(2), "the script's own usage error: {flag:?}");
     assert!(String::from_utf8_lossy(&flag.stderr).contains("Unknown option: --bogus"), "{flag:?}");
+    let enterprise = test_config().replacen("[gh]\nowner = \"acme\"", "[gh]\nowner = \"acme\"\nhost = \"ghe.example.com\"", 1);
+    std::fs::write(cli.config(), enterprise).unwrap();
+    let ghe = cli.run(T0, &["pr", "merge", "acme/acme-app#7", "--", "--help"]);
+    assert_eq!(ghe.status.code(), Some(2), "an Enterprise PR is refused before the script runs: {ghe:?}");
 }
 
 /// A query cut at its limit says so, on stderr and in JSON; `db schema` prints the tables, and an agent may run the
