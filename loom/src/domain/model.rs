@@ -66,7 +66,7 @@ str_enum!(WorkState {
 });
 
 str_enum!(
-    /// Where an item really is, derived from its runs, PRs, deploys, evidence, releases and installs (CER-196).
+    /// Where an item really is, derived from its runs, PRs, deploys, evidence, releases and installs.
     /// Declared in flow order, so `Ord` is "further along"; `Cancelled` sorts last and is off the flow.
     Stage {
         Planned = "planned",
@@ -257,7 +257,7 @@ pub struct OutcomeFacts {
 /// The signals a hook records when a guard, a permission check or a hook stopped the call.
 pub const GUARD_SIGNALS: [&str; 4] = ["loom_guard", "permission_denied", "hook_denied", "user_denied"];
 /// What a hook sees after it happened, so nothing stopped it: a third failure in a row, a secret a compaction
-/// summary kept (CER-317).
+/// summary kept.
 pub const SEEN_AFTER: [&str; 2] = ["repeated_failure", "secret_in_summary"];
 
 impl Outcome {
@@ -406,7 +406,7 @@ pub enum BlockReason {
     Note {
         text: String,
     },
-    /// `work order --after`: held until that item merges (CER-242), not until it ships.
+    /// `work order --after`: held until that item merges, not until it ships.
     After {
         work_id: String,
         #[serde(default)]
@@ -571,17 +571,17 @@ pub struct WorkCard {
     /// Planned and untouched for `plan::STALE_AFTER` (Planned only).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
-    /// CER-447: branches pushed for it that no PR carries yet, with their commits, so work in flight shows before a PR.
+    /// Branches pushed for it that no PR carries yet, with their commits, so work in flight shows before a PR.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pushed: Vec<PushedBranch>,
-    /// Hours since its newest fact when the truth check found it past its stage's normal time (CER-493): the one
+    /// Hours since its newest fact when the truth check found it past its stage's normal time: the one
     /// staleness rule the card, Home and the item page share (board only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_hours: Option<u64>,
-    /// CER-585: a report said the tests pass with no passing test run recorded since (board only): its words.
+    /// A report said the tests pass with no passing test run recorded since (board only): its words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_unproven: Option<String>,
-    /// CER-585: a commit deleted assertions or skipped tests in a test file (board only): the first finding.
+    /// A commit deleted assertions or skipped tests in a test file (board only): the first finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_weakened: Option<String>,
     /// The newest act by an agent or a person on the item: sync, usage and derived events left out.
@@ -602,19 +602,19 @@ pub struct WorkCard {
     /// What blocks it, in the words every surface prints (`ops::standing::blocked_why`; board only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_why: Option<String>,
-    /// CER-645: how a finished item ended ("Done · in prod (REL-3)", "In prod · awaiting verification").
+    /// How a finished item ended ("Done · in prod (REL-3)", "In prod · awaiting verification").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<String>,
-    /// CER-645: what carried a finished item ("by app#12", "no PR of its own: done under CER-9").
+    /// What carried a finished item ("by app#12", "no PR of its own: done under CER-9").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried_by: Option<String>,
-    /// CER-645: its newest fact in words, and when (board only).
+    /// Its newest fact in words, and when (board only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_fact: Option<crate::domain::ops::card_truth::LastFact>,
-    /// CER-645: quiet as Home counts it (`truth::is_quiet`): the board's Quiet filter (board only).
+    /// Quiet as Home counts it (`truth::is_quiet`): the board's Quiet filter (board only).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
-    /// CER-645: its children's PRs a parent shows, apart from its own `prs` so no PR counts twice (board only).
+    /// Its children's PRs a parent shows, apart from its own `prs` so no PR counts twice (board only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_prs: Vec<PrChip>,
 }
@@ -655,7 +655,7 @@ pub struct WorkDetail {
     /// The next step and who owns it (`ops::next_step`), filled with the matrix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<crate::domain::ops::next_step::NextStep>,
-    /// PRs naming the item whose author may not link it (CER-275): shown, not applied.
+    /// PRs naming the item whose author may not link it: shown, not applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposed_prs: Vec<crate::gh::sync::ProposedLink>,
 }
@@ -697,7 +697,7 @@ pub struct Session {
     pub rest_by: Option<String>,
 }
 
-/// A guest's session id starts with this (CER-477, `ops::guest`); Claude Code's are UUIDs.
+/// A guest's session id starts with this (`ops::guest`); Claude Code's are UUIDs.
 pub const GUEST_SESSION_PREFIX: &str = "guest:";
 
 impl Session {
@@ -1170,7 +1170,7 @@ pub struct Release {
     /// A duplicate `release merge` folded into that release; listings leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_into: Option<String>,
-    /// CER-224, v18: per service key, the tag this release replaced and the steps back to it (`[rollback]`).
+    /// Per service key, the tag this release replaced and the steps back to it (`[rollback]`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rollback: BTreeMap<String, Rollback>,
 }
@@ -1364,7 +1364,7 @@ pub struct Lock {
     pub command: Option<String>,
     pub acquired_at: Ts,
     pub lease_until: Ts,
-    /// CER-232, v18: `qa borrow`: the PR the slot is lent to. A borrow is held by its lease alone (no process).
+    /// `qa borrow`: the PR the slot is lent to. A borrow is held by its lease alone (no process).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<String>,
 }
@@ -1545,7 +1545,7 @@ pub struct Next {
     pub free_slots: u32,
     /// Why nothing more can start now, when a limit is the reason.
     pub held_by: Option<String>,
-    /// CER-488: low-priority items left out because the weekly usage forecast runs out before its reset.
+    /// Low-priority items left out because the weekly usage forecast runs out before its reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_hold: Option<String>,
 }
@@ -1670,7 +1670,7 @@ pub struct Doctor {
     pub integrity: String,
     pub events: i64,
     pub problems: Vec<String>,
-    /// CER-561: the caller's settings folder, the plugin there, each hook's last run and how loom is found.
+    /// The caller's settings folder, the plugin there, each hook's last run and how loom is found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<Value>,
 }

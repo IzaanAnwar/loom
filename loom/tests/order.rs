@@ -1,4 +1,4 @@
-//! CER-242: `work order --after` holds an item until another merges, shown on both, and clears.
+//! `work order --after` holds an item until another merges, shown on both, and clears.
 
 mod common;
 

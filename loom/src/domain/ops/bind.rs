@@ -37,7 +37,7 @@ pub fn git_work(r: &dyn Reader, cfg: &Config, ev: &NewEvent) -> Result<Option<St
     Ok(None)
 }
 
-/// CER-585: the item a branch is named for (`cer-n-…`), when it exists.
+/// The item a branch is named for (`cer-n-…`), when it exists.
 pub fn branch_work(r: &dyn Reader, cfg: &Config, branch: &str) -> Result<Option<String>> {
     match link::work_from_branch(branch.trim_start_matches("refs/heads/"), &cfg.work.prefix) {
         Some(id) if r.work(&id)?.is_some() => Ok(Some(id)),

@@ -1,4 +1,4 @@
-//! `loom plan` (CER-489): the live view of an approved plan, and the planner's score on the eval set.
+//! `loom plan`: the live view of an approved plan, and the planner's score on the eval set.
 
 use std::path::PathBuf;
 

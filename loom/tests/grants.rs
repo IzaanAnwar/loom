@@ -1,4 +1,4 @@
-//! CER-588: an owner answer can say who may do what; a relay citing it is checked against that scope instead of
+//! An owner answer can say who may do what; a relay citing it is checked against that scope instead of
 //! trusted, and loom proposes standing rules from approvals the owner always gives.
 
 mod common;
@@ -47,7 +47,7 @@ fn a_relay_citing_an_answer_whose_scope_does_not_cover_the_question_is_refused_w
     assert!(err.message.contains("lets Nami do \"read-only kubectl on QA\""), "the scope is shown: {}", err.message);
     assert_eq!(env.db_decision(&other).state, DecisionState::Open);
 
-    // Review PR #106 r5: another request on the scope's topic is not the one the owner answered: refused too.
+    // Another request on the scope's topic is not the one the owner answered: refused too.
     let near = ask(&mut env, "s1", DecisionKind::Approval, "Read-only kubectl on QA", "Please, read-only kubectl on QA?");
     let r = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &near, "go", &how));
     assert_eq!(r.map(|_| ()).map_err(|e| e.exit), Err(3), "only the very request the owner answered");
@@ -75,7 +75,7 @@ fn approvals_the_owner_always_gives_are_proposed_as_a_standing_rule() {
     assert_eq!(found[0].times, 5);
 }
 
-/// Review PR #106 r1 A-S3: the owner's scoped answer travels to another question only where its scope covers that
+/// The owner's scoped answer travels to another question only where its scope covers that
 /// question's asker: not by copying it to a twin (`--from`), not by a pop-up taking it as a re-ask.
 #[test]
 fn r1_a_s3_a_scoped_answer_is_not_copied_to_a_session_it_does_not_cover() {
@@ -105,7 +105,7 @@ fn r1_a_s3_a_scoped_answer_is_not_copied_to_a_session_it_does_not_cover() {
 
 }
 
-/// Review PR #106 r2 S1: a re-ask is checked against the scope with its own words: the same question and options
+/// A re-ask is checked against the scope with its own words: the same question and options
 /// under a header that asks for more is not answered from the scoped grant.
 #[test]
 fn r2_s1_the_incoming_header_is_checked_against_the_scope() {
@@ -129,7 +129,7 @@ fn r2_s1_the_incoming_header_is_checked_against_the_scope() {
     assert!(!matches!(again.first(), Some(ops::cockpit::Asked::Answered { .. })), "{again:?}");
 }
 
-/// Review PR #106 r5 A-S4: a scoped answer carries only to the very request the owner scoped (header and question,
+/// A scoped answer carries only to the very request the owner scoped (header and question,
 /// compared after lower-casing, collapsing spaces and trimming end punctuation), for the sessions the scope names.
 /// One word more, an added clause or another session is a new question for the owner. Each grant in its own board.
 #[test]
@@ -164,7 +164,7 @@ fn r5_a_s4_a_scoped_answer_carries_only_to_the_same_request() {
     grant(&mut env, "Read-only docker on qa", "read-only docker on qa");
     let repeat = ask(&mut env, "s1", pop("  Read-only docker on qa ", "Read-only docker on qa? "), "repeat");
     assert!(answered(&repeat), "the same request, ends trimmed: {repeat:?}");
-    // Re-review A-S4: case, punctuation and inner spaces can name another target.
+    // Case, punctuation and inner spaces can name another target.
     let near =
         ["Read-only DOCKER on qa", "Read-only docker on qa*", "Read-only docker  on qa", "Read-only docker on qa."];
     for (n, h) in near.into_iter().enumerate() {

@@ -79,7 +79,7 @@ pub fn work_from_text(text: &str, prefix: &str, keywords: &[&str]) -> Vec<String
 }
 
 /// The items a title names: a leading list (`CER-146/140/147: …`, `[CER-12] …`, `Revert "CER-12: …"`) or a
-/// parenthesised one anywhere (`… (CER-159)`). A passing mention in the text doesn't link.
+/// parenthesised one anywhere (`…`). A passing mention in the text doesn't link.
 pub fn work_from_title(title: &str, prefix: &str) -> Vec<String> {
     let lower = title.to_ascii_lowercase();
     let needle = format!("{}-", prefix.to_ascii_lowercase());
@@ -111,7 +111,7 @@ pub fn existing_work(
 /// Every item a PR names that exists: its `cer-n-…` branch (GitHub's `revert-<n>-` prefix stripped) first,
 /// then its title, its body's linking lines, and the GitHub issues it closes that were imported as work.
 /// Names in the title or body win: the branch's item counts only among them, or when they name none
-/// (a branch cut before its item was created names another one, CER-239).
+/// (a branch cut before its item was created names another one).
 pub fn existing_works(
     r: &dyn Reader,
     prefix: &str,

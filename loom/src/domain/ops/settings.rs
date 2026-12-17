@@ -44,7 +44,7 @@ pub fn gates_owner_only(r: &dyn Reader, _cfg: &crate::config::Config) -> Result<
     owner_only_stored(r)
 }
 
-/// `gates_owner_only` from the store alone, for readers without a config (the link's facts, CER-654).
+/// `gates_owner_only` from the store alone, for readers without a config (the link's facts).
 pub fn owner_only_stored(r: &dyn Reader) -> Result<bool> {
     Ok(stored(r)?.get(GATES_OWNER_ONLY).is_none_or(|v| v.trim() != "off"))
 }
@@ -298,7 +298,7 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 }
 
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
-    // D-1023: who passes merge gates has no config default; the built-in "on" stands until the owner sets it.
+    // Who passes merge gates has no config default; the built-in "on" stands until the owner sets it.
     if s.key == GATES_OWNER_ONLY {
         return s.fallback.to_string();
     }

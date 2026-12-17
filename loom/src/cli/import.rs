@@ -1,4 +1,4 @@
-//! WI-5: one-time migration and the read-only GitHub issues sync.
+//! One-time migration and the read-only GitHub issues sync.
 
 pub(crate) mod gh_issues;
 mod linear;

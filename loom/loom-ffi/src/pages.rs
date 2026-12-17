@@ -1,4 +1,4 @@
-//! CER-789: the web board's pages as desktop operations. Each reads or writes through the same domain operations the
+//! The web board's pages as desktop operations. Each reads or writes through the same domain operations the
 //! board's JSON API called, on the desktop's own database and as its owner; results are those same types. Owner-only
 //! acts take one system check (Touch ID) with loom's words, as `decision.answer` and `settings.set` do.
 
@@ -68,7 +68,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             })
         }),
 
-        // Room (CER-772).
+        // Room.
         RoomWho => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room::who(r, ctx, true)?))),
         RoomChannels => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::channel::channels(r, ctx)?))),
         RoomStream => arguments::<StreamArgs>(args).and_then(|a| {
@@ -786,7 +786,7 @@ mod tests {
         &Operation::ALL[first..]
     }
 
-    /// CER-789: every page operation is answered here, never by the runtime's other arms.
+    /// Every page operation is answered here, never by the runtime's other arms.
     #[test]
     fn every_page_operation_is_dispatched() {
         let mut app = scratch("dispatch");
@@ -798,7 +798,7 @@ mod tests {
         assert!(page_ops().iter().all(|op| handles(*op)) && !handles(Operation::GithubReposPick));
     }
 
-    /// CER-789: each page's read answers on a new database with its fixture's arguments (or says what is missing).
+    /// Each page's read answers on a new database with its fixture's arguments (or says what is missing).
     #[test]
     fn page_reads_answer_on_an_empty_database() {
         let mut app = scratch("reads");
@@ -850,7 +850,7 @@ mod tests {
         }
     }
 
-    /// CER-789: reads of one record name what is missing; arguments are checked against the contract.
+    /// Reads of one record name what is missing; arguments are checked against the contract.
     #[test]
     fn page_reads_of_a_missing_record_say_so() {
         let mut app = scratch("missing");
@@ -866,7 +866,7 @@ mod tests {
         assert!(error.message.contains("invalid arguments"));
     }
 
-    /// CER-789: the item page holds the proof matrix, lineage, thread and handoff; the owner's comment and handoff
+    /// The item page holds the proof matrix, lineage, thread and handoff; the owner's comment and handoff
     /// land on it; a plan change never moves the stage.
     #[test]
     fn item_page_writes_reach_the_item() {
@@ -901,7 +901,7 @@ mod tests {
         assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
     }
 
-    /// CER-772: the owner posts in an item's channel, reads the message with its receipts, and marks the channel
+    /// The owner posts in an item's channel, reads the message with its receipts, and marks the channel
     /// read; a post to everyone shows in All; every post names its audience.
     #[test]
     fn room_post_reaches_the_stream() {
@@ -1034,7 +1034,7 @@ mod tests {
         assert!(queued.is_some(), "it went as a team envelope: {sent}");
     }
 
-    /// CER-772: sending a secret needs a teammate on a linked hub; the refusal never repeats the value.
+    /// Sending a secret needs a teammate on a linked hub; the refusal never repeats the value.
     #[test]
     fn a_secret_never_comes_back_in_a_refusal() {
         let mut app = scratch("secret");
@@ -1048,7 +1048,7 @@ mod tests {
         assert!(!error.message.contains("example-secret-value"), "{}", error.message);
     }
 
-    /// CER-773: team insights come from the hub only; an unlinked laptop is told to link.
+    /// Team insights come from the hub only; an unlinked laptop is told to link.
     #[test]
     fn team_insights_need_a_linked_hub() {
         let mut app = scratch("insights");
@@ -1056,7 +1056,7 @@ mod tests {
         assert!(error.message.contains("loom link join"), "{}", error.message);
     }
 
-    /// CER-789: owner-only settings change through the app; a test database never asks for Touch ID.
+    /// Owner-only settings change through the app; a test database never asks for Touch ID.
     #[test]
     fn capacity_is_set_by_the_owner() {
         let mut app = scratch("capacity");
@@ -1066,7 +1066,7 @@ mod tests {
         assert!(error.message.contains("nothing to change"));
     }
 
-    /// CER-789: the docs page shows only allowed files, and reads text kinds as text.
+    /// The docs page shows only allowed files, and reads text kinds as text.
     #[test]
     fn docs_view_reads_allowed_markdown() {
         let docs = scratch_dir("docs-root");

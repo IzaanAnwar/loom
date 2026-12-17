@@ -49,7 +49,7 @@ operations! {
     GithubDisconnect => "github.disconnect",
     GithubRepos => "github.repos",
     GithubReposPick => "github.repos.pick",
-    // The web board's pages, native (CER-789): Now and Decisions.
+    // The web board's pages, native: Now and Decisions.
     NowGet => "now.get",
     HomeGet => "home.get",
     CardsList => "cards.list",
@@ -63,7 +63,7 @@ operations! {
     DecisionSupersede => "decision.supersede",
     PlanApprove => "plan.approve",
     PresenceSet => "presence.set",
-    // Room (CER-772).
+    // Room.
     RoomWho => "room.who",
     RoomChannels => "room.channels",
     RoomStream => "room.stream",
@@ -111,7 +111,7 @@ operations! {
     OverviewGet => "overview.get",
     ProgressGet => "progress.get",
     FlowGet => "flow.get",
-    // Insights (CER-773) and KPIs.
+    // Insights and KPIs.
     InsightsGet => "insights.get",
     InsightsTeam => "insights.team",
     KpiGet => "kpi.get",
@@ -223,7 +223,7 @@ pub struct ChangesPage {
     pub has_more: bool,
 }
 
-/// CER-783: how loom reaches GitHub. `via` is `api` (Connect GitHub's token), `gh` (the gh CLI, until then) or `none`.
+/// How loom reaches GitHub. `via` is `api` (Connect GitHub's token), `gh` (the gh CLI, until then) or `none`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GithubStatus {
     pub host: String,

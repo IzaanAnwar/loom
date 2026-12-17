@@ -1,4 +1,4 @@
-//! The room as channels (CER-249): All, Needs you (messages to the owner), one per repo and one per item with talk
+//! The room as channels: All, Needs you (messages to the owner), one per repo and one per item with talk
 //! in the `room.window`. A channel's stream is its top-level messages, a page at a time, each with its reply count;
 //! its open requests; and one-line cards for the items, decisions, PRs and files the messages mention. The owner's
 //! unread count per channel comes from a read cursor (the last seq they read there), kept in meta.
@@ -35,7 +35,7 @@ pub struct Channel {
     pub stage: Option<String>,
     pub messages: usize,
     pub unread: usize,
-    /// CER-580: unread messages that name the owner (`@owner`, `@me` or the owner's name) or are addressed to them.
+    /// Unread messages that name the owner (`@owner`, `@me` or the owner's name) or are addressed to them.
     pub mentions: usize,
     /// Requests and handoffs nobody answered yet.
     pub open: usize,
@@ -101,7 +101,7 @@ fn reply_to(e: &Event) -> Option<&str> {
     e.data.get("reply_to").and_then(Value::as_str)
 }
 
-/// A repo's one channel name (CER-309): its configured short name (`acme-domains` and `domains` are both
+/// A repo's one channel name: its configured short name (`acme-domains` and `domains` are both
 /// `domains`), whichever way a message or item names it.
 fn repo_channel(cfg: &crate::config::Config, repo: &str) -> String {
     match cfg.gh.resolve_service(repo) {
@@ -111,8 +111,8 @@ fn repo_channel(cfg: &crate::config::Config, repo: &str) -> String {
 }
 
 /// Whether a message is from loom itself (an overlap notice, an escalation): the board keeps those quiet unless
-/// the owner asks to see them (CER-316).
-/// CER-580: a message for the owner: addressed to them, or naming them with `@owner`, `@me` or `@<their name>`.
+/// the owner asks to see them.
+/// A message for the owner: addressed to them, or naming them with `@owner`, `@me` or `@<their name>`.
 pub fn names_owner(ctx: &Ctx, m: &Message) -> bool {
     if m.to.eq_ignore_ascii_case(OWNER) || m.to.eq_ignore_ascii_case("owner") {
         return true;
@@ -309,7 +309,7 @@ pub struct Post {
     pub open: bool,
     /// The sender in plain words ("Kaze builder").
     pub who: String,
-    /// Review PR #106 r1 W-S6: the post names the owner (`names_owner`, the rule the channel's mention count uses),
+    /// The post names the owner (`names_owner`, the rule the channel's mention count uses),
     /// so the board's "For you" filter needs no rule of its own.
     pub for_owner: bool,
 }
@@ -350,7 +350,7 @@ pub struct Page {
 }
 
 /// Whether whoever asked still waits for the reply: the owner always; a session while it is live; a subagent while
-/// its run is (CER-309: the strip showed days-old asks from finished subagents).
+/// its run is (the strip showed days-old asks from finished subagents).
 fn asker_live(r: &dyn Reader, ctx: &Ctx, m: &Message) -> Result<bool> {
     Ok(match (&m.from_session, &m.from_agent) {
         (_, Some(agent)) => r.run_by_agent(agent)?.is_some_and(|run| run.exec_state.is_live()),
@@ -416,7 +416,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
                 continue;
             }
             if in_spec(r, ctx, &mut works, &e, &m, &spec, desk.as_deref())? {
-                // CER-771: an agent's chatter is muted for the owner, but not a message that names them: the
+                // An agent's chatter is muted for the owner, but not a message that names them: the
                 // channel counts it as a mention, so the owner must find it here.
                 let muted = ctx.is_human() && super::team_chat::quiet_for_owner(&m) && !names_owner(ctx, &m);
                 if !notices && (is_notice(&e) || muted) {

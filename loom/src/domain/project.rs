@@ -597,7 +597,7 @@ const FACT_KINDS: [&str; 18] = [
 ];
 
 /// A run is on the item now: started (a session's own run once bound to it) and not ended or lost since. An ended
-/// run that left no commit, push or worktree built nothing, so it does not keep the item in progress (CER-547).
+/// run that left no commit, push or worktree built nothing, so it does not keep the item in progress.
 fn live_run(evs: &[&Event]) -> bool {
     let mut live: BTreeMap<&str, bool> = BTreeMap::new();
     for e in evs {
@@ -649,8 +649,8 @@ struct Gathered {
     children: Vec<Work>,
 }
 
-/// D-642: the releases, as of `upto`, whose prod checks passed: those `release verify` recorded, those merged into one
-/// (review S5), and those every service of which a later checked release of the same tag family covers.
+/// The releases, as of `upto`, whose prod checks passed: those `release verify` recorded, those merged into one
+/// (and those every service of which a later checked release of the same tag family covers.
 pub fn checked_releases(r: &dyn Reader, upto: i64) -> Result<BTreeSet<String>> {
     let before =
         |kind: &str| EventQuery { kinds: vec![kind.to_string()], before_seq: Some(upto + 1), ..Default::default() };
@@ -680,7 +680,7 @@ pub fn checked_releases(r: &dyn Reader, upto: i64) -> Result<BTreeSet<String>> {
     Ok(crate::gh::release::prod_checked(&tags, &verified))
 }
 
-/// The release records and amendments among `release_events` that name item `id` as of `upto`. CER-587: a release
+/// The release records and amendments among `release_events` that name item `id` as of `upto`. A release
 /// the item was unlinked from after it claimed it no longer counts for it.
 fn naming(r: &dyn Reader, id: &str, upto: i64, release_events: &[Event]) -> Result<Vec<Event>> {
     let unlinked: Vec<(String, i64)> = r
@@ -921,7 +921,7 @@ impl Gathered {
                 let in_list = listed.get(id).is_some_and(|urls| urls.contains(p.url.as_str()));
                 let before = p.merged_seq.is_some_and(|m| m < e.seq) || merged_at.is_some_and(|m| m < e.ts);
                 released |= in_list || (!decided.contains(id) && before);
-                // CER-742: past QA only by a checked release whose own range lists the PR; a release with no list
+                // Past QA only by a checked release whose own range lists the PR; a release with no list
                 // may say what shipped, but never exempts a merge from its QA deploy.
                 checked |= in_list && verified.contains(id);
             }
@@ -939,7 +939,7 @@ pub fn revert_of(title: &str) -> Option<&str> {
     title.strip_prefix("Revert \"").map(|t| t.strip_suffix('"').unwrap_or(t))
 }
 
-/// CER-742: the merged PRs of an item that a release whose prod checks passed lists in its range: past QA, so none of
+/// The merged PRs of an item that a release whose prod checks passed lists in its range: past QA, so none of
 /// them waits on a QA deploy.
 pub fn past_qa(r: &dyn Reader, cfg: &Config, work: &Work) -> Result<BTreeSet<String>> {
     // Its children's stages don't matter here, so none are read in.
@@ -948,7 +948,7 @@ pub fn past_qa(r: &dyn Reader, cfg: &Config, work: &Work) -> Result<BTreeSet<Str
     Ok(f.prs.into_iter().filter(|p| p.prod_checked).map(|p| p.url).collect())
 }
 
-/// CER-503: the stage an item's own work gives, its children left out: an epic's own PRs as one of its parts.
+/// The stage an item's own work gives, its children left out: an epic's own PRs as one of its parts.
 pub fn own_stage(r: &dyn Reader, cfg: &Config, id: &str, now: crate::clock::Ts) -> Result<Stage> {
     let g = gather(r, id, i64::MAX - 1, now)?;
     let mut f = g.facts(cfg, i64::MAX - 1, None);
@@ -956,7 +956,7 @@ pub fn own_stage(r: &dyn Reader, cfg: &Config, id: &str, now: crate::clock::Ts) 
     Ok(stage::settle(&f).stage)
 }
 
-/// CER-493: the stage and state an item's facts give now, and whether they differ from what is stored. An owner's
+/// The stage and state an item's facts give now, and whether they differ from what is stored. An owner's
 /// move that overrides the facts holds; a cancelled item stays.
 pub fn verdict(tx: &dyn Tx, cfg: &Config, id: &str, now: crate::clock::Ts) -> Result<Option<(Stage, WorkState)>> {
     let g = gather(tx, id, i64::MAX - 1, now)?;

@@ -132,7 +132,7 @@ pub fn needs(text: &str, prefix: &str) -> Vec<String> {
                 .and_then(|r| r.strip_prefix('-'))
                 .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
             // Any https URL is a candidate: `pr_url` keeps the ones on the configured GitHub host, a GitHub
-            // Enterprise Server's included (CER-783).
+            // Enterprise Server's included.
             if (item || w.contains('#') || w.starts_with("https://")) && !out.iter().any(|o| o == w) {
                 out.push(w.to_string());
             }
@@ -217,7 +217,7 @@ fn ev_link(work_id: &str, e: &Evidence, label: &str) -> Link {
     Link { label: label.to_string(), url: format!("/work/{work_id}#evidence-{}", e.id) }
 }
 
-/// What a QA verification rests on (CER-503): who ran it (the session and agent, not just "agent:general-purpose"),
+/// What a QA verification rests on: who ran it (the session and agent, not just "agent:general-purpose"),
 /// at which revision, the check it ran, and links to the record, the run and the output it names.
 fn verified_by(r: &dyn Reader, work_id: &str, e: &Evidence) -> Result<(String, Vec<Link>)> {
     let run = e.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten();
@@ -378,7 +378,7 @@ fn scoped(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work, service: Opt
 
     let on_qa = |p: &Pr| p.merge_sha.as_deref().is_some_and(|s| has_qa_deploy(&evidence, s));
     let needs: Vec<&&Pr> = merged.iter().filter(|p| needs_qa_deploy(cfg, p)).collect();
-    // CER-742: a merge a release took to prod, whose prod checks passed, is past QA.
+    // A merge a release took to prod, whose prod checks passed, is past QA.
     let past = match needs.iter().any(|p| !on_qa(p)) {
         true => crate::domain::project::past_qa(r, cfg, work)?,
         false => Default::default(),

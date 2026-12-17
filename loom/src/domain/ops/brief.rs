@@ -42,7 +42,7 @@ pub struct Brief {
     /// The item's handoff note, cut to `HANDOFF_CHARS` with a pointer to the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<String>,
-    /// CER-201: the repo's open mistake classes and leaks, and its areas' last 30 days, to quote in a brief.
+    /// The repo's open mistake classes and leaks, and its areas' last 30 days, to quote in a brief.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lessons: Vec<String>,
 }

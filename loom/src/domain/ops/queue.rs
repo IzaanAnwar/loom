@@ -1,4 +1,4 @@
-//! The builder queue (CER-200). The limit is enforced where an agent starts: PreToolUse on the Agent tool asks
+//! The builder queue. The limit is enforced where an agent starts: PreToolUse on the Agent tool asks
 //! `admit` before the subagent exists. Over the limit the start is refused and queued (a `queued` run, its position
 //! and an ETA); the session is told when its turn comes (`capacity.freed`) and spawns again. Only builders count.
 //!
@@ -438,7 +438,7 @@ fn pass_on(tx: &mut dyn Tx, ctx: &Ctx) -> Result<()> {
             continue;
         }
         // Told its turn and not taken: the start is abandoned, so it leaves the queue instead of being offered
-        // every freed slot first (CER-308).
+        // every freed slot first.
         if let Some(r) = run.as_ref().filter(|r| expired && r.exec_state == ExecState::Queued) {
             let why = format!("its slot was held {} min and not taken", RESERVED_FOR.as_secs() / 60);
             let ev =

@@ -1,4 +1,4 @@
-//! CER-745, CER-730 (D-1392, "chat and one Touch ID"): an agent's command passes a gate only with a fresh owner proof.
+//! An agent's command passes a gate only with a fresh owner proof.
 //! The system's dialog shows loom's own words for the act, built from the decision's facts (the gate, its PR and head,
 //! its item and risk), never from text an agent wrote. One proof is one answer: for that decision, and for a merge gate
 //! at that head. A new head holds the merge again until the next proof.
@@ -67,7 +67,7 @@ fn gate_facts(r: &dyn Reader, d: &Decision) -> Result<(String, Option<String>)> 
 }
 
 /// Text as a dialog may show it: controls, bidi overrides and other invisible format characters written out as
-/// `\u{..}`, so what the owner reads is what loom means (CER-745 review S7).
+/// `\u{..}`, so what the owner reads is what loom means.
 pub fn shown(text: &str) -> String {
     text.chars()
         .map(|c| match invisible(c) {
@@ -180,7 +180,7 @@ pub fn head_moved(r: &dyn Reader, d: &Decision) -> Result<bool> {
 mod tests {
     use super::*;
 
-    /// CER-745 review S7: bidi overrides and invisible characters are written out, never shown as they act.
+    /// Bidi overrides and invisible characters are written out, never shown as they act.
     #[test]
     fn invisible_characters_are_written_out() {
         assert_eq!(shown("main\u{202e}txt.exe"), "main\\u{202e}txt.exe");

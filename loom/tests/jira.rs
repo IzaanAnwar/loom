@@ -1,4 +1,4 @@
-//! CER-480: the Jira sync through the real binary and a fake `acli` on PATH (`fixtures/jira/fake-acli.py`, one
+//! The Jira sync through the real binary and a fake `acli` on PATH (`fixtures/jira/fake-acli.py`, one
 //! project in a JSON file). Nothing here reaches a real Jira. Time comes from LOOM_NOW.
 #![cfg(unix)] // a fake `acli` symlinked onto PATH
 
@@ -204,7 +204,7 @@ fn work_new_with_jira_gets_its_card_in_one_step() {
     assert!(j.ok(&["work", "find", "Quarterly tax reminders"]).as_array().unwrap().is_empty(), "nothing was created");
 }
 
-/// CER-744: a person's status and summary change in Jira is respected: nothing is written back, the item adopts the
+/// A person's status and summary change in Jira is respected: nothing is written back, the item adopts the
 /// summary as its title, its stage stays, the session holding it hears once, and the item shows Jira's status. loom's
 /// own next change is written.
 #[test]
@@ -251,7 +251,7 @@ fn a_hand_edit_in_jira_is_respected_and_never_moves_loom() {
     assert!(j.ok(&["work", "show", &parent, "--full"])["facts"]["jira"]["differs"].is_null());
 }
 
-/// CER-744: both sides changed: nothing is written and the owner is asked once (nobody holds the item); "Put loom's
+/// Both sides changed: nothing is written and the owner is asked once (nobody holds the item); "Put loom's
 /// back" has the next sync write loom's status. A summary both changed, kept as Jira's, becomes the item's title.
 #[test]
 fn both_sides_changed_is_asked_once_and_the_answer_is_applied() {
@@ -334,7 +334,7 @@ fn a_linked_issue_keeps_what_is_its_own() {
     assert!(!i["labels"].as_array().unwrap().contains(&json!(item)), "CER-507: the block, not a label, marks it");
     assert!(i["labels"].as_array().unwrap().contains(&json!("P1")), "their label stays");
     assert_eq!(j.ok(&["sync", "jira"])["actions"], json!([]), "linked and in step: nothing more");
-    // Review S3: their status is the baseline, and linking again doesn't reset it.
+    // Their status is the baseline, and linking again doesn't reset it.
     assert_eq!(i["status"], "In Progress", "loom's To Do never overwrites the status they set");
     j.ok(&["work", "jira", "link", &item, "ENG-53"]);
     j.ok(&["sync", "jira"]);
@@ -342,7 +342,7 @@ fn a_linked_issue_keeps_what_is_its_own() {
     assert_eq!(j.overwrites(), 0, "{:?}", j.writes());
 }
 
-/// Review M1: a card shows a title cut at its first clause; a typo fixed in that summary in Jira is respected but never
+/// A card shows a title cut at its first clause; a typo fixed in that summary in Jira is respected but never
 /// replaces the longer title (nor bakes the cut into it).
 #[test]
 fn a_summary_edit_never_cuts_a_longer_title() {
@@ -363,7 +363,7 @@ fn a_summary_edit_never_cuts_a_longer_title() {
     assert!(differs.contains("summary") && differs.contains("Fix log-in"), "{differs}");
 }
 
-/// Review S4: a conflict that clears by itself (Jira moved back to loom's value) closes the owner's open question.
+/// A conflict that clears by itself (Jira moved back to loom's value) closes the owner's open question.
 #[test]
 fn a_conflict_that_clears_itself_closes_its_question() {
     let j = Jira::new("jira-conflict-clears");
@@ -392,7 +392,7 @@ fn a_conflict_that_clears_itself_closes_its_question() {
     assert!(j.ok(&["work", "show", &parent, "--full"])["facts"]["jira"]["differs"].is_null());
 }
 
-/// Review S5: the sync records against a plan read before acli ran. A note loom's side moved past meanwhile (a rename)
+/// The sync records against a plan read before acli ran. A note loom's side moved past meanwhile (a rename)
 /// is skipped instead of overwriting the rename, and a conflict another sync already asked about is not asked twice.
 #[test]
 fn a_stale_note_is_skipped_and_a_conflict_is_asked_once() {
@@ -681,7 +681,7 @@ fn issue_of(j: &Jira, work: &str) -> Value {
         .expect("its card")
 }
 
-/// CER-500: a card says when its item is likely done (only from an approved plan's forecast), its phase, how much
+/// A card says when its item is likely done (only from an approved plan's forecast), its phase, how much
 /// is live and who is on it; the phase and at-risk labels follow the item, and loom takes off only the ones it
 /// put on. A rerun with nothing moved writes nothing.
 #[test]

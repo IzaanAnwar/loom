@@ -1,5 +1,5 @@
 //! The owner cockpit (v3): every question an agent puts to the owner through Claude Code's AskUserQuestion is a
-//! loom decision. One need is one decision (CER-306): a question repeating an open or recently answered one is not
+//! loom decision. One need is one decision: a question repeating an open or recently answered one is not
 //! asked again (`reask`), and the answer reaches every session that asked, joined or waits on it, whether it was
 //! given in the pop-up or on the board's Now page.
 
@@ -163,7 +163,7 @@ pub enum Verdict {
     Reuse(String),
     /// A new question for the owner: the earlier answer's scope doesn't cover this session.
     Open,
-    /// CER-851: a new question linked to the decision it names or looks like, with a note for the asker.
+    /// A new question linked to the decision it names or looks like, with a note for the asker.
     Link(String),
     Join,
     Refuse(String),
@@ -182,14 +182,14 @@ pub fn verdict(r: &dyn Reader, ctx: &Ctx, m: &Match, pop_up: bool, incoming: (&s
         });
     }
     let own = asked_or_joined(r, d, ctx.session_id.as_deref())?;
-    // Scopes that overlap but differ only ever refuse (review r3): joining would give the new question's answer to
-    // D-n. CER-561/CER-573: the session's own open question (asked, joined, or taken up with `decide present`) named
+    // Scopes that overlap but differ only ever refuse: joining would give the new question's answer to
+    // D-n. The session's own open question (asked, joined, or taken up with `decide present`) named
     // in a pop-up is that question shown to the owner, in whatever words and labels: one approval, one decision.
     let scoped = (m.same_scope && m.how != reask::How::Named) || m.how == reask::How::Named;
     if d.state == DecisionState::Open && own && d.gate_for.is_none() && scoped {
         return Ok(Verdict::Join);
     }
-    // CER-851 (D-1644): only a true repeat is refused; naming a decision or looking like one links to it.
+    // Only a true repeat is refused; naming a decision or looking like one links to it.
     if matches!(m.how, reask::How::Named | reask::How::Alike) {
         return Ok(Verdict::Link(reask::link_note(m)));
     }
@@ -233,7 +233,7 @@ fn compare(r: &dyn Reader, ctx: &Ctx, questions: &[Question], work: Option<&str>
     Ok(out)
 }
 
-/// The item a call's questions belong to: the session's, else (CER-645) the one item their words name, if it is
+/// The item a call's questions belong to: the session's, else the one item their words name, if it is
 /// exactly one.
 fn asked_on(r: &dyn Reader, ctx: &Ctx, questions: &[Question]) -> Result<Option<String>> {
     if let Some(w) = session_work(r, ctx)? {
@@ -335,9 +335,9 @@ fn askers(r: &dyn Reader, now: Ts, d: &Decision, with_joined: bool) -> Result<Ve
     Ok(out)
 }
 
-/// The owner items that are `session`'s to present or close (CER-306): open ones it asked or joined, answered ones
+/// The owner items that are `session`'s to present or close: open ones it asked or joined, answered ones
 /// it asked, and those on an item it holds that nobody asked. One whose sessions are all gone has one live presenter
-/// (review r1 S4): the live session holding its item, else the orchestrator, else the live session that started
+/// (the live session holding its item, else the orchestrator, else the live session that started
 /// first. Every session presenting every item made each one re-ask the others' questions. Returns the session's
 /// items and how many of `all` are other sessions'.
 pub fn own_items(r: &dyn Reader, now: Ts, session: &str, all: Vec<Decision>) -> Result<(Vec<Decision>, usize)> {
@@ -397,7 +397,7 @@ fn open(
         kind: DecisionKind::Decision,
         what,
         ask: q.question.clone(),
-        // CER-645: a real why, not "X's next step": the item and what waits on it. Review N6: no stage words frozen
+        // A real why, not "X's next step": the item and what waits on it. No stage words frozen
         // at the ask; the card says where the item stands when it is shown (`ask_card::placeholder_why`).
         unblocks: match work.map(|w| tx.work(w)).transpose()?.flatten() {
             Some(w) => format!("{} \u{201c}{}\u{201d} waits on this answer", w.id, w.title),
@@ -422,7 +422,7 @@ fn open(
     super::decide::ask_with(tx, ctx, &input, extra)
 }
 
-/// `loom decide present D-n` (CER-561): this session takes another session's open question to the owner. It joins
+/// `loom decide present D-n`: this session takes another session's open question to the owner. It joins
 /// it, so the question is this session's to present (its Needs-you block) and a pop-up with its words is D-n, whose
 /// answer there answers it. A gate is passed on the board or in a terminal, never presented.
 pub fn present(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Decision> {
@@ -535,7 +535,7 @@ pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, respo
 }
 
 /// Tells every session that joined or waits on `d` its answer, as a room message from loom, so it reaches the
-/// session after its next tool call or prompt without it checking (CER-306). The answering session knows.
+/// session after its next tool call or prompt without it checking. The answering session knows.
 /// The sessions that joined or waited on `d`, but not its asker (who hears through the decision's own inbox item).
 fn waiters(r: &dyn Reader, d: &Decision) -> Result<Vec<String>> {
     let q = EventQuery {
@@ -554,7 +554,7 @@ fn waiters(r: &dyn Reader, d: &Decision) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// A decision others waited on was dropped, or its answer changed (final review F2): each joined or waiting session
+/// A decision others waited on was dropped, or its answer changed: each joined or waiting session
 /// is told once per change (once per event, as `after_apply` runs once for it), in fixed words, so none keeps waiting on an answer that won't come or acts on an old one.
 pub fn tell_waiters(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, cause: &Event) -> Result<()> {
     let what = if cause.kind == ty::DECISION_DROPPED { "was dropped" } else { "has a new answer" };
@@ -730,7 +730,7 @@ mod tests {
 }
 
 /// One card on the Now page: the decision, what each option means, who waits, and the plain-words context. The same
-/// card shows the ask everywhere (CER-645): Now, the room, the decision and item pages, Home.
+/// card shows the ask everywhere: Now, the room, the decision and item pages, Home.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Card {
     #[serde(flatten)]
@@ -746,7 +746,7 @@ pub struct Card {
     pub why: String,
     /// The asker gave a real why (not a placeholder loom filled in).
     pub why_given: bool,
-    /// The question as a headline: its topic and the sentence that asks (CER-645).
+    /// The question as a headline: its topic and the sentence that asks.
     pub headline: String,
     /// Where it comes from, out of the headline: "From Nami, CER-607 landing planning · distinct from D-999".
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -766,7 +766,7 @@ pub struct Card {
     pub context: String,
     /// Who asks, by name.
     pub asker: String,
-    /// A task's values, each copied on its own (CER-316).
+    /// A task's values, each copied on its own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<super::question::Field>,
     /// The text before and after the change it is about, shown side by side.
@@ -793,7 +793,7 @@ pub struct Card {
     /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed (never a merge gate:
     /// only the owner's answer clears one).
     pub still_needed: bool,
-    /// D-1023: a merge gate someone else passed or dropped ("passed by agent:main in s1"): it still waits on the
+    /// A merge gate someone else passed or dropped ("passed by agent:main in s1"): it still waits on the
     /// owner's own answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passed_by: Option<String>,
@@ -822,11 +822,11 @@ pub struct Now {
     /// The GitHub sync's stale warning with its cause and fix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_stalled: Option<String>,
-    /// Sessions loom can't reach and sessions not answering a request (CER-311).
+    /// Sessions loom can't reach and sessions not answering a request.
     pub reach: super::reach::Reach,
 }
 
-/// The card for one ask (CER-645): the one shape every page shows.
+/// The card for one ask: the one shape every page shows.
 pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result<Card> {
     use super::ask_card as ac;
     let mut row = row.clone();
@@ -907,7 +907,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
             })
             .collect();
     }
-    // Review S10: Hold promises the builder is told only when a live session holds the PR.
+    // Hold promises the builder is told only when a live session holds the PR.
     if gate.is_some() && super::decide::hold_reaches(r, ctx, &d)?.is_none() {
         for (o, desc) in d.options.iter().zip(descriptions.iter_mut()) {
             if o.eq_ignore_ascii_case("hold") && desc.as_str() == ac::GATE_HOLD {

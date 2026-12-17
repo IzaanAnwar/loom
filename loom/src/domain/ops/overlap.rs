@@ -1,4 +1,4 @@
-//! File overlaps across open branches (CER-200). CER-168 and CER-159 both changed result-tabs.tsx in two sessions and
+//! File overlaps across open branches. CER-168 and CER-159 both changed result-tabs.tsx in two sessions and
 //! nobody knew until the second rebase. GitHub says "conflicts" only once a merge can't apply, per PR; Graphite
 //! stacks a branch on another so their overlap is expected. loom warns earlier and across sessions: two open branches
 //! of one repo changing the same file (from the PR files sync stores, and from a worktree's own diff once the hooks
@@ -102,7 +102,7 @@ pub struct Overlap {
     /// The migration numbers both add under different names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub migrations: Vec<u64>,
-    /// CER-584: acknowledged (`loom coord ack`): shown as settled, never noticed again.
+    /// Acknowledged (`loom coord ack`): shown as settled, never noticed again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub acked: bool,
 }
@@ -254,7 +254,7 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
     Ok(by_repo.into_iter().map(|(k, v)| (k, v.into_values().collect())).collect())
 }
 
-/// CER-485 (B-10): a worktree record whose branch is gone from the clone (deleted, never pushed), or whose every
+/// A worktree record whose branch is gone from the clone (deleted, never pushed), or whose every
 /// patch is already in its base (merged by content after a rebase, `git cherry`), takes no part. Without the clone
 /// nothing can be told, and the record stays.
 fn gone_or_landed(cfg: &crate::config::Config, l: &LocalBranch) -> bool {
@@ -290,7 +290,7 @@ fn same_holder(a: &Side, b: &Side) -> bool {
 }
 
 /// One branch already holds the other's head (a combined branch and a branch it merged in): by design, not a
-/// collision (CER-308). Read from the repo's clone; without it, or without both heads, no.
+/// collision. Read from the repo's clone; without it, or without both heads, no.
 fn contains(cfg: &crate::config::Config, repo: &str, a: &Side, b: &Side) -> bool {
     let (Some(ha), Some(hb)) = (a.head.as_deref(), b.head.as_deref()) else { return false };
     let Ok(dir) = cfg.gh.clone_dir(repo) else { return false };
@@ -416,21 +416,21 @@ pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
     )
 }
 
-/// One notice per pair of branches: a file more in common later is on the board, not a new message (CER-308).
+/// One notice per pair of branches: a file more in common later is on the board, not a new message.
 /// The dedupe key of an acknowledgement of the overlap between two branches, in either order.
 fn ack_key(repo: &str, a: &str, b: &str) -> String {
     let (x, y) = if a <= b { (a, b) } else { (b, a) };
     format!("overlap-ack:{repo}:{x}|{y}")
 }
 
-/// CER-584: settles an overlap between two branches (who lands first is agreed, or it is no real clash): recorded with
+/// Settles an overlap between two branches (who lands first is agreed, or it is no real clash): recorded with
 /// why, shown as acknowledged on the board, and never noticed again. Either session or the owner may say it.
 pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, a: &str, b: &str, why: &str) -> Result<bool> {
     use crate::error::Error;
     if why.trim().is_empty() {
         return Err(Error::usage("say why it is settled: --why \"who lands first\""));
     }
-    // Review PR #106 r1 A-S7: an overlap that exists now, settled by the owner or one of its two sessions.
+    // An overlap that exists now, settled by the owner or one of its two sessions.
     let found = find(&*tx, ctx)?;
     let Some(o) = found.iter().find(|o| {
         short_repo(&o.repo) == short_repo(repo)
@@ -444,7 +444,7 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, a: &str, b: &str, why: &str) 
             "only the owner or the sessions holding {a} and {b} settle their overlap; tell them in the room"
         )));
     }
-    // Final review F-N2: keyed by the overlap's own repo, as `find` reads it back, whatever spelling was typed.
+    // Keyed by the overlap's own repo, as `find` reads it back, whatever spelling was typed.
     let ev = ctx
         .event(ty::OVERLAP_ACKED)
         .subject(o.repo.clone())

@@ -1,9 +1,9 @@
-//! The mistake history (CER-152): what went wrong, kept so repos, instructions, skills and tooling can be fixed. A
+//! The mistake history: what went wrong, kept so repos, instructions, skills and tooling can be fixed. A
 //! record holds what a hook or the harness transcript saw (`observed`), or what a person (`human`) or an agent
 //! (`agent_claim`) wrote, and points into the local transcript instead of copying it. Never model text or prompts,
 //! never a transcript copy, and nothing leaves the machine.
 //!
-//! CER-201: each record's outcome comes from its facts (`Outcome::derive`), and records that are the same failure
+//! Each record's outcome comes from its facts (`Outcome::derive`), and records that are the same failure
 //! form a class (`MC-n`) with its enforcement. Two weak-enforced mistakes in a class open an item to make it
 //! impossible; a mistake joining an enforced class is a leak and raises the level the next enforcement needs.
 
@@ -327,7 +327,7 @@ pub fn guard_key(signal: &str, error: &str) -> String {
     let exit_line =
         |l: &str| l.strip_prefix("Exit code ").is_some_and(|n| n.trim().chars().all(|c| c.is_ascii_digit()));
     let text = error.lines().map(str::trim).find(|l| !l.is_empty() && !exit_line(l)).unwrap_or("");
-    // CER-561: loom's own refusals start "loom: "; that word named 179 different stops as one guard.
+    // Loom's own refusals start "loom: "; that word named 179 different stops as one guard.
     let text = text.strip_prefix("loom:").map(str::trim_start).unwrap_or(text);
     let mut out = String::new();
     let mut depth = 0usize;

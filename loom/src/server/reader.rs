@@ -1,4 +1,4 @@
-//! CER-351: the doc reader's API. `GET /api/docs/view?path=` renders a document, `GET /api/docs/file/<path>` sends
+//! The doc reader's API. `GET /api/docs/view?path=` renders a document, `GET /api/docs/file/<path>` sends
 //! its bytes (for images, PDF, HTML and a document's own images), `GET /api/docs/recent` lists what agents opened.
 //! Every path passes `doc::Roots::resolve`; nothing a document holds runs on the board's origin.
 

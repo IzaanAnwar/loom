@@ -292,7 +292,7 @@ pub async fn reserve(
     Ok((status, Json(out)).into_response())
 }
 
-/// F-70: one reservation per thing however it is written: a migration number as its number (`01` is `1`), an
+/// One reservation per thing however it is written: a migration number as its number (`01` is `1`), an
 /// area without surrounding slashes.
 pub fn canonical_key(kind: ReservationKind, key: &str) -> Result<String> {
     let k = key.trim();
@@ -338,12 +338,12 @@ pub async fn release(
 #[serde(deny_unknown_fields)]
 pub struct Split {
     modules: Vec<cards::CardInput>,
-    /// CER-646: one Jira story per module, made by the hub's Jira sync.
+    /// One Jira story per module, made by the hub's Jira sync.
     #[serde(default)]
     jira_stories: bool,
 }
 
-/// CER-646: a laptop's agent splits a card it planned (`loom link split`), as the laptop's person.
+/// A laptop's agent splits a card it planned (`loom link split`), as the laptop's person.
 pub async fn laptop_split(
     State(s): State<Arc<HubState>>,
     headers: HeaderMap,
@@ -365,7 +365,7 @@ pub async fn laptop_split(
     Ok((StatusCode::CREATED, Json(made)).into_response())
 }
 
-/// CER-746: the same board for a laptop token (`loom hub cards`), read-only.
+/// The same board for a laptop token (`loom hub cards`), read-only.
 pub async fn laptop_cards(State(s): State<Arc<HubState>>, headers: HeaderMap) -> ApiResult<Response> {
     need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let (db, now) = (s.db.clone(), s.now());
@@ -407,7 +407,7 @@ pub struct Weeks {
     weeks: Option<u32>,
 }
 
-/// CER-640: the team's Insights by week (`HubInsights`).
+/// The team's Insights by week (`HubInsights`).
 pub async fn charts(State(s): State<Arc<HubState>>, headers: HeaderMap, Query(w): Query<Weeks>) -> ApiResult<Response> {
     need!(laptop(&s, &headers).await?, "a laptop token is required (Authorization: Bearer)");
     let (db, now) = (s.db.clone(), s.now());

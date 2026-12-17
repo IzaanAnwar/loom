@@ -1,4 +1,4 @@
-//! `POST /hub/v1/team` (CER-632): one exchange per link pass. A laptop hands over its live claims, the receipts of
+//! `POST /hub/v1/team`: one exchange per link pass. A laptop hands over its live claims, the receipts of
 //! envelopes it received, the envelopes whose receipts it wants and the teammates' items it waits on; it gets back
 //! every other person's claims, who owns what on the team board, those receipts and those items' merge and ship
 //! times. The hub signs the laptop in from its token, so a laptop speaks only for its own person.

@@ -65,7 +65,7 @@ pub fn call(method: &str, url: &str, bearer: Option<&str>, json: Option<&Value>,
     Ok(Reply { status, body, retry_after })
 }
 
-/// F-72: https anywhere; plain http only when the URL's real host is a loopback address. The authority is parsed,
+/// Https anywhere; plain http only when the URL's real host is a loopback address. The authority is parsed,
 /// so `http://127.0.0.1@elsewhere/` (userinfo) or `http://127.0.0.1.elsewhere/` is not loopback. A URL with
 /// userinfo is refused outright: loom never puts credentials in a URL.
 pub fn check_url(url: &str) -> Result<()> {
@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn plain_http_only_on_loopback() {
         assert!(call("GET", "http://acme.example/x", None, None, &[]).is_err());
-        // F-72: a userinfo part makes the real host the one after `@`; 127.0.0.2:9 refuses, so nothing leaves.
+        // A userinfo part makes the real host the one after `@`; 127.0.0.2:9 refuses, so nothing leaves.
         for url in ["http://127.0.0.1@127.0.0.2:9/x", "http://localhost.acme.example/x", "http://127.0.0.1.acme.example/x"] {
             let e = call("GET", url, Some("lhub_x"), None, &[]).unwrap_err();
             assert!(e.message.contains("https only"), "{url}: {}", e.message);

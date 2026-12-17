@@ -81,7 +81,7 @@ impl<'de> Deserialize<'de> for Ts {
 pub trait Clock {
     fn now(&self) -> Ts;
 
-    /// A clock another thread can own that reads the same time (CER-566: `loom serve`'s read connections), or none
+    /// A clock another thread can own that reads the same time (`loom serve`'s read connections), or none
     /// when this one can't be handed over; the server then reads on its database thread as before.
     fn detached(&self) -> Option<Box<dyn Clock + Send>> {
         None

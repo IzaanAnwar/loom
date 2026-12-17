@@ -1,4 +1,4 @@
-//! CER-198: the feed of commits, PRs, CI, deploys and releases; the weekly progress; one identity per person.
+//! The feed of commits, PRs, CI, deploys and releases; the weekly progress; one identity per person.
 
 mod common;
 

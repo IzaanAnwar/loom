@@ -1,4 +1,4 @@
-//! The machine strip: free disk where the clones live, memory, swap and load against the `[guard]` limits (CER-200),
+//! The machine strip: free disk where the clones live, memory, swap and load against the `[guard]` limits,
 //! and who holds the heavy-run lock (loom's lease and the builders' shared lock directory). The disk filled up twice
 //! in one week and two builds piled on a swapping laptop crashed it; both kill work silently.
 

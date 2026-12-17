@@ -364,7 +364,7 @@ fn release_leases_canonicalise_the_service_and_show_their_session() {
     assert_eq!(ops::lock::canonical(&cfg, "release:acme-app").unwrap(), "release:app");
     assert_eq!(ops::lock::canonical(&cfg, "heavy").unwrap(), "heavy");
     assert_eq!(ops::lock::canonical(&cfg, "release:nope").unwrap_err().exit, 2);
-    // CER-308 (Yuki 11, Yoru 4): a name with only some prefixes stripped, a per-env lease, and the valid names.
+    // A name with only some prefixes stripped, a per-env lease, and the valid names.
     let mut cfg2 = cfg.clone();
     cfg2.gh.repos.insert("docs".into(), "acme-pki-docs".into());
     cfg2.gh.name_prefixes = vec!["acme-".into(), "pki-".into()];
@@ -412,7 +412,7 @@ impl Bin {
             .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]")
             .replace("clones = \"~/Work/acme\"", &format!("clones = \"{}\"", toml_path(&clones)));
         std::fs::write(dir.join("loom.toml"), cfg).unwrap();
-        // Hooks never create the database (CER-285); the session that runs them has one.
+        // Hooks never create the database; the session that runs them has one.
         drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());
         Bin { dir }
     }
@@ -550,7 +550,7 @@ fn a_brief_marks_read_only_the_messages_it_shows() {
     assert!(!shown.iter().any(|m| unread.contains(m.as_str())), "what was shown is read: {unread}");
 }
 
-/// D-1647: the "Needs you" list is given when it changes: the prompt context repeats nothing while the owner items
+/// The "Needs you" list is given when it changes: the prompt context repeats nothing while the owner items
 /// are what the session was last shown, other sessions' items are counted at start only, and Stop asks for the block
 /// only when the list changed since the session's last reply.
 #[test]
@@ -1017,7 +1017,7 @@ fn a_proposal_carries_its_plan_and_only_the_owners_approve_creates_it() {
     assert_eq!(map.epics[0].progress.children, 3);
 }
 
-/// CER-576: the owner picks "Approve (Recommended)" in a pop-up; that answer approves the plan.
+/// The owner picks "Approve (Recommended)" in a pop-up; that answer approves the plan.
 #[test]
 fn cer_576_approve_recommended_from_a_pop_up_approves_the_plan() {
     let mut env = Env::new("orch-approve-recommended");
@@ -1142,7 +1142,7 @@ fn the_plan_change_feed_shows_what_others_changed_since_the_owner_looked() {
     );
 }
 
-/// Persona audit 2026-11-07: "170 untriaged" were GitHub issues nobody had touched in months.
+/// "170 untriaged" were GitHub issues nobody had touched in months.
 #[test]
 fn stale_untriaged_issues_are_marked_and_parked_in_one_go() {
     let mut env = Env::new("orch-park");
@@ -1207,7 +1207,7 @@ fn a_branch_named_for_an_item_must_be_the_callers_item() {
     assert!(deny(&b.bash("s2", &repo, &format!("git checkout -b {id}-taken-over"))).is_empty(), "once claimed it is");
 }
 
-/// CER-308 (Yuki 12): a merge warns about a path claim only when the PR's own diff touches it, not because its
+/// A merge warns about a path claim only when the PR's own diff touches it, not because its
 /// branch update merged in someone else's change.
 #[cfg(unix)]
 #[test]
@@ -1302,7 +1302,7 @@ fn pr_merge_refuses_another_live_sessions_pr() {
     assert!(said.contains(reason), "{said}");
 }
 
-/// CER-485 (B-12): a whole-repo claim warns a push only when the claimer's own worktrees change one of its files, not
+/// A whole-repo claim warns a push only when the claimer's own worktrees change one of its files, not
 /// about every unrelated change in the repo (Umi, M-396716).
 #[test]
 fn a_repo_claim_warns_only_about_changes_to_the_claimers_files() {
@@ -1352,7 +1352,7 @@ fn a_repo_claim_warns_only_about_changes_to_the_claimers_files() {
     assert!(warning.contains("repo:acme-landing is claimed by session \"landing blog\""), "{warning}");
 }
 
-/// CER-487: a builder starting in a repo hears that repo's top mistake classes in its start context.
+/// A builder starting in a repo hears that repo's top mistake classes in its start context.
 #[test]
 fn a_new_builder_hears_its_repos_top_mistake_classes() {
     let b = Bin::new("orch-lessons");
@@ -1385,7 +1385,7 @@ fn a_new_builder_hears_its_repos_top_mistake_classes() {
     assert!(ctx.contains("top mistake classes") && ctx.contains("Migration numbers reused"), "{ctx}");
 }
 
-/// CER-487: the owner's correction right after a tool call opens a draft linked to that call, never a mistake; a
+/// The owner's correction right after a tool call opens a draft linked to that call, never a mistake; a
 /// prompt that isn't one opens nothing, and the draft is dropped or confirmed by the session.
 #[test]
 fn an_owner_correction_drafts_a_mistake_for_the_last_tool_call() {
@@ -1416,7 +1416,7 @@ fn an_owner_correction_drafts_a_mistake_for_the_last_tool_call() {
     assert_eq!(b.json(&["mistake", "drafts", "--all"], &[]), json!([]));
 }
 
-/// CER-489: a plan with blocking findings never reaches the owner; once fixed, approving it creates the children
+/// A plan with blocking findings never reaches the owner; once fixed, approving it creates the children
 /// with their owners, and `plan show` follows it live against the approved baseline.
 #[test]
 fn a_plan_with_blocking_findings_is_refused_and_an_approved_one_is_followed_live() {
@@ -1477,7 +1477,7 @@ fn a_plan_card_stays_until_the_owner_s_own_yes_creates_its_items() {
     assert!(card(&mut env).is_none());
 }
 
-/// CER-491: the management report of an approved plan comes from live data: status by rule with its reason, dates
+/// The management report of an approved plan comes from live data: status by rule with its reason, dates
 /// in plain words, the work by phase, what moved since the last report it was sent, blockers by what they wait on,
 /// decisions; a secret in a title never reaches it. Reading it changes nothing; recording it sets the baseline.
 #[test]
@@ -1552,7 +1552,7 @@ fn parts_waiting_on_the_same_thing_are_one_line() {
     assert!(waits[1].contains(&format!("({own}) blocked: the writer is away")), "{waits:?}");
 }
 
-/// CER-507: one verdict per item. A part blocked by a note and a part waiting on its sibling read the same on the
+/// One verdict per item. A part blocked by a note and a part waiting on its sibling read the same on the
 /// parent's standing (the item page's Facts), its progress row, `today` and the report's Blocked list: never "waits
 /// on nothing" beside a blocked part, never "Blocked: Nothing" beside "W7 waits on W6".
 #[test]
@@ -1594,7 +1594,7 @@ fn blocked_reads_the_same_on_every_surface() {
     assert!(blocked.text.contains(&order), "{}", blocked.text);
 }
 
-/// CER-507: 12 of 13 epics had no date because nobody proposed a plan. A big epic without an approved plan names who
+/// 12 of 13 epics had no date because nobody proposed a plan. A big epic without an approved plan names who
 /// owes it, and the plan nudge fires when a prompt names it; a small one stays quiet.
 #[test]
 fn a_big_unplanned_epic_names_who_owes_the_plan_and_is_nudged() {
@@ -1654,7 +1654,7 @@ fn pr_row(n: i64, work: Option<&str>, state: PrState, at: loom::clock::Ts) -> Pr
     }
 }
 
-/// CER-507 review S2: a person's queue is their open PRs on open items touched lately, never every PR left open:
+/// A person's queue is their open PRs on open items touched lately, never every PR left open:
 /// 14 of the owner's 17 open PRs linked no item, and the false queue made an epic at risk.
 #[test]
 fn only_live_open_prs_on_open_items_count_as_queued_work() {
@@ -1680,7 +1680,7 @@ fn only_live_open_prs_on_open_items_count_as_queued_work() {
     assert_eq!(facts.load.get("owner").copied(), Some(1.0), "{:?}", facts.load);
 }
 
-/// CER-503: `loom next` offered a domains developer a staff login, a dunning and a trademark item. Run inside a repo
+/// `loom next` offered a domains developer a staff login, a dunning and a trademark item. Run inside a repo
 /// it offers that repo's items; a teammate sees their own; `--all` (an empty scope) is the whole queue.
 #[test]
 fn next_offers_the_callers_repo_and_a_teammates_own_items() {
@@ -1712,7 +1712,7 @@ fn next_offers_the_callers_repo_and_a_teammates_own_items() {
     let all = read(&mut env, &human(), |r, ctx| ops::next::scoped(r, ctx, 10, &Default::default()));
     assert_eq!((all.next.items.len(), all.hidden), (3, 0));
 
-    // CER-507: what is broken in the caller's repo comes first, red CI before urgent before the rest, and `--claim`
+    // What is broken in the caller's repo comes first, red CI before urgent before the rest, and `--claim`
     // takes from the same scope as the list.
     let red = make(&mut env, "Saved-card payments", "acme-domains", "owner");
     let urgent = env.work_with(loom::domain::input::WorkCreate {
@@ -1743,7 +1743,7 @@ fn next_offers_the_callers_repo_and_a_teammates_own_items() {
     assert_eq!(app_only.claimed.map(|c| c.target), Some(app.clone()), "never an item outside the scope");
 }
 
-/// CER-503: nobody could say who was overloaded (Hoshi held ten items, found by counting `room who`), and "waits on
+/// Nobody could say who was overloaded (Hoshi held ten items, found by counting `room who`), and "waits on
 /// CER-442" named an item, not who holds it. Load per session and person, flagged over `load.max_items`, and the
 /// blocked line names the holder.
 #[test]
@@ -1785,7 +1785,7 @@ fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
     assert!(blocked.contains(&names) && blocked.contains("held by Hoshi"), "{blocked}");
 }
 
-/// CER-561: an active owner rule that approves plans in its scope stands for the owner's approval of
+/// An active owner rule that approves plans in its scope stands for the owner's approval of
 /// `work decompose --apply`, recorded as the approval's provenance; outside its scope or words it doesn't.
 #[test]
 fn an_owner_rule_approves_a_plan_in_its_scope_and_is_its_provenance() {
@@ -1845,8 +1845,8 @@ fn an_owner_rule_approves_a_plan_in_its_scope_and_is_its_provenance() {
     assert_eq!(err.exit, 3);
 }
 
-/// CER-584: a rule scoped to "loom" covers loom's own repo, named by the owner (the `rules.loom_repo` setting or
-/// `[settings]`): it approves a plan there, and nowhere else. Review PR #106 r1 A-S6: an install record, which an
+/// A rule scoped to "loom" covers loom's own repo, named by the owner (the `rules.loom_repo` setting or
+/// `[settings]`): it approves a plan there, and nowhere else. An install record, which an
 /// agent can write, never names it.
 #[test]
 fn a_loom_scoped_rule_approves_a_plan_on_an_item_in_looms_repo() {
@@ -1902,7 +1902,7 @@ fn a_loom_scoped_rule_approves_a_plan_on_an_item_in_looms_repo() {
     assert_eq!(err.exit, 3, "another repo is not loom's");
 }
 
-/// CER-728 review M1: a prompt submitted by a program (here the test, as `claude -p` or `codex exec` would be: no
+/// A prompt submitted by a program (here the test, as `claude -p` or `codex exec` would be: no
 /// interactive agent session in a terminal above the hook) answers nothing, and the session is told why; a
 /// subagent's prompt answers nothing either.
 #[test]

@@ -126,7 +126,7 @@ impl Envelope {
                 return Err(Error::usage("a team envelope's sender or recipient is not a person or person/session"));
             }
         }
-        // Review r2 (F-51): every header is checked like the text; errors never repeat what was refused.
+        // Every header is checked like the text; errors never repeat what was refused.
         let headers = [Some(&self.id), Some(&self.from.person), self.from.session.as_ref(), Some(&self.to.person)]
             .into_iter()
             .chain([self.to.session.as_ref(), self.work.as_ref(), self.covered_by.as_ref(), self.reply_to.as_ref()])
@@ -169,7 +169,7 @@ impl Envelope {
         self.check_detail()
     }
 
-    /// Review r1 (F-51): each kind's detail has one fixed shape, and every string in it is checked like the text: a
+    /// Each kind's detail has one fixed shape, and every string in it is checked like the text: a
     /// hand-over's branches and PRs, an ack's acceptance, a reply's request status, a status answer's fields. Nothing
     /// else rides along.
     fn check_detail(&self) -> Result<()> {
@@ -185,7 +185,7 @@ impl Envelope {
             TeamKind::Fyi | TeamKind::Request => false,
         };
         if !shaped {
-            // Review r2: the shape is named, never the refused content (it would land in agent-readable events).
+            // The shape is named, never the refused content (it would land in agent-readable events).
             return Err(Error::usage(format!(
                 "a team {}'s detail is not the shape that kind carries",
                 self.kind.as_str()
@@ -215,16 +215,16 @@ pub struct HandoffShape {
     pub branches: Vec<String>,
     #[serde(default)]
     pub prs: Vec<String>,
-    /// CER-632: the item's title, so the receiver's board can make it on accept.
+    /// The item's title, so the receiver's board can make it on accept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// CER-632: the item's handoff note on the sender's board.
+    /// The item's handoff note on the sender's board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// CER-632: the sender's worktree folder name (a hint, never a path).
+    /// The sender's worktree folder name (a hint, never a path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
-    /// CER-632: the item's open asks on the sender's side (`M-n: text`).
+    /// The item's open asks on the sender's side (`M-n: text`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<String>,
 }

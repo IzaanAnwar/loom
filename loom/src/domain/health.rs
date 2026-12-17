@@ -1,4 +1,4 @@
-//! Whether the laptop can take a heavy run (CER-200): two crashes came from builds piled on a machine already
+//! Whether the laptop can take a heavy run: two crashes came from builds piled on a machine already
 //! swapping. The facts are read by `host` (memory_pressure, sysctl, df); the verdict is a rule over them and the
 //! `[guard]` limits in loom.toml.
 
@@ -118,7 +118,7 @@ pub fn verdict(f: &Facts, g: &GuardConfig) -> Verdict {
     admit(f, g, 0)
 }
 
-/// Whether a heavy run may start while `others` already run (CER-484). A lone run gets `verdict`'s limits; one that
+/// Whether a heavy run may start while `others` already run. A lone run gets `verdict`'s limits; one that
 /// would join another must also find swap under its limit however much memory is free, and the 1-minute load under
 /// the number of cores: two runs that each fit once grew together into a crash (load 70, swap near 6 GB, 2026-11-21).
 pub fn admit(f: &Facts, g: &GuardConfig, others: u32) -> Verdict {
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(two.checks.iter().filter(|c| !c.ok).count(), 2);
     }
 
-    /// CER-484: a second heavy run waits on swap or load a lone run is let through with.
+    /// A second heavy run waits on swap or load a lone run is let through with.
     #[test]
     fn a_second_heavy_run_needs_room_for_both() {
         let g = GuardConfig::default();

@@ -1,4 +1,4 @@
-//! The long-lived processes sessions leave on the laptop (CER-200): dev servers, OrbStack for Testcontainers. Each
+//! The long-lived processes sessions leave on the laptop: dev servers, OrbStack for Testcontainers. Each
 //! shows with the session that owns it and, once that session is gone or has been idle for `[coord] process_idle`,
 //! a hint to stop it. A process is registered (`loom run register-process`) or found: a TCP listener whose working
 //! directory is under the clones, owned by the live session or run whose directory holds it, and OrbStack by name.

@@ -1,4 +1,4 @@
-//! End-to-end encryption for what people send each other through the hub (CER-632): secrets as text and files.
+//! End-to-end encryption for what people send each other through the hub: secrets as text and files.
 //!
 //! Each laptop holds an X25519 key pair. The private key stays in the system's credential store (`system_store`),
 //! beside the hub token; the public key is registered with the hub beside that token. A sender seals one copy for
@@ -370,7 +370,7 @@ mod tests {
         dir
     }
 
-    /// CER-748: an old `team.key` moves into the system's store on first use and is deleted; a new key is made in the
+    /// An old `team.key` moves into the system's store on first use and is deleted; a new key is made in the
     /// store, never in a file.
     #[test]
     fn an_old_team_key_moves_into_the_store_once() {
@@ -462,7 +462,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// CER-748: with no usable store, or on a test database, the key is made in and read from its 0600 file.
+    /// With no usable store, or on a test database, the key is made in and read from its 0600 file.
     #[test]
     fn without_a_store_the_team_key_stays_in_its_file() {
         use crate::system_store::fake::Fake;

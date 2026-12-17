@@ -1,4 +1,4 @@
-//! CER-311: sessions loom can't reach show with the cause and the fix, and are told once.
+//! Sessions loom can't reach show with the cause and the fix, and are told once.
 
 mod common;
 
@@ -97,7 +97,7 @@ fn a_silent_session_shows_as_silent_and_nothing_is_told_while_no_module_beats() 
     assert!(s.ended_at.is_none());
 }
 
-/// CER-311 review: a name lands in prompts and other sessions' context, so it is one line of plain characters.
+/// A name lands in prompts and other sessions' context, so it is one line of plain characters.
 #[test]
 fn a_session_name_is_one_plain_line() {
     let mut env = Env::new("reach-name");
@@ -111,7 +111,7 @@ fn a_session_name_is_one_plain_line() {
     assert!(named(&mut env, "Sora builder.1"));
 }
 
-/// CER-311 review: failed automatic retries during one outage tell the owner once; a new outage after recovery
+/// Failed automatic retries during one outage tell the owner once; a new outage after recovery
 /// tells again.
 #[test]
 fn one_outage_is_told_once_through_failed_retries() {
@@ -199,7 +199,7 @@ fn minutes(env: &mut Env, n: u32, each: &mut dyn FnMut(&mut Env)) {
     }
 }
 
-/// CER-311 review r3: a subagent's tool call is not the session recovering. The main loop failed, a child ran a
+/// A subagent's tool call is not the session recovering. The main loop failed, a child ran a
 /// command while it stalled, the main retry starts much later: the episode stays, and the retry's failure is the same
 /// outage.
 #[test]
@@ -225,7 +225,7 @@ fn a_subagents_call_during_the_outage_is_not_recovery() {
     assert_eq!(told(&mut env), 1, "the child's call didn't end the outage");
 }
 
-/// CER-311 review r3: a busy main loop that succeeds every minute recovers once `unreachable_after` has passed
+/// A busy main loop that succeeds every minute recovers once `unreachable_after` has passed
 /// since its first success, so its next outage is told again.
 #[test]
 fn a_busy_recovered_session_ends_its_outage() {

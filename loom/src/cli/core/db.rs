@@ -1,4 +1,4 @@
-//! `loom db` (CER-485, B-8): the supported way to read and copy loom's database. The hooks refuse `sqlite3` on the
+//! `loom db`: the supported way to read and copy loom's database. The hooks refuse `sqlite3` on the
 //! database with anything but `-readonly`, and agents kept needing a backup or a query; both go through here, on a
 //! read-only connection (`store::readonly`).
 
@@ -91,7 +91,7 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
 /// store returns.
 fn desk_hidden(app: &mut App) -> Result<readonly::Hidden> {
     use crate::domain::event::ty;
-    // CER-561 review r1 (F-44): teammates' envelopes held for the owner too.
+    // Teammates' envelopes held for the owner too.
     let kinds: Vec<String> = [
         ty::MSG_SENT,
         ty::MSG_RECEIVED,
@@ -102,7 +102,7 @@ fn desk_hidden(app: &mut App) -> Result<readonly::Hidden> {
     ]
     .map(String::from)
     .to_vec();
-    // Review r4 (F-80): the bound first, so every event up to it is there for the filtered read to judge.
+    // The bound first, so every event up to it is there for the filtered read to judge.
     let upto = readonly::max_seq(app.db.path())?;
     let q = crate::store::EventQuery { kinds: kinds.clone(), ..Default::default() };
     let seen: std::collections::BTreeSet<i64> = app.read(|r, _| r.events(&q))?.into_iter().map(|e| e.seq).collect();

@@ -1,4 +1,4 @@
-//! CER-233: the review profile per repo from its layers, the risk tier from a PR's files, and the brief cut to them.
+//! The review profile per repo from its layers, the risk tier from a PR's files, and the brief cut to them.
 
 mod common;
 

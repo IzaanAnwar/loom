@@ -1,4 +1,4 @@
-//! CER-583: `loom work why` names the facts behind an item's stage and says which are not its own; `loom where`
+//! `loom work why` names the facts behind an item's stage and says which are not its own; `loom where`
 //! answers merged / QA image / prod tag from commit containment.
 
 mod common;
@@ -165,7 +165,7 @@ fn where_reports_merged_qa_image_and_prod_tag_from_commit_containment() {
     assert_eq!(ask(&mut env).places[0].prod.as_deref(), Some("app=rel-v0.3.30"));
 }
 
-// CER-583: a PR closed without merging drops its open gates, so no next step points at a review of a PR that is gone.
+// A PR closed without merging drops its open gates, so no next step points at a review of a PR that is gone.
 #[test]
 fn closing_a_pr_without_merging_drops_its_open_gate() {
     let mut env = Env::new("why-closed-gate");

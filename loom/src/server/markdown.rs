@@ -10,17 +10,17 @@ use crate::doc::{self, Kind};
 
 /// Markdown agents and the owner write, as HTML that is safe to insert: one renderer for the whole board.
 pub fn render(md: &str) -> String {
-    // CER-645: a local image an ask names shows inline. The sanitiser removes every image an author wrote; loom's own
+    // A local image an ask names shows inline. The sanitiser removes every image an author wrote; loom's own
     // (a raw-file image of a path, built here) go in after it, at markers no author text can carry.
     let md = md.replace([SHOT_OPEN, SHOT_CLOSE], "");
     let md = md.as_str();
-    // Review S9: each render's markers carry a fresh nonce, so an entity (`&#xE000;0&#xE001;`) the sanitiser decodes
+    // Each render's markers carry a fresh nonce, so an entity (`&#xE000;0&#xE001;`) the sanitiser decodes
     // into the private-use characters, in text or an attribute, never matches one; any left over are removed.
     let shots = std::cell::RefCell::new(Shots { nonce: ulid::Ulid::generate().to_string(), html: Vec::new() });
     // The CSP blocks remote images, so an image renders as a link to it. A task list item's box is a glyph, so no
     // form input ever reaches the page.
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    // Text inside a link or a code block stays as written; elsewhere a bare local path becomes a link (CER-645).
+    // Text inside a link or a code block stays as written; elsewhere a bare local path becomes a link.
     let mut in_link = 0usize;
     let mut in_code = false;
     let parser = Parser::new_ext(md, opts).map(|e| match e {
@@ -297,7 +297,7 @@ fn reader_path(s: &str) -> Option<String> {
 }
 
 /// A local image path (a screenshot an agent names) as the image itself, linked to the reader: the owner sees it
-/// where the ask names it (CER-645). Only files the reader serves load; the rest show a broken-image outline.
+/// where the ask names it. Only files the reader serves load; the rest show a broken-image outline.
 const SHOT_OPEN: char = '\u{E000}';
 const SHOT_CLOSE: char = '\u{E001}';
 
@@ -753,7 +753,7 @@ mod tests {
         // An author's own image never renders, nor can text forge loom's marker.
         let forged = render("\u{E000}0\u{E001} <img src=\"/api/docs/file/x.png\">");
         assert!(!forged.contains("<img"), "{forged}");
-        // Review S9: nor can an entity the sanitiser decodes, in text or inside an attribute, next to a real image.
+        // Nor can an entity the sanitiser decodes, in text or inside an attribute, next to a real image.
         let shot = "`/Users/me/shots/now.png`";
         for md in [
             format!("{shot} <a title=\"&#xE000;0&#xE001;\" href=\"https://x.io\">t</a>"),

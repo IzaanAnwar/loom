@@ -1,4 +1,4 @@
-//! CER-232: a PR borrows the shared QA slot for its pre-merge E2E, and gives it back.
+//! A PR borrows the shared QA slot for its pre-merge E2E, and gives it back.
 
 use std::time::{Duration, Instant};
 

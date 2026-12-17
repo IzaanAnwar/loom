@@ -71,7 +71,7 @@ pub struct CheckConfig {
     pub on_head: bool,
     pub why: Option<String>,
     /// An evidence_flag check whose latest flagged evidence failed (an honest self-check that didn't pass) needs
-    /// the owner instead of failing: the gate reaches the owner with the failure shown (CER-308).
+    /// the owner instead of failing: the gate reaches the owner with the failure shown.
     #[serde(default = "yes")]
     pub owner_on_fail: bool,
 }
@@ -347,7 +347,7 @@ fn migration_above_base(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) 
         theirs.extend(migrations(cfg, c, other).into_iter().map(|(n, p)| (n, p, label.clone())));
     }
     let on_base = |path: &str| theirs.iter().any(|(_, p, _)| p == path);
-    // Every target migration counts, an edited one too (review S3); only the files the target has are exempt.
+    // Every target migration counts, an edited one too; only the files the target has are exempt.
     let Some((top, _, from)) = theirs.iter().max_by_key(|(n, _, _)| *n) else {
         return Ok(None);
     };
@@ -361,7 +361,7 @@ fn migration_above_base(r: &dyn Reader, cfg: &Config, c: &CheckConfig, pr: &Pr) 
     }))
 }
 
-/// Evidence whose ref names a PR and not `url`, a short `repo#n` too (review S4): it is about another PR.
+/// Evidence whose ref names a PR and not `url`, a short `repo#n` too: it is about another PR.
 pub fn about_other_pr(cfg: &Config, e: &Evidence, url: &str) -> bool {
     let named = named_prs(cfg, e);
     (!named.is_empty() && !named.iter().any(|n| n == url)) || names_other_pr(e.reference.as_deref(), url)
@@ -434,7 +434,7 @@ fn evidence_link(work_id: &str, id: Option<String>) -> Option<String> {
 }
 
 /// The evidence of every item `pr` delivers, `work` first: a grouped PR's review or flag recorded on another of its
-/// items counts for it (CER-308). Oldest first within each item.
+/// items counts for it. Oldest first within each item.
 pub fn pr_evidence(r: &dyn Reader, pr: &Pr, work: &str) -> Result<Vec<Evidence>> {
     let mut items = vec![work.to_string()];
     for w in pr.work_id.iter().chain(&pr.also_work) {
@@ -604,7 +604,7 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, pr: Option<&str>) -> Re
         if !v.passed && by_rule.is_none() {
             continue;
         }
-        // D-1023: with merge gates the owner's alone, the council records its checks (the gate card shows them) but
+        // With merge gates the owner's alone, the council records its checks (the gate card shows them) but
         // never answers a gate, and no gate rule stands in for the owner.
         if super::settings::gates_owner_only(&*tx, ctx.cfg)? {
             continue;

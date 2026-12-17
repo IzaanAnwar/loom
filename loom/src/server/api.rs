@@ -61,7 +61,7 @@ pub struct BoardQuery {
 
 pub async fn board(State(s): State<Shared>, Query(q): Query<BoardQuery>) -> ApiResult<Json<Board>> {
     let since: Option<Ts> = q.done_since.as_deref().map(str::parse).transpose()?;
-    // CER-574: who works on what (the session cards) is read beside the rest, on another read connection.
+    // Who works on what (the session cards) is read beside the rest, on another read connection.
     let (working, rest) = tokio::try_join!(
         async {
             let cards = shared_cards_at(&s).await?;
@@ -79,7 +79,7 @@ pub async fn board(State(s): State<Shared>, Query(q): Query<BoardQuery>) -> ApiR
     Ok(Json(board))
 }
 
-/// Review PR #106 r1 D-S4: the oldest snapshot the board was built from (its own, the read's, the cards'), so a
+/// The oldest snapshot the board was built from (its own, the read's, the cards'), so a
 /// stream opened after it misses no change any of them lacked.
 fn board_cursor(board: i64, read: i64, cards: i64) -> i64 {
     board.min(read).min(cards)
@@ -99,7 +99,7 @@ pub struct WorkView {
     pub thread: Vec<ThreadEntry>,
     /// Its children's progress; null for an item with none.
     pub progress: Option<ops::roadmap::Progress>,
-    /// CER-493: commits, files, areas, overlaps, mistakes, room thread, Jira card and freshness.
+    /// Commits, files, areas, overlaps, mistakes, room thread, Jira card and freshness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<ops::item_facts::ItemFacts>,
 }
@@ -222,7 +222,7 @@ pub async fn decompose(
 }
 
 pub async fn today(State(s): State<Shared>) -> ApiResult<Json<serde_json::Value>> {
-    // CER-572: Today sums the week's flow, Needs you and the team's load: kept until one of those facts changes (an
+    // Today sums the week's flow, Needs you and the team's load: kept until one of those facts changes (an
     // ask, an answer, a message, a run or session starting or ending, a stage change), or a minute passes.
     let seq = s.db.read(|r, _| today_seq(r)).await?;
     if let Some(v) = s.facts.get("today", seq) {
@@ -451,7 +451,7 @@ pub async fn insights(
     State(s): State<Shared>,
     Query(q): Query<InsightsQuery>,
 ) -> ApiResult<Json<crate::kpi::insights::Insights>> {
-    // CER-572: the insights read every item, run, PR and decision; kept until a fact they count changes (or a minute).
+    // The insights read every item, run, PR and decision; kept until a fact they count changes (or a minute).
     // An empty `window=` is a bad window (400), never the cached answer for no window.
     let key = format!("insights:{:?}", q.window);
     let seq = s.db.read(|r, _| kpi_seq(r)).await?;
@@ -463,7 +463,7 @@ pub async fn insights(
     Ok(Json(report))
 }
 
-/// CER-572: the newest fact the KPIs and insights count: the cached reads' facts, the item state and stage changes,
+/// The newest fact the KPIs and insights count: the cached reads' facts, the item state and stage changes,
 /// reviews, failed checks and runs starting or ending.
 fn kpi_seq(r: &dyn Reader) -> crate::error::Result<i64> {
     let mut max = fact_seq(r)?;
@@ -604,7 +604,7 @@ impl FactCache {
     }
 
     /// The cached value, else `compute`'s, computed once however many requests miss together: the others wait for
-    /// it and read what it put (CER-316 review S5).
+    /// it and read what it put.
     pub(super) async fn once<F, Fut>(
         &self,
         key: String,
@@ -677,7 +677,7 @@ pub struct KpiQuery {
 
 /// A person grouping (`by=actor`) or a bad window is a usage error: 400.
 pub async fn kpi(State(s): State<Shared>, Query(q): Query<KpiQuery>) -> ApiResult<Json<crate::kpi::KpiReport>> {
-    // CER-572: as the insights, kept until a fact they count changes (or a minute).
+    // As the insights, kept until a fact they count changes (or a minute).
     let key = format!("kpi:{:?}:{:?}", q.window, q.by);
     let seq = s.db.read(|r, _| kpi_seq(r)).await?;
     if let Some(v) = s.facts.get(&key, seq) {
@@ -693,7 +693,7 @@ pub async fn capacity(State(s): State<Shared>) -> ApiResult<Json<Capacity>> {
     Ok(Json(s.db.read(ops::capacity::compute).await?))
 }
 
-/// `GET /api/coord`: the Coordination page (CER-200) plus the machine's health.
+/// `GET /api/coord`: the Coordination page plus the machine's health.
 #[derive(Serialize)]
 pub struct CoordView {
     #[serde(flatten)]
@@ -778,7 +778,7 @@ pub struct HomeView {
 
 pub async fn home(State(s): State<Shared>) -> ApiResult<Json<HomeView>> {
     use ops::home::{HomePart, home_part};
-    // CER-574: the three sections read side by side, each on a read connection of its own.
+    // The three sections read side by side, each on a read connection of its own.
     let head = s.db.read(|r, ctx| {
         Ok((home_part(r, ctx, HomePart::Head)?, r.locks()?, ops::grant::active(r, ctx.now)?, ctx.cfg.clone(), ctx.now))
     });
@@ -810,7 +810,7 @@ pub struct PrLinkRequest {
     reason: Option<String>,
 }
 
-/// The owner accepts a proposed PR link (CER-275) from the item page: `work link`.
+/// The owner accepts a proposed PR link from the item page: `work link`.
 pub async fn link_pr(
     State(s): State<Shared>,
     Path(id): Path<String>,
@@ -942,7 +942,7 @@ pub struct DecisionView {
     /// Open conflicts naming this decision.
     pub conflicts: Vec<ops::decide::Conflict>,
     /// A plan approval answered by an agent relaying the owner: it waits for the owner's own Approve and create, as
-    /// `work decompose --approved-by` refuses it until then (CER-611).
+    /// `work decompose --approved-by` refuses it until then.
     pub owner_confirms: bool,
 }
 
@@ -1015,9 +1015,9 @@ pub struct ReleaseRow {
     #[serde(flatten)]
     pub release: Release,
     pub work: Vec<WorkRef>,
-    /// CER-506: the sync recorded it from its tag's passing prod deploy; nobody ran `release record`.
+    /// The sync recorded it from its tag's passing prod deploy; nobody ran `release record`.
     pub detected: bool,
-    /// D-642: it passed its prod checks, or a later checked release of its services covers it.
+    /// It passed its prod checks, or a later checked release of its services covers it.
     pub checked: bool,
     /// Not checked `CHECKS_DUE` after it was recorded.
     pub checks_missing: bool,
@@ -1136,7 +1136,7 @@ pub struct ChatQuery {
     at: i64,
 }
 
-/// CER-655: the conversation around a message, as the search hit "lands in it".
+/// The conversation around a message, as the search hit "lands in it".
 #[derive(Serialize)]
 pub struct ChatView {
     pub session_id: String,
@@ -1158,7 +1158,7 @@ fn tilde(p: &std::path::Path) -> String {
     }
 }
 
-/// `GET /api/search/chat?session=&at=`: the messages around transcript line `at` of a session (CER-655).
+/// `GET /api/search/chat?session=&at=`: the messages around transcript line `at` of a session.
 pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) -> ApiResult<Json<ChatView>> {
     let sid = q.session.clone();
     if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -1181,7 +1181,7 @@ pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) ->
     };
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let config = account.as_ref().filter(|a| home.as_ref().is_none_or(|h| *a != &h.join(".claude")));
-    // Review B1: every word quoted for the shell it is pasted into.
+    // Every word quoted for the shell it is pasted into.
     let dir = config.map(|a| ops::reach::home_word(a, home.as_deref()));
     let resume = ops::reach::resume_line(cwd.as_deref(), dir.as_deref(), "claude --resume ".into(), &sid);
     Ok(Json(ChatView {
@@ -1338,7 +1338,7 @@ pub struct RoomPost {
     /// A request's deadline: a duration from now ("30m").
     #[serde(default)]
     pub by: Option<String>,
-    /// Files an upload kept (`POST /api/room/uploads`), sent with the message (CER-316).
+    /// Files an upload kept (`POST /api/room/uploads`), sent with the message.
     #[serde(default)]
     pub files: Vec<super::desk::FileRef>,
 }
@@ -1546,7 +1546,7 @@ pub async fn artefact_file(State(s): State<Shared>, Path(id): Path<String>) -> A
         .into_response())
 }
 
-/// `GET /api/review`: every repo's effective review profile (CER-233), each line with its source. The clones are
+/// `GET /api/review`: every repo's effective review profile, each line with its source. The clones are
 /// read off the database thread.
 pub async fn review(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::review::Profile>>> {
     let (cfg, edits) = s.db.read(|r, ctx| Ok((ctx.cfg.clone(), ops::review::all_edits(r)?))).await?;
@@ -1581,7 +1581,7 @@ pub async fn put_review(
     Ok(Json(profile))
 }
 
-/// `GET /api/settings` (CER-202): what the Settings page shows, read-only: where the config came from, where a user
+/// `GET /api/settings`: what the Settings page shows, read-only: where the config came from, where a user
 /// config would go, the heavy-run guard limits and the version.
 #[derive(Serialize)]
 pub struct Settings {
@@ -1664,19 +1664,19 @@ pub async fn set_capacity(State(s): State<Shared>, Body(req): Body<CapacityEdit>
     ))
 }
 
-/// CER-489: the item's approved plan, live (`loom plan show`); null when it has none.
+/// The item's approved plan, live (`loom plan show`); null when it has none.
 pub async fn live_plan(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
     let live = s.db.read(move |r, ctx| ops::proposal::live(r, ctx, &id)).await?;
     Ok(Json(serde_json::to_value(live).map_err(|e| Error::internal(e.to_string()))?))
 }
 
-/// CER-491: the plan's management report as Markdown and as the board's HTML. Reading it changes nothing.
+/// The plan's management report as Markdown and as the board's HTML. Reading it changes nothing.
 pub async fn plan_report(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
     let r = s.db.read(move |r, ctx| ops::report::plan_report(r, ctx, &id)).await?;
     report_json(r)
 }
 
-/// CER-491: sends the report: records it (`report.recorded`), so the next one says what moved since.
+/// Sends the report: records it (`report.recorded`), so the next one says what moved since.
 pub async fn record_plan_report(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
     let r = s.db.write(move |tx, ctx| ops::report::record(tx, ctx, &id)).await?;
     report_json(r)
@@ -1689,7 +1689,7 @@ fn report_json(r: ops::report::PlanReport) -> ApiResult<Json<serde_json::Value>>
     Ok(Json(v))
 }
 
-/// CER-574: the session cards, computed once for the reads a page opens at the same moment: a request that arrives
+/// The session cards, computed once for the reads a page opens at the same moment: a request that arrives
 /// while they are being computed takes that answer; one that comes after computes them again.
 pub(super) async fn shared_cards(s: &Shared) -> crate::error::Result<Vec<ops::cards::Card>> {
     Ok(shared_cards_at(s).await?.1.clone())
@@ -1703,17 +1703,17 @@ pub(super) async fn shared_cards_at(s: &Shared) -> crate::error::Result<std::syn
         .await
 }
 
-/// CER-581: the facts behind an item's stage, for the item page's "Why this state" (`ops::why`).
+/// The facts behind an item's stage, for the item page's "Why this state" (`ops::why`).
 pub async fn why(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::why::Why>> {
     Ok(Json(s.db.read(move |r, ctx| ops::why::why(r, ctx, &id)).await?))
 }
 
-/// CER-589: the owner's daily digest from facts (`ops::digest`).
+/// The owner's daily digest from facts (`ops::digest`).
 pub async fn digest(State(s): State<Shared>) -> ApiResult<Json<ops::digest::Digest>> {
     Ok(Json(s.db.read(ops::digest::digest).await?))
 }
 
-/// CER-589: a plan's burn-up, its scope and what reached prod day by day.
+/// A plan's burn-up, its scope and what reached prod day by day.
 pub async fn burn_up(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::digest::BurnUp>> {
     Ok(Json(s.db.read(move |r, ctx| ops::digest::burn_up(r, ctx, &id)).await?))
 }
@@ -1723,23 +1723,23 @@ pub struct FlowQuery {
     weeks: Option<u32>,
 }
 
-/// CER-589: weekly throughput, cycle times, aging work, the Monte Carlo forecast and DORA's five (`ops::forecast`).
+/// Weekly throughput, cycle times, aging work, the Monte Carlo forecast and DORA's five (`ops::forecast`).
 pub async fn flow(State(s): State<Shared>, Query(q): Query<FlowQuery>) -> ApiResult<Json<ops::forecast::Flow>> {
     let weeks = q.weeks.unwrap_or(12).clamp(2, 52);
     Ok(Json(s.db.read(move |r, ctx| ops::forecast::flow(r, ctx, weeks)).await?))
 }
 
-/// CER-574: this server's own timing of each route since it started (`perf`).
+/// This server's own timing of each route since it started (`perf`).
 pub async fn perf(State(s): State<Shared>) -> Json<super::perf::Snapshot> {
     Json(s.perf.snapshot())
 }
 
-/// CER-503: every open epic's progress row, at risk first (`ops::epic_rows`).
+/// Every open epic's progress row, at risk first (`ops::epic_rows`).
 pub async fn epic_rows(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::epic_rows::EpicRow>>> {
     Ok(Json(s.db.read(|r, ctx| ops::epic_rows::rows(r, ctx)).await?))
 }
 
-/// CER-503: one epic's progress row, or null for an item without children.
+/// One epic's progress row, or null for an item without children.
 pub async fn epic_row(
     State(s): State<Shared>,
     Path(id): Path<String>,
@@ -1753,7 +1753,7 @@ mod fact_cache_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // CER-316 review S5: concurrent misses for one key compute once; the others read what it put.
+    // Concurrent misses for one key compute once; the others read what it put.
     #[test]
     fn concurrent_misses_compute_once() {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -1786,7 +1786,7 @@ mod fact_cache_tests {
 
 #[cfg(test)]
 mod board_cursor_tests {
-    /// Review PR #106 r1 D-S4: the board's cursor is the oldest snapshot it was built from. Cards read at 5 (a waited
+    /// The board's cursor is the oldest snapshot it was built from. Cards read at 5 (a waited
     /// on computation), the rest at 6: the stream must start after 5, or the card change at 6 is skipped.
     #[test]
     fn r1_d_s4_the_board_cursor_is_the_oldest_of_its_reads() {

@@ -23,7 +23,7 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
         }
         let mut e = e;
         if matches!(e.kind.as_str(), ty::MSG_RECEIVED | ty::MSG_CHASED) {
-            // CER-561: the session's own words never wake it: its reply to its finished subagent stays the
+            // The session's own words never wake it: its reply to its finished subagent stays the
             // subagent's, to read once resumed, with no "resume it" prompt.
             if own_words(&e, session_id) {
                 continue;
@@ -42,7 +42,7 @@ pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxIte
             Some(d) => tx.decision(d)?,
             None => None,
         };
-        // CER-561: news about a decision this session has closed since is stale: no "owner acted" turn for it.
+        // News about a decision this session has closed since is stale: no "owner acted" turn for it.
         if let Some(d) = &decision
             && e.kind.starts_with("decision.")
             && closed_by(&*tx, d, session_id, e.seq)?
@@ -153,7 +153,7 @@ fn text(e: &Event, what: &str) -> String {
 }
 
 /// An agent reads and acks only its own session's inbox and brief (messages in them may be that session's desk
-/// words); the owner may read any (CER-316 review r4 S10, r5 S13).
+/// words); the owner may read any (r5 S13).
 pub fn own(ctx: &Ctx, session_id: &str) -> Result<()> {
     if ctx.actor.kind == ActorKind::Agent && ctx.session_id.as_deref() != Some(session_id) {
         return Err(crate::error::Error::refused(format!(

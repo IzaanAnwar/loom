@@ -33,7 +33,7 @@ impl Bin {
             cfg = cfg.replace("[mistakes]\nauto = true", "[mistakes]\nauto = false");
         }
         std::fs::write(dir.join("loom.toml"), cfg).unwrap();
-        // Hooks never create the database (CER-285); the session that runs them has one.
+        // Hooks never create the database; the session that runs them has one.
         drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());
         Bin { dir }
     }
@@ -251,7 +251,7 @@ fn a_flagged_call_is_recorded_from_its_transcript_and_notes_carry_their_writer()
 #[test]
 fn agents_claims_stay_out_of_the_default_reads() {
     let b = Bin::new("mistake-claims", true);
-    // CER-308 (Yoru 5, Sora 11, Hikari 7): a wrong claim said in text needs no tool call, but a link that shows it.
+    // A wrong claim said in text needs no tool call, but a link that shows it.
     let (code, err) =
         b.json(&["mistake", "add", "--kind", "hallucination", "-m", "I reported a deploy"], &[("LOOM_SESSION", SID)]);
     assert_eq!(code, 2);

@@ -1,4 +1,4 @@
-//! CER-550: an open PR names its item's Jira card, so the GitHub for Jira app links the PR to the card. The app reads
+//! An open PR names its item's Jira card, so the GitHub for Jira app links the PR to the card. The app reads
 //! keys in a PR's title, branch, commits and description; loom adds one `Jira: KEY` line next to `Work: CER-n` in
 //! the description, once per PR and key, only where the key isn't named yet. Through `gh` as the user running
 //! `loom serve`, never a comment, and nothing written to Jira itself.

@@ -57,7 +57,7 @@ pub fn run(app: &mut App, cmd: RuleCmd) -> Result<Out> {
             } else {
                 String::new()
             };
-            // Review N7: while merge gates are the owner's alone, a merge-gate rule passes nothing.
+            // While merge gates are the owner's alone, a merge-gate rule passes nothing.
             let key = settings::GATES_OWNER_ONLY;
             if gate == Some(GateFor::Merge) && app.read(|r, ctx| settings::gates_owner_only(r, ctx.cfg))? {
                 next.push_str(&format!(

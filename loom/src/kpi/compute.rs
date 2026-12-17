@@ -43,7 +43,7 @@ const fn spec(id: &'static str, class: KpiClass, label: &'static str, unit: Unit
 struct Index<'a> {
     d: &'a Dataset,
     works: HashMap<&'a str, &'a Work>,
-    /// CER-566: runs by id and decisions per run, looked up per decision and per run (a scan each was 22M steps at
+    /// Runs by id and decisions per run, looked up per decision and per run (a scan each was 22M steps at
     /// 870k events).
     runs: HashMap<&'a str, &'a Run>,
     decisions_by_run: HashMap<&'a str, usize>,
@@ -297,7 +297,7 @@ pub fn compute(d: &Dataset, cfg: &Config, now: Ts, window: &str, span: Duration,
         retries.collect(),
     );
 
-    // CER-490: sessions ask most decisions (builders ask through the room), so every run counts here, sessions too.
+    // Sessions ask most decisions (builders ask through the room), so every run counts here, sessions too.
     let escalations = d.runs.iter().map(|r| {
         let n = ix.decisions_by_run.get(r.id.as_str()).copied().unwrap_or(0);
         s(n as f64, r.started_at, ix.run_dims(r))

@@ -44,7 +44,7 @@ enum Identity {
 }
 
 impl Paths {
-    /// CER-769: with `--db` (and maybe `--config`) the app opens exactly those files and reads neither the user's
+    /// With `--db` (and maybe `--config`) the app opens exactly those files and reads neither the user's
     /// config nor `LOOM_DB`/`LOOM_CONFIG`, so a test run never reaches the live database. `--config` alone is
     /// refused: its database would come from the user's setup.
     pub(crate) fn launch(config: Option<String>, database: Option<String>) -> Result<Self> {
@@ -127,7 +127,7 @@ pub(crate) struct Runtime {
     /// The config file this instance runs on, which the repo picker writes; with none (loom's built-in defaults) the
     /// picker makes the user's file, and the instance runs on it from then on.
     config_file: Option<PathBuf>,
-    /// CER-783: a Connect GitHub sign-in waiting for its code; the device code never leaves this process.
+    /// A Connect GitHub sign-in waiting for its code; the device code never leaves this process.
     sign_in: Option<(Endpoints, DeviceCode)>,
 }
 
@@ -311,7 +311,7 @@ impl Runtime {
                 let listed = github::repos(&self.app.cfg.gh)?;
                 let entries = github::pick_entries(&self.app.cfg.gh, &listed, &args.repos)?;
                 if !entries.is_empty() {
-                    // CER-783: a repo under a new owner is the owner's to add: this app's own system check
+                    // A repo under a new owner is the owner's to add: this app's own system check
                     // with loom's words, on this instance's config and database; never `App::open`.
                     let cfg = self.app.cfg.clone();
                     let confirm = |words: &str| if ask { loom::owner::confirm_action(words) } else { Ok(()) };
@@ -537,7 +537,7 @@ mod tests {
         dir
     }
 
-    /// CER-789: each configured repo is a space, named by its key, its bare name and its owner/name slug.
+    /// Each configured repo is a space, named by its key, its bare name and its owner/name slug.
     #[test]
     fn each_configured_repo_is_a_space() {
         let cfg = Config::layered("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"app\"\ntools = \"other/tools\"\n", "test").unwrap();
@@ -585,7 +585,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// CER-769: launch arguments name the only files the app opens.
+    /// Launch arguments name the only files the app opens.
     #[test]
     fn launch_arguments_never_fall_back_to_the_live_database() {
         let dir = scratch("launch");

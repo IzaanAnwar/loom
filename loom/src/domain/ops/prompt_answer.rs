@@ -1,4 +1,4 @@
-//! CER-728: the owner answers decisions by typing them in a session's prompt ("approve D-12", "D-14 no",
+//! The owner answers decisions by typing them in a session's prompt ("approve D-12", "D-14 no",
 //! "D-15 Merge now"). Only a person's typing counts: the prompt hook reads the prompt before any agent does and
 //! checks the session runs interactively in a terminal with no agent above it; wrapped pastes, quoted lines,
 //! command output, slash-command arguments and other programs' messages are left out, and a subagent's or loom's own
@@ -290,7 +290,7 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<
             _ => refused("no such decision".into()),
         };
     };
-    // Review M1: a gate, and the question to merge before CI finishes, pass only on the board or in a terminal,
+    // A gate, and the question to merge before CI finishes, pass only on the board or in a terminal,
     // where the owner proves who they are; typing in a session is not that proof.
     if let Some(g) = d.gate_for {
         return refused(format!(
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(ids, vec!["D-1", "D-2", "D-3"]);
     }
 
-    /// Review M2: a question, or an id mid-sentence, answers nothing.
+    /// A question, or an id mid-sentence, answers nothing.
     #[test]
     fn prose_and_questions_answer_nothing() {
         assert!(said("D-12 no longer matters").iter().all(|(_, s)| matches!(s, Said::Words(_))));
@@ -409,7 +409,7 @@ mod tests {
         }
     }
 
-    /// Review S1: a real paste closes with attributes; command output, slash-command arguments and other programs'
+    /// A real paste closes with attributes; command output, slash-command arguments and other programs'
     /// messages are not typed either.
     #[test]
     fn pasted_and_machine_blocks_are_not_the_owner_typing() {

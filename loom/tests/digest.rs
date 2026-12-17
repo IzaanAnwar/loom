@@ -1,4 +1,4 @@
-//! CER-589: the owner's digest comes from facts: what reached prod today, aging decisions, items the owner holds
+//! The owner's digest comes from facts: what reached prod today, aging decisions, items the owner holds
 //! that nobody touched for a week; and a plan's burn-up counts its scope and what reached prod.
 
 mod common;

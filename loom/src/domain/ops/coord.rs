@@ -1,4 +1,4 @@
-//! One read of what sessions share (CER-200): file overlaps, topics, reservations, processes and the builder
+//! One read of what sessions share: file overlaps, topics, reservations, processes and the builder
 //! queue, for `loom coord` and the board's Coordination page.
 
 use serde::{Deserialize, Serialize};
@@ -35,9 +35,9 @@ pub struct Coord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pools: Vec<PoolLoad>,
     pub typical_builder_secs: Option<u64>,
-    /// CER-232: who holds the shared QA slot, and for which PR when it is lent.
+    /// Who holds the shared QA slot, and for which PR when it is lent.
     pub qa: Option<super::lock::QaSlot>,
-    /// CER-480: open Jira issues of teammates and other boards that touch a repo or area of work under way here.
+    /// Open Jira issues of teammates and other boards that touch a repo or area of work under way here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external: Vec<ExternalOverlap>,
 }

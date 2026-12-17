@@ -44,7 +44,7 @@ pub fn decode(line: &str) -> Result<Vec<f32>, Semantic> {
     Err(state.unwrap_or(Semantic::Failed))
 }
 
-/// The serve's end: the Unix socket itself, or on Windows (CER-652) the loopback port and secret its file names.
+/// The serve's end: the Unix socket itself, or on Windows the loopback port and secret its file names.
 #[cfg(unix)]
 pub fn connect(sock: &Path) -> std::io::Result<std::os::unix::net::UnixStream> {
     std::os::unix::net::UnixStream::connect(sock)

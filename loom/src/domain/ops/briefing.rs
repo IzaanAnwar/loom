@@ -42,7 +42,7 @@ pub struct Briefing {
     /// Open decisions and gates on those items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<String>,
-    /// CER-744: where those items' Jira cards say something loom left as it is (set in Jira), or both changed.
+    /// Where those items' Jira cards say something loom left as it is (set in Jira), or both changed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jira: Vec<String>,
     pub prs: Vec<String>,
@@ -56,7 +56,7 @@ pub struct Briefing {
     /// The GitHub sync's stall warning (`SyncHealth::stalled`), when PR data may be stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_stalled: Option<String>,
-    /// CER-201: the open mistake classes and leaks in its repos, and a guard missing its lever.
+    /// The open mistake classes and leaks in its repos, and a guard missing its lever.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lessons: Vec<String>,
     /// v3: the owner's rules in force in its repos, and those proposed; a question one answers never reaches them.

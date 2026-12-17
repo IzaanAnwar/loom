@@ -49,7 +49,7 @@ struct Pull<'a> {
     tips: &'a [(&'a str, &'a str)],
     /// Paths GitHub lists as RENAMED.
     renamed: &'a [&'a str],
-    /// CER-660: the transaction alone, without the clone fetch the real syncs run before it.
+    /// The transaction alone, without the clone fetch the real syncs run before it.
     no_prefetch: bool,
 }
 
@@ -353,7 +353,7 @@ fn rebuild_replays_the_stages() {
     assert_eq!(gate(&mut env, &w), before);
 }
 
-/// CER-503: on 2026-11-23 an agent under full access passed three merge gates of a PR whose council said "money and
+/// On 2026-11-23 an agent under full access passed three merge gates of a PR whose council said "money and
 /// pricing UI is the owner's call", each recorded as "Approve (agent:main in Hoshi)" with no reason. Under the grant
 /// an agent passes a gate only saying why, and an owner-only gate only on the owner's words relayed.
 #[test]
@@ -373,7 +373,7 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
             ops::decide::answer_with(tx, ctx, &d.id, "Approve", &how).map(|o| o.map(|_| ()))
         })
     };
-    // D-1023: merge gates are the owner's alone by default: not even the owner's words relayed pass one, and an
+    // Merge gates are the owner's alone by default: not even the owner's words relayed pass one, and an
     // agent can't switch that off under the grant.
     let relayed = ops::decide::How { relayed: true, context: Some("owner in chat: 'approve 610'".into()), head: None };
     let refused = answer(&mut env, relayed).unwrap_err();
@@ -392,7 +392,7 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
     };
     let ruled = answer(&mut env, rule).unwrap_err();
     assert!(ruled.message.contains("owner's own confirmation"), "{}", ruled.message);
-    // CER-745 review M1 (D-1392): the owner's words relayed no longer pass even a gate with the setting off; an
+    // The owner's words relayed no longer pass even a gate with the setting off; an
     // agent's yes takes the owner's own proof, grant or not.
     let owners = ops::decide::How {
         relayed: true,
@@ -409,7 +409,7 @@ fn an_agent_under_full_access_says_why_and_never_passes_an_owner_only_gate_alone
     assert!(needed, "under the grant too, the agent's yes asks the owner's proof");
 }
 
-/// CER-745 review M1: under the grant, an agent's yes to a prod gate with a rule as its reason, a copied owner answer,
+/// Under the grant, an agent's yes to a prod gate with a rule as its reason, a copied owner answer,
 /// a supersede and a drop are all refused without the owner's proof.
 #[test]
 fn every_agent_yes_to_a_gate_needs_the_owners_proof() {
@@ -454,7 +454,7 @@ fn every_agent_yes_to_a_gate_needs_the_owners_proof() {
     assert!(hold.and_then(|r| r).is_ok(), "an agent's Hold, saying why, still holds it");
 }
 
-/// CER-626: a merge gate passes only on the owner's yes. "Explain the changes and ask again" keeps it open and tells
+/// A merge gate passes only on the owner's yes. "Explain the changes and ask again" keeps it open and tells
 /// the asker; "Hold" closes it but it still blocks; "Approve (Recommended)" passes.
 #[test]
 fn a_gate_passes_only_on_a_yes() {
@@ -523,7 +523,7 @@ fn a_gate_passes_only_on_a_yes() {
     assert!(ok, "Approve passes the gate");
 }
 
-/// D-1023: every merge gate comes to the owner. A gate an agent passed under the old flow still holds the merge once
+/// Every merge gate comes to the owner. A gate an agent passed under the old flow still holds the merge once
 /// gates are the owner's alone, waits on Needs you with what its PR holds, and the owner's own Approve lets it through.
 #[test]
 fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
@@ -554,7 +554,7 @@ fn merge_gates_are_the_owners_alone_and_show_what_their_pr_holds() {
     // Owner-only: that answer no longer lets the merge through, and the gate waits on the owner with its PR's facts.
     set(&mut env, "on");
     assert!(!check(&mut env), "an agent's yes holds the merge");
-    // CER-654: the same judgement the team hub hears (the link sends it as asked again, waiting on the owner).
+    // The same judgement the team hub hears (the link sends it as asked again, waiting on the owner).
     let gate = env.db_decision(&d.id);
     assert!(env.db.read(|r| ops::gate::merge_gate_holds(r, &gate)).unwrap(), "held for the hub too");
     let needs = home(&mut env).needs_me.decisions;
@@ -630,7 +630,7 @@ fn owner_answers(env: &mut Env, id: &str, answer: &str) -> std::result::Result<D
     env.as_(&human(), move |tx, ctx| ops::decide::answer_with(tx, ctx, &id, &answer, &Default::default()))
 }
 
-/// Review B1, S1, S3, S10: a merge gate the owner (or anyone) dropped while its PR is open still holds the merge, waits
+/// A merge gate the owner (or anyone) dropped while its PR is open still holds the merge, waits
 /// on Needs you with no "drop it" offer, and only the owner's own yes passes it; a Hold or a question back keeps it
 /// there and reaches the session holding its PR, and Hold says so only when a session holds it.
 #[test]
@@ -684,7 +684,7 @@ fn a_dropped_merge_gate_holds_until_the_owners_own_yes() {
     assert!(!on_needs_you(&mut env, &d.id));
 }
 
-/// Final review B1: every owner answer on a merge gate someone else passed or dropped is an owner act. With owner
+/// Every owner answer on a merge gate someone else passed or dropped is an owner act. With owner
 /// proof required (D-648) and no terminal, a terminal answer (a Hold, a question back, a yes) is refused before
 /// anything is written; the board's answer, proven by its sign-in, still passes it. It runs in a child process: the
 /// proof mode is set once per process.
@@ -741,7 +741,7 @@ fn an_owner_answer_on_a_held_gate_needs_the_owners_proof() {
     assert!(owner_only_check(&mut env, &w).ok, "the board's yes lets the merge through");
 }
 
-/// Review B1, re-review NEW-B1: only loom's own drops let a merge gate go: moot (the PR no longer touches its paths)
+/// Only loom's own drops let a merge gate go: moot (the PR no longer touches its paths)
 /// or its PR closed, recorded by loom itself. The same words from anyone else, or "the item shipped" from anyone,
 /// release nothing while the PR is open.
 #[test]
@@ -770,7 +770,7 @@ fn only_loom_dropping_a_gate_as_moot_lets_the_merge_go() {
     assert!(!on_needs_you(&mut env, &d.id));
 }
 
-/// Re-review NEW-B1: an agent can't cancel an item whose open PR waits on a merge gate; cancelled anyway (the owner,
+/// An agent can't cancel an item whose open PR waits on a merge gate; cancelled anyway (the owner,
 /// a tracker), the gate still holds the merge and stays on Needs you until the owner answers or the PR closes.
 #[test]
 fn a_cancelled_item_never_releases_its_open_prs_merge_gate() {
@@ -798,7 +798,7 @@ fn a_cancelled_item_never_releases_its_open_prs_merge_gate() {
     assert!(owner_only_check(&mut env, &w).ok, "the owner's yes lets it go");
 }
 
-/// Re-review NEW-B2: a PR's merge gate holds its merge whichever item the PR is linked to now; an agent can't move
+/// A PR's merge gate holds its merge whichever item the PR is linked to now; an agent can't move
 /// the PR off the gated item, and the owner doing so changes nothing for `gate check --pr`.
 #[test]
 fn a_pr_moved_to_another_item_keeps_its_merge_gate() {
@@ -837,7 +837,7 @@ fn a_pr_moved_to_another_item_keeps_its_merge_gate() {
     assert!(!on_other.ok, "checked against the new item too");
 }
 
-/// Re-review NEW-S2: a path gate is judged moot by the PR's files against the paths it opened with: editing
+/// A path gate is judged moot by the PR's files against the paths it opened with: editing
 /// loom.toml's domains or paths releases nothing; a new head that no longer touches them does.
 #[test]
 fn editing_the_config_never_releases_an_open_path_gate() {
@@ -858,7 +858,7 @@ fn editing_the_config_never_releases_an_open_path_gate() {
     assert!(owner_only_check(&mut env, &w).ok);
 }
 
-/// Re-review NEW-S1: a Hold says the builder was told only when a live session got it.
+/// A Hold says the builder was told only when a live session got it.
 #[test]
 fn a_hold_is_told_only_to_a_live_session() {
     let mut env = quiet_council("gate-owner-told");
@@ -936,7 +936,7 @@ fn a_session_whose_pr_waits_on_the_owners_gate_keeps_its_claims() {
     assert!(kept, "s2's PR waits on the owner's gate: its claim stays");
 }
 
-/// Review S2: a merge gate an agent asked (naming no PR) that an agent passed waits on Needs you while its item has an
+/// A merge gate an agent asked (naming no PR) that an agent passed waits on Needs you while its item has an
 /// open PR, and holds that PR's merge.
 #[test]
 fn an_agent_asked_merge_gate_an_agent_passed_waits_on_the_owner() {
@@ -1003,7 +1003,7 @@ fn no_agent_supersedes_drops_or_copies_onto_a_merge_gate() {
     assert!(!owner_only_check(&mut env, &w).ok);
 }
 
-/// Review B2: only the owner's own stored setting turns owner-only gates off; a config file saying off (which an agent
+/// Only the owner's own stored setting turns owner-only gates off; a config file saying off (which an agent
 /// can write) changes nothing.
 #[test]
 fn a_config_file_never_turns_owner_only_gates_off() {
@@ -1122,7 +1122,7 @@ fn commit_files(dir: &std::path::Path, files: &[(&str, Option<&str>)], msg: &str
     git(dir, &["rev-parse", "HEAD"])
 }
 
-/// Third review B1 (D-1023): the clone's refs decide which gates open, never which drop. Moving a trunk's remote ref
+/// The clone's refs decide which gates open, never which drop. Moving a trunk's remote ref
 /// to the PR head in the local clone (its own change then reads as nothing) leaves the path gate holding; a real head
 /// whose files, per GitHub's own list for the PR, leave the paths drops it as moot.
 #[test]
@@ -1163,7 +1163,7 @@ fn the_local_clone_never_drops_a_path_gate() {
     assert!(owner_only_check(&mut env, &w).ok);
 }
 
-/// Third review B2: a gate dropped because its PR closed holds again when the PR reopens, the same gate (none asked
+/// A gate dropped because its PR closed holds again when the PR reopens, the same gate (none asked
 /// twice) and on Needs you; so does an agent-asked merge gate naming the PR.
 #[test]
 fn a_reopened_pr_brings_back_its_merge_gate() {
@@ -1209,7 +1209,7 @@ fn a_reopened_pr_brings_back_its_merge_gate() {
     assert_eq!(gates(&mut env, &w).len(), 2, "still none asked twice");
 }
 
-/// Third review S1: a Hold on an agent-asked gate whose asker has ended reaches the live session holding the PR, and
+/// A Hold on an agent-asked gate whose asker has ended reaches the live session holding the PR, and
 /// only then says the builder was told.
 #[test]
 fn a_hold_on_a_gone_askers_gate_reaches_the_prs_session() {
@@ -1237,7 +1237,7 @@ fn a_hold_on_a_gone_askers_gate_reaches_the_prs_session() {
     assert!(heard.iter().any(|t| t.contains(&asked.id) && t.contains("Hold")), "{heard:?}");
 }
 
-/// Third review S2: `gate check --pr` reads the gates of every item the PR delivers: a retitle that puts another item
+/// `gate check --pr` reads the gates of every item the PR delivers: a retitle that puts another item
 /// first leaves the old item's merge gate holding.
 #[test]
 fn a_retitled_pr_keeps_its_old_items_gate() {
@@ -1322,7 +1322,7 @@ fn moved_clone(env: &Env) -> (String, String) {
     (base, head)
 }
 
-/// Final review S1: the local clone narrows which gates open only for a PR into a branch that isn't a trunk, and
+/// The local clone narrows which gates open only for a PR into a branch that isn't a trunk, and
 /// only read at the commits GitHub names for its base and the trunks. Moving origin/main (or the base's own ref) in
 /// the clone opens the gate all the same: a PR into main by GitHub's list, a PR into another branch by GitHub's tips.
 #[test]
@@ -1372,7 +1372,7 @@ fn the_clone_narrows_a_stale_bases_files_only_at_githubs_tips() {
     assert_eq!(run("gate-clone-narrow-unknown", false), 1, "a tip the clone lacks narrows nothing");
 }
 
-/// CER-654: a clone that hasn't fetched the trunk tip GitHub names fetches it once, so CER-308 trimming still works:
+/// A clone that hasn't fetched the trunk tip GitHub names fetches it once, so CER-308 trimming still works:
 /// the billing file that is already on release opens no gate for a PR into a stale branch.
 #[test]
 fn a_clone_missing_the_trunk_tip_fetches_it_and_still_trims() {
@@ -1408,7 +1408,7 @@ fn a_clone_missing_the_trunk_tip_fetches_it_and_still_trims() {
     assert!(git_ok(&clone, &["cat-file", "-e", &format!("{release}^{{commit}}")]).is_ok(), "fetched once");
 }
 
-/// CER-660: the sync's write transaction never fetches: a clone lacking GitHub's base tip is only read there (it
+/// The sync's write transaction never fetches: a clone lacking GitHub's base tip is only read there (it
 /// can't narrow, so GitHub's list opens the gate), and the tip is still missing afterwards. The fetch runs before
 /// the transaction (`sync::prefetch`).
 #[test]
@@ -1443,7 +1443,7 @@ fn the_sync_transaction_never_fetches_from_the_network() {
     assert!(missing(&stale), "nothing was fetched in the transaction");
 }
 
-/// CER-660: a PR head the clone lacks is fetched before the sync's write transaction, never inside it (the gates,
+/// A PR head the clone lacks is fetched before the sync's write transaction, never inside it (the gates,
 /// restaging and the council read it there).
 #[test]
 fn a_missing_pr_head_is_fetched_before_the_transaction_only() {
@@ -1475,7 +1475,7 @@ fn a_missing_pr_head_is_fetched_before_the_transaction_only() {
     assert!(run("gate-head-prefetched", true), "the prefetch brings the head in");
 }
 
-/// CER-654: on a PR into a trunk, a rename's old path is read from the clone at GitHub's base: a billing file moved
+/// On a PR into a trunk, a rename's old path is read from the clone at GitHub's base: a billing file moved
 /// out of billing still opens the billing gate (extra gates only), and a rename that never touched billing no
 /// longer gates billing just because GitHub's list hides where it came from. Without the clone, every domain is
 /// gated as before.
@@ -1516,7 +1516,7 @@ fn a_trunk_prs_rename_is_resolved_by_the_clone_at_githubs_base() {
     assert_eq!(run("gate-rename-blind", "docs/a.md", "docs/b.md", false), 1, "no clone at the base: every domain");
 }
 
-/// CER-654: sync reads the merge gates naming a PR from the store by that PR, not every merge gate ever.
+/// Sync reads the merge gates naming a PR from the store by that PR, not every merge gate ever.
 #[test]
 fn the_merge_gate_scan_reads_only_the_prs_gates() {
     let mut env = quiet_council("gate-scan-by-pr");
@@ -1546,7 +1546,7 @@ fn the_merge_gate_scan_reads_only_the_prs_gates() {
     assert_eq!(named(two).len(), 1);
 }
 
-/// Final review S2: GitHub's list names a renamed file by its new path only, so a list with a rename is not fully
+/// GitHub's list names a renamed file by its new path only, so a list with a rename is not fully
 /// visible: every domain is gated, and a gate it holds never drops as moot.
 #[test]
 fn a_renamed_gated_file_opens_the_gate_and_never_drops_it_as_moot() {
@@ -1566,7 +1566,7 @@ fn a_renamed_gated_file_opens_the_gate_and_never_drops_it_as_moot() {
     assert!(!owner_only_check(&mut env, &w).ok);
 }
 
-/// Final review S3, S4, N2: a gate drops as moot only for a PR into a trunk (a PR into another branch can be
+/// A gate drops as moot only for a PR into a trunk (a PR into another branch can be
 /// retargeted after), never one from before its paths were kept, and also one an agent passed (not the owner's own
 /// yes) once GitHub's list leaves its paths.
 #[test]
@@ -1618,7 +1618,7 @@ fn a_gate_drops_as_moot_only_into_a_trunk_and_only_with_its_paths() {
     assert!(!on_needs_you(&mut env, &d.id));
 }
 
-/// Final review N3: after a retitle puts another item first, the old item's gate for the same change still counts
+/// After a retitle puts another item first, the old item's gate for the same change still counts
 /// as asked: no second gate on the new first item.
 #[test]
 fn a_retitle_asks_no_second_gate_for_the_same_change() {
@@ -1639,7 +1639,7 @@ fn a_retitle_asks_no_second_gate_for_the_same_change() {
     assert_eq!(env.db_decision(&d.id).state, DecisionState::Open);
 }
 
-/// CER-745 (D-1392): an agent's command passes a gate only with a fresh owner proof. The proof's words come from the
+/// An agent's command passes a gate only with a fresh owner proof. The proof's words come from the
 /// decision's own facts, never the caller's; a declined proof records nothing; one proof passes the merge gate at that
 /// head only, and a new head holds the merge again until a new proof.
 #[test]
@@ -1700,7 +1700,7 @@ fn an_agents_gate_answer_passes_only_with_a_fresh_owner_proof_for_that_head() {
     assert!(owner_only_check(&mut env, &w).ok, "a new proof passes the new head");
 }
 
-/// CER-783: a merge gate on a GitHub Enterprise Server PR names that PR, and the owner's native
+/// A merge gate on a GitHub Enterprise Server PR names that PR, and the owner's native
 /// approval binds to the head loom synced for it.
 #[test]
 fn an_enterprise_pr_gate_binds_the_approval_to_its_synced_head() {
@@ -1748,7 +1748,7 @@ fn an_enterprise_pr_gate_binds_the_approval_to_its_synced_head() {
     assert!(prompt.contains(&format!("the merge gate {} for acme/acme-app#77 at abcdef1", d.id)), "{prompt}");
 }
 
-/// CER-745: a gate an agent asked carries the agent's words; the proof shows only the gate, its id and its item.
+/// A gate an agent asked carries the agent's words; the proof shows only the gate, its id and its item.
 #[test]
 fn the_proof_text_never_carries_the_askers_words() {
     let mut env = quiet_council("gate-proof-words");
@@ -1773,14 +1773,14 @@ fn the_proof_text_never_carries_the_askers_words() {
     let words = env.db.read(|r| ops::proven::gate_words(r, &d, "drop")).unwrap();
     assert_eq!(words, format!("drop the prod gate {} on {w} (risk {risk})", d.id));
 
-    // CER-745 review S4: a merge gate with no PR head loom has seen can't be confirmed: it would pass every head.
+    // A merge gate with no PR head loom has seen can't be confirmed: it would pass every head.
     let input = DecisionAsk { gate_for: Some(GateFor::Merge), what: "Merge it".into(), ..input };
     let merge = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &input));
     let refused = env.db.read(|r| ops::proven::gate_prompt(r, &merge)).unwrap_err();
     assert!(refused.message.contains("hasn't synced"), "{}", refused.message);
 }
 
-/// CER-745: an owner config change is shown whole as each exact `key = value`, and the proof closes only the config
+/// An owner config change is shown whole as each exact `key = value`, and the proof closes only the config
 /// decision recorded for exactly that command.
 #[test]
 fn an_owner_config_proof_shows_the_exact_change_and_closes_only_its_own_decision() {

@@ -1,4 +1,4 @@
-//! Plans good enough to assign big work across humans and agents (CER-489). Pure over a plan file and the facts
+//! Plans good enough to assign big work across humans and agents. Pure over a plan file and the facts
 //! about the people and the repos: `report` proposes owners for unassigned items from measured history and load,
 //! forecasts P50/P85 finish days with a resource-levelled Monte Carlo (each person does one thing at a time, agents
 //! share the builder slots, outside waits use nobody's capacity), finds the critical path, and runs the checks. A
@@ -139,7 +139,7 @@ const MAX_ITEM_DAYS: f64 = 5.0;
 /// Working days a week a person has when nobody said otherwise.
 const FULL_WEEK: f64 = 5.0;
 /// A person whose queue (open items and reviews waiting, per day a week they have) is longer than this many weeks
-/// is overloaded: anything waiting on them waits that long first (CER-507: about two weeks, the owner's line).
+/// is overloaded: anything waiting on them waits that long first (about two weeks, the owner's line).
 const QUEUE_WEEKS: f64 = 2.0;
 /// Reviews a person gives per working day of their time, for turning a review queue into days.
 const REVIEWS_PER_DAY: f64 = 2.0;
@@ -1138,7 +1138,7 @@ fn review_queues(plan: &PlanFile, facts: &Facts, reach: &[Vec<bool>], out: &mut 
     }
 }
 
-/// CER-489: whether an owner prompt asks for work worth planning first (a nudge, never a plan by itself). It weighs
+/// Whether an owner prompt asks for work worth planning first (a nudge, never a plan by itself). It weighs
 /// what the prompt says, not keywords alone: several outcomes asked at once (a numbered or comma list of things to
 /// make), a squeeze on time or people, work spanning teammates or systems, taking over partial work, or a plain ask
 /// for a plan or breakdown; and it stays quiet for questions, status asks, operations, single fixes and an owner who
@@ -1377,7 +1377,7 @@ mod tests {
         assert!(!s.findings.iter().any(|f| f.check == "concentration"));
     }
 
-    /// CER-507: a person alone on the finish path with more than about two weeks queued is named with their queue.
+    /// A person alone on the finish path with more than about two weeks queued is named with their queue.
     #[test]
     fn a_person_queued_past_two_weeks_alone_on_the_path_is_overloaded() {
         let mut f = facts();
@@ -1462,7 +1462,7 @@ mod tests {
         assert!(!paths_meet("web/src/app/[id]/a.tsx", "web/src/app/[id]/b.tsx"), "route folders are literal");
     }
 
-    /// Review S9: a NaN or swapped estimate can't panic or skew; a misspelled dependency says so.
+    /// A NaN or swapped estimate can't panic or skew; a misspelled dependency says so.
     #[test]
     fn bad_numbers_and_misspelled_waits_are_handled() {
         let mut a = item("a", "ana", &[], 1.0);

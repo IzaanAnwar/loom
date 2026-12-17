@@ -1,4 +1,4 @@
-//! WI-4: KPIs for the system, never for people. Grouping is by repo, area, agent type or week only.
+//! KPIs for the system, never for people. Grouping is by repo, area, agent type or week only.
 
 mod compute;
 pub mod insights;
@@ -128,7 +128,7 @@ pub struct Dataset {
     pub releases: Vec<Release>,
     /// Only the event types the KPIs read.
     pub events: Vec<Event>,
-    /// CER-490: revert commits on the clones' shared branches, as (repo name, commit time): a revert merged by a PR
+    /// Revert commits on the clones' shared branches, as (repo name, commit time): a revert merged by a PR
     /// the sync never stored still counts against the release it followed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reverts: Vec<(String, Ts)>,
@@ -162,7 +162,7 @@ pub fn load(r: &dyn Reader) -> Result<Dataset> {
     })
 }
 
-/// How long the board keeps the clones' revert commits before reading them again (CER-561: two git calls per clone
+/// How long the board keeps the clones' revert commits before reading them again (two git calls per clone
 /// on every KPI request made the page take most of a second).
 const REVERTS_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -193,7 +193,7 @@ fn read_reverts(cfg: &Config) -> Vec<(String, Ts)> {
         if !dir.join(".git").exists() {
             continue;
         }
-        // CER-784: a clone of another owner's same-named repo says nothing about the configured one.
+        // A clone of another owner's same-named repo says nothing about the configured one.
         let Some(full) = cfg.gh.full_for_name(name) else { continue };
         if crate::gh::release::check_origin(&cfg.gh, &dir, &full).is_err() {
             continue;
@@ -239,7 +239,7 @@ pub fn report(r: &dyn Reader, cfg: &Config, now: Ts, window: &str, by: Option<Kp
 #[cfg(test)]
 mod tests {
 
-    /// CER-490: landing#151 was reverted by #153, which the sync never stored, and the KPI read 0%. A clone's revert
+    /// Landing#151 was reverted by #153, which the sync never stored, and the KPI read 0%. A clone's revert
     /// commits count.
     #[test]
     fn a_revert_commit_in_a_clone_is_found_without_its_pr() {

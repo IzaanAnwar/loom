@@ -1,4 +1,4 @@
-//! Owner proof outside macOS (CER-651, D-648): an owner act from the terminal asks the operating system's own check
+//! Owner proof outside macOS: an owner act from the terminal asks the operating system's own check
 //! of the person at the keyboard, the way loom asks for Touch ID on a Mac.
 //!
 //! - Windows: Windows Hello (fingerprint, face or PIN), through the WinRT `UserConsentVerifier`.
@@ -27,7 +27,7 @@ pub fn refused(why: &str) -> String {
 pub const TERMINAL: &str = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
 
 /// The process has a terminal: someone at a keyboard could have typed this. On Windows the console must also be the
-/// process's own input and have a window (CER-658): an agent's shell reads a pipe, and a console made without a window
+/// process's own input and have a window: an agent's shell reads a pipe, and a console made without a window
 /// can still open `CONIN$`, but nobody types into either.
 pub fn at_terminal() -> bool {
     #[cfg(windows)]
@@ -102,7 +102,7 @@ pub fn unshown_why() -> &'static str {
     }
 }
 
-/// CER-775: the desktop app's main window, which owns Windows Hello's dialog when the process has no console (a
+/// The desktop app's main window, which owns Windows Hello's dialog when the process has no console (a
 /// windowed app never has one). 0 means none. Set once the window exists; the dialog then opens in front of the app.
 static OWNER_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
@@ -196,7 +196,7 @@ mod tests {
         assert!(!opens(if cfg!(windows) { r"\\.\no-such-console" } else { "/no/such/tty" }));
     }
 
-    /// CER-658: an agent's process on Windows (stdin a pipe, or a console without a window) is no person at a console,
+    /// An agent's process on Windows (stdin a pipe, or a console without a window) is no person at a console,
     /// whatever `CONIN$` says.
     #[test]
     fn only_stdin_on_a_console_with_a_window_is_typed_at() {
@@ -206,7 +206,7 @@ mod tests {
         assert!(!typed_at_console(false, false));
     }
 
-    /// CER-775: the desktop app names its window once; 0 clears it.
+    /// The desktop app names its window once; 0 clears it.
     #[test]
     fn the_owner_window_is_kept_until_cleared() {
         set_owner_window(0x1234);
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(TERMINAL, if cfg!(windows) { "CONIN$" } else { "/dev/tty" });
     }
 
-    /// CER-745 review M2: polkit shows its policy's fixed message, so a check that can't carry loom's words for the
+    /// Polkit shows its policy's fixed message, so a check that can't carry loom's words for the
     /// act is never used to confirm one.
     #[cfg(not(windows))]
     #[test]

@@ -20,14 +20,14 @@ pub mod ty {
     pub const RUN_ENDED: &str = "run.ended";
     pub const RUN_LOST: &str = "run.lost";
     pub const RUN_REVIVED: &str = "run.revived";
-    /// CER-493: the truth check set an item to what its facts say now (data: from and to stage and state).
+    /// The truth check set an item to what its facts say now (data: from and to stage and state).
     pub const WORK_CHECKED: &str = "work.checked";
-    /// CER-493: an item past its stage's normal time with no fact; its session was asked once (data: hours).
+    /// An item past its stage's normal time with no fact; its session was asked once (data: hours).
     pub const WORK_STALE: &str = "work.stale";
-    /// A plan's management report was sent (CER-491): work the plan's parent; data {status, items: {key: stage},
+    /// A plan's management report was sent: work the plan's parent; data {status, items: {key: stage},
     /// p50, p85, likely, latest}, what the next report compares against.
     pub const REPORT_RECORDED: &str = "report.recorded";
-    /// CER-447: a completed subagent run working again after its parent resumed it.
+    /// A completed subagent run working again after its parent resumed it.
     pub const RUN_REOPENED: &str = "run.reopened";
     pub const RUN_RESUMED: &str = "run.resumed";
     pub const RUN_USAGE: &str = "run.usage";
@@ -53,7 +53,7 @@ pub mod ty {
     /// A handoff loom drafted at a compaction or a session's end for an item whose note was older than its last
     /// commit (`ops::handoff::save_draft`): kept beside the note, never as it.
     pub const WORK_HANDOFF_DRAFT: &str = "work.handoff_draft";
-    /// CER-242: `work order --after` (data `after`, null when cleared).
+    /// `work order --after` (data `after`, null when cleared).
     pub const WORK_ORDERED: &str = "work.ordered";
 
     pub const MSG_SENT: &str = "msg.sent";
@@ -89,18 +89,18 @@ pub mod ty {
     pub const DECISION_JOINED: &str = "decision.joined";
     /// A joined session told the answer (an inbox item).
     pub const DECISION_SHARED: &str = "decision.shared";
-    /// An open question's words or context improved in place (CER-306): `{what, ask, unblocks, situation?,
+    /// An open question's words or context improved in place: `{what, ask, unblocks, situation?,
     /// descriptions?, handle, before}`.
     pub const DECISION_REWORDED: &str = "decision.reworded";
     /// A session's ask was refused as a copy of this decision: it waits on this answer, which reaches it as a message.
     pub const DECISION_WAITING: &str = "decision.waiting";
     /// A new ask its asker says is another question than the decisions in `data.distinct_from` (the override).
     pub const DECISION_DISTINCT: &str = "decision.distinct";
-    /// CER-584: a later answer in other words that picks no other option: kept as a note on the decision.
+    /// A later answer in other words that picks no other option: kept as a note on the decision.
     pub const DECISION_NOTED: &str = "decision.noted";
-    /// The asking agent checked a task the owner marked done (CER-316): passed or failed, and what it saw.
+    /// The asking agent checked a task the owner marked done: passed or failed, and what it saw.
     pub const DECISION_CHECKED: &str = "decision.checked";
-    /// CER-645: the owner asked for a plainer explanation instead of answering (`{note?}`); the ask stays open and is
+    /// The owner asked for a plainer explanation instead of answering (`{note?}`); the ask stays open and is
     /// marked "explanation asked" until its asker rewords it in place.
     pub const DECISION_EXPLAIN: &str = "decision.explain_asked";
     /// The owner said they are away (questions wait for the Now page first) or back.
@@ -110,13 +110,13 @@ pub mod ty {
     pub const RULE_RETIRED: &str = "rule.retired";
     /// One PR head's council result (v13), recorded when it changes.
     pub const COUNCIL_CHECKED: &str = "council.checked";
-    /// CER-233: the owner's board edit of a repo's review profile (subject: the repo key).
+    /// The owner's board edit of a repo's review profile (subject: the repo key).
     pub const REVIEW_PROFILE_SET: &str = "review.profile_set";
 
     pub const LOCK_ACQUIRED: &str = "lock.acquired";
     pub const LOCK_RELEASED: &str = "lock.released";
     pub const LOCK_RECLAIMED: &str = "lock.reclaimed";
-    /// CER-490: a lease taken after waiting in its queue (subject the domain; data `waited_ms`).
+    /// A lease taken after waiting in its queue (subject the domain; data `waited_ms`).
     pub const LOCK_WAITED: &str = "lock.waited";
 
     pub const PR_LINKED: &str = "pr.linked";
@@ -141,30 +141,30 @@ pub mod ty {
     pub const ISSUE_PARKED: &str = "issue.parked";
     pub const ISSUE_WRITTEN: &str = "issue.written";
     pub const ISSUE_WRITE_FAILED: &str = "issue.write_failed";
-    /// CER-550: an open PR names its item's Jira card (subject the PR url; data `key`, `added`), so the GitHub for
+    /// An open PR names its item's Jira card (subject the PR url; data `key`, `added`), so the GitHub for
     /// Jira app links it; `pr.jira_note_failed` when `gh` refused.
     pub const PR_JIRA_NOTED: &str = "pr.jira_noted";
     pub const PR_JIRA_NOTE_FAILED: &str = "pr.jira_note_failed";
 
-    /// CER-480: an item goes to Jira although it has no children (`jira.marked`), or no longer (`jira.unmarked`).
+    /// An item goes to Jira although it has no children (`jira.marked`), or no longer (`jira.unmarked`).
     pub const JIRA_MARKED: &str = "jira.marked";
     pub const JIRA_UNMARKED: &str = "jira.unmarked";
-    /// CER-480: the item's Jira issue (subject its key; data `board`, `how`: created, linked or adopted), and its end.
+    /// The item's Jira issue (subject its key; data `board`, `how`: created, linked or adopted), and its end.
     pub const JIRA_LINKED: &str = "jira.linked";
     pub const JIRA_UNLINKED: &str = "jira.unlinked";
-    /// CER-480: loom wrote the item's loom-owned fields to its Jira issue (subject its key; data `changed`, and the
-    /// `labels_added` and `labels_removed`; CER-744: the `status` and `summary` it wrote).
+    /// Loom wrote the item's loom-owned fields to its Jira issue (subject its key; data `changed`, and the
+    /// `labels_added` and `labels_removed`; The `status` and `summary` it wrote).
     pub const JIRA_WRITTEN: &str = "jira.written";
-    /// CER-744: loom's settled view of a loom-owned field on the issue (subject the key; data `field`, `loom`, `jira`,
+    /// Loom's settled view of a loom-owned field on the issue (subject the key; data `field`, `loom`, `jira`,
     /// `how`: agreed, respected, kept_jira or kept_loom): a change made in Jira is respected, never written back.
     pub const JIRA_SEEN: &str = "jira.seen";
-    /// CER-744: both loom and Jira changed a field since loom last settled it (subject the key; data `field`, `loom`,
+    /// Both loom and Jira changed a field since loom last settled it (subject the key; data `field`, `loom`,
     /// `jira`, `asked`, `decision`): nothing is written until `work jira keep` or the decision answers it.
     pub const JIRA_CONFLICT: &str = "jira.conflict";
-    /// CER-480: a Jira comment named a session, which got it as a room message (subject the comment id).
+    /// A Jira comment named a session, which got it as a room message (subject the comment id).
     pub const JIRA_MENTIONED: &str = "jira.mentioned";
 
-    /// CER-486: the vault (subject the name; never a value): stored, granted to or revoked from a session, used.
+    /// The vault (subject the name; never a value): stored, granted to or revoked from a session, used.
     pub const SECRET_PUT: &str = "secret.put";
     pub const SECRET_GRANTED: &str = "secret.granted";
     pub const SECRET_REVOKED: &str = "secret.revoked";
@@ -175,7 +175,7 @@ pub mod ty {
     pub const SYNC_RECOVERED: &str = "sync.recovered";
 
     pub const SESSION_NAMED: &str = "session.named";
-    /// The owner put a session to rest (CER-257), and it woke (data: why).
+    /// The owner put a session to rest, and it woke (data: why).
     pub const SESSION_RESTED: &str = "session.rested";
     pub const SESSION_WOKE: &str = "session.woke";
     /// The owner set a session to work as a teammate's login (data: login; empty clears it; CER-481 review B3).
@@ -183,7 +183,7 @@ pub mod ty {
     /// An unanswered request escalated (subject: its M-n; data: to whom).
     pub const MSG_ESCALATED: &str = "msg.escalated";
     /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its
-    /// M-n), which wakes it (CER-311).
+    /// M-n), which wakes it.
     pub const MSG_CHASED: &str = "msg.chased";
     /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause).
     pub const SESSION_UNREACHABLE: &str = "session.unreachable";
@@ -192,31 +192,31 @@ pub mod ty {
     pub const HOLD_SET: &str = "hold.set";
     pub const HOLD_RELEASED: &str = "hold.released";
     pub const OVERLAP_FOUND: &str = "overlap.found";
-    /// CER-584: a session or the owner settled an overlap notice (who lands first is agreed).
+    /// A session or the owner settled an overlap notice (who lands first is agreed).
     pub const OVERLAP_ACKED: &str = "overlap.acked";
 
     pub const RELEASE_RECORDED: &str = "release.recorded";
     pub const RELEASE_VERIFIED: &str = "release.verified";
     pub const RELEASE_AMENDED: &str = "release.amended";
-    /// CER-587: an item a release claimed but does not carry, taken off it (`loom release unlink`).
+    /// An item a release claimed but does not carry, taken off it (`loom release unlink`).
     pub const RELEASE_UNLINKED: &str = "release.unlinked";
     pub const RELEASE_MERGED: &str = "release.merged";
-    /// CER-784: a `[gh.repos]` key renamed in the config; its releases now carry the new key (data `from`, `to`).
+    /// A `[gh.repos]` key renamed in the config; its releases now carry the new key (data `from`, `to`).
     pub const RELEASE_KEY_RENAMED: &str = "release.key_renamed";
-    /// CER-506: a release 12h without prod checks, none covering it; the room was told once (data: hours, work_ids).
+    /// A release 12h without prod checks, none covering it; the room was told once (data: hours, work_ids).
     pub const RELEASE_UNCHECKED: &str = "release.unchecked";
-    /// CER-242: the owner acknowledged a merged PR that names no item (subject its URL, data `reason`).
+    /// The owner acknowledged a merged PR that names no item (subject its URL, data `reason`).
     pub const TRAIN_ACKED: &str = "train.acked";
     pub const INSTALL_RECORDED: &str = "install.recorded";
 
     pub const GRANT_GIVEN: &str = "grant.given";
     pub const GRANT_REVOKED: &str = "grant.revoked";
     pub const GRANT_USED: &str = "grant.used";
-    /// CER-477: the owner added or refreshed a guest (subject its key, data `name`, `session`, `until`, `token_sha256`).
+    /// The owner added or refreshed a guest (subject its key, data `name`, `session`, `until`, `token_sha256`).
     pub const GUEST_ADDED: &str = "guest.added";
-    /// CER-477: a guest's access ended (subject its key, data `session`, `reason`: revoked or expired).
+    /// A guest's access ended (subject its key, data `session`, `reason`: revoked or expired).
     pub const GUEST_REVOKED: &str = "guest.revoked";
-    /// CER-351: `loom doc open` showed a document in the board (subject its real path, data `kind`).
+    /// `loom doc open` showed a document in the board (subject its real path, data `kind`).
     pub const DOC_OPENED: &str = "doc.opened";
 
     pub const TOOL_BASH: &str = "tool.bash";
@@ -233,14 +233,14 @@ pub mod ty {
 
     pub const MISTAKE_RECORDED: &str = "mistake.recorded";
     pub const MISTAKE_NOTED: &str = "mistake.noted";
-    /// CER-492: loom proposed a change to itself as an item (data: key, metric, its value then), and measured it
+    /// Loom proposed a change to itself as an item (data: key, metric, its value then), and measured it
     /// once the item shipped (data: metric, before, after, verdict).
     pub const IMPROVE_PROPOSED: &str = "improve.proposed";
     pub const IMPROVE_MEASURED: &str = "improve.measured";
-    /// CER-487: the owner's prompt read as a correction of the session's last tool call (subject its tool_use id;
+    /// The owner's prompt read as a correction of the session's last tool call (subject its tool_use id;
     /// data: session, tool, the phrase that matched). A draft, never a mistake, until confirmed.
     pub const MISTAKE_DRAFTED: &str = "mistake.drafted";
-    /// CER-487: a draft confirmed (data `mistake`: the MK-n it became) or dropped (subject the MD-n).
+    /// A draft confirmed (data `mistake`: the MK-n it became) or dropped (subject the MD-n).
     pub const MISTAKE_DRAFT_CLOSED: &str = "mistake.draft_closed";
     pub const CLASS_CREATED: &str = "mistake_class.created";
     pub const CLASS_CHANGED: &str = "mistake_class.changed";

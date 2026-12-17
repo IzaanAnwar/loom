@@ -44,10 +44,10 @@ pub struct Ask {
     pub all_issues: bool,
     /// Branches whose recent commits' runs are read: where a later QA deploy of an undeployed merge would be.
     pub branches: Vec<BranchAsk>,
-    /// (workflow, job) pairs a `[deploy.repos]` entry `workflow/job` names (CER-170): each such job's own result
+    /// (workflow, job) pairs a `[deploy.repos]` entry `workflow/job` names: each such job's own result
     /// is read as a run named `workflow/job`.
     pub jobs: Vec<(String, String)>,
-    /// CER-506: tag families whose newest tags and their runs are read, to see a prod deploy pass.
+    /// Tag families whose newest tags and their runs are read, to see a prod deploy pass.
     pub tags: Vec<TagAsk>,
 }
 
@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(prod.status, "in_progress");
     }
 
-    /// CER-170: `CI/qa` is the `qa` job of a CI run; a CI run that passed with `qa` skipped deploys nothing.
+    /// `CI/qa` is the `qa` job of a CI run; a CI run that passed with `qa` skipped deploys nothing.
     #[test]
     fn a_named_job_is_read_as_its_own_run() {
         let now: Ts = "2026-11-09T10:00:00Z".parse().unwrap();
@@ -643,7 +643,7 @@ mod tests {
         assert!(!d.deploys_qa_for(Some("landing"), "CI", Some("main"), Some("main")), "the whole run is not it");
     }
 
-    /// CER-506: a lightweight tag points at its commit, an annotated one through a tag object; both answer runs.
+    /// A lightweight tag points at its commit, an annotated one through a tag object; both answer runs.
     #[test]
     fn tags_of_a_family_are_read_with_their_runs() {
         let now: Ts = "2026-11-25T10:00:00Z".parse().unwrap();

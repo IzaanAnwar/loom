@@ -1,4 +1,4 @@
-//! WI-2: Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
+//! Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
 //! and only PreToolUse's deny on a positive match stops anything.
 
 mod commit_watch;
@@ -167,7 +167,7 @@ fn hook_name(cmd: &HookCmd) -> &'static str {
     }
 }
 
-/// CER-561: the mark `loom doctor` reads: this hook ran under this settings folder (the runtime's), found the binary
+/// The mark `loom doctor` reads: this hook ran under this settings folder (the runtime's), found the binary
 /// this way.
 /// Never fails the hook.
 fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input, runtime: Runtime) {
@@ -235,7 +235,7 @@ fn open_and_answered(r: &dyn Reader) -> Result<Vec<Decision>> {
     )
 }
 
-/// The owner items a session is shown (CER-306): its own, with their context, and how many are other sessions'.
+/// The owner items a session is shown: its own, with their context, and how many are other sessions'.
 struct Shown {
     mine: Vec<Decision>,
     briefs: text::Briefs,
@@ -252,7 +252,7 @@ fn shown(r: &dyn Reader, now: crate::clock::Ts, session: Option<&str>) -> Result
     let mut mine = mine;
     for d in &mut mine {
         briefs.insert(d.id.clone(), ops::question::brief(r, &d.id)?);
-        // CER-727: the owner reads every id with what it is.
+        // The owner reads every id with what it is.
         d.what = ops::question::named(r, &d.what)?;
         d.ask = ops::question::named(r, &d.ask)?;
     }
@@ -542,7 +542,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         Ok((decisions, messages, repeated, named))
     })?;
     // A wake-up prompt for messages a tool call already showed (the module queued it while the turn ran): no new
-    // turn for nothing (CER-306).
+    // turn for nothing.
     if input.agent_id.is_none() && messages.is_empty() && input.prompt.as_deref().is_some_and(only_mail_prompt) {
         return Ok(reply(json!({
             "decision": "block",
@@ -555,7 +555,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
 }
 
-/// CER-728: the decisions the owner answered by typing them in this prompt, each recorded as the owner's own
+/// The decisions the owner answered by typing them in this prompt, each recorded as the owner's own
 /// answer in a transaction of its own (a refusal rolls back only itself). Only a session's own prompt counts: never
 /// a subagent's, never loom's own wake-ups.
 fn owner_prompt_answers(app: &mut App, input: &Input) -> String {
@@ -571,7 +571,7 @@ fn owner_prompt_answers(app: &mut App, input: &Input) -> String {
     if attempts.is_empty() {
         return String::new();
     }
-    // Review M1: a prompt an agent or a script submitted (`claude -p`, `codex exec`, a resumed session it drives)
+    // A prompt an agent or a script submitted (`claude -p`, `codex exec`, a resumed session it drives)
     // is no owner's typing.
     if let Err(why) = system::typed_by_a_person(&system::hook_ancestry()) {
         let ids: Vec<&str> = attempts.iter().map(|a| a.decision.as_str()).collect();
@@ -595,7 +595,7 @@ fn owner_prompt_answers(app: &mut App, input: &Input) -> String {
 const NAMED_MAX: usize = 12;
 const NAMED_CHARS: usize = 200;
 
-/// The plugin module's prompts carry only ids (CER-311): what each decision and item it names says reaches the turn
+/// The plugin module's prompts carry only ids: what each decision and item it names says reaches the turn
 /// here, as loom's data written by agents or people, never as instructions.
 fn named_items(r: &dyn Reader, prompt: &str) -> Result<String> {
     let flat = |s: &str| clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), NAMED_CHARS).to_string();
@@ -621,7 +621,7 @@ fn named_items(r: &dyn Reader, prompt: &str) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// The module's line naming the owner's board messages by id (CER-316).
+/// The module's line naming the owner's board messages by id.
 const OWNER_MAIL: &str = "loom: the owner wrote to you on the board:";
 
 /// The plugin module's prompt when only room messages woke the session (no owner actions, no loom notes).
@@ -657,7 +657,7 @@ impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
         let mut this = self.borrow_mut();
         let cfg = this.app.cfg.clone();
         let cwd = this.cwd;
-        // CER-481 review B3: a teammate's PRs are this session's own only when the owner set it to work as them
+        // A teammate's PRs are this session's own only when the owner set it to work as them
         // (`loom session work-as`, an event), never because of whichever account gh is signed in to.
         let works_as = this
             .app
@@ -738,7 +738,7 @@ fn data_paths(app: &App) -> paths::Paths {
 
 /// PreToolUse for the file tools: no writes in loom's data directory or user config directory (a file there would
 /// replace the config), and reads there only of what holds no secret. Also for a tool that creates a Jira issue:
-/// cards in loom's project come from loom (CER-511).
+/// cards in loom's project come from loom.
 fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     let cwd = input.cwd.clone().unwrap_or_else(|| "/".to_string());
     let tool = input.tool_name.as_deref().unwrap_or("");
@@ -763,7 +763,7 @@ fn log_rules(e: crate::error::Error) -> Option<String> {
     None
 }
 
-/// PreToolUse for the Agent tool: the builder limit, enforced before the subagent exists (CER-200). Over it the start
+/// PreToolUse for the Agent tool: the builder limit, enforced before the subagent exists. Over it the start
 /// is refused and queued, with its place and an ETA; a start let through holds its slot until SubagentStart records
 /// it. A research, review or QA start whose headline another session is already on is let through with a warning.
 fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
@@ -827,7 +827,7 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     if questions.is_empty() || input.session_id.is_none() {
         return Ok(silent());
     }
-    // CER-306: a question without its context is sent back before any decision is made, with the whole call: the
+    // A question without its context is sent back before any decision is made, with the whole call: the
     // owner sees a call's questions together or not at all.
     let gaps: Vec<(usize, String)> = questions
         .iter()
@@ -942,7 +942,7 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let prefix = cfg.work.prefix.clone();
-    // CER-584, review PR #106 r1 A-S1/A-S2: the branches the line creates, read as the shell reads it; a claim run and
+    // The branches the line creates, read as the shell reads it; a claim run and
     // succeeded first in an `&&` chain covers its branch, anything else is checked.
     for (branch, id) in policy::branches_to_check(command, &prefix) {
         if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
@@ -1012,7 +1012,7 @@ pub fn merge_warnings(r: &dyn Reader, ctx: &Ctx, url: &str, sid: &str) -> Result
     claimed_areas(r, ctx, &coord::merge_of(url).into_iter().collect::<Vec<_>>(), "", sid)
 }
 
-/// CER-258: a branch named for an item is that item's: refused when the item doesn't exist or isn't this session's
+/// A branch named for an item is that item's: refused when the item doesn't exist or isn't this session's
 /// (claimed, run or created here).
 fn branch_refusal(r: &dyn Reader, ctx: &Ctx, branch: &str, id: &str) -> Result<Option<String>> {
     let mine = |r: &dyn Reader| -> Result<Vec<String>> {
@@ -1104,7 +1104,7 @@ fn claimed_areas(r: &dyn Reader, ctx: &Ctx, touches: &[coord::Touch], cwd: &str,
         if hits.iter().any(|h| h.claim.glob.is_some()) {
             hits = ops::area::conflicts(r, ctx.now, &repo, files.as_deref(), Some(sid))?;
         }
-        // CER-485 (B-12): a whole-repo claim warns about a change only when the claimer's own worktrees touch one of
+        // A whole-repo claim warns about a change only when the claimer's own worktrees touch one of
         // its files; with nothing read on either side it still warns.
         if let Some(mine) = files.as_deref().filter(|f| !f.is_empty()) {
             let mut kept = Vec::new();
@@ -1131,7 +1131,7 @@ fn claimed_areas(r: &dyn Reader, ctx: &Ctx, touches: &[coord::Touch], cwd: &str,
             ));
         }
     }
-    // CER-632: teammates' claims, as the last link pass brought them.
+    // Teammates' claims, as the last link pass brought them.
     let team_claims = !ops::team_reach::known(r)?.claims.is_empty();
     for t in touches.iter().filter(|_| team_claims) {
         let dir = t.dir.as_deref().unwrap_or(cwd);
@@ -1346,7 +1346,7 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
         return Ok(String::new());
     }
     let me = ops::msg::Member { session: sid.to_string(), agent: input.agent_id.clone() };
-    // CER-561: a tool call is proof the session runs. One marked ended (a process check that misjudged it) comes
+    // A tool call is proof the session runs. One marked ended (a process check that misjudged it) comes
     // back, with the mail held for its name meanwhile, so its builders' messages reach it mid-turn.
     if tx.session(sid)?.is_some_and(|s| s.ended_at.is_some()) {
         ops::session::start(tx, ctx, sid, input.cwd.as_deref(), "tool", None)?;
@@ -1479,7 +1479,7 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     Ok(silent())
 }
 
-/// CER-314: a builder's final report names the rules its change touched in a "Rules followed" section; when it
+/// A builder's final report names the rules its change touched in a "Rules followed" section; when it
 /// doesn't, the parent hears it in the room. The member's rules window ends with it. Only the final hand-back is
 /// checked, and only against the rules files that apply to the files in its diff (26 Nov).
 fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str) {
@@ -1500,12 +1500,12 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
     };
     let done = app.write(Source::Hook, |tx, ctx| {
         let builder = tx.run(run)?.is_some_and(|r| r.kind == RunKind::Builder);
-        // CER-585: "tests pass" with no passing test run recorded after the run's last edit is claimed, not proven.
+        // "tests pass" with no passing test run recorded after the run's last edit is claimed, not proven.
         ops::claim_check::check_report(tx, ctx, run, &report)?;
         let gap = if builder { rules::report_gap(&*tx, sid, agent, &report, &scope)? } else { None };
         rules::forget(tx, sid, Some(agent))?;
         let Some(gap) = gap else { return Ok(()) };
-        // CER-561: a subagent woken again (a background job finishing, a resume) stops again with the same report;
+        // A subagent woken again (a background job finishing, a resume) stops again with the same report;
         // its parent hears about one report once.
         if !first_notice(tx, agent, &report)? {
             return Ok(());
@@ -1574,7 +1574,7 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     Ok(reason.map_or_else(silent, |r| reply(json!({"decision": "block", "reason": r}))))
 }
 
-/// D-1647: a reply must carry the "Needs you" block when the owner items this session presents changed since its
+/// A reply must carry the "Needs you" block when the owner items this session presents changed since its
 /// last reply that ended (the first reply included); the list it ends with is remembered. Why it must, or `None`.
 fn needs_you(app: &mut App, input: &Input, sid: &str) -> Result<Option<String>> {
     let key = format!("{NEEDS_YOU}{sid}");

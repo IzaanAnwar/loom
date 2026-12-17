@@ -256,7 +256,7 @@ fn a_task_carries_its_body_and_attachments_and_takes_sent_done_or_not_now() {
     let named = cli
         .ok(T0, &["decide", "ask", "Read the runbook", "Steps below", "CER-1", "--kind", "task", "--option", "Read"]);
     assert_eq!(named["options"], serde_json::json!(["Read"]));
-    // CER-308 (Hikari 6, Yoru 7): --body-file works for any kind, with the same three positionals or two.
+    // --body-file works for any kind, with the same three positionals or two.
     let not_task = cli.ok(T0, &["decide", "ask", "Approve", "CER-1", "--body-file", b, "--kind", "approval"]);
     assert_eq!((not_task["kind"].as_str(), not_task["ask"].as_str()), (Some("approval"), d["ask"].as_str()));
     let both = cli.ok(T0, &["decide", "ask", "Send", "the ask", "CER-1", "--kind", "task", "--body-file", b]);
@@ -489,11 +489,11 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
 
     assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve"]).0, 3, "a gate under the grant says why");
     let why = "owner rule: merge gates on green reviewed PRs are the orchestrator's";
-    // D-1023: merge gates are the owner's alone by default, whatever the agent says; the owner turns that off.
+    // Merge gates are the owner's alone by default, whatever the agent says; the owner turns that off.
     assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]).0, 3, "the owner's alone");
     assert_eq!(as_agent(&cli, T0, &["setting", "set", "gates.owner_only", "off"]).0, 3, "not the agent's to change");
     cli.ok(T0, &["setting", "set", "gates.owner_only", "off", "--why", "the flow before D-1023"]);
-    // CER-745 (D-1392): with the setting off too, an agent's yes to a gate takes the owner's own proof, which a
+    // With the setting off too, an agent's yes to a gate takes the owner's own proof, which a
     // database without owner proof can't give: refused, never passed on the grant.
     let (code, d) = as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]);
     assert_eq!(code, 3, "{d}");
@@ -670,7 +670,7 @@ fn comments_the_brief_the_thread_and_next_claim_through_the_binary() {
     );
 }
 
-/// CER-218: the owner is no session; a message to the owner, by login or alias, or a reply to the owner's message,
+/// The owner is no session; a message to the owner, by login or alias, or a reply to the owner's message,
 /// lands in the owner's inbox on the board instead of waiting for "a live member".
 #[test]
 fn a_message_to_the_owner_lands_in_the_owners_inbox() {
@@ -701,7 +701,7 @@ fn a_message_to_the_owner_lands_in_the_owners_inbox() {
     assert!(inbox.iter().all(|m| m.id != answered), "the owner answered it");
 }
 
-/// CER-216: a GitHub sync whose last success is over 3 intervals (and 15 minutes) old is flagged with its fix.
+/// A GitHub sync whose last success is over 3 intervals (and 15 minutes) old is flagged with its fix.
 #[test]
 fn a_stalled_github_sync_is_flagged_in_status_brief_and_home() {
     let cli = Cli::new("cli-sync-stalled");
@@ -748,7 +748,7 @@ fn a_stalled_github_sync_is_flagged_in_status_brief_and_home() {
     assert_eq!(home_stalled(), None);
 }
 
-/// CER-284: a `gh` that never answers is stopped at `sync.gh_timeout` and recorded as a failed sync with its cause;
+/// A `gh` that never answers is stopped at `sync.gh_timeout` and recorded as a failed sync with its cause;
 /// one that is signed out says so. Before, `Command::output()` waited for ever and the board went silently stale.
 #[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
@@ -789,7 +789,7 @@ fn a_hanging_or_signed_out_gh_is_a_recorded_failure_not_a_silent_stall() {
     assert!(err.contains("`gh auth status`") && err.contains("`gh auth login`"), "a sign-in problem says so: {err}");
 }
 
-/// CER-284: with no `loom serve` running, a session's tool call starts the sync once nothing synced for `[sync]
+/// With no `loom serve` running, a session's tool call starts the sync once nothing synced for `[sync]
 /// interval`, or once a push's request went unserved; the hooks running in between start none. Before, only `loom ui`
 /// kept the sync going and it stopped for days.
 #[cfg(unix)] // fake tools as shell scripts on PATH
@@ -852,7 +852,7 @@ fn a_tool_call_keeps_the_github_sync_going_without_loom_serve() {
     assert_eq!(health()["started_at"], Value::from(at(175)), "nobody did: this tool call starts the sync");
 }
 
-/// Review N1: inside Claude Code a HOME other than the account's, or an XDG_CONFIG_HOME outside it, doesn't pick
+/// Inside Claude Code a HOME other than the account's, or an XDG_CONFIG_HOME outside it, doesn't pick
 /// the config: an agent can't point loom at a config it wrote.
 #[test]
 fn inside_claude_code_a_moved_home_or_config_dir_is_ignored() {
@@ -879,7 +879,7 @@ fn inside_claude_code_a_moved_home_or_config_dir_is_ignored() {
     assert_ne!(get(true, false), "\"EVIL\"");
 }
 
-/// CER-285: a stranger's machine with no config: `loom config init` writes a starter from gh and git, values come
+/// A stranger's machine with no config: `loom config init` writes a starter from gh and git, values come
 /// from the user's file over the built-in defaults, every change is checked, and an agent can't touch who the
 /// owner is or what counts as an agent.
 #[cfg(unix)] // fake tools as shell scripts on PATH
@@ -1115,7 +1115,7 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
     );
     assert_eq!(code, 0, "{out}");
     let id3 = d3["id"].as_str().unwrap().to_string();
-    // Final review F1: the same item and options in other words is not the same question, so `--from` doesn't copy
+    // The same item and options in other words is not the same question, so `--from` doesn't copy
     // the owner's answer into it; only a copy with the same words would take it.
     let (code, _, out) = as_session("s-yuki", &["decide", "answer", &id3, "--from", &id]);
     assert_ne!(code, 0, "{out}");
@@ -1123,7 +1123,7 @@ fn owner_questions_carry_context_are_asked_once_and_improved_in_place() {
     assert!(shown["answer"].is_null(), "{shown}");
 }
 
-/// Review r1: an agent session's `loom --json ...`, with the exit code and the raw output.
+/// An agent session's `loom --json ...`, with the exit code and the raw output.
 fn as_session(cli: &Cli, sid: &str, args: &[&str]) -> (i32, Value, String) {
     let mut all = vec!["--json"];
     all.extend_from_slice(args);
@@ -1157,7 +1157,7 @@ fn hsts_ask<'a>(w: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
     v
 }
 
-/// Review r1 S2: `--from` copies only the owner's answer (or a relayed one), only between the same question or the
+/// `--from` copies only the owner's answer (or a relayed one), only between the same question or the
 /// same item and options, and only for a session that may answer the target.
 #[test]
 fn answer_from_copies_only_an_owner_answer_into_a_question_you_may_answer() {
@@ -1182,7 +1182,7 @@ fn answer_from_copies_only_an_owner_answer_into_a_question_you_may_answer() {
     assert_eq!((code, d["answer"].as_str()), (0, Some("Just the two names")), "{out}");
 }
 
-/// Review r1 S3: a refused CLI ask still records that its session waits on the decision it repeats.
+/// A refused CLI ask still records that its session waits on the decision it repeats.
 #[test]
 fn a_refused_ask_still_waits_on_the_decision_it_repeats() {
     let cli = Cli::new("cli-refused-waits");
@@ -1198,7 +1198,7 @@ fn a_refused_ask_still_waits_on_the_decision_it_repeats() {
     assert_eq!(waiting.iter().filter_map(|e| e.session_id.as_deref()).collect::<Vec<_>>(), ["s-sora"]);
 }
 
-/// Review r1 S5: relaying the owner needs a context that says where; blank is none.
+/// Relaying the owner needs a context that says where; blank is none.
 #[test]
 fn a_relay_with_a_blank_context_is_refused() {
     let cli = Cli::new("cli-blank-relay");
@@ -1211,7 +1211,7 @@ fn a_relay_with_a_blank_context_is_refused() {
     assert_eq!(code, 3, "{out}");
 }
 
-/// Review r1 S6: a rewording can't take the context away (blank option descriptions, the origin).
+/// A rewording can't take the context away (blank option descriptions, the origin).
 #[test]
 fn a_rewording_keeps_the_question_s_context() {
     let cli = Cli::new("cli-reword-context");
@@ -1248,7 +1248,7 @@ fn a_rewording_keeps_the_question_s_context() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// CER-308 (Raijin 7): `work list --search` filters the list by words in the title or body.
+/// `work list --search` filters the list by words in the title or body.
 #[test]
 fn work_list_searches_titles_and_bodies() {
     let cli = Cli::new("cli-list-search");
@@ -1261,7 +1261,7 @@ fn work_list_searches_titles_and_bodies() {
     assert_eq!(cli.ok(T0, &["work", "list", "--search", "alerts", "--state", "done"]), serde_json::json!([]));
 }
 
-/// CER-308 (Yuki 16): a Testcontainers run is refused while Docker is down, instead of failing as broken tests.
+/// A Testcontainers run is refused while Docker is down, instead of failing as broken tests.
 #[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn a_heavy_maven_run_is_refused_while_docker_is_down() {
@@ -1280,7 +1280,7 @@ fn a_heavy_maven_run_is_refused_while_docker_is_down() {
     assert!(heavy_held(&cli).is_none(), "refused before taking the lease");
 }
 
-/// CER-483: `make -C loom install` runs `release installed --dir ..` with no --repo. It used to look for a
+/// `make -C loom install` runs `release installed --dir ..` with no --repo. It used to look for a
 /// `rules.loom_repo` runtime setting that doesn't exist, fail, and have its error swallowed, so no install was recorded
 /// after 2026-11-08 and loom's merged items never reached Done. The checkout now names its own repo.
 #[test]
@@ -1359,7 +1359,7 @@ fn db_query_says_when_it_cut_rows_and_db_schema_prints_the_tables() {
     assert!(v["rows"].as_array().is_some_and(|r| r.iter().any(|c| c["name"] == "id")), "{v}");
 }
 
-/// CER-501: a build folder goes once its worktree is gone and it sat idle past `clean.build_idle`, however the
+/// A build folder goes once its worktree is gone and it sat idle past `clean.build_idle`, however the
 /// worktree was added: new branch, existing branch, relative path, by a subagent, through a shell variable. Both
 /// `loom clean --apply` and the clean before a heavy run on a low disk remove it, and keep the folders of worktrees
 /// that still exist and of one written within the window.
@@ -1490,7 +1490,7 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
     assert!(present("a-live"), "the folder the run builds into");
 }
 
-/// CER-608: a Codex session goes through the same hooks and commands as a Claude Code one. Its hook payloads are
+/// A Codex session goes through the same hooks and commands as a Claude Code one. Its hook payloads are
 /// Codex 0.172's as recorded live: a thread id for the session, a shell call's output as plain text, a transcript
 /// loom can't read. Its shell commands name the session by `CODEX_THREAD_ID`.
 #[test]

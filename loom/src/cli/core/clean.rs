@@ -353,7 +353,7 @@ pub fn tell_room(app: &mut App, r: &Report) {
     }
 }
 
-/// Before a heavy run (CER-484): below `clean.auto_below_gb` free, orphaned build folders and idle caches go before
+/// Before a heavy run: below `clean.auto_below_gb` free, orphaned build folders and idle caches go before
 /// the run is made to wait on disk, and the room hears it. Worktrees never go here: removing one is `loom clean
 /// --apply`, explicit and reported. True when something was removed, so the caller measures again.
 pub fn auto(app: &mut App, disk_free: Option<u64>) -> bool {
@@ -389,7 +389,7 @@ mod tests {
         assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
     }
 
-    /// S3 (CER-481 review): ignored files such as `.env.local`, untracked files and commits nobody has keep a merged
+    /// Ignored files such as `.env.local`, untracked files and commits nobody has keep a merged
     /// worktree; caches don't.
     #[test]
     fn a_worktree_with_anything_of_value_is_kept() {

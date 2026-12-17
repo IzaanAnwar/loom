@@ -1,4 +1,4 @@
-//! What the machine says (CER-200): free memory, swap, disk, load, the processes listening on TCP ports, and
+//! What the machine says: free memory, swap, disk, load, the processes listening on TCP ports, and
 //! whether a pid is alive. Read from macOS's own tools (`memory_pressure`, `sysctl`, `df`, `lsof`, `ps`), with
 //! `/proc` on Linux. Nothing here is stored. `LOOM_HOST_FACTS=<json file>` pins the facts, as `LOOM_NOW` pins the
 //! clock, so the guard's tests don't depend on the laptop.

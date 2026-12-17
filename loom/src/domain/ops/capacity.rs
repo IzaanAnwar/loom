@@ -207,7 +207,7 @@ fn review_owner_load(r: &dyn Reader, ctx: &Ctx) -> Result<(u32, u32)> {
     })?;
     let mut waiting = 0;
     for d in decisions.iter().filter(|d| !d.waits_on_review()) {
-        // A gate on a PR that merged or closed waits on nobody (CER-308).
+        // A gate on a PR that merged or closed waits on nobody.
         let moot = match d.gate_pr() {
             Some(url) => r.pr(&url)?.is_some_and(|p| !matches!(p.state, PrState::Open | PrState::Draft)),
             None => false,
@@ -232,7 +232,7 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
         Some(Error::capacity(msg).with_details(json!({"limit": limit, "load": load, "max": max})))
     };
     let pool = pool_of(r, ctx.cfg, ctx.session_id.as_deref())?;
-    // CER-586: the laptop's own limit holds across pools and accounts (3 builders ran against a limit of 2).
+    // The laptop's own limit holds across pools and accounts (3 builders ran against a limit of 2).
     if let Some((live, max)) = laptop(r, ctx.cfg)?.filter(|(live, max)| live >= max) {
         let msg = format!("builders on this laptop {live}/{max}, every pool together: finish a run first, or pass --queue");
         return Ok(full("laptop", live as f64, max as f64, msg));
@@ -282,7 +282,7 @@ pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
     let cap = &ctx.cfg.capacity;
     let shared = builders_limit(r, ctx.cfg)?;
     let mut limits = vec![limit("builders", count_live_builders(r, ctx.cfg)?, Some(shared), LimitMode::Refuse, None)];
-    // CER-586: every live builder on the laptop, whatever its pool, against `capacity.laptop_builders` when set.
+    // Every live builder on the laptop, whatever its pool, against `capacity.laptop_builders` when set.
     // Shown when it can differ from the shared count: a laptop limit is set, or pools split the builders.
     let laptop_max = laptop(r, ctx.cfg)?.map(|(_, m)| m);
     if laptop_max.is_some() || !settings(r)?.pools.is_empty() {

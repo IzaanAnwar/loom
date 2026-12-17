@@ -26,7 +26,7 @@ impl Drop for Server {
 
 const T0: &str = "2026-11-03T12:00:00Z";
 
-/// A path as a TOML basic string holds it: Windows' backslashes would read as escapes (CER-652).
+/// A path as a TOML basic string holds it: Windows' backslashes would read as escapes.
 fn toml_path(p: &Path) -> String {
     p.display().to_string().replace('\\', "/")
 }
@@ -846,7 +846,7 @@ fn the_roadmap_shows_an_agents_proposal_and_the_board_approves_and_creates_it() 
     );
 }
 
-/// CER-647: on a real database (one that asks for owner proof) the board never keeps its token in a readable file:
+/// On a real database (one that asks for owner proof) the board never keeps its token in a readable file:
 /// `LOOM_TOKEN_STORE=file` refuses to start the board and writes nothing, so no other program of the user's can read
 /// the token and answer on the board as the owner.
 #[test]
@@ -861,7 +861,7 @@ fn a_real_database_never_writes_the_boards_token_to_a_file() {
     assert!(!dir.join("serve.token").exists(), "no token file");
 }
 
-// CER-611: an agent relaying the owner's "approved" answers a plan approval; the CLI won't create the plan on it,
+// An agent relaying the owner's "approved" answers a plan approval; the CLI won't create the plan on it,
 // so the decision page says it waits on the owner and offers Approve and create, which records the owner's answer.
 #[test]
 fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
@@ -892,7 +892,7 @@ fn a_relayed_plan_approval_waits_for_the_owners_approve_and_create() {
     let page = get(&format!("/api/decisions/{d}"));
     assert_eq!((page["decision"]["state"].as_str(), page["owner_confirms"].as_bool()), (Some("answered"), Some(true)));
     assert_eq!(get("/api/roadmap")["epics"][0]["proposal"]["decision_id"], d.as_str(), "the roadmap offers it too");
-    // CER-637: the relayed answer never takes it out of Needs you, where the owner's Approve and create stays.
+    // The relayed answer never takes it out of Needs you, where the owner's Approve and create stays.
     let now = get("/api/now");
     let card = now["cards"].as_array().unwrap().iter().find(|c| c["id"] == d.as_str()).expect("Needs you keeps it");
     assert_eq!(card["owner_confirms"], true, "{card}");
@@ -1029,7 +1029,7 @@ fn agent(dir: &Path, session: &str, args: &[&str]) -> (bool, serde_json::Value, 
     (out.status.success(), serde_json::from_str(&text).unwrap_or_default(), text)
 }
 
-// CER-316: a session writes to the owner's desk; the owner answers from the board with a file; the session gets the
+// A session writes to the owner's desk; the owner answers from the board with a file; the session gets the
 // owner's words labelled as the owner's, with a path it reads; only the board makes a message the owner's.
 #[test]
 fn the_desk_round_trip_is_the_owners_from_the_board_with_files_as_paths() {
@@ -1147,7 +1147,7 @@ fn the_desk_round_trip_is_the_owners_from_the_board_with_files_as_paths() {
     assert_eq!(get(&format!("/api/room/status/{id}"))["changed"], 0, "nothing changed since the owner looked");
 }
 
-// CER-316: a task carries values to copy and how its asker checks it; Done is the owner's, the check the asker's.
+// A task carries values to copy and how its asker checks it; Done is the owner's, the check the asker's.
 #[test]
 fn a_task_s_done_is_checked_by_its_asker_and_a_failed_check_reaches_the_owners_desk() {
     let dir = temp_dir("task-check");
@@ -1203,7 +1203,7 @@ fn a_task_s_done_is_checked_by_its_asker_and_a_failed_check_reaches_the_owners_d
     assert_eq!(d["state"], "done");
 }
 
-// CER-316 review r4 S8 and S10: `room read M-n` and `loom inbox --session` never show another session's desk words.
+// `room read M-n` and `loom inbox --session` never show another session's desk words.
 #[test]
 fn room_read_and_inbox_keep_a_session_to_its_own_desk() {
     let dir = temp_dir("read-desk");
@@ -1225,7 +1225,7 @@ fn room_read_and_inbox_keep_a_session_to_its_own_desk() {
     assert!(ok && text.contains("private plan"), "its own: {text}");
 }
 
-// CER-316 review r5: the one filter at the event read layer. Every command that prints events, run as another
+// The one filter at the event read layer. Every command that prints events, run as another
 // session, carries no desk words; the desk's own session and the owner still read them.
 #[test]
 fn no_command_shows_another_sessions_desk_words() {
@@ -1288,7 +1288,7 @@ fn no_command_shows_another_sessions_desk_words() {
     assert!(String::from_utf8_lossy(&owner.stdout).contains("SECRETTWO"), "the owner reads it");
 }
 
-// CER-351: the doc reader serves documents under its roots only, renders them sanitised, and runs nothing they hold.
+// The doc reader serves documents under its roots only, renders them sanitised, and runs nothing they hold.
 #[cfg(unix)] // symlinks
 fn reader_tree(dir: &Path) -> (PathBuf, PathBuf) {
     let docs = dir.join("clones/acme-docs/design");
@@ -1404,7 +1404,7 @@ fn doc_open_records_the_doc_and_an_agent_opens_a_running_board_but_never_starts_
     assert_eq!(docs_listed[0]["kind"], "markdown");
 }
 
-// CER-477: a guest joins the room with its own bearer token: only the guest routes take it, it speaks as itself,
+// A guest joins the room with its own bearer token: only the guest routes take it, it speaks as itself,
 // replies reach it, and revoking ends it at once. The owner adds it from a terminal; an agent can't.
 #[test]
 fn a_guest_token_opens_only_the_guest_routes_and_speaks_as_the_guest() {
@@ -1530,7 +1530,7 @@ fn a_guest_token_opens_only_the_guest_routes_and_speaks_as_the_guest() {
     assert_eq!(listed[0]["state"], "revoked");
 }
 
-/// CER-490: the board counts its page views locally, per top-level page and day, and `loom kpi v3` reports them
+/// The board counts its page views locally, per top-level page and day, and `loom kpi v3` reports them
 /// beside the v3 targets, each with its source query.
 #[test]
 fn the_board_counts_page_views_and_kpi_v3_reads_them() {
@@ -1561,7 +1561,7 @@ fn the_board_counts_page_views_and_kpi_v3_reads_them() {
     );
 }
 
-/// CER-572: Today and the KPIs are kept until a fact they count changes: a new ask shows on the next read.
+/// Today and the KPIs are kept until a fact they count changes: a new ask shows on the next read.
 #[test]
 fn cached_today_and_kpis_follow_new_facts() {
     let dir = temp_dir("today-cache");

@@ -103,7 +103,7 @@ pub fn attribute(calls: &[Call], ancestors: &[String]) -> Option<Option<String>>
     }
 }
 
-/// CER-561: whether any Bash call in flight is the one an ancestor of this process runs. Every agent Bash call is
+/// Whether any Bash call in flight is the one an ancestor of this process runs. Every agent Bash call is
 /// recorded by PreToolUse; a command the owner typed with `!` in a Claude Code session never is.
 pub fn any_holds(calls: &[Call], ancestors: &[String]) -> bool {
     calls.iter().any(|c| ancestors.iter().any(|a| held_in(&c.command, a).is_some()))
@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(attribute(&[], &[shell("loom room who")]), None);
     }
 
-    /// CER-218: the shell quotes the command again (`eval '…'`), so `zoneLive=false` reads as an assignment there
+    /// The shell quotes the command again (`eval '…'`), so `zoneLive=false` reads as an assignment there
     /// and is masked, while inside the recorded command's own quotes it is not.
     #[test]
     fn a_word_masked_only_under_the_shells_quoting_still_matches() {

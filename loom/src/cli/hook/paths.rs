@@ -273,7 +273,7 @@ fn components(path: &str) -> Vec<String> {
     path.split('/').filter(|c| !c.is_empty()).map(str::to_string).collect()
 }
 
-/// CER-659: a Windows path as Windows reads it: its prefix, whether it starts at the root, and its components.
+/// A Windows path as Windows reads it: its prefix, whether it starts at the root, and its components.
 #[derive(Clone, Debug, PartialEq)]
 struct WinPath {
     prefix: WinPrefix,
@@ -777,7 +777,7 @@ mod windows_tests {
         Paths::for_system(r"C:\Users\me\AppData\Local\loom", r"C:\Users\me", true)
     }
 
-    /// CER-652: a Windows path, with backslashes or a drive, reaches the data directory as a Unix one does.
+    /// A Windows path, with backslashes or a drive, reaches the data directory as a Unix one does.
     #[test]
     fn windows_paths_are_guarded_like_unix_ones() {
         let p = paths();
@@ -788,7 +788,7 @@ mod windows_tests {
         assert!(!p.is_guarded(&p.resolve(r"C:\work", r"C:\work\README.md")));
     }
 
-    /// CER-659: every spelling Windows accepts for the token reaches the guard.
+    /// Every spelling Windows accepts for the token reaches the guard.
     #[test]
     fn every_windows_spelling_of_a_guarded_path_is_guarded() {
         let p = paths();

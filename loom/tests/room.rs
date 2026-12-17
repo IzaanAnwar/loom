@@ -93,7 +93,7 @@ fn a_subagent_is_addressable_and_its_mail_falls_back_to_its_session() {
     let main = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s2", false));
     assert!(main.iter().any(|m| m.id == late), "{main:?}");
 
-    // CER-561: a finished subagent is still addressable, but another member's message reaches its session, which
+    // A finished subagent is still addressable, but another member's message reaches its session, which
     // decides whether to resume it; the sender is told so.
     let sent = env.as_(&session("s1"), |tx, ctx| msg::send(tx, ctx, "acme-a0/builder", "hello?"));
     assert_eq!(sent.recipients, vec!["s2".to_string()]);
@@ -143,7 +143,7 @@ fn a_subagent_without_to_reaches_its_parent_and_is_told_when_it_goes_elsewhere()
     assert!(err.message.contains("--to all"), "a main agent is told how to address: {}", err.message);
 }
 
-/// CER-482: a subagent asks any member directly (another session, that session's subagent, the owner's desk) and the
+/// A subagent asks any member directly (another session, that session's subagent, the owner's desk) and the
 /// reply comes back to the subagent itself, not its parent. Before, it was told to write only to its parent and
 /// Hoshi/qa-1 had to have Hoshi relay a message to Umi by hand (M-298575).
 #[test]
@@ -286,9 +286,9 @@ fn a_supervisor_takes_the_owners_questions_while_the_owner_is_away() {
     let away = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge?"));
     assert!(away.for_owner && away.recipients.is_empty(), "no supervisor: only the owner's inbox: {away:?}");
     env.as_(&session("s1"), |tx, ctx| room::set_supervisor(tx, ctx, "acme-12", None, Some("owner asked")));
-    // Other words: the same words within the hour are the first message (CER-561).
+    // Other words: the same words within the hour are the first message.
     let to_owner = env.as_(&session("s2"), |tx, ctx| msg::send(tx, ctx, "owner", "can I merge now?"));
-    // CER-316 r4 S12: a session's words to the owner are the owner's desk; the supervisor hears only that they came.
+    // A session's words to the owner are the owner's desk; the supervisor hears only that they came.
     assert_eq!((to_owner.recipients.len(), to_owner.for_owner), (0, true));
     let told = read(&mut env, |r, ctx| msg::list(r, ctx.now, "s1", false));
     assert!(told.iter().any(|m| m.text.contains(&to_owner.id) && m.text.contains("owner's desk")), "{told:?}");
@@ -389,7 +389,7 @@ fn credentials_are_refused_and_the_owner_is_asked_to_paste_them() {
     assert_eq!(bad.unwrap_err().exit, 2, "the name of a secret, never its value");
 }
 
-/// CER-848: `room who` and an item's card follow handoffs and completion: once the receiver accepts, the item is on
+/// `room who` and an item's card follow handoffs and completion: once the receiver accepts, the item is on
 /// the receiver, not on the sender whose own run still names it, and a finished item is on nobody.
 #[test]
 fn who_and_the_items_owner_follow_a_handoff_and_drop_finished_items() {
@@ -480,7 +480,7 @@ fn a_handoff_leaves_a_pr_another_session_holds_through_its_branch() {
     assert!(!t.moved.iter().any(|c| c.target == url), "{t:?}");
 }
 
-/// CER-847: a refusal says what matched and how long it is, never any of it. A guess can be overruled only by the
+/// A refusal says what matched and how long it is, never any of it. A guess can be overruled only by the
 /// owner's `--confirm-public` from their own terminal, never by an agent; a known token format never.
 #[test]
 fn a_guessed_credential_says_what_matched_and_only_the_owner_overrules_it() {
@@ -538,7 +538,7 @@ fn presence_shows_busy_idle_and_quiet_members() {
     assert!(who.members.iter().all(|m| m.gone(env.now())), "a day without a sign of life is gone");
 }
 
-/// CER-503: `room who` said "last: run.usage" (a usage sample) for every session. What a member did is its last
+/// `room who` said "last: run.usage" (a usage sample) for every session. What a member did is its last
 /// act, never loom's bookkeeping.
 #[test]
 fn a_members_last_act_is_never_bookkeeping() {
@@ -556,7 +556,7 @@ fn a_members_last_act_is_never_bookkeeping() {
     assert!(!sub.gone(env.now()));
 }
 
-/// Persona audit 2026-11-07: `room who` kept eight owed messages from a sub-agent that had finished long before.
+/// `room who` kept eight owed messages from a sub-agent that had finished long before.
 #[test]
 fn a_question_from_a_subagent_that_is_gone_is_owed_to_nobody() {
     let mut env = two_sessions("room-gone-asker");
@@ -600,7 +600,7 @@ fn channels_count_the_owners_unread_per_item_repo_and_owner_and_esc_marks_them_r
     let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids[..2], ["all", "owner"], "{ids:?}");
     let get = |id: &str| list.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id} in {ids:?}")).clone();
-    // CER-316: the owner's words and a session's words to the owner are the owner's desk: private, so not in a repo
+    // The owner's words and a session's words to the owner are the owner's desk: private, so not in a repo
     // channel, but still in their item's channel and in Needs you. The owner's word to everyone is in All as well
     // (the owner sees their post where they sent it); a session's words to the owner are not.
     assert_eq!((get("all").messages, get("all").unread), (2, 2), "the owner's own post is in All, never unread");
@@ -677,7 +677,7 @@ fn a_stream_pages_top_level_messages_with_reply_counts_open_requests_and_ref_car
     assert!(item.waiting.is_empty(), "the request isn't about the item");
 }
 
-/// CER-306: `room who` showed "running since <morning>: <old command>" for a live session whose call was cut off
+/// `room who` showed "running since <morning>: <old command>" for a live session whose call was cut off
 /// (no PostToolUse). A call counts as running only while the member did nothing since it began, and the newest wins.
 #[test]
 fn a_call_the_member_moved_on_from_is_not_running() {
@@ -711,7 +711,7 @@ fn a_call_the_member_moved_on_from_is_not_running() {
     assert_eq!(running(&mut env).as_deref(), Some("pnpm build"), "the newest call is");
 }
 
-/// CER-308 (Yoru 8): a message over the cap says how to send the detail to a session, not only "a handoff".
+/// A message over the cap says how to send the detail to a session, not only "a handoff".
 #[test]
 fn a_long_message_points_at_an_attachment() {
     let mut env = two_sessions("room-long");
@@ -725,7 +725,7 @@ fn a_long_message_points_at_an_attachment() {
     );
 }
 
-// CER-316 review S2: privacy is a message's own, not a recent-ids set: a desk message older than the room window
+// Privacy is a message's own, not a recent-ids set: a desk message older than the room window
 // never shows in All, and a reply to it, inside the window, stays private too.
 #[test]
 fn an_old_desk_message_and_a_new_reply_to_it_stay_out_of_the_agents_channels() {
@@ -754,7 +754,7 @@ fn an_old_desk_message_and_a_new_reply_to_it_stay_out_of_the_agents_channels() {
     assert_eq!((all.messages, all.unread), (1, 1), "the late reply to a private message isn't agents' talk");
 }
 
-// CER-316 review S6: a desk thread pages back by cursor, past the room window too.
+// A desk thread pages back by cursor, past the room window too.
 #[test]
 fn a_desk_thread_pages_back_past_the_window() {
     use loom::domain::ops::{desk, settings};
@@ -789,7 +789,7 @@ fn classify(env: &mut Env, e: &Event) -> Option<String> {
     read(env, move |r, ctx| ops::desk::classify(r, ctx.cfg, &e, &mut ops::desk::Memo::default()))
 }
 
-// CER-316 review r2 S2: an ancestry that can't be read to its end is private, never public: a chain deeper than the
+// An ancestry that can't be read to its end is private, never public: a chain deeper than the
 // walk whose private root is past the cutoff, a cycle, a missing parent.
 #[test]
 fn an_unresolved_reply_chain_fails_closed_as_private() {
@@ -816,7 +816,7 @@ fn an_unresolved_reply_chain_fails_closed_as_private() {
     assert!(classify(&mut env, &public).is_none(), "a plain agent message stays public");
 }
 
-// CER-316 review r2 S6: a scan that stops at its cap hands back where it stopped, so older history stays reachable.
+// A scan that stops at its cap hands back where it stopped, so older history stays reachable.
 #[test]
 fn a_desk_page_past_the_scan_cap_hands_back_a_cursor() {
     use loom::domain::ops::{desk, settings};
@@ -844,7 +844,7 @@ fn read_as<T>(env: &mut Env, who: &Caller, f: impl FnOnce(&dyn Reader, &ops::Ctx
     env.db.read(|r| f(r, &who.resolve(r, &cfg, now, Source::Cli)?)).unwrap()
 }
 
-// CER-316 review r3 S7: search shows what its reader may read, judged before the limit: a session finds another
+// Search shows what its reader may read, judged before the limit: a session finds another
 // session's desk words nowhere, the owner finds them, and an unresolved message never shows.
 #[test]
 fn search_keeps_a_desk_thread_to_its_session_and_the_owner() {
@@ -920,7 +920,7 @@ fn an_items_stream_thread_and_show_keep_a_desk_message_private() {
     assert_eq!(mine.message.text, "private about the item");
 }
 
-// CER-316 review r4 S9 and S12: `room wait` never hands over a message the caller may not read, nor a reply it may
+// `room wait` never hands over a message the caller may not read, nor a reply it may
 // not read; a desk message to the owner reaches the supervisor as a notice with no words.
 #[test]
 fn wait_and_the_supervisor_never_read_another_sessions_desk() {
@@ -954,7 +954,7 @@ fn wait_and_the_supervisor_never_read_another_sessions_desk() {
     assert!(sup.iter().any(|m| m.text.starts_with(&format!("{}: ", sent.id))), "{sup:?}");
 }
 
-// CER-316 r4, the audit: a reply can't be written into another session's desk thread, and a session's question to
+// A reply can't be written into another session's desk thread, and a session's question to
 // the owner (desk words) never becomes a feed line, which `loom feed` shows any session.
 #[test]
 fn a_desk_is_not_replied_into_and_never_reaches_the_feed() {
@@ -1018,7 +1018,7 @@ fn as_session(env: &mut Env, session: &str) {
     env.db.set_viewer(Some(loom::store::Viewer { owner, session: Some(session.to_string()) }));
 }
 
-// CER-316 review r6 S1: an agent's `loom rebuild` replays every event, so the owner keeps the feed rows of other
+// An agent's `loom rebuild` replays every event, so the owner keeps the feed rows of other
 // sessions' desks.
 #[test]
 fn an_agents_rebuild_keeps_the_owners_desk_feed_rows() {
@@ -1032,7 +1032,7 @@ fn an_agents_rebuild_keeps_the_owners_desk_feed_rows() {
     assert_eq!(feed_ids(&mut env, Default::default()).0, before, "the rebuild read the whole log");
 }
 
-// CER-316 review r6 S2: a feed page an agent reads is full and says where the next one starts, though a hidden
+// A feed page an agent reads is full and says where the next one starts, though a hidden
 // line sat in it.
 #[test]
 fn an_agents_feed_page_is_full_and_pages_on_past_a_hidden_line() {
@@ -1061,7 +1061,7 @@ fn an_agents_feed_page_is_full_and_pages_on_past_a_hidden_line() {
     env.db.set_viewer(None);
 }
 
-/// CER-490: a message to a session that has ended waits in its mailbox for the next session that takes the name and
+/// A message to a session that has ended waits in its mailbox for the next session that takes the name and
 /// says so; a reply to loom's own notice is refused at once instead of reaching nobody.
 #[test]
 fn a_message_to_an_ended_session_waits_and_a_reply_to_a_notice_is_refused() {
@@ -1366,7 +1366,7 @@ fn cer_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
     assert_eq!(stuck.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![d.id.as_str()]);
 }
 
-/// F-47 (review round 1): a cancel reaches a member that got the request after it was sent (from a mailbox).
+/// A cancel reaches a member that got the request after it was sent (from a mailbox).
 #[test]
 fn review_f47_cancel_reaches_a_member_that_got_it_from_a_mailbox() {
     use loom::domain::ops::request::{self, Status};
@@ -1380,7 +1380,7 @@ fn review_f47_cancel_reaches_a_member_that_got_it_from_a_mailbox() {
     assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
 }
 
-/// F-48 (review round 1): accepting and then closing a request with the same words are two steps, not one message.
+/// Accepting and then closing a request with the same words are two steps, not one message.
 #[test]
 fn review_f48_accept_then_done_with_the_same_words_both_count() {
     use loom::domain::ops::request::{self, Status};
@@ -1391,7 +1391,7 @@ fn review_f48_accept_then_done_with_the_same_words_both_count() {
     assert_eq!(status_of(&mut env, &id), Some(Status::Done));
 }
 
-/// F-47 (review round 2): the owner cancels a session's request: the receiver is told, not the asker.
+/// The owner cancels a session's request: the receiver is told, not the asker.
 #[test]
 fn review_r2_f47_the_owners_cancel_tells_the_receiver() {
     use loom::domain::ops::request::{self, Status};
@@ -1402,7 +1402,7 @@ fn review_r2_f47_the_owners_cancel_tells_the_receiver() {
     assert_eq!(status_of(&mut env, &id), Some(Status::Cancelled));
 }
 
-// CER-580: a channel counts the unread messages that name the owner; reading the channel clears both counts, and
+// A channel counts the unread messages that name the owner; reading the channel clears both counts, and
 // the owner's own words or a message about someone else never count.
 #[test]
 fn channels_count_unread_mentions_of_the_owner_until_read() {
@@ -1424,8 +1424,8 @@ fn channels_count_unread_mentions_of_the_owner_until_read() {
     assert_eq!((item.unread, item.mentions), (0, 0));
     say(&mut env, &session("s2"), about("@Owner one more question."));
     assert_eq!(get(&mut env, &w).mentions, 1, "any case, trailing punctuation");
-    // Review PR #106 r1 W-S6: each post says whether it names the owner, by the same rule, for "For you".
-    // CER-771: an agent's chatter is muted for the owner; what names the owner still shows.
+    // Each post says whether it names the owner, by the same rule, for "For you".
+    // An agent's chatter is muted for the owner; what names the owner still shows.
     let page = read(&mut env, |r, ctx| channel::stream(r, ctx, &w, None, false));
     let flagged: Vec<(&str, bool)> = page.posts.iter().map(|p| (p.message.text.as_str(), p.for_owner)).collect();
     for (text, want) in [
@@ -1441,7 +1441,7 @@ fn channels_count_unread_mentions_of_the_owner_until_read() {
     assert!(all.posts.iter().any(|p| p.message.text == "@acme-12 rebased on main" && !p.for_owner));
 }
 
-/// Review PR #106 r1 D-S1: no table an agent's `db query` can read carries another session's desk words: not the
+/// No table an agent's `db query` can read carries another session's desk words: not the
 /// message index (`event_fts` and its FTS5 shadow tables), not the archive, not any rollup. Every column of every
 /// table is searched for the hidden word, so a new table that copies message text fails here too.
 #[test]
@@ -1450,7 +1450,7 @@ fn r1_d_s1_no_table_leaks_another_sessions_desk_words_to_db_query() {
     use loom::store::readonly;
     let mut env = two_sessions("r1-ds1");
     env.as_(&session("s1"), |tx, ctx| desk::say(tx, ctx, "the privatecobaltlaunch plan", None, vec![]));
-    // Final review F-S3: a desk file's name too (it was a run's "doing" in `run_activity`).
+    // A desk file's name too (it was a run's "doing" in `run_activity`).
     desk_file(&mut env, &session("s1"), "s1", "zebrafinchcobaltlaunch.md");
     let kinds: Vec<String> =
         [ty::MSG_SENT, ty::MSG_RECEIVED, ty::MSG_CHASED, ty::MSG_ESCALATED, ty::ARTEFACT_ADDED, ops::team::HELD]

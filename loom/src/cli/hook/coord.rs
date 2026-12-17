@@ -66,7 +66,7 @@ pub fn commits(command: &str, cwd: &str) -> Vec<String> {
         .collect()
 }
 
-/// Review PR #106 r3 S1: the repos a command may add commits to (commit, merge, cherry-pick, revert, am, rebase,
+/// The repos a command may add commits to (commit, merge, cherry-pick, revert, am, rebase,
 /// pull), each once, so their HEADs can be compared after it ran.
 pub fn commit_dirs(command: &str, cwd: &str) -> Vec<String> {
     let simples = shell::expand(command);

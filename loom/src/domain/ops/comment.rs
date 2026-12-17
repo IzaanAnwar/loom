@@ -52,7 +52,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, body_md: &str, mirror: boo
     };
     tx.insert_comment(&c)?;
     let excerpt: String = body_md.trim().chars().take(200).collect();
-    // Review PR #106 r1 D-S5: the whole text, so item history is searchable from the log.
+    // The whole text, so item history is searchable from the log.
     let mut data = json!({"comment_id": c.id, "excerpt": excerpt, "body": body_md});
     if let Some(m) = &c.mirror {
         data["mirror_to"] = json!(m.target);

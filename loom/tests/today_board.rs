@@ -72,7 +72,7 @@ fn today_is_one_model_and_warns_at_the_builder_limit() {
     assert!(json["answers"].is_array() && json["in_progress"].is_array() && json["warnings"].is_array(), "{json}");
 }
 
-/// CER-769: a Today row carries the item's PR, that PR's CI and who is on it; the
+/// A Today row carries the item's PR, that PR's CI and who is on it; the
 /// agent board lists work still going, and finished work only when asked for it.
 #[test]
 fn rows_carry_the_pr_its_ci_and_who_is_on_it() {
@@ -143,7 +143,7 @@ fn a_private_linked_item_never_leaves_the_laptop() {
     assert_eq!(parts.into_iter().map(|part| part.link.local_id).collect::<Vec<_>>(), [open]);
 }
 
-/// CER-789: `agent.order` moves an item between plan lanes and within one by its rank, numbering an unranked lane
+/// `agent.order` moves an item between plan lanes and within one by its rank, numbering an unranked lane
 /// first; the stage stays what the facts say.
 #[test]
 fn ordering_an_agent_item_changes_its_plan_and_place_only() {
@@ -170,7 +170,7 @@ fn ordering_an_agent_item_changes_its_plan_and_place_only() {
     assert!(refused.is_err(), "the item to drop before must be in that lane");
 }
 
-/// CER-789: a shared item's panel lists the local items linked to it with their PRs, evidence and handoff note.
+/// A shared item's panel lists the local items linked to it with their PRs, evidence and handoff note.
 #[test]
 fn a_shared_item_lists_its_linked_local_items() {
     let mut env = Env::new("shared-links");

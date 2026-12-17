@@ -35,7 +35,7 @@ pub async fn serve(uri: Uri) -> Response {
 }
 
 /// The board build this binary serves: the hashed entry script `index.html` loads ("/assets/index-3f9a.js"). An open
-/// tab compares it with its own and offers a reload after an install (CER-503: the owner kept the old board until a
+/// tab compares it with its own and offers a reload after an install (the owner kept the old board until a
 /// hard refresh). None when no bundle is embedded.
 pub fn build_id() -> Option<String> {
     let index = Bundle::get("index.html")?;

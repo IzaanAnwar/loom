@@ -1,4 +1,4 @@
-//! Fault injection for tests (CER-561): a store write that fails as a real store error would, so a test can show
+//! Fault injection for tests: a store write that fails as a real store error would, so a test can show
 //! what a caller does with one. Never called by loom itself.
 
 use std::path::Path;

@@ -1,4 +1,4 @@
-//! CER-775: what a C ABI client (the Windows app) needs at launch that only the uniffi surface had: the paths from its
+//! What a C ABI client (the Windows app) needs at launch that only the uniffi surface had: the paths from its
 //! `--config` and `--db` arguments, and the window that owns the system check's dialog (Windows Hello). Kept apart
 //! from `c_abi.rs` so the Mac and Windows builders never edit the same file.
 

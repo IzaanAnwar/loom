@@ -1,4 +1,4 @@
-//! CER-314: when a member's repo rules (`ops::repo_rules`) go into its context. Each member (a session's main agent,
+//! When a member's repo rules (`ops::repo_rules`) go into its context. Each member (a session's main agent,
 //! or one subagent) has a window: it opens at the start, after a compaction or a clear, and every
 //! `rules.reinject_every` tool calls. A repo's rules go in once per window, on the member's first edit in it (and,
 //! after a compaction or every N calls, for the repo it edited last); the advice before an edit or a commit is given

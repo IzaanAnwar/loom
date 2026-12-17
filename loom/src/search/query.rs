@@ -51,7 +51,7 @@ pub struct Parsed {
     pub ids: Vec<String>,
     /// The query is exactly this id or name.
     pub jump: Option<String>,
-    /// CER-655: a bare number names a decision (`jump`) or, when there is none, this item.
+    /// A bare number names a decision (`jump`) or, when there is none, this item.
     #[serde(skip)]
     pub alt_jump: Option<String>,
     pub chips: Vec<Chip>,
@@ -207,7 +207,7 @@ pub fn exact_id(w: &str, names: &Names) -> Option<String> {
     id_of(w, names, 1)
 }
 
-/// CER-661: a word inside a longer query names a decision or message typed without its dash (`d535`, `m46735`) only
+/// A word inside a longer query names a decision or message typed without its dash (`d535`, `m46735`) only
 /// with three or more digits: `m1`, `m2`, `d2` there are words (chip names, sizes), not message 1 or decision 2.
 /// `rel7` and `mk12` stay ids.
 const DASHLESS_DIGITS_IN_TEXT: usize = 3;
@@ -231,7 +231,7 @@ fn id_of(w: &str, names: &Names, dashless_digits: usize) -> Option<String> {
         {
             return Some(format!("{p}-{n}"));
         }
-        // CER-655: typed without the dash (`d535`, `D535`). A `d` and seven or more digits stays a sha.
+        // Typed without the dash (`d535`, `D535`). A `d` and seven or more digits stays a sha.
         if let Some(n) = compact.strip_prefix(p)
             && n.len() >= if matches!(p, "D" | "M") { dashless_digits.max(1) } else { 1 }
             && n.chars().all(|c| c.is_ascii_digit())
@@ -261,7 +261,7 @@ pub fn parse(q: &str, now: Ts, names: &Names) -> Parsed {
         p.ids.push(id);
         return p;
     }
-    // CER-655: a bare number (`535`) is the decision D-535, else the item with that number. CER-661: it is also a
+    // A bare number (`535`) is the decision D-535, else the item with that number. It is also a
     // word, so `404` or `2026` finds the text holding it: after the id when one has the number, alone when none does.
     if !q.is_empty() && q.len() <= 6 && q.chars().all(|c| c.is_ascii_digit()) {
         let n = q.trim_start_matches('0');
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(parse("tld scope", now(), &n).jump, None);
     }
 
-    /// CER-661: inside a longer query an id typed without its dash needs three digits; `m1`, `m2`, `d2` stay words.
+    /// Inside a longer query an id typed without its dash needs three digits; `m1`, `m2`, `d2` stay words.
     #[test]
     fn short_dashless_tokens_inside_a_query_stay_words() {
         let n = names();
@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(parse("d2", now(), &n).jump.as_deref(), Some("D-2"), "alone it still opens the decision");
     }
 
-    /// CER-661: a bare number names the decision, else the item, and is also a word for the text holding it.
+    /// A bare number names the decision, else the item, and is also a word for the text holding it.
     #[test]
     fn a_bare_number_is_an_id_and_a_word() {
         let p = parse("0404", now(), &names());

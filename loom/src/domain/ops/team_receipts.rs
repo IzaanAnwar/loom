@@ -1,4 +1,4 @@
-//! CER-632: a team message's sender sees how far it got. The recipient's laptop reports, per envelope it received,
+//! A team message's sender sees how far it got. The recipient's laptop reports, per envelope it received,
 //! whether its rules held, delivered or dropped it and whether the session read it; the hub keeps the furthest state
 //! and hands it to the sender's laptop on its next pass, where `loom room show M-n` shows it. A laptop offline
 //! queues both ways: its sends wait in the event log, its reports are worked out again on the next pass.

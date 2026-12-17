@@ -34,7 +34,7 @@ pub struct Home {
     /// Sessions loom can't reach and sessions not answering a request, each with the cause and the fix.
     #[serde(default)]
     pub reach: super::reach::Reach,
-    /// CER-493: "54 of 60 open items confirmed by a fact in 72h", from the last truth check.
+    /// "54 of 60 open items confirmed by a fact in 72h", from the last truth check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truth: Option<String>,
     /// What shipped since the owner's previous look at Home (`HOME_LOOKED`), newest first.
@@ -44,7 +44,7 @@ pub struct Home {
     /// epic's page, `today` and the report share.
     #[serde(default)]
     pub epics: Vec<super::epic_rows::EpicRow>,
-    /// Who carries what (CER-503): open, urgent or blocked items and waiting reviews per person and session.
+    /// Who carries what: open, urgent or blocked items and waiting reviews per person and session.
     #[serde(default)]
     pub load: super::load::Team,
     /// When the truth check last ran; the board says how long ago and turns amber once it is old.
@@ -66,7 +66,7 @@ pub struct NeedsMe {
     /// Messages to the owner nobody answered yet (`ops::msg::for_owner`): the owner's inbox.
     #[serde(default)]
     pub messages: Vec<super::msg::Message>,
-    /// CER-493: loom's own notices to the owner, shown as one quiet system line, never counted.
+    /// Loom's own notices to the owner, shown as one quiet system line, never counted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub system: Vec<super::msg::Message>,
     /// The one "Needs you" count every surface shows: decisions, reviews, conflicts and messages above.
@@ -80,7 +80,7 @@ pub struct DecisionRow {
     pub decision: Decision,
     pub work: Option<WorkRef>,
     pub session_name: Option<String>,
-    /// CER-637: a plan approval an agent answered relaying the owner. It never counts (D-1023: only the owner's own
+    /// A plan approval an agent answered relaying the owner. It never counts (D-1023: only the owner's own
     /// answer does), so it stays in Needs you with the owner's Approve and create until the owner acts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owner_confirms: bool,
@@ -189,7 +189,7 @@ pub struct Teammate {
     pub gh_login: Option<String>,
     pub prs: Vec<Pr>,
     pub issues: Vec<GhIssue>,
-    /// CER-480: their open Jira issues that no loom board of ours owns (read back by `loom sync jira`).
+    /// Their open Jira issues that no loom board of ours owns (read back by `loom sync jira`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jira: Vec<crate::jira::External>,
 }
@@ -268,7 +268,7 @@ pub fn home(r: &dyn Reader, ctx: &Ctx) -> Result<Home> {
     ))
 }
 
-/// CER-574: Home's sections fall into three reads of about the same cost, which `loom serve` runs side by side on
+/// Home's sections fall into three reads of about the same cost, which `loom serve` runs side by side on
 /// read connections of their own (`assemble` puts them together); the CLI reads them one after the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HomePart {
@@ -303,7 +303,7 @@ pub fn home_part(r: &dyn Reader, ctx: &Ctx, part: HomePart) -> Result<Section> {
             let needs = needs_me(r, ctx)?;
             s.sync = Some(SyncHealth::read(r)?);
             s.sync_stalled = crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?;
-            // CER-572: the load line reuses Needs you instead of reading it again.
+            // The load line reuses Needs you instead of reading it again.
             s.load = Some(super::load::team_with(r, ctx, Some(&needs))?);
             s.needs_me = Some(needs);
             let truth = super::truth::Truth::read(r)?;
@@ -379,7 +379,7 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
             owner_confirms: false,
         });
     }
-    // CER-637: a relayed answer took the plan approval out of the open ones, but it waits on the owner all the same.
+    // A relayed answer took the plan approval out of the open ones, but it waits on the owner all the same.
     for d in super::proposal::relayed(r, ctx)? {
         let session_name = match &d.asked_by_session {
             Some(s) => {
@@ -404,7 +404,7 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, system, count })
 }
 
-/// D-1023: merge gates an agent, the council or a rule approved, or anyone dropped, while their PR is still open (an
+/// Merge gates an agent, the council or a rule approved, or anyone dropped, while their PR is still open (an
 /// agent-asked gate naming no PR: while its item has an open PR), with merge gates the owner's alone: they hold the
 /// merge until the owner's own answer, so they wait on Needs you with the open ones. So does a gate answered with
 /// anything but a yes (the owner's own Hold too) while its PR is open: its Approve is on the card, no terminal needed.
@@ -415,7 +415,7 @@ pub fn passed_without_owner(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> 
         gate_for: Some(GateFor::Merge),
         ..Default::default()
     };
-    // Final review N4: one read of the open PRs narrows the gates to those whose PR (or, naming none, whose item's
+    // One read of the open PRs narrows the gates to those whose PR (or, naming none, whose item's
     // PR) is open; each left is then judged in full.
     let open = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
     let urls: BTreeSet<&str> = open.iter().map(|p| p.url.as_str()).collect();
@@ -445,7 +445,7 @@ pub fn passed_without_owner(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Decision>> 
     Ok(out)
 }
 
-/// What `agent` reads about many runs at once (CER-566): their background jobs of the last `CLAIM_TTL`, their newest
+/// What `agent` reads about many runs at once: their background jobs of the last `CLAIM_TTL`, their newest
 /// error and their live subagents, one read each for a whole page instead of three per run.
 #[derive(Default)]
 pub struct RunFacts {
@@ -631,7 +631,7 @@ pub fn moot(r: &dyn Reader, run: &Run) -> Result<bool> {
 }
 
 /// One session's lane on home, or none for a session quiet for `CLAIM_TTL` (`live`; `/api/sessions/<id>` reads only
-/// its own, CER-566).
+/// its own).
 fn lane_of(r: &dyn Reader, ctx: &Ctx, s: Session, facts: &RunFacts, lost_after: i64) -> Result<Option<SessionLane>> {
     let quiet = ctx.now.secs_since(s.last_seen_at);
     if quiet >= CLAIM_TTL.as_secs() as i64 {

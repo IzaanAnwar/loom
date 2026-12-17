@@ -91,12 +91,12 @@ pub struct Config {
     pub guard: crate::domain::health::GuardConfig,
     #[serde(default)]
     pub coord: CoordConfig,
-    /// The layers a change passes through, earliest first (CER-201); `layers()` falls back to the built-in ones.
+    /// The layers a change passes through, earliest first; `layers()` falls back to the built-in ones.
     #[serde(default, rename = "layer")]
     pub layer: Vec<Layer>,
     #[serde(default)]
     pub review: crate::domain::ops::review::ReviewConfig,
-    /// CER-224: per `[gh.repos]` key, the ordered steps that put the service back on its previous prod tag, with
+    /// Per `[gh.repos]` key, the ordered steps that put the service back on its previous prod tag, with
     /// `{prev}` (that tag) and `{tag}` (the release's). `release record` stores them filled in; nothing runs them.
     #[serde(default)]
     pub rollback: BTreeMap<String, Vec<String>>,
@@ -286,7 +286,7 @@ pub struct SearchConfig {
     /// Where the board's "this was the one" key appends a case (`~/` allowed); unset, the key is off.
     #[serde(default)]
     pub eval_file: Option<String>,
-    /// CER-655: the Claude account folders (a glob such as `~/.claude*`) whose transcripts (`projects/*`) and
+    /// The Claude account folders (a glob such as `~/.claude*`) whose transcripts (`projects/*`) and
     /// memories (`projects/*/memory/*.md`) are searched beside `transcripts` and `docs`, so every account's history
     /// is found whichever one a session ran in. Unset, only the globs above.
     #[serde(default)]
@@ -308,14 +308,14 @@ pub struct DeployConfig {
     #[serde(default)]
     pub qa_tags: BTreeMap<String, Vec<String>>,
     /// Per repo key, path globs with no QA environment: a merge that changes only these needs no QA deploy, and
-    /// it leaves an item's QA verification standing (CER-272). The key `"*"` applies to every repo.
+    /// it leaves an item's QA verification standing. The key `"*"` applies to every repo.
     #[serde(default)]
     pub no_qa: BTreeMap<String, Vec<String>>,
-    /// CER-493: repo keys whose merge is their deploy (a GitOps repo Argo syncs, a docs site): a merged PR there is
+    /// Repo keys whose merge is their deploy (a GitOps repo Argo syncs, a docs site): a merged PR there is
     /// in prod, as an install is for loom.
     #[serde(default)]
     pub on_merge: Vec<String>,
-    /// CER-587: per tag line, `"<repo key>:<tag glob>"` (`"infra:obs.*"`), the path globs it deploys: a release of
+    /// Per tag line, `"<repo key>:<tag glob>"` (`"infra:obs.*"`), the path globs it deploys: a release of
     /// that line claims only items whose merged PRs change one of them.
     #[serde(default)]
     pub tag_paths: BTreeMap<String, Vec<String>>,
@@ -383,7 +383,7 @@ impl DeployConfig {
     }
 }
 
-/// `[qa]` (CER-232): per `[gh.repos]` key, the repo's own dispatchable E2E workflow, which `loom qa e2e <pr>` runs on
+/// `[qa]`: per `[gh.repos]` key, the repo's own dispatchable E2E workflow, which `loom qa e2e <pr>` runs on
 /// the PR's branch while the PR holds the QA slot. Only repos that already have one are listed.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct QaConfig {
@@ -400,7 +400,7 @@ pub struct E2eWorkflow {
     pub inputs: BTreeMap<String, String>,
 }
 
-/// `[link]` (CER-638): what this laptop's link to the team hub keeps back.
+/// `[link]`: what this laptop's link to the team hub keeps back.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct LinkConfig {
     #[serde(default)]
@@ -416,7 +416,7 @@ pub struct LinkPrivate {
     pub areas: Vec<String>,
 }
 
-/// `[coord]` (CER-200): what sessions share besides items and PRs.
+/// `[coord]`: what sessions share besides items and PRs.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CoordConfig {
     /// Files two open branches may both change without a warning (globs as in `[domain.*] paths`).
@@ -619,7 +619,7 @@ impl Config {
     }
 
     /// `LOOM_CONFIG` if set, else the user's `loom/loom.toml` (see `user_dir`) when it exists, laid over the built-in
-    /// defaults (CER-285): the user's file holds only what it changes. `./loom.toml` is never read: loom runs from
+    /// defaults: the user's file holds only what it changes. `./loom.toml` is never read: loom runs from
     /// every directory.
     pub fn load() -> Result<Config> {
         let path = Config::locate(&trusted_var, &|p| p.is_file());
@@ -830,7 +830,7 @@ mod tests {
         let guide = files(&["REVIEW.md", ".github/pull_request_template.md"]);
         assert!(!d.needs_qa(Some("cm"), &guide, Some(2)), "review guides are never deployed");
         assert!(d.needs_qa(Some("cm"), &files(&["REVIEW.md", "src/main/App.java"]), Some(2)));
-        // CER-272: app#539 changed one test after CER-214's QA verification; tests and docs ship nowhere.
+        // App#539 changed one test after CER-214's QA verification; tests and docs ship nowhere.
         assert!(!d.needs_qa(Some("app"), &files(&["src/components/domains/dns-setup-status.test.tsx"]), Some(1)));
         assert!(!d.needs_qa(
             Some("domains"),

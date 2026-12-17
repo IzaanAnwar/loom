@@ -1,4 +1,4 @@
-//! CER-589: flow from the stage facts: cycle times, aging work flagged past the 85th percentile, a forecast.
+//! Flow from the stage facts: cycle times, aging work flagged past the 85th percentile, a forecast.
 
 mod common;
 

@@ -86,7 +86,7 @@ impl Caller {
             (None, None, Some(_)) => ops::actor_for(r, "agent:main")?,
             (None, None, None) => r.actor(&cfg.me.id)?.unwrap_or_else(|| ops::self_actor(cfg)),
         };
-        // D-648: the owner types at a terminal. A process with none (an agent's shell, however far it forked away
+        // The owner types at a terminal. A process with none (an agent's shell, however far it forked away
         // from its session) is not taken for the owner just because no agent marker survived.
         let unattended = self.check_ancestors
             && matches!(source, Source::Cli | Source::Import)
@@ -137,7 +137,7 @@ impl App {
         Ok(crate::system_store::for_db(self.db.proves_owner()?))
     }
 
-    /// CER-784: a key rename that stopped half way is put right on load (`release::reconcile_keys`).
+    /// A key rename that stopped half way is put right on load (`release::reconcile_keys`).
     fn reconcile_release_keys(&mut self) -> Result<()> {
         if self.read(|r, _| r.meta(crate::gh::release::KEYS_MOVING))?.is_some() {
             self.write(Source::Sync, |tx, ctx| crate::gh::release::reconcile_keys(tx, ctx))?;
@@ -292,7 +292,7 @@ fn attribute_agent(db: &mut Db, caller: &mut Caller) -> Result<()> {
 }
 
 impl App {
-    /// CER-561: a command the owner typed with `!` inside a Claude Code session. It runs in that session's shell, so
+    /// A command the owner typed with `!` inside a Claude Code session. It runs in that session's shell, so
     /// it looks like the agent's, but no Bash tool call in flight carries it, while every agent call is recorded by
     /// the session's PreToolUse hook. Only for a session loom sees live (its hooks run).
     pub fn owner_bang(&mut self) -> Result<bool> {
