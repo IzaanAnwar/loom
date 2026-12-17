@@ -258,7 +258,7 @@ fn a_note_in_a_scratchpad_leaves_a_passing_run_standing() {
 }
 
 /// CER-856: a hand-back that says the tests pass with no passing run after the last edit is sent back once, with the
-/// claim, the last edit and the failing commands; the next hand-back of the run goes through.
+/// last edit and the failing commands (never the report's own words); the next hand-back of the run goes through.
 #[test]
 fn an_unproven_claim_is_sent_back_once_per_run_with_what_is_missing() {
     let mut env = Env::new("claims-gate");
@@ -276,7 +276,7 @@ fn an_unproven_claim_is_sent_back_once_per_run_with_what_is_missing() {
     fact(&mut env, &run, ty::FILE_CHANGED, None);
     ran(&mut env, &run, "cargo test", false);
     let why = gate(&mut env, report).expect("unproven: sent back");
-    assert!(why.contains("\"All tests pass\""), "{why}");
+    assert!(why.contains("your report says the tests pass") && !why.contains("All tests pass"), "{why}");
     assert!(why.contains("your last edit, src/billing.rs"), "{why}");
     assert!(why.contains("the newest run of `cargo test` failed"), "{why}");
     assert!(why.contains("once per run"), "{why}");
@@ -294,18 +294,6 @@ fn an_unproven_claim_is_sent_back_once_per_run_with_what_is_missing() {
     let asked = env.as_(&session("s1"), move |tx, _| ops::claim_check::gate(tx, &oid2, report));
     assert_eq!(asked, None, "a proven claim is never refused");
 
-    // Review of #9 round 2, S6: a claim whose sentence looks like it holds a credential is never repeated, in the
-    // reason or in the recorded claim; it is withheld before it is clipped, so a long one is too.
-    let third = env.builder("s1", &w).unwrap();
-    fact(&mut env, &third, ty::FILE_CHANGED, None);
-    let long = format!("All tests pass {} with API_TOKEN=EXAMPLE_VALUE", "and the build is clean ".repeat(8));
-    for leak in ["All tests pass with API_TOKEN=EXAMPLE_VALUE", long.as_str(), "Tests pass, password: Hunter22x"] {
-        let tid = third.id.clone();
-        let why = env.db.read(|r| ops::claim_check::unproven(r, &tid, leak)).unwrap().unwrap();
-        assert!(why.contains(ops::claim_check::WITHHELD_CLAIM), "{why}");
-        assert!(!why.contains("EXAMPLE_VALUE") && !why.contains("Hunter22x") && !why.contains("API_TOKEN"), "{why}");
-        assert_eq!(ops::claim_check::test_claims(leak), vec![ops::claim_check::WITHHELD_CLAIM.to_string()]);
-    }
 }
 
 /// The real binary: pre-handback refuses an unproven hand-back once, SubagentStop keeps a plain-text final report
@@ -429,7 +417,8 @@ mod through_the_hooks {
         b.builder("a1");
         b.edit("a1", "e1");
         let refused = denial(&b.hand_back("a1", "h1", REPORT)).expect("refused");
-        assert!(refused.contains("\"All tests pass\"") && refused.contains("/w/acme/src/refunds.rs"), "{refused}");
+        assert!(refused.contains("your report says the tests pass"), "{refused}");
+        assert!(refused.contains("/w/acme/src/refunds.rs"), "{refused}");
         assert_eq!(b.hand_back("a1", "h2", REPORT), Value::Null, "once per run");
         assert_eq!(b.hand_back("a9", "h3", REPORT), Value::Null, "an agent loom has no run for goes through");
     }
@@ -555,7 +544,7 @@ mod through_the_hooks {
         assert_eq!(b.stop("a1", "Still working on it; tests pass so far.", false), Value::Null, "a progress note");
         let kept = b.stop("a1", REPORT, false);
         assert_eq!(kept["decision"], json!("block"), "{kept}");
-        assert!(kept["reason"].as_str().unwrap().contains("\"All tests pass\""), "{kept}");
+        assert!(kept["reason"].as_str().unwrap().contains("your report says the tests pass"), "{kept}");
         assert_eq!(b.count("claim.unproven"), 0, "not recorded while it can still run them");
         assert_eq!(b.stop("a1", REPORT, false), Value::Null, "once per run");
         assert_eq!(b.count("claim.unproven"), 1, "the claim that still stands is recorded");

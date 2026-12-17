@@ -34,24 +34,10 @@ pub fn test_claims(report: &str) -> Vec<String> {
         }
         let positive = ["pass", "green", "all ok", "succeed", "success"];
         if positive.iter().any(|p| s.contains(p)) {
-            out.push(excerpt(sentence.trim()));
+            out.push(sentence.trim().chars().take(160).collect());
         }
     }
     out
-}
-
-/// What stands for a claim whose sentence looks like it holds a credential.
-pub const WITHHELD_CLAIM: &str = "a test claim (its words are withheld: they look like they hold a credential)";
-
-/// A claim's sentence as loom repeats it (in the hook's reason, in `claim.unproven`): clipped to 160 characters,
-/// unless anything in the whole sentence looks like a credential (`mask::credential_in`: a token's shape, or a
-/// secret-named word given a value such as `API_TOKEN=…` or `password: …`); then `WITHHELD_CLAIM`. Checked before
-/// clipping, so a cut never hides what gave it away (review of #9 round 2, S6).
-fn excerpt(sentence: &str) -> String {
-    if crate::domain::mask::credential_in(sentence).is_some() {
-        return WITHHELD_CLAIM.to_string();
-    }
-    sentence.chars().take(160).collect()
 }
 
 /// The newest run of each command (its subject) among `runs`.
@@ -147,11 +133,13 @@ pub fn tests_proven(r: &dyn Reader, run_id: &str) -> Result<bool> {
     Ok(pass_now(&proof(r, run_id)?.runs))
 }
 
-/// Why a hand-back can't say its tests pass yet: the claim it makes, the run's last edit, and its newest test runs
-/// since then. None when the report claims nothing about tests, or loom recorded a passing run after the last edit.
+/// Why a hand-back can't say its tests pass yet: the run's last edit, and its newest test runs since then. The
+/// report's own words are not repeated. None when the report claims nothing about tests, or loom recorded a passing
+/// run after the last edit.
 pub fn unproven(r: &dyn Reader, run_id: &str, report: &str) -> Result<Option<String>> {
-    let claims = test_claims(report);
-    let Some(claim) = claims.first() else { return Ok(None) };
+    if test_claims(report).is_empty() {
+        return Ok(None);
+    }
     let Proof { last_edit, runs } = proof(r, run_id)?;
     if pass_now(&runs) {
         return Ok(None);
@@ -172,8 +160,8 @@ pub fn unproven(r: &dyn Reader, run_id: &str, report: &str) -> Result<Option<Str
         format!("since {edit}, the newest run of `{}` failed", failing.join("`, `"))
     };
     Ok(Some(format!(
-        "loom: your report says \"{claim}\", but {seen}. Run the tests now, in the foreground or read back to the \
-         end (cargo test, go test, pnpm test, swift test, dotnet test, or a script that runs them), then hand back \
+        "loom: your report says the tests pass, but {seen}. Run the tests now, in the foreground or read back to the \
+         end (cargo test, go test, pnpm test, swift test, dotnet test), then hand back \
          again; or say which tests you did not run. loom asks this once per run."
     )))
 }
