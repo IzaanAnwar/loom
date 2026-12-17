@@ -1344,6 +1344,11 @@ fn db_query_says_when_it_cut_rows_and_db_schema_prints_the_tables() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!((v["rows"].as_array().map(Vec::len), &v["truncated"], &v["total"]), (Some(2), &json!(true), &json!(3)));
     assert!(String::from_utf8_lossy(&out.stderr).contains("first 2 of 3 rows; use --limit"), "{out:?}");
+    let endless = "with recursive c(x) as (select 1 union all select x + 1 from c) select x from c";
+    let out = cli.run(T0, &["--json", "db", "query", endless, "--limit", "5"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["rows"].as_array().map(Vec::len), &v["truncated"], &v["more"]), (Some(5), &json!(true), &json!(true)));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("first 5 of more than 10000 rows; use --limit"), "{out:?}");
     let all = cli.ok(T0, &["db", "query", "select id from work"]);
     assert_eq!((&all["truncated"], &all["total"]), (&json!(false), &json!(3)));
     let schema = cli.run(T0, &["db", "schema", "work"]);

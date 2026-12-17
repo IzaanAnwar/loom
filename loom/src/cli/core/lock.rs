@@ -129,14 +129,13 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
-/// The command, or one a `sh -c` script it runs holds (the shape the heavy-run refusal suggests), matches `[guard]
-/// docker_commands` and runs its tests. The check probes the Docker loom itself would reach, so a command that names
-/// any `DOCKER_` variable (it may point the tests at another daemon) gets no check: the check never refuses where it
-/// can't tell which daemon the tests use.
+/// The command matches `[guard] docker_commands` and runs its tests, or a `sh -c` script it runs (the shape the
+/// heavy-run refusal suggests) holds one that does. A script that names any `DOCKER_` variable may point its tests at
+/// another daemon than the one the check probes, so it gets no check.
 fn needs_docker(patterns: &[String], command: &[String]) -> bool {
-    let simples = crate::cli::hook::shell_simples(command);
-    let names_docker = simples.iter().flatten().any(|w| w.contains("DOCKER_"));
-    !names_docker && simples.iter().any(|c| runs_docker_tests(patterns, c))
+    let scripted = crate::cli::hook::shell_simples(command);
+    let names_docker = scripted.iter().flatten().any(|w| w.contains("DOCKER_"));
+    runs_docker_tests(patterns, command) || (!names_docker && scripted.iter().any(|c| runs_docker_tests(patterns, c)))
 }
 
 /// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test`, `-xtest` and
@@ -647,10 +646,10 @@ mod docker_tests {
         assert!(!needs_docker(&patterns, &wrapped("cargo test")));
     }
 
-    /// Review of #8 round 3, S17: a command that names a `DOCKER_` variable may use another daemon than the one the
-    /// check would probe, so it gets no check rather than a refusal on a guess.
+    /// A script that names a `DOCKER_` variable may use another daemon than the one the check would probe, so it gets
+    /// no check rather than a refusal on a guess; a run given as a command of its own is always checked.
     #[test]
-    fn a_command_that_names_a_docker_variable_gets_no_check() {
+    fn a_script_that_names_a_docker_variable_gets_no_check() {
         let patterns = crate::domain::health::GuardConfig::default().docker_commands;
         let wrapped = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
         for script in [
@@ -662,7 +661,7 @@ mod docker_tests {
         ] {
             assert!(!needs_docker(&patterns, &wrapped(script)), "{script}");
         }
-        assert!(!needs_docker(&patterns, &cmd("env DOCKER_HOST=tcp://h:2375 mvn test")));
+        assert!(needs_docker(&patterns, &cmd("env DOCKER_HOST=tcp://h:2375 mvn test")));
         assert!(needs_docker(&patterns, &wrapped("cd app && mvn test")));
     }
 

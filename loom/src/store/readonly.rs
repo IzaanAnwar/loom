@@ -21,13 +21,17 @@ pub fn open(path: &Path) -> Result<Connection> {
 }
 
 /// A query's rows as objects by column name (at most its limit), the column names in order, and how many rows it
-/// had in all.
+/// had in all: counted up to `COUNT_MAX`, and `more` says there were still others.
 #[derive(Debug)]
 pub struct Table {
     pub rows: Vec<Map<String, Value>>,
     pub columns: Vec<String>,
     pub total: usize,
+    pub more: bool,
 }
+
+/// How many rows past its limit a query is read for, only to count them: one with no end still ends here.
+const COUNT_MAX: usize = 10_000;
 
 /// The pragmas an agent's query may run: each describes the schema and none reads a row or sets anything.
 const SCHEMA_PRAGMAS: &[&str] =
@@ -172,7 +176,7 @@ fn open_unfiltered(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// One statement's rows (at most `limit`, `total` counting every one); a statement that would write is refused.
+/// One statement's rows (at most `limit`); a statement that would write is refused.
 pub fn query(path: &Path, sql: &str, params: &[String], limit: usize) -> Result<Table> {
     let conn = open(path)?;
     run_query(&conn, sql, params, limit)
@@ -187,8 +191,12 @@ fn run_query(conn: &Connection, sql: &str, params: &[String], limit: usize) -> R
     let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter())).map_err(bad)?;
     let mut out = Vec::new();
-    let mut total = 0;
+    let (mut total, mut more) = (0, false);
     while let Some(row) = rows.next().map_err(bad)? {
+        if total >= limit.max(COUNT_MAX) {
+            more = true;
+            break;
+        }
         total += 1;
         if out.len() >= limit {
             continue;
@@ -206,7 +214,7 @@ fn run_query(conn: &Connection, sql: &str, params: &[String], limit: usize) -> R
         }
         out.push(obj);
     }
-    Ok(Table { rows: out, columns, total })
+    Ok(Table { rows: out, columns, total, more })
 }
 
 /// The first column of the first row as a number, if any.
@@ -243,7 +251,12 @@ mod tests {
         drop(w);
         let t = query(&path, "select a, b from t order by a", &[], 1).unwrap();
         assert_eq!(t.columns, ["a", "b"]);
-        assert_eq!((t.rows.len(), t.total), (1, 2), "the limit holds, and the total counts every row");
+        assert_eq!((t.rows.len(), t.total, t.more), (1, 2, false), "the limit holds, and the total counts every row");
+        let endless = "with recursive c(x) as (select 1 union all select x + 1 from c) select x from c";
+        let cut = query(&path, endless, &[], 5).unwrap();
+        assert_eq!((cut.rows.len(), cut.total, cut.more), (5, COUNT_MAX, true), "the count stops at its bound");
+        let all = query(&path, &format!("{endless} limit {COUNT_MAX}"), &[], 5).unwrap();
+        assert_eq!((all.total, all.more), (COUNT_MAX, false), "exactly the bound is not more than it");
         assert_eq!(t.rows[0]["b"], "x");
         assert!(query(&path, "delete from t", &[], 10).is_err(), "a write is refused");
         assert_eq!(scalar(&path, "select count(*) from t where a >= ?1", &["2".into()]).unwrap(), Some(1.0));

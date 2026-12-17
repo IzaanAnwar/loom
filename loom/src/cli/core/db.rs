@@ -15,8 +15,8 @@ use crate::store::readonly;
 pub enum DbCmd {
     /// Copy the database, consistent while loom runs, to a new file (`VACUUM INTO`).
     Backup { file: PathBuf },
-    /// Run one read-only SQL statement and print its rows (JSON with --json: {rows, truncated, total}). When it
-    /// has more rows than --limit, stderr says how many.
+    /// Run one read-only SQL statement and print its rows (JSON with --json: {rows, truncated, total, more}). When
+    /// it has more rows than --limit, stderr says how many (`more than N` past the 10,000 it counts).
     Query {
         sql: String,
         /// At most this many rows.
@@ -57,15 +57,17 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
             } else {
                 readonly::query(&path, &sql, &[], limit)?
             };
-            let truncated = t.total > t.rows.len();
+            let truncated = t.more || t.total > t.rows.len();
             if truncated {
-                eprintln!("loom: first {} of {} rows; use --limit", t.rows.len(), t.total);
+                let of = if t.more { "more than " } else { "" };
+                eprintln!("loom: first {} of {of}{} rows; use --limit", t.rows.len(), t.total);
             }
             let text = std::iter::once(t.columns.join("\t"))
                 .chain(t.rows.iter().map(|r| t.columns.iter().map(|c| cell(&r[c])).collect::<Vec<_>>().join("\t")))
                 .collect::<Vec<_>>()
                 .join("\n");
-            Out::new(&serde_json::json!({"rows": t.rows, "truncated": truncated, "total": t.total}), text)
+            let v = serde_json::json!({"rows": t.rows, "truncated": truncated, "total": t.total, "more": t.more});
+            Out::new(&v, text)
         }
         DbCmd::Schema { table } => {
             let name = table.unwrap_or_default();
