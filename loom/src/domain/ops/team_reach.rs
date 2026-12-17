@@ -1,4 +1,4 @@
-//! CER-632: agents reach each other across laptops by what they work on, and see each other's claims.
+//! Agents reach each other across laptops by what they work on, and see each other's claims.
 //!
 //! Each link pass shares this laptop's live claims with the hub and keeps every teammate's claims and the team
 //! board's owners here (meta `team.shared`), so addressing and checks work offline from the last pass. `--to CER-n`,

@@ -1,4 +1,4 @@
-//! CER-201: outcomes from facts, classes and their rules (repeat, leak, exact joins), the guard counter, review
+//! Outcomes from facts, classes and their rules (repeat, leak, exact joins), the guard counter, review
 //! findings that block only with a repro, the review metrics, flakes, and the lessons a brief shows.
 
 mod common;
@@ -648,7 +648,7 @@ fn rejected_rule_findings_never_count_toward_a_class() {
     assert!(items.is_none());
 }
 
-/// CER-492: a class that keeps repeating becomes one proposal with its evidence and metric, then one item (never
+/// A class that keeps repeating becomes one proposal with its evidence and metric, then one item (never
 /// two); once the item ships the metric is measured again, and a change that made it worse is proposed for revert.
 #[test]
 fn loom_proposes_changes_to_itself_and_measures_them() {

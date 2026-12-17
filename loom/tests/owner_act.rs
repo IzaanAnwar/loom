@@ -1,4 +1,4 @@
-//! CER-745 review S6: an owner act from a terminal asks with loom's words, and a process with no terminal is refused
+//! An owner act from a terminal asks with loom's words, and a process with no terminal is refused
 //! before any dialog. Its own test binary: the owner-proof mode is set once per process.
 
 use loom::owner::{self, Mode};

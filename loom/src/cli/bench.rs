@@ -1,4 +1,4 @@
-//! `loom bench`: board speed on a database the size of a busy one, measured the same way every time (CER-561).
+//! `loom bench`: board speed on a database the size of a busy one, measured the same way every time.
 //! `seed` fills a new database with synthetic history (made-up items, sessions, PRs, messages and tool calls in the
 //! proportions of three weeks of real use, never a copy of anyone's database); `board` times every read the board
 //! makes (`GET /api/...`) on a database in-process, with the server's own handlers and its one database thread, and
@@ -28,7 +28,7 @@ pub enum BenchCmd {
         /// The database to create; refused when the file exists.
         #[arg(long)]
         db: PathBuf,
-        /// Events to write: about 870,000, a busy laptop's whole log (CER-566; 170,000 was three weeks of what an
+        /// Events to write: about 870,000, a busy laptop's whole log (170,000 was three weeks of what an
         /// agent may read of it).
         #[arg(long, default_value_t = 870_000)]
         events: u64,
@@ -80,7 +80,7 @@ fn refuse_real(cfg: &Config, db: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The meta row `seed` leaves, which `board` and `pages` look for (CER-566 review).
+/// The meta row `seed` leaves, which `board` and `pages` look for.
 pub const SEEDED_KEY: &str = "bench.seeded";
 
 /// A database `loom bench seed` made, opened for timing. Any other database is refused, read before it is opened, so
@@ -249,7 +249,7 @@ fn time_routes(addr: std::net::SocketAddr, paths: &[String], runs: u32) -> Vec<(
 /// What a page asks for when it opens: `live.svelte.ts`'s board, agents, home and directory, the page view, and the
 /// page's own reads (`NowPage.svelte`, `RoomPage.svelte`).
 const LIVE: [&str; 4] = ["/api/board", "/api/agents", "/api/home", "/api/directory"];
-/// CER-574: every page the board has a read of its own for, with an item, a run and a decision from the history.
+/// Every page the board has a read of its own for, with an item, a run and a decision from the history.
 fn pages(app: &mut App) -> Result<Vec<(String, Vec<String>)>> {
     let ids = ids(app)?;
     let mut out: Vec<(String, Vec<String>)> = vec![
@@ -867,7 +867,7 @@ impl SeedState {
                 let text = format!("{}: done on my side, over to you for {}", phrase(rng), phrase(rng));
                 if ops::msg::send(tx, &ctx, &to, &text).is_ok() {
                     done.messages += 1;
-                    // CER-566: the recipient's next hook takes its mail, as in real use; a few stay waiting.
+                    // The recipient's next hook takes its mail, as in real use; a few stay waiting.
                     if rng.chance(95) {
                         let q = crate::store::EventQuery { inbox_for: Some(to.clone()), ..Default::default() };
                         let seqs: Vec<i64> = tx.events(&q)?.iter().map(|e| e.seq).collect();
@@ -901,7 +901,7 @@ impl SeedState {
                 let ev = ev.work(Some(&work));
                 let ev = NewEvent { session_id: Some(sid.clone()), run_id: Some(run.clone()), ..ev };
                 ops::emit(tx, &ctx, ev)?;
-                // CER-566: a hook's call is the run's and its session's sign of life, as in real use; without it a
+                // A hook's call is the run's and its session's sign of life, as in real use; without it a
                 // session's last sign of life sat weeks before its newest events.
                 ops::run::heartbeat(tx, &ctx, &run)?;
                 if matches!(step, Step::Lock) {

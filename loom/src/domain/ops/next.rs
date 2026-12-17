@@ -6,7 +6,7 @@ use crate::store::{PrQuery, Reader, RunQuery, Tx, WorkQuery};
 
 use super::{Ctx, capacity, claim, live_states};
 
-/// `next` in the caller's scope (CER-507: the list was scoped to the repo, the claim was not), then a work claim
+/// `next` in the caller's scope (the list was scoped to the repo, the claim was not), then a work claim
 /// for the caller's session on the first item that can start now and that no other live session owns: one
 /// transaction, so two sessions never take the same item. An empty scope (`--all`) is the whole queue.
 pub fn claim_next(tx: &mut dyn Tx, ctx: &Ctx, n: usize, scope: &Scope) -> Result<NextClaimed> {
@@ -36,7 +36,7 @@ pub(super) fn open_parents(r: &dyn Reader) -> Result<BTreeSet<String>> {
     Ok(r.works(&WorkQuery { states: open, ..Default::default() })?.into_iter().filter_map(|w| w.parent_id).collect())
 }
 
-/// What is broken first (CER-507: an urgent item red on CI was missing from its repo's `next`): open items on now
+/// What is broken first (an urgent item red on CI was missing from its repo's `next`): open items on now
 /// whose open or merged PR (the owner's or an agent's; teammates own theirs) is red on CI, that haven't shipped and
 /// that no other live session claims, held back like any other item; then urgent work, then queued work (queue order),
 /// then runnable work by priority, resume before ready, the owner's rank and age. The first `free_slots` items can
@@ -151,7 +151,7 @@ pub fn next(r: &dyn Reader, ctx: &Ctx, n: usize) -> Result<Next> {
     Ok(Next { items, free_slots: free, held_by, usage_hold })
 }
 
-/// Whose items `loom next` shows (CER-503: a domains developer was offered staff login, dunning and trademark
+/// Whose items `loom next` shows (a domains developer was offered staff login, dunning and trademark
 /// items). `repo`: only items in that repo, the one the caller runs in. `person`: only items accountable to them or
 /// claimed by `session`. Empty is the whole queue, as the scheduler and Home read it.
 #[derive(Clone, Debug, Default)]
@@ -198,7 +198,7 @@ impl Scope {
 
 /// `next` for one caller: the queue in the scheduler's order, only the items in `scope`, how many it left out, and
 /// which of the shown items can start now: the scope's first `free_slots`, the items `next --claim` in the same
-/// scope takes, so a scoped list never marks "now" what a claim would skip (CER-503 review N1).
+/// scope takes, so a scoped list never marks "now" what a claim would skip.
 pub fn scoped(r: &dyn Reader, ctx: &Ctx, n: usize, scope: &Scope) -> Result<Scoped> {
     let mut all = next(r, ctx, usize::MAX)?;
     let before = all.items.len();
@@ -225,7 +225,7 @@ pub struct Scoped {
 /// How far back the burn rate of the weekly window is measured.
 const BURN_WINDOW: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
 
-/// CER-488: why low-priority builder work waits, when the weekly usage window, burning at its rate over the last 12
+/// Why low-priority builder work waits, when the weekly usage window, burning at its rate over the last 12
 /// hours, would pass 100% before it resets. Needs two samples of the same reset an hour or more apart.
 /// Only `account`'s samples when the caller's account is known.
 pub fn usage_forecast(r: &dyn Reader, now: crate::clock::Ts, account: Option<&str>) -> Result<Option<String>> {

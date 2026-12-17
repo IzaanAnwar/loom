@@ -73,13 +73,13 @@ pub struct AddArgs {
     /// (repeatable).
     #[arg(long = "flag")]
     pub flags: Vec<String>,
-    /// CER-584: check the body against its template and print each field with its line; record nothing.
+    /// Check the body against its template and print each field with its line; record nothing.
     #[arg(long)]
     pub dry_run: bool,
 }
 
 /// A revision loom doesn't know on the item is usually a head pushed since the last sync: the PR `--ref` names, else
-/// the item's open PRs, are synced once before the evidence is checked (CER-308).
+/// the item's open PRs, are synced once before the evidence is checked.
 fn sync_unknown_head(app: &mut App, work_id: &str, reference: Option<&str>, rev: &str) -> Result<()> {
     let urls = app.read(|r, ctx| {
         if !evidence::is_sha(&rev.trim().to_lowercase()) || evidence::revision_known(r, work_id, rev)? {

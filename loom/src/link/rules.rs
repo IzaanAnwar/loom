@@ -1,4 +1,4 @@
-//! What may leave this laptop for the hub (CER-561): a small allow-list until the team room's outbound rules land
+//! What may leave this laptop for the hub: a small allow-list until the team room's outbound rules land
 //! (`team::rules`), behind a trait so they swap in. Refuse by default: only the kinds below with the fields named
 //! here ever leave. Items under a team card send their stage (never their title); items under no card send their
 //! title and stage as the person's other work; owner questions send their words (masked), never an answer's value;
@@ -50,7 +50,7 @@ impl Sent {
     }
 }
 
-/// CER-638: items the hub last heard are under a card and that are private now (moved under a private item, into a
+/// Items the hub last heard are under a card and that are private now (moved under a private item, into a
 /// private repo or area, or the config changed): each leaves that card, ids only, so none stays there for good. An
 /// outcome only this pass's own hidden facts named is forgotten without a fact: the hub never heard it.
 pub fn leave_private(r: &dyn Reader, private: &Private, sent: &mut Sent, now: crate::clock::Ts) -> Result<Vec<Fact>> {
@@ -130,7 +130,7 @@ pub fn export(text: &str, max: usize) -> String {
     }
 }
 
-/// CER-638: `[link] private`: repos and areas whose work never leaves this laptop. An item is private when it or any
+/// `[link] private`: repos and areas whose work never leaves this laptop. An item is private when it or any
 /// item above it is in a private repo or area (an area matches itself and everything under it).
 pub struct Private<'a>(pub &'a crate::config::LinkPrivate);
 
@@ -219,7 +219,7 @@ fn stage_fact(r: &dyn Reader, e: &Event, id: String, outcome: String, w: &Work, 
     Ok(f)
 }
 
-/// CER-638: an item under no card, as its person's other work: its title and stage. Only a top item (no parent) is
+/// An item under no card, as its person's other work: its title and stage. Only a top item (no parent) is
 /// other work; a moved one says it no longer is (`root` false).
 fn other_fact(e: &Event, id: String, w: &Work, stage: String) -> Fact {
     let data = json!({"stage": stage, "since": e.ts, "title": export(&w.title, 200), "root": w.parent_id.is_none()});
@@ -245,7 +245,7 @@ impl Outbound for AllowList {
 impl AllowList {
     fn facts(&self, r: &dyn Reader, link: &Linked, e: &Event, sent: &Sent) -> Result<Vec<Fact>> {
         let Some(work_id) = e.work_id.clone() else { return self.unattached(r, e) };
-        // F-73: an item joins its outcome when it is created under it or moved under it, planned or not, and
+        // An item joins its outcome when it is created under it or moved under it, planned or not, and
         // leaves the one it moved away from: a parent closes only when every child it has is in prod.
         let edited = |field: &str| {
             e.kind == ty::WORK_EDITED
@@ -261,7 +261,7 @@ impl AllowList {
             {
                 out.push(other_fact(e, format!("{}:other", e.id), &w, w.stage.to_string()));
             }
-            // F-78: the item and every item under it move together. Each leaves the outcome the hub last heard it
+            // The item and every item under it move together. Each leaves the outcome the hub last heard it
             // is under (final review: two moves offline must not send the leave to the wrong outcome).
             for (n, w) in subtree(r, link, &work_id)?.iter().enumerate() {
                 let tag = if n == 0 { String::new() } else { format!(":{}", w.id) };
@@ -314,7 +314,7 @@ impl AllowList {
                 let kind = if e.kind == ty::PR_MERGED { PR_MERGED } else { PR_OPENED };
                 Some(fact(e, kind, outcome, child, pr_repo, data))
             }
-            // CER-646: for the card's history, a PR closed unmerged, a review's state and CI on a PR head (its sha and
+            // For the card's history, a PR closed unmerged, a review's state and CI on a PR head (its sha and
             // whether it passed), never a review's words or a check's output.
             ty::PR_CLOSED | crate::gh::sync::PR_REVIEWED | ty::PR_CI => {
                 let Some(url) = e.subject.clone().filter(|u| u.starts_with("https://")) else { return Ok(vec![]) };
@@ -352,7 +352,7 @@ impl AllowList {
     }
 }
 
-/// CER-646: a PR's close, review or CI result as the hub keeps it: the PR link and a state from a fixed set.
+/// A PR's close, review or CI result as the hub keeps it: the PR link and a state from a fixed set.
 fn pr_activity(e: &Event, url: &str) -> Option<(&'static str, Value)> {
     match e.kind.as_str() {
         ty::PR_CLOSED => Some((PR_CLOSED, json!({"pr": url}))),
@@ -395,14 +395,14 @@ fn flake_repo(e: &Event) -> Option<String> {
 const DECISION_KINDS: [&str; 5] =
     [ty::DECISION_ASKED, ty::DECISION_ANSWERED, ty::DECISION_DONE, ty::DECISION_DROPPED, ty::DECISION_SUPERSEDED];
 
-/// CER-654: a merge gate that waits on the owner again, as the hub hears it: asked (its words), at the event's time.
+/// A merge gate that waits on the owner again, as the hub hears it: asked (its words), at the event's time.
 fn asked_again(e: &Event, fact_id: String, d: &Decision, outcome: Option<String>, child: Option<String>, repo: Option<String>) -> Fact {
     let mut f = loose(e, DECISION_ASKED, outcome, child, repo.clone(), json!({"decision": d.id, "text": export(&d.what, 300), "product": repo}));
     f.id = fact_id;
     f
 }
 
-/// CER-654: a PR reopened: each of its merge gates that holds again (one loom dropped when the PR closed) waits on
+/// A PR reopened: each of its merge gates that holds again (one loom dropped when the PR closed) waits on
 /// the owner on the hub too.
 fn held_again(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Option<String>, repo: Option<String>) -> Result<Vec<Fact>> {
     let state_changed =
@@ -428,7 +428,7 @@ fn held_again(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Option<
     Ok(out)
 }
 
-/// CER-638: an owner question with its words (masked, cut short) and the repo it is about; an answer says only
+/// An owner question with its words (masked, cut short) and the repo it is about; an answer says only
 /// whether it was a no on a gate or approval, with the owner's reason, never the answer's value. A question closed
 /// without an answer (done, dropped, superseded) closes on the hub too: an answer fact with only how it closed.
 fn decision_fact(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Option<String>, repo: Option<String>) -> Result<Option<Fact>> {
@@ -452,7 +452,7 @@ fn decision_fact(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Opti
         let text = d.as_ref().map(|d| export(&d.what, 300)).unwrap_or_default();
         return Ok(Some(loose(e, DECISION_ASKED, outcome, child, repo.clone(), json!({"decision": id, "text": text, "product": repo}))));
     }
-    // CER-654 (D-1023): a merge gate answered by anyone but the owner, answered Hold, or dropped while it still holds
+    // A merge gate answered by anyone but the owner, answered Hold, or dropped while it still holds
     // waits on the owner: the hub hears it asked again, never answered.
     if let Some(d) = &d
         && crate::domain::ops::gate::merge_gate_holds(r, d)?
@@ -472,7 +472,7 @@ fn decision_fact(r: &dyn Reader, e: &Event, outcome: Option<String>, child: Opti
 }
 
 impl AllowList {
-    /// CER-638: what an item under no card shares: a top item's title and stage as other work, its PRs, owner
+    /// What an item under no card shares: a top item's title and stage as other work, its PRs, owner
     /// questions, mistakes and flaky tests (insights count them for the team), never its usage turn by turn.
     fn loose_facts(&self, r: &dyn Reader, e: &Event, work_id: &str) -> Result<Vec<Fact>> {
         let Some(w) = r.work(work_id)? else { return Ok(vec![]) };
@@ -512,7 +512,7 @@ impl AllowList {
         .collect())
     }
 
-    /// CER-638: facts of events about no item: owner questions asked of the person, flaky tests, prod releases.
+    /// Facts of events about no item: owner questions asked of the person, flaky tests, prod releases.
     pub fn unattached(&self, r: &dyn Reader, e: &Event) -> Result<Vec<Fact>> {
         Ok(match e.kind.as_str() {
             k if DECISION_KINDS.contains(&k) => decision_fact(r, e, None, None, None)?.into_iter().collect(),

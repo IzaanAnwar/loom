@@ -1,4 +1,4 @@
-//! Everything else an item's page shows (CER-493: "quiet view does not mean we hide important details"): every commit
+//! Everything else an item's page shows ("quiet view does not mean we hide important details"): every commit
 //! across repos with the session or person that made it, the files and areas it touches and the overlaps on them,
 //! its mistakes, its room thread, its Jira card and how fresh its facts are. Read from the record, nothing typed.
 
@@ -103,7 +103,7 @@ pub struct MistakeRow {
 pub struct JiraCard {
     pub key: String,
     pub url: String,
-    /// CER-744: what the card says that loom left as it is (set in Jira), or a conflict waiting for an answer.
+    /// What the card says that loom left as it is (set in Jira), or a conflict waiting for an answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub differs: Vec<String>,
 }

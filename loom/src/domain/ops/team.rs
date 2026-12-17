@@ -1,4 +1,4 @@
-//! The team room on this laptop (CER-561): sending to a teammate or one of their sessions, and what a teammate's
+//! The team room on this laptop: sending to a teammate or one of their sessions, and what a teammate's
 //! envelope does here. Outgoing envelopes wait in the event log (`team.queued`) until a transport takes them
 //! (`team.pushed`), so a laptop offline queues and catches up; incoming ones are kept once by id (`team.in:<id>`)
 //! and go through this laptop's inbound rules (`domain::team::rules`): delivered into the room as a teammate's data,
@@ -109,7 +109,7 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         sent_at: ctx.now,
     };
     env.check()?;
-    // The local session it went out from: an accepted hand-over releases only that session's claims (review r1, F-46).
+    // The local session it went out from: an accepted hand-over releases only that session's claims.
     let data = json!({"envelope": env, "msg": out.msg, "session": ctx.session_id});
     emit(tx, ctx, ctx.event(QUEUED).subject(env.id.clone()).data(data).dedupe(format!("team.out:{}", env.id)))?;
     Ok(env)
@@ -227,7 +227,7 @@ struct Ours {
     session: Option<String>,
 }
 
-/// The envelope this laptop sent that `id` names, when `from` is the person it went to. Review r1 (F-45): a reply or
+/// The envelope this laptop sent that `id` names, when `from` is the person it went to. A reply or
 /// ack binds to the teammate the original was for, so another teammate can't answer or accept for them.
 fn ours(r: &dyn Reader, id: &str, from: &Address) -> Result<Option<Ours>> {
     let e = r.events(&EventQuery {
@@ -250,7 +250,7 @@ pub fn queued_for(r: &dyn Reader, msg: &str, since: crate::clock::Ts) -> Result<
         .and_then(envelope_of))
 }
 
-/// Review r1 (F-47): `reply_to` names an envelope this laptop received from the same person: the sender's follow-up
+/// `reply_to` names an envelope this laptop received from the same person: the sender's follow-up
 /// to its own message (a cancel, a reroute).
 fn theirs(r: &dyn Reader, id: &str, from: &Address) -> Result<bool> {
     let e = r.events(&EventQuery {
@@ -294,7 +294,7 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
             Err(Error::refused(format!("it was for {}", env.to.person)))
         }
     });
-    // Final review: a sender's follow-up to its own message counts as answering only when that message was let in
+    // A sender's follow-up to its own message counts as answering only when that message was let in
     // here; one to a held message waits with it (a cancel settles both), one to a message not let in is dropped.
     let since = ctx.now.minus(msg::WAITS_FOR);
     let mut follows: Option<String> = None;
@@ -354,7 +354,7 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
             )?;
             Ok(Some(Action::Hold))
         }
-        // Final review: one envelope this laptop can't deliver is dropped with a notice; it never fails the sync,
+        // One envelope this laptop can't deliver is dropped with a notice; it never fails the sync,
         // which would keep the cursor and block every later envelope.
         // Quick review: a store error aborts the sync (the cursor stays, so the envelope comes again); only an
         // envelope this laptop can't take is dropped, and what it half wrote is rolled back first.
@@ -379,7 +379,7 @@ pub fn receive(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Option<Acti
 
 const ADMIT: &str = "team_admit";
 
-/// CER-632: the owner's switches hold what the rules would deliver: a request (or a reply that answers nothing of
+/// The owner's switches hold what the rules would deliver: a request (or a reply that answers nothing of
 /// ours) while `team.asks` is off, a hand-over while `team.handoffs` is off.
 fn switched(r: &dyn Reader, ctx: &Ctx, env: &Envelope, answers: bool, v: Verdict) -> Result<Verdict> {
     if v.action != Action::Deliver {
@@ -439,7 +439,7 @@ fn dropped(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, why: &str) -> Result<()>
     )
 }
 
-/// Review r2: an envelope's id as the record keeps it: itself when it passes the checks, else a digest, so nothing a
+/// An envelope's id as the record keeps it: itself when it passes the checks, else a digest, so nothing a
 /// refused envelope carried lands in an event.
 fn safe_id(id: &str) -> String {
     if !id.trim().is_empty() && id.len() <= 64 && crate::domain::mask::credential_in(id).is_none() {
@@ -474,7 +474,7 @@ pub enum Admitted {
     Cancelled,
 }
 
-/// Lets an envelope in, whether the inbound rules delivered it or the owner released it (review r1, F-49): a status
+/// Lets an envelope in, whether the inbound rules delivered it or the owner released it: a status
 /// question is answered by loom, an accepting ack from the teammate a hand-over went to releases its claims, a
 /// sender's follow-up reaches whoever has its message, anything else reaches the room as data.
 fn admit(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<Admitted> {
@@ -547,7 +547,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
     {
         work = Some(w.clone());
     }
-    // CER-632: a hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here.
+    // A hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here.
     let detail = match (&kind, &work, &env.detail) {
         (Kind::Handoff, None, d) => {
             let mut d = d.clone().unwrap_or_else(|| json!({}));
@@ -586,7 +586,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
 }
 
 /// Where a teammate's envelope goes here: the session it names when that is a session or a name the room keeps mail
-/// for, else this laptop's orchestrator, else its most recently active live session (CER-724: most laptops never
+/// for, else this laptop's orchestrator, else its most recently active live session (most laptops never
 /// name an orchestrator, and mail to the role waited unread); the orchestrator mailbox only when no session is live.
 /// A role, `all`, the owner, or a name the room can't take is never a target.
 fn target(r: &dyn Reader, loom: &Ctx, env: &Envelope) -> Result<String> {
@@ -613,14 +613,14 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
     targets.extend(list("prs").iter().filter_map(Value::as_str).map(|p| (ClaimKind::Pr, p.to_string())));
     let why = format!("{} accepted {}", ack.from.label(), sent.env.id);
     super::claim::hand_away(tx, loom, sent.session.as_deref(), &targets, &why)?;
-    // CER-632: a team outcome moves on the hub (it reassigns it to the teammate who accepted); a local item leaves
+    // A team outcome moves on the hub (it reassigns it to the teammate who accepted); a local item leaves
     // this board and carries on on theirs.
     if !is_team_outcome(&*tx, work)?
         && let Some(w) = tx.work(work)?
         && !matches!(w.state, WorkState::Done | WorkState::Cancelled)
     {
         // An item whose open PR waits on the owner's merge gate stays here for the owner (`work::cancel` refuses);
-        // final review N5: the owner is told on the item why it stayed.
+        // The owner is told on the item why it stayed.
         match super::work::cancel(tx, loom, work, &format!("handed over to {}, who accepted it", ack.from.person)) {
             Err(e) if e.code == crate::error::ErrorCode::Refused => {
                 let text = format!(
@@ -648,7 +648,7 @@ pub fn is_team_outcome(r: &dyn Reader, id: &str) -> Result<bool> {
     Ok(prefix.is_some_and(|p| id.split_once('-').is_some_and(|(x, n)| x == p && n.parse::<i64>().is_ok_and(|n| n > 0))))
 }
 
-/// CER-632: accepting a teammate's hand-over of an item this board doesn't have makes it here: a team outcome under
+/// Accepting a teammate's hand-over of an item this board doesn't have makes it here: a team outcome under
 /// its team id, any other item as a new local item that says where it came from. Returns its id here.
 pub fn take_over(
     tx: &mut dyn Tx,
@@ -682,7 +682,7 @@ pub fn take_over(
     Ok(super::work::create(tx, ctx, &input)?.work.id)
 }
 
-/// A line to the owner from the team room, as loom's team service (CER-632: a held team board assignment).
+/// A line to the owner from the team room, as loom's team service (a held team board assignment).
 pub fn tell_owner(tx: &mut dyn Tx, ctx: &Ctx, text: &str) -> Result<()> {
     let loom = service(tx, ctx)?;
     notice(tx, &loom, text)
@@ -706,7 +706,7 @@ pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
                 continue;
             }
             if let Some(work) = r.work(&w)? {
-                // Review r1 (F-51): a title that looks like a credential is withheld, never sent.
+                // A title that looks like a credential is withheld, never sent.
                 let title = if crate::domain::mask::credential_in(&work.title).is_some() {
                     "(title withheld: it looks like it carries a credential)".to_string()
                 } else {

@@ -1,4 +1,4 @@
-//! CER-744 (D-1382): a person's change in Jira is respected, never written back. Each loom-owned field (status, the
+//! A person's change in Jira is respected, never written back. Each loom-owned field (status, the
 //! summary of a card loom made) is compared three ways: what loom last settled for both sides (`map::Seen`), the card
 //! now and the issue now. Only a change on loom's side is written; a change on Jira's side is recorded in loom; both
 //! changed is asked once, of whoever holds the item.

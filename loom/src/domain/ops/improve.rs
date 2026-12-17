@@ -1,4 +1,4 @@
-//! loom improves itself (CER-492). `review` reads loom's own data for what keeps going wrong and proposes concrete
+//! loom improves itself. `review` reads loom's own data for what keeps going wrong and proposes concrete
 //! changes, each with its evidence, the metric it should move and that metric's value now; `apply` turns each new
 //! proposal into an item (on next, area loom) once, never a change applied silently; `measure` re-reads the metric
 //! of each proposal whose item shipped and records whether it helped, proposing a revert when it got worse.
@@ -144,7 +144,7 @@ pub fn apply(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, proposals: &[Proposal]) -> 
 }
 
 /// Days a metric looks back: it is measured again only once that whole window lies after the change shipped, so
-/// the after value never overlaps the before (review S8).
+/// the after value never overlaps the before.
 fn window_days(metric: &str) -> i64 {
     if metric.starts_with("class:") { 14 } else { 7 }
 }

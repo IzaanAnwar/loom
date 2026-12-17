@@ -1,4 +1,4 @@
-//! CER-574: the rollup tables' SQL (`schema.sql` v22). `apply` adds one event in the write that appends it; `rebuild`
+//! The rollup tables' SQL (`schema.sql` v22). `apply` adds one event in the write that appends it; `rebuild`
 //! recomputes every table from the log; `dump` lists their rows so the two can be compared. The rules of what an event
 //! adds are `domain::rollup`'s.
 
@@ -55,12 +55,12 @@ fn scopes(e: &Event) -> Vec<(&'static str, String)> {
     out
 }
 
-/// Review PR #106 r1 D-S3: the newest event the rollups hold (`meta`), and a mark that some older event was appended
+/// The newest event the rollups hold (`meta`), and a mark that some older event was appended
 /// without them. A writer from before the rollups (v21) still running across the migration appends rows and keeps
 /// neither, whatever `user_version` says; `behind` sees it and the next open rebuilds.
 const WATERMARK: &str = "rollup.seq";
 const STALE: &str = "rollup.stale";
-/// Re-review PR #106 F-S3: the version of `domain::rollup::facts` the rows were computed with. Raise it whenever what
+/// The version of `domain::rollup::facts` the rows were computed with. Raise it whenever what
 /// an event adds changes, so rows an earlier build wrote (a desk file's name as a run's "doing") are recomputed.
 const RULES_KEY: &str = "rollup.rules";
 const RULES: &str = "2";
@@ -116,7 +116,7 @@ fn retire(c: &Connection, e: &Event) -> Result<()> {
     Ok(())
 }
 
-/// Review PR #106 r2 D-S3: whether cheap counts disagree with their sources, as an older binary that changed rows
+/// Whether cheap counts disagree with their sources, as an older binary that changed rows
 /// without an event leaves them: waiting messages counted against the undelivered ones in the log, and the events
 /// counted per day against the log's.
 pub fn drifted(c: &Connection) -> Result<bool> {
@@ -318,7 +318,7 @@ pub fn rebuild(c: &Connection, mut events: impl FnMut(i64) -> Result<Vec<Event>>
         c.prepare_cached("INSERT INTO inbox_count (session_id, to_agent, from_self, n) VALUES (?, ?, ?, ?)")?
             .execute(params![s, a, from_self, n])?;
     }
-    // Review PR #106 r2 D-S5: each comment as it stands, under its newest event (the row incremental upkeep keeps).
+    // Each comment as it stands, under its newest event (the row incremental upkeep keeps).
     let comments: Vec<(Option<i64>, String)> = c
         .prepare(
             "SELECT (SELECT max(e.seq) FROM event e WHERE e.work_id = m.work_id \

@@ -98,7 +98,7 @@ fn pr_in(full: &str, number: i64, title: &str, merged_at: &str) -> Pr {
     p
 }
 
-/// CER-784: the merged-PR filter matches the full slug, so a same-named repo of another owner never counts.
+/// The merged-PR filter matches the full slug, so a same-named repo of another owner never counts.
 #[test]
 fn status_counts_only_the_configured_owners_prs() {
     let mut cfg = Config::parse(TEST_CONFIG, "test").unwrap();
@@ -118,7 +118,7 @@ fn status_counts_only_the_configured_owners_prs() {
     assert_eq!(nums, [1, 2]);
 }
 
-/// CER-784: a revert counts against a release of `desktop` only in the configured owner's repo.
+/// A revert counts against a release of `desktop` only in the configured owner's repo.
 #[test]
 fn a_revert_counts_only_in_the_configured_owners_repo() {
     let mut cfg = Config::parse(TEST_CONFIG, "test").unwrap();

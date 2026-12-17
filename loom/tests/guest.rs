@@ -1,4 +1,4 @@
-//! CER-477: a guest joins the room by token and speaks as itself.
+//! A guest joins the room by token and speaks as itself.
 
 mod common;
 

@@ -44,9 +44,9 @@ pub struct Card {
 
 /// A shell command, or a loom event kind, as a person says it.
 pub fn plain(action: &str) -> String {
-    // Every line up to a heredoc: a heredoc's body and a quoted string are text, not steps (CER-316 review: a
+    // Every line up to a heredoc: a heredoc's body and a quoted string are text, not steps (a
     // commit message's "; the room" read as "ran the"), but a first line that only sets up (`cd x; export A=1`)
-    // is not the step either (CER-284: "running cd").
+    // is not the step either ("running cd").
     let line = without_quotes(action.split("<<").next().unwrap_or(action));
     let action = line.as_str();
     // A compound command reads as its last real step: `cd x && cargo test` is running the tests.
@@ -123,7 +123,7 @@ pub fn plain(action: &str) -> String {
         "for" | "while" | "until" | "if" | "do" | "done" | "then" | "fi" | "else" | "case" | "esac" => {
             "running a script".into()
         }
-        // CER-309: "running a command" said nothing; the program's name does.
+        // "running a command" said nothing; the program's name does.
         _ => match first
             .rsplit('/')
             .next()
@@ -236,7 +236,7 @@ const SIGNS_READ: usize = 400;
 /// What a card's Doing reads: the calls a member made, not loom's bookkeeping.
 const ACTION_KINDS: &[&str] = &[ty::TOOL_BASH, ty::FILE_CHANGED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED];
 
-/// Why a card names an item, strongest first (CER-284): a live subagent's `Work:` line, the worktree or branch its
+/// Why a card names an item, strongest first: a live subagent's `Work:` line, the worktree or branch its
 /// commands ran in, a PR it touched, then the items its messages, evidence and questions name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]

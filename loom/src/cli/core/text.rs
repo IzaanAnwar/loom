@@ -96,7 +96,7 @@ pub fn lines<T>(items: &[T], f: fn(&T) -> String, empty: &str) -> String {
 mod tests {
     use super::*;
 
-    /// CER-507: an agent's gate approval says why, or that it recorded no reason; the owner's needs neither.
+    /// An agent's gate approval says why, or that it recorded no reason; the owner's needs neither.
     #[test]
     fn an_agent_gate_approval_without_a_reason_says_so() {
         let d = |via: &str, context: Option<&str>| -> Decision {

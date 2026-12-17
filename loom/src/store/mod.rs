@@ -86,9 +86,9 @@ pub struct DecisionQuery {
     pub gate_for: Option<GateFor>,
     pub gates_only: bool,
     pub kinds: Vec<DecisionKind>,
-    /// Only decisions answered at or after this (CER-574: the recent answers, not every answer ever).
+    /// Only decisions answered at or after this (the recent answers, not every answer ever).
     pub answered_since: Option<Ts>,
-    /// CER-654: only decisions whose `unblocks` ends naming this PR url (as `ops::gate::pr_of` reads it); a
+    /// Only decisions whose `unblocks` ends naming this PR url (as `ops::gate::pr_of` reads it); a
     /// superset the caller still checks with `pr_of`.
     pub unblocks_pr: Option<String>,
 }
@@ -137,7 +137,7 @@ pub struct EventQuery {
     pub text: Option<String>,
     /// `data.reply_to` is one of these (an empty list doesn't filter).
     pub reply_to: Vec<String>,
-    /// CER-574: only room messages that open a thread (a request or a hand-over) or reply to one.
+    /// Only room messages that open a thread (a request or a hand-over) or reply to one.
     pub threaded: bool,
     /// Newest first, then `limit` (a tail); otherwise oldest first.
     pub newest_first: bool,
@@ -297,7 +297,7 @@ pub trait Reader {
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
     /// Each work item's newest event time.
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>>;
-    /// CER-572: each item's newest fact's seq (`truth::FACT_KINDS` less echoes), from the `work_activity` rollup.
+    /// Each item's newest fact's seq (`truth::FACT_KINDS` less echoes), from the `work_activity` rollup.
     fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>>;
     /// Each work item's newest act by an agent or a person (seq, time): no sync, import, usage, claim or
     /// derived state events.
@@ -315,7 +315,7 @@ pub trait Reader {
     /// When items reached stages: every row whose first or last time is at or after `since`, or every row.
     fn stage_facts(&self, since: Option<Ts>) -> Result<Vec<StageFact>>;
     /// The seqs of events whose words match `words` (every word, the last one as a prefix), newest first.
-    /// Final review F-N1: `work` narrows to one item's events inside the query, before `limit`.
+    /// `work` narrows to one item's events inside the query, before `limit`.
     fn search_events(&self, words: &str, kinds: &[String], work: Option<&str>, limit: usize) -> Result<Vec<i64>>;
     /// How long each run of `kind` that ended in `state` and started at or after `since` took, in seconds: the
     /// columns a typical duration needs, not whole runs.
@@ -364,7 +364,7 @@ pub trait Tx: Reader {
     /// Whether reads in this write leave out what the process's `Viewer` may not read; returns what it was. A write
     /// that derives state (a projection, a rebuild) turns it off, so derived state never depends on who wrote.
     fn set_filtered(&mut self, on: bool) -> bool;
-    /// A savepoint inside this write (CER-561): `rollback_to` undoes what was written since, keeping the savepoint
+    /// A savepoint inside this write: `rollback_to` undoes what was written since, keeping the savepoint
     /// open; `release_savepoint` ends it, keeping what was written.
     fn savepoint(&mut self, name: &str) -> Result<()>;
     fn rollback_to(&mut self, name: &str) -> Result<()>;
@@ -465,11 +465,11 @@ pub trait Tx: Reader {
     fn reset_projections(&mut self) -> Result<()>;
     /// One line per row: its key and every projection column, in key order. `rebuild` diffs it.
     fn projection_dump(&self) -> Result<Vec<String>>;
-    /// CER-574: recomputes every rollup from the log; returns the events read.
+    /// Recomputes every rollup from the log; returns the events read.
     fn rebuild_rollups(&mut self) -> Result<u64>;
     /// Every rollup row as one line, in key order: a rebuild must give the same lines.
     fn rollup_dump(&self) -> Result<Vec<String>>;
-    /// Review PR #106 r2 D-S3: compares cheap rollup counts with their sources and rebuilds when they drifted (an
+    /// Compares cheap rollup counts with their sources and rebuilds when they drifted (an
     /// older binary changed rows without an event). Returns whether it rebuilt.
     fn reconcile_rollups(&mut self) -> Result<bool>;
 }

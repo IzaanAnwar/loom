@@ -29,7 +29,7 @@ fn fragments(trunks: &[String]) -> String {
     )
 }
 
-/// Final review S1: the repo's default branch and each trunk's tip as GitHub has them, so the local clone's refs
+/// The repo's default branch and each trunk's tip as GitHub has them, so the local clone's refs
 /// are never taken on trust. A trunk name that isn't a plain branch name is left out of the query text.
 fn trunk_fragment(trunks: &[String]) -> String {
     let refs: Vec<String> = trunks

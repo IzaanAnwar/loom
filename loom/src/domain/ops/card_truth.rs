@@ -1,4 +1,4 @@
-//! What a board card says so it matches what happened (CER-645): how a finished item ended ("Done · in prod
+//! What a board card says so it matches what happened: how a finished item ended ("Done · in prod
 //! (REL-3)", "Done · accepted by hand by the owner: …", "In prod · awaiting verification"), which PR carried it or what
 //! it was done under, and its newest fact in words ("PR #117 opened") with when.
 
@@ -10,7 +10,7 @@ use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::Reader;
 
-/// Who moved an item by hand, as the board names them (review N5): the owner, a session by its name, loom.
+/// Who moved an item by hand, as the board names them: the owner, a session by its name, loom.
 fn who(r: &dyn Reader, c: &StageCause) -> Result<String> {
     if c.actor.starts_with("service:") {
         return Ok("loom".to_string());
@@ -51,7 +51,7 @@ pub fn finish(r: &dyn Reader, w: &Work) -> Result<Option<String>> {
     }))
 }
 
-/// What carried a finished item: its merged PRs (review N5: the last merged in each repo, newest first; numbers of
+/// What carried a finished item: its merged PRs (the last merged in each repo, newest first; numbers of
 /// two repos say nothing about which came last), else the parent it was done under, else its newest evidence.
 pub fn carried_by(r: &dyn Reader, w: &Work, prs: &[Pr]) -> Result<Option<String>> {
     if finish(r, w)?.is_none() {

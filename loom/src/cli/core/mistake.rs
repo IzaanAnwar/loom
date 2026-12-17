@@ -56,7 +56,7 @@ pub enum MistakeCmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// CER-487: drafts the owner's corrections opened (MD-n), the caller's session's or every one with --all.
+    /// Drafts the owner's corrections opened (MD-n), the caller's session's or every one with --all.
     Drafts {
         #[arg(long)]
         all: bool,

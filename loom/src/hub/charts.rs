@@ -1,4 +1,4 @@
-//! CER-640: the hub's Insights by week, from the facts laptops send: what reached QA verified and prod (per person,
+//! The hub's Insights by week, from the facts laptops send: what reached QA verified and prod (per person,
 //! alphabetical), how long from first build to each, what waits on people and how long agents waited, stability next
 //! to throughput, rework, and cost per card and per merged change before tokens per person. Never story points,
 //! velocity or lines of code; people are listed alphabetically, never ranked. Shapes match `HubInsights` in

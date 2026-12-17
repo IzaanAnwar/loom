@@ -1,4 +1,4 @@
-//! A request's life (CER-561): `open` until someone it reached accepts it, says it is running, or answers it
+//! A request's life: `open` until someone it reached accepts it, says it is running, or answers it
 //! (`done`); its asker can cancel it or send it to someone else instead (`cancelled`). Each step is a reply to the
 //! request (`detail.status`), so the thread, `room show` and the asker's hooks see it like any answer, and the
 //! reminders (`room::chase`) stop once it is accepted. A plain reply from anyone but the asker is `done`; the
@@ -197,7 +197,7 @@ fn follow_up(tx: &mut dyn Tx, ctx: &Ctx, orig: &Event, id: &str, text: String, d
         reply_to: Some(id.to_string()),
         work,
         detail: Some(detail),
-        // Review r2 (F-47): the owner's cancel or reroute is the asker's follow-up too: it goes to whoever got it.
+        // The owner's cancel or reroute is the asker's follow-up too: it goes to whoever got it.
         follow_up: true,
         ..Default::default()
     };
@@ -261,7 +261,7 @@ fn clipped(t: &str) -> String {
 
 /// Requests of the last week with their status, oldest first: (the request, its asker, its status).
 pub fn recent(r: &dyn Reader, now: Ts) -> Result<Vec<(Event, Option<Member>, Status)>> {
-    // CER-574: requests, hand-overs and replies only; the week's other messages say nothing about a request.
+    // Requests, hand-overs and replies only; the week's other messages say nothing about a request.
     let sent = r.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
         since: Some(now.minus(msg::WAITS_FOR)),

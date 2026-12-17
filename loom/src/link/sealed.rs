@@ -1,4 +1,4 @@
-//! CER-632: secrets and files between people, end to end (`domain::team::sealed`). A send is the owner's, from a
+//! Secrets and files between people, end to end (`domain::team::sealed`). A send is the owner's, from a
 //! terminal or the board: it seals one copy for each of the recipient's linked laptops that takes the kind and hands
 //! them to the hub. What arrives reaches the PERSON: the link pass lists it (label, sender, size; never a value) and
 //! tells the owner; only the owner opens it, once, and the hub deletes every copy as it hands one out. No agent is

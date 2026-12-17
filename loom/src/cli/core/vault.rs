@@ -1,4 +1,4 @@
-//! `loom secret` and `loom share` (CER-486): secrets go through the vault, files and reports through loom's own
+//! `loom secret` and `loom share`: secrets go through the vault, files and reports through loom's own
 //! durable store, never through a message's text or a scratchpad that a reboot clears.
 
 use std::path::PathBuf;
@@ -83,7 +83,7 @@ pub fn run(app: &mut App, cmd: SecretCmd) -> Result<Out> {
             Out::new(&json!({"name": name, "session": session}), format!("{session} may no longer use {name}"))
         }
         SecretCmd::List => {
-            // Never which sessions hold a grant: a session id is all it takes to claim one (CER-481 review B1).
+            // Never which sessions hold a grant: a session id is all it takes to claim one.
             let (list, me) = app.read(|r, ctx| Ok((vault::list(r)?, ctx.session_id.clone())))?;
             let rows: Vec<serde_json::Value> = list
                 .iter()

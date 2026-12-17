@@ -1,6 +1,6 @@
-//! Learning from corrections (CER-487). When the owner's prompt reads as a correction ("no, that's wrong") right
+//! Learning from corrections. When the owner's prompt reads as a correction ("no, that's wrong") right
 //! after a tool call, loom drafts a mistake that points at that call: the tool_use id and the phrase that matched,
-//! never the prompt or anyone's account of what went wrong (CER-152: a camera, not a diary). A draft is not a
+//! never the prompt or anyone's account of what went wrong (a camera, not a diary). A draft is not a
 //! mistake: the session confirms it (`loom mistake confirm MD-n`, recorded from the transcript as observed) or
 //! drops it.
 

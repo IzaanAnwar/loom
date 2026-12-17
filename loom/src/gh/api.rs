@@ -1,4 +1,4 @@
-//! CER-783: GitHub's REST and GraphQL APIs over HTTPS from loom itself, signed in with the token from
+//! GitHub's REST and GraphQL APIs over HTTPS from loom itself, signed in with the token from
 //! `loom github connect`. No `gh` or `curl` process, so the desktop app syncs on a machine without either.
 //! - Pages follow `Link: rel="next"`, and only on the API's own origin, so the token never goes anywhere else.
 //! - A rate limit waits out `Retry-After` or `X-RateLimit-Reset` when that ends before the call's deadline.
@@ -227,7 +227,7 @@ impl Api {
     }
 
     /// The items `keep` takes from every page, at most `limit`: a later page is asked for only while more are
-    /// needed, so one that fails after enough were read fails nothing (CER-783).
+    /// needed, so one that fails after enough were read fails nothing.
     fn pages_kept(&self, path: &str, deadline: Duration, limit: usize, keep: impl Fn(&Value) -> bool) -> Result<Vec<Value>, String> {
         let at = Instant::now() + deadline;
         let what = format!("GitHub GET {}", path.split('?').next().unwrap_or(path));

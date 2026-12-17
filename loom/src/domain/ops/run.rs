@@ -353,7 +353,7 @@ pub fn heartbeat(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// `heartbeat` from a tool call the agent itself made. CER-447: a subagent its parent resumed with SendMessage after
+/// `heartbeat` from a tool call the agent itself made. A subagent its parent resumed with SendMessage after
 /// it completed works again, and its run says so; a renewer thread outliving the agent never reopens it.
 ///
 /// A session reopened after its runtime exited resumes its subagents under a new process: see `retrack` for `named`
@@ -397,7 +397,7 @@ pub fn resumed(
     heartbeat(tx, ctx, &run.id)
 }
 
-/// CER-447: a parent's SendMessage that hands a subagent a new `Work: <PREFIX>-n` line moves its run to that item.
+/// A parent's SendMessage that hands a subagent a new `Work: <PREFIX>-n` line moves its run to that item.
 pub fn rebind_on_message(tx: &mut dyn Tx, ctx: &Ctx, agent: &str, message: &str) -> Result<Option<Run>> {
     let Some(work) = crate::domain::kind::work_ref(message, &ctx.cfg.work.prefix) else { return Ok(None) };
     let Some(run) = tx.run_by_agent(agent)? else { return Ok(None) };
@@ -473,7 +473,7 @@ fn dead_agent_process(r: &dyn Reader, run: &Run) -> Result<Option<u32>> {
 }
 
 /// Marks live runs as lost whose recorded process exited, or with no heartbeat for `runs.lost_after`. Session runs are
-/// exempt: an idle session sends no heartbeat. A run with a Bash call in flight (`runs.call_alive`, CER-308) is exempt
+/// exempt: an idle session sends no heartbeat. A run with a Bash call in flight (`runs.call_alive`) is exempt
 /// from the second.
 pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     let after = ctx.cfg.lost_after()?;
@@ -503,12 +503,12 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Run>> {
     super::queue::expire(tx, ctx)?;
     super::hold::sweep(tx, ctx)?;
     super::guest::sweep(tx, ctx)?;
-    // CER-586: alive but stuck, or looping on one failing command: said once to the run's session.
+    // Alive but stuck, or looping on one failing command: said once to the run's session.
     super::supervise::sweep(tx, ctx)?;
     Ok(lost)
 }
 
-/// CER-488: the runs that stopped unfinished and nobody resumed (lost, interrupted, failed, killed; not a session),
+/// The runs that stopped unfinished and nobody resumed (lost, interrupted, failed, killed; not a session),
 /// each with why it shouldn't resume when loom alone can tell: its item finished, or another live run is on it.
 pub fn resumable(r: &dyn Reader) -> Result<Vec<(Run, Option<String>)>> {
     let stopped = vec![ExecState::Lost, ExecState::Interrupted, ExecState::Failed, ExecState::Killed];
@@ -522,7 +522,7 @@ pub fn resumable(r: &dyn Reader) -> Result<Vec<(Run, Option<String>)>> {
         .into_iter()
         .filter(|run| run.resumed_by.is_none() && run.kind != RunKind::Session)
         .collect();
-    // Review S3: one run per item, the newest; the older ones say so.
+    // One run per item, the newest; the older ones say so.
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
     let mut out = Vec::new();
     for run in runs {

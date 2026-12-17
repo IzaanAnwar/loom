@@ -19,7 +19,7 @@ const TASK_LINES: usize = 2;
 /// Each decision's context as last worded (`ops::question::brief`), by id.
 pub type Briefs = std::collections::BTreeMap<String, crate::domain::ops::question::Brief>;
 
-/// One owner item, its context first (CER-306): what and where from, the situation, why it matters, the question,
+/// One owner item, its context first: what and where from, the situation, why it matters, the question,
 /// then each option with what it does.
 fn line(d: &Decision, briefs: &Briefs) -> String {
     let brief = briefs.get(&d.id);

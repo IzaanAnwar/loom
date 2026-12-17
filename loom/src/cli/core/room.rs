@@ -184,7 +184,7 @@ pub enum RoomCmd {
     /// of text withheld.
     Attach {
         file: std::path::PathBuf,
-        /// CER-632: a teammate (`person` or `person/session`): the file goes to their session as data, end-to-end
+        /// A teammate (`person` or `person/session`): the file goes to their session as data, end-to-end
         /// encrypted, on the next link pass of both laptops.
         #[arg(long, conflicts_with_all = ["work", "msg"])]
         to: Option<String>,
@@ -221,7 +221,7 @@ pub enum RoomCmd {
     /// Guests: room members that reach the board over HTTP with their own token (the owner's Desk session).
     #[command(subcommand)]
     Guest(GuestCmd),
-    /// The team room across laptops (CER-561): `room say|ask --to <teammate>[/<session>]` queues a team message;
+    /// The team room across laptops: `room say|ask --to <teammate>[/<session>]` queues a team message;
     /// these show what is held for the owner, release or drop it, ask a teammate's laptop for its status, and list
     /// what waits to leave.
     #[command(subcommand)]
@@ -250,7 +250,7 @@ pub struct SecretArgs {
     work: Option<String>,
 }
 
-/// `loom room secret` between people (CER-632): the person's, never an agent's.
+/// `loom room secret` between people: the person's, never an agent's.
 #[derive(Debug, Subcommand)]
 pub enum SecretCmd {
     /// Send a secret to a teammate, end-to-end encrypted to each of their linked laptops; the value comes on stdin.
@@ -266,7 +266,7 @@ pub enum SecretCmd {
     Show { id: String },
 }
 
-/// `loom room file` (CER-632).
+/// `loom room file`.
 #[derive(Debug, Subcommand)]
 pub enum FileCmd {
     /// Send a file (up to 10 MB) to a teammate, end-to-end encrypted to each of their linked laptops.
@@ -550,7 +550,7 @@ fn by(s: Option<&str>, now: Ts) -> Result<Option<Ts>> {
 }
 
 /// `room ask`'s text, whether it blocks, and for how long. `--wait 10m` gives the wait; a bare `--wait` before the
-/// text would take the text as its value, so a value that isn't a duration is the text (CER-308).
+/// text would take the text as its value, so a value that isn't a duration is the text.
 fn ask_wait(text: Option<String>, wait: Option<String>, timeout: &str) -> Result<(String, bool, Duration)> {
     let given = wait.as_deref().map(str::trim).filter(|w| !w.is_empty());
     let (text, wait_for) = match (text, given.map(|w| (w, parse_duration(w)))) {
@@ -1212,7 +1212,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
     }
 }
 
-/// Sessions quiet for over a day, one line each with what piled up, and the person who closes them (CER-507: they
+/// Sessions quiet for over a day, one line each with what piled up, and the person who closes them (they
 /// were only counted while 199 messages piled up unread).
 fn quiet_lines(owner: &str, quiet: &[(String, String, usize)]) -> Vec<String> {
     if quiet.is_empty() {
@@ -1244,7 +1244,7 @@ mod tests {
     }
     use std::time::Duration;
 
-    /// CER-308 (Sora 9): `room ask --wait 10m` waits ten minutes; a bare --wait still takes --timeout.
+    /// `room ask --wait 10m` waits ten minutes; a bare --wait still takes --timeout.
     #[test]
     fn wait_takes_a_duration_or_stands_alone() {
         let some = |s: &str| Some(s.to_string());

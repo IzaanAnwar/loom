@@ -1,4 +1,4 @@
-//! CER-574: one answer shared by the requests that ask for it at about the same moment. A page opens several reads that
+//! One answer shared by the requests that ask for it at about the same moment. A page opens several reads that
 //! each need the session cards (the board's who-works-on-what, the Room's cards); the first computes them, the others
 //! wait for it and take the same answer. The machine's processes and ports are probed at most every few seconds.
 

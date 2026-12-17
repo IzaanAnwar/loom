@@ -1,4 +1,4 @@
-//! CER-222: the reviewer eval sets, a reported run's scores as evidence, and review quality on the progress page.
+//! The reviewer eval sets, a reported run's scores as evidence, and review quality on the progress page.
 
 mod common;
 

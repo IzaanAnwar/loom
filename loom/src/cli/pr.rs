@@ -1,4 +1,4 @@
-//! WI-4: the synced PRs, read-only (`loom sync gh` fills them).
+//! The synced PRs, read-only (`loom sync gh` fills them).
 
 use clap::{Subcommand, ValueEnum};
 

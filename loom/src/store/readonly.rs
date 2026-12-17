@@ -40,7 +40,7 @@ const SCHEMA_PRAGMAS: &[&str] =
 /// Tables an agent's query may not read: they hold room text whose desk filter lives in loom, not in SQL. `event`
 /// is read only through the filtered view of the same name.
 const RAW_TABLES: &[&str] = &["event", "mailbox", "feed", "inbox_count", "run_activity"];
-/// Review PR #106 r1 D-S1: and every table derived from them under their name: `event_fts` and its FTS5 shadow
+/// And every table derived from them under their name: `event_fts` and its FTS5 shadow
 /// tables (`event_fts_data` holds each word), `event_archive`, the search index. A new table that copies message
 /// text must be named so too (tests/room.rs `r1_d_s1_…` searches every column of every table).
 const RAW_PREFIXES: &[&str] = &["event_", "mailbox_", "feed_", "search_"];
@@ -53,7 +53,7 @@ fn raw(table: &str) -> bool {
 /// `store::Viewer` computes them: other sessions' desks, held team envelopes), and SQLite's authorizer refuses any
 /// read of the raw tables that hold room text.
 /// What an agent's process may not read, as judged at one moment: the events it may not read among those that
-/// existed then (`seqs`), and the newest event that existed then (`upto`). Review r4 (F-80): an event committed after
+/// existed then (`seqs`), and the newest event that existed then (`upto`). An event committed after
 /// the judgment has not been judged, so the agent's copy leaves out everything after `upto` too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hidden {
@@ -93,9 +93,9 @@ pub fn query_as_agent(path: &Path, sql: &str, hidden: &Hidden, limit: usize) -> 
             ins.execute([s]).map_err(internal)?;
         }
     }
-    // CER-561 review r3 (F-79): the rows an agent may read are copied into a temp table before its SQL runs, so
+    // The rows an agent may read are copied into a temp table before its SQL runs, so
     // the authorizer below can deny every read of the raw table with no exception a caller could name its way into.
-    // Review r4 (F-80): only events the judgment saw (`upto`), less those it hid.
+    // Only events the judgment saw (`upto`), less those it hid.
     conn.execute_batch(&format!(
         "CREATE TEMP TABLE event AS SELECT * FROM main.event WHERE seq <= {} AND seq NOT IN (SELECT seq FROM \
          temp.desk_hidden)",

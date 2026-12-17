@@ -129,7 +129,7 @@ fn card(
     let repos: BTreeSet<String> = family.iter().filter_map(|x| x.repo.as_deref()).map(repo_key).collect();
     let releases: BTreeSet<String> = family.iter().filter_map(|x| x.released_in.clone()).collect();
 
-    // Product and area words only (CER-507): never the tool's name, the board or the item's id.
+    // Product and area words only: never the tool's name, the board or the item's id.
     let mut labels: Vec<String> =
         jira.labels.iter().filter(|l| !l.eq_ignore_ascii_case(super::TOOL_LABEL)).cloned().collect();
     labels.extend(repos.iter().filter_map(|r| as_label(r)));
@@ -360,7 +360,7 @@ fn and_list(items: &[String]) -> String {
     }
 }
 
-/// Where the work is, in a manager's words (CER-503), as every surface says it (`standing::headline`); the counts
+/// Where the work is, in a manager's words, as every surface says it (`standing::headline`); the counts
 /// follow on the Progress line, never twice.
 fn where_it_is(w: &Work, parts: Option<&Parts>) -> String {
     crate::domain::ops::standing::headline(w.stage, w.stage_since.filter(|_| w.stage == Stage::InProd), parts)

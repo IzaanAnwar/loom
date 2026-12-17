@@ -1,4 +1,4 @@
-//! The board token: the board acts as the owner, so it lives only where the system guards it (CER-647): the
+//! The board token: the board acts as the owner, so it lives only where the system guards it: the
 //! system's credential store (`system_store`), item service "loom", account = the database path.
 //!
 //! Never a readable file: without a usable store the board refuses to start and says how to fix it. An old token
@@ -115,7 +115,7 @@ fn file_store(secret: &Secret) -> Result<String> {
     Ok(token)
 }
 
-/// CER-783: another secret loom keeps in the system's store under its own account (`github:<host>` for a GitHub
+/// Another secret loom keeps in the system's store under its own account (`github:<host>` for a GitHub
 /// sign-in). Never a file: without a usable store, `put` is refused.
 pub mod secret {
     use crate::error::{Error, Result};
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(inherited(), None);
     }
 
-    /// CER-647: a real database never gets a token file, whatever `LOOM_TOKEN_STORE` says.
+    /// A real database never gets a token file, whatever `LOOM_TOKEN_STORE` says.
     #[test]
     fn a_real_database_never_gets_a_token_file() {
         let dir = std::env::temp_dir().join(format!("loom-token-real-{}", std::process::id()));

@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(about("t", ctx)[3], "Only weekdays count.", "the context section wins over prose");
     }
 
-    /// CER-511 H: an item written as free prose: its first plain paragraph is the why, its "Done when:" line the
+    /// An item written as free prose: its first plain paragraph is the why, its "Done when:" line the
     /// done-when; decisions, references and research links stay out.
     #[test]
     fn free_prose_gives_its_why_and_done_when() {

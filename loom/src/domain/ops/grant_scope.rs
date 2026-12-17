@@ -1,6 +1,6 @@
-//! CER-588: scoped grants. The owner says who may act on an answer (`loom decide scope D-n --who Nami --may
+//! Scoped grants. The owner says who may act on an answer (`loom decide scope D-n --who Nami --may
 //! "read-only kubectl on QA"`), so another session can check a relayed "the owner said go" instead of trusting it.
-//! Review PR #106 r5: a scoped answer carries only to the very request the owner answered (its header and question,
+//! A scoped answer carries only to the very request the owner answered (its header and question,
 //! ends trimmed), for the sessions the scope names; anything else, one character more included, is refused and
 //! becomes the owner's question. `--may` is the owner's note of what it allows, shown in refusals. And loom proposes
 //! standing rules from approvals the owner always gives.
@@ -41,7 +41,7 @@ pub struct Scope {
     pub pr_review: Option<ReviewGrant>,
 }
 
-/// Review PR #106 r5, re-review A-S4: a request as compared: only its ends trimmed. Case, punctuation and inner
+/// A request as compared: only its ends trimmed. Case, punctuation and inner
 /// spaces stay, since any of them can name another target (`report` and `report*`, `K` and `K`).
 fn normalise(text: &str) -> String {
     text.trim().to_string()
@@ -116,7 +116,7 @@ pub fn covers(scope: &Scope, session_names: &[String], request: &str) -> bool {
     who_ok && scope.request == request
 }
 
-/// Review PR #106 r1 A-S3: the refusal when `source`'s owner answer would travel to a question (`text`, asked by
+/// The refusal when `source`'s owner answer would travel to a question (`text`, asked by
 /// `session`) its scope doesn't cover: copied to a twin, taken by a pop-up as a re-ask, or relayed. None when the
 /// source has no scope or the scope covers it.
 pub fn transfer_refusal(
@@ -171,7 +171,7 @@ pub struct Proposal {
     pub decisions: Vec<String>,
 }
 
-/// CER-588: kinds of approval the owner gave at least `min` times and never refused: the first three words of what
+/// Kinds of approval the owner gave at least `min` times and never refused: the first three words of what
 /// was asked, as a rule's `when` words could hold them.
 pub fn proposals(r: &dyn Reader, min: usize) -> Result<Vec<Proposal>> {
     let answered = r.decisions(&DecisionQuery {

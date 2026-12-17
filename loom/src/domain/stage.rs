@@ -1,4 +1,4 @@
-//! Where an item really is (CER-196), derived from what happened to it: runs and git activity, PRs, QA deploys,
+//! Where an item really is, derived from what happened to it: runs and git activity, PRs, QA deploys,
 //! QA verification, prod releases and installs. Pure: `project` gathers the facts as of each event and folds
 //! them through `step`, so a replay lands where the live projection did.
 
@@ -20,7 +20,7 @@ pub struct PrFact {
     /// ranges listed PRs, the PR merged before the release was recorded.
     pub released: bool,
     /// A release that carries it passed its prod checks: it is past QA, so it never waits on a QA deploy nor holds
-    /// the item's QA verification back (CER-742: a prod-only change in a repo that has a QA environment).
+    /// the item's QA verification back (a prod-only change in a repo that has a QA environment).
     pub prod_checked: bool,
     /// It is a `Revert "…"` PR, or a merged revert names it.
     pub revert: bool,
@@ -55,7 +55,7 @@ pub struct Facts {
 pub struct Settled {
     pub stage: Stage,
     pub unverified: bool,
-    /// D-642: the release that took it to prod passed its prod checks, so it is done even without QA proof.
+    /// The release that took it to prod passed its prod checks, so it is done even without QA proof.
     pub checked: bool,
 }
 
@@ -64,7 +64,7 @@ pub fn settle(f: &Facts) -> Settled {
     if f.children.is_empty() {
         return own;
     }
-    // CER-645: a parent's own "building" from a past run or a push, with no PR of its own, is its children being
+    // A parent's own "building" from a past run or a push, with no PR of its own, is its children being
     // built: it never holds the parent below them (CER-636 read Building while all its children were in PR). A failed
     // QA check or a run live on the parent itself is its own building, and still holds it.
     let qa_failed = f.qa.last().is_some_and(|(_, ok)| !ok);
@@ -173,7 +173,7 @@ pub enum Step {
     Reopened,
     /// A run started or git activity: planned work is being built.
     Activity,
-    /// CER-493: the truth check found the stored stage behind what the facts say now (a missed edge, a re-parent).
+    /// The truth check found the stored stage behind what the facts say now (a missed edge, a re-parent).
     Check,
     Fact,
 }
@@ -229,7 +229,7 @@ mod tests {
     use super::*;
     use Stage::*;
 
-    /// CER-645 (CER-636): a parent built only through its children reads as far as they are, not "Building".
+    /// A parent built only through its children reads as far as they are, not "Building".
     #[test]
     fn a_parents_own_run_never_holds_it_below_its_children() {
         let f = Facts { activity: true, children: vec![InPr, InPr, InPr], ..Default::default() };
@@ -242,7 +242,7 @@ mod tests {
         assert_eq!(settle(&own_pr).stage, InPr, "a PR of its own still counts");
     }
 
-    /// Review S4: the parent's own building holds it when a run is live on the parent itself or its QA failed.
+    /// The parent's own building holds it when a run is live on the parent itself or its QA failed.
     #[test]
     fn a_parents_live_run_or_failed_qa_still_holds_it_at_building() {
         let live = Facts { activity: true, live_run: true, children: vec![InPr, InPr], ..Default::default() };
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(stage(&f), Merged);
     }
 
-    /// CER-506: the release that carries a PR ships it, whichever order loom saw the merge and the release in; a
+    /// The release that carries a PR ships it, whichever order loom saw the merge and the release in; a
     /// merge no release carries waits.
     #[test]
     fn a_release_ships_the_prs_it_carries_whatever_order_loom_saw_them() {
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(stage(&f), QaVerified);
     }
 
-    /// CER-742: one PR of a multi-repo item is a prod-only change in a repo that has QA, so it never reaches QA; once
+    /// One PR of a multi-repo item is a prod-only change in a repo that has QA, so it never reaches QA; once
     /// its release passed its prod checks it no longer holds the item: the other PR's QA deploy and verification do.
     #[test]
     fn a_prod_checked_merge_does_not_hold_qa_back() {

@@ -28,7 +28,7 @@ pub enum WorkCmd {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
-    /// CER-583: the facts behind an item's stage: the event that set it, its PRs, evidence and release, and which of
+    /// The facts behind an item's stage: the event that set it, its PRs, evidence and release, and which of
     /// them are not its own (another item's PR, a deploy of none of its commits).
     Why { id: String },
     Show {
@@ -39,7 +39,7 @@ pub enum WorkCmd {
         /// The whole thread as JSON Lines, oldest first.
         #[arg(long)]
         thread: bool,
-        /// CER-493: everything the item's page shows: also its commits across repos and who made them, files and
+        /// Everything the item's page shows: also its commits across repos and who made them, files and
         /// areas, overlaps, mistakes, room thread, Jira card and freshness (`{detail, facts}` with --json).
         #[arg(long, conflicts_with_all = ["brief", "thread"])]
         full: bool,
@@ -135,13 +135,13 @@ pub enum WorkCmd {
         #[arg(long)]
         rank: Option<f64>,
     },
-    /// CER-480: what goes to Jira. Items with children go on their own; `mark` sends a single item, `link` makes
+    /// What goes to Jira. Items with children go on their own; `mark` sends a single item, `link` makes
     /// an item an issue someone already made (owner only).
     Jira {
         #[command(subcommand)]
         cmd: JiraCmd,
     },
-    /// CER-632: this item waits on a teammate's item (a team outcome TEAM-n, or person:ID for a teammate's item
+    /// This item waits on a teammate's item (a team outcome TEAM-n, or person:ID for a teammate's item
     /// under one); the session holding it is told when that merges (or, --until shipped, reaches prod). Lists the
     /// item's waits without --on.
     After {
@@ -192,7 +192,7 @@ pub enum WorkCmd {
         /// Refused while the plan has blocking findings (`--check`).
         #[arg(long, conflicts_with = "apply")]
         propose: bool,
-        /// CER-489: the plan's report without proposing it: owners proposed for unassigned items, the P50/P85
+        /// The plan's report without proposing it: owners proposed for unassigned items, the P50/P85
         /// forecast and critical path, and the findings (BLOCK ones keep --propose from the owner).
         #[arg(long, conflicts_with_all = ["propose", "apply", "suggest"])]
         check: bool,
@@ -341,7 +341,7 @@ pub struct CommentArgs {
     /// Markdown file ("-" reads stdin).
     #[arg(short = 'f', long, visible_alias = "body-file")]
     pub file: Option<PathBuf>,
-    /// CER-584: `--body` too, as `gh` spells it.
+    /// `--body` too, as `gh` spells it.
     #[arg(short = 'm', long, visible_alias = "body")]
     pub message: Option<String>,
     /// Also post it to the item's linked issue or PR; `loom serve` does that in the background.
@@ -771,7 +771,7 @@ fn one(
     Out::new(&w, text::work_line(&w))
 }
 
-/// A list flag as an edit takes it: not given leaves the list, `--flag ""` clears it (CER-743), else the values given.
+/// A list flag as an edit takes it: not given leaves the list, `--flag ""` clears it, else the values given.
 fn some_if_given(v: Vec<String>) -> Option<Vec<String>> {
     (!v.is_empty()).then(|| v.into_iter().filter(|x| !x.trim().is_empty()).collect())
 }
@@ -780,7 +780,7 @@ fn some_if_given(v: Vec<String>) -> Option<Vec<String>> {
 const SETTLED_SHOWN: usize = 3;
 
 /// Runs that need someone (live, queued, lost or interrupted) one line each; the finished ones one line in all
-/// (CER-503: CER-426 printed 41 run ids before anything useful). `--full` lists every run and decision.
+/// (CER-426 printed 41 run ids before anything useful). `--full` lists every run and decision.
 fn runs_text(d: &WorkDetail, full: bool) -> Vec<String> {
     let mut all: Vec<&Run> = Vec::new();
     fn walk<'a>(nodes: &'a [RunNode], out: &mut Vec<&'a Run>) {

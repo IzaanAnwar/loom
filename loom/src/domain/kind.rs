@@ -1,4 +1,4 @@
-//! What an Agent prompt says about its run (CER-200): the item on its `Work:` line, its headline (the first line that
+//! What an Agent prompt says about its run: the item on its `Work:` line, its headline (the first line that
 //! says what to do), and its kind. Only builders count against the builder limit, so the kind has to come from the
 //! brief, not from the subagent type alone: a general-purpose agent reviews as often as it builds.
 
@@ -59,7 +59,7 @@ fn from_words(line: &str) -> Option<RunKind> {
     words.iter().find_map(|w| WORDS.iter().find(|(_, stems)| stems.iter().any(|s| stem_matches(w, s))).map(|(k, _)| *k))
 }
 
-/// The kind the first lines of a brief state: a `Kind:` line, or "review only" (CER-308: a review brief that says
+/// The kind the first lines of a brief state: a `Kind:` line, or "review only" (a review brief that says
 /// so is not a builder's).
 fn stated(text: &str) -> Option<RunKind> {
     let first: Vec<String> = text.lines().map(bare).filter(|l| !l.is_empty()).take(KIND_LINES).collect();
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(k(deep, None), RunKind::Builder, "a Kind line past the first lines is task text");
     }
 
-    /// CER-308 (Yoru 6): a review brief that says review-only, or whose brief file says `Kind: reviewer`, is no
+    /// A review brief that says review-only, or whose brief file says `Kind: reviewer`, is no
     /// builder.
     #[test]
     fn a_review_only_brief_or_brief_file_is_a_reviewer() {

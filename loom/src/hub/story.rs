@@ -1,4 +1,4 @@
-//! CER-646: a card's full story on the hub: its labels and size, the comments people leave on it, the links between
+//! A card's full story on the hub: its labels and size, the comments people leave on it, the links between
 //! cards (blocks, blocked by, relates to) shown on both, and a history of everything that happened to it, from the
 //! hub's own record and from the facts laptops send (stages, PRs, reviews, CI on a PR head, prod releases).
 
@@ -154,7 +154,7 @@ impl Story {
     }
 }
 
-/// CER-646: `GET /hub/api/outcomes/{id}/story`: the card, its whole history (newest first) and its comments (oldest
+/// `GET /hub/api/outcomes/{id}/story`: the card, its whole history (newest first) and its comments (oldest
 /// first), which the panel reads when it opens; the board carries only a short history and a comment count.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CardStory {

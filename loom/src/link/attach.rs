@@ -1,4 +1,4 @@
-//! CER-632: non-secret attachments (logs, screenshots, diffs) from a session to a teammate's session, as data. The
+//! Non-secret attachments (logs, screenshots, diffs) from a session to a teammate's session, as data. The
 //! file passes loom's artefact rules first (text or an image, at most 10 MB, credential-looking lines withheld) and
 //! is sealed end to end like a file (`domain::team::sealed`), only to the teammate's pinned laptops (`pins`), the
 //! target session inside the box. The receiving laptop takes it on its next link pass, checks the sender's key

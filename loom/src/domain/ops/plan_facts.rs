@@ -1,4 +1,4 @@
-//! The facts a plan is checked and forecast against (CER-489), read from loom: who the people are, the parent's
+//! The facts a plan is checked and forecast against, read from loom: who the people are, the parent's
 //! children, the work already running that a plan must not collide with (teammates' open PRs and their Jira
 //! issues), what each person shipped where (decayed), what each carries now, and the builder slots. A PR counts as a
 //! person's own work only when no loom run did it: the owner's login also carries agents' PRs.
@@ -18,7 +18,7 @@ const HALF_LIFE_DAYS: f64 = 30.0;
 /// An open PR with no activity for this long is parked, not queued work.
 const QUEUED_WITHIN_DAYS: i64 = 14;
 
-/// An open PR that is someone's queued work (CER-507: 14 of 17 counted PRs linked no item, some open since June):
+/// An open PR that is someone's queued work (14 of 17 counted PRs linked no item, some open since June):
 /// not a draft, touched in the last two weeks, and linking an item still open and not yet verified or shipped.
 fn queued_work(r: &dyn Reader, p: &Pr, now: Ts) -> Result<bool> {
     let touched = p.detail.updated_at.or(p.opened_at).unwrap_or(p.synced_at);
@@ -58,7 +58,7 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
         let Some(person) = super::people::pr_author(cfg, &p) else { continue };
         let by_agent = p.work_id.iter().chain(&p.also_work).any(|w| agent_items.contains(w));
         let open = matches!(p.state, PrState::Open | PrState::Draft);
-        // Review B5: a PR for one of the plan's own items is the plan being built, not a collision with it.
+        // A PR for one of the plan's own items is the plan being built, not a collision with it.
         let the_plans_own = p.work_id.iter().chain(&p.also_work).any(|w| children.contains(w) || w == parent);
         if open && queued_work(r, &p, now)? {
             *load.entry(person.clone()).or_default() += 1.0;

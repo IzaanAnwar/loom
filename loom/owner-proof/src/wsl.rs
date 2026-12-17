@@ -30,7 +30,7 @@ pub fn plain(reason: &str) -> String {
     reason.chars().filter(|c| c.is_ascii_alphanumeric() || " .,:-".contains(*c)).collect()
 }
 
-/// The `WSL_INTEROP` value passed on to Windows PowerShell (CER-658): only WSL's own socket,
+/// The `WSL_INTEROP` value passed on to Windows PowerShell: only WSL's own socket,
 /// `/run/WSL/<digits>_interop`, and only while root owns it (`owner` gives a socket's owner), so the caller's
 /// environment can't point the call at a socket of its own.
 pub fn interop(value: Option<&str>, owner: impl Fn(&std::path::Path) -> Option<u32>) -> Option<String> {
@@ -47,7 +47,7 @@ pub fn root_socket(path: &std::path::Path) -> Option<u32> {
     std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_socket()).map(|m| m.uid())
 }
 
-/// Whether Windows Hello under WSL shows `reason` as given: only when nothing in it is cut (CER-745 review S3).
+/// Whether Windows Hello under WSL shows `reason` as given: only when nothing in it is cut.
 pub fn shows(reason: &str) -> bool {
     plain(reason) == reason
 }
@@ -122,7 +122,7 @@ mod tests {
         assert!(shows("confirm an owner action in loom"));
     }
 
-    /// CER-658: only WSL's own interop socket, owned by root, is passed on.
+    /// Only WSL's own interop socket, owned by root, is passed on.
     #[test]
     fn only_wsls_root_owned_interop_socket_is_passed_on() {
         let root = |_: &std::path::Path| Some(0);

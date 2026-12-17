@@ -74,7 +74,7 @@ pub struct CoordArgs {
 pub enum CoordCmd {
     /// Withdraw a builder start this session queued (its run id, from `loom coord`).
     Drop { run: String },
-    /// CER-584: settle an overlap notice between two branches (who lands first is agreed); it is not noticed again.
+    /// Settle an overlap notice between two branches (who lands first is agreed); it is not noticed again.
     Ack {
         repo: String,
         a: String,

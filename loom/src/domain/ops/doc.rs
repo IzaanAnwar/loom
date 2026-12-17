@@ -1,4 +1,4 @@
-//! CER-351: the documents agents opened for the owner in the board's reader, newest first.
+//! The documents agents opened for the owner in the board's reader, newest first.
 
 use serde::Serialize;
 use serde_json::json;

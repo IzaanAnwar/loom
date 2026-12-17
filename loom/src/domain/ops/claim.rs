@@ -117,7 +117,7 @@ pub fn release(tx: &mut dyn Tx, ctx: &Ctx, kind: ClaimKind, target: &str) -> Res
 }
 
 /// What a session name may be: 1 to 60 letters, digits, spaces, '-', '_' and '.', with no space at either end. A
-/// name lands in prompts and in other sessions' context: one line of plain characters (CER-311). The team room's
+/// name lands in prompts and in other sessions' context: one line of plain characters. The team room's
 /// addresses take exactly these names (`team::Address::parse`).
 pub fn check_session_name(name: &str) -> Result<()> {
     if name.is_empty() || name.chars().count() > 60 || name.trim() != name {
@@ -235,9 +235,9 @@ fn retire(tx: &mut dyn Tx, ctx: &Ctx, kind: ClaimKind, target: &str, why: &str, 
     Ok(true)
 }
 
-/// CER-561: a teammate on another laptop accepted this laptop's hand-over: the claims it covered leave the session
+/// A teammate on another laptop accepted this laptop's hand-over: the claims it covered leave the session
 /// that sent it, nobody's or a session no longer live (the receiver's laptop took them on accept). Another live
-/// session's claim stays, as `transfer` keeps it (review r1, F-46).
+/// session's claim stays, as `transfer` keeps it.
 pub fn hand_away(
     tx: &mut dyn Tx,
     ctx: &Ctx,

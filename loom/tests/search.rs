@@ -323,7 +323,7 @@ fn credentials_never_reach_the_index() {
     assert!(!preview.text.contains("Fake9"));
 }
 
-/// Review round 2: whatever `[search] docs` names, the files beside the database (the board's token) and files
+/// Whatever `[search] docs` names, the files beside the database (the board's token) and files
 /// that aren't text are never indexed.
 #[test]
 fn search_never_reads_beside_the_database_and_only_text_docs() {
@@ -570,7 +570,7 @@ fn board_searches_are_logged_for_insights_and_rephrasing_counts() {
     assert_eq!(db.clear_log().unwrap(), 2);
 }
 
-// CER-316 review r3 S7: an agent's `loom search` never carries room messages (a desk thread is private, and the
+// An agent's `loom search` never carries room messages (a desk thread is private, and the
 // index can't tell whose it is); they are `loom room search`'s, which judges each one. The owner's search has them.
 #[test]
 fn an_agent_search_never_returns_room_messages() {
@@ -598,7 +598,7 @@ fn an_agent_search_never_returns_room_messages() {
     }
 }
 
-// CER-316 review r4 S11: `loom search related` keeps an agent's reader scope: no room messages.
+// `loom search related` keeps an agent's reader scope: no room messages.
 #[test]
 fn related_rows_follow_the_readers_scope() {
     use loom::search::related;
@@ -623,7 +623,7 @@ fn related_rows_follow_the_readers_scope() {
     assert!(!agent.contains(&loom::search::model::Kind::Message), "an agent's has none: {agent:?}");
 }
 
-/// CER-655: an id however the owner types it (`d1`, `D1`, `D 1`, `d-1`, `1`) opens that decision first; a bare
+/// An id however the owner types it (`d1`, `D1`, `D 1`, `d-1`, `1`) opens that decision first; a bare
 /// number with no such decision opens the item.
 #[test]
 fn ids_are_found_however_they_are_typed() {
@@ -639,7 +639,7 @@ fn ids_are_found_however_they_are_typed() {
     assert_eq!(ask(&fx, "cer3").top.map(|t| t.id), Some("work:CER-3".to_string()));
 }
 
-/// CER-661: a bare number is also a word. With no decision or item of that number, `404` finds the text holding it;
+/// A bare number is also a word. With no decision or item of that number, `404` finds the text holding it;
 /// when one exists it opens first, and the text holding the number follows.
 #[test]
 fn a_bare_number_also_finds_the_text_holding_it() {
@@ -665,7 +665,7 @@ fn a_bare_number_also_finds_the_text_holding_it() {
     assert!(at.is_some_and(|i| i > 0), "the text holding 3 follows the item: {:?}", ids(&r));
 }
 
-/// CER-661: a transcript is found by its exact file name: case counts, `_` and `%` are no wildcards, and a shorter
+/// A transcript is found by its exact file name: case counts, `_` and `%` are no wildcards, and a shorter
 /// id never answers for a longer one; a Windows path's backslash counts as the separator.
 #[test]
 fn a_transcript_is_found_by_its_exact_name() {
@@ -693,7 +693,7 @@ fn a_transcript_is_found_by_its_exact_name() {
     assert_eq!(db.source_ending("lone.jsonl").unwrap(), want("/p/other\\lone.jsonl"));
 }
 
-/// CER-655: searching what the owner typed ("what is status") puts every message of theirs holding it first,
+/// Searching what the owner typed ("what is status") puts every message of theirs holding it first,
 /// newest first, each with the agent's reply after it and a link to that moment of the conversation.
 #[test]
 fn the_owners_own_messages_come_first_newest_first_with_the_reply() {

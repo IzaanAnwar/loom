@@ -1,4 +1,4 @@
-//! CER-314: a repo's rules stay in force for the whole session, cheaply. What the hooks put back in an agent's
+//! A repo's rules stay in force for the whole session, cheaply. What the hooks put back in an agent's
 //! context (after a compaction, on its first edit in a repo, every `rules.reinject_every` tool calls) and the advice
 //! before an edit or a commit: only the lines that apply, never whole files, cut to `rules.reinject_chars`.
 //!

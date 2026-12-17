@@ -89,7 +89,7 @@ pub struct Counts {
     pub released: u32,
 }
 
-/// Every item's stage changes, read as four columns (CER-574) instead of whole events: the same `Changes` as
+/// Every item's stage changes, read as four columns instead of whole events: the same `Changes` as
 /// `stage_changes` over the events.
 pub fn read_changes(r: &dyn Reader) -> Result<Changes> {
     changes_of(r.stage_changes(None)?)

@@ -1,4 +1,4 @@
-//! Reservations (CER-200): shared numbers handed out once. On 2026-11-06 two PRs in two sessions took migration
+//! Reservations: shared numbers handed out once. On 2026-11-06 two PRs in two sessions took migration
 //! 00179 and nothing warned until the council compared them after the fact; dev-server ports went by chat.
 //! `loom reserve migration <repo>` returns the next number above everything on release, main, every open PR, the
 //! PRs merged since the clone last fetched, and every live reservation, and holds it for the caller's branch until that branch's PR merges or closes.

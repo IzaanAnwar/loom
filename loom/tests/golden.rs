@@ -293,7 +293,7 @@ fn awaiting_owner_pr(env: &Env, n: i64, author: &str) -> Pr {
     }
 }
 
-/// Persona audit 2026-11-07: `loom next` held every agent on "owner reviews 11/6", counting the agents' own
+/// `loom next` held every agent on "owner reviews 11/6", counting the agents' own
 /// PRs (they write as the owner), which Home leaves out; their review is owed through their gates.
 #[test]
 fn owner_review_load_counts_only_what_the_owner_owes() {
@@ -323,7 +323,7 @@ fn owner_review_load_counts_only_what_the_owner_owes() {
     let cap = env.db.read(|r| ops::capacity::compute(r, &human().resolve(r, &env.cfg, now, Source::Cli)?)).unwrap();
     assert_eq!(cap.limits.iter().find(|l| l.name == "review.owner").unwrap().load, 1);
 
-    // CER-308 (Yuki 3): a ready gate on a PR that merged since waits on nobody.
+    // A ready gate on a PR that merged since waits on nobody.
     let mut merged = awaiting_owner_pr(&env, 8, &me);
     merged.state = PrState::Merged;
     env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
@@ -784,7 +784,7 @@ fn the_board_shows_done_for_the_last_fourteen_days_by_default() {
     assert_eq!(done(Some(T0.parse().unwrap()), &mut env), vec![old, recent]);
 }
 
-/// D-724: an item with no real owner stays unassigned: `work new --unassigned` and `--accountable ""` store none,
+/// An item with no real owner stays unassigned: `work new --unassigned` and `--accountable ""` store none,
 /// the edit is an event that a rebuild keeps, and its Jira card has no assignee though the owner has an account.
 #[test]
 fn an_unassigned_item_stays_unassigned_through_a_rebuild_and_in_jira() {
@@ -976,7 +976,7 @@ fn a_tag_is_recorded_once_and_a_duplicate_release_merges_into_its_holder() {
     let listed: Vec<String> = env.db.read(|r| r.releases()).unwrap().into_iter().map(|r| r.id).collect();
     assert_eq!(listed, vec!["REL-1"]);
 
-    // CER-308: a recorded tag beside a new one is re-recorded into its release; the new tag gets its own.
+    // A recorded tag beside a new one is re-recorded into its release; the new tag gets its own.
     let d = env.work("Delta");
     let (dom, dom_r) = shipped("domains", "v27", &[]);
     let (cm, cm_r) = shipped("cm", "v9", &[&branch(&d)]);
@@ -1026,7 +1026,7 @@ fn a_release_ships_every_item_its_prs_link() {
         detail: PrDetail::default(),
     };
     env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
-    // CER-506: a rebase merge names no PR in its subject; its merge commit in the range carries it.
+    // A rebase merge names no PR in its subject; its merge commit in the range carries it.
     let c = env.work("Gamma");
     let rebased_url = format!("https://github.com/{}/repo-landing/pull/121", env.cfg.gh.owner);
     let rebased = Pr {

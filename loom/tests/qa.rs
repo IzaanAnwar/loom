@@ -1,4 +1,4 @@
-//! CER-232: a PR borrows the shared QA slot for its pre-merge E2E and gives it back; its result is evidence.
+//! A PR borrows the shared QA slot for its pre-merge E2E and gives it back; its result is evidence.
 
 mod common;
 

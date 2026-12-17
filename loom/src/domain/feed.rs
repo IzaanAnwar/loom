@@ -474,7 +474,7 @@ fn room(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<()> {
     let d = &ev.data;
     let (verb, text) = match ev.kind.as_str() {
         // A desk message (the owner's and one session's, or unresolved) is no feed line: `loom feed` shows every
-        // session the feed (CER-316 r4 audit).
+        // session the feed.
         ty::MSG_SENT if crate::domain::ops::desk::classify(&*tx, cfg, ev, &mut Default::default())?.is_some() => {
             return Ok(());
         }

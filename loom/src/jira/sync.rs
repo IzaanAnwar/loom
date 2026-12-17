@@ -2,7 +2,7 @@
 //! runs: `plan` reads the cards and the id map, `fetch` asks Jira (no database), `decide` compares (pure),
 //! `perform` writes to Jira, and `apply` records links, writes, the read-back and the sync's health in one
 //! transaction. A rerun on the same state decides nothing. A loom-owned field is written only when loom's side changed;
-//! a change made in Jira is respected and recorded in loom, never written back (CER-744, `respect`).
+//! a change made in Jira is respected and recorded in loom, never written back (`respect`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -44,7 +44,7 @@ pub struct Plan {
     pub max_writes: u32,
     pub cards: Vec<Card>,
     pub links: BTreeMap<String, Link>,
-    /// What loom last settled per issue and field, and the differences it leaves alone (CER-744).
+    /// What loom last settled per issue and field, and the differences it leaves alone.
     pub sides: Sides,
     /// `[gh.repos]` keys and the short names that name them, lower case, for reading repos off labels.
     pub repo_names: BTreeMap<String, String>,
@@ -107,7 +107,7 @@ pub fn plan(r: &dyn Reader, ctx: &Ctx) -> Result<Plan> {
     })
 }
 
-/// Jira reads can be slow (CER-752): at least `acli::MIN_DEADLINE`, unless the user chose a `sync.gh_timeout` of their
+/// Jira reads can be slow: at least `acli::MIN_DEADLINE`, unless the user chose a `sync.gh_timeout` of their
 /// own, which is kept even when shorter. `sync jira --project` asks for the signed-in site with it too.
 pub fn deadline(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Duration> {
     let t = crate::gh::cmd::timeout(r, cfg);
@@ -115,7 +115,7 @@ pub fn deadline(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Duration>
     Ok(if chosen { t } else { t.max(acli::MIN_DEADLINE) })
 }
 
-/// One live Jira sync at a time, from its plan to its record (review S7: two at once both made the same card). The
+/// One live Jira sync at a time, from its plan to its record (two at once both made the same card). The
 /// lease is a meta row; one older than `LEASE_SECS` belonged to a sync that crashed.
 pub const LEASE_KEY: &str = "jira.sync.lease";
 const LEASE_SECS: i64 = 600;
@@ -763,7 +763,7 @@ mod tests {
         }
     }
 
-    /// Review S7: one live sync at a time; a lease left by a crashed sync expires.
+    /// One live sync at a time; a lease left by a crashed sync expires.
     #[test]
     fn one_sync_holds_the_lease() {
         let mut db = crate::store::Db::open(&std::env::temp_dir().join(format!("loom-jira-lease-{}.db", std::process::id())))
@@ -889,7 +889,7 @@ mod tests {
         assert_eq!((n.verdict, n.jira.as_str(), n.loom.as_str()), (Verdict::Respected, "Done", "In Progress"));
     }
 
-    /// CER-744: once loom has respected Jira's status, a later sync on the same state is quiet, and loom's own next
+    /// Once loom has respected Jira's status, a later sync on the same state is quiet, and loom's own next
     /// change is written.
     #[test]
     fn after_respecting_jira_loom_pushes_only_its_own_change() {
@@ -912,7 +912,7 @@ mod tests {
         );
     }
 
-    /// CER-744: a person renames a card loom made; loom adopts the title and plans no summary edit.
+    /// A person renames a card loom made; loom adopts the title and plans no summary edit.
     #[test]
     fn a_card_renamed_in_jira_keeps_its_new_summary() {
         let c = linked("ENG-1", "In Progress");
@@ -934,7 +934,7 @@ mod tests {
         assert_eq!((changed.as_slice(), edit.summary.as_deref()), (&["summary"][..], Some("A new loom title")));
     }
 
-    /// CER-744: both sides changed: nothing is written and it is asked once; an open conflict stays quiet.
+    /// Both sides changed: nothing is written and it is asked once; an open conflict stays quiet.
     #[test]
     fn both_sides_changed_is_a_conflict_asked_once() {
         let c = linked("ENG-1", "In Review");
@@ -961,7 +961,7 @@ mod tests {
         assert!(decide(&p, &[i]).0.is_empty(), "asked once: nothing until it is answered");
     }
 
-    /// Review M2: a card loom made with no record of what loom wrote (written before CER-744, when loom wrote both fields
+    /// A card loom made with no record of what loom wrote (written before CER-744, when loom wrote both fields
     /// every sync): a difference is loom's change not written yet, so it is pushed, never adopted into the item.
     #[test]
     fn with_no_record_a_card_loom_made_gets_its_unwritten_change() {
@@ -980,7 +980,7 @@ mod tests {
         assert!(!actions.iter().any(|a| matches!(a, Action::Note(_))), "nothing adopted: {actions:?}");
     }
 
-    /// Review S3: a linked issue someone else made, with no record: its status is the baseline, never overwritten; loom
+    /// A linked issue someone else made, with no record: its status is the baseline, never overwritten; loom
     /// writes only its own later change.
     #[test]
     fn a_linked_issue_s_status_is_the_baseline() {
@@ -998,7 +998,7 @@ mod tests {
         assert!(actions.iter().any(|a| matches!(a, Action::Transition { to, .. } if to == "In Review")), "{actions:?}");
     }
 
-    /// CER-507: a card whose plan has a date is created with it as the due date; a card without one has none.
+    /// A card whose plan has a date is created with it as the due date; a card without one has none.
     #[test]
     fn a_create_carries_the_plans_date_as_its_due_date() {
         let mut c = card("ENG-1", Some("In Progress"));
@@ -1015,7 +1015,7 @@ mod tests {
         );
     }
 
-    /// CER-507: loom keeps the section it wrote current, and leaves one a person wrote or edited alone.
+    /// Loom keeps the section it wrote current, and leaves one a person wrote or edited alone.
     #[test]
     fn a_hand_written_section_is_never_touched_and_loom_s_own_is_kept_current() {
         let mut c = card("ENG-1", Some("In Progress"));
@@ -1036,7 +1036,7 @@ mod tests {
         assert!(actions.is_empty(), "a hand-written card is left as it is: {actions:?}");
     }
 
-    /// D-724: a card with no accountable person is created without an assignee, and the sync never sets or clears
+    /// A card with no accountable person is created without an assignee, and the sync never sets or clears
     /// the assignee someone gave its issue.
     #[test]
     fn an_unassigned_card_never_gets_or_loses_an_assignee() {
@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(adf::text_of(&d["content"][0]), "Their notes", "their description stays above the block");
     }
 
-    /// CER-511 F: a card made before cards had a human section (only loom's block) gets one, once; the block-only
+    /// A card made before cards had a human section (only loom's block) gets one, once; the block-only
     /// description of a new card starts with it.
     #[test]
     fn a_block_only_card_gets_its_human_section_once() {
@@ -1091,7 +1091,7 @@ mod tests {
             "added once: a rerun writes nothing"
         );
 
-        // CER-511 H: that bare section, read again from the item's prose, is replaced once by the fuller one.
+        // That bare section, read again from the item's prose, is replaced once by the fuller one.
         c.earlier = vec![c.about.clone()];
         c.about.extend(["## Why".to_string(), "Customers missed renewals.".to_string()]);
         let (actions, _) = without_notes(&plan(vec![c.clone()]), std::slice::from_ref(&old));
@@ -1109,7 +1109,7 @@ mod tests {
         assert_eq!(actions, vec![Action::Adopt { work_id: "ENG-1".into(), key: "ENG-9".into() }]);
     }
 
-    /// CER-507: loom knows its cards by their block, not a label: another board's card for the same item is never
+    /// Loom knows its cards by their block, not a label: another board's card for the same item is never
     /// adopted, and read-back leaves this board's cards out of external work while another board's comes back.
     #[test]
     fn own_cards_are_known_by_their_block_and_boards_never_adopt_each_other() {
@@ -1127,7 +1127,7 @@ mod tests {
         );
     }
 
-    /// CER-507: the tool's own labels (the tool's name, the board, the item id) come off an existing card once, only
+    /// The tool's own labels (the tool's name, the board, the item id) come off an existing card once, only
     /// those loom put on; a label a person added stays.
     #[test]
     fn the_tool_labels_come_off_once_and_a_human_label_stays() {

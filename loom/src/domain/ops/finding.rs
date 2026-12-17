@@ -1,4 +1,4 @@
-//! Review findings (CER-201): a blocker or should counts only with a repro (the exact command, what it printed, what
+//! Review findings: a blocker or should counts only with a repro (the exact command, what it printed, what
 //! the intent requires); without one it is stored as a nit. A rerun on the reviewed head settles it: still failing,
 //! it can be fixed, and a fixed one is also a `code_defect` caught before merge; passing, it is unproven. A
 //! pre-existing finding (the PR didn't bring it in) never blocks; it links to an item or a mistake class.
@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::store::Tx;
 
 const TITLE_CAP: usize = 200;
-/// Bug classes that name a repo rule the change broke (CER-314), each optionally narrowed by `:<section>`
+/// Bug classes that name a repo rule the change broke, each optionally narrowed by `:<section>`
 /// (`agents_md:how-we-work`): once confirmed (resolved fixed or intentional) the finding becomes a `process_skip` in
 /// the class of that rule in that repo, so a repeat opens the item that makes it impossible; a rejected one never
 /// counts.
@@ -177,7 +177,7 @@ impl Rerun {
 
     /// The command it ran, as the repro names it. The call is stored as the record keeps every command (CER-561
     /// review r2): every `NAME=value` masked, the JSON cut at the text cap, the hook's `export LOOM_SESSION=…;` in
-    /// front; so the repro is masked the same way and spacing is ignored. Review r3: arguments match whole (a test
+    /// front; so the repro is masked the same way and spacing is ignored. Arguments match whole (a test
     /// named `review_f44_x` is not `review_f44`); the only additions allowed after the repro's command are output
     /// flags (`-q`, `--nocapture`, …), `2>&1`, and a pipe to `tail`, `head` or `grep`.
     fn matches(&self, repro: &str) -> bool {
@@ -201,7 +201,7 @@ impl Rerun {
 }
 
 /// Output-only additions a rerun may make to the repro's command.
-/// Review r4: `--exact` changes which tests run, so it is an argument, never one of these.
+/// `--exact` changes which tests run, so it is an argument, never one of these.
 const OUTPUT_FLAGS: [&str; 8] =
     ["--", "-q", "--quiet", "--nocapture", "--show-output", "--no-fail-fast", "2>&1", "--color=never"];
 
@@ -365,7 +365,7 @@ mod rerun_tests {
         assert!(!rerun("cargo test --locked --test team").matches(repro), "fewer arguments");
         assert!(rerun("cargo test --locked --test team review_f44 -- --nocapture").matches(repro));
         assert!(rerun("cargo test --locked --test team review_f44 -q --nocapture 2>&1 | tail -20").matches(repro));
-        // Review r4: `--exact` changes which tests run, so it is an argument, never an output flag.
+        // `--exact` changes which tests run, so it is an argument, never an output flag.
         assert!(!rerun("cargo test --locked --test team review_f44 -- --exact").matches(repro));
         assert!(rerun("cargo test --locked --test team review_f44 | grep -E 'FAILED|test result'").matches(repro));
     }

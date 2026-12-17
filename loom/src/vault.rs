@@ -1,4 +1,4 @@
-//! The secrets vault (CER-486). The owner pastes a value once (`loom secret put NAME`, from stdin, proven by Touch ID
+//! The secrets vault. The owner pastes a value once (`loom secret put NAME`, from stdin, proven by Touch ID
 //! or the password, D-648); a session the owner granted runs one command with it as an environment variable (`loom
 //! secret exec NAME -- cmd`), unattended, and every use is recorded. The value is never stored in an event, sent to the
 //! room or printed by loom, and the command's output has it masked byte for byte.
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(mask_value("token=s3cr3t-value; ok", "s3cr3t-value"), "token=***; ok");
     }
 
-    /// S1 (CER-481 review): binary output passes unchanged, a value split across reads is still masked, and the
+    /// Binary output passes unchanged, a value split across reads is still masked, and the
     /// last bytes are never dropped or given a newline.
     #[test]
     fn the_mask_keeps_every_other_byte() {

@@ -16,7 +16,7 @@ const E2E_FIELDS: [&str; 6] = ["Revision", "PR", "Image", "Specs", "Result", "Ru
 /// `ok: false` records verified QA that failed, which sends the item back to in_progress.
 /// The merged PRs on `work_id` that must reach QA (`needs_qa_deploy`) and whose merge commit has no passing
 /// qa_deploy evidence: QA can't be verified on a revision that never reached QA. A PR a release took to prod, whose
-/// prod checks passed, is past QA (CER-742).
+/// prod checks passed, is past QA.
 fn undeployed_merges(r: &dyn crate::store::Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
     let evidence = r.evidence(work_id)?;
     let mut out = Vec::new();
@@ -101,7 +101,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         if !problems.is_empty() {
             return Err(template_refusal("Deploy audit", "templates/deploy-audit.md", AUDIT_TEMPLATE, problems));
         }
-        // Only a commit SHA names a revision (CER-503 review: "abc123→v0.3.40" was stored as one); else the
+        // Only a commit SHA names a revision ("abc123→v0.3.40" was stored as one); else the
         // template's own Revision line, which the template check already holds to a SHA.
         revision = revision.filter(|r| is_sha(&r.trim().to_ascii_lowercase())).or_else(|| revision_of(&input.body_md));
     }
@@ -131,7 +131,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
         }
         // The same commit ids `--revision` takes: any case, 7 to 40 characters, a short one widened to the full
         // commit loom knows on the item (26 Nov: a short id was refused here and accepted everywhere else).
-        // Only a commit id names a revision (CER-503 review: "abc123→v0.3.40"); else the template's Revision line.
+        // Only a commit id names a revision ("abc123→v0.3.40"); else the template's Revision line.
         revision = revision
             .filter(|r| is_sha(&r.trim().to_ascii_lowercase()))
             .or_else(|| revision_of(&input.body_md))
@@ -207,7 +207,7 @@ fn flags(given: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// The `<pr>@<sha>` words of a review's ref: each PR it names with the head read (review S7).
+/// The `<pr>@<sha>` words of a review's ref: each PR it names with the head read.
 pub fn annotated_heads(reference: Option<&str>) -> Vec<(String, String)> {
     reference
         .unwrap_or_default()
@@ -304,7 +304,7 @@ fn described(body_md: &str, names: &[&str]) -> Vec<String> {
 }
 
 /// The value of the first line starting with `<name>:`, trimmed, and the lines under it up to a blank line or the
-/// next template field (CER-308: `Checks:` and `Result:` often hold a list).
+/// next template field (`Checks:` and `Result:` often hold a list).
 fn field(body: &str, name: &str) -> Option<String> {
     let mut lines = body.lines();
     let first = lines.by_ref().find_map(|l| label_rest(l, name))?.trim();
@@ -328,7 +328,7 @@ fn is_label(line: &str) -> bool {
     FIELDS.iter().chain(&AUDIT_FIELDS).chain(&E2E_FIELDS).any(|f| label_rest(line, f).is_some())
 }
 
-/// What follows `<name>:` on a line that starts with it; CER-584: also `<name> (a note):`, as in "Evidence (files
+/// What follows `<name>:` on a line that starts with it; Also `<name> (a note):`, as in "Evidence (files
 /// and links):", which was refused as a missing Evidence line. "Revision note:" is no Revision line.
 fn label_rest<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     let rest = line.strip_prefix(name)?;
@@ -340,7 +340,7 @@ fn label_rest<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     inner[close + 1..].strip_prefix(':')
 }
 
-/// CER-584: each template field of a body with the line it starts on (1-based), for `evidence add --dry-run`.
+/// Each template field of a body with the line it starts on (1-based), for `evidence add --dry-run`.
 pub fn field_lines(kind: EvidenceKind, body: &str) -> Vec<(&'static str, Option<usize>, Option<String>)> {
     let names: &[&'static str] = match kind {
         EvidenceKind::DeployAudit => &AUDIT_FIELDS,
@@ -356,7 +356,7 @@ pub fn field_lines(kind: EvidenceKind, body: &str) -> Vec<(&'static str, Option<
         .collect()
 }
 
-/// CER-584: the problems a templated evidence body would be refused for, without recording it (`--dry-run`); none
+/// The problems a templated evidence body would be refused for, without recording it (`--dry-run`); none
 /// for a kind that takes no template.
 pub fn template_problems(kind: EvidenceKind, body: &str) -> Vec<String> {
     match kind {
@@ -534,7 +534,7 @@ mod tests {
         assert!(verification_problems(GOOD).is_empty());
     }
 
-    /// CER-308 (Raijin 6, Yuki 10): a field may hold a list on the lines under it.
+    /// A field may hold a list on the lines under it.
     #[test]
     fn a_field_runs_over_several_lines() {
         let multi = "Revision: 3f9a2c1\nEnvironment: QA\nChecks:\n- ran the alert job\n- opened the page\n\
@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(verification_problems(&empty)[0], "'Result:' is missing or still a template placeholder");
     }
 
-    /// CER-308 (Hikari 3): two repos' SHAs in one file get told to record one evidence per repo.
+    /// Two repos' SHAs in one file get told to record one evidence per repo.
     #[test]
     fn two_shas_in_one_revision_say_one_evidence_per_repo() {
         let two = GOOD.replace("Revision: 3f9a2c1", "Revision: cm=3f9a2c1, app=9e8d7c6");
@@ -555,7 +555,7 @@ mod tests {
         assert!(p.len() == 1 && p[0].contains("one evidence per repo"), "{p:?}");
     }
 
-    // CER-584: "Evidence (files and links):" is the Evidence line; the dry run names each field's line.
+    // "Evidence (files and links):" is the Evidence line; the dry run names each field's line.
     #[test]
     fn a_label_with_a_note_in_brackets_counts_and_the_dry_run_names_lines() {
         let body = GOOD.replace("Evidence:", "Evidence (files and links):");

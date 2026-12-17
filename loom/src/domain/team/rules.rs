@@ -1,7 +1,7 @@
-//! Each laptop's team-room rules (CER-561), refusing by default.
+//! Each laptop's team-room rules, refusing by default.
 //!
 //! Inbound, per sender and kind: `deliver` as data to the session it names, `hold` for the owner (no agent sees it
-//! until the owner releases it), or `drop` with a notice. Defaults (CER-632): a teammate's messages of every kind
+//! until the owner releases it), or `drop` with a notice. Defaults: a teammate's messages of every kind
 //! are delivered as data; the owner's `team.asks` and `team.handoffs` switches hold requests and hand-overs instead;
 //! anyone who is not a `[team]` member is dropped, whatever the rules say.
 //!
@@ -43,7 +43,7 @@ impl Action {
     }
 }
 
-/// What a known teammate's message of `kind` does when no rule names it: delivered as data (CER-632). Requests and
+/// What a known teammate's message of `kind` does when no rule names it: delivered as data. Requests and
 /// hand-overs are held instead while the owner's switch for them is off (`ops::team::receive`).
 pub fn default_action(_kind: TeamKind) -> Action {
     Action::Deliver

@@ -1,4 +1,4 @@
-//! WI-3: `loom serve` and the web board.
+//! `loom serve` and the web board.
 
 mod api;
 mod assets;
@@ -81,15 +81,15 @@ pub struct Shared {
     search: search::SearchHandle,
     /// v3: slow reads (the train, an item's proof matrix) kept until a fact they read changes.
     facts: Arc<api::FactCache>,
-    /// CER-351: the folders the doc reader serves.
+    /// The folders the doc reader serves.
     docs: Arc<crate::doc::Roots>,
-    /// CER-477: the guest routes' rate limit.
+    /// The guest routes' rate limit.
     guests: Arc<guest::Limiter>,
-    /// CER-574: each route's recent times, measured by the server itself.
+    /// Each route's recent times, measured by the server itself.
     perf: Arc<perf::Perf>,
-    /// CER-574: the session cards, shared by the reads a page opens at once (`api::shared_cards`).
+    /// The session cards, shared by the reads a page opens at once (`api::shared_cards`).
     cards: Arc<recent::Every<(i64, Vec<ops::cards::Card>)>>,
-    /// CER-574: the machine's processes and ports, probed at most every few seconds.
+    /// The machine's processes and ports, probed at most every few seconds.
     host: Arc<recent::Every<api::HostProbe>>,
 }
 
@@ -227,7 +227,7 @@ fn router(state: Shared) -> Router {
         .with_state(state)
 }
 
-/// CER-574: every matched route timed by the server (`perf`), inside the sign-in guard.
+/// Every matched route timed by the server (`perf`), inside the sign-in guard.
 fn timed(r: Router<Shared>, state: Shared) -> Router<Shared> {
     r.route_layer(middleware::from_fn_with_state(state, perf::time))
 }
@@ -241,13 +241,13 @@ async fn write_perf(db: worker::DbHandle, perf: Arc<perf::Perf>) {
     loop {
         tick.tick().await;
         minutes += 1;
-        // CER-574: hourly housekeeping on the write connection (`SqliteStore::maintain`).
+        // Hourly housekeeping on the write connection (`SqliteStore::maintain`).
         if minutes % 60 == 0
             && let Err(e) = db.call(|app| app.db.maintain()).await
         {
             eprintln!("loom serve: housekeeping: {}", e.message);
         }
-        // Review PR #106 r2 D-S3: rollups an older binary left behind without an event are rebuilt.
+        // Rollups an older binary left behind without an event are rebuilt.
         if minutes % 60 == 0 {
             match db.call(|app| app.db.write(|tx| tx.reconcile_rollups())).await {
                 Ok(true) => eprintln!("loom serve: the rollups had drifted from the log; rebuilt them"),
@@ -557,7 +557,7 @@ fn sign_in_link(app: &mut App, addr: SocketAddr, next: Option<&str>) -> Result<S
 
 /// `fallback` says what to do instead; it never repeats a sign-in link.
 fn open_browser(url: &str, fallback: &str) -> Result<()> {
-    // CER-652: Windows hands a URL to the default browser through the shell's URL handler (no `start`, whose quoting
+    // Windows hands a URL to the default browser through the shell's URL handler (no `start`, whose quoting
     // would split a link at `&`).
     let (opener, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])
@@ -587,7 +587,7 @@ pub struct DocOpenArgs {
     pub no_open: bool,
 }
 
-/// CER-351: `loom doc open <path>` shows a document rendered in the board, in the owner's browser. The owner's own
+/// `loom doc open <path>` shows a document rendered in the board, in the owner's browser. The owner's own
 /// call starts the board and signs in like `loom ui`; an agent's opens the reader on a board that is already running
 /// (the owner's browser is signed in), and never starts one or takes a sign-in link.
 pub fn doc_open(app: &mut App, args: DocOpenArgs) -> Result<Out> {

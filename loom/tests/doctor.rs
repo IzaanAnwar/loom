@@ -218,7 +218,7 @@ fn release_show_and_work_link_reason() {
     assert_eq!(why.as_deref(), Some("the export lands here"));
 }
 
-/// CER-561: the board's timing command. A small synthetic history seeds, every board read answers 200 on it, and
+/// The board's timing command. A small synthetic history seeds, every board read answers 200 on it, and
 /// the bench refuses the database the config names.
 #[test]
 fn bench_seeds_a_synthetic_history_and_times_every_board_read() {
@@ -247,7 +247,7 @@ fn bench_seeds_a_synthetic_history_and_times_every_board_read() {
     let refused = b.cmd(&["bench", "board", "--db", real.to_str().unwrap()]).output().unwrap();
     assert_eq!(refused.status.code(), Some(3), "never the configured database");
 
-    // CER-566 review: any database `bench seed` did not make is refused before it is opened, so a copy of a real
+    // Any database `bench seed` did not make is refused before it is opened, so a copy of a real
     // history is never timed (or migrated by opening it).
     let copy = b.dir.join("bench").join("copy.db");
     std::fs::copy(&real, &copy).unwrap();

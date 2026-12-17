@@ -1,4 +1,4 @@
-//! `work decompose --suggest` (CER-200): parallel lanes from file ownership in git history. Builders in parallel
+//! `work decompose --suggest`: parallel lanes from file ownership in git history. Builders in parallel
 //! collide on files, so a split is judged by the files each part touches: a plan's items name theirs (`paths`), or
 //! the item's own text does (paths it names, words in file names); files that changed together in history stay in
 //! one lane, and lanes that share a file, or whose files changed together, are flagged with the order to run them.

@@ -1,4 +1,4 @@
-//! What every owner question carries (CER-306): what it is and where it comes from, the situation now, why it
+//! What every owner question carries: what it is and where it comes from, the situation now, why it
 //! matters, and what each option does. `decide ask` and the AskUserQuestion bridge refuse a question without them,
 //! and `decide reword` lets any session improve an open question instead of asking a copy. Cheap checks only: word
 //! counts and ids, no model calls.
@@ -84,7 +84,7 @@ pub fn gaps(prefix: &str, p: &Parts) -> Vec<String> {
             "why it matters: what breaks or waits (<UNBLOCKS>, --why, or a `Why it matters:` section)".to_string(),
         );
     }
-    // CER-645: the owner reads the what and the why; commands and loom's words go elsewhere (the situation or a
+    // The owner reads the what and the why; commands and loom's words go elsewhere (the situation or a
     // message to agents).
     for (part, text) in [("what", &p.what), ("why it matters", &p.why)] {
         let found = super::ask_card::lint(text);
@@ -154,11 +154,11 @@ pub fn parse_sections(body: &str, p: &mut Parts) {
 }
 
 /// Below this many words a pop-up question is refused; from here up to `cockpit.min_question_words` it is only
-/// warned (CER-851).
+/// warned.
 pub const WORD_FLOOR: u64 = 15;
 
 /// What a pop-up question lacks: enough words to carry its context, and a description per option. Where it comes
-/// from is loom's to say (CER-851): the decision records the asking session's handle and its item.
+/// from is loom's to say: the decision records the asking session's handle and its item.
 pub fn pop_up_gaps(q: &super::cockpit::Question) -> Vec<String> {
     let n = pop_up_words(q);
     let mut out = Vec::new();
@@ -213,14 +213,14 @@ pub struct Brief {
     /// The asking session's room handle at the time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
-    /// CER-851: the decisions it follows (`--follows`, "follow-up to D-n"), and those it named or looked like.
+    /// The decisions it follows (`--follows`, "follow-up to D-n"), and those it named or looked like.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub follows: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
     /// Each rewording, oldest first: who, when, and the text it replaced.
     pub rewordings: Vec<Rewording>,
-    /// A task's structured values (a DNS record's name, type and value), each with its own Copy (CER-316).
+    /// A task's structured values (a DNS record's name, type and value), each with its own Copy.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
     /// The text before and after the change an approval is about, shown side by side.
@@ -232,7 +232,7 @@ pub struct Brief {
     /// The asking agent's check of a done task (`decide check`), the latest one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
-    /// CER-645: when the owner asked for a plainer explanation, until a rewording answers it.
+    /// When the owner asked for a plainer explanation, until a rewording answers it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain_asked: Option<Ts>,
 }
@@ -358,7 +358,7 @@ fn may_reword(r: &dyn Reader, ctx: &Ctx, d: &Decision) -> Result<bool> {
     Ok(!waits.is_empty() || lead)
 }
 
-/// Improves an open question's words and context in place (CER-306): what a supervisor does instead of asking a
+/// Improves an open question's words and context in place: what a supervisor does instead of asking a
 /// copy. Its asker, a session that joined or waits on it, the orchestrator or the supervisor may (final review F3:
 /// not any session); the old text stays in the decision's history (`decision.reworded`).
 pub fn reword(tx: &mut dyn Tx, ctx: &Ctx, id: &str, w: &Reword) -> Result<Decision> {
@@ -504,7 +504,7 @@ mod tests {
         assert!(names_origin("CER", "From Hikari: HSTS scope"));
         assert!(!names_origin("CER", "from the board: which scope?"));
         assert!(!names_origin("CER", "Which scope should HSTS cover?"));
-        // CER-851: a decision or a Jira key says where it comes from too.
+        // A decision or a Jira key says where it comes from too.
         assert!(names_origin("CER", "After D-12, which scope?"));
         assert!(names_origin("CER", "OPS-7 asks: which scope?"));
     }
@@ -539,7 +539,7 @@ mod tests {
 
 const NAME_CHARS: usize = 60;
 
-/// CER-727: the ids `text` names bare (an item, a decision), each with what it is. An id is described when "(" follows
+/// The ids `text` names bare (an item, a decision), each with what it is. An id is described when "(" follows
 /// it, it sits inside parentheses after its description, or its own title follows it ("CER-5 Billing export").
 /// Ids in `code` are commands, not prose, and are skipped.
 pub fn bare_ids(r: &dyn Reader, text: &str) -> Result<Vec<(String, String)>> {

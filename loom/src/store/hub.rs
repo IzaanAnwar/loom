@@ -1,4 +1,4 @@
-//! The hub's database (CER-561): SQLite on a volume for a first version, behind `HubStore` so another backend can
+//! The hub's database: SQLite on a volume for a first version, behind `HubStore` so another backend can
 //! take its place. Every query names the index it uses; every list is bounded.
 
 use std::path::Path;
@@ -104,10 +104,10 @@ pub trait HubStore: Send + Sync {
     /// Extends `holder`'s lease to `until`; false when someone else holds it now.
     fn renew_lease(&self, name: &str, holder: &str, until: Ts) -> Result<bool>;
     fn set_closed(&self, id: &str, at: Option<Ts>) -> Result<()>;
-    /// CER-726: closes or cancels an outcome by hand (`ended` = closed or cancelled), with why.
+    /// Closes or cancels an outcome by hand (`ended` = closed or cancelled), with why.
     fn end_outcome(&self, id: &str, ended: &str, reason: &str, by: &str, at: Ts) -> Result<()>;
     fn set_assignee(&self, id: &str, who: Option<&str>, at: Option<Ts>) -> Result<()>;
-    /// CER-638: a card's title and repo as people edit them on the board.
+    /// A card's title and repo as people edit them on the board.
     fn edit_outcome(&self, id: &str, title: &str, repo: Option<&str>) -> Result<()>;
     fn outcome(&self, id: &str) -> Result<Option<Outcome>>;
     /// Open outcomes and those closed since `closed_since`, newest first.
@@ -127,7 +127,7 @@ pub trait HubStore: Send + Sync {
 
     /// One stored envelope's JSON, by id.
     fn envelope(&self, id: &str) -> Result<Option<Value>>;
-    /// CER-632: registers (or replaces) a laptop's public key and what it takes.
+    /// Registers (or replaces) a laptop's public key and what it takes.
     fn put_key(&self, k: &LaptopKey) -> Result<()>;
     /// The keys of `person`'s live (not revoked) laptops.
     fn keys_of(&self, person: &str) -> Result<Vec<LaptopKey>>;
@@ -148,7 +148,7 @@ pub trait HubStore: Send + Sync {
     /// The sender takes a send back: every copy goes, and the audit says so. How many copies went.
     fn withdraw_sealed(&self, send_id: &str, from_person: &str, now: Ts) -> Result<usize>;
 
-    /// CER-632: replaces the claims one laptop (its token) shares.
+    /// Replaces the claims one laptop (its token) shares.
     fn put_team_claims(&self, token: &str, person: &str, claims: &[TeamClaim], now: Ts) -> Result<()>;
     /// The claims laptops other than `person`'s put since `since`, newest first.
     fn team_claims(&self, except: &str, since: Ts) -> Result<Vec<TeamClaim>>;
@@ -162,22 +162,22 @@ pub trait HubStore: Send + Sync {
     /// When each watched item first merged and reached prod, as its facts say.
     fn dep_states(&self, deps: &[DepRef]) -> Result<Vec<DepState>>;
 
-    /// CER-638: a card's hub fields; every card that has them.
+    /// A card's hub fields; every card that has them.
     fn card(&self, id: &str) -> Result<Option<CardRow>>;
     fn cards(&self) -> Result<Vec<CardRow>>;
     fn put_card(&self, c: &CardRow) -> Result<()>;
     fn add_card_event(&self, e: &CardEvent) -> Result<()>;
     /// A card's events, newest first, at most `limit`.
     fn card_events(&self, card: &str, limit: usize) -> Result<Vec<CardEvent>>;
-    /// CER-646: a person's Jira change to a card (an ask, or a key linked by hand): never touched by `put_card`,
+    /// A person's Jira change to a card (an ask, or a key linked by hand): never touched by `put_card`,
     /// so an edit can't undo it. It clears the card's Jira back-off.
     fn set_card_jira(&self, id: &str, want: bool, made: bool, note: Option<&str>) -> Result<()>;
-    /// CER-646: the sync wrote (or found) `note` in the story's hub section; `made`: it made the story, so the ask
+    /// The sync wrote (or found) `note` in the story's hub section; `made`: it made the story, so the ask
     /// is met. Only these columns, so an ask taken back meanwhile stands.
     fn jira_written(&self, id: &str, note: &str, made: bool) -> Result<()>;
-    /// CER-646: the card's Jira back-off: `tries` failures in a row, the next try not before `retry_at`.
+    /// The card's Jira back-off: `tries` failures in a row, the next try not before `retry_at`.
     fn set_jira_retry(&self, id: &str, tries: i64, retry_at: Option<Ts>) -> Result<()>;
-    /// CER-646: sets, changes or clears a card's Jira key by hand (its status goes until the next sync). A key
+    /// Sets, changes or clears a card's Jira key by hand (its status goes until the next sync). A key
     /// another outcome holds, or one for a cancelled card, is refused in the same statement that would write it.
     fn set_jira_key(&self, id: &str, key: Option<&str>) -> Result<()>;
     /// A card's labels, sorted.
@@ -233,14 +233,14 @@ impl SqliteHub {
         c.pragma_update(None, "journal_mode", "WAL")?;
         c.pragma_update(None, "synchronous", "NORMAL")?;
         c.pragma_update(None, "foreign_keys", "ON")?;
-        // CER-632: deleted ciphertext is overwritten, not left in free pages.
+        // Deleted ciphertext is overwritten, not left in free pages.
         c.pragma_update(None, "secure_delete", "ON")?;
         c.execute_batch(HUB_SCHEMA)?;
         add_columns(&c)?;
         one_card_per_story(&c)?;
         desktop::migrate(&c)?;
         let hub = SqliteHub { c: Mutex::new(c) };
-        // F-74: a hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
+        // A hub whose projection is older than this binary's (or missing) rebuilds it from its facts.
         if hub.meta(PROJECTION_KEY)?.as_deref() != Some(PROJECTION_VERSION) {
             hub.rebuild_projection()?;
         }
@@ -248,11 +248,11 @@ impl SqliteHub {
     }
 }
 
-/// CER-646: `hub_meta` key set when an older hub gets the Jira note or tries column: the next Jira sync records
+/// `hub_meta` key set when an older hub gets the Jira note or tries column: the next Jira sync records
 /// each linked story's note as written without writing it (whatever note it held), so the upgrade edits no story.
 pub const META_JIRA_SEED: &str = "jira.note.seed";
 
-/// CER-646: columns added to the hub's own tables since they shipped, added to an older hub on open.
+/// Columns added to the hub's own tables since they shipped, added to an older hub on open.
 fn add_columns(c: &Connection) -> Result<()> {
     const CARD: [(&str, &str); 6] = [
         ("estimate", "TEXT"),
@@ -424,7 +424,7 @@ fn apply(tx: &rusqlite::Transaction, seq: i64, f: &Fact) -> Result<()> {
                 params![outcome, f.person_id, work, at],
             )?;
         }
-        // F-77: a question may be on the outcome itself, with no laptop item.
+        // A question may be on the outcome itself, with no laptop item.
         (DECISION_ASKED, _) | (DECISION_ANSWERED, _) => {
             let Some(d) = s("decision") else { return Ok(()) };
             let col = if f.kind == DECISION_ASKED { "asked_at" } else { "answered_at" };
@@ -442,7 +442,7 @@ fn apply(tx: &rusqlite::Transaction, seq: i64, f: &Fact) -> Result<()> {
     Ok(())
 }
 
-/// CER-638: the per-person projections, whatever card a fact is under: each item's newest stage (other work keeps
+/// The per-person projections, whatever card a fact is under: each item's newest stage (other work keeps
 /// its title), each owner question's words and times, each snapshot's newest copy. Newest time wins, ties by
 /// arrival, as in `apply`.
 fn apply_person(tx: &rusqlite::Transaction, seq: i64, f: &Fact) -> Result<()> {
@@ -1857,7 +1857,7 @@ mod tests {
     const T1: &str = "2026-11-26T00:00:01.000Z";
     const T2: &str = "2026-11-26T00:00:02.000Z";
 
-    /// F-74: a hub whose facts predate the projection (or whose projection is gone) fills it on open, and a resend
+    /// A hub whose facts predate the projection (or whose projection is gone) fills it on open, and a resend
     /// of a stored fact still reaches the projection.
     #[test]
     fn an_existing_hub_backfills_its_projection_and_a_resend_reaches_it() {
@@ -1881,7 +1881,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// F-75: late facts never undo newer ones: a child that left stays gone, an answered question stays answered.
+    /// Late facts never undo newer ones: a child that left stays gone, an answered question stays answered.
     #[test]
     fn late_facts_never_restore_a_departed_child_or_reopen_an_answer() {
         let (h, path) = hub("tombstones");
@@ -1936,7 +1936,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// CER-646: a hub made before the card's size and Jira columns gets them on open, its cards kept.
+    /// A hub made before the card's size and Jira columns gets them on open, its cards kept.
     #[test]
     fn an_older_hub_gets_the_new_card_columns_on_open() {
         let dir = std::env::temp_dir().join(format!("loom-hubstore-cols-{}", std::process::id()));
@@ -1966,7 +1966,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// CER-646: a hub that ran the unfenced note (the note column, not the tries) is seeded too, so its first
+    /// A hub that ran the unfenced note (the note column, not the tries) is seeded too, so its first
     /// pass with the fenced section records the new text instead of rewriting every story.
     #[test]
     fn a_hub_with_the_unfenced_note_is_seeded_on_open() {
@@ -1991,7 +1991,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// F-77: a question on the outcome itself (no laptop item) is in its owner queue.
+    /// A question on the outcome itself (no laptop item) is in its owner queue.
     #[test]
     fn a_question_on_the_outcome_itself_counts() {
         let (h, path) = hub("outcome-question");

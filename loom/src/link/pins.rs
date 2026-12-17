@@ -1,4 +1,4 @@
-//! CER-632: trust on first use for teammates' laptop keys. The hub hands out the keys that secrets and files are
+//! Trust on first use for teammates' laptop keys. The hub hands out the keys that secrets and files are
 //! sealed to and opened with; this laptop pins each teammate laptop's key the first time it sees that person, so a
 //! hub that later swaps a key is caught: a changed key is refused, and a laptop that appears later (a new laptop, or
 //! one the hub invented) is used only once the owner has checked its fingerprint and trusts it (`loom team trust`).

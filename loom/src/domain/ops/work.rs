@@ -13,14 +13,14 @@ use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx, Wor
 use super::{Ctx, capacity, emit, live_states, need_work};
 
 const SIMILAR_AT: f64 = 0.5;
-/// CER-493: done items leave the board after three days unless the owner asks for older ones.
+/// Done items leave the board after three days unless the owner asks for older ones.
 const BOARD_DONE_FOR: std::time::Duration = std::time::Duration::from_secs(3 * 86_400);
 
 pub fn create(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate) -> Result<WorkCreated> {
     create_as(tx, ctx, input, None)
 }
 
-/// CER-561: a team outcome assigned to this laptop's person, kept here under the team board's id (`TEAM-12`) so its
+/// A team outcome assigned to this laptop's person, kept here under the team board's id (`TEAM-12`) so its
 /// agent tasks hang under it and its stage rolls up from them. Its local number is the hub's, negated: local
 /// numbering (`max(num) + 1`) never meets it.
 pub fn create_team(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate, id: &str, hub_num: i64) -> Result<WorkCreated> {
@@ -140,7 +140,7 @@ fn need_actor(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     if id == ctx.cfg.me.id {
         return tx.upsert_actor(&super::self_actor(ctx.cfg));
     }
-    // CER-489: a plan assigns work to the configured team, who may have no actor yet (no synced PR).
+    // A plan assigns work to the configured team, who may have no actor yet (no synced PR).
     if let Some(m) = ctx.cfg.team.members.iter().find(|m| m.id == id) {
         return tx.upsert_actor(&Actor {
             id: m.id.clone(),
@@ -248,7 +248,7 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Wo
         }
     }
     data["changes"] = changes.into();
-    // Review PR #106 r1 D-S5: the new words, so an edited title or body is searchable history.
+    // The new words, so an edited title or body is searchable history.
     if fields.contains(&"title") {
         data["title"] = w.title.clone().into();
     }
@@ -373,7 +373,7 @@ pub fn unblock(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>) -> Re
 
 pub fn cancel(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: &str) -> Result<Work> {
     need_work(tx, id)?;
-    // Re-review NEW-B1: an item whose open PR a merge gate holds is the owner's to cancel; a cancel never releases
+    // An item whose open PR a merge gate holds is the owner's to cancel; a cancel never releases
     // the gate, so anyone else's (an agent's, a service's) would only hide the PR behind a cancelled card.
     if !ctx.is_human() {
         let held = super::gate::held_prs(&*tx, ctx, id)?;
@@ -483,7 +483,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             }
         }
     }
-    // CER-566: the open decisions and the PRs are read once for every card, not once per card.
+    // The open decisions and the PRs are read once for every card, not once per card.
     let mut open_by: BTreeMap<String, Vec<Decision>> = BTreeMap::new();
     for d in r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })? {
         if let Some(w) = d.work_id.clone() {
@@ -692,7 +692,7 @@ fn approving_rule(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> Res
 
 /// Whose act stands behind an answer to plan decision `d` on `parent`: the owner's (a person answered, or an agent
 /// under the owner's grant), an owner rule that covers the plan, or nobody's. An agent relaying the owner's words is
-/// nobody's: the owner confirms it with the board's Approve and create (CER-611). `decompose` and the decision page
+/// nobody's: the owner confirms it with the board's Approve and create. `decompose` and the decision page
 /// both ask this.
 pub enum PlanApproval {
     Owner,
@@ -710,7 +710,7 @@ pub fn plan_approval(r: &dyn Reader, ctx: &Ctx, d: &Decision, parent: &Work) -> 
     if human || d.answered_grant.is_some() {
         return Ok(PlanApproval::Owner);
     }
-    // CER-561: an active owner rule whose answer is Approve and whose scope and words cover the plan stands for the
+    // An active owner rule whose answer is Approve and whose scope and words cover the plan stands for the
     // owner (R-n "plan approvals for this repo are the agents' call"); it is recorded as the approval's provenance.
     Ok(approving_rule(r, ctx, d, parent)?.map_or(PlanApproval::Missing, PlanApproval::Rule))
 }
@@ -898,7 +898,7 @@ pub fn board_with(
     let fact_seqs = r.work_fact_seqs()?;
     let acted = r.work_acted()?;
     let truth = super::truth::Truth::read(r)?;
-    // CER-585: only items with a claim or a test weakening on record are checked, read once by kind.
+    // Only items with a claim or a test weakening on record are checked, read once by kind.
     let flagged = super::claim_check::flagged_items(r)?;
     let mut cards = Vec::new();
     for mut c in list(r, &q)? {
@@ -915,7 +915,7 @@ pub fn board_with(
         }
         c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
         c.blocked_why = super::standing::blocked_why(r, ctx.cfg, ctx.now, &c.work)?;
-        // Final review N4: the item's last fact is read once per card, for its words and the pause alike; CER-572:
+        // The item's last fact is read once per card, for its words and the pause alike; CER-572:
         // found by the `work_activity` rollup's seq, one row read instead of a walk of the item's log.
         let last = match fact_seqs.get(&c.work.id) {
             Some(seq) => r.event(*seq)?,
@@ -924,11 +924,11 @@ pub fn board_with(
         c.last_fact = last.as_ref().and_then(super::card_truth::fact_of);
         let running = c.work.exec_summary.counts.keys().any(|s| s.is_live());
         c.quiet = super::truth::is_quiet(&c.work, c.last_fact.as_ref().map(|f| f.at), running, ctx.now);
-        // CER-645: building with nothing running and no fact for two days reads as paused, not "Building".
+        // Building with nothing running and no fact for two days reads as paused, not "Building".
         c.paused = c.paused || super::standing::quiet_since(ctx.now, &c.work, last.as_ref().map(|e| e.ts));
         cards.push(c);
     }
-    // CER-645: a child's PR shows on its parent too, so a grouped PR links every item it carries. Review N8: apart
+    // A child's PR shows on its parent too, so a grouped PR links every item it carries. Apart
     // from the parent's own PRs, so nothing counts one PR twice (once on the child, once on its parent).
     let children_prs: Vec<(String, Vec<PrChip>)> =
         cards.iter().filter_map(|c| c.work.parent_id.clone().map(|p| (p, c.prs.clone()))).collect();
@@ -966,7 +966,7 @@ pub fn board_with(
 }
 
 /// The card's last real act, and whether an imported state still has nothing behind it.
-/// CER-447: the item's pushed branches no PR carries yet, newest first.
+/// The item's pushed branches no PR carries yet, newest first.
 fn pushed(r: &dyn Reader, c: &WorkCard) -> Result<Vec<PushedBranch>> {
     let q =
         |kind: &str| EventQuery { kinds: vec![kind.into()], work_id: Some(c.work.id.clone()), ..Default::default() };

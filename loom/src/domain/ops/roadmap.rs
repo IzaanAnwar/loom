@@ -33,7 +33,7 @@ pub struct Progress {
     pub children: u32,
     /// Every direct child by state, cancelled included.
     pub by_state: BTreeMap<WorkState, u32>,
-    /// Every direct child by derived stage, cancelled included (CER-196).
+    /// Every direct child by derived stage, cancelled included.
     #[serde(default)]
     pub by_stage: BTreeMap<Stage, u32>,
     /// The epic's stage, rolled up from its own work and its children.
@@ -240,7 +240,7 @@ fn epics(r: &dyn Reader, ctx: &Ctx, q: &RoadmapQuery) -> Result<(Vec<Epic>, BTre
         .filter(|w| q.epic.as_deref().is_none_or(|e| e == w.id))
         .filter(|w| q.horizons.is_empty() || q.horizons.contains(&w.horizon))
     {
-        // Finished is every part shipped (CER-503), not a rolled-up shipped stage: an epic whose own work shipped
+        // Finished is every part shipped, not a rolled-up shipped stage: an epic whose own work shipped
         // with follow-ups still planned stays on the roadmap.
         let finished = if w.stage.is_shipped() {
             super::standing::parts(r, ctx.cfg, ctx.now, w)?.is_none_or(|p| p.live + p.tested == p.total)

@@ -1,4 +1,4 @@
-//! CER-574: what one event adds to the rollups (`schema.sql` v22). The store applies these facts in the same write
+//! What one event adds to the rollups (`schema.sql` v22). The store applies these facts in the same write
 //! that appends the event, and again for every event when the rollups are rebuilt from the log, so both give the same
 //! rows. Only the rules live here; the SQL is the store's.
 
@@ -10,11 +10,11 @@ use crate::domain::model::{Event, Source};
 /// Event kinds that are a run's own action: what tells a finished command from a running one.
 pub const ACTION_KINDS: [&str; 5] = [ty::TOOL_BASH, ty::FILE_CHANGED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED];
 
-/// Kind prefixes that say nothing about the work a run does ("last: run.usage" was a usage sample, CER-503), or
+/// Kind prefixes that say nothing about the work a run does ("last: run.usage" was a usage sample), or
 /// whose subject is room text (final review F-S3: a desk file's name, a teammate's envelope).
 pub const BOOKKEEPING: [&str; 8] = ["msg.", "session.", "claim.", "area.", "run.", "usage.", "artefact.", "team."];
 
-/// Final review F-S3: an event its data marks as a desk's or private never shows as what a run is doing.
+/// An event its data marks as a desk's or private never shows as what a run is doing.
 fn private(e: &Event) -> bool {
     e.data.get("desk").is_some_and(|d| !d.is_null()) || e.data.get("private").and_then(|p| p.as_bool()) == Some(true)
 }
@@ -53,7 +53,7 @@ const TEXT_FIELDS: [&str; 12] =
 pub struct Facts {
     /// An act on its item by an agent or a person.
     pub acted: bool,
-    /// CER-572: a fact on its item as the board's "last fact" counts one (`truth::FACT_KINDS` less `ECHOES`).
+    /// A fact on its item as the board's "last fact" counts one (`truth::FACT_KINDS` less `ECHOES`).
     pub fact: bool,
     /// A run's own action (`ACTION_KINDS`).
     pub action: bool,
@@ -119,13 +119,13 @@ pub fn text(e: &Event) -> Option<String> {
     (!words.is_empty()).then_some(words)
 }
 
-/// Review PR #106 r2 D-S5: an event that carries a comment's words. A rebuild indexes comments from their stored
+/// An event that carries a comment's words. A rebuild indexes comments from their stored
 /// bodies instead (edits applied, deletes left out), so events written before the text was in the payload count too.
 pub fn comment_text(e: &Event) -> bool {
     e.kind == ty::WORK_COMMENTED || e.kind == ty::COMMENT_EDITED
 }
 
-/// Review PR #106 r1 D-S5: the comment whose earlier words an event retires from the index: an edit (its new words
+/// The comment whose earlier words an event retires from the index: an edit (its new words
 /// are indexed in their place) or a delete.
 pub fn retires(e: &Event) -> Option<&str> {
     if e.kind != ty::COMMENT_EDITED && e.kind != ty::COMMENT_DELETED {
@@ -200,7 +200,7 @@ mod tests {
         assert_eq!((f.action, f.doing, f.acted, f.tool), (true, true, true, Some(false)));
     }
 
-    /// Final review F-S3: a desk file, a team envelope or anything marked private is never a run's "doing".
+    /// A desk file, a team envelope or anything marked private is never a run's "doing".
     #[test]
     fn f_s3_desk_and_private_events_are_never_what_a_run_is_doing() {
         assert!(!facts(&ev(ty::ARTEFACT_ADDED, json!({"name": "plan.md", "desk": "s-1"}))).doing);

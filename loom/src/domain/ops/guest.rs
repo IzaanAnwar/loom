@@ -1,4 +1,4 @@
-//! Guests (CER-477): a room member that is not a Claude Code session on this machine, such as the owner's session in
+//! Guests: a room member that is not a Claude Code session on this machine, such as the owner's session in
 //! the Claude desktop app. The owner adds one by name from a terminal (`loom room guest add`); it holds a bearer
 //! token for the board's `/api/guest` routes only, and it speaks and is reached in the room as itself.
 //!

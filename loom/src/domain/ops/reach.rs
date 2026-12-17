@@ -1,4 +1,4 @@
-//! Sessions loom can't reach (CER-311): the wake module (the plugin's hooks module, which polls `loom inbox`) went
+//! Sessions loom can't reach: the wake module (the plugin's hooks module, which polls `loom inbox`) went
 //! silent or never ran, or the session's last turn ended on a usage limit or an API error. Home and Now show each
 //! with its cause and the exact fix; `sweep` tells the supervisor and the owner once per episode.
 
@@ -16,10 +16,10 @@ use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
 const WAKE: &str = "wake.";
 /// An outage the owner was told about: `<since>`, kept until the session has been reachable and error-free for
-/// `delivery.unreachable_after`, so failed automatic retries don't start a new one (CER-311 review).
+/// `delivery.unreachable_after`, so failed automatic retries don't start a new one.
 const EPISODE: &str = "reach.episode.";
 /// When the session began doing well again during an episode: the first success after its last error, kept so
-/// later successes don't push it on (CER-311 review); dropped when it errs again.
+/// later successes don't push it on; dropped when it errs again.
 const RECOVERED: &str = "reach.recovered.";
 /// The heartbeat is written at most this often, though the module polls every few seconds.
 const BEAT_EVERY_SECS: i64 = 30;
@@ -114,7 +114,7 @@ fn resume_command(r: &dyn Reader, s: &Session) -> Result<String> {
 }
 
 /// The command that reopens a session in a terminal, safe to paste into a POSIX shell: the folder, the account
-/// folder and the session id are each one quoted word, whatever they hold (review B1: a cwd with `$( )`, a space or
+/// folder and the session id are each one quoted word, whatever they hold (a cwd with `$( )`, a space or
 /// a `'` ran or broke the pasted command). `resume` is the runtime's command without the id (`claude --resume `);
 /// `config_dir`, when given, is set as `CLAUDE_CONFIG_DIR` for that one command.
 pub fn resume_line(cwd: Option<&str>, config_dir: Option<&str>, resume: String, sid: &str) -> String {
@@ -145,7 +145,7 @@ pub fn home_word(path: &std::path::Path, home: Option<&std::path::Path>) -> Stri
 mod resume_tests {
     use super::*;
 
-    /// Review B1: a folder or account name with `$( )`, a space or a `'` stays one inert word.
+    /// A folder or account name with `$( )`, a space or a `'` stays one inert word.
     #[test]
     fn the_resume_command_quotes_every_word() {
         let cwd = "/w/it's a $(touch pwned) dir";
@@ -373,7 +373,7 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
         if tx.has_dedupe(&key)? {
             continue;
         }
-        // CER-493: the owner hears only what the owner can fix; "nothing" (loom resumes it) stays in the record.
+        // The owner hears only what the owner can fix; "nothing" (loom resumes it) stays in the record.
         if u.fix != "nothing" {
             let text = format!("{} can't be reached: {}. Fix: {}", u.name, u.why, u.fix);
             let p = msg::Post { kind: Kind::Fyi, to: Some("owner".into()), text, ..Default::default() };

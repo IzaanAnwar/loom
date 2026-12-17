@@ -1,4 +1,4 @@
-//! Review built into loom (CER-233): one effective review profile per repo, composed from layers, and the token-lean
+//! Review built into loom: one effective review profile per repo, composed from layers, and the token-lean
 //! brief a reviewer gets for one PR. The layers, each line tagged with where it came from:
 //! 1. loom's built-in default (`loom/review.md`), so review works in a project with no setup;
 //! 2. the repo's own `REVIEW.md`, read from its clone, never copied or rewritten; `AGENTS.md`, `CLAUDE.md` and the

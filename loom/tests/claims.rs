@@ -1,4 +1,4 @@
-//! CER-585: a report that says the tests pass is checked against the test runs loom recorded; without a passing one
+//! A report that says the tests pass is checked against the test runs loom recorded; without a passing one
 //! after the run's last edit it is "claimed, not proven" on the item's card. A commit that weakens tests shows too.
 
 mod common;
@@ -62,7 +62,7 @@ fn a_commit_that_weakens_tests_is_on_the_items_card() {
     assert_eq!(card_flags(&mut env, &w).1.as_deref(), Some("tests/totals.rs: 1 assertion(s) removed"));
 }
 
-/// Review PR #106 r1 A-S9: deleting a whole test file deletes its assertions: flagged too.
+/// Deleting a whole test file deletes its assertions: flagged too.
 #[test]
 fn r1_a_s9_deleting_a_test_file_is_flagged() {
     let diff = "diff --git a/tests/a.rs b/tests/a.rs\ndeleted file mode 100644\n--- a/tests/a.rs\n+++ /dev/null\n\
@@ -74,7 +74,7 @@ fn r1_a_s9_deleting_a_test_file_is_flagged() {
     assert!(ops::claim_check::weakened_tests(two).is_empty());
 }
 
-/// Review PR #106 r1 A-S10: a failing run of the same tests after a pass means they don't pass now.
+/// A failing run of the same tests after a pass means they don't pass now.
 #[test]
 fn r1_a_s10_a_later_failing_run_undoes_an_earlier_pass() {
     let mut env = Env::new("claims-later-fail");
@@ -105,7 +105,7 @@ fn ran(env: &mut Env, run: &Run, cmd: &str, ok: bool) {
     });
 }
 
-/// Review PR #106 r2 A-S10: the card's flag and the report check read the same results since the last edit: a
+/// The card's flag and the report check read the same results since the last edit: a
 /// failing `cargo test` before the claim isn't hidden by a later run of another command.
 #[test]
 fn r2_a_s10_the_card_and_the_report_check_agree() {
@@ -135,7 +135,7 @@ fn commit_on(env: &mut Env, work: &str, sha: &str) {
     });
 }
 
-/// Review PR #106 r3 S2: a weakening clears only on a passing review of a revision that has the weakening commit as a
+/// A weakening clears only on a passing review of a revision that has the weakening commit as a
 /// proper ancestor, read in the repo's clone; a PR refresh, a review of an older head or of the weakening commit
 /// itself, or a revision the clone doesn't have clears nothing.
 #[test]

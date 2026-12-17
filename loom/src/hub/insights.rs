@@ -1,4 +1,4 @@
-//! Insights (CER-561, owner decision D-834): delivery numbers from the summarised facts laptops share, kept over
+//! Insights (owner decision D-834): delivery numbers from the summarised facts laptops share, kept over
 //! time and shown for the team, per repo and per person, with a daily merged / on QA / in prod / blocked report.
 //! Only facts: never a transcript, code or a message's text.
 

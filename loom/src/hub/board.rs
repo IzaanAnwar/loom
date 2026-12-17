@@ -1,4 +1,4 @@
-//! The team board (CER-561): outcomes people assign to people, with status rolled up only from the facts laptops
+//! The team board: outcomes people assign to people, with status rolled up only from the facts laptops
 //! share (a child item's stage, which each laptop derives from its PR, merge commit, CI, the QA deploy holding the
 //! merge, the prod tag holding it and owner answers), never from a typed state. An outcome closes only when every
 //! child is in prod. Per person: what they build, what waits in the QA queue (with its age) and what waits on the

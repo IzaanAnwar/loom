@@ -1,4 +1,4 @@
-//! CER-574: the rollups the board reads are kept in the same write as each event, and a rebuild from the log gives the
+//! The rollups the board reads are kept in the same write as each event, and a rebuild from the log gives the
 //! same rows.
 
 mod common;
@@ -46,7 +46,7 @@ fn check(env: &mut Env) -> Vec<String> {
     env.db.write(loom::cli::core::rollup::check).unwrap()
 }
 
-/// CER-572: the board's "last fact" comes from the rollup's `fact_seq`, the same event the log walk finds
+/// The board's "last fact" comes from the rollup's `fact_seq`, the same event the log walk finds
 /// (`truth::last_fact_event` with echoes skipped), for every item.
 #[test]
 fn the_rollups_last_fact_is_the_logs() {
@@ -122,7 +122,7 @@ fn stage_facts_and_room_search_come_from_the_rollups() {
     assert_eq!(check(&mut env), Vec::<String>::new());
 }
 
-/// Review PR #106 r1 D-S2: full history is a hard requirement, so nothing moves an old tool call's command out of
+/// Full history is a hard requirement, so nothing moves an old tool call's command out of
 /// the log: there is no `rollup archive`, and a run's 40-day-old commands still read back from its events.
 #[test]
 fn r1_d_s2_old_tool_calls_keep_their_commands_and_nothing_archives_them() {
@@ -171,7 +171,7 @@ fn an_older_binary_in_between_leaves_no_stale_rollups() {
     assert_eq!(check(&mut env), Vec::<String>::new(), "reopening rebuilt them from the log");
 }
 
-/// Review PR #106 r1 D-S3: a v21 writer still running across the migration appends events without keeping the
+/// A v21 writer still running across the migration appends events without keeping the
 /// rollups and leaves the version at 22. The rollups keep a watermark of the log they hold, so the next open sees it
 /// is behind and rebuilds, and a v22 write after the gap marks them stale for the next open too.
 #[test]
@@ -189,7 +189,7 @@ fn r1_d_s3_an_older_writer_across_the_migration_leaves_no_stale_rollups() {
     assert_eq!(check(&mut env), Vec::<String>::new(), "a gap behind a newer write is caught too");
 }
 
-/// Review PR #106 r1 D-S5: item history is searchable as promised: a comment's words, an edited comment's new words
+/// Item history is searchable as promised: a comment's words, an edited comment's new words
 /// (its old ones no longer), an edited title, and nothing of a deleted comment; a rebuild gives the same index.
 #[test]
 fn r1_d_s5_comments_edits_and_deletes_are_indexed_as_they_stand() {
@@ -211,7 +211,7 @@ fn r1_d_s5_comments_edits_and_deletes_are_indexed_as_they_stand() {
     assert_eq!(check(&mut env), Vec::<String>::new());
 }
 
-/// Review PR #106 r2 D-S5: a rebuild indexes comments from their stored bodies, as they stand now (edits applied,
+/// A rebuild indexes comments from their stored bodies, as they stand now (edits applied,
 /// deletes left out), also when their events come from before the text was in the payload.
 #[test]
 fn r2_d_s5_a_rebuild_indexes_comments_from_their_stored_bodies() {
@@ -230,7 +230,7 @@ fn r2_d_s5_a_rebuild_indexes_comments_from_their_stored_bodies() {
     assert!(find(&mut env, "pelicanthird").is_empty(), "not a deleted comment");
 }
 
-/// Review PR #106 r2 D-S3: an older binary that changes rows without an event (a legacy `room ack`) leaves counts
+/// An older binary that changes rows without an event (a legacy `room ack`) leaves counts
 /// the log no longer says; reconciling compares cheap counts with their sources and rebuilds what drifted.
 #[test]
 fn r2_d_s3_a_legacy_update_without_an_event_is_reconciled() {
@@ -244,7 +244,7 @@ fn r2_d_s3_a_legacy_update_without_an_event_is_reconciled() {
     assert!(!env.db.write(|tx| tx.reconcile_rollups()).unwrap(), "nothing drifted the second time");
 }
 
-/// Re-review PR #106 F-S3: rows an earlier build computed under other rules (a desk file's name kept as a run's
+/// Rows an earlier build computed under other rules (a desk file's name kept as a run's
 /// "doing") are recomputed at the next open, though the log and the watermark agree.
 #[test]
 fn f_s3_rows_from_earlier_rules_are_rebuilt_at_open() {

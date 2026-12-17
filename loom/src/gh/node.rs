@@ -40,7 +40,7 @@ impl Data {
         out
     }
 
-    /// Final review S1: what GitHub reported about `repo`'s trunks (its default branch and each `[gate.merge]
+    /// What GitHub reported about `repo`'s trunks (its default branch and each `[gate.merge]
     /// trunks` branch that exists); the first time the repo appears says it.
     pub fn trunks(&self, repo: &str) -> Option<&Trunks> {
         self.open

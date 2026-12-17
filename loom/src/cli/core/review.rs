@@ -17,7 +17,7 @@ pub enum ReviewCmd {
         /// The PR: URL, owner/name#N or <repo key>#N.
         pr: String,
     },
-    /// The rules the hooks keep in an agent's context for the repo at DIR (CER-314): its "how we work", the
+    /// The rules the hooks keep in an agent's context for the repo at DIR: its "how we work", the
     /// profile lines for each --path, its project skills and DESIGN.md. A builder brief lists them.
     Rules {
         dir: PathBuf,

@@ -759,7 +759,7 @@ fn record_by_hand(env: &mut Env, tag: &str, prev: &str) -> loom::gh::release::Re
     env.as_(&human(), |tx, ctx| loom::gh::release::record(tx, ctx, vec![shipped], &[range]))
 }
 
-/// CER-506: the sync records a prod release once a new tag's deploy passed on it, with the work and PRs of its range,
+/// The sync records a prod release once a new tag's deploy passed on it, with the work and PRs of its range,
 /// marked as the sync's. It never flags older tags in an established family, QA tags or a failed
 /// deploy; a tag recorded by hand before or after the sync sees it is recorded once.
 #[test]
@@ -965,7 +965,7 @@ fn a_release_recorded_meanwhile_stops_a_whole_history_range() {
     assert_eq!(ids, vec!["REL-1"]);
 }
 
-/// CER-584: a reviewed head carries over each later head that only merges the base in, also when the same process
+/// A reviewed head carries over each later head that only merges the base in, also when the same process
 /// (a long-lived `loom serve`) already fetched the PR once: every new head is fetched, so evidence is not re-asked.
 #[test]
 fn each_base_only_merge_head_carries_the_review_in_one_process() {

@@ -1,4 +1,4 @@
-//! `loom github` (CER-783): Connect GitHub from the terminal, as the app's Settings > GitHub does. Runs without
+//! `loom github`: Connect GitHub from the terminal, as the app's Settings > GitHub does. Runs without
 //! opening the database: signing in needs none, and picking repos changes only the config.
 
 use clap::Subcommand;

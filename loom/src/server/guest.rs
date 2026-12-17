@@ -1,4 +1,4 @@
-//! CER-477: the guest routes. A guest sends its token as `Authorization: Bearer`; these routes take nothing else,
+//! The guest routes. A guest sends its token as `Authorization: Bearer`; these routes take nothing else,
 //! and the guard refuses a bearer token on every other route. `/guest` is a static page that reads the token from
 //! the URL fragment, so it never reaches a server log or a Referer.
 

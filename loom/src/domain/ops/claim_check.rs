@@ -1,4 +1,4 @@
-//! CER-585: an agent's word against loom's facts. A report that says the tests pass is checked against the test runs
+//! An agent's word against loom's facts. A report that says the tests pass is checked against the test runs
 //! loom recorded for that run; with none passing after its last edit, the claim is recorded as "claimed, not proven"
 //! (`claim.unproven`), and the item's card says so. A change that deletes assertions or skips tests in a test file is
 //! flagged (`tests.weakened`) when it is committed.
@@ -20,7 +20,7 @@ pub fn test_claims(report: &str) -> Vec<String> {
     let mut out = Vec::new();
     for sentence in report.split(['\n', '.', ';']) {
         let s = sentence.trim().to_lowercase();
-        // Final review F-N3: the words test or tests, not letters inside another word ("latest", "contest").
+        // The words test or tests, not letters inside another word ("latest", "contest").
         let names_tests = s.split(|c: char| !c.is_alphanumeric()).any(|w| w == "test" || w == "tests");
         if s.is_empty() || !names_tests {
             continue;
@@ -37,7 +37,7 @@ pub fn test_claims(report: &str) -> Vec<String> {
     out
 }
 
-/// Review PR #106 r1 A-S10: whether test runs pass now: at least one, and the newest run of each command (its subject)
+/// Whether test runs pass now: at least one, and the newest run of each command (its subject)
 /// passed. A failing run after a pass of the same tests means they don't pass.
 fn pass_now(runs: &[Event]) -> bool {
     let mut newest: std::collections::BTreeMap<Option<&str>, &Event> = std::collections::BTreeMap::new();
@@ -95,7 +95,7 @@ struct FileChange {
     skips: Vec<String>,
 }
 
-/// The test files a diff changes, each with its counts. Review PR #106 r1 A-S9: every file boundary (`diff --git`)
+/// The test files a diff changes, each with its counts. Every file boundary (`diff --git`)
 /// starts afresh, and a deleted file (`+++ /dev/null`) is read under its old path (`--- a/`).
 fn test_changes(diff: &str) -> Vec<FileChange> {
     let mut out: Vec<FileChange> = Vec::new();
@@ -182,7 +182,7 @@ fn is_test_file(path: &str) -> bool {
         || p.rsplit('/').next().is_some_and(|f| f.starts_with("test_"))
 }
 
-/// Records what a commit does to its item's tests, when it weakens them. Review PR #106 r2: `sha` is the commit's,
+/// Records what a commit does to its item's tests, when it weakens them. `sha` is the commit's,
 /// taken after it succeeded (the post-tool hook); a review must come after it to clear the flag. A commit already
 /// flagged is not recorded again (false).
 pub fn record_weakened(
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(test_claims(r), vec!["All tests pass".to_string(), "I ran cargo test and it was green".to_string()]);
         assert!(test_claims("Tests were not run: no Docker.").is_empty());
         assert!(test_claims("Shipped the copy change.").is_empty());
-        // Final review F-N3: whole words only.
+        // Whole words only.
         assert!(test_claims("The latest build passed the contest review.").is_empty());
         assert_eq!(test_claims("Unit-tests pass."), vec!["Unit-tests pass".to_string()]);
     }

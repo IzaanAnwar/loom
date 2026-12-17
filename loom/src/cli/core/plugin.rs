@@ -1,4 +1,4 @@
-//! CER-246: every Claude config dir, and the Codex home, runs the plugin this binary was built with. `loom plugin
+//! Every Claude config dir, and the Codex home, runs the plugin this binary was built with. `loom plugin
 //! status` lists each dir's installed version, `loom plugin update` updates the stale ones (the install runs it), and
 //! SessionStart tells a session whose plugin is older than the binary how to fix it.
 

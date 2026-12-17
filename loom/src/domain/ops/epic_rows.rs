@@ -1,4 +1,4 @@
-//! One progress view per epic (CER-503), the same row on the Roadmap, the epic's page, Home, `loom today`, the
+//! One progress view per epic, the same row on the Roadmap, the epic's page, Home, `loom today`, the
 //! management report and the Jira card: its short title, how much of it is live (`standing::Parts`, as a percent
 //! and as "8 of 21 parts live"), when the approved plan says it is ready to ship, and one status: on track, waits on
 //! someone, at risk with its reasons, not started, done this week. It replaced the hill chart, which the owner
@@ -192,8 +192,8 @@ fn row_of(r: &dyn Reader, ctx: &Ctx, truth: &Truth, wait: Option<f64>, w: &Work)
     }))
 }
 
-/// The forecast runs to QA verified, not to prod, so on its own it is a ready-to-ship date (CER-503, S2); with the
-/// release forecast it is when customers likely have it (CER-507).
+/// The forecast runs to QA verified, not to prod, so on its own it is a ready-to-ship date; with the
+/// release forecast it is when customers likely have it.
 pub fn when_words(e: &super::report::Eta, now: crate::clock::Ts, wait: Option<f64>) -> String {
     let (what, likely, latest) = match wait {
         Some(w) => {
@@ -209,7 +209,7 @@ pub fn when_words(e: &super::report::Eta, now: crate::clock::Ts, wait: Option<f6
     }
 }
 
-/// An epic without an approved plan has no date; it says who owes the plan, its accountable person (CER-507).
+/// An epic without an approved plan has no date; it says who owes the plan, its accountable person.
 pub fn no_plan(cfg: &crate::config::Config, w: &Work) -> String {
     match &w.accountable_id {
         Some(a) => format!("no date yet: {} owes the plan", super::load::person_name(cfg, a)),
@@ -220,7 +220,7 @@ pub fn no_plan(cfg: &crate::config::Config, w: &Work) -> String {
 /// Parts at which an epic without an approved plan is big enough that the plan nudge names it.
 const BIG_EPIC_PARTS: u32 = 3;
 
-/// The plan nudge for a big epic without an approved plan (CER-507: 12 of 13 epics had no date because nobody
+/// The plan nudge for a big epic without an approved plan (12 of 13 epics had no date because nobody
 /// proposed a plan): what it is, who owes the plan, and how to propose one. None for a small, finished or planned one.
 /// `proposed`: the open plan proposals by item (`proposal::open`), read once by the caller.
 pub fn plan_nudge<T>(
@@ -377,7 +377,7 @@ fn clip(s: &str, n: usize) -> String {
 mod tests {
     use super::*;
 
-    /// CER-507: the owner alone on the last two steps with weeks queued is a risk in plain words, said once.
+    /// The owner alone on the last two steps with weeks queued is a risk in plain words, said once.
     #[test]
     fn one_person_alone_on_the_finish_path_with_weeks_queued_is_a_risk() {
         use crate::domain::planning::{Finding, Queued, Report, Severity};
@@ -436,7 +436,7 @@ mod tests {
         );
     }
 
-    /// CER-507: with the release forecast the date is when customers likely have it, else when it is ready.
+    /// With the release forecast the date is when customers likely have it, else when it is ready.
     #[test]
     fn the_date_is_live_for_customers_once_a_release_forecast_exists() {
         use super::super::report::{Eta, working_date};

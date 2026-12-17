@@ -1,4 +1,4 @@
-//! One question per need (CER-306): a new ask for the owner that matches an open decision, or one answered within
+//! One question per need: a new ask for the owner that matches an open decision, or one answered within
 //! `cockpit.recent_window`, is not asked again. Only the same question (its words and options) or the same item
 //! with the same options takes the earlier answer; any other match is refused, naming the decision and how to
 //! read, wait on or reword it. The checks are word counts, no model calls.
@@ -195,7 +195,7 @@ fn scope(prefix: &str, distinct: &[String], s: Side) -> [BTreeSet<String>; 4] {
 }
 
 /// Two asks about different items, PRs, versions or environments: never one question, whatever their words
-/// (review r1 S1: QA's answer must not answer prod). Both must name one; items conflict when they share none (a copy
+/// (QA's answer must not answer prod). Both must name one; items conflict when they share none (a copy
 /// often adds its own session's item to the list), the others when they differ at all.
 fn scopes_conflict(a: &[BTreeSet<String>; 4], b: &[BTreeSet<String>; 4]) -> bool {
     a.iter()
@@ -204,7 +204,7 @@ fn scopes_conflict(a: &[BTreeSet<String>; 4], b: &[BTreeSet<String>; 4]) -> bool
         .any(|(k, (x, y))| !x.is_empty() && !y.is_empty() && if k == 0 { x.is_disjoint(y) } else { x != y })
 }
 
-/// CER-561: two questions that both offer answers are about one thing only when their answers are alike: two thirds
+/// Two questions that both offer answers are about one thing only when their answers are alike: two thirds
 /// of the shorter list the same (`(Recommended)` aside), or a quarter of all their answers' words shared (a copy that
 /// rewords its options keeps some: "Calm notice, hide log" and "Customer: calm note"). Distinct questions with other
 /// choices once scored 61 to 83 on their words and were refused, so sessions wrote "distinct from D-n" by hand.
@@ -249,10 +249,10 @@ pub enum How {
     Same,
     /// The same item and the same options.
     SameItem,
-    /// It names the decision's id: linked to it (CER-851), or this session's own open question shown again; never
+    /// It names the decision's id: linked to it, or this session's own open question shown again; never
     /// answered from it.
     Named,
-    /// Alike at `cockpit.similar_pct` or more: linked to it, never refused (CER-851).
+    /// Alike at `cockpit.similar_pct` or more: linked to it, never refused.
     Alike,
 }
 
@@ -263,7 +263,7 @@ pub struct Match {
     pub score: u64,
     /// Both name the same items, PRs, versions and environments (or neither names any).
     pub same_scope: bool,
-    /// CER-485 (B-7): every decision the ask is merely alike to, so one `--distinct-from` names them all and a new
+    /// Every decision the ask is merely alike to, so one `--distinct-from` names them all and a new
     /// question needs one retry, not one per match (a hero question once needed nine).
     pub alike: Vec<String>,
     /// The new ask's options, as given.
@@ -304,7 +304,7 @@ pub struct NewAsk {
     pub follows: Vec<String>,
 }
 
-/// How many answered decisions an ask is compared with at most: the newest in the recent window (review r1 S7).
+/// How many answered decisions an ask is compared with at most: the newest in the recent window.
 pub const CANDIDATES: usize = 500;
 
 /// The decisions a new ask is compared with, loaded once: open ones (gates too), and the newest `CANDIDATES`
@@ -390,8 +390,8 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         };
         let (sa, sb) = (scope(prefix, &distinct, me), scope(prefix, &distinct, other));
         // Scopes that conflict always win, checked before anything is picked, even when the ask names the decision
-        // (review r2 S1: a prod question citing the QA decision is not the QA decision).
-        // CER-561: naming the decision with its own options is a reference to it, even when the two texts name
+        // (a prod question citing the QA decision is not the QA decision).
+        // Naming the decision with its own options is a reference to it, even when the two texts name
         // different items (a plan's table names its children, the pop-up its parent); other environments, PRs or
         // versions still make it another question.
         let named_plainly = names_decision(&ask.text, &d.id) && labels(&ask.options) == labels(&d.options);
@@ -399,15 +399,15 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         if scopes_conflict(&sa, &sb) && !(named_plainly && !scopes_conflict(&beyond_items(&sa), &beyond_items(&sb))) {
             continue;
         }
-        // CER-584: naming an answered decision while asking something else (other options, or "follow-up to D-n")
+        // Naming an answered decision while asking something else (other options, or "follow-up to D-n")
         // is the next question, not the same one: it was refused until the asker wrote "distinct from D-n".
-        // Review PR #106 r1 A-S8: the same question with the same options stays a re-ask, whatever its title says.
+        // The same question with the same options stays a re-ask, whatever its title says.
         let unchanged = same_question(&ask.question, &ask.options, &d.ask, &d.options);
         let follows = ask.follows.iter().any(|x| x.eq_ignore_ascii_case(&d.id));
         if (follows && !unchanged) || follow_up(&ask.text, &d.id, d.state == DecisionState::Open, unchanged) {
             continue;
         }
-        // CER-851: a true repeat (the same words and options, or the same item and options) is one whatever it names.
+        // A true repeat (the same words and options, or the same item and options) is one whatever it names.
         let found = if unchanged {
             Some((How::Same, 100))
         } else if same_item_and_labels(me, other, &sa, &sb) {
@@ -424,7 +424,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         }
         let better = match &best {
             None => true,
-            // The stronger kind of match wins (a true repeat over a link, CER-851); then an open decision over an
+            // The stronger kind of match wins (a true repeat over a link); then an open decision over an
             // answered one, then the higher score.
             Some(b) => {
                 let key = |m: &Match, open: bool| (std::cmp::Reverse(m.how), open, m.score);
@@ -447,7 +447,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
     Ok(best.map(|m| Match { alike, options: ask.options.clone(), ..m }))
 }
 
-/// Whether two decisions are one question, strictly (review r1 S2): the same words and options about the same scope.
+/// Whether two decisions are one question, strictly: the same words and options about the same scope.
 /// What `decide answer --from` checks before it copies an answer; the same item and options in other words, a named
 /// or a merely alike decision is not enough.
 pub fn twins(r: &dyn Reader, ctx: &Ctx, a: &Decision, b: &Decision) -> Result<bool> {
@@ -460,10 +460,10 @@ pub fn twins(r: &dyn Reader, ctx: &Ctx, a: &Decision, b: &Decision) -> Result<bo
     Ok(sx == sy && same_question(&a.ask, &a.options, &b.ask, &b.options))
 }
 
-/// CER-584: a question that names an answered decision as what came before it, in the words people use for that
+/// A question that names an answered decision as what came before it, in the words people use for that
 /// ("follow-up to D-n", "after D-n", "now that D-n", "since D-n", "D-n is answered"). Naming it any other way, or
 /// naming an open one, is still a re-ask, and so is one that asks `unchanged` the same question with the same
-/// options (review PR #106 r1 A-S8).
+/// options.
 pub fn follow_up(text: &str, id: &str, open: bool, unchanged: bool) -> bool {
     if open || unchanged || !names_decision(text, id) {
         return false;
@@ -484,7 +484,7 @@ pub fn distinct_from_text(text: &str) -> Vec<String> {
     ids_after(text, &["distinct from "], |_| true)
 }
 
-/// CER-851: the decisions a question says it follows ("follow-up to D-12", "follows D-12"), as `--follows` says it.
+/// The decisions a question says it follows ("follow-up to D-12", "follows D-12"), as `--follows` says it.
 pub fn follows_text(text: &str) -> Vec<String> {
     ids_after(text, &["follow-up to ", "follow up to ", "follows "], |w| matches!(w, "and" | "or"))
 }
@@ -534,7 +534,7 @@ fn ids_after(text: &str, leads: &[&str], pass: fn(&str) -> bool) -> Vec<String> 
     out
 }
 
-/// CER-851: a note for an ask that names an earlier decision or looks like one: it is linked to it, never refused.
+/// A note for an ask that names an earlier decision or looks like one: it is linked to it, never refused.
 pub fn link_note(m: &Match) -> String {
     let d = &m.decision;
     let how = match m.how {
@@ -567,8 +567,8 @@ pub fn refusal(m: &Match, handle: Option<&str>, now: crate::clock::Ts, pop_up: b
         format!("add `--distinct-from {}`", ids.replace('/', ","))
     };
     let gate = d.gate_for.map(|g| format!(" It is a {g} gate: the owner passes it on the board or in a terminal."));
-    // CER-561: an open question another session asked can be put to the owner here instead of refused outright.
-    // CER-573: a session that already asked, joined or presents it shows it by naming it, never by `present` again.
+    // An open question another session asked can be put to the owner here instead of refused outright.
+    // A session that already asked, joined or presents it shows it by naming it, never by `present` again.
     let here = if d.gate_for.is_none() && own {
         format!(" It is this session's own question: to show it to the owner, name {} in the question.", d.id)
     } else if d.gate_for.is_none() {
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn distinct_from_names_the_decisions_a_pop_up_says_it_is_not() {
         assert_eq!(distinct_from_text("Ship it? (distinct from D-12/D-13)"), vec!["D-12", "D-13"]);
-        // CER-584: a natural follow-up to an answered decision is not refused as the same question.
+        // A natural follow-up to an answered decision is not refused as the same question.
         assert!(follow_up("Follow-up to D-861: which day should the digest go out?", "D-861", false, false));
         assert!(!follow_up("Follow-up to D-861: which day?", "D-861", false, true), "the same question, unchanged");
         assert!(!follow_up("D-861 picked the digest; which day?", "D-861", false, false), "no follow-up words");
@@ -627,7 +627,7 @@ mod tests {
         assert!(distinct_from_text("Ship it?").is_empty());
     }
 
-    /// CER-851: a range of decisions, and the decisions a question follows.
+    /// A range of decisions, and the decisions a question follows.
     #[test]
     fn ranges_and_follow_ups_name_each_decision() {
         assert_eq!(distinct_from_text("distinct from D-360 to D-363"), vec!["D-360", "D-361", "D-362", "D-363"]);

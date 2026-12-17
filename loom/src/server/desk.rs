@@ -1,4 +1,4 @@
-//! The owner-first room (CER-316): the owner's view, the desk threads, item status cards and files the owner
+//! The owner-first room: the owner's view, the desk threads, item status cards and files the owner
 //! attaches. Every write here is the owner's: the board's token signed the request in.
 
 use axum::Json;
@@ -46,7 +46,7 @@ pub async fn seen(State(s): State<Shared>, Body(req): Body<SeenReq>) -> ApiResul
 
 /// The items in play read every item's proof matrix and the local clones, so the answer is kept until a fact, a
 /// run or the owner's "seen" cursor moves (the train's cache), computed once however many requests miss together,
-/// and on its own connection off the board's database thread, so a slow clone never holds the board (review S5).
+/// and on its own connection off the board's database thread, so a slow clone never holds the board.
 pub async fn items(State(s): State<Shared>) -> ApiResult<Json<serde_json::Value>> {
     let (key, seq, path, cfg, now) =
         s.db.call(|app| {

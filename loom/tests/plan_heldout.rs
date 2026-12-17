@@ -1,4 +1,4 @@
-//! CER-489: the planner against a held-out set it was never tuned on (`fixtures/plans-heldout`, written by an
+//! The planner against a held-out set it was never tuned on (`fixtures/plans-heldout`, written by an
 //! independent author from the planning history; imported unchanged). This harness maps the set's plain-TOML fields
 //! onto the planner's plan file and facts, maps the set's problem classes onto the planner's check ids, and scores
 //! recall, false flags, blocks on good plans, and the "when to plan" nudge. `PLAN_EVAL_PRINT=1` prints every case.

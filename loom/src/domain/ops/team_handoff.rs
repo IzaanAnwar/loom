@@ -1,4 +1,4 @@
-//! CER-632: a hand-over to a teammate carries its context, so the receiving session starts where the sender
+//! A hand-over to a teammate carries its context, so the receiving session starts where the sender
 //! stopped: the item's handoff note, its branches and PRs, a worktree hint (the sender's worktree folder name, never a
 //! path) and the item's open asks. On accept it becomes the item's handoff note on the receiver's board, which the
 //! brief shows. Every string is checked like a message's text; one that looks like a credential is withheld.

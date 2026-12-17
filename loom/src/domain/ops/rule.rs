@@ -130,7 +130,7 @@ pub fn list(r: &dyn Reader, retired: bool) -> Result<Vec<Rule>> {
     r.rules(retired)
 }
 
-/// Whether a rule's scope covers a repo key (None: no repo known, which only `all` covers). CER-584: a `loom` rule
+/// Whether a rule's scope covers a repo key (None: no repo known, which only `all` covers). A `loom` rule
 /// covers loom's own repo (`loom_repo`); it read an unregistered setting and so never matched anything.
 pub fn covers(r: &dyn Reader, cfg: &crate::config::Config, rule: &Rule, repo: Option<&str>) -> Result<bool> {
     Ok(covers_with(&loom_repo(r, cfg)?, rule, repo))
@@ -147,7 +147,7 @@ pub fn covers_with(loom: &[String], rule: &Rule, repo: Option<&str>) -> bool {
 
 /// The names loom's own repo goes by: what the owner set, the `rules.loom_repo` setting (`loom setting set`, owner
 /// only) or `[settings]` in loom.toml, and its `[gh.repos]` key or name. Empty until the owner sets it, so rules
-/// scoped to loom apply nowhere. Review PR #106 r1 A-S6: never an install record, which an agent can write.
+/// scoped to loom apply nowhere. Never an install record, which an agent can write.
 pub fn loom_repo(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<String>> {
     let set = super::settings::get(r, cfg, "rules.loom_repo")?;
     let set = set.trim();

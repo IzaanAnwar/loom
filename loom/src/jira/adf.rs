@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(block_lines(Some(&json!("plain text"))), None);
     }
 
-    /// CER-511 F: a description with only the loom block gets the human section above it once; one with any text of
+    /// A description with only the loom block gets the human section above it once; one with any text of
     /// its own is never touched.
     #[test]
     fn the_human_section_goes_only_where_there_is_no_text_of_their_own() {
@@ -312,7 +312,7 @@ mod tests {
         assert!(with_about(None, &about, &[], None).is_some(), "a new card");
     }
 
-    /// CER-511 H: a card holding exactly the bare section an earlier loom wrote gets the fuller one once; a section a
+    /// A card holding exactly the bare section an earlier loom wrote gets the fuller one once; a section a
     /// person edited stays theirs.
     #[test]
     fn an_earlier_bare_section_is_replaced_once_and_an_edited_one_never() {
@@ -341,7 +341,7 @@ mod tests {
         );
     }
 
-    /// CER-507: loom keeps its own section current while nobody has touched it (the hash it recorded when it wrote
+    /// Loom keeps its own section current while nobody has touched it (the hash it recorded when it wrote
     /// it), and never once a person has; code blocks and links come out as Jira's own nodes.
     #[test]
     fn loom_updates_its_untouched_section_and_never_an_edited_one() {

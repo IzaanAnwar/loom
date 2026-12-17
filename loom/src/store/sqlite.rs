@@ -41,7 +41,7 @@ pub struct SqliteStore {
     viewer: Option<Viewer>,
 }
 
-/// An agent's session reading the store (CER-316): every event and feed read in its process leaves out the room
+/// An agent's session reading the store: every event and feed read in its process leaves out the room
 /// messages, and the files sent with them, that are another session's desk (`ops::desk::visible_to`). The one
 /// filter every reader of events, current and future, goes through; the owner's processes and loom serve have
 /// none. It keeps desk talk out of other sessions' views; it is no secret from anything that reads loom.db itself.
@@ -248,7 +248,7 @@ impl SqliteStore {
                     // v22: the rollups are recomputed from the whole log in this migration, also when an older binary
                     // ran in between (it sets its own version and leaves the rollups behind the log).
                     let rollups_new = v >= 1 && v < SCHEMA_VERSION;
-                    // v23 (CER-572): `work_activity.fact_seq`; the rollups are rebuilt below, which fills it.
+                    // v23: `work_activity.fact_seq`; the rollups are rebuilt below, which fills it.
                     let has_fact_seq = store
                         .conn
                         .prepare("SELECT 1 FROM pragma_table_info('work_activity') WHERE name = 'fact_seq'")?
@@ -329,7 +329,7 @@ impl SqliteStore {
             }
             store.conn.pragma_update(None, "foreign_keys", "ON")?;
         }
-        // Review PR #106 r1 D-S3: the rollups are checked against the log at every writer's open, not by
+        // The rollups are checked against the log at every writer's open, not by
         // `user_version` alone: an older writer that ran across the migration left events they don't hold.
         if super::rollup::behind(&store.conn)? {
             store.conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -359,7 +359,7 @@ impl SqliteStore {
         Ok(conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
-    /// CER-566: one of `loom serve`'s read connections. The writer (`open`) has already brought the schema up to
+    /// One of `loom serve`'s read connections. The writer (`open`) has already brought the schema up to
     /// date, so this one only reads: `query_only` refuses any write, and WAL lets it read beside the writer and the
     /// other readers. Its reads see every commit made before they begin.
     pub fn open_reader(path: &Path) -> Result<SqliteStore> {
@@ -376,14 +376,14 @@ impl SqliteStore {
         Ok(store)
     }
 
-    /// CER-566: the server's connections read the file through a memory map instead of copying each page out of the
+    /// The server's connections read the file through a memory map instead of copying each page out of the
     /// OS cache (SQLite's own page cache is 2 MB; the board's reads touch far more of an 870k-event log).
     pub fn map_for_reads(&self) -> Result<()> {
         self.conn.pragma_update(None, "mmap_size", MMAP_BYTES)?;
         Ok(())
     }
 
-    /// CER-574: housekeeping `loom serve` runs now and then on its write connection: the query planner's statistics
+    /// Housekeeping `loom serve` runs now and then on its write connection: the query planner's statistics
     /// (`PRAGMA optimize`), a merge step of the words index, and a WAL checkpoint that waits for no reader.
     pub fn maintain(&self) -> Result<()> {
         self.conn.execute_batch(
@@ -452,7 +452,7 @@ fn backfill_outcomes(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// CER-566: a cached statement is planned once. Without the planner stability guarantee SQLite marks nearly every
+/// A cached statement is planned once. Without the planner stability guarantee SQLite marks nearly every
 /// `col = ?` filter as "re-plan when rebound", and rusqlite clears a statement's bindings when it goes back to the
 /// cache, so every read was parsed and planned again (a fifth of the board's time at 870k events). Loom keeps no
 /// ANALYZE statistics, so a bound value never changes a plan anyway. The cache holds the board's distinct reads.
@@ -533,10 +533,10 @@ impl Store for SqliteStore {
 
 struct SqliteTx<'a> {
     c: &'a Connection,
-    /// CER-566: what this read already read, by query (`memo`); none in a write, whose reads must see its writes.
+    /// What this read already read, by query (`memo`); none in a write, whose reads must see its writes.
     seen: Option<&'a Memo>,
     viewer: Option<&'a Viewer>,
-    /// Off while a write derives state (projections, a rebuild): those read the whole log (review r6 S1).
+    /// Off while a write derives state (projections, a rebuild): those read the whole log.
     filtered: bool,
 }
 
@@ -562,7 +562,7 @@ impl SqliteStore {
     }
 }
 
-/// CER-566: one read's answers by query. A read transaction sees one snapshot, so a query asked twice in it (the
+/// One read's answers by query. A read transaction sees one snapshot, so a query asked twice in it (the
 /// board's pages ask the same ones from several places: the week's messages, the stage history, the open PRs) is
 /// answered from the first read.
 type Memo = std::cell::RefCell<std::collections::HashMap<String, Box<dyn std::any::Any>>>;
@@ -593,7 +593,7 @@ impl<T> Weight for Option<T> {
 
 impl SqliteTx<'_> {
     /// `read`'s answer, or the one this read already got for the same `key`.
-    /// CER-566 review: a small answer is kept at once; a long one (an item's whole history, a week of events) only
+    /// A small answer is kept at once; a long one (an item's whole history, a week of events) only
     /// once its query comes a second time, so a read that asks for it once pays for no copy nobody reads back.
     fn memo<T: Clone + Weight + 'static>(
         &self,
@@ -661,15 +661,15 @@ impl SqliteTx<'_> {
             f.raw("seq < ?", [SqlValue::Integer(s)]);
         }
         let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-        // CER-561: with a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
+        // With a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
         // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
-        // CER-572: a session's events of some kinds use the (session, type, seq) index, so the type stays on it.
+        // A session's events of some kinds use the (session, type, seq) index, so the type stays on it.
         let narrow = q.run_id.is_some()
             || (q.session_id.is_some() && kinds.is_empty())
             || q.decision_id.is_some()
             || q.inbox_for.is_some()
             || q.to_session.is_some();
-        // CER-572: an item's newest event of some kinds (its last fact, on every board card) is the max over the
+        // An item's newest event of some kinds (its last fact, on every board card) is the max over the
         // (work_id, type, seq) index, read from the index alone; walking the item's events back read row after row.
         if let (Some(work), true, Some(1), true) = (&q.work_id, q.newest_first, q.limit, !kinds.is_empty())
             && only_work_and_kinds(q)
@@ -692,7 +692,7 @@ impl SqliteTx<'_> {
             f.raw("run_id IS NULL", []);
         }
         match (q.since, &q.session_id) {
-            // CER-566: a session's window, newest first. The window's first seq comes from the (session, ts) index
+            // A session's window, newest first. The window's first seq comes from the (session, ts) index
             // alone; the rows are then read by seq, newest first, so the read stops at the limit instead of reading
             // (and sorting) every row of a long window. `+ts` keeps the outer read on the seq index.
             (Some(t), Some(sid)) => {
@@ -757,7 +757,7 @@ impl SqliteTx<'_> {
                 let d = e.data.get("desk").and_then(serde_json::Value::as_str);
                 return Ok(desk::visible_to(true, v.session.as_deref(), d));
             }
-            // CER-561 review r1 (F-44): a teammate's envelope held for the owner reaches no agent's read.
+            // A teammate's envelope held for the owner reaches no agent's read.
             "team.held" => return Ok(false),
             _ => None,
         };
@@ -779,7 +779,7 @@ impl SqliteTx<'_> {
     }
 
     /// A feed line from a room message the viewer may not read (one written before desk messages stopped making
-    /// lines, CER-316) is left out.
+    /// lines) is left out.
     fn visible_feed(&self, rows: Vec<FeedRow>) -> Result<Vec<FeedRow>> {
         let Some(v) = self.view() else { return Ok(rows) };
         let mut memo = crate::domain::ops::desk::Memo::default();
@@ -917,7 +917,7 @@ impl Filter {
     }
 }
 
-/// CER-572: the query names an item and kinds, and nothing else that narrows it.
+/// The query names an item and kinds, and nothing else that narrows it.
 fn only_work_and_kinds(q: &EventQuery) -> bool {
     q.after_seq.is_none()
         && q.before_seq.is_none()
@@ -1638,7 +1638,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn max_work_num(&self) -> Result<i64> {
-        // F-68: a team outcome is kept under its hub number negated; local numbering counts local items only.
+        // A team outcome is kept under its hub number negated; local numbering counts local items only.
         Ok(self.c.query_row("SELECT COALESCE(MAX(num), 0) FROM work WHERE num > 0", [], |r| r.get(0))?)
     }
 
@@ -2224,7 +2224,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>> {
-        // CER-574: the `work_activity` rollup, one row per item, instead of a lookup in the log per item.
+        // The `work_activity` rollup, one row per item, instead of a lookup in the log per item.
         let rows = self.many(
             "SELECT a.work_id, a.touched_at FROM work_activity a JOIN work w ON w.id = a.work_id",
             [],
@@ -2265,7 +2265,7 @@ impl Reader for SqliteTx<'_> {
                     return self.raw_feed(q);
                 }
                 // As for events: hidden lines mustn't shorten a limited page, or the page looks like the feed's end and
-                // `next` is lost (review r6 S2). Read on by the (at, id) cursor until the page is full or the feed ends.
+                // `next` is lost. Read on by the (at, id) cursor until the page is full or the feed ends.
                 let Some(want) = q.limit else { return self.visible_feed(self.raw_feed(q)?) };
                 let mut out = Vec::new();
                 let mut page = q.clone();
@@ -3414,7 +3414,7 @@ impl Tx for SqliteTx<'_> {
     }
 }
 
-/// CER-574: every rollup recomputed from the log, archived commands put back, a page of events at a time.
+/// Every rollup recomputed from the log, archived commands put back, a page of events at a time.
 fn rebuild_rollups(c: &Connection) -> Result<u64> {
     let cols = EVENT_COLS
         .split(", ")
@@ -3439,7 +3439,7 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 mod tests {
     use super::*;
 
-    /// CER-783: a meta value reads on an older schema (one awaiting migration) without migrating
+    /// A meta value reads on an older schema (one awaiting migration) without migrating
     /// or writing anything, and a file that isn't a database is an error.
     #[test]
     fn peek_meta_reads_any_schema_and_writes_nothing() {
@@ -4076,7 +4076,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
     }
 
-    // CER-566 review: a long answer is copied into the memo only when its query comes again; a small one at once.
+    // A long answer is copied into the memo only when its query comes again; a small one at once.
     #[test]
     fn the_memo_keeps_a_long_answer_only_once_it_is_asked_again() {
         let store = scratch("memo-repeat");

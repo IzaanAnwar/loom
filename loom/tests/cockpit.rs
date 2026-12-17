@@ -42,7 +42,7 @@ fn the_same_words_with_other_options_are_asked() {
     }
 }
 
-/// CER-306: another session asking the same open question is refused (nothing new is created) and waits on it;
+/// Another session asking the same open question is refused (nothing new is created) and waits on it;
 /// the owner's answer reaches it as a room message, and the same question asked later takes that answer.
 #[test]
 fn the_same_question_from_another_session_is_refused_and_its_answer_reaches_it() {
@@ -109,7 +109,7 @@ fn a_terminal_answer_only_answers_what_that_call_asked() {
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Dropped);
 }
 
-/// CER-503: D-622's recorded answer was the owner's question back ("what is cer 469?"). A question back leaves the
+/// D-622's recorded answer was the owner's question back ("what is cer 469?"). A question back leaves the
 /// decision open, from the pop-up or from `decide answer`.
 #[test]
 fn a_question_back_is_never_recorded_as_the_answer() {
@@ -278,7 +278,7 @@ mod delivery {
         assert!(unread(&mut env, "s2").contains(&"landing v0.1.35 is on QA".to_string()), "the held digest arrives");
     }
 
-    /// CER-311: an unanswered ask is sent again once past its reply-by (waking the recipient through its inbox),
+    /// An unanswered ask is sent again once past its reply-by (waking the recipient through its inbox),
     /// then escalates once, and Home and Now name who isn't answering.
     #[test]
     fn an_ack_is_only_for_a_handoff_and_an_unanswered_ask_is_chased_then_escalates_once() {
@@ -323,7 +323,7 @@ mod delivery {
         assert!(read(&mut env, |r, ctx| ops::home::home(r, ctx)).reach.not_answering.is_empty(), "answered");
     }
 
-    /// CER-311 review: after a long sleep one sweep sends the ask again; the escalation still waits
+    /// After a long sleep one sweep sends the ask again; the escalation still waits
     /// `escalate_after` from that resend, not from the original reply-by.
     #[test]
     fn after_a_sleep_the_escalation_waits_from_the_chase() {
@@ -374,7 +374,7 @@ fn another_agents_answer_never_stands_in_for_the_owners() {
 }
 
 /// CER-273, on 2026-11-09's real copies: D-176/D-177/D-179/D-182 were one question in four wordings, D-178/D-180
-/// one, D-194/D-195 one. CER-306: a copy from another session is refused naming the open decision; a different
+/// one, D-194/D-195 one. A copy from another session is refused naming the open decision; a different
 /// question with the same options isn't; one answer reaches every session that waited.
 #[test]
 fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
@@ -410,7 +410,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
          back to $10.50), should the new price be applied without a person?",
         &["Keep as recorded", "Never without a person (Recommended)"],
     );
-    // CER-306: D-182 names the same item with the same options, so it is the same need though it drops "round 4".
+    // D-182 names the same item with the same options, so it is the same need though it drops "round 4".
     assert!(
         matches!(ask(&mut env, "sora", &d182, "tu-182"), Asked::Refused { decision: d, .. } if d == decision),
         "the same item and options"
@@ -436,7 +436,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
         ),
         &customer,
     );
-    // CER-851 (D-1644): naming a decision in other words is a new question linked to it, not a refusal.
+    // Naming a decision in other words is a new question linked to it, not a refusal.
     match ask(&mut env, "hikari", &d180, "tu-180") {
         Asked::Opened { decision: d, note: Some(note) } => assert!(d != qa && note.contains(&qa), "{note}"),
         other => panic!("linked to {qa}: {other:?}"),
@@ -450,7 +450,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
     assert!(sora.iter().any(|m| m.text.starts_with(&format!("{decision} is answered"))), "{sora:?}");
 }
 
-/// CER-273, CER-306: the Stop check asks a session to present only the owner items it asked or joined; one whose
+/// The Stop check asks a session to present only the owner items it asked or joined; one whose
 /// askers are all gone goes to the orchestrator only.
 #[test]
 fn a_session_presents_only_its_own_owner_items() {
@@ -486,7 +486,7 @@ fn a_session_presents_only_its_own_owner_items() {
 }
 
 /// CER-273 review (the F1 pairs): alike wording about another item or environment is another question, and a near
-/// match never reuses an answer; only the same question does (CER-306: it is refused, showing the answer).
+/// match never reuses an answer; only the same question does (it is refused, showing the answer).
 #[test]
 fn a_near_match_never_answers_and_other_items_or_environments_are_other_questions() {
     let mut env = Env::new("cockpit-near");
@@ -517,7 +517,7 @@ fn a_near_match_never_answers_and_other_items_or_environments_are_other_question
     env.as_(&session("yuki"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-disk", &response));
     env.advance(1);
     let reworded = question("Free disk is 9 GB on this laptop: should the build caches be cleaned now?", &yes);
-    // CER-851 (D-1644): only alike, it is asked, linked to the answered one, whose answer it is shown, not given.
+    // Only alike, it is asked, linked to the answered one, whose answer it is shown, not given.
     match ask(&mut env, "sora", &reworded, "tu-disk-2") {
         Asked::Opened { decision: d, note: Some(note) } => {
             assert_ne!(d, decision);
@@ -562,8 +562,8 @@ fn todays_copies_are_linked_and_different_questions_still_open() {
     // The first of each need, the questions that were different, and the one follow-up this rule lets through.
     let first = ["D-163", "D-181", "D-205", "D-220", "D-228", "D-229", "D-232", "D-249", "D-250"];
     // D-243 is a follow-up; D-183 names gate D-181 but cites another item (CER-264 against the gate's CER-263), and
-    // a scope conflict always wins over a name (review r2 S1).
-    // CER-561: D-225 and D-253 ask D-220's and D-250's questions with every option in other words ("After current
+    // a scope conflict always wins over a name.
+    // D-225 and D-253 ask D-220's and D-250's questions with every option in other words ("After current
     // prod steps" for "Go now", "Just api + acme.com" for "Without subdomains"). Two questions whose answers are not
     // alike are two questions to loom now: the reported distinct pairs scored 61 to 83 on their words, above these
     // copies' own scores, so words alone can't tell them apart and blocking distinct questions cost every session
@@ -682,7 +682,7 @@ fn todays_copies_are_linked_and_different_questions_still_open() {
                 assert!(why.contains(&repeats), "{why}");
                 outcome.push(format!("{}->{real}", r.id));
             }
-            // CER-851: a copy that only names or looks like the earlier one is asked, linked to it.
+            // A copy that only names or looks like the earlier one is asked, linked to it.
             None => {
                 let input = DecisionAsk {
                     kind: r.kind,
@@ -723,7 +723,7 @@ fn todays_copies_are_linked_and_different_questions_still_open() {
     );
 }
 
-/// Review r1 S1: the same item with Approve/Hold asked for QA and then for prod is two questions, and the QA answer
+/// The same item with Approve/Hold asked for QA and then for prod is two questions, and the QA answer
 /// never answers prod; the same generic words on two items are two questions too.
 #[test]
 fn another_scope_is_another_question_and_never_takes_its_answer() {
@@ -774,7 +774,7 @@ fn another_scope_is_another_question_and_never_takes_its_answer() {
     assert!(found.is_none(), "the same words on {w13} are not {w12}'s question: {:?}", found.map(|m| m.decision.id));
 }
 
-/// CER-851: a true repeat outranks a link. A question that names one decision but asks another's item with its
+/// A true repeat outranks a link. A question that names one decision but asks another's item with its
 /// options is that other decision again, whichever is compared first.
 #[test]
 fn a_true_repeat_outranks_a_named_reference() {
@@ -811,7 +811,7 @@ fn a_true_repeat_outranks_a_named_reference() {
     assert_eq!((found.decision.id.as_str(), found.how), (merge.id.as_str(), How::SameItem), "the repeat, not the link");
 }
 
-/// Review r1 S4: an item whose asker is gone has one presenter even with no orchestrator: the live session holding
+/// An item whose asker is gone has one presenter even with no orchestrator: the live session holding
 /// its item, else the orchestrator, else the live session that started first.
 #[test]
 fn an_orphaned_item_has_one_live_presenter_without_an_orchestrator() {
@@ -836,7 +836,7 @@ fn an_orphaned_item_has_one_live_presenter_without_an_orchestrator() {
     assert!(present(&mut env, "s3").is_empty(), "and only it");
 }
 
-/// Review r1 S7: the candidates are loaded once and bounded: only the newest `reask::CANDIDATES` answered in the
+/// The candidates are loaded once and bounded: only the newest `reask::CANDIDATES` answered in the
 /// window are compared, so the scan never grows with a busy day.
 #[test]
 fn the_answered_decisions_compared_are_bounded() {
@@ -871,7 +871,7 @@ fn the_answered_decisions_compared_are_bounded() {
     assert!(found.is_none(), "the oldest answer is past the bound");
 }
 
-/// Review r2 S1: a scope conflict always wins, even when the ask names the decision, and a named reference only ever
+/// A scope conflict always wins, even when the ask names the decision, and a named reference only ever
 /// refuses: a prod question citing the session's own open QA decision never joins it (the prod answer would answer
 /// QA), and the same words naming an answered decision never take its answer.
 #[test]
@@ -916,7 +916,7 @@ fn a_named_decision_is_only_ever_refused_and_never_across_scopes() {
     );
 }
 
-/// Review r2 S6: a pop-up's header is part of its context, and a rewording must leave a question that meets the
+/// A pop-up's header is part of its context, and a rewording must leave a question that meets the
 /// context rules on its own: "From Sora" plus 29 words passes; `--what Ship --ask "Ship?"` is refused.
 #[test]
 fn a_reworded_pop_up_meets_the_context_rules_on_its_own() {
@@ -943,7 +943,7 @@ fn a_reworded_pop_up_meets_the_context_rules_on_its_own() {
     assert!(r.is_ok(), "one that keeps the header's origin and the words is recorded: {:?}", r.err());
 }
 
-/// Review r3: overlapping but different scopes never join. One session asks a question on CER-1/2, then the same
+/// Overlapping but different scopes never join. One session asks a question on CER-1/2, then the same
 /// words and options on CER-1/3: the second is refused pointing at the first, so its terminal answer can't answer the
 /// first, and a later CER-1/2 ask doesn't take it.
 #[test]
@@ -974,7 +974,7 @@ fn overlapping_scopes_are_refused_never_joined() {
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
 }
 
-/// Final review F1: the same item with the same options in other words is another question. "Approve the plan?"
+/// The same item with the same options in other words is another question. "Approve the plan?"
 /// answered Approve, then "Drop the old table?" (Approve/Hold, same item, within the window) never takes that
 /// answer: it is refused naming D-n and its answer, and `--distinct-from` (or "distinct from D-n") asks it. Both the
 /// pop-up and the CLI.
@@ -1050,7 +1050,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
     }
 }
 
-/// Final review F2: sessions that waited on a decision hear when it is dropped or its answer changes, not only when
+/// Sessions that waited on a decision hear when it is dropped or its answer changes, not only when
 /// it is answered.
 #[test]
 fn waiters_hear_when_a_decision_is_dropped_or_its_answer_changes() {
@@ -1078,7 +1078,7 @@ fn waiters_hear_when_a_decision_is_dropped_or_its_answer_changes() {
     assert!(mail(&mut env).contains(&want), "{:?}", mail(&mut env));
 }
 
-/// Final review F3: an agent doesn't replace another session's answer, drop its open question or reword it. The
+/// An agent doesn't replace another session's answer, drop its open question or reword it. The
 /// asker and those waiting on it, the orchestrator and the supervisor may reword; drop and supersede need the
 /// owner's word relayed with where it was said.
 #[test]
@@ -1172,7 +1172,7 @@ fn desk_lines(env: &mut Env, sid: &str) -> usize {
     read(env, move |r, ctx| Ok(ops::desk::stream(r, ctx, &sid, None)?.messages.len()))
 }
 
-// CER-316 review S3: only the session that asked a task checks it; never a joiner, never a question or a gate.
+// Only the session that asked a task checks it; never a joiner, never a question or a gate.
 #[test]
 fn only_the_original_asker_checks_a_task_and_never_a_question_or_a_gate() {
     let mut env = Env::new("check-asker");
@@ -1199,7 +1199,7 @@ fn only_the_original_asker_checks_a_task_and_never_a_question_or_a_gate() {
     assert_eq!(done.state, DecisionState::Done);
 }
 
-// CER-316 review S4: one answer's failed check is recorded and told once; a new answer is checked afresh.
+// One answer's failed check is recorded and told once; a new answer is checked afresh.
 #[test]
 fn a_repeated_failed_check_tells_the_owner_once_per_answer() {
     let mut env = Env::new("check-once");
@@ -1220,7 +1220,7 @@ fn a_repeated_failed_check_tells_the_owner_once_per_answer() {
     assert_eq!((checks(&mut env, &task), desk_lines(&mut env, "s1")), (2, 2), "the new answer is checked afresh");
 }
 
-/// CER-485 (B-7): a new question that is merely alike to several earlier ones is refused once, naming all of them,
+/// A new question that is merely alike to several earlier ones is refused once, naming all of them,
 /// so one `--distinct-from` (or "distinct from A/B" in a pop-up) lets it through; before, each retry named the next
 /// match and a hero question took nine retries.
 #[test]
@@ -1287,7 +1287,7 @@ fn decisions(env: &mut Env) -> usize {
     read(env, |r, _| ops::decide::list(r, &Default::default())).len()
 }
 
-/// CER-561: questions as distinct as the reported pairs (alike in words, about other choices) are separate
+/// Questions as distinct as the reported pairs (alike in words, about other choices) are separate
 /// questions: likeness alone never refuses two questions whose answers differ.
 #[test]
 fn cer_561_distinct_questions_with_other_choices_are_asked_separately() {
@@ -1346,7 +1346,7 @@ fn cer_561_distinct_questions_with_other_choices_are_asked_separately() {
     }
 }
 
-/// CER-561: another session's open question is not refused outright: the refusal offers to show it to the owner in
+/// Another session's open question is not refused outright: the refusal offers to show it to the owner in
 /// this session, and `decide present` does, so the owner's answer here answers it (one need, one decision).
 #[test]
 fn cer_561_a_near_duplicate_can_be_shown_to_the_owner_here() {
@@ -1366,7 +1366,7 @@ fn cer_561_a_near_duplicate_can_be_shown_to_the_owner_here() {
     assert_eq!(decisions(&mut env), 1, "one need, one decision");
 }
 
-/// CER-573: a session that presents another session's open question names it in its own pop-up, in its own words and
+/// A session that presents another session's open question names it in its own pop-up, in its own words and
 /// option labels: the pop-up shows that question, and never sends the session back to `decide present` in a loop.
 #[test]
 fn cer_573_a_presented_question_named_in_a_reworded_pop_up_is_shown() {
@@ -1387,7 +1387,7 @@ fn cer_573_a_presented_question_named_in_a_reworded_pop_up_is_shown() {
     assert_eq!(decisions(&mut env), 1, "one need, one decision");
 }
 
-/// CER-573: the asker's own open question, named in a reworded pop-up, is shown too.
+/// The asker's own open question, named in a reworded pop-up, is shown too.
 #[test]
 fn cer_573_the_askers_own_question_named_with_new_labels_is_shown() {
     let mut env = Env::new("cockpit-573-own");
@@ -1401,7 +1401,7 @@ fn cer_573_the_askers_own_question_named_with_new_labels_is_shown() {
     assert_eq!(ask(&mut env, "s1", &reworded, "tu-2"), Asked::Joined { decision });
 }
 
-/// CER-561: one owner approval is one decision: the session's own question named in its pop-up (with its options) is
+/// One owner approval is one decision: the session's own question named in its pop-up (with its options) is
 /// that question; a relayed answer naming a pop-up the owner answered closes that pop-up's copy.
 #[test]
 fn cer_561_one_approval_relayed_and_asked_makes_one_decision() {
@@ -1433,7 +1433,7 @@ fn cer_561_one_approval_relayed_and_asked_makes_one_decision() {
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &copy)).state, DecisionState::Done, "carried over");
 }
 
-/// CER-561: answering again with the same meaning (a typo, a case, the same option in other words) is no conflict;
+/// Answering again with the same meaning (a typo, a case, the same option in other words) is no conflict;
 /// another answer still is.
 #[test]
 fn cer_561_the_same_answer_with_a_typo_is_no_conflict() {
@@ -1457,7 +1457,7 @@ fn cer_561_the_same_answer_with_a_typo_is_no_conflict() {
     assert!(!ops::decide::typo_apart("hold", "gold merge"));
 }
 
-/// CER-561: no "owner acted" turn for a decision the session already closed.
+/// No "owner acted" turn for a decision the session already closed.
 #[test]
 fn cer_561_no_owner_ping_for_a_decision_the_session_closed() {
     let mut env = Env::new("cockpit-561-ping");
@@ -1469,7 +1469,7 @@ fn cer_561_no_owner_ping_for_a_decision_the_session_closed() {
     assert!(items.iter().all(|i| i.decision_id.as_deref() != Some(d.as_str())), "{items:?}");
 }
 
-/// F-50 (review round 1): answers that pick different options, or differ in a number, are different answers.
+/// Answers that pick different options, or differ in a number, are different answers.
 #[test]
 fn review_f50_different_numbers_or_options_are_never_one_answer() {
     let opts: Vec<String> = vec!["port 5432".into(), "port 5433".into()];
@@ -1479,7 +1479,7 @@ fn review_f50_different_numbers_or_options_are_never_one_answer() {
     assert!(ops::decide::same_answer_to(&opts, "port 5432", "Port 5432"));
 }
 
-/// F-50 (review round 2): one option with different numbers in it is two answers.
+/// One option with different numbers in it is two answers.
 #[test]
 fn review_r2_f50_the_same_option_with_other_numbers_is_another_answer() {
     let opts: Vec<String> = vec!["Deploy (Recommended)".into(), "Hold".into()];
@@ -1488,7 +1488,7 @@ fn review_r2_f50_the_same_option_with_other_numbers_is_another_answer() {
     assert!(ops::decide::same_answer_to(&opts, "Deploy version v1.2.3", "deploy, version v1.2.3"));
 }
 
-/// CER-584: an agent recording the owner's answer in other words (more detail, the option's own words) adds a note to
+/// An agent recording the owner's answer in other words (more detail, the option's own words) adds a note to
 /// the decision instead of a conflict for the owner to settle; a different option is still a conflict.
 #[test]
 fn an_answer_in_other_words_is_a_note_not_a_conflict() {
@@ -1526,7 +1526,7 @@ fn an_answer_in_other_words_is_a_note_not_a_conflict() {
     assert!(r.is_err(), "another option is still a conflict");
 }
 
-/// Review PR #106 r1 A-S8: "Follow-up to D-n" in front of the same question with the same options is the same
+/// "Follow-up to D-n" in front of the same question with the same options is the same
 /// question: it is not opened again for the owner.
 #[test]
 fn r1_a_s8_a_follow_up_with_the_same_question_and_options_is_still_a_re_ask() {
@@ -1557,7 +1557,7 @@ fn r1_a_s8_a_follow_up_with_the_same_question_and_options_is_still_a_re_ask() {
     assert!(matches!(new.first(), Some(ops::cockpit::Asked::Opened { .. })), "{new:?}");
 }
 
-/// Final review F-S1: a second answer in free text that doesn't clearly agree with the standing one is a conflict
+/// A second answer in free text that doesn't clearly agree with the standing one is a conflict
 /// for the owner, not a note filed quietly: "Scrap the email entirely" after "Rewrite it", or another palette.
 #[test]
 fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
@@ -1589,7 +1589,7 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
     // The standing answer said again with more to it stays a note.
     let more = env.as_(&session("s1"), |tx, ctx| ops::decide::answer_with(tx, ctx, &p, "Use the blue palette, darker", &how));
     assert!(more.is_ok(), "{more:?}");
-    // Re-review F-S1: every word of the standing answer, and a reversal.
+    // Every word of the standing answer, and a reversal.
     let y = ask(&mut env, "Send the reminder", "Send it today?", vec![]);
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &y, "Yes"));
     for (d, again) in [(&y, "No, my earlier yes was a mistake"), (&p, "Use the blue palette, not now")] {
@@ -1597,7 +1597,7 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
         assert!(r.is_err(), "{again}: {r:?}");
     }
     assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 4);
-    // Re-review r7: a reversal behind the same yes is a conflict; a yes before the standing words or a separate
+    // A reversal behind the same yes is a conflict; a yes before the standing words or a separate
     // remark is a note.
     let z = ask(&mut env, "Send the digest", "Send it now?", vec![]);
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &z, "Yes"));
@@ -1609,7 +1609,7 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
         ops::decide::answer_with(tx, ctx, &p, "Sure, use the blue palette, darker", &how)
     });
     assert!(r.is_ok(), "a yes before the standing words is a note: {r:?}");
-    // Re-review r8: a new negation anywhere goes to the owner, a reversal ("No, use the rewrite") and a side remark
+    // A new negation anywhere goes to the owner, a reversal ("No, use the rewrite") and a side remark
     // ("No rush") alike.
     let k = ask(&mut env, "The reminder copy", "Which copy?", vec![]);
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &k, "Keep the current copy"));
@@ -1620,7 +1620,7 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
     assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 7);
 }
 
-/// CER-645: an ask stands alone. Its headline is the question (the "From X, CER-n" lead goes to a context line), it
+/// An ask stands alone. Its headline is the question (the "From X, CER-n" lead goes to a context line), it
 /// is about the item its words name, a placeholder why is replaced by what waits on it, a loom command is kept for
 /// agents, the owner's earlier answer on the item shows, and "Explain more" keeps it open, tells the asker and is
 /// cleared by the rewording.
@@ -1692,7 +1692,7 @@ fn an_ask_stands_alone_and_explain_more_waits_for_a_rewording() {
     assert!(card.explain_asked.is_none() && card.why_given, "the rewording answers it");
 }
 
-/// CER-645: owner text carries no loom commands; `decide ask` names what to move out.
+/// Owner text carries no loom commands; `decide ask` names what to move out.
 #[test]
 fn an_agents_what_or_why_with_a_command_is_refused() {
     use loom::domain::ops::decide::AskContext;
@@ -1715,7 +1715,7 @@ fn an_agents_what_or_why_with_a_command_is_refused() {
     assert!(err.message.contains("a command for agents"), "{}", err.message);
 }
 
-/// Review S6: an ask bound to no item is recorded on the item its words name only when they name exactly one; the
+/// An ask bound to no item is recorded on the item its words name only when they name exactly one; the
 /// card still links the first one it names, for display.
 #[test]
 fn an_ask_is_recorded_on_an_item_only_when_its_words_name_just_one() {
@@ -1741,7 +1741,7 @@ fn an_ask_is_recorded_on_an_item_only_when_its_words_name_just_one() {
     assert_eq!(card.row.work.map(|w| w.id), Some(b), "the card links the first it names");
 }
 
-/// CER-851: a pop-up question under 15 words is refused, one between that and `cockpit.min_question_words` only
+/// A pop-up question under 15 words is refused, one between that and `cockpit.min_question_words` only
 /// warned; a follow-up names the decision it follows, and `decide show` says so.
 #[test]
 fn short_questions_warn_and_follow_ups_are_recorded() {

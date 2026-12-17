@@ -31,7 +31,7 @@ fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
     git(dir, &["merge-base", "--is-ancestor", a, b]).is_ok()
 }
 
-/// Review PR #106 r3 S2: whether `rev` has `weak` as a proper ancestor in `repo`'s clone (a later commit than it, on
+/// Whether `rev` has `weak` as a proper ancestor in `repo`'s clone (a later commit than it, on
 /// top of it). False whenever it can't be told: no clone, a commit the clone doesn't have, `rev` the same commit.
 /// Ancestry of two commits never changes, so a yes is remembered.
 pub fn follows(cfg: &GhConfig, repo: &str, weak: &str, rev: &str) -> bool {
@@ -57,7 +57,7 @@ thread_local! {
     static LOCAL_ONLY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// CER-660: while one is held on this thread, the clones are only read: no `git fetch` runs. The GitHub sync holds
+/// While one is held on this thread, the clones are only read: no `git fetch` runs. The GitHub sync holds
 /// one for its whole write transaction (the gates, restaging, the council's checks), so a slow or hanging fetch never
 /// holds the database write lock that hooks wait on; `sync::prefetch` fetches what it reads before the transaction.
 pub struct LocalOnly(());
@@ -110,7 +110,7 @@ impl PrClone {
         if !network_allowed() || has(&self.dir, &self.head) {
             return;
         }
-        // CER-584: once per head, not once per PR: in a long-lived `loom serve` the PR's next head (each "update
+        // Once per head, not once per PR: in a long-lived `loom serve` the PR's next head (each "update
         // branch" merge of the base) was never fetched, so the review and fails_without_fix evidence stopped carrying.
         let key = format!("{}\0{}\0{}", self.dir.display(), self.number, self.head);
         if !FETCHED.lock().is_ok_and(|mut f| f.insert(key)) {
@@ -138,7 +138,7 @@ impl PrClone {
 
     /// A review of `reviewed` still holds on the head when the tree is unchanged, or every commit since is a merge that only brought the base in
     /// (no commit of its own after the review), and the head's tree is exactly a clean merge of the base it holds
-    /// into the reviewed head (review S2: a patch id ignores whitespace and positions; a tree doesn't). A merge git
+    /// into the reviewed head (a patch id ignores whitespace and positions; a tree doesn't). A merge git
     /// can't redo cleanly doesn't carry.
     pub fn carries(&self, reviewed: &str) -> bool {
         let d = &self.dir;
@@ -163,15 +163,15 @@ impl PrClone {
     }
 
     /// The files the PR's own change touches: its diff against where it forked from its base, less the files it
-    /// doesn't change against where it forked from each trunk (CER-308: a PR into a stale branch carries commits
+    /// doesn't change against where it forked from each trunk (a PR into a stale branch carries commits
     /// already on a trunk, whose files aren't this PR's change). Final review S1: the base and the trunks are read
     /// at the commits GitHub says they are at (`base_oid`, `trunk_tips` as (branch, commit id)), never at the
     /// clone's own refs, which anyone on the laptop can move; a trunk tip the clone lacks narrows nothing, and a
     /// base tip it lacks answers None. Renames are listed as a delete and an add (`--no-renames`), so the old path
-    /// counts too (final review S2).
+    /// counts too.
     ///
-    /// CER-654: a base or trunk commit the clone lacks is fetched once (`own_files_fetch`) before it is given up on,
-    /// so a clone that hasn't fetched lately still trims. CER-660: that fetch runs before the sync's write
+    /// A base or trunk commit the clone lacks is fetched once (`own_files_fetch`) before it is given up on,
+    /// so a clone that hasn't fetched lately still trims. That fetch runs before the sync's write
     /// transaction (`sync::prefetch`); this reads only what the clone has.
     pub fn own_files(&self, base_oid: &str, trunk_tips: &[(String, String)]) -> Option<Vec<String>> {
         let d = &self.dir;
@@ -206,7 +206,7 @@ impl PrClone {
         self.fetch_commits(&wanted);
     }
 
-    /// CER-654: the commits GitHub names (`(branch, commit)`) that the clone lacks, fetched once per commit per
+    /// The commits GitHub names (`(branch, commit)`) that the clone lacks, fetched once per commit per
     /// process: their branches first (one fetch), then any commit still missing by its id. A commit already tried is
     /// never fetched again, so a sync pass over many PRs costs one fetch.
     pub fn fetch_commits(&self, wanted: &[(&str, &str)]) {

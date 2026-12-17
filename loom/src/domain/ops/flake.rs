@@ -1,4 +1,4 @@
-//! Flaky tests (CER-201): a test that failed and then passed on a rerun of the same commit, one row per repo and test
+//! Flaky tests: a test that failed and then passed on a rerun of the same commit, one row per repo and test
 //! with each such run. Sync records one on its own when a run on a merged commit or tag goes from failure to success
 //! (the test is the workflow then, since GitHub's run data doesn't name tests); people add the test by name.
 

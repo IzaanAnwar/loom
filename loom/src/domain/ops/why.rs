@@ -1,4 +1,4 @@
-//! CER-583: `loom work why` and `loom where`. An item's stage is derived from facts; `why` names the fact that set
+//! `loom work why` and `loom where`. An item's stage is derived from facts; `why` names the fact that set
 //! it and every fact behind it, and says when one is not the item's own: a PR that is another item's (this one only
 //! linked to it), or a deploy or release that carries none of this item's own merged commits. An agent following
 //! "next" can then tell a real QA deploy from a linked one. `where` answers merged / QA image / prod tag per own PR
@@ -154,7 +154,7 @@ pub fn why(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Why> {
             ));
         }
     }
-    // CER-583: a parent reads shipped only when every child it counts is: say which child holds it.
+    // A parent reads shipped only when every child it counts is: say which child holds it.
     if rank(w.stage) >= rank(Stage::QaVerified) {
         for c in r.works(&crate::store::WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })? {
             if c.stage != Stage::Cancelled && c.stage != Stage::Planned && rank(c.stage) < rank(w.stage) {

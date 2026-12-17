@@ -1,4 +1,4 @@
-//! CER-783: the one interface every call to a git host goes through. GitHub is the only host so far. It is reached
+//! The one interface every call to a git host goes through. GitHub is the only host so far. It is reached
 //! through its own API with the token `loom github connect` put in the system's store, or through the `gh` CLI until
 //! that token exists, so a machine set up before Connect GitHub keeps syncing. The query texts are GitHub's; another
 //! host (GitLab) is another implementation of `GitHost`.
@@ -338,7 +338,7 @@ pub fn configure(gh: &GhConfig, keychain: bool) {
 }
 
 thread_local! {
-    /// A desktop instance's own setup (CER-783). Each instance runs its calls on its own thread,
+    /// A desktop instance's own setup. Each instance runs its calls on its own thread,
     /// so opening a second one (a test database, say) never changes what the first may read, nor the reverse.
     static INSTANCE: std::cell::RefCell<Option<Setup>> = const { std::cell::RefCell::new(None) };
 }
@@ -576,7 +576,7 @@ mod tests {
         assert!(pick_entries(&gh, &list, &["stranger/repo".to_string()]).is_err(), "only repos the sign-in sees");
     }
 
-    /// CER-783: `import gh-issues` reads through the host; the API's issues come in the shape `gh` gives,
+    /// `import gh-issues` reads through the host; the API's issues come in the shape `gh` gives,
     /// without the PRs GitHub lists among them.
     #[test]
     fn open_issues_through_the_api_read_as_gh_gives_them() {
