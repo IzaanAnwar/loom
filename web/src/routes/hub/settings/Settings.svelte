@@ -43,7 +43,7 @@ areas = ["internal"] # an area and everything under it`;
   let rowError = $state<string | null>(null);
   let copied = $state<string | null>(null);
 
-  const joinCommand = $derived(shown ? `echo '${shown}' | loom link join ${origin}` : '');
+  const joinCommand = `loom link join ${origin}`;
   const tokens = $derived(
     [...hub.tokens].sort((a, b) => Number(!!a.revoked_at) - Number(!!b.revoked_at) || Date.parse(b.created_at) - Date.parse(a.created_at)),
   );
@@ -142,10 +142,12 @@ areas = ["internal"] # an area and everything under it`;
 
       {#if shown}
         <div class="once" role="status" data-new-token>
-          <p><strong>Copy this now: it is shown once.</strong> Run it on the laptop to link it to the hub.</p>
+          <p><strong>Copy the token now: it is shown once.</strong> Run the command in a terminal on the laptop and paste the token when it asks.</p>
           <pre><code>{joinCommand}</code></pre>
+          <pre><code>{shown}</code></pre>
           <div class="actions">
             {@render copyButton('join', joinCommand, 'Copy command')}
+            {@render copyButton('token', shown, 'Copy token')}
             <button class="btn small ghost" onclick={() => (shown = null)}>Done</button>
           </div>
         </div>

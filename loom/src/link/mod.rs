@@ -1167,8 +1167,8 @@ pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
 
 #[derive(Debug, Subcommand)]
 pub enum LinkCmd {
-    /// Link this laptop to a team hub; the laptop token (from the team board, or `loom hub token new`) comes on
-    /// stdin. The owner's command.
+    /// Link this laptop to a team hub; at a terminal it asks for the laptop token (from the team board, or
+    /// `loom hub token new`), else the token comes on stdin. The owner's command.
     Join { url: String },
     /// One pass: pull the outcomes assigned to you, push the shared facts queued since the last pass.
     Sync,
@@ -1248,11 +1248,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
     match cmd {
         LinkCmd::Join { url } => {
             app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner links this laptop to a team hub").map(|_| ()))?;
-            let mut token = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut token)?;
-            let token = token.trim().to_string();
+            let token = crate::sys::read_secret("The laptop token")?.trim().to_string();
             if !token.starts_with(crate::hub::TOKEN_PREFIX) {
-                return Err(Error::usage("give the laptop token on stdin (it starts with lhub_)"));
+                return Err(Error::usage("give the laptop token when asked, or on stdin (it starts with lhub_)"));
             }
             let hub = HttpTransport::new(&url, &token);
             let (person, prefix, token_id) = hub.whoami_token()?;

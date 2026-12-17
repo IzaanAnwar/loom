@@ -2372,3 +2372,94 @@ fn ending_a_card_is_its_peoples_call_and_never_undoes_shipped_or_gated_work() {
     assert_eq!(by[0].0, "service:hub", "the hub's act, not the laptop owner's");
     assert!(by[0].1.as_str().unwrap_or_default().contains("by hub-admin"), "{:?}", by[0].1);
 }
+
+/// A pseudo terminal: the side a person types at and reads from, and the side a program gets.
+#[cfg(unix)]
+fn terminal() -> (std::fs::File, std::fs::File) {
+    use std::os::fd::FromRawFd;
+    use std::ptr::null_mut;
+    let (mut person, mut program) = (0, 0);
+    // SAFETY: openpty fills the two descriptors, each then owned by one File; the name and settings may be null.
+    unsafe {
+        assert_eq!(libc::openpty(&mut person, &mut program, null_mut(), null_mut(), null_mut()), 0);
+        libc::fcntl(person, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(program, libc::F_SETFD, libc::FD_CLOEXEC);
+        (std::fs::File::from_raw_fd(person), std::fs::File::from_raw_fd(program))
+    }
+}
+
+/// `link join` run by a person asks for the token, takes one line (no end-of-file key) and never shows it, so the
+/// command the hub's page gives holds no token. Piped, it takes what the pipe holds.
+#[cfg(unix)]
+#[test]
+fn link_join_asks_for_the_token_at_a_terminal_and_takes_it_from_a_pipe() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+    let h = start_hub("hub-join-prompt");
+    let token = person(&h, "acme-ana");
+    let config = h.dir.join("loom.toml");
+    std::fs::write(&config, TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = []")).unwrap();
+    let join = |name: &str| {
+        let dir = h.dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
+        c.args(["link", "join", &h.url]).env("LOOM_DB", dir.join("loom.db")).env("LOOM_CONFIG", &config).env("LOOM_NOW", T0);
+        for k in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID"] {
+            c.env_remove(k);
+        }
+        c
+    };
+    let linked = |name: &str| {
+        let mut db = Db::open(&h.dir.join(name).join("loom.db")).unwrap();
+        db.read(|r| link::linked(r)).unwrap().map(|l| l.person)
+    };
+
+    let (mut person, program) = terminal();
+    let mut cmd = join("typed");
+    cmd.stdin(program.try_clone().unwrap()).stdout(program.try_clone().unwrap()).stderr(program);
+    let mut child = cmd.spawn().unwrap();
+    drop(cmd);
+    let (tx, rx) = channel();
+    let mut screen = person.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 1024];
+        while let Ok(n @ 1..) = screen.read(&mut chunk) {
+            let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
+        }
+    });
+    let mut shown = String::new();
+    while !shown.contains("laptop token") {
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(text) => shown.push_str(&text),
+            Err(_) => {
+                let _ = child.kill();
+                panic!("it never asked for the token: {shown}");
+            }
+        }
+    }
+    writeln!(person, "{token}").unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break status,
+            None if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                panic!("one line was not enough");
+            }
+        }
+    };
+    while let Ok(text) = rx.recv_timeout(Duration::from_millis(500)) {
+        shown.push_str(&text);
+    }
+    assert!(status.success(), "{shown}");
+    assert!(!shown.contains(&token), "the token showed on the terminal");
+    assert_eq!(linked("typed").as_deref(), Some("acme-ana"));
+
+    let mut child = join("piped").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{token}").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(linked("piped").as_deref(), Some("acme-ana"));
+}

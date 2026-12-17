@@ -86,7 +86,7 @@ areas = ["internal"]
 3. **Link the laptop:**
 
    ```sh
-   loom link join https://<hub address>     # paste the token, then Enter and Ctrl-D
+   loom link join https://<hub address>     # asks for the token: paste it, then Enter
    loom link sync                           # one pass now; the desktop app and loom's local server sync by themselves
    loom link status                         # the hub, facts queued, the last pass
    ```

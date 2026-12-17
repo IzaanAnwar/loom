@@ -381,13 +381,24 @@ pub fn agent_scratch() -> Option<PathBuf> {
     }
 }
 
-/// Reads one line from the terminal without showing it, as for a password; the echo comes back even on error.
-pub fn read_hidden_line() -> std::io::Result<String> {
-    use std::io::BufRead;
-    let _quiet = Quiet::new();
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    Ok(line)
+/// A secret from stdin, without its line end: all of a pipe or a file; typed at a terminal, one line after `prompt`,
+/// not shown, so it stays out of the scrollback. The echo comes back even on error.
+pub fn read_secret(prompt: &str) -> std::io::Result<String> {
+    use std::io::{BufRead, IsTerminal, Read};
+    let mut stdin = std::io::stdin().lock();
+    let mut value = String::new();
+    if stdin.is_terminal() {
+        // Echo goes off before the prompt shows: whoever answers it at once isn't shown either.
+        let _quiet = Quiet::new();
+        eprint!("{prompt} (not shown, Enter ends it): ");
+        let read = stdin.read_line(&mut value);
+        eprintln!();
+        read?;
+    } else {
+        stdin.read_to_string(&mut value)?;
+    }
+    value.truncate(value.trim_end_matches(['\n', '\r']).len());
+    Ok(value)
 }
 
 /// Terminal echo off for as long as it lives.

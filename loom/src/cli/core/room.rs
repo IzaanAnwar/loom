@@ -295,26 +295,11 @@ fn waiting_text(app: &mut App) -> Result<Out> {
     Out::new(&list, text)
 }
 
-/// The value on stdin; typed at a terminal, one line with echo off so it stays out of the scrollback.
-fn read_secret() -> Result<String> {
-    use std::io::{IsTerminal, Read};
-    let stdin = std::io::stdin();
-    if !stdin.is_terminal() {
-        let mut value = String::new();
-        stdin.lock().read_to_string(&mut value)?;
-        return Ok(value.trim_end_matches(['\n', '\r']).to_string());
-    }
-    eprint!("The value (not shown, Enter ends it): ");
-    let read = crate::sys::read_hidden_line();
-    eprintln!();
-    Ok(read?.trim_end_matches(['\n', '\r']).to_string())
-}
-
 fn sealed_secret(app: &mut App, cmd: SecretCmd) -> Result<Out> {
     use crate::domain::team::sealed::SealedKind;
     match cmd {
         SecretCmd::Send { to, label } => {
-            let value = read_secret()?;
+            let value = crate::sys::read_secret("The value")?;
             let s = crate::link::sealed::send(app, Source::Cli, SealedKind::Secret, &to, &label, None, value.into_bytes())?;
             let line = format!(
                 "{}: \"{}\" sent to {}, end-to-end encrypted to {} laptop(s); it waits 24h for them",
