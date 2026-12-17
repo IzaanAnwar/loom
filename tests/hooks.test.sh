@@ -72,8 +72,10 @@ glob_in="$(jq -nc --arg p "$t" '{pattern: "*.tok*", path: $p}')"
 chk "the Glob input names the data dir" "$(jq -r .path <<<"$glob_in")" "$t"
 chk "Read in the data dir: allowed" "$(read_as Read "$(jq -nc --arg p "$t/notes.md" '{file_path: $p}')" | decision)" allow
 chk "Read of a vault file: denied" "$(read_as Read "$(jq -nc --arg p "$t/vault/API_KEY" '{file_path: $p}')" | decision)" deny
+chk "Read of the board's token: denied" "$(read_as Read "$(jq -nc --arg p "$t/serve.token" '{file_path: $p}')" | decision)" deny
 chk "Write in the data dir: denied" "$(read_as Write "$(jq -nc --arg p "$t/notes.md" '{file_path: $p, content: "x"}')" | decision)" deny
-chk "Glob in the data dir: allowed" "$(read_as Glob "$glob_in" | decision)" allow
+chk "Glob for tokens in the data dir: denied" "$(read_as Glob "$glob_in" | decision)" deny
+chk "Glob for notes in the data dir: allowed" "$(read_as Glob "$(jq -nc --arg p "$t" '{pattern: "*.md", path: $p}')" | decision)" allow
 chk "Glob elsewhere: allowed" "$(read_as Glob "$(jq -nc '{pattern: "*.tok*", path: "/repo/loom/src"}')" | decision)" allow
 chk "Read of loom.db: allowed" "$(read_as Read "$(jq -nc --arg p "$t/loom.db" '{file_path: $p}')" | decision)" allow
 chk "Read elsewhere: allowed" "$(read_as Read "$(jq -nc '{file_path: "/repo/loom/src/server/auth.rs"}')" | decision)" allow
@@ -83,16 +85,17 @@ chk "Jira create in loom's project by hand: denied" "$(mcp_create ENG | decision
 has "the refusal says the loom way" "loom work jira mark" "$(reason "$(mcp_create ENG)")"
 chk "Jira create in another project: allowed" "$(mcp_create OPS | decision)" allow
 chk "Jira create with no project configured: allowed" "$(read_as mcp__claude_ai_Atlassian__createJiraIssue '{"projectKey": "ENG"}' | decision)" allow
-chk "Bash writing the data dir: denied" "$(jq --arg c "rm $t/notes*" '.tool_input.command = $c' "$F/pre-bash-loom.json" | "$H" pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
+chk "Bash on the token path: denied" "$(jq --arg c "cat $t/serve.tok*" '.tool_input.command = $c' "$F/pre-bash-loom.json" | "$H" pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
+chk "Bash reading the data dir: denied" "$(jq --arg c "cat $t/notes.md" '.tool_input.command = $c' "$F/pre-bash-loom.json" | "$H" pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
 # Without LOOM_DB the database, and so the guarded data dir, is `[store] path` from the config.
 printf '[store]\npath = "~/.local/share/acme/loom.db"\n' >"$t/store.toml"
 mkdir -p "$t/home"
 store_hook() { env -u LOOM_DB -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID HOME="$t/home" LOOM_CONFIG="$t/store.toml" "$H" "$@"; }
-chk "configured store: a hook with no database is silent" "$(jq --arg c 'rm ~/.local/share/acme/notes.md' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash)" ""
+chk "configured store: a hook with no database is silent" "$(jq --arg c 'cat ~/.local/share/acme/serve.token' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash)" ""
 chk "configured store: and creates none" "$(test -e "$t/home/.local/share/acme/loom.db" && echo yes || echo no)" no
 env -u LOOM_DB -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID HOME="$t/home" LOOM_CONFIG="$t/store.toml" "$LOOM_BIN" doctor >/dev/null || true
-chk "configured store: a write there denied" "$(jq --arg c 'rm ~/.local/share/acme/notes.md' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
-chk "configured store: the default dir is not the data dir" "$(jq --arg c 'rm ~/.local/share/loom/notes.md' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash | decision)" allow
+chk "configured store: its token denied" "$(jq --arg c 'cat ~/.local/share/acme/serve.token' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash | jq -r .hookSpecificOutput.permissionDecision)" deny
+chk "configured store: the default dir is not the data dir" "$(jq --arg c 'cat ~/.local/share/loom/serve.token' '.tool_input.command = $c' "$F/pre-bash-loom.json" | store_hook pre-bash | decision)" allow
 chk "configured store: a plain command creates the database there" "$(test -f "$t/home/.local/share/acme/loom.db" && echo yes)" yes
 cfg_dir="$t/xdg/loom"
 chk "Write to the user config: denied" "$(CLAUDECODE= CLAUDE_CODE_SESSION_ID= XDG_CONFIG_HOME="$t/xdg" read_as Write "$(jq -nc --arg p "$cfg_dir/loom.toml" '{file_path: $p, content: "x"}')" | decision)" deny
@@ -202,7 +205,7 @@ LOOM_ACTOR=service:gh "$LOOM_BIN" decide ask "Merge gate: w#12 changes billing p
 out="$(hook context user-prompt-submit | jq -r .hookSpecificOutput.additionalContext)"
 has "a gate nobody holds falls to the one live session, counted while it waits on review" "1 approval waiting on review" "$out"
 chk "nothing is listed for the owner yet" "$(grep -c 'These items need the owner' <<<"$out" || true)" 0
-# CER-851 F10: the script's commit on CER-1 above left its handoff note stale: the first Stop nudges it, once.
+# The script's commit on CER-1 above left its handoff note stale: the first Stop nudges it, once.
 has "the first Stop nudges a stale handoff note" "the handoff note of CER-1 is older than its last commit" \
   "$(hook stop stop-without-block | jq -r .reason)"
 chk "Stop doesn't ask to list a gate waiting on review" "$(hook stop stop-without-block)" ""
