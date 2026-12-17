@@ -17,7 +17,11 @@ public sealed record AgentCard
 {
     public string Id { get; init; } = "";
     public string Title { get; init; } = "";
+    /// <summary>The item as people call it.</summary>
+    public string Short { get; init; } = "";
     public string Stage { get; init; } = "";
+    /// <summary>Where it sits: needs_you, worked_on, in_review, ready_to_ship or not_moving; null when planned or finished.</summary>
+    public string? Place { get; init; }
     public RowPr? Pr { get; init; }
     public string? On { get; init; }
     public string? State { get; init; }
@@ -32,6 +36,8 @@ public sealed record AgentCard
     public StageCause? StageCause { get; init; }
     /// <summary>The open ask waiting on it (merge_gate, gate, review, approval, decision): the owner's window only.</summary>
     public string? Ask { get; init; }
+    /// <summary>What the open ask asks, in a few words.</summary>
+    public string? AskName { get; init; }
     public SessionHealth? Health { get; init; }
     /// <summary>The shared item it carries out.</summary>
     public string? SharedId { get; init; }
@@ -72,6 +78,8 @@ public sealed record LiveSession
     public string Name { get; init; } = "";
     public string State { get; init; } = "";
     public int Minutes { get; init; }
+    /// <summary>What it waits for or is on, in one line.</summary>
+    public string Line { get; init; } = "";
     public WorkRef? Work { get; init; }
 }
 
@@ -230,6 +238,8 @@ public sealed record SharedCard
 {
     public string Id { get; init; } = "";
     public string Title { get; init; } = "";
+    /// <summary>The item as people call it.</summary>
+    public string Short { get; init; } = "";
     public string Body { get; init; } = "";
     public string? Assignee { get; init; }
     public string? Parent { get; init; }

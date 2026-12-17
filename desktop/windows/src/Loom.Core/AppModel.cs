@@ -226,20 +226,20 @@ public sealed class AppModel
         return await ActAsync(async () =>
         {
             await core.CallAsync<SharedCard>("shared.edit", args);
-            await ReloadSharedAsync(notify: false);
+            _ = ReloadSharedAsync();
         });
     }
 
     public Task<bool> ArchiveAsync(string id, bool archived) => ActAsync(async () =>
     {
         await core.CallAsync<SharedCard>("shared.archive", new { id, archived });
-        await ReloadSharedAsync(notify: false);
+        _ = ReloadSharedAsync();
     });
 
     public Task<bool> RenameAgentAsync(string id, string title) => ActAsync(async () =>
     {
         await core.CallAsync("agent.edit", new { id, title = title.Trim() });
-        await RefreshAsync();
+        _ = RefreshAsync();
     });
 
     /// <summary>Moves an agent item before another or to the end of a plan lane; never a stage.</summary>
@@ -247,7 +247,7 @@ public sealed class AppModel
     {
         if (id == before) return;
         await core.CallAsync("agent.order", new { id, before, horizon });
-        await RefreshAsync();
+        _ = RefreshAsync();
     });
 
     /// <summary>Moves the selected item one plan lane left or right.</summary>
@@ -298,11 +298,17 @@ public sealed class AppModel
         Notify();
     }
 
-    /// <summary>Runs a page operation (explain, done, drop, a room reply) and refreshes; true when it went through.</summary>
+    /// <summary>Runs a page operation (explain, done, drop, a room reply); true once loom took it. The rest is read
+    /// again behind it.</summary>
     public async Task<bool> ActAsync(string operation, object args, string? done = null)
     {
         var on = ActsOn(operation, args);
-        if (!acting.Add(on)) return false;
+        if (!acting.Add(on))
+        {
+            Notice = "Still saving your last change to it";
+            Notify();
+            return false;
+        }
         Notify();
         try
         {
@@ -318,7 +324,8 @@ public sealed class AppModel
         finally
         {
             acting.Remove(on);
-            await RefreshAsync();
+            Notify();
+            _ = RefreshAsync();
         }
     }
 
@@ -387,7 +394,7 @@ public sealed class AppModel
         try
         {
             await core.CallAsync<SharedCard>("shared.order", new SharedOrder(id, before, horizon));
-            await ReloadSharedAsync(notify: false);
+            _ = ReloadSharedAsync();
         }
         catch (LoomException error)
         {

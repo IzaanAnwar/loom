@@ -7,9 +7,8 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace Loom.App;
 
-/// <summary>Agents, as the Mac app's AgentsView: this PC's agent work in columns that follow facts (Waiting on you,
-/// Building, In review, Merged waiting to ship), read-only, under a strip of live sessions; Sessions holds the runs,
-/// coordination and capacity.</summary>
+/// <summary>Agents: this PC's agent work in columns by where each item sits (Needs you, Being worked on, In review,
+/// Ready to ship), read-only, under a strip of live sessions; Sessions holds the runs, coordination and capacity.</summary>
 public sealed class AgentsPage : Page
 {
     private readonly Grid root = new();
@@ -51,7 +50,7 @@ public sealed class AgentsPage : Page
 
     public override void Render()
     {
-        slots.Text = Model.Builders is { Limit: { } limit } builders ? $"{builders.Load} of {limit} builder slots in use" : "";
+        slots.Text = Model.Builders is { Limit: { } limit } builders ? $"{builders.Load} of {limit} agents may build at once" : "";
         slots.Foreground = Model.Builders?.Full == true ? Ui.Caution : Ui.TextTertiary;
         done.Visibility = tab.Value == "Work" ? Visibility.Visible : Visibility.Collapsed;
         if (tab.Value == "Sessions")
@@ -95,7 +94,7 @@ public sealed class AgentsPage : Page
             var content = Ui.Column(4,
                 Ui.Columns("auto, *, auto", Ui.Dot(session.State), Ui.Text(session.Name, 14, FontWeights.SemiBold).Margin(6, 0, 0, 0),
                     Ui.Caption(words, session.State == "working" ? Ui.TextTertiary : Ui.Caution)),
-                Ui.Caption(session.Work?.Title ?? "Between items"));
+                Ui.Caption(session.Line));
             var card = Ui.Subtle(content, () =>
             {
                 if (session.Work is { } work) Shell.Open(new AppModel.Selection.Agent(work.Id));
@@ -114,24 +113,23 @@ public sealed class AgentsPage : Page
 
     private FrameworkElement Columns(List<AgentCard> items)
     {
-        string[] shipping = ["merged", "on_qa", "qa_verified"];
-        var rest = items.Where(c => c.Ask is null).ToList();
+        // Where each item sits comes from the core, the same for both apps: an item is worked on only while a session is on it.
         (string Title, List<AgentCard> Cards)[] columns =
         [
-            ("Waiting on you", items.Where(c => c.Ask is not null).ToList()),
-            ("Building", rest.Where(c => c.Stage != "in_pr" && !shipping.Contains(c.Stage) && c.Stage != "in_prod").ToList()),
-            ("In review", rest.Where(c => c.Stage == "in_pr").ToList()),
-            ("Merged, waiting to ship", rest.Where(c => shipping.Contains(c.Stage)).ToList()),
+            ("Needs you", items.Where(c => c.Place == "needs_you").ToList()),
+            ("Being worked on", items.Where(c => c.Place == "worked_on").ToList()),
+            ("In review", items.Where(c => c.Place == "in_review").ToList()),
+            ("Ready to ship", items.Where(c => c.Place == "ready_to_ship").ToList()),
         ];
         var grid = new Grid { ColumnSpacing = 14 };
         for (var index = 0; index < columns.Length; index++)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 220 });
             var (title, cards) = columns[index];
-            var merged = title.StartsWith("Merged", StringComparison.Ordinal);
+            var merged = title == "Ready to ship";
             var column = Ui.Column(8, Ui.Row(8, Ui.Text(title, 14, FontWeights.SemiBold), Ui.Caption(cards.Count.ToString(CultureInfo.InvariantCulture), Ui.TextTertiary)));
             foreach (var card in merged && !showsAllMerged ? cards.Take(3) : cards) column.Children.Add(Card(card, merged));
-            if (cards.Count == 0) column.Children.Add(Ui.Caption(title == "Waiting on you" ? "Nothing waits on you." : "None", Ui.TextTertiary));
+            if (cards.Count == 0) column.Children.Add(Ui.Caption(title == "Needs you" ? "Nothing waits on you." : "None", Ui.TextTertiary));
             if (merged && cards.Count > 3)
             {
                 column.Children.Add(Ui.Subtle(Ui.Caption(showsAllMerged ? "Show less" : $"{cards.Count - 3} more"), () =>
@@ -155,7 +153,7 @@ public sealed class AgentsPage : Page
                 health.State == "working" ? Ui.TextSecondary : Ui.Caution))
             : merged ? null : Ui.Row(5, Ui.Dot(null), Ui.Caption("No session", Ui.TextTertiary));
         var column = Ui.Column(7, Ui.Columns("auto, *, auto", Ui.Mono(card.Id, Ui.TextTertiary), new Grid(), who),
-            Ui.Text(card.Title, 14, FontWeights.SemiBold, wrap: true));
+            Ui.Text(card.Short, 14, FontWeights.SemiBold, wrap: true).Tip(card.Title));
         if (!merged)
         {
             if (card.SharedId is { } shared)
@@ -175,7 +173,7 @@ public sealed class AgentsPage : Page
         }
         var chips = Ui.Row(6);
         if (!merged && card.Pr is { } pr) chips.Children.Add(Ui.ToneChip(Rows.PrWords(pr), pr.Ci == "success" ? Ui.Tone.Ok : pr.Ci == "failure" ? Ui.Tone.Bad : Ui.Tone.Neutral));
-        if (card.Ask is { } ask) chips.Children.Add(Ui.ToneChip(ask switch { "merge_gate" => "Merge gate", "gate" => "Gate", "review" => "Review", _ => "Decision" }, Ui.Tone.Ask));
+        if (card.Ask is not null) chips.Children.Add(Ui.ToneChip(card.AskName ?? "Waits on you", Ui.Tone.Ask));
         if (card.Health is { State: "quiet" } quiet && Model.LiveSessions.FirstOrDefault(s => s.Name == quiet.Session) is { } session)
         {
             chips.Children.Add(Ui.Button($"Message {session.Name}", () => _ = Message(session)).Id($"message-{session.Id}"));
