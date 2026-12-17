@@ -27,15 +27,17 @@ pub struct Question {
 }
 
 impl Question {
-    pub fn from_input(input: &Value) -> Vec<Question> {
+    /// Each question with its position in the call's `questions`, which is how a rewrite of the call keeps it.
+    pub fn from_input(input: &Value) -> Vec<(usize, Question)> {
         let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
         input
             .get("questions")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter(|q| !s(q, "question").is_empty())
-            .map(|q| Question {
+            .enumerate()
+            .filter(|(_, q)| !s(q, "question").is_empty())
+            .map(|(at, q)| (at, Question {
                 question: s(q, "question"),
                 header: Some(s(q, "header")).filter(|h| !h.is_empty()),
                 options: q
@@ -47,7 +49,7 @@ impl Question {
                     .filter(|(l, _)| !l.is_empty())
                     .collect(),
                 multi: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
-            })
+            }))
             .collect()
     }
 
@@ -686,8 +688,9 @@ mod tests {
         ]});
         let qs = Question::from_input(&input);
         assert_eq!(qs.len(), 1);
-        assert_eq!(qs[0].header.as_deref(), Some("Merge"));
-        assert_eq!(qs[0].options[0], ("Merge".to_string(), "CI is green".to_string()));
+        assert_eq!(qs[0].0, 0);
+        assert_eq!(qs[0].1.header.as_deref(), Some("Merge"));
+        assert_eq!(qs[0].1.options[0], ("Merge".to_string(), "CI is green".to_string()));
     }
 
     #[test]

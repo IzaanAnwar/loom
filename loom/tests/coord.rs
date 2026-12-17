@@ -2072,4 +2072,21 @@ fn a_question_box_batch_refuses_only_its_bad_question() {
     let note = h["additionalContext"].as_str().unwrap();
     assert!(note.contains("\"Clean it?\": context") && note.contains("D-2"), "{note}");
     assert!(note.contains("names D-1") && note.contains("linked"), "a named decision is a link: {note}");
+
+    // What the owner sees follows each question's place in the call, not its words: of two entries with the same
+    // words, the one without option descriptions is left out, and a kept one keeps its spacing as given.
+    let third = "The staging backup from last night failed twice with a disk quota error, so tonight's restore drill \
+                 has no fresh copy to use. Should the drill move to tomorrow morning instead?";
+    let batch = json!([
+        {"question": format!("  {third} "), "header": "Drill", "options": [
+            {"label": "Move", "description": "the drill runs tomorrow at nine on a fresh backup"},
+            {"label": "Keep", "description": "the drill runs tonight on the copy from two days ago"}]},
+        {"question": third, "header": "Drill", "options": [{"label": "Move"}, {"label": "Keep"}]},
+    ]);
+    let out = ask("t3", batch);
+    let h = &out["hookSpecificOutput"];
+    assert_eq!(h["permissionDecision"], "allow", "{out}");
+    let shown: Vec<&str> =
+        h["updatedInput"]["questions"].as_array().unwrap().iter().filter_map(|q| q["question"].as_str()).collect();
+    assert_eq!(shown, vec![format!("  {third} ").as_str()], "only the first entry, as given: {out}");
 }

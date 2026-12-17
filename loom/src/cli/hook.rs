@@ -814,12 +814,13 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     // question; the call's others go on.
     let min = app.read(|r, ctx| ops::question::min_words(r, ctx.cfg))?;
     let mut notes: Vec<String> = Vec::new();
-    let mut kept = Vec::new();
-    for q in questions {
+    let (mut kept, mut kept_at) = (Vec::new(), Vec::new());
+    for (at, q) in questions {
         let gaps = ops::question::pop_up_gaps(&q);
         if gaps.is_empty() {
             notes.extend(ops::question::pop_up_warning(min, &q));
             kept.push(q);
+            kept_at.push(at);
         } else {
             let gaps: Vec<String> = gaps.into_iter().map(|g| format!("\"{}\": {g}", clip(&q.question, 60))).collect();
             notes.push(ops::question::pop_up_refusal(&gaps));
@@ -836,7 +837,8 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     let mut questions = Vec::new();
     let mut live = Vec::new();
-    for (q, a) in kept.into_iter().zip(asked) {
+    let mut shown_at = Vec::new();
+    for ((q, a), at) in kept.into_iter().zip(asked).zip(kept_at) {
         match a {
             ops::cockpit::Asked::Refused { reason, .. } => notes.push(format!("loom: {reason}")),
             a => {
@@ -845,6 +847,7 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
                 }
                 questions.push(q);
                 live.push(a);
+                shown_at.push(at);
             }
         }
     }
@@ -852,12 +855,15 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         return Ok(guard_block(app, input, notes.join("\n")));
     }
     let asked = live;
-    // The questions the owner sees: those not refused, as the call gave them.
+    // The questions the owner sees: those not refused, by their place in the call, as the call gave them.
     let shown = |input: &Input| {
         let mut updated = input.tool_input.clone();
-        let keep: Vec<&str> = questions.iter().map(|q| q.question.as_str()).collect();
         if let Some(list) = updated.get_mut("questions").and_then(Value::as_array_mut) {
-            list.retain(|q| q.get("question").and_then(Value::as_str).is_some_and(|t| keep.contains(&t)));
+            let mut at = 0;
+            list.retain(|_| {
+                at += 1;
+                shown_at.contains(&(at - 1))
+            });
         }
         updated
     };
