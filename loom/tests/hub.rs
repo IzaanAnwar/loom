@@ -2432,15 +2432,102 @@ fn terminal() -> (std::fs::File, std::fs::File) {
     }
 }
 
+/// `loom` on the database `db`, run by a person: nothing of a session around it.
+#[cfg(unix)]
+fn person_cli(db: &std::path::Path, config: &std::path::Path) -> std::process::Command {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_loom"));
+    c.env("LOOM_DB", db).env("LOOM_CONFIG", config).env("LOOM_NOW", T0);
+    for k in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID"] {
+        c.env_remove(k);
+    }
+    c
+}
+
+/// What a program writes to the terminal whose person's side is `person`, as it comes.
+#[cfg(unix)]
+fn watch(person: &std::fs::File) -> std::sync::mpsc::Receiver<String> {
+    use std::io::Read;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut screen = person.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 1024];
+        while let Ok(n @ 1..) = screen.read(&mut chunk) {
+            let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
+        }
+    });
+    rx
+}
+
+/// Waits until `child` asks for the token; what it showed until then.
+#[cfg(unix)]
+fn asked(child: &mut std::process::Child, screen: &std::sync::mpsc::Receiver<String>) -> String {
+    let mut shown = String::new();
+    while !shown.contains("laptop token") {
+        match screen.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(text) => shown.push_str(&text),
+            Err(_) => {
+                let _ = child.kill();
+                panic!("it never asked for the token: {shown}");
+            }
+        }
+    }
+    shown
+}
+
+/// Waits for `child` to end.
+#[cfg(unix)]
+fn ended(child: &mut std::process::Child) -> std::process::ExitStatus {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => return status,
+            None if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                panic!("it did not end");
+            }
+        }
+    }
+}
+
+/// Ctrl-C at the token prompt ends the program and leaves the terminal showing what is typed.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_at_the_token_prompt_brings_the_echo_back() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    let dir = temp_dir("hub-prompt-interrupted");
+    let config = dir.join("loom.toml");
+    std::fs::write(&config, TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = []")).unwrap();
+    let (person, program) = terminal();
+    let echoes = |terminal: &std::fs::File| {
+        // SAFETY: termios is plain data that tcgetattr fills for a descriptor this test owns.
+        unsafe {
+            let mut now: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(terminal.as_raw_fd(), &mut now), 0);
+            now.c_lflag & libc::ECHO != 0
+        }
+    };
+    let mut cmd = person_cli(&dir.join("loom.db"), &config);
+    cmd.args(["link", "join", "http://127.0.0.1:9"]);
+    cmd.stdin(program.try_clone().unwrap()).stdout(program.try_clone().unwrap()).stderr(program.try_clone().unwrap());
+    let mut child = cmd.spawn().unwrap();
+    let screen = watch(&person);
+    asked(&mut child, &screen);
+    assert!(!echoes(&program), "hidden while it asks");
+    // SAFETY: the signal Ctrl-C sends, to a child this test started and has not waited for.
+    assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) }, 0);
+    assert_eq!(ended(&mut child).signal(), Some(libc::SIGINT), "ended by the signal, as any program is");
+    assert!(echoes(&program), "and the terminal shows what is typed again");
+}
+
 /// `link join` run by a person asks for the token, takes one line (no end-of-file key) and never shows it, so the
 /// command the hub's page gives holds no token. Piped, it takes what the pipe holds.
 #[cfg(unix)]
 #[test]
 fn link_join_asks_for_the_token_at_a_terminal_and_takes_it_from_a_pipe() {
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
-    use std::sync::mpsc::channel;
-    use std::time::{Duration, Instant};
+    use std::io::Write;
+    use std::process::Stdio;
     let h = start_hub("hub-join-prompt");
     let token = person(&h, "acme-ana");
     let config = h.dir.join("loom.toml");
@@ -2448,11 +2535,8 @@ fn link_join_asks_for_the_token_at_a_terminal_and_takes_it_from_a_pipe() {
     let join = |name: &str| {
         let dir = h.dir.join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
-        c.args(["link", "join", &h.url]).env("LOOM_DB", dir.join("loom.db")).env("LOOM_CONFIG", &config).env("LOOM_NOW", T0);
-        for k in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID"] {
-            c.env_remove(k);
-        }
+        let mut c = person_cli(&dir.join("loom.db"), &config);
+        c.args(["link", "join", &h.url]);
         c
     };
     let linked = |name: &str| {
@@ -2465,37 +2549,11 @@ fn link_join_asks_for_the_token_at_a_terminal_and_takes_it_from_a_pipe() {
     cmd.stdin(program.try_clone().unwrap()).stdout(program.try_clone().unwrap()).stderr(program);
     let mut child = cmd.spawn().unwrap();
     drop(cmd);
-    let (tx, rx) = channel();
-    let mut screen = person.try_clone().unwrap();
-    std::thread::spawn(move || {
-        let mut chunk = [0; 1024];
-        while let Ok(n @ 1..) = screen.read(&mut chunk) {
-            let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
-        }
-    });
-    let mut shown = String::new();
-    while !shown.contains("laptop token") {
-        match rx.recv_timeout(Duration::from_secs(30)) {
-            Ok(text) => shown.push_str(&text),
-            Err(_) => {
-                let _ = child.kill();
-                panic!("it never asked for the token: {shown}");
-            }
-        }
-    }
+    let screen = watch(&person);
+    let mut shown = asked(&mut child, &screen);
     writeln!(person, "{token}").unwrap();
-    let until = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        match child.try_wait().unwrap() {
-            Some(status) => break status,
-            None if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
-            None => {
-                let _ = child.kill();
-                panic!("one line was not enough");
-            }
-        }
-    };
-    while let Ok(text) = rx.recv_timeout(Duration::from_millis(500)) {
+    let status = ended(&mut child);
+    while let Ok(text) = screen.recv_timeout(std::time::Duration::from_millis(500)) {
         shown.push_str(&text);
     }
     assert!(status.success(), "{shown}");

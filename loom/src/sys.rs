@@ -384,16 +384,11 @@ pub fn agent_scratch() -> Option<PathBuf> {
 /// A secret from stdin, without its line end: all of a pipe or a file; typed at a terminal, one line after `prompt`,
 /// not shown, so it stays out of the scrollback. The echo comes back even on error.
 pub fn read_secret(prompt: &str) -> std::io::Result<String> {
-    use std::io::{BufRead, IsTerminal, Read};
+    use std::io::{IsTerminal, Read};
     let mut stdin = std::io::stdin().lock();
     let mut value = String::new();
     if stdin.is_terminal() {
-        // Echo goes off before the prompt shows: whoever answers it at once isn't shown either.
-        let _quiet = Quiet::new();
-        eprint!("{prompt} (not shown, Enter ends it): ");
-        let read = stdin.read_line(&mut value);
-        eprintln!();
-        read?;
+        value = ask_hidden(prompt, Quiet::new, &mut stdin)?;
     } else {
         stdin.read_to_string(&mut value)?;
     }
@@ -401,27 +396,79 @@ pub fn read_secret(prompt: &str) -> std::io::Result<String> {
     Ok(value)
 }
 
-/// Terminal echo off for as long as it lives.
+/// One line typed at a terminal that `hide` keeps from showing it; nothing is asked when it can't.
+fn ask_hidden(
+    prompt: &str,
+    hide: impl FnOnce() -> std::io::Result<Quiet>,
+    typed: &mut impl std::io::BufRead,
+) -> std::io::Result<String> {
+    // Echo goes off before the prompt shows: whoever answers it at once isn't shown either.
+    let _quiet = hide().map_err(|e| {
+        std::io::Error::new(
+            e.kind(),
+            format!("this terminal can't hide what is typed ({e}), so nothing was asked: use another terminal"),
+        )
+    })?;
+    eprint!("{prompt} (not shown, Enter ends it): ");
+    let mut value = String::new();
+    let read = typed.read_line(&mut value);
+    eprintln!();
+    read?;
+    Ok(value)
+}
+
+/// Terminal echo off for as long as it lives. On Unix a signal that ends the program (Ctrl-C) puts it back first.
 struct Quiet {
     #[cfg(unix)]
-    saved: Option<libc::termios>,
+    handlers: [(libc::c_int, libc::sighandler_t); 4],
     #[cfg(windows)]
-    saved: Option<windows::Win32::System::Console::CONSOLE_MODE>,
+    saved: windows::Win32::System::Console::CONSOLE_MODE,
+}
+
+/// The terminal's settings before echo went off, for `Quiet` and its signal handler.
+#[cfg(unix)]
+static SHOWN: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
+
+/// Puts echo back, then lets the signal end the program as it would have.
+#[cfg(unix)]
+extern "C" fn show_and_end(signal: libc::c_int) {
+    // SAFETY: tcsetattr, signal and raise may be called from a handler, and the settings were stored before it was
+    // installed. The raised signal arrives once this returns.
+    unsafe {
+        if let Some(shown) = SHOWN.get() {
+            libc::tcsetattr(0, libc::TCSANOW, shown);
+        }
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
 }
 
 impl Quiet {
-    fn new() -> Quiet {
+    fn new() -> std::io::Result<Quiet> {
         #[cfg(unix)]
         {
+            let last_error = std::io::Error::last_os_error;
             // SAFETY: termios is plain data; tcgetattr fills it and Drop restores the same settings.
-            let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-            if unsafe { libc::tcgetattr(0, &mut saved) } != 0 {
-                return Quiet { saved: None };
+            let mut now: libc::termios = unsafe { std::mem::zeroed() };
+            if unsafe { libc::tcgetattr(0, &mut now) } != 0 {
+                return Err(last_error());
             }
-            let mut quiet = saved;
-            quiet.c_lflag &= !libc::ECHO;
-            let ok = unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) } == 0;
-            Quiet { saved: ok.then_some(saved) }
+            let mut hidden = *SHOWN.get_or_init(|| now);
+            let show = show_and_end as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            // SAFETY: the handler only calls what a handler may; Drop puts the previous ones back.
+            let handlers = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT].map(|signal| unsafe {
+                let before = libc::signal(signal, show);
+                if before == libc::SIG_IGN {
+                    libc::signal(signal, before);
+                }
+                (signal, before)
+            });
+            let quiet = Quiet { handlers };
+            hidden.c_lflag &= !libc::ECHO;
+            if unsafe { libc::tcsetattr(0, libc::TCSANOW, &hidden) } != 0 {
+                return Err(last_error());
+            }
+            Ok(quiet)
         }
         #[cfg(windows)]
         {
@@ -430,18 +477,16 @@ impl Quiet {
             };
             // SAFETY: the standard input handle is the process's own; the mode is restored in Drop.
             unsafe {
-                let Ok(h) = GetStdHandle(STD_INPUT_HANDLE) else { return Quiet { saved: None } };
-                let mut mode = CONSOLE_MODE(0);
-                if GetConsoleMode(h, &mut mode).is_err() {
-                    return Quiet { saved: None };
-                }
-                let ok = SetConsoleMode(h, CONSOLE_MODE(mode.0 & !ENABLE_ECHO_INPUT.0)).is_ok();
-                Quiet { saved: ok.then_some(mode) }
+                let h = GetStdHandle(STD_INPUT_HANDLE)?;
+                let mut saved = CONSOLE_MODE(0);
+                GetConsoleMode(h, &mut saved)?;
+                SetConsoleMode(h, CONSOLE_MODE(saved.0 & !ENABLE_ECHO_INPUT.0))?;
+                Ok(Quiet { saved })
             }
         }
         #[cfg(not(any(unix, windows)))]
         {
-            Quiet {}
+            Err(std::io::ErrorKind::Unsupported.into())
         }
     }
 }
@@ -449,17 +494,22 @@ impl Quiet {
 impl Drop for Quiet {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let Some(saved) = &self.saved {
-            // SAFETY: restores the settings tcgetattr read.
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, saved) };
+        // SAFETY: restores the settings tcgetattr read and the handlers `new` replaced.
+        unsafe {
+            if let Some(shown) = SHOWN.get() {
+                libc::tcsetattr(0, libc::TCSANOW, shown);
+            }
+            for (signal, before) in self.handlers {
+                libc::signal(signal, before);
+            }
         }
         #[cfg(windows)]
-        if let Some(mode) = self.saved {
+        {
             use windows::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode};
             // SAFETY: restores the mode GetConsoleMode read on the same handle.
             unsafe {
                 if let Ok(h) = GetStdHandle(STD_INPUT_HANDLE) {
-                    let _ = SetConsoleMode(h, mode);
+                    let _ = SetConsoleMode(h, self.saved);
                 }
             }
         }
@@ -474,6 +524,16 @@ pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminal that can't turn its echo off would show the secret as it is typed, so nothing is asked or read.
+    #[test]
+    fn a_secret_is_not_asked_for_where_it_would_show() {
+        let mut typed = std::io::Cursor::new(b"s3cr3t\n".to_vec());
+        let shows = || Err(std::io::Error::other("no echo control"));
+        let e = ask_hidden("The value", shows, &mut typed).unwrap_err().to_string();
+        assert!(e.contains("can't hide what is typed (no echo control)"), "{e}");
+        assert_eq!(typed.position(), 0, "nothing was read");
+    }
 
     #[test]
     fn parses_ps_rows_with_spaces_in_comm() {
