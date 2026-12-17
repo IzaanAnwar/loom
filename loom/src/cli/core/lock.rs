@@ -129,9 +129,15 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
     }
 }
 
+/// The command, or one a `sh -c` script it runs holds (the shape the heavy-run refusal suggests), matches `[guard]
+/// docker_commands` and runs its tests.
+fn needs_docker(patterns: &[String], command: &[String]) -> bool {
+    crate::cli::hook::shell_simples(command).iter().any(|c| runs_docker_tests(patterns, c))
+}
+
 /// The command matches `[guard] docker_commands` and runs its tests (review S5: Gradle's `-x test`, `-xtest` and
 /// `--exclude-task[=] test` skip them; Maven's skip flags are in the patterns).
-fn needs_docker(patterns: &[String], command: &[String]) -> bool {
+fn runs_docker_tests(patterns: &[String], command: &[String]) -> bool {
     fn excluded<'a>(command: &'a [String], i: usize, a: &'a str) -> Option<&'a str> {
         match a {
             "-x" | "--exclude-task" => command.get(i + 1).map(String::as_str),
@@ -624,6 +630,17 @@ mod docker_tests {
         assert!(needs_docker(&patterns, &cmd("./mvnw verify")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test")));
         assert!(!needs_docker(&patterns, &cmd("cargo test")));
+    }
+
+    /// The heavy-run refusal suggests `sh -c '<line>'`: the Maven or Gradle run inside it still gets the check.
+    #[test]
+    fn a_wrapped_test_run_needs_docker() {
+        let patterns = crate::domain::health::GuardConfig::default().docker_commands;
+        let wrapped = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        assert!(needs_docker(&patterns, &wrapped("cd app && mvn -B -ntp test")));
+        assert!(needs_docker(&patterns, &wrapped("./gradlew test 2>&1 | tail -40")));
+        assert!(!needs_docker(&patterns, &wrapped("mvn -DskipTests install")));
+        assert!(!needs_docker(&patterns, &wrapped("cargo test")));
     }
 
     /// Review S5: a Maven or Gradle run that skips its tests needs no Docker.

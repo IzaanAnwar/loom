@@ -205,6 +205,13 @@ pub fn shell_matches(command: &[String], pattern: &str) -> bool {
     shell::matches_pattern(command, pattern)
 }
 
+/// The simple commands an argv runs, as the PreToolUse guard reads them: itself, and those of a script it hands to
+/// `sh -c`, `bash -c` or `eval`.
+pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
+    let line = command.iter().map(|w| shell::quote(w)).collect::<Vec<_>>().join(" ");
+    shell::expand(&line).into_iter().map(|s| s.words).collect()
+}
+
 fn silent() -> Out {
     Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
 }
