@@ -71,7 +71,7 @@ struct LearningRules: View {
                             retiring = nil
                         }
                     }
-                    .disabled(why.trimmed.isEmpty)
+                    .off(why.trimmed.isEmpty ? "Say why first" : nil)
                 }
             }
         }

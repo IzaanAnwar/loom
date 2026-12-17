@@ -94,8 +94,8 @@ extension Optional where Wrapped == String {
     }
 }
 
-/// One page's answer from loom's core: loaded on appear, refreshed every few seconds while the page is open, and
-/// after each action. An action's failure stays until it is dismissed or an action works; a refresh that fails says so
+/// One page's answer from loom's core: loaded on appear, again every few seconds while the page is open and something
+/// happened in loom, and after each action. An action's failure stays until it is dismissed or an action works; a refresh that fails says so
 /// and clears itself once one works.
 @MainActor
 @Observable
@@ -140,17 +140,22 @@ final class PageData {
         }
     }
 
-    /// Calls a page operation and reloads; true when it went through.
+    /// Calls a page operation; true once loom took it. The page reads its answer again behind it.
     @discardableResult
     func act(_ model: TodayModel, _ operation: String, _ args: JSON, done: String? = nil) async -> Bool {
         let call: JSON = ["operation": .string(operation), "args": args]
-        guard let client = model.client, running.insert(call).inserted else { return false }
+        guard let client = model.client else { return false }
+        guard running.insert(call).inserted else {
+            show("Still saving your last change")
+            return false
+        }
         defer { running.remove(call) }
         do {
             let _: JSON = try await client.call(operation, arguments: args)
             error = nil
             show(done)
-            await load(model)
+            Task { await load(model) }
+            model.readAgain()
             return true
         } catch {
             self.error = error.localizedDescription
@@ -180,11 +185,16 @@ final class PageData {
 }
 
 extension View {
-    /// Loads `data` now and again every `every` seconds while the view is shown, and whenever `key` changes.
+    /// Loads `data` now and whenever `key` changes; while the view is shown, again at most every `every` seconds, and
+    /// only when something happened in loom since.
     func keepsFresh(_ data: PageData, _ model: TodayModel, every seconds: Double = 8, key: String = "") -> some View {
         task(id: "\(key)|\(model.client != nil)") {
+            var read: Int?
             while !Task.isCancelled {
-                await data.load(model)
+                if read != model.refreshCount {
+                    read = model.refreshCount
+                    await data.load(model)
+                }
                 try? await Task.sleep(for: .seconds(seconds))
             }
         }

@@ -108,7 +108,7 @@ struct ReviewProfiles: View {
                                     if await data.act(model, "review.set", args, done: "Review profile saved") { editing = nil }
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(draft.trimmed.isEmpty)
+                                .off(draft.trimmed.isEmpty ? "Write the review profile first" : nil)
                             }
                         }
                         ForEach(Array(profile["sections"].array.enumerated()), id: \.offset) { _, section in

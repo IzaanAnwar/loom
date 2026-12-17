@@ -50,6 +50,8 @@ enum Ink {
     static let mergedFill = Color(light: 0xF2ECFB, dark: 0xC0A0FF, darkAlpha: 0.14)
 
     static let live = Color(light: 0x30B158, dark: 0x30B158)
+    /// Being worked on.
+    static let working = Color(light: 0xB7791F, dark: 0xE0A43A)
     static let waiting = Color(light: 0xE8710A, dark: 0xE8710A)
 }
 
@@ -339,6 +341,15 @@ struct ActionButton<Title: View>: View {
                 .overlay { if running { ProgressView().controlSize(.small) } }
         }
         .disabled(running)
+        .help(running ? "Working on it" : "")
+    }
+}
+
+extension View {
+    /// Off while `why` holds a reason, which its tooltip then gives.
+    @ViewBuilder
+    func off(_ why: String?) -> some View {
+        if let why { disabled(true).help(why) } else { self }
     }
 }
 

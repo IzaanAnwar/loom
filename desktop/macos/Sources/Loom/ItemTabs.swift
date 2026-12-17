@@ -97,7 +97,8 @@ struct ItemOverview: View {
                 MiniHead(title: "Carries out")
                 ListRow(action: {
                     openWindow(id: "main")
-                    model.page = .board
+                    model.shell.grouping = .shared
+                    model.page = .work
                     model.select(.shared(shared))
                 }) {
                     Image(systemName: "rectangle.split.3x1").foregroundStyle(Ink.tertiary)
@@ -123,7 +124,7 @@ struct ItemOverview: View {
                 ForEach(prs) { pr in
                     Link(destination: pr.url) {
                         HStack(spacing: 10) {
-                            Text("#\(pr.number)").font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                            Text("#\(String(pr.number))").font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                             Text(pr.title ?? pr.repo).foregroundStyle(Ink.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             if pr.state == "merged" { ToneChip("Merged", tone: .merged) } else { ToneChip(ci: pr.ci) }
                             ToneChip(review: pr.review)

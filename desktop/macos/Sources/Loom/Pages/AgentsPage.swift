@@ -179,7 +179,7 @@ private struct AgentsSessionDetail: View {
                     ActionButton("Rename") {
                         await data.act(model, "session.name", ["id": .string(id), "name": .string(name)], done: "Renamed")
                     }
-                    .disabled(name.trimmed.isEmpty)
+                    .off(name.trimmed.isEmpty ? "Type a name first" : nil)
                 }
                 if !view["repos"].array.isEmpty {
                     Text("Repos: \(view["repos"].array.compactMap(\.string).joined(separator: ", "))").foregroundStyle(.secondary)
@@ -211,7 +211,7 @@ private struct AgentsSessionDetail: View {
                     ActionButton("Send") {
                         if await data.act(model, "session.message", ["id": .string(id), "text": .string(message)], done: "Sent") { message = "" }
                     }
-                    .disabled(message.trimmed.isEmpty)
+                    .off(message.trimmed.isEmpty ? "Write a message first" : nil)
                 }
             }
         }

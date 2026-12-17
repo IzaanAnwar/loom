@@ -228,7 +228,7 @@ private struct InFlightSection: View {
             ForEach(board.flight.warnings, id: \.self) { warning in
                 Banner(title: warning.title, detail: warning.detail) {
                     if warning.kind == "over_limit" {
-                        Button("Open Agents") { model.page = .agents }.buttonStyle(.link)
+                        Button("Open Agents") { model.page = .work }.buttonStyle(.link)
                     }
                 }
             }
@@ -252,7 +252,7 @@ private struct InFlightSection: View {
                     }
                     let hidden = flight.building.count - building.count + flight.inReview.count - review.count
                     if hidden > 0 {
-                        moreLine("\(hidden) more building or in review", symbol: "arrow.right") { model.page = .agents }
+                        moreLine("\(hidden) more building or in review", symbol: "arrow.right") { model.page = .work }
                     }
                     if !flight.merged.isEmpty {
                         MiniHead(title: "Merged, waiting to ship", count: flight.merged.count)

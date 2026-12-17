@@ -88,12 +88,26 @@ enum ClientError: LocalizedError {
 }
 
 struct ChangePage: Decodable {
+    private struct Event: Decodable {
+        let type: String?
+    }
     let nextSeq: Int64
     let changed: Bool
     let hasMore: Bool
+    /// Something happened that a page shows: not only a session's sign of life or the record of its every tool call,
+    /// which agents write many times a minute.
+    var hasEvents: Bool { events.contains { !Self.bookkeeping.contains($0.type ?? "") } }
+    private let events: [Event]
+
+    private static let bookkeeping: Set = [
+        "run.usage", "tool.bash", "file.changed", "git.commit", "git.push", "worktree.added", "test.ran", "job.started", "job.ended",
+        "skill.invoked", "instructions.loaded", "instructions.read", "commit.seen", "jira.seen", "flake.seen", "owner.presence",
+        "lock.acquired", "lock.released", "lock.waited", "lock.reclaimed", "secret.used", "grant.used", "doc.opened", "session.process",
+        "run.check_started", "run.check_finished",
+    ]
 
     enum CodingKeys: String, CodingKey {
-        case changed
+        case changed, events
         case nextSeq = "next_seq"
         case hasMore = "has_more"
     }

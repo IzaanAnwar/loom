@@ -23,9 +23,6 @@ enum Lane: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-/// The stages a card can show, in the order work goes through them.
-let stageOrder = ["planned", "building", "in_pr", "merged", "on_qa", "qa_verified", "in_prod", "cancelled"]
-
 /// One card on a board: a shared item or a local agent item, in one shape for lanes, filters and progress.
 struct BoardItem: Identifiable, Hashable {
     enum Kind: Hashable { case shared, agent }
@@ -33,7 +30,11 @@ struct BoardItem: Identifiable, Hashable {
     let kind: Kind
     let id: String
     let title: String
+    /// The item as people call it.
+    let short: String
     let stage: String
+    /// Where a local item sits; nothing for a planned, finished or shared one.
+    let place: Place?
     let lane: Lane
     let rank: Double
     let assignee: String?
@@ -45,8 +46,9 @@ struct BoardItem: Identifiable, Hashable {
     let isArchived: Bool
     let isDone: Bool
     let pr: AgentCard.PullRequest?
-    /// The open ask waiting on it, owner only: merge_gate, gate, review, approval or decision.
+    /// The open ask waiting on it, owner only: merge_gate, gate, review, approval or decision; and what it asks.
     let ask: String?
+    let askName: String?
     /// The live session on it and how it is doing.
     let health: SessionHealth?
     /// When it reached its stage (agent items).
@@ -68,7 +70,9 @@ struct BoardItem: Identifiable, Hashable {
         kind = .shared
         id = card.id
         title = card.title
+        short = card.short
         stage = card.stage
+        place = nil
         lane = Lane(rawValue: card.horizon) ?? .now
         rank = Double(card.rank)
         assignee = card.assignee
@@ -80,6 +84,7 @@ struct BoardItem: Identifiable, Hashable {
         isDone = card.ended == "closed" || card.stage == "in_prod"
         pr = nil
         ask = card.ask
+        askName = nil
         health = card.health
         stageSince = nil
         sharedID = nil
@@ -89,7 +94,9 @@ struct BoardItem: Identifiable, Hashable {
         kind = .agent
         id = card.id
         title = card.title
+        short = card.short
         stage = card.stage
+        place = card.place
         lane = card.horizon.flatMap(Lane.init(rawValue:)) ?? .now
         rank = card.planRank ?? .infinity
         // The session on it shows as its health, not as an owner chip: on this laptop every item is the owner's.
@@ -102,6 +109,7 @@ struct BoardItem: Identifiable, Hashable {
         isDone = card.state == "done" || card.stage == "in_prod"
         pr = card.pr
         ask = card.ask
+        askName = card.askName
         health = card.health
         stageSince = card.stageSince?.loomDate
         sharedID = card.sharedID
@@ -119,6 +127,15 @@ final class Shell {
         didSet { UserDefaults.standard.set(spaceKey, forKey: SettingKey.lastSpace) }
     }
     var columns = NavigationSplitViewVisibility.automatic
+    /// How Work groups its items, and whether as a list or as columns.
+    var grouping: Grouping = .status {
+        didSet { UserDefaults.standard.set(grouping.rawValue, forKey: SettingKey.workGrouping) }
+    }
+    var layout: WorkLayout = .list {
+        didSet { UserDefaults.standard.set(layout.rawValue, forKey: SettingKey.workLayout) }
+    }
+    /// The status groups folded shut on Work.
+    var folded: Set<Place> = [.notMoving]
     /// The item whose title is being edited in place.
     var renaming: TodayModel.Selection?
 
@@ -130,7 +147,25 @@ final class Shell {
     var showsArchived = false
 
     init() {
-        spaceKey = UserDefaults.standard.string(forKey: SettingKey.lastSpace)
+        let defaults = UserDefaults.standard
+        spaceKey = defaults.string(forKey: SettingKey.lastSpace)
+        grouping = defaults.choice(SettingKey.workGrouping, default: Grouping.status)
+        layout = defaults.choice(SettingKey.workLayout, default: WorkLayout.list)
+    }
+
+    /// Work's groups: where each item sits, its plan, the team's shared items, or what finished.
+    enum Grouping: String, CaseIterable, Identifiable {
+        case status, plan, shared, finished
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .status: "Status"
+            case .plan: "Now, Next, Later"
+            case .shared: "Shared with the Team"
+            case .finished: "Finished"
+            }
+        }
     }
 
     var space: Space? { spaces.first { $0.key == spaceKey } }
@@ -184,17 +219,15 @@ enum JSONArg: Encodable {
     }
 }
 
-private struct Ignored: Decodable {}
-
 extension TodayModel {
     // MARK: Board items
 
     var sharedItems: [BoardItem] { shared.map(BoardItem.init) }
     var agentItems: [BoardItem] { agents.map(BoardItem.init) }
 
-    /// The board the current page shows.
+    /// What Work shows: the team's shared items, or this Mac's.
     var boardItems: [BoardItem] {
-        page == .agents ? agentItems : sharedItems.filter { $0.isArchived == shell.showsArchived }
+        shell.grouping == .shared ? sharedItems.filter { $0.isArchived == shell.showsArchived } : agentItems
     }
 
     func items(in lane: Lane) -> [BoardItem] {
@@ -202,32 +235,26 @@ extension TodayModel {
             .sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
     }
 
-    var selectedItem: BoardItem? {
+    var selectedItem: BoardItem? { selection.flatMap(item) }
+
+    func item(_ selection: Selection) -> BoardItem? {
         switch selection {
         case .shared(let id): sharedItems.first { $0.id == id }
         case .agent(let id): agentItems.first { $0.id == id }
-        case nil: nil
         }
     }
 
-    /// One group of the board's list: a module with its parts, or the items in none.
-    struct ListGroup: Identifiable {
-        let id: String
-        let title: String
-        let items: [BoardItem]
-        var shipped: Int { items.filter(\.isDone).count }
-    }
-
-    /// The board's list: grouped by module, groups with the most left to ship first, each sorted closest to shipping.
-    var listGroups: [ListGroup] {
-        let items = boardItems.filter(shell.matches)
-        let progress = { (item: BoardItem) in stageOrder.firstIndex(of: item.stage) ?? 0 }
-        let groups = Dictionary(grouping: items) { $0.module ?? "" }
-        return groups.map { key, members in
-            ListGroup(id: key, title: key.isEmpty ? "No module" : title(ofShared: key) ?? key,
-                      items: members.sorted { (progress($0), $1.id) > (progress($1), $0.id) })
+    /// Repos by the names Work shows: without the start most of them share ("acme-web-app" is "app" beside
+    /// "acme-web-api").
+    var repoNames: [String: String] {
+        let repos = Set(agents.compactMap(\.repo) + shared.compactMap(\.repo))
+        var names: [String: String] = [:]
+        for repo in repos {
+            let starts = repo.indices.filter { repo[$0] == "-" }.map { repo[...$0] }
+            let shared = starts.last { start in repos.filter { $0.hasPrefix(start) }.count > 1 && start.count < repo.count }
+            names[repo] = shared.map { String(repo.dropFirst($0.count)) } ?? repo
         }
-        .sorted { ($0.id.isEmpty ? 1 : 0, $0.title) < ($1.id.isEmpty ? 1 : 0, $1.title) }
+        return names
     }
 
     /// Asks the app to open an item in its own window.
@@ -239,7 +266,7 @@ extension TodayModel {
     /// session.
     func agentBrief(for item: BoardItem) -> String {
         var lines = ["**\(item.id)**: \(item.title)", "", "- Stage: \(StageTrack.name(item.stage)) (from facts)", "- Plan: \(item.lane.title)"]
-        if let ask = item.ask { lines.append("- Waits on: the owner (\(CardFoot.askWords(ask).lowercased()))") }
+        if item.ask != nil { lines.append("- Waits on: the owner (\(item.askName ?? "an answer"))") }
         if let health = item.health { lines.append("- Session: \(health.words)") }
         if let pr = item.pr { lines.append("- PR: \(pr.url.absoluteString) (\(pr.words))") }
         if let shared = item.sharedID { lines.append("- Carries out: \(shared)") }
@@ -253,7 +280,7 @@ extension TodayModel {
         return shared.first { $0.id == id }?.title
     }
 
-    /// Every label on the shared board, for filters and the Labels page.
+    /// Every label on the shared board, for its filter.
     var allLabels: [String] {
         Array(Set(boardItems.flatMap(\.labels))).sorted()
     }
@@ -282,16 +309,15 @@ extension TodayModel {
 
     // MARK: Plan and order (never a stage)
 
-    /// Moves an item into `lane`, before `target` or at the lane's end.
+    /// Moves an item into `lane`, before `target` or at the lane's end. It shows there once loom took the move.
     func move(_ item: BoardItem, to lane: Lane, before target: String?) async {
         guard item.id != target else { return }
         let args: [String: JSONArg] = ["id": .string(item.id), "before": .optional(target), "horizon": .string(lane.rawValue)]
         if item.kind == .shared {
-            await perform("shared.order", args)
-            await reloadShared()
-        } else {
-            await perform("agent.order", args)
-            await refresh()
+            if let card: SharedCard = await run("shared.order", args, on: item.id) { keep(card) }
+        } else if let work: MovedWork = await run("agent.order", args, on: item.id), let index = agents.firstIndex(where: { $0.id == item.id }) {
+            agents[index].horizon = work.horizon
+            agents[index].planRank = work.planRank
         }
     }
 
@@ -316,10 +342,10 @@ extension TodayModel {
             guard shared.first(where: { $0.id == id })?.title != title else { return }
             await editShared(id, ["title": .string(title)])
         case .agent(let id):
-            guard agents.first(where: { $0.id == id })?.title != title else { return }
-            await perform("agent.edit", ["id": .string(id), "title": .string(title)])
-            await refresh()
-            if self.selection == selection { select(selection) }
+            guard agents.first(where: { $0.id == id })?.title != title,
+                  let _: MovedWork = await run("agent.edit", ["id": JSONArg.string(id), "title": .string(title)], on: id),
+                  let index = agents.firstIndex(where: { $0.id == id }) else { return }
+            agents[index].title = title
         }
     }
 
@@ -327,9 +353,9 @@ extension TodayModel {
     func editShared(_ id: String, _ fields: [String: JSONArg]) async -> Bool {
         var args = fields
         args["id"] = .string(id)
-        let done = await perform("shared.edit", args)
-        await reloadShared()
-        return done
+        guard let card: SharedCard = await run("shared.edit", args, on: id) else { return false }
+        keep(card)
+        return true
     }
 
     func toggleLabel(_ label: String, on item: BoardItem) async {
@@ -341,34 +367,31 @@ extension TodayModel {
 
     func comment(on id: String, text: String) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return false }
-        let done = await perform("shared.comment", ["id": .string(id), "text": .string(text)])
-        await reloadShared()
-        return done
+        guard !text.isEmpty, let card: SharedCard = await run("shared.comment", ["id": JSONArg.string(id), "text": .string(text)], on: id) else { return false }
+        keep(card)
+        return true
     }
 
     func setArchived(_ id: String, _ archived: Bool) async {
-        if await perform("shared.archive", ["id": .string(id), "archived": .bool(archived)]) {
-            notice = archived ? "Archived" : "Restored"
-            if archived, case .shared(id) = selection { select(nil) }
-        }
-        await reloadShared()
+        guard let card: SharedCard = await run("shared.archive", ["id": JSONArg.string(id), "archived": .bool(archived)], on: id) else { return }
+        keep(card)
+        notice = archived ? "Archived" : "Restored"
+        if archived, case .shared(id) = selection { select(nil) }
     }
 
-    /// Runs a change to one item; a refusal is said on that item.
-    @discardableResult
-    private func perform(_ name: String, _ args: [String: JSONArg]) async -> Bool {
-        guard let client else { return false }
-        let id: String? = if case .string(let id)? = args["id"] { id } else { nil }
-        if let id { acting.insert(id) }
-        defer { if let id { acting.remove(id) } }
-        do {
-            let _: Ignored = try await client.call(name, arguments: args)
-            failure = nil
-            return true
-        } catch {
-            failure = Failure(on: id, text: error.localizedDescription)
-            return false
-        }
+    /// A shared item as the hub answered a change to it, in place of the copy on the page.
+    func keep(_ card: SharedCard) {
+        if let index = shared.firstIndex(where: { $0.id == card.id }) { shared[index] = card } else { shared.append(card) }
+    }
+}
+
+/// The plan an item has after a move or a rename: the part of the item the page shows at once.
+private struct MovedWork: Decodable {
+    let horizon: String?
+    let planRank: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case horizon
+        case planRank = "plan_rank"
     }
 }

@@ -37,13 +37,15 @@ struct SearchResults: View {
         let shared = model.sharedItems.map { item in
             Entry(kind: .item, title: item.title, detail: StageTrack.name(item.stage),
                   symbol: item.isArchived ? "archivebox" : "rectangle.split.3x1") {
-                model.page = .board
+                model.shell.grouping = .shared
+                model.page = .work
                 model.select(item.selection)
             }
         }
         let agents = model.agentItems.map { item in
-            Entry(kind: .item, title: item.title, detail: "\(item.id) · \(StageTrack.name(item.stage))", symbol: "terminal") {
-                model.page = .agents
+            Entry(kind: .item, title: item.title, detail: "\(item.id) · \(item.place?.title ?? StageTrack.name(item.stage))", symbol: "list.bullet") {
+                if model.shell.grouping == .shared { model.shell.grouping = .status }
+                model.page = .work
                 model.select(item.selection)
             }
         }

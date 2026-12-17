@@ -30,8 +30,8 @@ struct RoomPage: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("Send a Secret", systemImage: "lock.shield") { sendingSecret = true }
-                    .help(model.teammates.isEmpty ? "Link this Mac to a hub to send a teammate a secret" : "Send a teammate secret text: encrypted, opened once")
-                    .disabled(model.teammates.isEmpty)
+                    .help("Send a teammate secret text: encrypted, opened once")
+                    .off(model.teammates.isEmpty ? "Link this Mac to a hub to send a teammate a secret" : nil)
                 Button("Message Everyone", systemImage: "square.and.pencil") {
                     target = .channel("all")
                     writes = true
@@ -794,7 +794,7 @@ private struct SecretSendSheet: View {
                     data.error = nil
                     if await data.fetch(model, "secret.send", ["to": .string(to), "label": .string(label), "value": .string(value)]) != nil { dismiss() }
                 }
-                .disabled(to.isEmpty || label.trimmed.isEmpty || value.isEmpty)
+                .off(to.isEmpty ? "Pick who gets it" : label.trimmed.isEmpty ? "Name the secret" : value.isEmpty ? "Type the secret" : nil)
             }
         }
         .onDisappear { value = "" }

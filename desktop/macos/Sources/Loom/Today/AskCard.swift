@@ -121,7 +121,7 @@ struct AskCard: View {
             AskFacts(card: ask.card)
             if ask.gate == nil && ask.plan == nil && ask.options.count > 1 { options }
             if replying { replyField }
-            actions.disabled(model.acting.contains(ask.id))
+            actions.off(model.acting.contains(ask.id) ? "Sending your answer" : nil)
             InPlaceFailure(model: model, id: ask.id)
         }
         .textSelection(.enabled)
@@ -495,7 +495,7 @@ struct QuestionCard: View {
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(Radius.group)
-        .disabled(model.acting.contains(message.id))
+        .off(model.acting.contains(message.id) ? "Sending your reply" : nil)
     }
 
     private func send() {
@@ -524,8 +524,8 @@ struct SendButton: View {
                 .background(Circle().fill(isEnabled ? Ink.accent : Ink.tertiary.opacity(0.5)))
         }
         .buttonStyle(.plain)
-        .disabled(!isEnabled)
         .help(help)
+        .off(isEnabled ? nil : "Write something first")
         .accessibilityLabel(help.components(separatedBy: " (").first ?? help)
     }
 }

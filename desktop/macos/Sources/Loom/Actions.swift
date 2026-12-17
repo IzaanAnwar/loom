@@ -40,9 +40,8 @@ extension TodayModel {
     var actions: [AppAction] {
         let item = selectedItem
         let shared = item?.kind == .shared
-        let defaults = UserDefaults.standard
-        // Only these pages show one repo at a time.
-        let picksRepo = [.board, .agents].contains(page) && !shell.spaces.isEmpty
+        // Only Work shows one repo at a time.
+        let picksRepo = page == .work && !shell.spaces.isEmpty
         var list: [AppAction] = [
             AppAction(id: "new", menu: .file, title: "New Shared Item…", symbol: "plus", key: "n", isEnabled: canShare) { [self] in create = true },
             AppAction(id: "refresh", menu: .file, title: "Refresh", symbol: "arrow.clockwise", key: "r") { [self] in
@@ -57,10 +56,9 @@ extension TodayModel {
             AppAction(id: "panel", menu: .view, title: selection == nil ? "Show Item Panel" : "Hide Item Panel",
                       symbol: "sidebar.right", key: "i", modifiers: [.command, .option],
                       isEnabled: selection != nil || lastSelection != nil) { [self] in togglePanel() },
-            AppAction(id: "layout", menu: .view, title: "Switch Board and List", symbol: "rectangle.split.3x1", key: "l",
-                      modifiers: [.command, .shift], isEnabled: page == .board) {
-                let current = defaults.choice(SettingKey.workLayout, default: WorkLayout.kanban)
-                defaults.set((current == .kanban ? WorkLayout.list : .kanban).rawValue, forKey: SettingKey.workLayout)
+            AppAction(id: "layout", menu: .view, title: shell.layout == .list ? "Show as Board" : "Show as List",
+                      symbol: "rectangle.split.3x1", key: "l", modifiers: [.command, .shift], isEnabled: page == .work) { [self] in
+                shell.layout = shell.layout == .list ? .board : .list
             },
             AppAction(id: "filters", menu: .view, title: "Clear Filters", symbol: "line.3.horizontal.decrease.circle", key: "f",
                       modifiers: [.command, .shift], isEnabled: shell.hasFilters) { [self] in shell.clearFilters() },
@@ -103,7 +101,8 @@ extension TodayModel {
                 guard let item else { return }
                 shell.clearFilters()
                 shell.moduleFilter = item.id
-                page = .board
+                shell.grouping = .shared
+                page = .work
             },
             AppAction(id: "item.copy", menu: .item, title: "Copy Link", symbol: "link", key: "c",
                       modifiers: [.command, .shift], isEnabled: item != nil) {

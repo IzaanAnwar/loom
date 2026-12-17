@@ -35,8 +35,8 @@ struct ItemDetail: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         TitleLine(model: model, item: item)
-                        StageBlock(model: model, item: item, since: since, cause: causeWords(item))
-                        Properties(model: model, item: item, card: shared, detail: detail)
+                        Steps(stage: item.stage).padding(.top, 2)
+                        Properties(model: model, item: item, card: shared, detail: detail, since: since, cause: causeWords(item))
                         Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
                         switch tab {
                         case .overview: ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
@@ -202,126 +202,70 @@ extension BoardItem {
     init(detail: AgentDetail) {
         let work = detail.detail.work
         self.init(AgentCard(
-            id: work.id, title: work.title, stage: work.stage, pr: nil, on: nil, state: nil, horizon: work.horizon,
-            planRank: nil, repo: work.repo, parentID: work.parentID, areas: work.areas, accountable: nil,
-            stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, lastHealth: nil, sharedID: detail.sharedID
+            id: work.id, title: work.title, short: detail.short, stage: work.stage, place: nil, pr: nil, on: nil, state: nil,
+            horizon: work.horizon, planRank: nil, repo: work.repo, parentID: work.parentID, areas: work.areas, accountable: nil,
+            stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, askID: nil, askName: nil, health: nil,
+            sharedID: detail.sharedID
         ))
     }
 }
 
-/// The title, renamed in place with a double-click or ⇧⌘R.
+/// The short name, and the full title under it when it says more; renamed in place with a double-click or ⇧⌘R.
 private struct TitleLine: View {
     let model: TodayModel
     let item: BoardItem
 
     var body: some View {
         if model.shell.renaming == item.selection {
-            TitleField(title: item.title, font: TextStyle.display) { title in
+            TitleField(title: item.title, font: .system(size: 17, weight: .semibold)) { title in
                 if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
             }
         } else {
-            Text(item.title)
-                .displayStyle()
-                .foregroundStyle(Ink.label)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .onTapGesture(count: 2) { model.shell.renaming = item.selection }
-                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(item.short)
+                    .font(.system(size: 17, weight: .semibold))
+                    .tracking(-0.17)
+                    .foregroundStyle(Ink.label)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onTapGesture(count: 2) { model.shell.renaming = item.selection }
+                    .accessibilityAddTraits(.isHeader)
+                if item.title != item.short {
+                    Text(item.title).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .textSelection(.enabled)
+            .help("Double-click to rename (⇧⌘R)")
         }
     }
 }
 
-/// The stage, the fact that moved it there and since when, the seven-step track, and what it waits on next.
-private struct StageBlock: View {
-    let model: TodayModel
-    let item: BoardItem
-    let since: Date?
-    let cause: String?
-    @Environment(\.openWindow) private var openWindow
+/// Where the item is in five steps: started, in review, merged and on its way, then live. Done steps are grey, the
+/// current one the accent.
+private struct Steps: View {
+    let stage: String
+
+    static func step(_ stage: String) -> Int {
+        switch stage {
+        case "planned": 0
+        case "building": 1
+        case "in_pr": 2
+        case "merged", "on_qa", "qa_verified": 3
+        case "in_prod": 5
+        default: 0
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(item.ended.map { $0.sentence } ?? StageTrack.name(item.stage)).font(TextStyle.headline).foregroundStyle(Ink.label)
-                if let line = sinceLine {
-                    Text(line).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
-                }
+        let current = Self.step(stage)
+        HStack(spacing: 4) {
+            ForEach(0..<5, id: \.self) { index in
+                Capsule()
+                    .fill(index < current ? Ink.tertiary : index == current ? Ink.accent : Ink.fill)
+                    .frame(height: 3)
             }
-            StageTrack(stage: item.stage, isLarge: true)
-            HStack(spacing: 0) {
-                ForEach(Array(StageTrack.names.enumerated()), id: \.offset) { index, name in
-                    let current = StageTrack.stages.firstIndex(of: item.stage) == index
-                    Text(name)
-                        .font(.system(size: 11, weight: current ? .semibold : .regular))
-                        .foregroundStyle(current ? Ink.label : Ink.tertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .accessibilityHidden(true)
-            Rectangle().fill(Ink.line).frame(height: 1)
-            next
         }
-        .padding(14)
-        .surface(Radius.group)
-        .help("The stage comes from PRs, CI, QA and releases; a drag never moves it")
-    }
-
-    /// The item the ask is about: itself, or the local one that carries out a shared item.
-    private var askOn: String {
-        let asked = (model.snapshot?.cards ?? []).compactMap { Ask(card: $0).workID }
-        return model.shared.first { $0.id == item.id }?.parts.map(\.link.localID).first(where: asked.contains) ?? item.id
-    }
-
-    private var sinceLine: String? {
-        let time = since.map { $0.formatted(Calendar.current.isDateInToday($0) ? .dateTime.hour().minute() : .dateTime.day().month().hour().minute()) }
-        switch (time, cause) {
-        case let (time?, cause?): return "since \(time), \(cause)"
-        case let (time?, nil): return "since \(time)"
-        case let (nil, cause?): return cause
-        default: return nil
-        }
-    }
-
-    @ViewBuilder
-    private var next: some View {
-        if let ask = item.ask {
-            HStack(spacing: 8) {
-                HealthDot(.waits)
-                Text(ask == "merge_gate" ? "Waits on your merge approval" : ask == "review" ? "Waits on your review" : "Waits on your answer")
-                    .font(TextStyle.callout).foregroundStyle(Ink.label)
-                Spacer(minLength: 4)
-                Button("Open Ask") {
-                    openWindow(id: "main")
-                    model.showAsk(askOn)
-                }
-                .buttonStyle(.bordered).controlSize(.small)
-                .help("Shows it on Today, with what it needs from you")
-            }
-        } else if let health = item.health {
-            HStack(spacing: 8) {
-                HealthDot(word: health.state)
-                Text(health.state == "quiet" ? "\(health.session) has been quiet for \(span(minutes: health.minutes))" : "\(health.session) is working on it")
-                    .font(TextStyle.callout).foregroundStyle(health.state == "waits" ? Ink.ask : Ink.secondary)
-            }
-        } else {
-            Text(Self.waitsFor(item.stage)).font(TextStyle.callout).foregroundStyle(Ink.secondary)
-        }
-    }
-
-    /// What a stage waits on to move.
-    static func waitsFor(_ stage: String) -> String {
-        switch stage {
-        case "planned": "Next: a run starts on it."
-        case "building": "Next: a PR opens."
-        case "in_pr": "Next: CI and review pass, then a merge."
-        case "merged": "Next: a QA deploy or a release takes it."
-        case "on_qa": "Next: QA evidence is recorded."
-        case "qa_verified": "Next: a prod release takes it."
-        case "in_prod": "Shipped."
-        default: "Its stage moves as facts arrive."
-        }
+        .accessibilityElement()
+        .accessibilityLabel("Stage: \(StageTrack.name(stage))")
     }
 }
 
@@ -331,22 +275,68 @@ private struct Properties: View {
     let item: BoardItem
     let card: SharedCard?
     let detail: AgentDetail?
+    let since: Date?
+    let cause: String?
     @State private var newLabel = ""
+    @State private var messaging = false
 
     var body: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) {
+        VStack(alignment: .leading, spacing: 12) {
+            fields
+            actions
+        }
+    }
+
+    /// Where it is: its status or stage, and since when.
+    private var whereItIs: String {
+        let place = item.ended?.sentence ?? item.place?.title ?? StageTrack.name(item.stage)
+        guard let since else { return place }
+        return "\(place), \(age(since)) in this step"
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        let session = item.health.flatMap { health in model.liveSessions.first { $0.name == health.session } }
+        if item.ask != nil || session != nil {
+            HStack(spacing: 8) {
+                if item.ask != nil {
+                    Button("Answer It") { model.showAsk(item.id) }
+                        .help(item.askName ?? "Shows the ask on Today")
+                }
+                if let session {
+                    Button("Message \(session.name)") { messaging = true }
+                        .popover(isPresented: $messaging, arrowEdge: .bottom) {
+                            SessionMessage(model: model, session: session) { messaging = false }
+                        }
+                }
+            }
+        }
+    }
+
+    private var fields: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 10) {
+            row("Where it is") {
+                Text(whereItIs).help(cause.map { "It moved here \($0)" } ?? "Its stage comes from PRs, CI, QA and releases")
+            }
+            if let health = item.health {
+                row("Agent") {
+                    Text(health.state == "quiet" ? "\(health.session), quiet \(span(minutes: health.minutes))" : health.session)
+                }
+            }
+            if let pr = item.pr {
+                row("Pull request") {
+                    Link(destination: pr.url) {
+                        let failed = pr.ci == "failure" && pr.state == "open"
+                        Text("#\(String(pr.number)), \(Text(failed ? "checks failed" : pr.state).foregroundStyle(failed ? Ink.bad : Ink.label))")
+                    }
+                    .foregroundStyle(Ink.label)
+                    .help("Open \(pr.url.absoluteString)")
+                }
+            }
             if let card {
                 row("Assignee") {
                     choice("Assignee", card.assignee, options: model.teammates.map { ($0.id, $0.label) }, none: "No one") {
                         await model.editShared(card.id, ["assignee": .optional($0)])
-                    }
-                }
-            } else {
-                row("Session") {
-                    if let health = item.health {
-                        HStack(spacing: 6) { HealthDot(word: health.state); Text(health.words) }
-                    } else {
-                        Text("None live").foregroundStyle(Ink.tertiary)
                     }
                 }
             }
@@ -413,8 +403,8 @@ private struct Properties: View {
 
     private func row<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
         GridRow {
-            Text(title).font(TextStyle.callout).foregroundStyle(Ink.tertiary).frame(width: 80, alignment: .leading)
-            value().frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            Text(title).foregroundStyle(Ink.tertiary).frame(width: 104, alignment: .leading)
+            value().frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         }
     }
 }

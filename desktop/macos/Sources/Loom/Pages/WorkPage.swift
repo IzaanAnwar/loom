@@ -389,7 +389,7 @@ private struct WorkThread: View {
                     }
                 }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(draft.trimmed.isEmpty)
+                .off(draft.trimmed.isEmpty ? "Write something first" : nil)
             }
         }
         .pagePanel()
@@ -427,7 +427,7 @@ private struct WorkHandoff: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(draft.trimmed.isEmpty)
+                .off(draft.trimmed.isEmpty ? "Write something first" : nil)
             }
         } else {
             if let body = handoff["body_md"].string { MarkdownText(body).pagePanel() } else { EmptyLine("No handoff note yet.") }

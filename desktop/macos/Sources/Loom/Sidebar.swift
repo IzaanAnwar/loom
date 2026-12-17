@@ -1,23 +1,50 @@
 import SwiftUI
 
-/// The places, then who this is, with the hub's state and Settings at the foot.
+/// The places; the agents, each with what it waits for or is on; then who this is and Settings at the foot.
 struct SidebarView: View {
     let model: TodayModel
 
+    private enum Row: Hashable {
+        case page(Destination)
+        case agent(String)
+    }
+
     var body: some View {
-        List(selection: Binding<Destination?>(get: { model.page }, set: { if let page = $0 { model.page = page } })) {
-            ForEach(Destination.Group.allCases, id: \.self) { group in
-                Section(group.rawValue) {
-                    ForEach(Destination.allCases.filter { $0.group == group }) { page in
-                        Label(page.title, systemImage: page.symbol)
-                            .badge(badge(for: page))
-                            .help("\(page.title) (⌘\(String(page.shortcut.character)))")
-                            .tag(page)
+        List(selection: Binding<Row?>(get: { .page(model.page) }, set: pick)) {
+            ForEach(Destination.allCases) { page in
+                Label(page.title, systemImage: page.symbol)
+                    .badge(badge(for: page))
+                    .help("\(page.title) (⌘\(String(page.shortcut.character)))")
+                    .tag(Row.page(page))
+            }
+            if !model.liveSessions.isEmpty {
+                Section("Agents") {
+                    ForEach(model.liveSessions) { session in
+                        AgentLine(session: session)
+                            .tag(Row.agent(session.id))
+                            .contextMenu {
+                                Button("Open Its Chat") { model.showSession(session.id) }
+                                if let ask = session.askID { Button("Show What It Asks") { model.showAsk(ask) } }
+                                if let work = session.work { Button("Open \(work.short)") { openWork(work.id) } }
+                            }
                     }
                 }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFoot(model: model) }
+    }
+
+    private func pick(_ row: Row?) {
+        switch row {
+        case .page(let page)?: model.page = page
+        case .agent(let id)?: model.showSession(id)
+        case nil: break
+        }
+    }
+
+    private func openWork(_ id: String) {
+        model.page = .work
+        model.select(.agent(id))
     }
 
     private func badge(for page: Destination) -> Text? {
@@ -37,25 +64,56 @@ struct SidebarView: View {
     }
 }
 
-/// Who this is, whether the hub is reachable, and Settings.
+/// One agent: its name, one line on what it waits for or is on, and a spinner while it works, an orange dot while it
+/// waits on you, or a ring while it is quiet.
+private struct AgentLine: View {
+    let session: AgentBoard.LiveSession
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Group {
+                switch session.state {
+                case "waits": Circle().fill(Ink.ask).frame(width: 7, height: 7)
+                case "working": ProgressView().controlSize(.mini)
+                default: Circle().strokeBorder(Ink.tertiary, lineWidth: 1.4).frame(width: 9, height: 9)
+                }
+            }
+            .frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.name).lineLimit(1)
+                Text(session.line).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
+        .help("\(session.name): \(state). \(session.line)")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(session.name), \(state), \(session.line)")
+    }
+
+    private var state: String {
+        switch session.state {
+        case "waits": "waits on you"
+        case "working": "working"
+        default: "quiet for \(span(minutes: session.minutes))"
+        }
+    }
+}
+
+/// Who this is, and Settings.
 private struct SidebarFoot: View {
     let model: TodayModel
 
     var body: some View {
-        HStack(spacing: 8) {
-            Avatar(name: model.me.name, size: 26)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(model.me.name).font(.callout.weight(.medium)).lineLimit(1)
-                Text(model.hub.words).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .help(model.hub.detail ?? "")
+        HStack(spacing: 9) {
+            Avatar(name: model.me.name, size: 22)
+            Text(model.me.name).lineLimit(1).help(model.hub.detail ?? model.hub.words)
             Spacer(minLength: 4)
             SettingsLink { Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly) }
                 .buttonStyle(.borderless)
                 .help("Settings (⌘,)")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
     }
 }
 
@@ -93,22 +151,5 @@ extension TodayModel {
         let keys: [String?] = [nil] + shell.spaces.map(\.key)
         let index = keys.firstIndex(of: shell.spaceKey) ?? 0
         shell.spaceKey = keys[(index + offset + keys.count) % keys.count]
-    }
-}
-
-/// Which repo Board and Agents show: all of them, or one.
-struct RepoPicker: View {
-    let model: TodayModel
-
-    var body: some View {
-        @Bindable var shell = model.shell
-        if !shell.spaces.isEmpty {
-            Picker("Repo", selection: $shell.spaceKey) {
-                Text("All Repos").tag(String?.none)
-                ForEach(shell.spaces) { space in Text(space.name).tag(Optional(space.key)) }
-            }
-            .pickerStyle(.menu)
-            .help("Show one repo or all of them")
-        }
     }
 }

@@ -33,6 +33,8 @@ struct WorkspaceView: View {
                     .inspectorColumnWidth(min: 320, ideal: 380, max: 520)
                 }
         }
+        // The first click on the window, coming from another app, also works the control under it.
+        .allowsWindowActivationEvents(true)
         .sheet(isPresented: $model.create) { NewItemView(model: model) }
         .onOpenURL { url in Task { await model.open(url) } }
         // Done today ends at local midnight even while the window stays open.
@@ -177,7 +179,7 @@ struct NewItemView: View {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
                 ActionButton("Create") { await create() }
-                    .disabled(title.trimmed.isEmpty)
+                    .off(title.trimmed.isEmpty ? "Give it a title first" : nil)
             }
         }
         .onAppear { focused = true }

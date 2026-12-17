@@ -104,8 +104,9 @@ struct SharedCard: Decodable, Identifiable, Equatable {
     /// The ask waiting on this laptop's items that carry it out (owner only).
     let ask: String?
     /// The live session on this laptop's item that carries it out.
-    var health: SessionHealth? { lastHealth.flatMap { $0.isLive ? $0 : nil } }
-    let lastHealth: SessionHealth?
+    let health: SessionHealth?
+    /// The item as people call it.
+    let short: String
 
     struct Comment: Decodable, Equatable, Identifiable {
         let id: String
@@ -117,8 +118,7 @@ struct SharedCard: Decodable, Identifiable, Equatable {
     var isOpen: Bool { ended == nil }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, body, assignee, parent, stage, horizon, rank, labels, link, parts, history, comments, ended, repo, ask
-        case lastHealth = "health"
+        case id, title, body, assignee, parent, stage, horizon, rank, labels, link, parts, history, comments, ended, repo, ask, health, short
         case archivedAt = "archived_at"
     }
 }
@@ -153,12 +153,6 @@ extension String {
         format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return format.date(from: self) ?? ISO8601DateFormatter().date(from: self)
     }
-}
-
-struct SharedOrder: Encodable {
-    let id: String
-    let before: String?
-    let horizon: String
 }
 
 struct AgentDetail: Decodable {
@@ -202,13 +196,15 @@ struct AgentDetail: Decodable {
     }
 
     let detail: Detail
+    /// The item as people call it.
+    let short: String
     let sharedID: String?
     let history: [FieldChange]
     /// Facts, edits and stage changes with their causes, newest first.
     let timeline: [TimelineEntry]
     let handoff: HandoffNote?
     enum CodingKeys: String, CodingKey {
-        case detail, history, handoff, timeline
+        case detail, history, handoff, timeline, short
         case sharedID = "shared_id"
     }
 }

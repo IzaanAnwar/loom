@@ -21,6 +21,9 @@ struct InsightsPage: View {
         case mistakes = "Mistakes"
         case rules = "Rules"
         case learning = "Learning"
+        case sessions = "Sessions"
+        case coordination = "Coordination"
+        case capacity = "Capacity"
 
         /// The report a name people look for means.
         init(alias: String) {
@@ -43,6 +46,9 @@ struct InsightsPage: View {
                 case .mistakes: LearningMistakes(model: model)
                 case .rules: LearningRules(model: model)
                 case .learning: LearningLoop(model: model)
+                case .sessions: AgentTree(model: model)
+                case .coordination: AgentsCoord(model: model)
+                case .capacity: AgentsCapacity(model: model)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

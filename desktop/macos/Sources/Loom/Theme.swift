@@ -6,14 +6,8 @@ import SwiftUI
 enum SettingKey {
     static let appearance = "appearance"
     static let accent = "accent"
-    static let density = "cardDensity"
-    static let showID = "showTaskID"
-    static let showStage = "showStage"
-    static let showAssignee = "showAssignee"
-    static let showLabels = "showLabels"
-    static let showModule = "showModule"
-    static let showPR = "showPR"
     static let workLayout = "workLayout"
+    static let workGrouping = "workGrouping"
     static let lastSpace = "lastSpace"
     /// Building plus In review per person before Today warns (4).
     static let flightLimit = "flightLimit"
@@ -66,21 +60,11 @@ enum AccentChoice: String, CaseIterable, Identifiable {
     }
 }
 
-enum CardDensity: String, CaseIterable, Identifiable {
-    case comfortable, compact
-
-    var id: Self { self }
-    var title: String { rawValue.capitalized }
-    var padding: CGFloat { self == .compact ? 8 : 12 }
-    var spacing: CGFloat { self == .compact ? 6 : 8 }
-}
-
 enum WorkLayout: String, CaseIterable, Identifiable {
-    case kanban, list
+    case list, board
 
     var id: Self { self }
-    var title: String { self == .kanban ? "Board" : "List" }
-    var symbol: String { self == .kanban ? "rectangle.split.3x1" : "list.bullet" }
+    var title: String { self == .board ? "Board" : "List" }
 }
 
 /// Applies the chosen accent and light or dark mode to a window's content.
@@ -107,24 +91,6 @@ struct Segments<Value: Hashable>: View {
         .labelsHidden()
         .pickerStyle(.segmented)
         .fixedSize()
-    }
-}
-
-struct ProgressBar: View {
-    let fraction: Double
-    var tint: Color = .accentColor
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary.opacity(0.7))
-                Capsule()
-                    .fill(tint)
-                    .frame(width: max(geometry.size.width * min(max(fraction, 0), 1), fraction > 0 ? 6 : 0))
-            }
-        }
-        .frame(height: 6)
-        .accessibilityValue("\(Int(fraction * 100)) percent")
     }
 }
 

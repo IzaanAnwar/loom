@@ -19,7 +19,6 @@ private struct GeneralSettingsView: View {
     let model: TodayModel
     @AppStorage(SettingKey.appearance) private var appearance: AppAppearance = .system
     @AppStorage(SettingKey.accent) private var accent: AccentChoice = .system
-    @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
     @AppStorage(SettingKey.flightLimit) private var flightLimit = 4
     @AppStorage(SettingKey.shipDays) private var shipDays = 2
 
@@ -31,9 +30,6 @@ private struct GeneralSettingsView: View {
                 }
                 Picker("Accent colour", selection: $accent) {
                     ForEach(AccentChoice.allCases) { Text($0 == .system ? "Same as macOS" : $0.title).tag($0) }
-                }
-                Picker("Board cards", selection: $density) {
-                    ForEach(CardDensity.allCases) { Text($0.title).tag($0) }
                 }
             }
             Section {

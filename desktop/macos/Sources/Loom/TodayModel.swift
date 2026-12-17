@@ -1,7 +1,27 @@
-import Foundation
+import AppKit
 import Observation
 
-/// An item as Today and the agent board list it: its stage (from facts), its PR and that PR's CI, and who is on it.
+/// Where an open item sits, as loom reads it from what is asked, what runs and what its PR does.
+enum Place: String, Decodable, CaseIterable, Identifiable {
+    case needsYou = "needs_you"
+    case workedOn = "worked_on"
+    case inReview = "in_review"
+    case readyToShip = "ready_to_ship"
+    case notMoving = "not_moving"
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .needsYou: "Needs you"
+        case .workedOn: "Being worked on"
+        case .inReview: "In review"
+        case .readyToShip: "Ready to ship"
+        case .notMoving: "Not moving"
+        }
+    }
+}
+
+/// An item as Today and Work list it: its stage (from facts), its PR and that PR's CI, and who is on it.
 struct AgentCard: Decodable, Identifiable, Hashable {
     struct PullRequest: Decodable, Hashable {
         let number: Int
@@ -11,13 +31,17 @@ struct AgentCard: Decodable, Identifiable, Hashable {
     }
 
     let id: String
-    let title: String
+    var title: String
+    /// The item as people call it.
+    let short: String
     let stage: String
+    /// Where it sits; nothing for a planned or finished item.
+    var place: Place?
     let pr: PullRequest?
     let on: String?
     let state: String?
-    let horizon: String?
-    let planRank: Double?
+    var horizon: String?
+    var planRank: Double?
     let repo: String?
     let parentID: String?
     let areas: [String]?
@@ -27,15 +51,17 @@ struct AgentCard: Decodable, Identifiable, Hashable {
     let stageCause: StageCause?
     /// The open ask waiting on it (merge_gate, gate, review, approval, decision): the owner's window only.
     let ask: String?
+    let askID: String?
+    let askName: String?
     /// The live session on it and how it is doing.
-    var health: SessionHealth? { lastHealth.flatMap { $0.isLive ? $0 : nil } }
-    let lastHealth: SessionHealth?
+    let health: SessionHealth?
     /// The shared item it carries out, on the hub this laptop is linked to.
     let sharedID: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, stage, pr, on, state, horizon, repo, areas, ask
-        case lastHealth = "health"
+        case id, title, short, stage, place, pr, on, state, horizon, repo, areas, ask, health
+        case askID = "ask_id"
+        case askName = "ask_name"
         case planRank = "plan_rank"
         case parentID = "parent_id"
         case accountable = "accountable_id"
@@ -57,9 +83,6 @@ struct SessionHealth: Decodable, Hashable {
     let state: String
     let minutes: Int
 
-    /// A session quiet for a day has ended in all but name, so nothing shows it as on the item.
-    var isLive: Bool { state != "quiet" || minutes < 24 * 60 }
-
     /// "Fern working", "Moss quiet 38 min", "Ember waits on you".
     var words: String {
         switch state {
@@ -76,15 +99,23 @@ struct AgentBoard: Decodable {
         struct Work: Decodable, Hashable {
             let id: String
             let title: String
+            let short: String
             let stage: String
         }
         let id: String
         let name: String
+        /// working, quiet or waits.
         let state: String
         let minutes: Int
+        /// What it waits for or is on, in one line.
+        let line: String
+        let askID: String?
         let work: Work?
 
-        var isLive: Bool { SessionHealth(session: name, state: state, minutes: minutes).isLive }
+        enum CodingKeys: String, CodingKey {
+            case id, name, state, minutes, line, work
+            case askID = "ask_id"
+        }
     }
 
     struct Builders: Decodable, Hashable {
@@ -94,14 +125,8 @@ struct AgentBoard: Decodable {
     }
 
     let items: [AgentCard]
-    var sessions: [LiveSession] { open.filter(\.isLive) }
-    private let open: [LiveSession]
+    let sessions: [LiveSession]
     let builders: Builders?
-
-    enum CodingKeys: String, CodingKey {
-        case items, builders
-        case open = "sessions"
-    }
 }
 
 struct TodaySnapshot: Decodable, Equatable {
@@ -116,7 +141,7 @@ struct TodaySnapshot: Decodable, Equatable {
     let doneToday: [AgentCard]
     let warnings: [String]
     /// The owner's open asks as full cards, answerable where they are shown.
-    let cards: [JSON]
+    var cards: [JSON]
     /// Why this window shows no decisions (`agent_session`, `no_owner`, `not_owner`); nil in the owner's own window.
     let hidden: JSON?
     /// In-flight work by what it waits on.
@@ -244,6 +269,8 @@ final class TodayModel {
     /// Counts requests to open Settings from outside its menu, a link for one.
     private(set) var settingsRequests = 0
     private(set) var client: DesktopClient?
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var readWanted = false
 
     enum AgentFilter: Hashable {
         case active
@@ -255,10 +282,6 @@ final class TodayModel {
         case agent(String)
     }
 
-    var selectedShared: SharedCard? {
-        guard case .shared(let id) = selection else { return nil }
-        return shared.first { $0.id == id }
-    }
 
     /// Opens loom's database and follows it while the window is open. A failure is said and tried again, so a busy
     /// database never leaves the page behind for good.
@@ -275,21 +298,21 @@ final class TodayModel {
                     link = nil
                     await open(url)
                 }
-                var pause = Duration.milliseconds(350)
+                var waiting = Change.none
+                var read = ContinuousClock.now
                 while !Task.isCancelled {
-                    try await Task.sleep(for: pause)
+                    try await Task.sleep(for: .milliseconds(350))
                     var change: ChangePage
-                    let previous = cursor
-                    var refreshNeeded = false
                     repeat {
                         change = try await client.poll(after: cursor)
                         cursor = change.nextSeq
-                        refreshNeeded = refreshNeeded || change.changed
+                        waiting = max(waiting, change.hasEvents ? .facts : change.changed ? .liveness : .none)
                     } while change.hasMore
-                    let changed = refreshNeeded || cursor != previous
-                    if changed { await refresh() }
-                    // Agents write many times a second; reading after each write kept a processor core busy.
-                    pause = changed ? .seconds(3) : .milliseconds(350)
+                    guard let pause = waiting.pause(seen: NSApp.occlusionState.contains(.visible)), read + pause <= .now else { continue }
+                    let facts = waiting == .facts
+                    waiting = .none
+                    await refresh(facts: facts)
+                    read = .now
                 }
             } catch is CancellationError {
                 return
@@ -300,7 +323,29 @@ final class TodayModel {
         }
     }
 
-    func refresh() async {
+    /// What changed in loom's database since the last read, and how long after it the next read may start: agents
+    /// write many times a second, and reading after each write kept a processor core busy.
+    private enum Change: Int, Comparable {
+        /// Nothing.
+        case none
+        /// Only sessions' signs of life: the minutes on a quiet session.
+        case liveness
+        /// Something happened: a run, a PR, an ask, an edit.
+        case facts
+
+        static func < (a: Change, b: Change) -> Bool { a.rawValue < b.rawValue }
+
+        func pause(seen: Bool) -> Duration? {
+            switch self {
+            case .none: nil
+            case .liveness: .seconds(30)
+            case .facts: .seconds(seen ? 3 : 20)
+            }
+        }
+    }
+
+    /// Reads everything again. With `facts`, open details read theirs again too; a sign of life alone leaves them.
+    func refresh(facts: Bool = true) async {
         guard let client else { return }
         do {
             let defaults = UserDefaults.standard
@@ -317,17 +362,30 @@ final class TodayModel {
             if liveSessions != board.sessions { liveSessions = board.sessions }
             if builders != board.builders { builders = board.builders }
             error = nil
-            refreshCount += 1
+            if facts { refreshCount += 1 }
             await reloadShared()
         } catch {
             self.error = error.localizedDescription
         }
     }
 
+    /// Reads everything again behind what the page shows. One asked for while a read runs follows it, once.
+    func readAgain() {
+        readWanted = true
+        guard reading == nil else { return }
+        reading = Task {
+            while readWanted {
+                readWanted = false
+                await refresh()
+            }
+            reading = nil
+        }
+    }
+
     func showAgents(_ filter: AgentFilter) {
         guard filter != agentFilter else { return }
         agentFilter = filter
-        Task { await refresh() }
+        readAgain()
     }
 
     func loadTeammates() async {
@@ -369,15 +427,17 @@ final class TodayModel {
             guard !id.isEmpty else { return }
             if id.hasPrefix("shared:") {
                 await reloadShared()
-                page = .board
+                shell.grouping = .shared
+                page = .work
                 select(.shared(id))
             } else {
-                page = .agents
+                page = .work
                 select(.agent(id))
             }
         case "decision": showAsk(id)
         case "session": showSession(id)
         case "settings": openSettings()
+        case "board", "agents": page = .work
         default:
             if let place = Destination(rawValue: host) { page = place }
         }
@@ -406,24 +466,45 @@ final class TodayModel {
         await act("decision.answer", ["id": .string(id), "answer": .string(answer)], done: "Answer sent")
     }
 
-    /// Runs a page operation (an answer, done, drop, a room reply) and refreshes; true when it went through. A second
-    /// one on the same thing waits for the first.
+    /// Runs a page operation (an answer, done, drop, a room reply); true once loom took it. An ask it closes leaves
+    /// the page at once, and the rest is read again behind it.
     @discardableResult
     func act(_ operation: String, _ args: JSON, done: String? = nil) async -> Bool {
         // A plan is approved by its item's id; its card is the decision.
         let on = args["decision"].string ?? args["id"].string ?? args["reply_to"].string
-        guard let client, acting.insert(on ?? operation).inserted else { return false }
-        defer { acting.remove(on ?? operation) }
+        guard let _: JSON = await run(operation, args, on: on) else { return false }
+        if Self.closesAsk.contains(operation), let id = on { snapshot?.cards.removeAll { $0["id"].string == id } }
+        notice = done
+        return true
+    }
+
+    /// The operations after which their ask is no longer open.
+    private static let closesAsk: Set = ["decision.answer", "decision.done", "decision.drop", "decision.supersede", "plan.approve"]
+
+    /// Sends one change and returns loom's answer, or nil with the reason said on what it was for. It ends when loom
+    /// accepts or refuses it; the page reads the rest again behind it. While one change to a thing runs, another to
+    /// the same thing is not sent, and the window says why.
+    func run<Args: Encodable & Sendable, Answer: Decodable & Sendable>(_ operation: String, _ args: Args, on: String?) async -> Answer? {
+        guard let client else {
+            failure = Failure(on: on, text: "Loom is still opening its database.")
+            return nil
+        }
+        let key = on ?? operation
+        guard acting.insert(key).inserted else {
+            notice = "Still saving your last change to it"
+            return nil
+        }
+        defer {
+            acting.remove(key)
+            readAgain()
+        }
         do {
-            let _: JSON = try await client.call(operation, arguments: args)
+            let answer: Answer = try await client.call(operation, arguments: args)
             failure = nil
-            notice = done
-            await refresh()
-            return true
+            return answer
         } catch {
             failure = Failure(on: on, text: error.localizedDescription)
-            await refresh()
-            return false
+            return nil
         }
     }
 
@@ -436,10 +517,12 @@ final class TodayModel {
             let item: SharedCard = try await client.call("shared.create", arguments: SharedDraft(
                 title: title, body: body, assignee: assignee, parent: parent, horizon: horizon, labels: labels
             ))
+            keep(item)
             if let space = shell.space { await editShared(item.id, ["repo": .string(space.key)]) }
-            await reloadShared()
-            page = .board
+            shell.grouping = .shared
+            page = .work
             select(.shared(item.id))
+            readAgain()
             return nil
         } catch {
             return error.localizedDescription
