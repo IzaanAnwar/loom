@@ -478,21 +478,23 @@ pub fn follow_up(text: &str, id: &str, open: bool, unchanged: bool) -> bool {
 }
 
 /// "distinct from D-12" (or "distinct from D-12/D-13", "distinct from D-360 to D-375") in a pop-up's text: the asker's
-/// word that it is another question, as `--distinct-from` says it on the command line.
+/// word that it is another question, as `--distinct-from` says it on the command line. Every id up to the next
+/// punctuation counts, whatever words stand between ("D-12 and D-13").
 pub fn distinct_from_text(text: &str) -> Vec<String> {
-    ids_after(text, &["distinct from "])
+    ids_after(text, &["distinct from "], |_| true)
 }
 
 /// CER-851: the decisions a question says it follows ("follow-up to D-12", "follows D-12"), as `--follows` says it.
 pub fn follows_text(text: &str) -> Vec<String> {
-    ids_after(text, &["follow-up to ", "follow up to ", "follows "])
+    ids_after(text, &["follow-up to ", "follow up to ", "follows "], |w| matches!(w, "and" | "or"))
 }
 
 /// The longest range "D-a to D-b" is read as: a wider one names its two ends only.
 const RANGE_MAX: u64 = 200;
 
-/// The decision ids listed right after any of `leads` ("D-12/D-13", "D-12, D-14", "D-360 to D-375").
-fn ids_after(text: &str, leads: &[&str]) -> Vec<String> {
+/// The decision ids listed right after any of `leads` ("D-12/D-13", "D-12, D-14", "D-360 to D-375"), up to the first
+/// word that is neither an id nor one to `pass` over.
+fn ids_after(text: &str, leads: &[&str], pass: fn(&str) -> bool) -> Vec<String> {
     let lower = text.to_lowercase();
     let mut out: Vec<String> = Vec::new();
     for lead in leads {
@@ -504,7 +506,13 @@ fn ids_after(text: &str, leads: &[&str]) -> Vec<String> {
             let num = |w: &str| w.trim_start_matches("d-").parse::<u64>().ok().filter(|_| w.starts_with("d-") || w.chars().all(|c| c.is_ascii_digit()));
             let mut i = 0;
             while i < words.len() {
-                let Some(n) = num(words[i]) else { break };
+                let Some(n) = num(words[i]) else {
+                    if pass(words[i]) {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                };
                 match (words.get(i + 1), words.get(i + 2).and_then(|w| num(w))) {
                     (Some(&"to"), Some(end)) if end > n && end - n <= RANGE_MAX => {
                         out.extend((n..=end).map(|k| format!("D-{k}")));
@@ -625,6 +633,9 @@ mod tests {
         assert_eq!(distinct_from_text("distinct from D-360 to D-363"), vec!["D-360", "D-361", "D-362", "D-363"]);
         assert_eq!(distinct_from_text("distinct from D-12, D-14 and more"), vec!["D-12", "D-14"]);
         assert_eq!(distinct_from_text("distinct from D-1 to D-9000"), vec!["D-1", "D-9000"], "too wide: its ends");
+        assert_eq!(distinct_from_text("This is distinct from D-12 and D-13."), vec!["D-12", "D-13"]);
+        assert_eq!(distinct_from_text("distinct from D-12, the plan, or also D-13: ship?"), vec!["D-12", "D-13"]);
+        assert_eq!(follows_text("follows D-3 and D-4 but repeats D-9"), vec!["D-3", "D-4"]);
         assert_eq!(follows_text("Follow-up to D-861: which day?"), vec!["D-861"]);
         assert_eq!(follows_text("This follows D-3/D-4."), vec!["D-3", "D-4"]);
         assert!(follows_text("D-861 picked the digest").is_empty());
