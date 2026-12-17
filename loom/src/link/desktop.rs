@@ -471,7 +471,7 @@ mod tests {
             caller: Caller::default(),
             json: false,
         };
-        let token_file = super::super::token_secret(&dir.join("loom.db")).file;
+        let token_file = dir.join(super::super::TOKEN_FILE);
         super::super::write_token(&token_file, "https://hub.example", "lhub_old").unwrap();
         assert!(!credential_changed(&mut app, &old));
         super::super::write_token(&token_file, "https://hub.example", "lhub_new").unwrap();
@@ -493,7 +493,7 @@ mod tests {
             json: false,
         };
         let link = |url: &str| super::super::Linked { url: url.into(), person: "teammate-a".into(), prefix: "TEAM".into() };
-        let token_file = super::super::token_secret(&dir.join("loom.db")).file;
+        let token_file = dir.join(super::super::TOKEN_FILE);
         app.write(Source::Sync, |tx, _| super::super::set_linked(tx, &link("https://old.example"))).unwrap();
         super::super::write_token(&token_file, "https://old.example", "lhub_old").unwrap();
         let old = linked_hub(&mut app).unwrap().unwrap();
@@ -628,12 +628,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("loom-link-token-temp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let secret = super::super::token_secret(&dir.join("loom.db"));
-        let token_file = secret.file.clone();
-        let vault = token_file.parent().unwrap().to_path_buf();
-        std::fs::create_dir_all(&vault).unwrap();
-        let in_flight = vault.join(format!("{}.new.1.ab", super::super::TOKEN_FILE));
-        let fixed = vault.join(format!("{}.new", super::super::TOKEN_FILE));
+        let token_file = dir.join(super::super::TOKEN_FILE);
+        let in_flight = dir.join(format!("{}.new.1.ab", super::super::TOKEN_FILE));
+        let fixed = dir.join(format!("{}.new", super::super::TOKEN_FILE));
         std::fs::write(&in_flight, "https://other.example\nlhub_other").unwrap();
         std::fs::write(&fixed, "https://old.example\nlhub_old").unwrap();
         super::super::write_token(&token_file, "https://hub.example", "lhub_one").unwrap();
@@ -642,10 +639,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&in_flight).unwrap(), "https://other.example\nlhub_other", "another write's file");
         assert_eq!(std::fs::read_to_string(&fixed).unwrap(), "https://old.example\nlhub_old", "nor the old fixed name");
         let temps = || {
-            std::fs::read_dir(&vault).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".new")).count()
+            std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".new")).count()
         };
         assert_eq!(temps(), 2, "the writes left none of their own");
-        super::super::remove_unfinished_tokens(&secret);
+        super::super::remove_unfinished_tokens(&token_file);
         assert_eq!(temps(), 0, "what crashed writes left is gone");
         assert!(token_file.exists(), "the token itself is `link leave`'s to remove");
         let _ = std::fs::remove_dir_all(dir);

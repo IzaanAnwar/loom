@@ -185,9 +185,9 @@ mod tests {
         let refused = load_or_create_for(&db, false, "file").unwrap_err();
         assert_eq!(refused.code, crate::error::ErrorCode::Refused);
         assert!(refused.message.contains("only for test databases"), "{}", refused.message);
-        assert!(!dir.join("vault").join(FILE_NAME).exists() && !dir.join(FILE_NAME).exists(), "no token file was written");
+        assert!(!dir.join(FILE_NAME).exists(), "no token file was written");
         assert!(load_or_create_for(&db, true, "file").is_ok(), "a test database may keep one");
-        assert!(dir.join("vault").join(FILE_NAME).exists(), "in the vault folder");
+        assert!(dir.join(FILE_NAME).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

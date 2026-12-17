@@ -102,7 +102,7 @@ fn bench_app(cfg: Config, db: &Path, json: bool) -> Result<App> {
     Ok(App {
         db: Db::open(db)?,
         cfg,
-        clock: clock::for_db(db)?,
+        clock: clock::from_env()?,
         caller: Caller { check_ancestors: false, ..Default::default() },
         json,
     })

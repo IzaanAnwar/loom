@@ -1931,7 +1931,7 @@ fn cer632_secrets_and_files_go_end_to_end_to_the_person() {
         link::pass(app, t, &link::rules::AllowList).unwrap();
     }
     assert_eq!(h.db.keys_of("acme-bo").unwrap().len(), 2, "each laptop registered its key");
-    let mode = std::fs::metadata(h.dir.join("bo").join("vault").join("team.key")).unwrap();
+    let mode = std::fs::metadata(h.dir.join("bo").join("team.key")).unwrap();
     assert_eq!(loom::sys::mode(&mode), if cfg!(unix) { Some(0o600) } else { None });
 
     const VALUE: &str = "s3cr3t-staging-db-pass-7781";

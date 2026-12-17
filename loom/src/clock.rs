@@ -125,26 +125,10 @@ impl Clock for FixedClock {
     }
 }
 
-/// `LOOM_NOW` (RFC 3339) pins the clock: the team hub's own commands, on the hub's database. A laptop's database
-/// takes `for_db`.
+/// `LOOM_NOW` (RFC 3339) pins the clock; process-level tests use it instead of the wall clock.
 pub fn from_env() -> Result<Box<dyn Clock>> {
     match std::env::var("LOOM_NOW") {
         Ok(s) if !s.is_empty() => Ok(Box::new(FixedClock::new(s.parse()?))),
-        _ => Ok(Box::new(SystemClock)),
-    }
-}
-
-/// The clock for a process on the database `db`: `LOOM_NOW` pins it only on a scratch database
-/// (`store::is_scratch`), where process-level tests and a source build use it. On the live database it is ignored
-/// and the system clock decides, so a grant past its expiry, or any other time the owner's authority hangs on, can't
-/// be moved by the environment.
-pub fn for_db(db: &std::path::Path) -> Result<Box<dyn Clock>> {
-    match std::env::var("LOOM_NOW") {
-        Ok(s) if !s.is_empty() && crate::store::is_scratch(db) => Ok(Box::new(FixedClock::new(s.parse()?))),
-        Ok(s) if !s.is_empty() => {
-            eprintln!("loom: LOOM_NOW is ignored on {}, which is not a scratch database: the system clock is used", db.display());
-            Ok(Box::new(SystemClock))
-        }
         _ => Ok(Box::new(SystemClock)),
     }
 }

@@ -95,8 +95,9 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
             "Commands may not set, unset or export loom's attribution or location variables or an agent runtime's \
              session markers ({var} here): loom works out who runs each call itself. Run `loom` without it. A loom \
              built from source (not the installed `loom`) may take `LOOM_DB` in a temporary folder, and `LOOM_CONFIG` \
-             there beside it: `LOOM_DB=/tmp/x/loom.db LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom ...`; \
-             `LOOM_NOW` pins the clock on such a scratch database only. `loom doctor` shows which binary, settings folder and database a session uses."
+             there beside it: `LOOM_DB=/tmp/x/loom.db LOOM_CONFIG=/tmp/x/loom.toml ./target/debug/loom ...`. \
+             `LOOM_NOW` pins the clock of whatever database loom opens, so tests set it inside a test script. `loom \
+             doctor` shows which binary, settings folder and database a session uses."
         ));
     }
     if simples.iter().any(|s| reads_the_keychain_item(&s.words)) {
@@ -253,12 +254,14 @@ fn acli_creates_in(cfg: &Config, cmd: &[String], cwd: &str) -> Option<String> {
     is_loom_project(cfg, &project).then(|| cfg.jira.project.clone())
 }
 
-/// A name loom reads to attribute a call or pick its database or config, a runtime's session marker, or one whose
-/// target is computed (`$v`, `$(…)`) and so can't be known.
+/// A name loom reads to attribute a call, pick its database or config, or pin its clock (`LOOM_NOW`, which moves a
+/// grant's expiry on whatever database it opens), a runtime's session marker, or one whose target is computed (`$v`,
+/// `$(…)`) and so can't be known.
 fn is_protected(name: &str) -> bool {
     ATTRIBUTION_VARS.contains(&name)
         || name == LOOM_DB
         || name == LOOM_CONFIG
+        || name == LOOM_NOW
         || crate::domain::runtime::session_markers().any(|m| m == name)
         || name.contains(['$', '`'])
 }
@@ -267,9 +270,8 @@ fn is_protected(name: &str) -> bool {
 /// leading `NAME=` word, `env NAME=`, `env -u`, `env -i`, export, unset, declare, …), in any command it runs, `bash
 /// -c` scripts included; text inside other words (a commit message, a grep pattern) is not one. `LOOM_DB` set to a
 /// file in a temporary folder is allowed when nothing in the line runs the installed `loom`, and `LOOM_CONFIG` so
-/// too beside such a `LOOM_DB` (a config alone could name the real database). `LOOM_NOW` is honoured only on a
-/// scratch database (`clock::for_db`), so the live database's clock never moves whatever a line sets; refusing it in
-/// a line that runs the installed `loom` is only a tripwire that says so early.
+/// too beside such a `LOOM_DB` (a config alone could name the real database). `LOOM_NOW` is refused in any line
+/// (D-1646's tripwire): loom honours it on whichever database it opens.
 fn loom_env_write(simples: &[Simple], paths: &Paths, cwd: &str) -> Option<String> {
     // HOME and XDG_CONFIG_HOME pick loom's config and database: a line that runs loom or merge-when-green may not
     // change them.
@@ -308,9 +310,8 @@ fn loom_env_write(simples: &[Simple], paths: &Paths, cwd: &str) -> Option<String
                 LOOM_CONFIG => scratch(*value) && scratch_db,
                 _ => false,
             };
-            let installed_only = runs_installed && *name == LOOM_NOW;
             let loom_home = runs_loom && matches!(*name, "HOME" | "XDG_CONFIG_HOME");
-            (is_protected(name) || installed_only || loom_home) && !allowed
+            (is_protected(name) || loom_home) && !allowed
         })
         .map(|(name, _)| name.to_string())
 }
@@ -325,7 +326,8 @@ pub const DATA_DIR_DENIED: &str = "That writes to loom's data directory or its u
      them: the hook can't know that drive's own working directory.";
 
 pub const VAULT_DENIED: &str = "That reads the secrets vault (`vault/` in loom's data directory) or a file a secret \
-     falls back to there (`serve.token`, `hub.token`, `team.key`), or searches a folder that holds them: search a \
+     falls back to there (`serve.token`, `hub.token`, `team.key`, or a temporary copy of one such as \
+     `hub.token.new.*`), or searches a folder that holds them: search a \
      folder inside loom's data directory instead. A granted session runs a command with a secret through `loom \
      secret exec NAME -- <command>`; the owner puts and grants them.";
 
@@ -1174,8 +1176,6 @@ mod tests {
         for cmd in [
             "LOOM_BIN=./target/debug/loom bash tests/hooks.test.sh",
             "LOOM_E2E_PORT=7999 node e2e/run.js",
-            "export LOOM_NOW=2026-01-01T00:00:00Z; ./target/debug/loom status",
-            "LOOM_NOW=2030-01-01T00:00:00Z cargo run -- grant status",
             "LOOM_DB=/tmp/x/loom.db ./target/debug/loom work new t --repo r --type chore",
             "export LOOM_DB=/tmp/s/loom.db LOOM_CONFIG=/tmp/s/loom.toml; ./loom-dev work list",
             "env LOOM_DB=/tmp/x.db cargo run -- status",
@@ -1197,6 +1197,10 @@ mod tests {
             "LOOM_NOW=2026-01-01T00:00:00Z loom decide list",
             "export LOOM_NOW=2026-01-01T00:00:00Z; ./target/debug/loom status && loom status",
             "LOOM_NOW=2030-01-01T00:00:00Z LOOM_DB=/tmp/x.db loom grant status",
+            // Review of #8 round 3, S1: loom honours LOOM_NOW on whatever database it opens, so no line sets it.
+            "export LOOM_NOW=2026-01-01T00:00:00Z; ./target/debug/loom status",
+            "LOOM_NOW=2030-01-01T00:00:00Z cargo run -- grant status",
+            "LOOM_NOW=2030-01-01T00:00:00Z LOOM_DB=/tmp/x/loom.db ./target/debug/loom grant status",
         ] {
             assert!(deny(&c, cmd, &Fixed(None)).is_some(), "{cmd} allowed");
         }
@@ -1415,6 +1419,9 @@ mod tests {
             "ls ~/.local/share/acme/vault",
             "cat ~/.local/share/acme/hub.token",
             "cat ~/.local/share/acme/*",
+            // Review of #8 round 3, S2: a temporary copy a write left behind is the secret too.
+            "cat ~/.local/share/acme/hub.token.new.4242.ab12",
+            "head -c 99 ~/.local/share/acme/.team.key.4242.ab12",
         ] {
             assert_eq!(deny(&c, cmd, &Fixed(None)).as_deref(), Some(VAULT_DENIED), "{cmd}");
         }
@@ -1461,6 +1468,7 @@ mod tests {
             ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/hub.token"})),
             ("Read", serde_json::json!({"file_path": "~/.local/share/acme/team.key"})),
             ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/serve.token"})),
+            ("Read", serde_json::json!({"file_path": "/Users/me/.local/share/acme/hub.token.new.4242.ab12"})),
             ("Grep", serde_json::json!({"pattern": ".", "path": "/Users/me/.local/share/acme/artefacts", "glob": "../*.token"})),
         ] {
             assert_eq!(denied(tool, input.clone()), Some(VAULT_DENIED), "{tool} {input}");
