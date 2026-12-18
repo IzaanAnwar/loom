@@ -9,9 +9,7 @@ struct Radio: View {
             .strokeBorder(isOn ? Ink.accent : Ink.tertiary, lineWidth: 1.5)
             .frame(width: 15, height: 15)
             .overlay {
-                Circle().fill(Ink.accent).frame(width: 7, height: 7)
-                    .scaleEffect(isOn ? 1 : 0.4)
-                    .opacity(isOn ? 1 : 0)
+                if isOn { Circle().fill(Ink.accent).frame(width: 7, height: 7) }
             }
             .accessibilityHidden(true)
     }

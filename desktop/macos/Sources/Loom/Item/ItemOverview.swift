@@ -8,6 +8,7 @@ struct ItemOverview: View {
     let links: [LinkedWork]
     let open: (TodayModel.Selection) -> Void
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openURL) private var openURL
     @State private var editing = false
     @State private var draft = ""
 
@@ -91,7 +92,7 @@ struct ItemOverview: View {
                 ForEach(links) { link in
                     ListRow(action: { open(.agent(link.id)) }) {
                         HealthDot(model.agents.first { $0.id == link.id }?.health?.state ?? .gone)
-                        Text(link.id).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                        Text(link.id).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
                         Text(link.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         Text(StageTrack.name(link.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                     }
@@ -99,7 +100,7 @@ struct ItemOverview: View {
                 ForEach(Array(others.enumerated()), id: \.offset) { _, part in
                     ListRow {
                         HealthDot(.gone)
-                        Text(part.link.localID).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                        Text(part.link.localID).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
                         Text("On \(part.link.laptop)").foregroundStyle(Ink.secondary).frame(maxWidth: .infinity, alignment: .leading)
                         Text(StageTrack.name(part.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                     }
@@ -140,7 +141,7 @@ struct ItemOverview: View {
                 ForEach(prs) { pr in
                     Link(destination: pr.url) {
                         HStack(spacing: 10) {
-                            Text("#\(String(pr.number))").font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                            Text("#\(String(pr.number))").font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
                             Text(pr.title ?? pr.repo).foregroundStyle(Ink.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             Text(pr.status).font(TextStyle.callout)
                                 .foregroundStyle(pr.isFailing ? Ink.bad : Ink.tertiary)
@@ -155,14 +156,19 @@ struct ItemOverview: View {
                     .help("Open \(pr.url.absoluteString)")
                 }
                 ForEach(EvidenceInfo.byKind(evidence), id: \.latest.id) { line in
-                    fact(line.latest.ok ? "checkmark" : "xmark", isFailure: !line.latest.ok, line.words)
-                        .help(line.latest.body)
+                    let mark = fact(line.latest.ok ? "checkmark" : "xmark", isFailure: !line.latest.ok, line.words)
+                    if let link = line.link {
+                        ListRow(inset: 0, action: { openURL(link) }) { mark }
+                            .help([line.latest.body, link.absoluteString].filter { !$0.isEmpty }.joined(separator: "\n"))
+                    } else {
+                        mark.help(line.latest.body)
+                    }
                 }
                 if !children.isEmpty {
                     SectionLabel("Parts", count: children.count, top: 14)
                     ForEach(children) { child in
                         ListRow(action: { open(.agent(child.id)) }) {
-                            Text(child.id).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                            Text(child.id).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
                             Text(child.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             Text(StageTrack.name(child.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                         }

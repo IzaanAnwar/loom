@@ -13,13 +13,18 @@ struct AgentPage: View {
     init(model: TodayModel, id: String) {
         self.model = model
         self.id = id
-        _data = State(initialValue: PageData("session.get", args: ["id": .string(id)]))
+        _data = State(initialValue: PageData("session.get", args: Self.args(id), answered: model))
     }
+
+    /// The page's question to loom, which the sidebar also asks ahead while the pointer rests on an agent, so the page
+    /// draws whole in the click's frame.
+    static func args(_ id: String) -> JSON { ["id": .string(id)] }
 
     private var session: AgentBoard.LiveSession? { model.liveSessions.first { $0.id == id } }
 
     var body: some View {
-        PageFrame(title: session?.name ?? "Agent", subtitle: session.map(state)) { page }
+        // The headline says the name and how it is doing; the bar only names the page.
+        PageFrame(title: session?.name ?? data.value?["session"]["name"].string ?? "Agent") { page }
             .onChange(of: data.revision, initial: true) {
                 guard let session else { return messages = [] }
                 messages = (data.value?["messages"].array ?? []).filter { isBetween($0, session) }.suffix(20).map(RoomPost.init)
@@ -75,15 +80,19 @@ struct AgentPage: View {
             SectionLabel("Now", top: 0)
             Text(detail(session)).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
             if !asks.isEmpty {
-                SectionLabel("Waits on you", top: 0)
+                SectionLabel("Waits on you")
                 NeedList(model: model, needs: asks)
             }
             if !items.isEmpty {
-                ItemSection(model: model, title: "Its work", items: items, none: "", showsAgent: false)
+                ItemSection(model: model, title: "Working on", items: items, none: "", showsAgent: false)
             }
             if !messages.isEmpty {
-                SectionLabel("Messages")
-                ForEach(messages) { message in RoomBubble(post: message, me: model.me) }
+                // Read after the click when nothing was read ahead: it comes in below the rest and moves nothing.
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionLabel("Messages")
+                    ForEach(messages) { message in RoomBubble(post: message, me: model.me) }
+                }
+                .transition(.opacity.animation(Motion.swap))
             }
         }
     }
@@ -104,8 +113,6 @@ struct AgentPage: View {
             }
         }
     }
-
-    private func state(_ session: AgentBoard.LiveSession) -> String { session.state.phrase(minutes: session.minutes).sentence }
 
     /// Only what this agent said and what was said to it; the room's broadcasts stay in Room.
     private func isBetween(_ message: JSON, _ session: AgentBoard.LiveSession) -> Bool {

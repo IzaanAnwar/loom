@@ -20,7 +20,9 @@ struct WorkList: View {
                             if isOpen(group) {
                                 ForEach(group.items) { item in
                                     // Rows leave quickly, so the group below never slides under them while they fade.
-                                    ItemLine(model: model, item: item, selected: model.selection == item.selection, finished: item.isDone, showsAsk: group.place != .needsYou)
+                                    ItemLine(model: model, item: item, selected: model.selection == item.selection,
+                                             renaming: model.shell.renaming == item.selection, finished: model.shell.grouping == .finished,
+                                             showsAsk: group.place != .needsYou)
                                         .draggable(item.id) { DragCard(title: item.short) }
                                         .plansDrop(model, on: group.lane, before: item.id)
                                         .id(item.selection)
@@ -71,8 +73,9 @@ struct WorkList: View {
         Group {
             if group.folds {
                 FoldHead(title: group.title, count: group.items.count, isOpen: isOpen(group)) {
-                    withMotion(Motion.fold) {
-                        if model.shell.folded.contains(group.id) { model.shell.folded.remove(group.id) } else { model.shell.folded.insert(group.id) }
+                    let folding = !model.shell.folded.contains(group.id)
+                    withMotion(folding ? Motion.shut : Motion.fold) {
+                        if folding { model.shell.folded.insert(group.id) } else { model.shell.folded.remove(group.id) }
                     }
                 }
             } else {

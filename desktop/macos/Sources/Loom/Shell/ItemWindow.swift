@@ -10,6 +10,7 @@ struct ItemWindow: View {
     var body: some View {
         ItemDetail(model: model, selection: selection)
             .overlay(alignment: .bottom) { if model.failure?.on != id { ActionResult(model: model) } }
+            .environment(\.avatarHues, model.avatarHues)
             .navigationTitle(model.title(ofShared: id) ?? model.agents.first { $0.id == id }?.title ?? "Item")
     }
 }

@@ -2,18 +2,9 @@ import AppKit
 import SwiftUI
 
 extension EnvironmentValues {
-    /// Set by the window: whether the page's bar holds the sidebar button, and room for the traffic lights before it.
-    @Entry var barLead = BarLead()
-}
-
-struct BarLead: Equatable {
-    var showsSidebarButton = false
-    var trafficLights: CGFloat = 0
-    var toggleSidebar: @MainActor () -> Void = {}
-
-    static func == (a: BarLead, b: BarLead) -> Bool {
-        a.showsSidebarButton == b.showsSidebarButton && a.trafficLights == b.trafficLights
-    }
+    /// Set by the window: the room at the start of the page's bar that the window's own controls cover while the
+    /// sidebar is hidden.
+    @Entry var barLead: CGFloat = 0
 }
 
 /// Every page's frame: its bar (title, a quiet subtitle, the page's own controls on the right), then the page. Empty
@@ -123,12 +114,7 @@ struct PageBar<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if lead.showsSidebarButton {
-                Color.clear.frame(width: lead.trafficLights, height: 1)
-                IconButton("sidebar.left", help: "Show the sidebar (⌃⌘S)", action: lead.toggleSidebar)
-                    .padding(.leading, -8)
-                    .padding(.trailing, 4)
-            }
+            if lead > 0 { Color.clear.frame(width: lead, height: 1) }
             // New words replace the old ones whole: letters of two titles never blend. A count that changes in the same
             // words still rolls to its new number.
             Text(title)
@@ -138,19 +124,24 @@ struct PageBar<Trailing: View>: View {
                 .contentTransition(.identity)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(TextStyle.body)
-                    .foregroundStyle(Ink.tertiary)
-                    .lineLimit(1)
-                    .padding(.leading, 6)
-                    .contentTransition(.numericText())
-                    .id(subtitle.filter { !$0.isNumber })
-                    .transition(.identity)
+                // Where the whole line has no room, only its first clause: a count is never cut in half.
+                ViewThatFits(in: .horizontal) {
+                    Text(subtitle)
+                    Text(subtitle.components(separatedBy: " · ")[0])
+                    Text("")
+                }
+                .font(TextStyle.body)
+                .foregroundStyle(Ink.tertiary)
+                .lineLimit(1)
+                .padding(.leading, 6)
+                .contentTransition(.numericText())
+                .id(subtitle.filter { !$0.isNumber })
+                .transition(.identity)
             }
             Spacer(minLength: 12)
             trailing()
         }
-        .padding(.leading, 22)
+        .padding(.leading, Metrics.barInset)
         .padding(.trailing, 14)
         .frame(height: Metrics.bar)
         .background(WindowDragArea())

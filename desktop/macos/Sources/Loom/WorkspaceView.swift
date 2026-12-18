@@ -11,13 +11,13 @@ struct WorkspaceView: View {
     @AppStorage(SettingKey.panelWidth) private var panelWidth = Metrics.panel
     /// Set a moment after the window opens: from then on a new page rises into place.
     @State private var settled = false
+    /// Whether the sidebar is on screen now, which a narrow window with the panel open can differ from the setting.
+    @State private var sidebarShown = true
 
     private var shell: Shell { model.shell }
     private var panelShown: Bool { model.selection != nil || model.shownPlan != nil }
-    /// Below this window width an open panel takes the sidebar's room, so the page keeps enough to read.
-    private static let roomForAll: CGFloat = 1100
     /// The sidebar shows unless the panel needs its room in a narrow window; hiding it so is not saved.
-    private func sidebarHere(in width: CGFloat) -> Bool { shell.sidebarShown && !(panelShown && width < Self.roomForAll) }
+    private func sidebarHere(in width: CGFloat) -> Bool { shell.sidebarShown && !(panelShown && width < Metrics.roomForSidebarAndPanel) }
     /// In a window too narrow even without the sidebar, the panel floats over the page's right edge.
     private func panelFloats(in width: CGFloat) -> Bool {
         width - (sidebarHere(in: width) ? sidebarWidth : 0) - panelWidth < Metrics.narrowestPage
@@ -30,9 +30,13 @@ struct WorkspaceView: View {
                 .frame(width: window.size.width, height: window.size.height)
         }
         .background(Ink.window)
+        .overlay(alignment: .topLeading) {
+            WindowControls(model: model, sidebarShown: sidebarShown, lead: controlsLead)
+        }
         .overlay { SearchPalette(model: model) }
         .overlay(alignment: .bottom) { ActionResult(model: model) }
         .background(WindowChrome(shell: shell))
+        .environment(\.avatarHues, model.avatarHues)
         .ignoresSafeArea()
         // The first click on the window, coming from another app, also works the control under it.
         .allowsWindowActivationEvents(true)
@@ -63,23 +67,25 @@ struct WorkspaceView: View {
                         Rectangle().fill(Ink.line).frame(width: 1)
                             .overlay { ResizeHandle(width: $sidebarWidth, range: Metrics.sidebarRange, growsRight: true) }
                     }
-                    .transition(.reducible(.move(edge: .leading)))
+                    // Under Reduce Motion it is gone in the click's frame: fading, it would sit over the page that
+                    // has already taken its room.
+                    .transition(Motion.reduced ? .asymmetric(insertion: .opacity.animation(Motion.fade), removal: .identity)
+                                               : .move(edge: .leading))
             }
             page
                 .frame(minWidth: Metrics.narrowestPage, maxWidth: .infinity, maxHeight: .infinity)
-                .environment(\.barLead, BarLead(showsSidebarButton: !sidebar,
-                                                trafficLights: shell.fullScreen ? 0 : 66,
-                                                toggleSidebar: {
-                                                    // Hidden only for the panel's sake: showing it again closes the panel.
-                                                    if shell.sidebarShown && !sidebar { model.select(nil) } else { model.toggleSidebar() }
-                                                }))
+                .environment(\.barLead, sidebar ? 0 : controlsLead + WindowControls.width - Metrics.barInset)
             if panelShown && !floating { panel }
         }
         .overlay(alignment: .trailing) {
             if panelShown && floating { panel.compositingGroup().elevation(.floating) }
         }
         .motion(sidebar ? Motion.sidebar : Motion.exit, value: sidebar)
+        .onChange(of: sidebar, initial: true) { _, shown in sidebarShown = shown }
     }
+
+    /// Where the window's controls start: after the traffic lights, or at the edge in full screen.
+    private var controlsLead: CGFloat { shell.fullScreen ? 14 : 80 }
 
     private var panel: some View {
         ItemPanelColumn(model: model)
@@ -123,5 +129,27 @@ private struct OpenedByAgent: View {
             .foregroundStyle(Ink.ask)
             .padding(.horizontal, 8)
             .help("\(session) started this copy of Loom from a terminal. Your decisions are hidden here.")
+    }
+}
+
+/// The sidebar button and search, pinned beside the traffic lights: they stay put while the sidebar slides in and out
+/// under them, as in Mail and Finder.
+private struct WindowControls: View {
+    let model: TodayModel
+    let sidebarShown: Bool
+    let lead: CGFloat
+
+    static let width: CGFloat = 28 * 2 + 2 + 8
+
+    var body: some View {
+        HStack(spacing: 2) {
+            IconButton("sidebar.left", help: sidebarShown ? "Hide the Sidebar (⌃⌘S)" : "Show the Sidebar (⌃⌘S)") {
+                // Hidden only for the panel's sake: showing it again closes the panel.
+                if model.shell.sidebarShown && !sidebarShown { model.select(nil) } else { model.toggleSidebar() }
+            }
+            IconButton("magnifyingglass", help: "Search (⌘K)") { model.search = true }
+        }
+        .padding(.leading, lead)
+        .frame(height: Metrics.bar)
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A row of choices with a thumb that slides to the picked one. The thumb moves in the click's own frame; what the
-/// choice shows is built on the next pass, so a heavy view never holds the thumb back.
+/// A row of choices with a thumb on the picked one. The thumb lands in the click's own frame, as an AppKit segmented
+/// control's does; what the choice shows is built on the next pass, so a heavy view never holds the thumb back.
 struct Segments<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
@@ -14,7 +14,7 @@ struct Segments<Value: Hashable>: View {
             ForEach(options, id: \.value) { option in
                 let isOn = option.value == current
                 Button {
-                    withMotion(Motion.thumb) { picked = option.value }
+                    picked = option.value
                     afterThisFrame { selection = option.value }
                 } label: {
                     Text(option.title)

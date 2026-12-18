@@ -57,6 +57,8 @@ struct BoardItem: Identifiable, Hashable {
     let finishedAt: Date?
     /// The shared item an agent item carries out.
     let sharedID: String?
+    /// Its line's or card's one tooltip, made once with the item rather than on every draw.
+    private(set) var tooltip = ""
 
     var selection: TodayModel.Selection {
         kind == .shared ? .shared(id) : .agent(id)
@@ -91,6 +93,7 @@ struct BoardItem: Identifiable, Hashable {
         stageSince = nil
         finishedAt = nil
         sharedID = nil
+        tooltip = tooltipWords
     }
 
     init(_ card: AgentCard) {
@@ -109,14 +112,15 @@ struct BoardItem: Identifiable, Hashable {
         repo = card.repo
         ended = card.state == "cancelled" ? "cancelled" : nil
         isArchived = false
-        isDone = card.state == "done" || card.stage == "in_prod"
+        isDone = card.isDone
         pr = card.pr
         ask = card.ask
         askName = card.askName
         health = card.health
         stageSince = card.stageSince?.loomDate
-        finishedAt = isDone ? card.stateSince?.loomDate : nil
+        finishedAt = card.finishedAt
         sharedID = card.sharedID
+        tooltip = tooltipWords
     }
 }
 
@@ -152,11 +156,12 @@ final class Shell {
     /// nothing changes group under his eyes, and moves on when he leaves.
     private(set) var lookedAt = UserDefaults.standard.object(forKey: SettingKey.workLookedAt) as? Date ?? .distantPast
 
-    /// Work was looked at until now: on leaving it, on Mark All Seen, and on quitting.
+    /// Marks everything up to now as seen.
     func leftWork() {
         lookedAt = .now
         UserDefaults.standard.set(lookedAt, forKey: SettingKey.workLookedAt)
     }
+
     /// The item whose title is being edited in place.
     var renaming: TodayModel.Selection?
 
@@ -194,6 +199,29 @@ final class Shell {
 
     var hasFilters: Bool {
         !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived
+    }
+
+    /// The filters that narrow the page, in words: "label vcs", "assigned to kai", "module CER-868", "in In review".
+    var filterWords: [String] {
+        var words: [String] = []
+        if !labelFilter.isEmpty { words.append((labelFilter.count == 1 ? "label " : "labels ") + labelFilter.sorted().joined(separator: ", ")) }
+        if !assigneeFilter.isEmpty { words.append("assigned to " + assigneeFilter.sorted().joined(separator: ", ")) }
+        if let moduleFilter { words.append("module \(moduleFilter)") }
+        if !stageFilter.isEmpty { words.append("in " + stageFilter.sorted().map(StageTrack.name).joined(separator: ", ")) }
+        return words
+    }
+
+    /// The Group menu's title: the repo, and how many filters narrow it, so an empty page never hides why.
+    var filterSummary: String {
+        let count = filterWords.count + (showsArchived ? 1 : 0)
+        return [space?.name ?? "All repos", count > 0 ? plural(count, "filter") : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Why nothing shows: "No open item in infra matches label vcs."
+    var nothingMatches: String {
+        let place = space.map { " in \($0.name)" } ?? ""
+        let filters = filterWords.joined(separator: ", ")
+        return "No \(showsArchived ? "archived" : "open") item\(place)\(filters.isEmpty ? "" : " matches \(filters)")."
     }
 
     func clearFilters() {

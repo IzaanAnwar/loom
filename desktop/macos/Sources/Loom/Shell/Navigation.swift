@@ -47,7 +47,8 @@ extension TodayModel {
     }
 
     func toggleSidebar() {
-        withMotion(Motion.sidebar) { shell.sidebarShown.toggle() }
+        // It leaves quicker than it came.
+        withMotion(shell.sidebarShown ? Motion.exit : Motion.sidebar) { shell.sidebarShown.toggle() }
     }
 
     /// The next or previous repo, with all of them first.

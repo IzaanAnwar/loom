@@ -41,7 +41,7 @@ struct SettingsView: View {
                             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.row(selected: pane == item, scale: 0.985))
+                    .buttonStyle(.row(selected: pane == item))
                     .accessibilityAddTraits(pane == item ? .isSelected : [])
                 }
                 Spacer()

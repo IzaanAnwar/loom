@@ -70,7 +70,7 @@ struct AskCard: View {
                 .font(TextStyle.eyebrow)
                 .foregroundStyle(Ink.ask)
             if let work = ask.workID {
-                Text(work).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                Text(work).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
             }
             Spacer(minLength: 8)
             Group {
@@ -108,7 +108,7 @@ struct AskCard: View {
                     .help(picked == nil ? "Pick an answer first" : "Sends the picked option to the session")
             }
             Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
-                withMotion(Motion.fold) { replying.toggle() }
+                withMotion(replying ? Motion.shut : Motion.fold) { replying.toggle() }
             }
             .buttonStyle(.secondary)
             .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")

@@ -71,7 +71,7 @@ private struct BoardColumn: View {
             ForEach(isOpen ? group.items : Array(group.items.prefix(Self.shown))) { item in
                 WorkCard(model: model, item: item, showsAsk: group.place != .needsYou, selected: model.selection == item.selection)
                     .plansDrop(model, on: group.lane, before: item.id)
-                    .transition(.opacity)
+                    .transition(.opacity.animation(Motion.swap))
             }
             if !isOpen && group.items.count > Self.shown {
                 ListRow(action: open) {
@@ -128,15 +128,15 @@ private struct WorkCard: View {
             }
         }
         .buttonStyle(.card(selected: selected))
-        .accessibilityLabel(item.spoken)
+        .accessibilityLabel(item.spoken(finished: false, showsAgent: true, now: .now))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
         .overlay(alignment: .leading) {
-            if let hue = item.exceptionHue {
+            if let hue = item.exceptionHue(inAskColumn: !showsAsk) {
                 Capsule().fill(hue).frame(width: 3).padding(.vertical, 9).padding(.leading, 3).allowsHitTesting(false)
             }
         }
-        .help(item.tooltip(finished: false))
+        .help(item.tooltip)
         .draggable(item.id) { DragCard(title: item.short) }
         .contextMenu { ItemMenu(model: model, item: item) }
     }

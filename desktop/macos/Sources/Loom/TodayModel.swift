@@ -49,7 +49,7 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
     let parentID: String?
     let areas: [String]?
     let accountable: String?
-    /// When its state last changed: for a finished item, when it finished.
+    /// When its state last changed.
     let stateSince: String?
     /// When it reached its stage, and the fact that moved it there.
     let stageSince: String?
@@ -74,6 +74,16 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
         case stageSince = "stage_since"
         case stageCause = "stage_cause"
         case sharedID = "shared_id"
+    }
+
+    /// Finished: done, or shipped to prod while its state still says review.
+    var isDone: Bool { state == "done" || stage == "in_prod" }
+
+    /// When it finished: a done item when its state turned done, a shipped one when it reached prod.
+    var finishedAt: Date? {
+        if state == "done" { return stateSince?.loomDate }
+        if stage == "in_prod" { return stageSince?.loomDate }
+        return nil
     }
 }
 
@@ -218,6 +228,8 @@ final class TodayModel {
     /// Repos by the names Work shows.
     private(set) var repoNames: [String: String] = [:]
     var liveSessions: [AgentBoard.LiveSession] = []
+    /// Each present name's avatar colour, kept across launches while the name stays: see `AvatarColors.assign`.
+    private(set) var avatarHues = UserDefaults.standard.dictionary(forKey: SettingKey.avatarColors) as? [String: Int] ?? [:]
     var builders: AgentBoard.Builders?
     /// What the last action did, shown briefly at the bottom of the window.
     var notice: String?
@@ -317,7 +329,7 @@ final class TodayModel {
                     repeat {
                         change = try await client.poll(after: cursor)
                         cursor = change.nextSeq
-                        waiting = max(waiting, change.hasEvents ? .facts : change.changed ? .liveness : .none)
+                        waiting = max(waiting, change.hasFacts ? .facts : change.changed ? .liveness : .none)
                     } while change.hasMore
                     guard let pause = waiting.pause(seen: NSApp.occlusionState.contains(.visible)), read + pause <= .now else { continue }
                     let facts = waiting == .facts
@@ -368,6 +380,11 @@ final class TodayModel {
             if agents != board.items { agents = board.items }
             if agentsShown != filter { agentsShown = filter }
             if liveSessions != board.sessions { liveSessions = board.sessions }
+            let hues = AvatarColors.assign(avatarHues, to: [today.me.name] + board.sessions.map(\.name))
+            if hues != avatarHues {
+                avatarHues = hues
+                UserDefaults.standard.set(hues, forKey: SettingKey.avatarColors)
+            }
             if builders != board.builders { builders = board.builders }
             error = nil
             if facts { refreshCount += 1 }

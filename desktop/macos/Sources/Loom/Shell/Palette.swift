@@ -3,9 +3,10 @@ import AppKit
 import SwiftUI
 
 /// ⌘K: one field over the page that finds items, agents, places, repos and commands. Up and down pick, Return opens or
-/// runs, Esc or a click outside closes it. It opens with a short fade and a slight grow, and closes quicker.
+/// runs, Esc or a click outside closes it. It and its scrim open together in 150 ms, and close quicker.
 struct SearchPalette: View {
     @Bindable var model: TodayModel
+    @State private var height: CGFloat = 800
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -16,16 +17,18 @@ struct SearchPalette: View {
                     .onTapGesture { close() }
                     .transition(.opacity)
                     .accessibilityHidden(true)
+                // Its top at 22% of the window's height, as Spotlight sits, clear of the page's title.
                 PaletteCard(model: model, close: close)
-                    .padding(.top, 110)
-                    // Opaque from its first frame; it only grows into place, or under Reduce Motion is simply there, and
-                    // leaves quicker than it came.
-                    .transition(.asymmetric(insertion: Motion.reduced ? .identity : .scale(scale: 0.975, anchor: .top),
-                                            removal: .opacity.animation(.easeOut(duration: 0.1))))
+                    .padding(.top, height * 0.22)
+                    // It fades and grows into place with its scrim, or under Reduce Motion is simply there, and leaves
+                    // quicker than it came.
+                    .transition(.asymmetric(insertion: Motion.reduced ? .identity : .scale(scale: 0.98, anchor: .top).combined(with: .opacity),
+                                            removal: .opacity.animation(Motion.leave)))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .motion(model.search ? Motion.page : Motion.leave, value: model.search)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .motion(model.search ? Motion.appear : Motion.leave, value: model.search)
     }
 
     private func close() {
@@ -42,10 +45,14 @@ private struct PaletteCard: View {
 
     struct Entry {
         enum Kind: String { case place = "Places", agent = "Agents", command = "Commands", item = "Items", space = "Repos" }
+        /// What leads a line: an item's status and an agent's own mark, so a result reads like the line it opens.
+        enum Mark { case symbol(String), item(BoardItem), agent(AgentBoard.LiveSession) }
         let kind: Kind
         let title: String
         var detail = ""
-        let symbol: String
+        /// Words it is found by beyond its title and detail: an item's full title behind its short name.
+        var also = ""
+        let mark: Mark
         let run: () -> Void
     }
 
@@ -99,6 +106,8 @@ private struct PaletteCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .onChange(of: highlighted) { _, index in proxy.scrollTo(index) }
             }
+            Rectangle().fill(Ink.line).frame(height: 1)
+            keys
         }
         .font(TextStyle.body)
         .frame(width: Metrics.palette)
@@ -114,7 +123,14 @@ private struct PaletteCard: View {
 
     private func row(_ entry: Entry) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: entry.symbol).font(Glyph.row).foregroundStyle(Ink.secondary).frame(width: 18)
+            Group {
+                switch entry.mark {
+                case .symbol(let name): Image(systemName: name).font(Glyph.row).foregroundStyle(Ink.secondary)
+                case .item(let item): StatusMark(place: item.place, stage: item.stage, ended: item.ended)
+                case .agent(let session): AgentMark(name: session.name, state: session.state, minutes: session.minutes, size: 16)
+                }
+            }
+            .frame(width: 18)
             Text(entry.title).foregroundStyle(Ink.label).lineLimit(1)
             Spacer(minLength: 8)
             Text(entry.detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
@@ -124,36 +140,54 @@ private struct PaletteCard: View {
         .contentShape(Rectangle())
     }
 
+    /// The keys that work here, said once at the foot rather than learned by trying.
+    private var keys: some View {
+        HStack(spacing: 14) {
+            ForEach([("↑↓", "Move"), ("↩", "Open"), ("esc", "Close")], id: \.0) { key, word in
+                HStack(spacing: 5) {
+                    Text(key).foregroundStyle(Ink.secondary)
+                    Text(word).foregroundStyle(Ink.tertiary)
+                }
+            }
+            Spacer()
+        }
+        .font(TextStyle.footnote)
+        .padding(.horizontal, 18)
+        .frame(height: 30)
+        .accessibilityHidden(true)
+    }
+
     private var results: [Entry] {
         let places = Destination.places.flatMap { page in
             ([page.title] + (model.query.isEmpty ? [] : page.aliases)).map { name in
                 Entry(kind: .place, title: name, detail: name == page.title ? "⌘\(String(page.shortcut.character))" : "in \(page.title)",
-                      symbol: page.symbol) {
+                      mark: .symbol(page.symbol)) {
                     if page == .insights { model.insightsTab = InsightsPage.Tab(alias: name) }
                     model.page = page
                 }
             }
-        } + [Entry(kind: .place, title: "Settings", detail: "⌘,", symbol: "gearshape") { model.openSettings() }]
+        } + [Entry(kind: .place, title: "Settings", detail: "⌘,", mark: .symbol("gearshape")) { model.openSettings() }]
         let agents = model.liveSessions.map { session in
-            Entry(kind: .agent, title: session.name, detail: session.line, symbol: "person") { model.showAgent(session.id) }
+            Entry(kind: .agent, title: session.name, detail: session.line, mark: .agent(session)) { model.showAgent(session.id) }
         }
         let commands = model.actions.filter { $0.isEnabled && $0.menu != .navigate && $0.id != "search" }.map { action in
-            Entry(kind: .command, title: action.title, detail: action.shortcutText, symbol: action.symbol, run: action.run)
+            Entry(kind: .command, title: action.title, detail: action.shortcutText, mark: .symbol(action.symbol), run: action.run)
         }
         guard !model.query.trimmed.isEmpty else { return places + agents + commands }
         let spaces = model.shell.spaces.map { space in
-            Entry(kind: .space, title: space.name, detail: space.repo, symbol: "folder") { model.shell.spaceKey = space.key }
+            Entry(kind: .space, title: space.name, detail: space.repo, mark: .symbol("folder")) { model.shell.spaceKey = space.key }
         }
         let shared = model.sharedItems.map { item in
-            Entry(kind: .item, title: item.title, detail: StageTrack.name(item.stage),
-                  symbol: item.isArchived ? "archivebox" : "rectangle.split.3x1") {
+            Entry(kind: .item, title: item.short, detail: StageTrack.name(item.stage), also: item.title,
+                  mark: item.isArchived ? .symbol("archivebox") : .item(item)) {
                 model.shell.grouping = .shared
                 model.page = .work
                 model.select(item.selection)
             }
         }
         let items = model.agentItems.map { item in
-            Entry(kind: .item, title: item.title, detail: "\(item.id) · \(item.place?.title ?? StageTrack.name(item.stage))", symbol: "text.alignleft") {
+            Entry(kind: .item, title: item.short, detail: "\(item.id) · \(item.place?.title ?? StageTrack.name(item.stage))", also: item.title,
+                  mark: .item(item)) {
                 if model.shell.grouping == .shared { model.shell.grouping = .status }
                 model.page = .work
                 model.select(item.selection)
@@ -162,7 +196,9 @@ private struct PaletteCard: View {
         let terms = model.query.split(separator: " ")
         // A place's old names are many and short, so items come first and only places and commands named this follow.
         let matching = (shared + items + agents + places + spaces + commands).filter { entry in
-            terms.allSatisfy { entry.title.localizedCaseInsensitiveContains($0) || entry.detail.localizedCaseInsensitiveContains($0) }
+            terms.allSatisfy { term in
+                [entry.title, entry.detail, entry.also].contains { $0.localizedCaseInsensitiveContains(term) }
+            }
         }
         let best = matching.filter { $0.title.localizedCaseInsensitiveCompare(model.query.trimmed) == .orderedSame }
         let rest = matching.filter { $0.title.localizedCaseInsensitiveCompare(model.query.trimmed) != .orderedSame }

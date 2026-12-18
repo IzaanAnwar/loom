@@ -62,6 +62,6 @@ nonisolated enum Ink {
     static let mergedFill = Color(light: 0x7A50C7, dark: 0xB397EE, lightAlpha: 0.1, darkAlpha: 0.14)
 
     /// Being worked on: a blue-green at least 40° of hue from the ask's orange, the ready green and the review purple,
-    /// so no two states read as one colour in either look.
-    static let working = Color(light: 0x1C7A99, dark: 0x5EC2E0)
+    /// and over 20° from the accent blue that rings a selected card, so no two read as one colour in either look.
+    static let working = Color(light: 0x1E7F8F, dark: 0x5AC8D8)
 }

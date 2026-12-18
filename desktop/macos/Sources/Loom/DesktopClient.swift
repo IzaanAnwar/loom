@@ -93,12 +93,12 @@ nonisolated struct ChangePage: Decodable, Sendable {
     let hasMore: Bool
     /// Something happened that a page shows, as loom's core decides for every app: not a session's sign of life or
     /// the record of its every tool call, which agents write many times a minute.
-    let hasEvents: Bool
+    let hasFacts: Bool
 
     enum CodingKeys: String, CodingKey {
         case changed
         case nextSeq = "next_seq"
         case hasMore = "has_more"
-        case hasEvents = "has_facts"
+        case hasFacts = "has_facts"
     }
 }

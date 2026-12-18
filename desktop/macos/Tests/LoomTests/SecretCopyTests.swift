@@ -4,9 +4,12 @@ import Testing
 
 /// An opened secret leaves the pasteboard marked so clipboard history skips it, and goes after its minute unless
 /// something else was copied since.
-@MainActor @Suite struct SecretCopyTests {
-    /// A pasteboard of the test's own: the owner's clipboard is never touched.
+@MainActor @Suite final class SecretCopyTests {
+    /// A pasteboard of the test's own: the owner's clipboard is never touched, and the pasteboard server lets it go
+    /// once the test ends.
     let pasteboard = NSPasteboard(name: NSPasteboard.Name("loom-secret-test-\(UUID().uuidString)"))
+
+    isolated deinit { pasteboard.releaseGlobally() }
 
     @Test func aSecretIsMarkedConcealedAndTransient() {
         SecretCopy.write("s3cret", to: pasteboard)

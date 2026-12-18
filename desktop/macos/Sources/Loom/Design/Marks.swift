@@ -62,12 +62,18 @@ struct HealthDot: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Each present name's colour, by lowercased name: set by the window from the model, which hands them out.
+    @Entry var avatarHues: [String: Int] = [:]
+}
+
 /// A person's or agent's initial on a colour of their own.
 struct Avatar: View {
     let name: String
     var size: CGFloat = 20
     /// The owner of this Mac, by id and name: "You", their id and their name all draw the same avatar.
     static var owner = (id: "", name: "")
+    @Environment(\.avatarHues) private var hues
 
     /// The name the avatar is drawn for: the owner's own name for any of the ways a page names them.
     private var drawn: String {
@@ -77,39 +83,66 @@ struct Avatar: View {
     }
 
     var body: some View {
-        let place = AvatarColors.place(of: drawn)
-        Text(AvatarColors.letters(drawn, place: place))
+        let look = AvatarColors.look(of: drawn, in: hues)
+        Text(look.letters)
             .font(Glyph.avatar(size))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(Circle().fill(AvatarColors.hues[place % AvatarColors.hues.count]))
+            .background(Circle().fill(AvatarColors.hues[look.hue]))
             .help(self.name)
             .accessibilityLabel(self.name)
     }
 }
 
-/// Each name's colour, handed out in the order names first show on this Mac and kept, so the first eight never share
-/// one. None is a state's colour (orange, green, purple, blue-green, red), so a state's dot always reads against them.
-enum AvatarColors {
+/// Each name's colour. The names present now (the owner and the live sessions) each hold one of eight colours, kept
+/// while they stay and freed when they leave, so no two present names ever share one. Any other name, as an old
+/// message's sender, takes a colour from its spelling and says two letters, so it never passes for a present one.
+/// None is a state's colour (orange, green, purple, blue-green, red), so a state's dot always reads against them.
+nonisolated enum AvatarColors {
     static let hues: [Color] = [0x3D7BC3, 0x5A5FC8, 0xC04A78, 0x8B5E3C, 0x596270, 0x7A7A2E, 0x9A4FA0, 0x4A4A52]
         .map { Color(light: $0, dark: $0) }
 
-    private static var places = UserDefaults.standard.dictionary(forKey: SettingKey.avatarColors) as? [String: Int] ?? [:]
-
-    /// A name's initial; past the colours, where a name shares one, its first two letters.
-    static func letters(_ name: String, place: Int) -> String {
-        let letters = name.trimmingCharacters(in: .whitespaces).prefix(place < hues.count ? 1 : 2)
-        return letters.isEmpty ? "–" : letters.prefix(1).uppercased() + letters.dropFirst().lowercased()
+    /// The colours for the names present now: each keeps the one it held, a new one takes the lowest free colour, and
+    /// a name that finds none free goes without and is drawn by its spelling.
+    static func assign(_ held: [String: Int], to present: [String]) -> [String: Int] {
+        let names = present.map { $0.lowercased() }
+        var kept = held.filter { names.contains($0.key) && hues.indices.contains($0.value) }
+        for name in names where kept[name] == nil {
+            guard let free = hues.indices.first(where: { !kept.values.contains($0) }) else { break }
+            kept[name] = free
+        }
+        return kept
     }
 
-    /// Where a name stands in the order names first showed: its colour, and past the last colour, its letters.
-    static func place(of name: String) -> Int {
-        let key = name.lowercased()
-        if let place = places[key] { return place }
-        let place = places.count
-        places[key] = place
-        UserDefaults.standard.set(places, forKey: SettingKey.avatarColors)
-        return place
+    /// How a name is drawn: its own colour and initial when it holds one, else a colour from its spelling and the
+    /// letters that tell it apart.
+    static func look(of name: String, in held: [String: Int]) -> (hue: Int, letters: String) {
+        if let hue = held[name.lowercased()] { return (hue, initial(name)) }
+        return (spelling(name), letters(name))
+    }
+
+    static func initial(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "–"
+    }
+
+    /// Two or three characters from the most telling part of a name: "Hikari" says "Hi", and a subagent named for
+    /// its parent says its own part, "Kaze/builder-59" as "b59", so siblings never read alike.
+    static func letters(_ name: String) -> String {
+        let last = name.split(separator: "/").last.map(String.init) ?? name
+        let parts = last.split(separator: "-")
+        if parts.count > 1, let number = parts.last, number.allSatisfy(\.isNumber), let first = parts.first?.first {
+            return String(first).lowercased() + number.suffix(2)
+        }
+        let trimmed = last.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first else { return "–" }
+        return String(first).uppercased() + trimmed.dropFirst().prefix(1).lowercased()
+    }
+
+    /// A colour from a name's spelling (FNV-1a), the same on every Mac and every launch.
+    static func spelling(_ name: String) -> Int {
+        var hash: UInt32 = 2_166_136_261
+        for byte in name.lowercased().utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
+        return Int(hash % UInt32(hues.count))
     }
 }
 
@@ -151,27 +184,27 @@ struct AgentMark: View {
     var size: CGFloat = 18
     /// Turns while it works: for the few places that show agents, not for every line of a list.
     var turns = false
+    @Environment(\.avatarHues) private var hues
 
     var body: some View {
-        let place = AvatarColors.place(of: name)
-        let letters = AvatarColors.letters(name, place: place)
+        let look = AvatarColors.look(of: name, in: hues)
         Canvas { context, box in
-            let hue = AvatarColors.hues[place % AvatarColors.hues.count]
+            let hue = AvatarColors.hues[look.hue]
             context.opacity = state == .gone ? 0.45 : state == .quiet ? 0.7 : 1
             context.fill(Circle().path(in: CGRect(origin: .zero, size: box)), with: .color(hue))
-            context.draw(Text(letters).font(Glyph.avatar(size)).foregroundStyle(.white), at: CGPoint(x: box.width / 2, y: box.height / 2))
+            context.draw(Text(look.letters).font(Glyph.avatar(size)).foregroundStyle(.white), at: CGPoint(x: box.width / 2, y: box.height / 2))
             context.opacity = 1
-            let dot = size * 0.4
-            let corner = CGRect(x: box.width - dot + 2, y: box.height - dot + 2, width: dot, height: dot)
-            switch state {
-            case .waits:
-                context.fill(Circle().path(in: corner.insetBy(dx: -1.5, dy: -1.5)), with: .color(Ink.window))
-                context.fill(Circle().path(in: corner), with: .color(Ink.ask))
-            case .working where !turns:
-                context.fill(Circle().path(in: corner.insetBy(dx: -1.5, dy: -1.5)), with: .color(Ink.window))
-                context.fill(Circle().path(in: corner), with: .color(Ink.working))
-            default:
-                break
+            // The state's dot sits in the corner on a ring of the window's colour, all inside the mark's own square.
+            let ring = size * 0.45
+            let corner = CGRect(x: box.width - ring, y: box.height - ring, width: ring, height: ring)
+            let dot: Color? = switch state {
+            case .waits: Ink.ask
+            case .working where !turns: Ink.working
+            default: nil
+            }
+            if let dot {
+                context.fill(Circle().path(in: corner), with: .color(Ink.window))
+                context.fill(Circle().path(in: corner.insetBy(dx: 1.5, dy: 1.5)), with: .color(dot))
             }
         }
         .frame(width: size, height: size)
@@ -199,14 +232,15 @@ struct PullRequestMark: View {
         case .passed: return "checkmark"
         case .failed: return "xmark"
         case .running: return "clock"
-        case .none: return nil
+        case .notRun: return nil
         }
     }
 
     var body: some View {
         let mark = Text(Image(systemName: pr.state == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull")).font(Glyph.fact)
         let number = Text(" #\(String(pr.number))").monospacedDigit()
-        Text("\(mark)\(number)\(checks.map { Text(" ") + Text(Image(systemName: $0)).font(Glyph.fact) } ?? Text(""))")
+        let tick = checks.map { Text(" \(Image(systemName: $0))").font(Glyph.fact) } ?? Text(verbatim: "")
+        Text("\(mark)\(number)\(tick)")
             .font(TextStyle.callout)
             .foregroundStyle(pr.isFailing ? Ink.bad : Ink.tertiary)
             .lineLimit(1)

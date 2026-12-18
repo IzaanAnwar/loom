@@ -63,7 +63,7 @@ struct ClampedText: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineHeight = $0 }
                 }
             if isLong {
-                Button(isOpen ? "Show Less" : "Show More") { withMotion(Motion.fold) { isOpen.toggle() } }
+                Button(isOpen ? "Show Less" : "Show More") { withMotion(isOpen ? Motion.shut : Motion.fold) { isOpen.toggle() } }
                     .buttonStyle(.quietLink)
                     .font(TextStyle.callout.weight(.medium))
                     .contentTransition(.identity)

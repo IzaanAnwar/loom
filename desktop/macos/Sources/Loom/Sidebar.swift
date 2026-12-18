@@ -26,7 +26,7 @@ struct SidebarView: View {
                 .motion(Motion.fold, value: model.liveSessions.map(\.id))
             }
             .scrollIndicators(.never)
-            .pinnedHeader { SidebarHead(model: model) }
+            .pinnedHeader { SidebarHead() }
             SidebarFoot(model: model)
         }
         .background(Ink.side)
@@ -35,19 +35,10 @@ struct SidebarView: View {
     }
 }
 
-/// The top of the sidebar: room for the traffic lights, then hide the sidebar and search.
+/// The top of the sidebar: room that drags the window, under the traffic lights and the window's controls.
 private struct SidebarHead: View {
-    let model: TodayModel
-
     var body: some View {
-        HStack(spacing: 2) {
-            Spacer(minLength: 0)
-            IconButton("sidebar.left", help: "Hide the sidebar (⌃⌘S)") { model.toggleSidebar() }
-            IconButton("magnifyingglass", help: "Search (⌘K)") { model.search = true }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: Metrics.bar)
-        .background(WindowDragArea())
+        WindowDragArea().frame(height: Metrics.bar)
     }
 }
 
@@ -78,7 +69,7 @@ private struct PlaceRow: View {
             .frame(height: 30)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.row(selected: isCurrent, scale: 0.985))
+        .buttonStyle(.row(selected: isCurrent))
         .accessibilityLabel(count.map { "\(place.title), \($0) \(place == .today ? "need you" : "questions to you")" } ?? place.title)
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
     }
@@ -115,7 +106,10 @@ private struct AgentRow: View {
             .frame(height: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.row(selected: isCurrent, scale: 0.985))
+        .buttonStyle(.row(selected: isCurrent))
+        .onHover { inside in
+            if inside { Task { await PageData.readAhead(model, "session.get", args: AgentPage.args(session.id)) } }
+        }
         .help("\(session.name): \(state). \(session.line)")
         .accessibilityLabel("\(session.name), \(state), \(session.line)")
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [])

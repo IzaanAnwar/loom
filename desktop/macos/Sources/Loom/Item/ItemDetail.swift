@@ -44,7 +44,6 @@ struct ItemDetail: View {
                         }
                     }
                     .padding(.horizontal, isPanel ? 20 : 28)
-                    .padding(.top, 2)
                     .padding(.bottom, 40)
                     .frame(maxWidth: isPanel ? .infinity : Metrics.column, alignment: .leading)
                 }
@@ -93,7 +92,7 @@ struct ItemDetail: View {
         HStack(spacing: 2) {
             Group {
                 if let id = item.shortID {
-                    Text(id).font(TextStyle.mono).foregroundStyle(Ink.tertiary).textSelection(.enabled)
+                    Text(id).font(TextStyle.itemID).foregroundStyle(Ink.tertiary).textSelection(.enabled)
                 } else {
                     Text("Shared item").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                 }

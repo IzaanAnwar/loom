@@ -28,7 +28,7 @@ struct WorkView: View {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
             } else if shell.layout == .board && shell.grouping != .changes {
-                WorkBoard(model: model, groups: groups.filter { ![Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged].contains($0.id) })
+                WorkBoard(model: model, groups: groups.filter { ![Place.notMoving.rawValue, WorkGroup.notStarted].contains($0.id) })
                     .transition(.pageEnter)
             } else {
                 WorkList(model: model, groups: groups).transition(.pageEnter)
@@ -49,7 +49,7 @@ struct WorkView: View {
             let planned = groups.first { $0.id == WorkGroup.notStarted }?.items.count ?? 0
             return "\(count - planned) in flight · \(planned) planned"
         case .changes:
-            let moved = groups.first { $0.id == "moved" }?.items.count ?? 0
+            let moved = groups.first { $0.id == WorkGroup.moved }?.items.count ?? 0
             return "\(moved) moved since you looked"
         case .plan: return "\(count) open"
         }
@@ -99,6 +99,27 @@ struct WorkGroup: Identifiable {
     static let notStarted = "not_started"
     /// On Since You Looked, the open items that did not move: folded at the end, so it counts what Plan counts.
     static let unchanged = "unchanged"
+    static let moved = "moved"
+    static let stuck = "stuck"
+}
+
+/// What he looks for when he comes back to Work: what needs him, what moved after he last looked, what is stuck, and
+/// the rest out of the way. Each open item goes to the first that holds, newest first in each; a finished one to none.
+struct SinceYouLooked {
+    private(set) var needs: [BoardItem] = [], moved: [BoardItem] = [], stuck: [BoardItem] = [], rest: [BoardItem] = []
+
+    init(_ items: [BoardItem], lookedAt: Date) {
+        for item in items where !item.isDone {
+            switch item.place {
+            case .needsYou?: needs.append(item)
+            case _ where (item.since ?? .distantPast) > lookedAt: moved.append(item)
+            case .notMoving?: stuck.append(item)
+            default: rest.append(item)
+            }
+        }
+        let newest: (BoardItem, BoardItem) -> Bool = { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
+        needs.sort(by: newest); moved.sort(by: newest); stuck.sort(by: newest); rest.sort(by: newest)
+    }
 }
 
 extension TodayModel {
@@ -115,34 +136,29 @@ extension TodayModel {
             let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
         case .changes:
-            // What he looks for when he comes back: what needs him, what moved, what is stuck; the rest out of the way.
-            let newest: (BoardItem, BoardItem) -> Bool = { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
-            var needs: [BoardItem] = [], moved: [BoardItem] = [], stuck: [BoardItem] = [], rest: [BoardItem] = []
-            for item in items where !item.isDone {
-                let movedSince = (item.since ?? .distantPast) > shell.lookedAt
-                switch item.place {
-                case .needsYou?: needs.append(item)
-                case _ where movedSince: moved.append(item)
-                case .notMoving?: stuck.append(item)
-                default: rest.append(item)
-                }
-            }
+            let split = SinceYouLooked(items, lookedAt: shell.lookedAt)
             return [
-                WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: needs.sorted(by: newest), place: .needsYou, folds: true),
-                WorkGroup(id: "moved", title: "Moved since you looked", items: moved.sorted(by: newest), folds: true),
-                WorkGroup(id: "stuck", title: "Stuck", items: stuck.sorted(by: newest), place: .notMoving, folds: true),
-                WorkGroup(id: WorkGroup.unchanged, title: "No change", items: rest.sorted(by: newest), folds: true),
+                WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: split.needs, place: .needsYou, folds: true),
+                WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true),
+                WorkGroup(id: WorkGroup.stuck, title: "Stuck", items: split.stuck, place: .notMoving, folds: true),
+                WorkGroup(id: WorkGroup.unchanged, title: "No change", items: split.rest, folds: true),
             ]
         case .plan, .shared:
             return Lane.allCases.map { lane in
                 WorkGroup(id: lane.rawValue, title: lane.title, items: self.items(in: lane).filter { !$0.isDone || shell.grouping == .shared }, lane: lane)
             }
         case .finished:
-            // Only what finished, each once, newest first: while the finished list loads, the open one never shows here.
+            // Only what finished, each once, newest first, under the day it finished: while the finished list loads,
+            // the open one never shows here.
             var seen = Set<String>()
             let done = items.filter { $0.isDone && seen.insert($0.id).inserted }
-                .sorted { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
-            return [WorkGroup(id: "finished", title: "Finished", items: done)]
+                .sorted { ($0.finishedAt ?? $0.since ?? .distantPast) > ($1.finishedAt ?? $1.since ?? .distantPast) }
+            var days: [(name: String, items: [BoardItem])] = []
+            for item in done {
+                let day = FinishedDay.name(item.finishedAt ?? item.since, now: .now, calendar: .current)
+                if days.last?.name == day { days[days.count - 1].items.append(item) } else { days.append((day, [item])) }
+            }
+            return days.map { WorkGroup(id: $0.name, title: $0.name, items: $0.items, folds: true) }
         }
     }
 }
@@ -185,9 +201,8 @@ private struct WorkEmpty: View {
             } else if let error = model.error, model.snapshot == nil {
                 ErrorState(title: "Can’t read the work", reason: error) { await model.refresh() }
             } else if model.shell.hasFilters || model.shell.space != nil {
-                EmptyState(symbol: "line.3.horizontal.decrease", title: "Nothing matches",
-                           detail: "No open item in \(model.shell.space?.name ?? "this repo") matches the filters.") {
-                    Button("Show All Repos") {
+                EmptyState(symbol: "line.3.horizontal.decrease", title: "Nothing matches", detail: model.shell.nothingMatches) {
+                    Button("Clear Filters") {
                         model.shell.clearFilters()
                         model.shell.spaceKey = nil
                     }

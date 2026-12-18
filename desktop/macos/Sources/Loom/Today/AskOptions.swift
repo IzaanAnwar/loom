@@ -10,8 +10,9 @@ struct AskOptions: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                 let isOn = picked == index
+                // A pick lands in the click's own frame, as a Mac radio does, and Send turns on with it.
                 Button {
-                    withMotion(Motion.hover) { picked = index }
+                    picked = index
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Radio(isOn: isOn).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }

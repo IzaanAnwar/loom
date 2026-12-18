@@ -23,7 +23,7 @@ struct QuestionCard: View {
     private var head: some View {
             HStack(spacing: 8) {
                 Label("Question", systemImage: "bubble.left").font(TextStyle.eyebrow).foregroundStyle(Ink.ask)
-                if let work = message.work { Text(work).font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
+                if let work = message.work { Text(work).font(TextStyle.itemID).foregroundStyle(Ink.tertiary) }
                 Spacer(minLength: 8)
                 if let at = message.at.loomDate {
                     Text("\(message.fromName ?? "A session") asked \(at, format: .relative(presentation: .named))")

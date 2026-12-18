@@ -57,7 +57,9 @@ extension TodayModel {
                       symbol: "sidebar.right", key: "i", modifiers: [.command, .option],
                       isEnabled: selection != nil || lastSelection != nil) { [self] in togglePanel() },
             AppAction(id: "layout", menu: .view, title: shell.layout == .list ? "Show as Board" : "Show as List",
-                      symbol: "rectangle.split.3x1", key: "l", modifiers: [.command, .shift], isEnabled: page == .work) { [self] in
+                      symbol: "rectangle.split.3x1", key: "l", modifiers: [.command, .shift],
+                      // Since You Looked is a list only, and its List/Board control is hidden there.
+                      isEnabled: page == .work && shell.grouping != .changes) { [self] in
                 shell.layout = shell.layout == .list ? .board : .list
             },
             AppAction(id: "filters", menu: .view, title: "Clear Filters", symbol: "line.3.horizontal.decrease.circle", key: "f",

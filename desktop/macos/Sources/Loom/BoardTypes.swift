@@ -55,7 +55,7 @@ nonisolated struct ReviewLink: Decodable, Identifiable, Equatable, Sendable {
     let title: String?
     let url: URL
     let number: Int?
-    let ci: String?
+    let ci: Checks?
     let openedAt: String?
     var id: URL { url }
     enum CodingKeys: String, CodingKey {
@@ -275,14 +275,24 @@ nonisolated enum PullRequestState: String, Decodable, Hashable, Sendable {
 
 /// Where a pull request's checks are; nothing when none ran.
 nonisolated enum Checks: Decodable, Hashable, Sendable {
-    case passed, failed, running, none
+    case passed, failed, running, notRun
 
     init(from decoder: Decoder) throws {
         switch try decoder.singleValueContainer().decode(String?.self) {
         case "success": self = .passed
         case "failure": self = .failed
         case "pending": self = .running
-        default: self = .none
+        default: self = .notRun
+        }
+    }
+
+    /// "Checks failed", "Checks passed", "Checks running"; nothing when none ran.
+    var words: String? {
+        switch self {
+        case .failed: "Checks failed"
+        case .passed: "Checks passed"
+        case .running: "Checks running"
+        case .notRun: nil
         }
     }
 }
@@ -300,13 +310,10 @@ nonisolated extension PullRequestFacts {
 
     /// "Merged", "Checks failed", "Checks running", "Open".
     var status: String {
-        switch (state, checks) {
-        case (.merged, _): "Merged"
-        case (.closed, _): "Closed"
-        case (.open, .failed): "Checks failed"
-        case (.open, .passed): "Checks passed"
-        case (.open, .running): "Checks running"
-        case (.open, .none): "Open"
+        switch state {
+        case .merged: "Merged"
+        case .closed: "Closed"
+        case .open: checks.words ?? "Open"
         }
     }
 
@@ -332,15 +339,21 @@ nonisolated struct EvidenceInfo: Decodable, Identifiable, Hashable, Sendable {
 
 nonisolated extension EvidenceInfo {
     /// One line for each kind of evidence, as the latest of that kind says it: a review given in two rounds is
-    /// "Review · 2 rounds", not two lines that look the same.
+    /// "Review · 2 rounds", not two lines that look the same. A reference that is a web address is where the line
+    /// leads, never words on it.
     struct Line {
         let latest: EvidenceInfo
         let count: Int
 
+        var link: URL? {
+            guard let reference = latest.reference, let url = URL(string: reference), ["https", "http"].contains(url.scheme) else { return nil }
+            return url
+        }
+
         var words: String {
             var words = latest.kind.sentence
             if count > 1 { words += " · \(count) rounds" }
-            if let reference = latest.reference, !reference.isEmpty { words += " · \(reference)" }
+            if link == nil, let reference = latest.reference, !reference.isEmpty { words += " · \(reference)" }
             return words
         }
     }

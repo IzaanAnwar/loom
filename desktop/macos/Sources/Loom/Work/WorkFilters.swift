@@ -7,7 +7,7 @@ struct GroupMenu: View {
 
     var body: some View {
         @Bindable var shell = model.shell
-        BarMenu(title: shell.space?.name ?? "All repos",
+        BarMenu(title: shell.filterSummary,
                 symbol: shell.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease",
                 help: "Group by status, plan, shared items or finished; pick a repo") {
             Picker("Group", selection: $shell.grouping) {

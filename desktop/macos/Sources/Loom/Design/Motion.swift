@@ -9,8 +9,11 @@ enum Motion {
     /// Letting go springs back.
     static let release = Animation.spring(duration: 0.2, bounce: 0)
     static let hover = Animation.easeOut(duration: 0.12)
-    /// An ask opening, a group folding.
+    /// An ask or a group opening.
     static let fold = Animation.spring(duration: 0.26, bounce: 0)
+    /// An ask or a group closing: quicker than it opened, its content fading with the same spring as its height, so
+    /// no empty room shows while it closes.
+    static let shut = Animation.spring(duration: 0.2, bounce: 0)
     /// The gap an answered ask leaves closing, after its content has faded.
     static let close = Animation.spring(duration: 0.24, bounce: 0)
     /// The item panel and the sidebar sliding in and out.
@@ -18,10 +21,10 @@ enum Motion {
     static let sidebar = Animation.spring(duration: 0.28, bounce: 0)
     /// A side column leaving, the sidebar or the item panel: quicker than it came.
     static let exit = Animation.spring(duration: 0.22, bounce: 0)
+    /// A card floating over the page, the search palette: already moving in the click's first frame.
+    static let appear = Animation.easeOut(duration: 0.15)
     /// A new page, tab or filter result rising into place.
     static let page = Animation.spring(duration: 0.2, bounce: 0)
-    /// The List and Board thumb.
-    static let thumb = Animation.spring(duration: 0.22, bounce: 0)
     /// Content coming in after the old content left (the panel's next item).
     static let swap = Animation.easeOut(duration: 0.12)
     /// What leaves: quicker than what arrives.

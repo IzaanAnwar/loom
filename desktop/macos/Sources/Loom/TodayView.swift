@@ -6,8 +6,9 @@ struct TodayView: View {
     let model: TodayModel
     @State private var wide = false
 
-    /// The page width from which the asks and the work stand side by side.
-    private static let wideFrom = Metrics.column + Metrics.sideGap + Metrics.sideColumn + 44
+    /// The asks and the work side by side, and the page width from which they fit with the column's margins.
+    private static let sideBySideWidth = Metrics.column + Metrics.sideGap + Metrics.sideColumn
+    private static let wideFrom = sideBySideWidth + Metrics.pageColumnMargins
 
     var body: some View {
         PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) { page }
@@ -19,23 +20,17 @@ struct TodayView: View {
             ScrollViewReader { reader in
                 ScrollView {
                     // Wide, what agents are on and what finished stand beside the asks, all in view at once; narrower,
-                    // they follow them.
-                    if wide {
-                        HStack(alignment: .top, spacing: Metrics.sideGap) {
-                            asks(board).frame(width: Metrics.column)
-                            work(board).frame(width: Metrics.sideColumn).padding(.top, 58)
-                        }
-                        .padding(.top, 22)
-                        .padding(.bottom, 60)
-                        .padding(.horizontal, 22)
-                        .frame(maxWidth: .infinity)
-                    } else {
-                        VStack(alignment: .leading, spacing: 0) {
-                            asks(board)
-                            work(board)
-                        }
-                        .pageColumn()
+                    // or with nothing to answer, they follow the headline in one column. One tree either way, so a
+                    // width change keeps a half-typed reply and a picked answer.
+                    let sideBySide = wide && board.needsYouCount > 0
+                    let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
+                                            : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    layout {
+                        asks(board).frame(width: sideBySide ? Metrics.column : nil)
+                        work(board, narrow: sideBySide).frame(width: sideBySide ? Metrics.sideColumn : nil)
+                            .padding(.top, sideBySide ? Metrics.sideColumnTop : 0)
                     }
+                    .pageColumn(sideBySide ? Self.sideBySideWidth : Metrics.column)
                 }
                 .pageScroll()
                 .onGeometryChange(for: Bool.self) { $0.size.width >= Self.wideFrom } action: { wide = $0 }
@@ -52,29 +47,30 @@ struct TodayView: View {
                 }
             }
         } else if let error = model.error {
-            ErrorState(title: "Can’t open Loom", reason: error) { await model.refresh() }
+            ErrorState(title: "loom can’t read its data", reason: error) { await model.refresh() }
         } else {
             LoadingMark()
         }
     }
 
     private func asks(_ board: TodaySnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PageHeadline(title: headline(board), lead: lead(board))
+        let needs = Need.all(board)
+        return VStack(alignment: .leading, spacing: 0) {
+            PageHeadline(title: headline(board), lead: lead(board, needs))
             if board.owner {
-                NeedList(model: model, needs: Need.all(board))
+                NeedList(model: model, needs: needs)
             } else if let hidden = board.hidden {
                 HiddenCard(hidden: hidden)
             }
         }
     }
 
-    private func work(_ board: TodaySnapshot) -> some View {
+    private func work(_ board: TodaySnapshot, narrow: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
-                        none: "No agent is on an item right now.")
+                        none: "No agent is on an item right now.", narrow: narrow)
             ItemSection(model: model, title: "Finished today", items: board.doneToday.map(BoardItem.init),
-                        none: "Nothing has finished yet today.", finished: true)
+                        none: "Nothing has finished yet today.", finished: true, narrow: narrow)
         }
     }
 
@@ -87,8 +83,14 @@ struct TodayView: View {
         }
     }
 
-    private func lead(_ board: TodaySnapshot) -> String {
+    /// What is at stake, not how to use the page: how long the oldest has waited, and how many hold work back.
+    private func lead(_ board: TodaySnapshot, _ needs: [Need]) -> String {
         if !board.owner { return "Your asks show only in the window you open yourself." }
-        return board.needsYouCount > 0 ? "The oldest comes first. Open one, pick an answer, send it." : "Agents ask here when they are stuck."
+        guard !needs.isEmpty else { return "Agents ask here when they are stuck." }
+        var parts: [String] = []
+        if let oldest = needs.compactMap(\.at).min() { parts.append("Oldest \(age(oldest))") }
+        let gates = needs.filter { if case .ask(let ask) = $0.kind { ask.gate != nil } else { false } }.count
+        if gates > 0 { parts.append("\(gates) hold\(gates == 1 ? "s" : "") work back") }
+        return parts.isEmpty ? "The oldest comes first." : parts.joined(separator: " · ")
     }
 }

@@ -83,7 +83,7 @@ private struct NeedRow: View {
         let shape = RoundedRectangle(cornerRadius: Radius.group, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withMotion(Motion.fold) { model.openNeed = isOpen ? nil : need.id }
+                withMotion(isOpen ? Motion.shut : Motion.fold) { model.openNeed = isOpen ? nil : need.id }
             } label: {
                 HStack(spacing: 11) {
                     Avatar(name: need.from ?? "loom", size: 18)
@@ -104,7 +104,7 @@ private struct NeedRow: View {
             .accessibilityLabel("\(need.short), from \(need.from ?? "loom")")
             .accessibilityValue(isOpen ? "open" : "closed")
             .accessibilityHint(isOpen ? "Closes it" : "Opens it to answer")
-            // Closing, the content stays inside the card, so it moves with it, fades in 100 ms and folds to nothing as
+            // Closing, the content stays inside the card, so it moves with it, and fades with the card's own spring as
             // the card closes round it; it leaves the hierarchy once the card has closed.
             if isOpen || isClosing {
                 content
@@ -113,7 +113,6 @@ private struct NeedRow: View {
                     .padding(.top, 2)
                     .padding(.bottom, 14)
                     .opacity(isOpen ? 1 : 0)
-                    .animation(.easeOut(duration: 0.1), value: isOpen)
                     .frame(height: isOpen ? nil : 0, alignment: .top)
                     .transition(.reducible(.opacity))
             }
@@ -126,7 +125,7 @@ private struct NeedRow: View {
             guard !open else { return isClosing = false }
             isClosing = true
             closing = Task {
-                try? await Task.sleep(for: .milliseconds(320))
+                try? await Task.sleep(for: .milliseconds(240))
                 if !Task.isCancelled { isClosing = false }
             }
         }
@@ -144,8 +143,7 @@ private struct NeedRow: View {
         case .review(let review):
             HStack(spacing: 10) {
                 if let number = review.number { Text("#\(String(number))").foregroundStyle(Ink.tertiary) }
-                if let ci = review.ci { Text(ci == "failure" ? "Checks failed" : ci == "success" ? "Checks passed" : "Checks running")
-                    .foregroundStyle(ci == "failure" ? Ink.bad : Ink.tertiary) }
+                if let words = review.ci?.words { Text(words).foregroundStyle(review.ci == .failed ? Ink.bad : Ink.tertiary) }
                 Spacer(minLength: 8)
                 Link(destination: review.url) { Label("Open the Pull Request", systemImage: "arrow.up.right") }
                     .buttonStyle(.secondary)

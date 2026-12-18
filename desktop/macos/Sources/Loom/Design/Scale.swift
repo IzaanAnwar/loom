@@ -24,6 +24,9 @@ nonisolated enum TextStyle {
     static let footnote = Font.system(size: 11)
     /// The kind of a card above its words: "Question", "Merge".
     static let eyebrow = Font.system(size: 11, weight: .semibold)
+    /// An item's or a pull request's name, "CER-868" or "#728": a name, not code, so in the text face with even digits.
+    static let itemID = Font.system(size: 11, weight: .medium).monospacedDigit()
+    /// A branch, a tag or a file: code, in the code face.
     static let mono = Font.system(size: 11, weight: .medium, design: .monospaced)
     /// A command or a block of code.
     static let code = Font.system(size: 12, design: .monospaced)
@@ -108,6 +111,8 @@ nonisolated enum Metrics {
     static let bar: CGFloat = 52
     /// How far content fades as it meets a bar.
     static let barFade: CGFloat = 12
+    /// Where a page's bar starts its title.
+    static let barInset = 22.0
     static let sidebar = 236.0
     static let sidebarRange = 200.0...320.0
     static let panel = 372.0
@@ -119,6 +124,12 @@ nonisolated enum Metrics {
     /// The column beside a page's own at wide sizes, and the gap before it.
     static let sideColumn: CGFloat = 340
     static let sideGap: CGFloat = 40
+    /// How far a side column starts below the main one's top: level with the first line under the headline.
+    static let sideColumnTop: CGFloat = 58
+    /// What `pageColumn` adds on both sides of its width.
+    static let pageColumnMargins: CGFloat = 44
+    /// The window width below which an open panel takes the sidebar's room.
+    static let roomForSidebarAndPanel: CGFloat = 1100
     static let wideColumn: CGFloat = 1080
     /// A board column: wide enough for two lines of a name, never so wide its cards turn into bands.
     static let boardColumn: ClosedRange<CGFloat> = 240...360
@@ -135,9 +146,10 @@ nonisolated enum Metrics {
 
 extension View {
     /// Puts `header` in a bar-high strip at the top, above a scroll view that scrolls under it. An inset, not a row
-    /// above the scroll view: a scroll view reaches up under the title bar and would take the header's clicks.
+    /// above the scroll view: a scroll view reaches up under the title bar and would take the header's clicks. The
+    /// content starts below the fade too, so only what has scrolled fades, never the first line at rest.
     func pinnedHeader<Header: View>(@ViewBuilder _ header: () -> Header) -> some View {
-        safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: Metrics.bar) }
+        safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: Metrics.bar + Metrics.barFade) }
             .fadesUnderBar()
             .overlay(alignment: .top) { header().frame(height: Metrics.bar) }
     }

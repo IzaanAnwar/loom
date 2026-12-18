@@ -35,4 +35,12 @@ import Testing
         #expect(lines.map(\.words) == ["Review · 2 rounds", "QA check"])
         #expect(lines.map(\.latest.id) == ["e3", "e2"])
     }
+
+    @Test func aWebReferenceIsWhereTheLineLeadsNotWordsOnIt() throws {
+        let json = #"[{"id": "e1", "kind": "review", "ok": true, "ref": "https://github.com/o/r/pull/728", "body_md": "", "created_at": "2026-12-01T10:00:00Z"},"#
+            + #"{"id": "e2", "kind": "qa_check", "ok": true, "ref": "run 41", "body_md": "", "created_at": "2026-12-01T11:00:00Z"}]"#
+        let lines = EvidenceInfo.byKind(try decode([EvidenceInfo].self, json))
+        #expect(lines.map(\.words) == ["Review", "QA check · run 41"])
+        #expect(lines.map(\.link?.absoluteString) == ["https://github.com/o/r/pull/728", nil])
+    }
 }

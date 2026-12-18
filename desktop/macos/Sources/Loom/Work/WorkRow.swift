@@ -6,41 +6,53 @@ import SwiftUI
 struct WorkRow: View {
     let model: TodayModel
     let item: BoardItem
+    var renaming = false
     var finished = false
     /// False in a group already named for what it waits on, so each line does not say it again.
     var showsAsk = true
     /// False where every line is the same agent's.
     var showsAgent = true
-    @State private var compact = false
+    @State private var compact: Bool
+
+    init(model: TodayModel, item: BoardItem, renaming: Bool = false, finished: Bool = false, showsAsk: Bool = true,
+         showsAgent: Bool = true, narrow: Bool = false) {
+        self.model = model
+        self.item = item
+        self.renaming = renaming
+        self.finished = finished
+        self.showsAsk = showsAsk
+        self.showsAgent = showsAgent
+        _compact = State(initialValue: narrow)
+    }
 
     var body: some View {
         HStack(spacing: 11) {
             StatusMark(place: finished ? .readyToShip : item.place, stage: item.stage, ended: item.ended)
-            if model.shell.renaming == item.selection {
+            if renaming {
                 TitleField(title: item.title, font: .body) { title in
                     if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
                 }
             } else {
-                Text(item.short).foregroundStyle(Ink.label).lineLimit(1).truncationMode(.tail)
+                // A narrow line, as in Today's side column, gives its name a second line before cutting it.
+                Text(item.short).foregroundStyle(Ink.label).lineLimit(compact ? 2 : 1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ItemFact(item: item, showsAsk: showsAsk)
+            // Once finished, its PR is history: the tooltip keeps it, the line gives the room to when it finished.
+            if !finished { ItemFact(item: item, showsAsk: showsAsk) }
             if showsAgent, let health = item.health { AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16) }
-            // Below 640 pt a line keeps its mark, name and fact; the repo and the age give their room to the name.
-            if !compact {
-                if !finished {
-                    Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
-                        .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
-                        .frame(width: 96, alignment: .trailing)
-                }
-                Text(finished ? item.finishedAt.map(finishedWhen) ?? "" : item.since.map(age) ?? "")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).monospacedDigit().lineLimit(1)
-                    .frame(minWidth: 38, alignment: .trailing)
+            // Below 640 pt the repo gives its room to the name; how long, or when it finished, always shows.
+            if !compact && !finished {
+                Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
+                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    .frame(width: 96, alignment: .trailing)
             }
+            Text(finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } ?? "" : item.since.map(age) ?? "")
+                .font(TextStyle.callout).foregroundStyle(Ink.tertiary).monospacedDigit().lineLimit(1).fixedSize()
+                .frame(minWidth: 38, alignment: .trailing)
         }
         .font(TextStyle.body)
         .onGeometryChange(for: Bool.self) { $0.size.width < 640 } action: { compact = $0 }
-        .help(item.tooltip(finished: finished))
+        .help(item.tooltip)
     }
 }
 
@@ -59,44 +71,79 @@ struct ItemFact: View {
 }
 
 extension BoardItem {
-    /// The colour of a card's edge: only for what is wrong or waits on you, in any grouping. A status's own colour
-    /// lives in its column's head and its line's mark, so an edge that only repeats the column is left off.
-    var exceptionHue: Color? {
-        if ask != nil || place == .needsYou { return Ink.ask }
+    /// The colour of a card's edge: only for what is wrong or waits on you, and never what its column already says.
+    /// In the column named for what waits on you, only failed checks still mark it.
+    func exceptionHue(inAskColumn: Bool) -> Color? {
+        if !inAskColumn && (ask != nil || place == .needsYou) { return Ink.ask }
         if pr?.isFailing == true { return Ink.bad }
         return nil
     }
 
-    /// A line's or card's one tooltip: the full title, then what its marks and short words stand for.
-    func tooltip(finished: Bool) -> String {
+    /// A line's or card's one tooltip: the full title, then what its marks and short words stand for, and when it
+    /// finished or since when it has been in this step.
+    var tooltipWords: String {
         var lines = [title]
         if ask != nil { lines.append(askName ?? "It waits on your answer") }
         if let pr { lines.append(["Pull request #\(pr.number), \(pr.status.lowercased())", pr.title].compactMap { $0 }.joined(separator: ": ")) }
         if let health { lines.append(health.words) }
         if let repo { lines.append("Repo: \(repo)") }
-        if finished, let finishedAt { lines.append("Finished \(finishedAt.formatted(date: .abbreviated, time: .shortened))") }
-        if !finished, let since { lines.append("In this step since \(since.formatted(date: .abbreviated, time: .shortened))") }
+        if let finishedAt {
+            lines.append("Finished \(finishedAt.formatted(date: .abbreviated, time: .shortened))")
+        } else if let since {
+            lines.append("In this step since \(since.formatted(date: .abbreviated, time: .shortened))")
+        }
         return lines.joined(separator: "\n")
     }
 
     /// What VoiceOver reads for its line or card, in words rather than marks: the name, where it sits, what it waits
-    /// on or its PR, its repo, and how long it has been in this step ("3 days", not "3d").
-    var spoken: String {
+    /// on or its PR, its repo, who is on it where the line shows it, and when it finished or for how long it has been
+    /// in this step ("for 3 days", not "3d").
+    func spoken(finished: Bool, showsAgent: Bool, now: Date) -> String {
         var parts = [short]
         if let place { parts.append(place.title) }
         if ask != nil { parts.append(askName ?? "waits on your answer") } else if let pr { parts.append(pr.words) }
         if let repo { parts.append(repo) }
-        if let since { parts.append("in this step since \(since.formatted(.relative(presentation: .named, unitsStyle: .wide)))") }
+        if showsAgent, let health { parts.append(health.words) }
+        if finished, let finishedAt {
+            parts.append("finished \(finishedAt.formatted(date: .abbreviated, time: .shortened))")
+        } else if !finished, let since {
+            let span = Duration.seconds(max(0, now.timeIntervalSince(since)))
+            parts.append("in this step for " + span.formatted(.units(allowed: [.days, .hours, .minutes], width: .wide, maximumUnitCount: 1)))
+        }
         return parts.joined(separator: ", ")
     }
 }
 
-/// When something finished, as short as it can be said: "2:14 PM" today, "Tue" this week, "12 Dec" before.
-func finishedWhen(_ date: Date) -> String {
-    let calendar = Calendar.current
-    if calendar.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
-    if let week = calendar.dateInterval(of: .weekOfYear, for: .now), week.contains(date) { return date.formatted(.dateTime.weekday(.abbreviated)) }
-    return date.formatted(.dateTime.day().month(.abbreviated))
+/// The day a finished item sits under, and how its line says when: "Today", "Yesterday" and the weekdays of the last
+/// week head their groups, so their lines say the time; older ones sit under "Earlier" and say the date. A date ahead
+/// of the clock, as a skewed clock can give, counts as today.
+nonisolated enum FinishedDay {
+    static let earlier = "Earlier"
+
+    static func name(_ date: Date?, now: Date, calendar: Calendar) -> String {
+        guard let date else { return earlier }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? .max
+        switch days {
+        case ...0: return "Today"
+        case 1: return "Yesterday"
+        case 2..<7:
+            var format = Date.FormatStyle.dateTime.weekday(.wide)
+            format.calendar = calendar
+            format.timeZone = calendar.timeZone
+            format.locale = calendar.locale ?? .current
+            return date.formatted(format)
+        default: return earlier
+        }
+    }
+
+    static func when(_ date: Date, now: Date, calendar: Calendar) -> String {
+        var format = name(date, now: now, calendar: calendar) == earlier
+            ? Date.FormatStyle.dateTime.day().month(.abbreviated) : Date.FormatStyle.dateTime.hour().minute()
+        format.calendar = calendar
+        format.timeZone = calendar.timeZone
+        format.locale = calendar.locale ?? .current
+        return date.formatted(format)
+    }
 }
 
 /// How long ago, in one short word: "7h", "1d", "37d".
@@ -109,8 +156,8 @@ nonisolated func age(_ date: Date) -> String {
     }
 }
 
-/// Where an item sits, as a small ring: needs you, half full while it is worked on, three quarters in review, a
-/// check once ready to ship, dashed while nothing moves. Drawn in one pass, so a long list pays for it once a line.
+/// Where an item sits, as a small ring: needs you, a quarter full while it is worked on, half in review, a check
+/// once ready to ship, paused while nothing moves. Drawn in one pass, so a long list pays for it once a line.
 struct StatusMark: View {
     let place: Place?
     var stage = "planned"
@@ -135,13 +182,15 @@ struct StatusMark: View {
                 context.stroke(ring, with: .color(color), lineWidth: 1.3)
                 context.fill(pie, with: .color(color))
             }
+            // Each place in its own colour (`Place.hue`); grey for what does not move or has no place.
+            let hue = place?.hue ?? Ink.tertiary
             switch place {
-            case .needsYou?: symbol("exclamationmark.circle", Ink.ask)
-            case .workedOn?: slice(Ink.working, to: 90)
-            case .inReview?: slice(Ink.merged, to: 180)
-            case .readyToShip?: symbol("checkmark.circle", Ink.ok)
-            case .notMoving?: context.stroke(ring, with: .color(Ink.tertiary), style: StrokeStyle(lineWidth: 1.3, dash: [2.2, 2.2]))
-            case nil where ended != nil || stage == "in_prod": symbol("checkmark.circle", Ink.tertiary)
+            case .needsYou?: symbol("exclamationmark.circle", hue)
+            case .workedOn?: slice(hue, to: 90)
+            case .inReview?: slice(hue, to: 180)
+            case .readyToShip?: symbol("checkmark.circle", hue)
+            case .notMoving?: symbol("pause.circle", hue)
+            case nil where ended != nil || stage == "in_prod": symbol("checkmark.circle", hue)
             case nil: context.stroke(ring, with: .color(Ink.tertiary), lineWidth: 1.3)
             }
         }

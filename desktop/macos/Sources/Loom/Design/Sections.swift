@@ -95,11 +95,14 @@ extension Banner where Actions == EmptyView {
 /// A row in a list group: a fill under the pointer and while pressed or picked.
 struct ListRow<Content: View>: View {
     var isSelected = false
+    /// Its sides' padding: none for content that brings its own.
+    var inset: CGFloat = 10
     let action: (() -> Void)?
     @ViewBuilder var content: () -> Content
 
-    init(isSelected: Bool = false, action: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) {
+    init(isSelected: Bool = false, inset: CGFloat = 10, action: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.isSelected = isSelected
+        self.inset = inset
         self.action = action
         self.content = content
     }
@@ -107,7 +110,7 @@ struct ListRow<Content: View>: View {
     var body: some View {
         let row = HStack(spacing: 10) { content() }
             .font(TextStyle.body)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, inset)
             .frame(minHeight: 34)
             .contentShape(Rectangle())
         if let action {
