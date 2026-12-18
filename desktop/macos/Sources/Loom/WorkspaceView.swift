@@ -10,37 +10,20 @@ struct WorkspaceView: View {
     @AppStorage(SettingKey.sidebarWidth) private var sidebarWidth = 236.0
     @AppStorage(SettingKey.panelWidth) private var panelWidth = 372.0
 
+    @State private var width: CGFloat = 1280
+
     private var shell: Shell { model.shell }
     private var panelShown: Bool { model.selection != nil || model.shownPlan != nil }
+    /// In a narrow window the panel floats over the page's right edge instead of taking room from it.
+    private var panelFloats: Bool { width - (shell.sidebarShown ? sidebarWidth : 0) - panelWidth < 420 }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if shell.sidebarShown {
-                SidebarView(model: model)
-                    .frame(width: sidebarWidth)
-                    .overlay(alignment: .trailing) {
-                        Rectangle().fill(Ink.line).frame(width: 1)
-                            .overlay { ResizeHandle(width: $sidebarWidth, range: 200...320, growsRight: true) }
-                    }
-                    .transition(.move(edge: .leading))
-            }
-            page
-                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                .environment(\.barLead, BarLead(showsSidebarButton: !shell.sidebarShown,
-                                                trafficLights: shell.fullScreen ? 0 : 66,
-                                                toggleSidebar: { model.toggleSidebar() }))
-            if panelShown {
-                ItemPanelColumn(model: model)
-                    .frame(width: panelWidth)
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(Ink.line).frame(width: 1)
-                            .overlay { ResizeHandle(width: $panelWidth, range: 320...560, growsRight: false) }
-                    }
-                    .transition(.move(edge: .trailing))
-            }
+        // The window's own width, whatever the columns would like: it decides whether the panel floats.
+        GeometryReader { window in
+            columns
+                .frame(width: window.size.width, height: window.size.height)
+                .onChange(of: window.size.width, initial: true) { _, value in width = value }
         }
-        .motion(Motion.panel, value: panelShown)
-        .motion(Motion.sidebar, value: shell.sidebarShown)
         .background(Ink.window)
         .overlay { SearchPalette(model: model) }
         .overlay(alignment: .bottom) { ActionResult(model: model) }
@@ -64,6 +47,41 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: model.settingsRequests) { openSettings() }
+    }
+
+    private var columns: some View {
+        HStack(spacing: 0) {
+            if shell.sidebarShown {
+                SidebarView(model: model)
+                    .frame(width: sidebarWidth)
+                    .overlay(alignment: .trailing) {
+                        Rectangle().fill(Ink.line).frame(width: 1)
+                            .overlay { ResizeHandle(width: $sidebarWidth, range: 200...320, growsRight: true) }
+                    }
+                    .transition(.move(edge: .leading))
+            }
+            page
+                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.barLead, BarLead(showsSidebarButton: !shell.sidebarShown,
+                                                trafficLights: shell.fullScreen ? 0 : 66,
+                                                toggleSidebar: { model.toggleSidebar() }))
+            if panelShown && !panelFloats { panel }
+        }
+        .overlay(alignment: .trailing) {
+            if panelShown && panelFloats { panel.compositingGroup().shadow(color: .black.opacity(0.18), radius: 20) }
+        }
+        .motion(Motion.panel, value: panelShown)
+        .motion(Motion.sidebar, value: shell.sidebarShown)
+    }
+
+    private var panel: some View {
+        ItemPanelColumn(model: model)
+            .frame(width: panelWidth)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Ink.line).frame(width: 1)
+                    .overlay { ResizeHandle(width: $panelWidth, range: 320...560, growsRight: false) }
+            }
+            .transition(.move(edge: .trailing))
     }
 
     /// The page showing. A new one rises into place as the old one fades out.

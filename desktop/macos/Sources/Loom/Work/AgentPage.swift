@@ -40,6 +40,8 @@ struct AgentPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // An item named in a message opens in the panel beside the page.
+        .environment(\.openItem) { id in model.select(.agent(id)) }
         .keepsFresh(data, model, every: 4, key: id)
     }
 

@@ -31,7 +31,6 @@ struct ItemDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let item {
-                header(item)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         TitleLine(model: model, item: item)
@@ -50,6 +49,10 @@ struct ItemDetail: View {
                     .frame(maxWidth: isPanel ? .infinity : 760, alignment: .leading)
                 }
                 .scrollIndicators(.automatic)
+                // An inset, not a row above: a scroll view reaches up under the title bar and would take the header's
+                // clicks.
+                .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 52) }
+                .overlay(alignment: .top) { header(item) }
             } else if let failure {
                 ErrorState(title: "Can’t open this item", reason: failure) { await load() }
             } else {
@@ -174,6 +177,7 @@ struct ItemDetail: View {
         .padding(.trailing, isPanel ? 12 : 20)
         .frame(height: 52)
         .background(WindowDragArea())
+        .background(Ink.window)
     }
 
     private func copy(_ text: String) {
