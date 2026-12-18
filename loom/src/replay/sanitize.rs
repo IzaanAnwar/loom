@@ -108,9 +108,8 @@ fn sent(e: &Event, known: &Known) -> Value {
     json!({"kind": Kind::of(d.get("kind")).as_str(), "msg": msg, "subagent": subagent, "to_owner": to_owner})
 }
 
-/// Whether the owner was told, when the event records it (`owner_notice`, since 19 Dec 2026); older events say
-/// nothing, and the measure links them to a notice by time.
-/// Whether the owner was told (when the record says), and who clears it (when it says).
+/// Whether the owner was told (`owner_notice`, recorded since 19 Dec 2026; older events say nothing, and the measure
+/// links them to a notice by time), and who clears it (`fixed_by`, when the record says).
 fn unreachable(d: &Value) -> Value {
     let mut out = Map::new();
     let told = d.get("owner_told").and_then(Value::as_bool).or_else(|| d.get("owner_notice").map(Value::is_string));

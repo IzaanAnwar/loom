@@ -9,11 +9,11 @@
       "id": "M1",
       "measure": "Model calls spent polling",
       "parts": {
-        "reread": 436,
+        "reread": 434,
         "sleep": 6434,
         "watch": 277
       },
-      "seen": 7147,
+      "seen": 7145,
       "target": 7,
       "unit": "calls",
       "with_rules": null
@@ -65,7 +65,7 @@
     },
     {
       "basis": "recorded",
-      "definition": "Asks opened in the window that recorded no end, so that nobody can tell when they became late. How long they stayed open (to the first answer by anyone, their close, or the window's end) is shown as the median, p90 and longest minutes, and those still open at the window's end apart. No age makes such an ask late: on loom's log their ages fall off smoothly (median 4 minutes, p90 2.5 hours, p95 8.5 hours, 98% within a day), with nothing that sets one age apart.",
+      "definition": "Asks opened in the window that recorded no end, so that nobody can tell when they became late. How long they stayed open (to the first answer by anyone, their close, or the window's end) is shown as the median, p90 and longest minutes, and those still open at the window's end apart. No age makes such an ask late: on loom's log of 4 Nov to 17 Dec 2026 their ages fall off smoothly, with nothing that sets one age apart.",
       "goal": "zero",
       "id": "M5.age",
       "measure": "Asks that set no end",
@@ -127,7 +127,7 @@
     },
     {
       "basis": "estimate",
-      "definition": "A copy delivered within the window whose words equal those of another message id the same sender (session and subagent, or loom's service) sent the same recipient (session and subagent) before, however long before: on loom's log no gap sets resends apart (two thirds come within a minute, the longest after eight hours). Another copy of the same message id is M8's, not a resend. Words are compared by key; the log has no op id that marks a resend.",
+      "definition": "A copy delivered within the window whose words equal those of another message id the same sender (session and subagent, or loom's service) sent the same recipient (session and subagent) before, however long before: on loom's log of 4 Nov to 17 Dec 2026 no gap sets resends apart. Another copy of the same message id is M8's, not a resend. Words are compared by key; the log has no op id that marks a resend.",
       "goal": "zero",
       "id": "M8.resend",
       "measure": "The same words sent again as a new message",

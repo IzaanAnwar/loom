@@ -24,6 +24,10 @@ const RECOVERED: &str = "reach.recovered.";
 /// Resume prompts after an API error that may fail in a row before the owner must look: loom's backoff clears a
 /// passing overload, and only a person can find out why retries keep failing (the account, its sign-in).
 const RETRY_BUDGET: usize = 3;
+/// How long loom's resumes may take to clear an API error, failing or not: the budget's backoff (1, 2 and 4 minutes)
+/// and slack. A resume that never lands (a dialog took the prompt, the session never looked idle) records no
+/// failure, so only the clock hands that session to the owner.
+const RESUME_WITHIN_SECS: i64 = 10 * 60;
 /// The heartbeat is written at most this often, though the module polls every few seconds.
 const BEAT_EVERY_SECS: i64 = 30;
 
@@ -129,7 +133,7 @@ pub struct Unreachable {
 #[serde(rename_all = "snake_case")]
 pub enum FixedBy {
     /// loom resumes it while its wake module beats: after a usage limit, once the limit resets; after an API error,
-    /// with backoff, until `RETRY_BUDGET` resumes have failed in a row.
+    /// with backoff, until `RETRY_BUDGET` resumes have failed in a row or `RESUME_WITHIN_SECS` have passed.
     Loom,
     /// A person must act: type in its terminal, update the plugin, restart it, or find out why loom's resumes after
     /// an API error keep failing (only a person can check the account).
@@ -272,7 +276,8 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
         if let Some((main, err, kind)) = stalled(r, &s)? {
             let message = err.data.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string();
             let resets = if kind == "usage_limit" { resets_at(r, ctx.now)? } else { None };
-            let streak = failing_streak(r, &s.id, &main)?;
+            let (errors, first) = failing_streak(r, &s.id, &main)?;
+            let since = first.unwrap_or(err.ts);
             let why = if kind == "usage_limit" {
                 match resets {
                     Some(t) => format!("its last turn hit the usage limit, which resets at {t}"),
@@ -287,20 +292,26 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                 (true, "usage_limit") => {
                     (FixedBy::Loom, "nothing: loom sends it a resume prompt once the limit resets".to_string())
                 }
-                (true, _) => match streak.0.saturating_sub(1) {
-                    failed if failed < RETRY_BUDGET => (
-                        FixedBy::Loom,
-                        "nothing yet: loom sends it resume prompts with backoff; the owner hears if they keep failing"
-                            .to_string(),
-                    ),
-                    failed => (
-                        FixedBy::Owner,
-                        format!(
-                            "loom's resume prompts failed {failed} times in a row: check the account (`/status` in \
-                             it), then type `continue` there"
-                        ),
-                    ),
-                },
+                (true, _) => {
+                    let failed = errors.saturating_sub(1);
+                    let minutes = ctx.now.secs_since(since) / 60;
+                    if failed < RETRY_BUDGET && minutes * 60 < RESUME_WITHIN_SECS {
+                        (
+                            FixedBy::Loom,
+                            "nothing yet: loom sends it resume prompts with backoff; the owner hears if they don't \
+                             clear it"
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            FixedBy::Owner,
+                            format!(
+                                "loom's resume prompts haven't cleared it ({failed} failed in {minutes} min): check \
+                                 the account (`/status` in it), then type `continue` there"
+                            ),
+                        )
+                    }
+                }
                 (false, _) => (
                     FixedBy::Owner,
                     format!(
@@ -311,7 +322,7 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                     ),
                 ),
             };
-            out.push(row(&kind, streak.1.unwrap_or(err.ts), why, fix, resets));
+            out.push(row(&kind, since, why, fix, resets));
             continue;
         }
         match beat {

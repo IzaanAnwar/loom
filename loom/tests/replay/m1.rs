@@ -172,6 +172,16 @@ fn cases() -> Vec<Case> {
             &[("reread", 0)],
         ),
         case(
+            "a merge naming no repository, then a read naming it: the write's repository is unknown (S53)",
+            |l| {
+                l.bash(0.0, "r1", "gh pr view 12 -R o/r --json state");
+                l.bash_in(1.0, "r1", "/w/app", "gh pr merge 12 --squash");
+                l.bash(2.0, "r1", "gh pr view 12 -R o/r --json state");
+            },
+            0,
+            &[("reread", 0)],
+        ),
+        case(
             "an api write, then the same read (S47)",
             |l| {
                 l.bash(0.0, "r1", CHECKS);

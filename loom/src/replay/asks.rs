@@ -31,8 +31,8 @@ pub const M5_AGE: Measure = Measure {
     definition: "Asks opened in the window that recorded no end, so that nobody can tell when they became late. \
                  How long they stayed open (to the first answer by anyone, their close, or the window's end) is \
                  shown as the median, p90 and longest minutes, and those still open at the window's end apart. No \
-                 age makes such an ask late: on loom's log their ages fall off smoothly (median 4 minutes, p90 2.5 \
-                 hours, p95 8.5 hours, 98% within a day), with nothing that sets one age apart.",
+                 age makes such an ask late: on loom's log of 4 Nov to 17 Dec 2026 their ages fall off smoothly, \
+                 with nothing that sets one age apart.",
 };
 
 /// M6, answers an agent recorded in the owner's name.

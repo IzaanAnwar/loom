@@ -57,9 +57,9 @@ pub const M8_RESEND: Measure = Measure {
     basis: Basis::Estimate,
     definition: "A copy delivered within the window whose words equal those of another message id the same sender \
                  (session and subagent, or loom's service) sent the same recipient (session and subagent) before, \
-                 however long before: on loom's log no gap sets resends apart (two thirds come within a minute, \
-                 the longest after eight hours). Another copy of the same message id is M8's, not a resend. Words \
-                 are compared by key; the log has no op id that marks a resend.",
+                 however long before: on loom's log of 4 Nov to 17 Dec 2026 no gap sets resends apart. Another \
+                 copy of the same message id is M8's, not a resend. Words are compared by key; the log has no op id \
+                 that marks a resend.",
 };
 
 /// Whether the owner was told when a session went away.

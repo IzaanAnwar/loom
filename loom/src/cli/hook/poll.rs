@@ -98,7 +98,7 @@ impl Looks {
             return Some(Poll::Watch);
         }
         for (_, repo) in programs.iter().filter(|(p, _)| state_write(p).is_some()) {
-            self.moved(Some(repo));
+            self.moved((!repo.starts_with(DIR_REPO)).then_some(repo.as_str()));
         }
         let targets: BTreeSet<Target> = programs.iter().flat_map(|(p, repo)| state_targets(p, repo)).collect();
         let again = !targets.is_empty() && targets.iter().all(|t| self.reads.contains(t));
@@ -106,8 +106,10 @@ impl Looks {
         again.then_some(Poll::Reread)
     }
 
-    /// State of `repo` moved (`None`: a repository loom could not name): a push that changed a head, or the agent's
-    /// own `gh` write. Its state reads, and those of calls that named no repository, start over.
+    /// State of `repo` moved (`None`: a repository loom could not name, such as a write known only by its
+    /// directory, whose remote neither the log nor a replay of it can read): a push that changed a head, or the
+    /// agent's own `gh` write. Its state reads, and those of calls that named no repository, start over; with `None`,
+    /// every read does.
     pub fn moved(&mut self, repo: Option<&str>) {
         let repo = repo.map(str::to_lowercase);
         self.reads.retain(|t| match &repo {

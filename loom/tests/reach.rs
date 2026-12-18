@@ -256,6 +256,24 @@ fn an_api_error_that_clears_on_its_first_resume_tells_nobody() {
     assert_eq!(told(&mut env), 0);
 }
 
+/// Review S52: a resume that never lands records no failure; the clock hands the session to the owner, told once.
+#[test]
+fn an_api_error_no_resume_reaches_is_told_once_its_time_is_up() {
+    let mut env = Env::new("reach-unlanded");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    poll(&mut env, "s1");
+    poll(&mut env, "s2");
+    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
+    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    minutes(&mut env, 9, &mut |_| {});
+    assert_eq!(told(&mut env), 0, "loom's resumes still have time");
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Loom);
+    minutes(&mut env, 6, &mut |_| {});
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Owner);
+    assert_eq!(told(&mut env), 1, "ten minutes without a success: told once, however long it stays");
+}
+
 /// `n` API errors of `main` in a row, a minute apart, each followed by a sweep.
 fn errors_in_a_row(env: &mut Env, main: &str, n: u32) {
     for i in 0..n {
@@ -306,13 +324,16 @@ fn a_subagents_call_during_the_outage_is_not_recovery() {
     assert_eq!(told(&mut env), 0, "two resumes failed: within the budget");
     minutes(&mut env, 1, &mut |env| tool_call(env, "s1", &child.id));
     minutes(&mut env, 9, &mut |_| {});
+    assert_eq!(told(&mut env), 1, "ten minutes with no success of the main loop: the child's call isn't one");
     // The resume prompt's turn starts; a sweep runs before it fails.
     env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
     env.as_(&session("s1"), |tx, ctx| ops::room::set_presence(tx, "s1", "busy", ctx.now));
     env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
     env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded again", None));
     env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
-    assert_eq!(told(&mut env), 1, "the child's call didn't end the outage: its third resume failed");
+    assert_eq!(told(&mut env), 1, "the same outage");
+    let since = unreachable(&mut env)[0].since;
+    assert!(env.now().secs_since(since) >= 10 * 60, "dated from the first error, not from after the child's call");
 }
 
 /// A busy main loop that succeeds every minute recovers once `unreachable_after` has passed
