@@ -90,11 +90,11 @@ private struct RunRow: View {
 }
 
 extension RunRow {
-    /// What tells one helper from another on the same item: its kind, branch, when it started and how long it has
-    /// been quiet.
+    /// What tells one helper from another on the same item: its kind, branch, the minute it started and how long it
+    /// has been quiet.
     fileprivate func detail(_ work: String?) -> String {
         let quiet = run["last_seen_at"].date.map { Date().timeIntervalSince($0) }.flatMap { $0 > 120 ? "quiet \(span(minutes: Int($0 / 60)))" : nil }
-        return [run["kind"].string?.sentence, run["branch"].string, run["started_at"].date.map { "started \(span(minutes: Int(Date().timeIntervalSince($0) / 60))) ago" },
+        return [run["kind"].string?.sentence, run["branch"].string, run["started_at"].date.map { "started \(Calendar.current.isDateInToday($0) ? $0.formatted(date: .omitted, time: .shortened) : $0.formatted(.dateTime.day().month(.abbreviated).hour().minute()))" },
                 quiet, work].compactMap { $0 }.joined(separator: " · ")
     }
 }
