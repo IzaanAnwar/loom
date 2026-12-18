@@ -105,13 +105,13 @@ struct ReviewProfiles: View {
                 ForEach(repos, id: \.["repo"]) { profile in
                     let repo = profile["repo"].text
                     let lines = profile["sections"].array.reduce(0) { $0 + $1["lines"].count }
-                    FoldHead(title: profile["name"].text, count: lines, isOpen: open == repo) {
-                        withMotion(Motion.fold) { open = open == repo ? nil : repo }
+                    FoldRow(isOpen: open == repo) {
+                        FoldHead(title: profile["name"].text, count: lines, isOpen: open == repo) {
+                            withMotion(Motion.fold) { open = open == repo ? nil : repo }
+                        }
+                    } content: {
+                        detail(profile)
                     }
-                    VStack(alignment: .leading, spacing: 0) {
-                        if open == repo { detail(profile).transition(.opacity) }
-                    }
-                    .clipped()
                 }
             }
         }

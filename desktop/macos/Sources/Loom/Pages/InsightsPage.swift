@@ -372,22 +372,19 @@ private struct InsightsPullRequests: View {
                 }
                 ForEach(people, id: \.person["id"]) { person, merged in
                     let id = person["id"].text
-                    FoldHead(title: person["name"].text + (person["self"].bool ? " (you)" : ""), count: merged.count, isOpen: open == id) {
-                        withMotion(Motion.fold) { open = open == id ? nil : id }
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        if open == id {
-                            ForEach(merged, id: \.["url"]) { pr in
-                                ReportRow(title: pr["title"].text, detail: "\(pr["repo"].text)#\(pr["number"].text)",
-                                          action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } }) {
-                                    Ago(value: pr["merged_at"])
-                                }
-                                .padding(.leading, 22)
+                    FoldRow(isOpen: open == id) {
+                        FoldHead(title: person["name"].text + (person["self"].bool ? " (you)" : ""), count: merged.count, isOpen: open == id) {
+                            withMotion(Motion.fold) { open = open == id ? nil : id }
+                        }
+                    } content: {
+                        ForEach(merged, id: \.["url"]) { pr in
+                            ReportRow(title: pr["title"].text, detail: "\(pr["repo"].text)#\(pr["number"].text)",
+                                      action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } }) {
+                                Ago(value: pr["merged_at"])
                             }
-                            .transition(.opacity)
+                            .padding(.leading, 22)
                         }
                     }
-                    .clipped()
                 }
             }
         }
