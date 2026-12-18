@@ -1,89 +1,49 @@
 import SwiftUI
 
-/// Long text folded to its first paragraph, at most `lines` lines tall with the last line fading out, then "Show
-/// More". Opening it runs in two steps: the next stretch unfolds with motion, then the rest of a very long text is laid
-/// out without any, so a 15,000-character ask costs no more than a short one and the motion never waits for it.
+/// Long text folded to its first `lines` lines, the last one fading out, then "Show More". The text is one view, laid
+/// out once at its full height (a long one lazily, a screenful at a time); folding only clips it. Opening animates the
+/// clip alone, so the reveal never lays the text out again, and a long text's parse has finished long before the click.
 struct ClampedText: View {
     let text: String
     var lines: Int = 4
-    private enum Depth { case folded, opening, all }
-    @State private var depth = Depth.folded
-    @State private var truncated = false
-    @State private var unfolding: Task<Void, Never>?
+    @State private var isOpen = false
+    @State private var fullHeight: CGFloat = 0
+    @State private var lineHeight: CGFloat = 0
 
     init(_ text: String, lines: Int = 4) {
         self.text = text
         self.lines = lines
     }
 
-    private var paragraphs: [String] { text.components(separatedBy: "\n\n").map(\.trimmed).filter { !$0.isEmpty } }
-    private var first: String { paragraphs.first ?? text }
-    /// Enough of the text to fill a screen, cut at a line's end.
-    private var opening: String {
-        guard text.count > 900 else { return text }
-        let cut = text.prefix(900)
-        return String(cut.range(of: "\n", options: .backwards).map { cut[..<$0.lowerBound] } ?? cut)
-    }
-    private var isLong: Bool { paragraphs.count > 1 || truncated }
+    private var foldedHeight: CGFloat { lineHeight * CGFloat(lines) }
+    /// Folded only when it hides more than two lines: a click to see one more line saves no room.
+    private var isLong: Bool { lineHeight > 0 && fullHeight > foldedHeight + 2 * lineHeight }
+    private var isFolded: Bool { isLong && !isOpen }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // The text has its own clip: what opens is revealed by the growing frame, and the link stays under it.
-            VStack(alignment: .leading, spacing: 0) { shownText }
-                .clipped()
-            if isLong {
-                Button(depth == .folded ? "Show More" : "Show Less", action: toggle)
-                    .buttonStyle(.quietLink)
-                    .font(.system(size: 12, weight: .medium))
-                    .contentTransition(.identity)
-                    .accessibilityHint(depth == .folded ? "Shows the whole text" : "Shows the first lines only")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var shownText: some View {
-        switch depth {
-        case .folded:
-            Text(Self.inline(first))
-                .lineLimit(lines)
+            MarkdownText(text)
                 .fixedSize(horizontal: false, vertical: true)
-                .background {
-                    // The paragraph unclamped, measured against the clamped one: is anything hidden?
-                    Text(Self.inline(first)).fixedSize(horizontal: false, vertical: true).hidden()
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full in truncated = full > lineHeight * CGFloat(lines) + 2 }
-                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                .frame(height: isFolded ? foldedHeight : nil, alignment: .top)
                 .mask {
                     VStack(spacing: 0) {
                         Rectangle()
-                        if isLong { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 18) }
+                        if isFolded { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: lineHeight) }
                     }
                 }
-                .textSelection(.enabled)
-        case .opening: MarkdownText(opening).transition(.reducible(.opacity))
-        case .all: MarkdownText(text)
+                .background {
+                    // One line in the font the text is shown in: the fold is a whole number of them.
+                    Text(verbatim: "X").lineLimit(1).hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineHeight = $0 }
+                }
+            if isLong {
+                Button(isOpen ? "Show Less" : "Show More") { withMotion(Motion.fold) { isOpen.toggle() } }
+                    .buttonStyle(.quietLink)
+                    .font(.system(size: 12, weight: .medium))
+                    .contentTransition(.identity)
+                    .accessibilityHint(isOpen ? "Shows the first lines only" : "Shows the whole text")
+            }
         }
-    }
-
-    private var lineHeight: CGFloat { 16 }
-
-    private func toggle() {
-        unfolding?.cancel()
-        guard depth == .folded else {
-            withMotion(Motion.fold) { depth = .folded }
-            return
-        }
-        withMotion(Motion.fold) { depth = .opening }
-        guard opening.count < text.count else { return }
-        unfolding = Task {
-            try? await Task.sleep(for: .milliseconds(320))
-            guard !Task.isCancelled else { return }
-            depth = .all
-        }
-    }
-
-    /// A paragraph's inline markdown (bold, code, links) as styled text.
-    static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     }
 }
