@@ -1,5 +1,5 @@
-//! Skills worth shipping in the loom plugin for every loom user: used often, rarely corrected after, and not loom's
-//! own already. For each: who wrote it and its licence, what in it is this machine's or this owner's (paths, names,
+//! Skills worth shipping in the loom plugin for every loom user: used often, not looking harmful, and not loom's own
+//! already. For each: who wrote it and its licence, what in it is this machine's or this owner's (paths, names,
 //! accounts, item ids) and must become a setting, and the programs it needs.
 
 use std::collections::BTreeSet;
@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::installed::Skill;
+use super::stats::{Effects, Usage};
 
 /// Sessions a skill must have come into, and invocations in all, to be worth offering to others.
 const MIN_SESSIONS: usize = 3;
@@ -48,46 +49,38 @@ pub struct Candidate {
     pub skill: String,
     pub uses: usize,
     pub sessions: usize,
-    pub corrected_rate: f64,
+    /// Mistakes recorded with it loaded, per session it was in.
+    pub mistakes_per_session: f64,
     pub author: String,
     pub license: String,
-    /// Its licence lets loom ship it (credited in THIRD_PARTY_NOTICES.md). False also when no licence was found:
-    /// then the owner confirms who wrote it first.
+    /// Its licence lets loom ship it (`licence::of`; credited in THIRD_PARTY_NOTICES.md). False also when no licence
+    /// was found: then the owner confirms who wrote it first.
     pub licence_allows: bool,
     /// What must become a setting first.
     pub private: Vec<String>,
     pub needs: Vec<String>,
 }
 
-pub struct Usage {
-    pub uses: usize,
-    pub sessions: usize,
-    pub corrected_rate: f64,
-    pub harmful: bool,
-}
-
 /// `shipped`: the short names of the loom plugin's skills; a skill by one of those names ships already.
 pub fn candidate(
     skill: &Skill,
     u: &Usage,
-    baseline_rate: f64,
+    e: &Effects,
     private_words: &[String],
     shipped: &BTreeSet<String>,
 ) -> Option<Candidate> {
     let busy = u.sessions >= MIN_SESSIONS && u.uses >= MIN_USES;
-    let helps = !u.harmful && u.corrected_rate <= baseline_rate.max(0.0) * 1.5 + f64::EPSILON;
-    if !busy || !helps || skill.plugin.as_deref() == Some(LOOM_PLUGIN) || shipped.contains(&skill.name) {
+    if !busy || e.looks_harmful || skill.plugin.as_deref() == Some(LOOM_PLUGIN) || shipped.contains(&skill.name) {
         return None;
     }
-    let license = skill.license.clone().unwrap_or_else(|| "none found".into());
     Some(Candidate {
         skill: skill.id.clone(),
         uses: u.uses,
         sessions: u.sessions,
-        corrected_rate: u.corrected_rate,
-        licence_allows: permissive(&license),
+        mistakes_per_session: e.mistakes_per_session,
+        licence_allows: skill.licence.allows,
         author: skill.author.clone().unwrap_or_else(|| "unknown (no author in its frontmatter)".into()),
-        license,
+        license: skill.licence.name.clone(),
         private: private_marks(&skill.text, private_words),
         needs: programs(&skill_texts(skill)),
     })
@@ -105,40 +98,6 @@ fn skill_texts(skill: &Skill) -> String {
         }
     }
     all
-}
-
-/// Licences that let loom ship a skill with its notice, as an SPDX id or a licence file's first line, compared whole
-/// (case and a trailing full stop aside). Anything else, a compound (`MIT OR …`) or custom terms included, is for a
-/// person to read.
-const PERMISSIVE: &[&str] = &[
-    "mit",
-    "mit license",
-    "the mit license",
-    "the mit license (mit)",
-    "apache-2.0",
-    "apache license",
-    "apache license 2.0",
-    "apache license, version 2.0",
-    "bsd-2-clause",
-    "bsd-3-clause",
-    "bsd 2-clause license",
-    "bsd 3-clause license",
-    "0bsd",
-    "isc",
-    "isc license",
-    "mpl-2.0",
-    "mozilla public license version 2.0",
-    "mozilla public license, version 2.0",
-    "unlicense",
-    "the unlicense",
-    "cc0-1.0",
-    "cc-by-4.0",
-    "zlib",
-];
-
-fn permissive(license: &str) -> bool {
-    let l = license.trim().trim_end_matches('.').to_ascii_lowercase();
-    PERMISSIVE.contains(&l.as_str())
 }
 
 /// Each kind of private value in `text`, once, with where it first shows. A config word written with a capital
@@ -220,16 +179,6 @@ fn text_spans(line: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn only_known_licences_allow_shipping() {
-        for ok in ["MIT", "MIT License", "Apache-2.0", "Apache License", "BSD-3-Clause", "ISC."] {
-            assert!(super::permissive(ok), "{ok}");
-        }
-        for no in ["Redistribution is not permitted", "MIT OR GPL-3.0", "Proprietary", "present", "submit a PR"] {
-            assert!(!super::permissive(no), "{no}");
-        }
-    }
-
     use super::{private_marks, programs};
 
     #[test]

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::asks::asked;
+use super::asks::asks_in;
 use super::installed::Skill;
 
 /// Words too common in skill descriptions to say what one is for.
@@ -93,15 +93,18 @@ pub fn reachable(skills: &[Skill], prompts: &[&str]) -> Vec<usize> {
     let distinct: Vec<BTreeSet<&str>> =
         words.iter().map(|w| w.iter().map(String::as_str).filter(|t| seen_in[t] <= DISTINCT_MAX).collect()).collect();
     let prompt_terms: Vec<BTreeSet<String>> = prompts.iter().map(|p| terms(p)).collect();
+    let names: BTreeSet<String> = skills.iter().map(|s| s.name.clone()).collect();
+    let asked: Vec<BTreeSet<String>> =
+        prompts.iter().map(|p| asks_in(p, &names).into_iter().map(|a| a.name).collect()).collect();
     skills
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            prompts
+            prompt_terms
                 .iter()
-                .zip(&prompt_terms)
-                .filter(|(p, pt)| {
-                    asked(p, &s.name).is_some()
+                .zip(&asked)
+                .filter(|(pt, named)| {
+                    named.contains(&s.name)
                         || distinct[i].iter().filter(|t| pt.contains(**t)).count() >= MIN_PROMPT_HITS
                 })
                 .count()

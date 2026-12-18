@@ -1,26 +1,22 @@
-//! Per skill: how often it came in and where, and what followed it against the turns it was not in. What follows a
-//! skill is correlation, not cause; the cases are listed so a person can judge them.
+//! Per skill: how often it came in and where, and the mistakes loom recorded while it was loaded against the
+//! mistakes of the sessions it was not in. A mistake's record says which skills were loaded when it happened, so this
+//! reads facts, not a guess from the owner's wording; still correlation, not cause, and the cases are listed for a
+//! person to judge.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
 use super::catalog::{Catalog, Target};
-use super::history::{Sessions, words};
+use super::history::Sessions;
 use super::record::MistakeFact;
 use super::turns::{Turn, resolved};
 use crate::clock::Ts;
 
-/// Turns a skill must have been in, and corrections after it, before its rate is read as a signal.
-const MIN_TURNS: usize = 3;
-const MIN_CORRECTED: usize = 2;
+/// Mistakes with the skill loaded, and sessions without it to compare with, before its rate is read as a signal.
 const MIN_MISTAKES: usize = 3;
-/// Judged turns without the skill, in the sessions it came in, needed to compare against: without them there is no
-/// "more than usual".
-const MIN_COMPARED_TURNS: usize = 4;
-/// Sessions it did not come in, needed to compare its mistakes against.
 const MIN_COMPARED_SESSIONS: usize = 3;
-/// How many times the turns without the skill its rate must reach to look harmful.
+/// How many times the other sessions' rate its own must reach to look harmful.
 const HARM_FACTOR: f64 = 2.0;
 const SHOWN_CASES: usize = 8;
 const SHOWN_PROJECTS: usize = 5;
@@ -39,54 +35,51 @@ pub struct Usage {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Effects {
-    pub turns: usize,
-    /// Its turns the owner wrote a next prompt after, which can be read as corrected or not.
-    pub judged: usize,
-    pub corrected: usize,
-    pub corrected_rate: f64,
-    /// The judged turns without it in the sessions it came in, and how often the next prompt corrected those.
-    pub compared_turns: usize,
-    pub compared_rate: f64,
-    /// Work thrown away after it came in, in the same turn.
-    pub reverted: usize,
-    pub median_calls: usize,
+    /// Sessions it was in: it came in, or a mistake's record says it was loaded.
+    pub sessions_with: usize,
+    /// Mistakes recorded with it loaded, and per session it was in.
     pub mistakes: usize,
     pub mistakes_per_session: f64,
-    /// Mistakes per session in the sessions it did not come in.
+    /// The sessions read that it was not in, their mistakes, and per session.
+    pub sessions_without: usize,
+    pub mistakes_without: usize,
     pub mistakes_per_other_session: f64,
     pub looks_harmful: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cases: Vec<Case>,
 }
 
-/// What followed a skill once: the owner's correcting prompt, a recorded mistake, or work thrown away.
+/// A mistake recorded with the skill loaded.
 #[derive(Clone, Debug, Serialize)]
 pub struct Case {
     pub at: Ts,
     pub project: String,
-    pub what: &'static str,
-    pub detail: String,
+    pub mistake: String,
+    pub kind: String,
 }
 
-/// The same measures over every turn and session, for comparison.
+/// Mistakes per session over every session read.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Baseline {
-    pub turns: usize,
-    pub corrected_rate: f64,
-    pub revert_rate: f64,
-    pub median_calls: usize,
+    pub sessions: usize,
+    pub mistakes: usize,
     pub mistakes_per_session: f64,
 }
 
-pub fn usage(cat: &Catalog, sessions: &Sessions) -> (Vec<Usage>, BTreeMap<String, Usage>) {
+/// Each installed skill's usage and the sessions it came in, and the usage of each skill not installed now.
+pub fn usage(cat: &Catalog, sessions: &Sessions) -> (Vec<Usage>, Vec<BTreeSet<String>>, BTreeMap<String, Usage>) {
     let mut per: Vec<Usage> = vec![Usage::default(); cat.skills.len()];
+    let mut seen: Vec<BTreeSet<String>> = vec![BTreeSet::new(); cat.skills.len()];
     let mut gone: BTreeMap<String, Usage> = BTreeMap::new();
     let mut projects: BTreeMap<Target, BTreeMap<String, usize>> = BTreeMap::new();
     for s in sessions.values() {
         let mut here = BTreeSet::new();
         for (at, t) in resolved(cat, s) {
             let u = match &t {
-                Target::Installed(i) => &mut per[*i],
+                Target::Installed(i) => {
+                    seen[*i].insert(s.id.clone());
+                    &mut per[*i]
+                }
                 Target::Gone(n) => gone.entry(n.clone()).or_default(),
             };
             u.uses += 1;
@@ -107,106 +100,70 @@ pub fn usage(cat: &Catalog, sessions: &Sessions) -> (Vec<Usage>, BTreeMap<String
             Target::Gone(n) => gone.entry(n).or_default().projects = v,
         }
     }
-    (per, gone)
-}
-
-fn median(mut v: Vec<usize>) -> usize {
-    v.sort_unstable();
-    v.get(v.len() / 2).copied().unwrap_or(0)
+    (per, seen, gone)
 }
 
 fn rate(n: usize, of: usize) -> f64 {
     if of == 0 { 0.0 } else { (n as f64 / of as f64 * 1000.0).round() / 1000.0 }
 }
 
-pub fn baseline(turns: &[Turn], mistakes: &[MistakeFact], sessions: usize) -> Baseline {
-    let judged: Vec<&Turn> = turns.iter().filter(|t| t.next.is_some()).collect();
+pub fn baseline(sessions: &Sessions, mistakes: &[MistakeFact]) -> Baseline {
     Baseline {
-        turns: turns.len(),
-        corrected_rate: rate(judged.iter().filter(|t| t.corrected).count(), judged.len()),
-        revert_rate: rate(
-            turns.iter().filter(|t| t.measured && t.reverted_after(None)).count(),
-            turns.iter().filter(|t| t.measured).count(),
-        ),
-        median_calls: median(turns.iter().filter(|t| t.measured).map(|t| t.calls_after(None)).collect()),
-        mistakes_per_session: rate(mistakes.len(), sessions),
+        sessions: sessions.len(),
+        mistakes: mistakes.len(),
+        mistakes_per_session: rate(mistakes.len(), sessions.len()),
     }
 }
 
-/// What followed skill `i`, against the turns without it in the same sessions and the sessions it was not in. A
-/// skill looks harmful only against a comparison big enough to read: its turns corrected at least `HARM_FACTOR`
-/// times as often, or its sessions holding that many times the mistakes.
+/// Skill `i`'s mistakes against the sessions it was not in. `came_in`: the sessions it came into. It looks harmful
+/// only against a comparison big enough to read: at least `MIN_MISTAKES` with it loaded, `MIN_COMPARED_SESSIONS`
+/// sessions without it, and `HARM_FACTOR` times their rate.
 pub fn effects(
     cat: &Catalog,
     i: usize,
-    turns: &[Turn],
+    came_in: &BTreeSet<String>,
+    sessions: &Sessions,
     mistakes: &[MistakeFact],
-    sessions_with: usize,
-    sessions_all: usize,
 ) -> Effects {
-    let target = Target::Installed(i);
-    let with: Vec<&Turn> = turns.iter().filter(|t| t.has(&target)).collect();
-    let its_sessions: BTreeSet<&str> = with.iter().map(|t| t.session.as_str()).collect();
-    let compared: Vec<&Turn> =
-        turns.iter().filter(|t| !t.has(&target) && its_sessions.contains(t.session.as_str())).collect();
-    let judged = |v: &[&Turn]| v.iter().filter(|t| t.next.is_some()).count();
-    let corrected: Vec<&&Turn> = with.iter().filter(|t| t.corrected).collect();
-    let (judged_with, judged_compared) = (judged(&with), judged(&compared));
-    let rate_with = rate(corrected.len(), judged_with);
-    let rate_compared = rate(compared.iter().filter(|t| t.corrected).count(), judged_compared);
     let skill = &cat.skills[i];
-    let loaded =
-        |m: &&MistakeFact| m.skills.iter().any(|n| *n == skill.id || cat.by_skill_name(n) == Some(target.clone()));
-    let theirs: Vec<&MistakeFact> = mistakes.iter().filter(loaded).collect();
-    let sessions_without = sessions_all.saturating_sub(sessions_with);
-    let per_session = rate(theirs.len(), sessions_with);
-    let others = rate(mistakes.len() - theirs.len(), sessions_without);
-    let harmful_corrections = with.len() >= MIN_TURNS
-        && corrected.len() >= MIN_CORRECTED
-        && judged_compared >= MIN_COMPARED_TURNS
-        && rate_with > rate_compared
-        && rate_with >= HARM_FACTOR * rate_compared;
-    let harmful_mistakes = theirs.len() >= MIN_MISTAKES
-        && sessions_without >= MIN_COMPARED_SESSIONS
-        && per_session > others
-        && per_session >= HARM_FACTOR * others;
-    let looks_harmful = harmful_corrections || harmful_mistakes;
-    let reverted: Vec<&&Turn> = with.iter().filter(|t| t.reverted_after(Some(&target))).collect();
+    let target = Target::Installed(i);
+    let loaded = |m: &MistakeFact| {
+        m.skills
+            .iter()
+            .any(|n| *n == skill.id || cat.by_skill_name(n, sessions.get(&m.session)) == Some(target.clone()))
+    };
+    let mut with: BTreeSet<&str> = came_in.iter().map(String::as_str).collect();
+    with.extend(mistakes.iter().filter(|m| loaded(m)).map(|m| m.session.as_str()));
+    let theirs: Vec<&MistakeFact> = mistakes.iter().filter(|m| loaded(m)).collect();
+    let without = sessions.keys().filter(|s| !with.contains(s.as_str())).count();
+    let others = mistakes.iter().filter(|m| !with.contains(m.session.as_str())).count();
+    let per_session = rate(theirs.len(), with.len());
+    let per_other = rate(others, without);
+    let looks_harmful = theirs.len() >= MIN_MISTAKES
+        && without >= MIN_COMPARED_SESSIONS
+        && per_session > per_other
+        && per_session >= HARM_FACTOR * per_other;
     let mut cases: Vec<Case> = Vec::new();
     if looks_harmful {
-        cases.extend(corrected.iter().map(|t| Case {
-            at: t.at,
-            project: t.project.clone(),
-            what: "correction",
-            detail: format!("his next prompt corrected it ({} words)", words(t.next.as_deref().unwrap_or(""))),
-        }));
-        cases.extend(reverted.iter().map(|t| Case {
-            at: t.at,
-            project: t.project.clone(),
-            what: "work thrown away",
-            detail: "a git revert, reset --hard, checkout -- or restore after it came in, in the same turn".into(),
-        }));
-        cases.extend(theirs.iter().map(|m| Case {
-            at: m.at,
-            project: String::new(),
-            what: "mistake",
-            detail: format!("{} ({})", m.id, m.kind),
-        }));
+        cases = theirs
+            .iter()
+            .map(|m| Case {
+                at: m.at,
+                project: sessions.get(&m.session).map(|s| s.project()).unwrap_or_default(),
+                mistake: m.id.clone(),
+                kind: m.kind.clone(),
+            })
+            .collect();
         cases.sort_by_key(|c| std::cmp::Reverse(c.at));
         cases.truncate(SHOWN_CASES);
     }
     Effects {
-        turns: with.len(),
-        judged: judged_with,
-        corrected: corrected.len(),
-        corrected_rate: rate_with,
-        compared_turns: judged_compared,
-        compared_rate: rate_compared,
-        reverted: reverted.len(),
-        median_calls: median(with.iter().filter(|t| t.measured).map(|t| t.calls_after(Some(&target))).collect()),
+        sessions_with: with.len(),
         mistakes: theirs.len(),
         mistakes_per_session: per_session,
-        mistakes_per_other_session: others,
+        sessions_without: without,
+        mistakes_without: others,
+        mistakes_per_other_session: per_other,
         looks_harmful,
         cases,
     }
@@ -217,7 +174,7 @@ pub fn together(turns: &[Turn]) -> BTreeMap<(usize, usize), usize> {
     let mut out = BTreeMap::new();
     for t in turns {
         let ids: Vec<usize> =
-            t.skills.keys().filter_map(|x| if let Target::Installed(i) = x { Some(*i) } else { None }).collect();
+            t.skills.iter().filter_map(|x| if let Target::Installed(i) = x { Some(*i) } else { None }).collect();
         for (n, a) in ids.iter().enumerate() {
             for b in &ids[n + 1..] {
                 *out.entry(((*a).min(*b), (*a).max(*b))).or_default() += 1;
@@ -229,58 +186,47 @@ pub fn together(turns: &[Turn]) -> BTreeMap<(usize, usize), usize> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     use super::effects;
-    use crate::clock::Ts;
-    use crate::skills::catalog::{Catalog, Target};
-    use crate::skills::turns::Turn;
+    use crate::skills::catalog::{Catalog, History};
+    use crate::skills::history::{Log, Session, Sessions};
+    use crate::skills::record::MistakeFact;
     use crate::skills::turns::tests::skill;
 
-    fn ts(s: &str) -> Ts {
-        format!("2026-11-01T{s}Z").parse().unwrap()
+    fn sessions(n: usize) -> Sessions {
+        (0..n)
+            .map(|i| (format!("s{i}"), Session::new(&format!("s{i}"), Log::Claude, Path::new("/h/.claude"))))
+            .collect()
     }
 
-    fn turn(session: &str, at: &str, with: Option<&str>, corrected: bool, reverts: &[&str]) -> Turn {
-        Turn {
+    fn mistake(session: &str, loaded: &[&str]) -> MistakeFact {
+        MistakeFact {
+            id: format!("M-{session}"),
+            at: "2026-11-01T09:00:00Z".parse().unwrap(),
+            kind: "tool_error".into(),
             session: session.into(),
-            project: "p".into(),
-            at: ts(at),
-            skills: with.map(|w| BTreeMap::from([(Target::Installed(0), ts(w))])).unwrap_or_default(),
-            calls: Vec::new(),
-            reverts: reverts.iter().map(|r| ts(r)).collect(),
-            measured: true,
-            next: Some("next".into()),
-            corrected,
+            skills: loaded.iter().map(|s| s.to_string()).collect(),
         }
     }
 
     #[test]
-    fn no_comparison_no_harm() {
-        let skills = [skill("demo", None)];
-        let cat = Catalog::new(&skills, Path::new("/h"), &[]);
-        let three = [
-            turn("s", "09:00:00", Some("09:00:10"), true, &[]),
-            turn("s", "09:10:00", Some("09:10:10"), true, &[]),
-            turn("s", "09:20:00", Some("09:20:10"), false, &[]),
-        ];
-        let e = effects(&cat, 0, &three, &[], 1, 1);
-        assert!(!e.looks_harmful, "two of three corrected, and no other turn to compare with");
-        assert_eq!(e.compared_turns, 0);
-        let mut more = three.to_vec();
-        more.extend((0..4).map(|n| turn("s", &format!("10:0{n}:00"), None, false, &[])));
-        let e = effects(&cat, 0, &more, &[], 1, 1);
-        assert!(e.looks_harmful && e.compared_turns == 4, "against four uncorrected turns of the same session");
-    }
-
-    #[test]
-    fn work_thrown_away_before_the_skill_came_in_is_not_its() {
-        let skills = [skill("demo", None)];
-        let cat = Catalog::new(&skills, Path::new("/h"), &[]);
-        let before = [turn("s", "09:00:00", Some("09:05:00"), false, &["09:01:00"])];
-        assert_eq!(effects(&cat, 0, &before, &[], 1, 1).reverted, 0);
-        let after = [turn("s", "09:00:00", Some("09:05:00"), false, &["09:06:00"])];
-        assert_eq!(effects(&cat, 0, &after, &[], 1, 1).reverted, 1);
+    fn a_skill_is_compared_only_with_the_sessions_it_was_not_in() {
+        let skills = [skill("demo", None, "/h/.claude")];
+        let cat = Catalog::new(&skills, Path::new("/h"), &History::default());
+        let all = sessions(6);
+        let came_in = BTreeSet::from(["s0".to_string(), "s1".to_string()]);
+        let mut m = vec![mistake("s0", &["demo"]), mistake("s1", &["demo"]), mistake("s1", &["demo"])];
+        // Its own sessions' mistakes without it loaded count for neither side.
+        m.push(mistake("s0", &[]));
+        let e = effects(&cat, 0, &came_in, &all, &m);
+        assert_eq!((e.sessions_with, e.mistakes, e.sessions_without, e.mistakes_without), (2, 3, 4, 0));
+        assert!(e.looks_harmful && e.cases.len() == 3);
+        m.extend((2..6).map(|i| mistake(&format!("s{i}"), &[])));
+        m.extend((2..6).map(|i| mistake(&format!("s{i}"), &[])));
+        let e = effects(&cat, 0, &came_in, &all, &m);
+        assert_eq!((e.mistakes_without, e.mistakes_per_other_session), (8, 2.0));
+        assert!(!e.looks_harmful, "1.5 a session with it against 2 without");
     }
 }

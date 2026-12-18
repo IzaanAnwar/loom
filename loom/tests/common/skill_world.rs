@@ -24,6 +24,9 @@ const GAMMA: &str =
 const DELTA: &str = "Tune spring animation timing, easing curves and transitions so interface motion feels responsive.";
 const QUIET: &str = "Convert legacy mainframe COBOL copybooks into protobuf schemas.";
 const EPSILON: &str = "Summarize release notes from merged pull requests.";
+const OMEGA: &str = "---\nname: omega-old\ndescription: Draft weekly status digests from merged work.\n---\n\nSteps.\n";
+const RENAMED: &str =
+    "---\nname: renamed-tool\ndescription: Rename symbols across a repository safely.\n---\n\nSteps.\n";
 const EPSILON_BODY: &str = "Run `codex exec --json` for a draft.\n```bash\ngh pr list --state merged\n```\nKeep notes in /Users/ada/notes.md and ask ada@acme.test.\n";
 
 fn write(path: &Path, text: &str) {
@@ -63,6 +66,11 @@ pub fn invoke(at: &str, skill: &str) -> Value {
 pub fn invoke_failed(at: &str, skill: &str) -> Value {
     let call = tool(at, "Skill", json!({"skill": skill}));
     json!([call.clone(), result(at, &call, true)])
+}
+
+/// The tool-use id `invoke` gives the Skill call at `at`.
+pub fn call_id(at: &str) -> String {
+    format!("toolu-{at}-Skill")
 }
 
 /// One JSON line per row; a row that is an array is several lines.
@@ -108,6 +116,18 @@ impl World {
         self.home.parent().unwrap().join("outside")
     }
 
+    /// Where `omega-old` sits since an archive moved it, and where it was before.
+    pub fn omega_old(&self) -> (PathBuf, PathBuf) {
+        let account = self.claude_dir();
+        (account.join("skills/omega-old"), account.join("skills-archive/omega-old/skills/omega-old"))
+    }
+
+    /// The folder a skill named `renamed-tool` was in until an archive moved it; it was installed again since.
+    pub fn renamed_folder(&self) -> (PathBuf, PathBuf) {
+        let account = self.claude_dir();
+        (account.join("skills/rt-folder"), account.join("skills-archive/rt-folder/skills/rt-folder"))
+    }
+
     fn skills(&self) {
         let user = self.claude_dir().join("skills");
         skill(&user, "alpha-review", ALPHA, "Steps.\n");
@@ -128,6 +148,10 @@ impl World {
             "Seed the local fixtures database.",
             "x\n",
         );
+        // Archived through loom (the test records the moves): omega-old, and renamed-tool, installed again elsewhere.
+        write(&self.omega_old().1.join("SKILL.md"), OMEGA);
+        write(&self.renamed_folder().1.join("SKILL.md"), RENAMED);
+        write(&user.join("renamed-tool-v2/SKILL.md"), RENAMED);
         // Skills where no configured folder is: a log naming the folder must not make the audit read them.
         skill(&self.outside().join(".claude/skills"), "leak", "Never to be read.", "x\n");
         // A second Claude account with its own copy of one skill, and no transcripts.
@@ -146,7 +170,6 @@ impl World {
                 invoke("2026-11-02T09:05:10Z", "beta-polish"),
                 prompt("2026-11-02T09:10:00Z", &p, "no, that's wrong, the spacing is worse"),
                 invoke("2026-11-02T09:10:10Z", "beta-polish"),
-                tool("2026-11-02T09:14:00Z", "Bash", json!({"command": "git reset --hard HEAD~1"})),
                 prompt("2026-11-02T09:15:00Z", &p, "stop, you broke the header"),
                 prompt("2026-11-02T09:20:00Z", &p, "ok thanks"),
             ],
@@ -177,7 +200,7 @@ impl World {
         lines(
             &dir.join("sess-f.jsonl"),
             &[
-                prompt("2026-11-07T09:00:00Z", &p, "use gamma-motion for the sheet"),
+                prompt("2026-11-07T09:00:00Z", &p, "use the gamma-motion skill for the sheet"),
                 invoke("2026-11-07T09:00:10Z", "gamma-motion"),
                 prompt("2026-11-07T09:05:00Z", &p, "looks good"),
             ],
@@ -211,6 +234,17 @@ impl World {
         );
     }
 
+    /// A transcript folder that is a link to somewhere else: never read.
+    pub fn linked_transcripts(&self) {
+        let elsewhere = self.outside().join("transcripts");
+        lines(
+            &elsewhere.join("sess-link.jsonl"),
+            &[prompt("2026-11-07T12:00:00Z", &self.project(), "go"), invoke("2026-11-07T12:00:10Z", "quiet-tool")],
+        );
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, self.claude_dir().join("projects/-linked")).unwrap();
+    }
+
     fn codex_sessions(&self) {
         let p = self.project();
         let meta = |id: &str, source: &str| {
@@ -226,10 +260,12 @@ impl World {
                    "payload": {"type": "function_call", "name": "exec_command", "call_id": id,
                                "arguments": json!({"cmd": cmd}).to_string()}})
         };
-        let output = |at: &str, id: &str| {
+        let output = |at: &str, id: &str, printed: &str| {
             json!({"type": "response_item", "timestamp": at,
-                   "payload": {"type": "function_call_output", "call_id": id, "output": "Exit code: 0\nOutput:\n"}})
+                   "payload": {"type": "function_call_output", "call_id": id,
+                               "output": format!("Exit code: 0\nOutput:\n{printed}")}})
         };
+        let gamma = format!("---\nname: gamma-motion\ndescription: {GAMMA}\n---\n");
         let sessions = self.codex_dir().join("sessions/2026/11/08");
         lines(
             &sessions.join("rollout-interactive.jsonl"),
@@ -237,14 +273,19 @@ impl World {
                 meta("codex-one", "cli"),
                 user("2026-11-08T09:00:01Z", "tune the drawer motion"),
                 call("2026-11-08T09:00:05Z", "c1", "sed -n 1,200p ~/.claude/skills/gamma-motion/SKILL.md"),
-                output("2026-11-08T09:00:06Z", "c1"),
-                // Naming a skill's file is not reading it.
+                output("2026-11-08T09:00:06Z", "c1", &gamma),
+                // Naming a skill's file is not reading it, and a read whose output was thrown away brought nothing.
                 call("2026-11-08T09:00:07Z", "c2", "rm ~/.claude/skills/alpha-review/SKILL.md"),
-                output("2026-11-08T09:00:08Z", "c2"),
+                output("2026-11-08T09:00:08Z", "c2", ""),
+                call("2026-11-08T09:00:09Z", "c4", "cat ~/.claude/skills/delta-motion/SKILL.md > /dev/null"),
+                output("2026-11-08T09:00:10Z", "c4", ""),
                 // A skill archived since: its history stays its own.
                 user("2026-11-08T09:01:00Z", "now use the omega-old skill"),
                 call("2026-11-08T09:01:05Z", "c3", "cat ~/.claude/skills/omega-old/SKILL.md"),
-                output("2026-11-08T09:01:06Z", "c3"),
+                output("2026-11-08T09:01:06Z", "c3", OMEGA),
+                // Read from its folder before an archive moved it; the same skill is installed elsewhere now.
+                call("2026-11-08T09:02:05Z", "c5", "cat ~/.claude/skills/rt-folder/SKILL.md"),
+                output("2026-11-08T09:02:06Z", "c5", RENAMED),
                 user("2026-11-08T09:05:00Z", "# AGENTS.md instructions for the repo"),
             ],
         );

@@ -13,23 +13,26 @@ use crate::config::Config;
 use crate::domain::model::Source;
 use crate::error::{Error, Result};
 use crate::search::index::{account_dirs, expand_home};
-use crate::skills::sources::{self, Loom, Places};
+use crate::skills::sources::{self, Places};
 use crate::skills::{archive, installed, record};
-use crate::store::search::SearchDb;
 use crate::store::{Db, Store, readonly};
 
 #[derive(Debug, Subcommand)]
 pub enum SkillsCmd {
-    /// Facts about every installed skill: used, asked for and not used, what followed it, overlaps, never
+    /// Facts about every installed skill: used, asked for and not used, mistakes with it loaded, overlaps, never
     /// triggered, cost, and candidates to ship in loom. Read-only.
     #[command(after_help = "Examples:\n  loom skills audit\n  loom skills audit --since 2026-11-01 --json\n  \
                             loom skills audit --db <snapshot> --claude-dir ~/.claude --codex-dir ~/.codex")]
     Audit(AuditArgs),
-    /// Move one of your own skills, every install of it, to `skills-archive/` beside its skills folder, with a
-    /// `<key>.ARCHIVED.md` note saying why; restorable, never deleted. `--dry-run` shows what would move.
+    /// Move one of your own skills, every install of it, into `skills-archive/<key>/` beside its skills folder, with
+    /// a record of what moved and why; restorable, never deleted. Run `--dry-run` first: it prints the plan and its
+    /// hash, and the archive moves only that plan (`--expect <hash>`).
+    #[command(after_help = "Examples:\n  loom skills archive old-helper --why \"unused since March\" --dry-run\n  \
+                            loom skills archive old-helper --why \"unused since March\" --expect 3f2a9c01d4e5b6a7")]
     Archive(ArchiveArgs),
-    /// Move an archived skill back where it was, by the key `archive` and `archived` print.
-    Restore(ChangeArgs),
+    /// Move an archived skill back where it was, by the key `archive` and `archived` print; `--legacy` restores a
+    /// folder you archived by hand (`skills-archive/<name>` beside `<name>.ARCHIVED.md`) to `skills/<name>`.
+    Restore(RestoreArgs),
     /// The archived skills that `restore` can bring back, with their keys.
     Archived,
     /// Record a change made to a skill (update, merge, always_on, keep), so the next audit compares before and after.
@@ -67,18 +70,24 @@ pub struct ArchiveArgs {
     /// Why, in a sentence: the evidence the audit showed.
     #[arg(long)]
     pub why: String,
-    /// Show every folder that would move, and the key, and move nothing.
-    #[arg(long)]
+    /// Show every folder that would move, the key and the plan's hash, and move nothing.
+    #[arg(long, conflicts_with = "expect")]
     pub dry_run: bool,
+    /// The hash the dry run printed: the archive moves that plan only, and refuses one that has changed since.
+    #[arg(long, required_unless_present = "dry_run")]
+    pub expect: Option<String>,
 }
 
 #[derive(Debug, Args)]
-pub struct ChangeArgs {
+pub struct RestoreArgs {
     /// The archive key (`loom skills archived` lists them).
     pub key: String,
     /// Why, in a sentence.
     #[arg(long)]
     pub why: String,
+    /// Restore a hand-made archive entry (`legacy` in `loom skills archived`).
+    #[arg(long)]
+    pub legacy: bool,
 }
 
 #[derive(Debug, Args)]
@@ -105,12 +114,10 @@ fn home() -> PathBuf {
 /// `audit` runs here, before any `App` opens the database.
 pub fn audit(args: AuditArgs) -> Result<Out> {
     let cfg = Config::load().ok();
-    let home = home();
     let places = Places {
         claude_dirs: claude_dirs(&args.claude_dirs, cfg.as_ref()),
         codex_dir: codex_dir(args.codex_dir, cfg.as_ref()),
-        home,
-        me: cfg.as_ref().map(|c| c.me.id.clone()),
+        home: home(),
         projects: project_dirs(&args.project_dirs, cfg.as_ref()),
         project_names: cfg.as_ref().map(repo_names).unwrap_or_default(),
     };
@@ -127,10 +134,7 @@ pub fn audit(args: AuditArgs) -> Result<Out> {
         let path = readonly::real_file(&path)?;
         let was_live = readonly::live(&path);
         let mut db = Db::open_untouched(&path)?;
-        let search = SearchDb::open_untouched(&path).ok();
-        let inputs = db.read(|reader| {
-            sources::gather(&places, Some(Loom { reader, search: search.as_ref() }), args.since, private)
-        })?;
+        let inputs = db.read(|reader| sources::gather(&places, Some(reader), args.since, private))?;
         // Read as unchanging, a database a loom opened meanwhile may have changed under the read.
         if !was_live && readonly::live(&path) {
             return Err(Error::refused(format!(
@@ -206,8 +210,10 @@ pub fn run(app: &mut App, cmd: SkillsCmd) -> Result<Out> {
             let entries = archive::list(&roots(app));
             let mut text = format!("Archived skills ({})", entries.len());
             for e in &entries {
-                let path = crate::skills::tilde(&e.path, &home);
-                text.push_str(&format!("\n  {}: {path}, {}", e.key, e.why));
+                let account = crate::skills::tilde(&e.account, &home);
+                let what =
+                    if e.legacy { "archived by hand; restore with --legacy".to_string() } else { e.skill.clone() };
+                text.push_str(&format!("\n  {} ({what}) in {account}: {}", e.key, e.why));
             }
             Out::new(&serde_json::json!({"archived": entries}), text)
         }
@@ -221,42 +227,65 @@ pub fn run(app: &mut App, cmd: SkillsCmd) -> Result<Out> {
 
 /// The skill folders of the owner's chosen accounts, Codex and projects.
 fn roots(app: &App) -> Vec<installed::Root> {
-    let home = home();
-    let mut roots: Vec<installed::Root> =
-        claude_dirs(&[], Some(&app.cfg)).iter().flat_map(|d| installed::claude_roots(d)).collect();
-    if let Some(dir) = codex_dir(None, Some(&app.cfg)) {
-        roots.extend(installed::codex_roots(&dir, &home));
-    }
-    roots.extend(installed::project_roots(&project_dirs(&[], Some(&app.cfg))));
-    roots
+    let cfg = Some(&app.cfg);
+    let places = Places {
+        claude_dirs: claude_dirs(&[], cfg),
+        codex_dir: codex_dir(None, cfg),
+        home: home(),
+        projects: project_dirs(&[], cfg),
+        project_names: Vec::new(),
+    };
+    places.roots()
 }
 
 fn archive(app: &mut App, a: ArchiveArgs) -> Result<Out> {
-    let skills = installed::discover(&roots(app));
+    let roots = roots(app);
+    let skills = installed::discover(&roots);
     let skill = skills
         .iter()
         .find(|s| s.id == a.skill)
         .ok_or_else(|| Error::usage(format!("no installed skill {} in your chosen folders", a.skill)))?;
-    let done = archive::archive(skill, &a.why, app.clock.now(), a.dry_run)?;
-    if !a.dry_run {
-        record_moves(app, &skill.id, "archive", &a.why, &done.moved)?;
+    let plan = archive::plan(skill, &roots)?;
+    let moves = plan.moves();
+    if let Some(expected) = &a.expect {
+        if *expected != plan.hash {
+            return Err(Error::refused(format!(
+                "the plan changed since the dry run (now {}): run `loom skills archive {} --why \"…\" --dry-run` \
+                 again and review it",
+                plan.hash, skill.id
+            )));
+        }
+        archive::apply(&plan, &a.why, app.clock.now())?;
+        record_moves(app, &skill.id, "archive", &a.why, &moves)?;
     }
     let verb = if a.dry_run { "would archive" } else { "archived" };
-    let mut text = format!("{verb} {} as {}", skill.id, done.key);
-    for m in &done.moved {
+    let mut text = format!("{verb} {} as {} (plan {})", skill.id, plan.key, plan.hash);
+    for m in &moves {
         text.push_str(&format!("\n  {} -> {}", m.from.display(), m.to.display()));
-        if let Some(target) = &m.link_to {
-            text.push_str(&format!(" (a link; {} is unchanged)", target.display()));
-        }
     }
-    text.push_str(&format!("\nrestore with: loom skills restore {} --why \"<why>\"", done.key));
-    let v = serde_json::json!({"skill": skill.id, "key": done.key, "dry_run": a.dry_run, "moved": done.moved});
+    if a.dry_run {
+        text.push_str(&format!(
+            "\napply with: loom skills archive {} --why \"<why>\" --expect {}",
+            skill.id, plan.hash
+        ));
+    } else {
+        text.push_str(&format!("\nrestore with: loom skills restore {} --why \"<why>\"", plan.key));
+    }
+    let v = serde_json::json!({"skill": skill.id, "key": plan.key, "hash": plan.hash, "dry_run": a.dry_run, "moved": moves});
     Out::new(&v, text)
 }
 
-fn restore(app: &mut App, a: ChangeArgs) -> Result<Out> {
-    let moved = archive::restore(&a.key, &roots(app))?;
-    let skill = moved.iter().find_map(|m| installed::own_id(&m.to.join("SKILL.md"))).unwrap_or_else(|| a.key.clone());
+fn restore(app: &mut App, a: RestoreArgs) -> Result<Out> {
+    let roots = roots(app);
+    let (skill, moved) = if a.legacy {
+        let moved = archive::restore_legacy(&a.key, &roots)?;
+        let skill =
+            moved.iter().find_map(|m| installed::own_id(&m.to.join("SKILL.md"))).unwrap_or_else(|| a.key.clone());
+        (skill, moved)
+    } else {
+        let r = archive::restore(&a.key, &roots)?;
+        (r.skill, r.moved)
+    };
     record_moves(app, &skill, "restore", &a.why, &moved)?;
     let to: Vec<String> = moved.iter().map(|m| m.to.display().to_string()).collect();
     Out::new(

@@ -1,20 +1,19 @@
 //! CER-851 proofs: `loom skills audit` over a made-up machine (`common::skill_world`) and a scratch store gives the
-//! answers worked out by hand: a skill asked for and not used, one followed by corrections, one no prompt reaches,
-//! two that overlap, one worth shipping, and a recorded change compared before and after.
+//! answers worked out by hand: a skill asked for and not used, one with more mistakes recorded than the sessions
+//! without it, one no prompt reaches, two that overlap, one worth shipping, and recorded changes compared before and
+//! after.
 
 mod common;
 
+use loom::clock::{Clock, Ts};
 use loom::domain::event::ty;
 use loom::domain::model::{MistakeKind, Provenance, Source};
 use loom::domain::ops;
-use loom::search::model::{Kind, NewDoc};
-use loom::search::sources::stored_chunks;
-use loom::skills::sources::{Loom, Places, gather};
+use loom::skills::sources::{Places, gather};
 use loom::skills::{Report, Row, audit, record};
-use loom::store::search::SearchDb;
 use serde_json::json;
 
-use common::skill_world::{PASSWORD, TOKEN, World};
+use common::skill_world::{PASSWORD, TOKEN, World, call_id};
 use common::{Env, human, session};
 
 fn mistake(env: &mut Env, at: &str, sid: &str, loaded: &[&str]) {
@@ -24,70 +23,54 @@ fn mistake(env: &mut Env, at: &str, sid: &str, loaded: &[&str]) {
     env.as_(&human(), |tx, ctx| ops::mistake::record(tx, ctx, m, None));
 }
 
-/// A prompt search indexed for a session whose transcript is gone, as loom labels the owner's (`me`) or not.
-fn indexed_prompt(env: &Env, session_id: &str, at: &str, text: &str, actor: Option<&str>) {
-    let mut search = SearchDb::open(&env.dir.join("loom.db"), false).unwrap();
-    let doc = NewDoc {
-        key: format!("prompt:{session_id}:{at}"),
-        kind: Kind::Prompt,
-        target: format!("/sessions/{session_id}"),
-        title: text.into(),
-        work_id: None,
-        session_id: Some(session_id.into()),
-        repo: None,
-        actor_id: actor.map(str::to_string),
-        at: at.into(),
-        chunks: stored_chunks(text),
-        refs: Vec::new(),
-    };
-    search.put(&[doc]).unwrap();
+/// A `skill.invoked` event as the hook writes it, with the call's tool-use id when it has one.
+fn invoked(env: &mut Env, sid: &str, skill: &str, call: Option<&str>) {
+    let data = call.map_or_else(|| json!({}), |c| json!({record::CALL_KEY: c}));
+    env.emit(&session(sid), Source::Hook, |ctx| ctx.event(ty::SKILL_INVOKED).subject(skill).data(data));
 }
 
-/// A session loom knows, run under the Claude account folder `account`.
-fn loom_session(env: &mut Env, id: &str, account: &str) {
-    env.start_session(id);
-    env.as_(&human(), |tx, _| tx.set_session_account(id, account));
+fn at(env: &Env, when: &str) {
+    let to: Ts = when.parse().unwrap();
+    let now = env.clock.now();
+    env.clock.advance(std::time::Duration::from_millis((to.unix_ms() - now.unix_ms()) as u64));
+}
+
+fn archived(env: &mut Env, skill: &str, (from, to): (std::path::PathBuf, std::path::PathBuf)) {
+    let files = [from.display().to_string(), to.display().to_string()];
+    env.as_(&human(), |tx, ctx| record::record_change(tx, ctx, skill, "archive", "never used", &files));
 }
 
 fn report(name: &str) -> Report {
     let mut env = Env::new(name);
     let world = World::new(&env.dir);
-    env.emit(&session("sess-loom"), Source::Hook, |ctx| ctx.event(ty::SKILL_INVOKED).subject("epsilon-ship"));
-    // sess-a has a transcript without this call: loom's record of it counts, and it does not answer the ask.
-    env.emit(&session("sess-a"), Source::Hook, |ctx| ctx.event(ty::SKILL_INVOKED).subject("alpha-review"));
+    world.linked_transcripts();
+    // A call the transcript lacks counts; one it holds is that call; one without an id, or for a session no chosen
+    // transcript holds, is left out.
+    invoked(&mut env, "sess-a", "alpha-review", Some("toolu-hook-only-a"));
+    invoked(&mut env, "sess-c", "epsilon-ship", Some(&call_id("2026-11-05T09:00:10Z")));
+    invoked(&mut env, "sess-b", "alpha-review", None);
+    invoked(&mut env, "sess-loom", "epsilon-ship", Some("toolu-elsewhere"));
     mistake(&mut env, "2026-11-02T09:06:00Z", "sess-a", &["skill:beta-polish"]);
     mistake(&mut env, "2026-11-02T09:11:00Z", "sess-a", &["skill:beta-polish"]);
     mistake(&mut env, "2026-11-04T09:01:00Z", "sess-b", &["instructions:AGENTS.md", "skill:beta-polish"]);
     mistake(&mut env, "2026-11-05T09:01:00Z", "sess-c", &[]);
+    mistake(&mut env, "2026-11-05T09:01:00Z", "sess-gone", &["skill:beta-polish"]);
     env.as_(&human(), |tx, ctx| record::record_change(tx, ctx, "beta-polish", "update", "rules rewritten", &[]));
-    let (from, to) = (world.claude_dir().join("skills/omega-old"), world.claude_dir().join("skills-archive/omega-old"));
-    let files = [from.display().to_string(), to.display().to_string()];
-    env.as_(&human(), |tx, ctx| record::record_change(tx, ctx, "omega-old", "archive", "never used", &files));
-    let me = env.cfg.me.id.clone();
+    // A different call of the same skill, 30 seconds after one the transcript holds: two uses.
+    at(&env, "2026-11-06T09:00:40Z");
+    invoked(&mut env, "sess-d", "epsilon-ship", Some("toolu-hook-only-d"));
+    archived(&mut env, "omega-old", world.omega_old());
+    at(&env, "2026-11-09T09:00:00Z");
+    archived(&mut env, "renamed-tool", world.renamed_folder());
     let places = Places {
         claude_dirs: vec![world.claude_dir()],
         codex_dir: Some(world.codex_dir()),
         home: world.home.clone(),
-        me: Some(me.clone()),
         projects: vec![world.project_dir()],
         project_names: Vec::new(),
     };
-    // Before the first recorded invocation an ask can't be judged from loom's record; after it, it can. Only the
-    // owner's prompts from an account he chose are read.
-    loom_session(&mut env, "sess-loom", ".claude");
-    loom_session(&mut env, "sess-other", ".claude-other");
-    indexed_prompt(&env, "sess-old", "2026-10-01T09:00:00.000Z", "use the alpha-review skill", Some(&me));
-    indexed_prompt(&env, "sess-loom", "2026-11-09T09:00:00.000Z", "now use the alpha-review skill please", Some(&me));
-    indexed_prompt(&env, "sess-loom", "2026-11-09T10:00:00.000Z", "use the alpha-review skill again", None);
-    indexed_prompt(&env, "sess-other", "2026-11-09T09:00:00.000Z", "use the alpha-review skill", Some(&me));
-    // loom's record of a call the transcript holds too is that call, not a second one.
-    let t0: loom::clock::Ts = common::T0.parse().unwrap();
-    let call: loom::clock::Ts = "2026-11-05T09:00:30Z".parse().unwrap();
-    env.clock.advance(std::time::Duration::from_millis((call.unix_ms() - t0.unix_ms()) as u64));
-    env.emit(&session("sess-c"), Source::Hook, |ctx| ctx.event(ty::SKILL_INVOKED).subject("epsilon-ship"));
-    let search = SearchDb::open(&env.dir.join("loom.db"), true).unwrap();
     let private = vec!["acme-app".to_string()];
-    let inputs = env.db_read(|reader| gather(&places, Some(Loom { reader, search: Some(&search) }), None, private));
+    let inputs = env.db_read(|reader| gather(&places, Some(reader), None, private));
     audit(&inputs)
 }
 
@@ -99,7 +82,9 @@ fn row<'a>(r: &'a Report, id: &str) -> &'a Row {
 fn finds_every_installed_skill_with_its_origin() {
     let r = report("skills-installed");
     let ids: Vec<&str> = r.skills.iter().map(|s| s.id.as_str()).collect();
-    for id in ["alpha-review", "beta-polish", "acme:beta-polish", "quiet-tool", "zeta-local", "epsilon-ship"] {
+    for id in
+        ["alpha-review", "beta-polish", "acme:beta-polish", "quiet-tool", "zeta-local", "epsilon-ship", "renamed-tool"]
+    {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");
     }
     let v = serde_json::to_value(row(&r, "zeta-local")).unwrap();
@@ -113,38 +98,31 @@ fn a_skill_asked_for_and_not_used_is_a_case_with_its_date_and_project() {
     let alpha = row(&r, "alpha-review");
     assert_eq!(
         (alpha.asked, alpha.asked_not_used, alpha.usage.uses),
-        (2, 2, 1),
-        "a transcript's ask and the owner's indexed one from his account; the Codex exec prompt, another account's \
-         prompt and one not indexed as his are no asks; the one use is loom's record of a call, after the window, and \
-         Codex removing its file is no use"
+        (1, 1, 1),
+        "the transcript's ask; the Codex exec prompt is no ask; the one use is loom's record of a call the transcript \
+         lacks, after the window; Codex removing its file, and an event without a call id, are no uses"
     );
     assert!(alpha.flags.contains(&"asked_not_used"));
-    let from_loom =
-        r.asked_not_used.iter().find(|a| a.skill == "alpha-review" && a.at.to_string().as_str() > "2026-11-08");
-    assert_eq!(from_loom.map(|a| a.words), Some(6), "how long his prompt was, not what it said");
-    let case = r.asked_not_used.iter().find(|a| a.skill == "alpha-review" && a.project == "acme-app").unwrap();
+    let case = r.asked_not_used.iter().find(|a| a.skill == "alpha-review").unwrap();
     assert_eq!(case.at.to_string()[..10], *"2026-11-02");
-    assert_eq!(case.project, "acme-app");
-    assert!(case.words > 0);
+    assert!(case.project == "acme-app" && case.words > 0, "how long his prompt was, not what it said");
     let gamma = row(&r, "gamma-motion");
     assert_eq!((gamma.asked, gamma.asked_not_used), (1, 0));
 }
 
 #[test]
-fn a_skill_followed_by_corrections_and_mistakes_looks_harmful_with_its_cases() {
+fn a_skill_with_more_mistakes_loaded_than_the_sessions_without_it_looks_harmful() {
     let r = report("skills-harm");
-    let beta = row(&r, "beta-polish");
-    assert_eq!((beta.effects.turns, beta.effects.corrected, beta.effects.reverted), (3, 3, 1));
-    assert_eq!(beta.effects.mistakes, 3);
-    assert!(beta.effects.looks_harmful && beta.flags.contains(&"looks_harmful"));
-    assert_eq!(r.baseline.corrected_rate, 0.273, "3 of 11 judged turns");
-    assert_eq!((beta.effects.compared_turns, beta.effects.compared_rate), (4, 0.0), "its sessions' other turns");
-    let what: Vec<&str> = beta.effects.cases.iter().map(|c| c.what).collect();
-    assert!(
-        what.contains(&"correction") && what.contains(&"mistake") && what.contains(&"work thrown away"),
-        "{what:?}"
+    let beta = &row(&r, "beta-polish").effects;
+    assert_eq!(
+        (beta.sessions_with, beta.mistakes, beta.sessions_without, beta.mistakes_without),
+        (2, 3, 7, 1),
+        "its two sessions' three mistakes against the other seven sessions' one; a session not read counts for neither"
     );
-    assert!(beta.effects.cases.iter().any(|c| c.detail == "his next prompt corrected it (7 words)"));
+    assert!(beta.looks_harmful && row(&r, "beta-polish").flags.contains(&"looks_harmful"));
+    assert_eq!((r.baseline.sessions, r.baseline.mistakes), (9, 4));
+    let cases: Vec<&str> = beta.cases.iter().map(|c| c.kind.as_str()).collect();
+    assert_eq!(cases, ["tool_error"; 3]);
     assert!(!row(&r, "epsilon-ship").effects.looks_harmful);
 }
 
@@ -152,7 +130,11 @@ fn a_skill_followed_by_corrections_and_mistakes_looks_harmful_with_its_cases() {
 fn a_skill_no_prompt_reaches_is_never_triggered() {
     let r = report("skills-never");
     let quiet = row(&r, "quiet-tool");
-    assert_eq!((quiet.usage.uses, quiet.reachable_prompts), (0, 0), "a failed Skill call brought nothing in");
+    assert_eq!(
+        (quiet.usage.uses, quiet.reachable_prompts),
+        (0, 0),
+        "a failed Skill call brought nothing in, and a transcript behind a link is not read"
+    );
     assert!(quiet.flags.contains(&"unused") && quiet.flags.contains(&"never_triggered"));
     assert!(row(&r, "alpha-review").reachable_prompts >= 1, "asked by name");
     assert!(!row(&r, "alpha-review").flags.contains(&"never_triggered"));
@@ -176,15 +158,21 @@ fn uses_come_from_transcripts_codex_and_loom_events_once_each() {
     let epsilon = row(&r, "epsilon-ship");
     assert_eq!(
         (epsilon.usage.uses, epsilon.usage.sessions),
-        (6, 4),
-        "5 in transcripts and 1 loom event; loom's record of a transcript's call is not a second use"
+        (6, 3),
+        "5 in transcripts and 1 hook-only call; loom's record of a transcript's call is not a second use"
     );
     let gamma = row(&r, "gamma-motion");
-    assert_eq!(gamma.usage.uses, 2, "the Skill call and Codex reading its SKILL.md");
-    assert_eq!(row(&r, "delta-motion").usage.uses, 1);
-    assert_eq!(r.read.sessions.get("loom_events"), Some(&1));
+    assert_eq!(gamma.usage.uses, 2, "the Skill call, and Codex reading its SKILL.md with its text in the output");
+    assert_eq!(row(&r, "delta-motion").usage.uses, 1, "a read sent to /dev/null brought nothing in");
+    assert_eq!(r.read.sessions.get("claude"), Some(&7), "the linked transcript folder is not read");
     assert_eq!(gamma.usage.months.get("2026-11"), Some(&2));
     assert!(epsilon.tokens > 0 && epsilon.description_chars > 0);
+}
+
+#[test]
+fn a_read_of_a_folder_since_archived_counts_for_the_skill_it_held_then() {
+    let r = report("skills-renamed");
+    assert_eq!(row(&r, "renamed-tool").usage.uses, 1, "its old folder, read before the archive, is still its own");
 }
 
 #[test]
@@ -203,8 +191,8 @@ fn a_recorded_change_is_compared_before_and_after() {
     let r = report("skills-change");
     let c = r.changes.iter().find(|c| c.change.skill == "beta-polish").unwrap();
     assert_eq!(c.change.change, "update");
-    assert_eq!((c.before.uses, c.before.turns, c.before.corrected), (2, 2, 2));
-    assert_eq!((c.after.uses, c.after.turns, c.after.corrected), (1, 1, 1));
+    assert_eq!((c.before.uses, c.before.mistakes), (2, 2));
+    assert_eq!((c.after.uses, c.after.mistakes), (1, 1));
 }
 
 #[test]

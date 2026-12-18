@@ -1200,6 +1200,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     let failure = (input.hook_event_name.as_deref() == Some("PostToolUseFailure"))
         .then(|| input.error.as_deref().unwrap_or("failed"));
     let call = tools::Call {
+        id: input.tool_use_id.as_deref(),
         tool: input.tool_name.as_deref().unwrap_or(""),
         input: &input.tool_input,
         response: &input.tool_response,

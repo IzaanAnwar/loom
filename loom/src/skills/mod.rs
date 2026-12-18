@@ -1,7 +1,8 @@
-//! `loom skills audit`: facts about every installed skill, from loom's own records and the agents' transcripts.
-//! Which skills are used, where and when; which the owner asked for and did not get; what followed each against the
-//! turns without it; which overlap; which no prompt reaches; what each costs in context; and which are worth
-//! shipping in loom. Numbers come from here, never from a model's impression; the `audit-skills` skill reads them.
+//! `loom skills audit`: facts about every installed skill, from the agents' transcripts in the folders the owner chose
+//! and loom's own records of those sessions. Which skills are used, where and when; which the owner asked for and did
+//! not get; the mistakes recorded with each loaded against the sessions without it; which overlap; which no prompt
+//! reaches; what each costs in context; and which are worth shipping in loom. Numbers come from here, never from a
+//! model's impression; the `audit-skills` skill reads them.
 
 pub mod archive;
 pub mod asks;
@@ -10,8 +11,10 @@ pub mod changes;
 pub mod claude_log;
 pub mod codex_log;
 pub mod frontmatter;
+pub mod held;
 pub mod history;
 pub mod installed;
+pub mod licence;
 pub mod overlap;
 pub mod record;
 pub mod ship;
@@ -25,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use self::catalog::{ArchivedSkill, Catalog};
+use self::catalog::{ArchivedSkill, Catalog, History, PathSpan};
 use self::history::{Log, Sessions};
 use self::installed::{Origin, Skill};
 use self::record::{Change, MistakeFact};
@@ -111,14 +114,11 @@ pub struct GoneRow {
 }
 
 pub fn audit(inp: &Inputs) -> Report {
-    let cat = Catalog::new(&inp.skills, &inp.home, &archived(&inp.changes));
+    let cat = Catalog::new(&inp.skills, &inp.home, &history(&inp.changes));
     let all_turns = turns::turns(&cat, &inp.sessions);
     let asks = turns::asks(&cat, &inp.sessions);
-    let (usage, gone) = stats::usage(&cat, &inp.sessions);
-    let mut all_ids: BTreeSet<&str> = inp.sessions.keys().map(String::as_str).collect();
-    all_ids.extend(inp.mistakes.iter().filter_map(|m| m.session.as_deref()));
-    let sessions_all = all_ids.len();
-    let baseline = stats::baseline(&all_turns, &inp.mistakes, sessions_all);
+    let (usage, came_in, gone) = stats::usage(&cat, &inp.sessions);
+    let baseline = stats::baseline(&inp.sessions, &inp.mistakes);
     let prompts: Vec<&str> = inp.sessions.values().flat_map(|s| s.prompts.iter().map(|p| p.text.as_str())).collect();
     let reachable = overlap::reachable(&inp.skills, &prompts);
     let overlaps = overlap::overlaps(&inp.skills, &stats::together(&all_turns));
@@ -129,16 +129,10 @@ pub fn audit(inp: &Inputs) -> Report {
     let mut ship = Vec::new();
     for (i, skill) in inp.skills.iter().enumerate() {
         let u = usage[i].clone();
-        let effects = stats::effects(&cat, i, &all_turns, &inp.mistakes, u.sessions, sessions_all);
+        let effects = stats::effects(&cat, i, &came_in[i], &inp.sessions, &inp.mistakes);
         let mine: Vec<&Ask> = asks.iter().filter(|a| a.skill == skill.id).collect();
         let missed = mine.iter().filter(|a| !a.used).count();
-        let usage_for_ship = ship::Usage {
-            uses: u.uses,
-            sessions: u.sessions,
-            corrected_rate: effects.corrected_rate,
-            harmful: effects.looks_harmful,
-        };
-        ship.extend(ship::candidate(skill, &usage_for_ship, baseline.corrected_rate, &inp.private_words, &shipped));
+        ship.extend(ship::candidate(skill, &u, &effects, &inp.private_words, &shipped));
         let flags = flags(&u, &effects, missed, reachable[i], overlapping.contains(skill.id.as_str()));
         rows.push(Row {
             id: skill.id.clone(),
@@ -165,7 +159,7 @@ pub fn audit(inp: &Inputs) -> Report {
         .changes
         .iter()
         .map(|c| {
-            let mut e = changes::effect(c, &cat, &inp.sessions, &asks, &all_turns);
+            let mut e = changes::effect(c, &cat, &inp.sessions, &asks, &inp.mistakes);
             e.change.files = e.change.files.iter().map(|f| tilde(Path::new(f), &inp.home)).collect();
             e
         })
@@ -183,26 +177,40 @@ pub fn audit(inp: &Inputs) -> Report {
     }
 }
 
-/// The skills an audit archived and nothing restored since, from the record of changes: each archive's `files` are
-/// (from, to) pairs, the folders it was installed in first.
-fn archived(changes: &[Change]) -> Vec<ArchivedSkill> {
-    let mut by_id: BTreeMap<String, ArchivedSkill> = BTreeMap::new();
+/// What loom's record of archives and restores says: the skills archived and not restored since (their text read
+/// from the archive, to tell a Codex read of one), and which skill each moved folder held when. Each change's
+/// `files` are (from, to) pairs of folders.
+fn history(changes: &[Change]) -> History {
     let mut ordered: Vec<&Change> = changes.iter().collect();
     ordered.sort_by_key(|c| c.at);
+    let mut archived: BTreeMap<String, ArchivedSkill> = BTreeMap::new();
+    let mut spans: Vec<PathSpan> = Vec::new();
     for c in ordered {
-        let id = c.skill.clone();
+        let pairs = c.files.as_chunks::<2>().0.iter().map(|[from, to]| (PathBuf::from(from), PathBuf::from(to)));
         match c.change.as_str() {
             "archive" => {
-                let folders = c.files.iter().step_by(2).map(PathBuf::from).collect();
-                by_id.insert(id.clone(), ArchivedSkill { id, folders });
+                let mut text = String::new();
+                for (from, to) in pairs {
+                    spans.push(PathSpan { dir: from, id: c.skill.clone(), from: None, until: Some(c.at) });
+                    if text.is_empty() {
+                        text = std::fs::read_to_string(to.join("SKILL.md")).unwrap_or_default();
+                    }
+                    spans.push(PathSpan { dir: to, id: c.skill.clone(), from: Some(c.at), until: None });
+                }
+                archived.insert(c.skill.clone(), ArchivedSkill { id: c.skill.clone(), text });
             }
             "restore" => {
-                by_id.remove(&id);
+                for (from, to) in pairs {
+                    let open = spans.iter_mut().filter(|s| s.dir == from && s.until.is_none());
+                    open.for_each(|s| s.until = Some(c.at));
+                    spans.push(PathSpan { dir: to, id: c.skill.clone(), from: Some(c.at), until: None });
+                }
+                archived.remove(&c.skill);
             }
             _ => {}
         }
     }
-    by_id.into_values().collect()
+    History { archived: archived.into_values().collect(), spans }
 }
 
 fn flags(u: &Usage, e: &Effects, missed: usize, reachable: usize, overlapping: bool) -> Vec<&'static str> {
@@ -232,7 +240,6 @@ fn read(inp: &Inputs) -> Read {
         let log = match s.log {
             Log::Claude => "claude",
             Log::Codex => "codex",
-            Log::Loom => "loom_events",
         };
         *r.sessions.entry(log.into()).or_default() += 1;
         r.prompts += s.prompts.len();

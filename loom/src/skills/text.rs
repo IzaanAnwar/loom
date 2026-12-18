@@ -57,14 +57,7 @@ fn read(r: &Report, o: &mut String) {
         r.read.mistakes
     );
     let b = &r.baseline;
-    let _ = writeln!(
-        o,
-        "Every turn: the next prompt corrects {}, {} throw work away, median {} tool calls; {} mistakes a session.\n",
-        pct(b.corrected_rate),
-        pct(b.revert_rate),
-        b.median_calls,
-        b.mistakes_per_session
-    );
+    let _ = writeln!(o, "Every session: {} mistakes recorded, {} a session.\n", b.mistakes, b.mistakes_per_session);
 }
 
 fn asked(r: &Report, o: &mut String) {
@@ -93,28 +86,26 @@ fn harmful(r: &Report, o: &mut String) {
     let rows: Vec<&Row> = r.skills.iter().filter(|s| s.effects.looks_harmful).collect();
     let _ = writeln!(
         o,
-        "Looks harmful: followed by more corrections or mistakes than other turns ({}; correlation, not cause)",
+        "Looks harmful: more mistakes recorded with it loaded than in the sessions without it ({}; correlation, not \
+         cause)",
         rows.len()
     );
     for s in rows {
         let e = &s.effects;
         let _ = writeln!(
             o,
-            "  {}: the next prompt corrects {} of {} turns ({}) against {} of the other {} turns in the same \
-             sessions; {} thrown away after it; {} mistakes, {} a session against {} in the sessions without it",
+            "  {}: {} mistakes in the {} sessions it was in ({} a session), against {} in the other {} sessions ({} a \
+             session)",
             s.id,
-            e.corrected,
-            e.judged,
-            pct(e.corrected_rate),
-            pct(e.compared_rate),
-            e.compared_turns,
-            e.reverted,
             e.mistakes,
+            e.sessions_with,
             e.mistakes_per_session,
+            e.mistakes_without,
+            e.sessions_without,
             e.mistakes_per_other_session
         );
         for c in &e.cases {
-            let _ = writeln!(o, "    {} {} {}: {}", day(&c.at), c.project, c.what, c.detail);
+            let _ = writeln!(o, "    {} {} {} ({})", day(&c.at), c.project, c.mistake, c.kind);
         }
     }
     o.push('\n');
@@ -192,17 +183,12 @@ fn ship(r: &Report, o: &mut String) {
         let ok = match (c.licence_allows, c.license.as_str()) {
             (true, _) => "",
             (false, "none found") => " (no licence: confirm who wrote it before shipping)",
-            (false, _) => " (its licence is not one loom knows: review it before shipping)",
+            (false, _) => " (not a licence loom can check: review it before shipping)",
         };
         let _ = writeln!(
             o,
-            "  {}: {} uses in {} sessions, next prompt corrects {}; by {}, licence {}{ok}",
-            c.skill,
-            c.uses,
-            c.sessions,
-            pct(c.corrected_rate),
-            c.author,
-            c.license
+            "  {}: {} uses in {} sessions, {} mistakes a session; by {}, licence {}{ok}",
+            c.skill, c.uses, c.sessions, c.mistakes_per_session, c.author, c.license
         );
         if !c.private.is_empty() {
             let _ = writeln!(o, "    to make settings: {}", c.private.join("; "));
@@ -223,7 +209,7 @@ fn changes(r: &Report, o: &mut String) {
         let (b, a) = (&c.before, &c.after);
         let _ = writeln!(
             o,
-            "  {} {} {} ({}): uses {} -> {}, asked and not used {}/{} -> {}/{}, corrected {}/{} -> {}/{}",
+            "  {} {} {} ({}): uses {} -> {}, asked and not used {}/{} -> {}/{}, mistakes {} -> {}",
             day(&c.change.at),
             c.change.change,
             c.change.skill,
@@ -234,10 +220,8 @@ fn changes(r: &Report, o: &mut String) {
             b.asked,
             a.asked_not_used,
             a.asked,
-            b.corrected,
-            b.turns,
-            a.corrected,
-            a.turns
+            b.mistakes,
+            a.mistakes
         );
     }
 }

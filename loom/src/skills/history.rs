@@ -1,20 +1,18 @@
-//! A session as the audit sees it, whichever log it came from: the owner's prompts (his words, masked), the skills
-//! invoked and when, the tool calls, and the commands that threw work away. A prompt's text is read to find asks and
-//! corrections and never leaves the audit: the report says how many words it had, nothing of what they were.
+//! A session as the audit sees it, whichever transcript it came from: the account folder it was read under, the
+//! owner's prompts (his words, masked) and the skills that came in and when. A prompt's text is read to find asks and
+//! never leaves the audit: the report says how many words it had, nothing of what they were.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::clock::Ts;
 
-/// Where a session's facts were read from.
+/// Which agent's transcript a session came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Log {
     Claude,
     Codex,
-    /// loom's `skill.invoked` events, for a session whose transcript is gone.
-    Loom,
 }
 
 #[derive(Clone, Debug)]
@@ -24,51 +22,58 @@ pub struct Prompt {
     pub text: String,
 }
 
-/// A skill coming into a session: the Skill tool, a typed `/name`, or (Codex) its SKILL.md read.
+/// A skill coming into a session.
 #[derive(Clone, Debug)]
 pub struct Use {
     pub at: Ts,
-    /// As invoked: `name`, `plugin:name`, or the SKILL.md path Codex read.
+    /// As invoked: `name` or `plugin:name`, or the SKILL.md path Codex attached or read.
     pub skill: String,
     pub how: UseHow,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UseHow {
-    Tool,
+    /// The Skill tool, its result back without an error; `call` is its tool-use id.
+    Tool { call: Option<String> },
+    /// loom's `skill.invoked` event for a call the transcript lacks (it was cut short).
+    Event,
     /// The owner typed `/name`; counts only when `name` is an installed skill (`/login` is not one).
     Slash,
-    /// A path to a SKILL.md, matched to an installed skill by its path.
-    Path,
+    /// Codex attached the SKILL.md at this path to the owner's turn (a `$name` mention).
+    Attached,
+    /// A Codex command named the SKILL.md at this path; it came in only when `shown`, the command's output, holds
+    /// the skill's own text.
+    Read { shown: String },
 }
 
 #[derive(Clone, Debug)]
 pub struct Session {
     pub id: String,
     pub log: Log,
-    /// The folder it ran in, as the log says: read only to name its project, never as a place to read.
+    /// The chosen folder its transcript was read under (`~/.claude-work`, `~/.codex`): what it could see.
+    pub account: PathBuf,
+    /// The folder it ran in, as the log says: read only to name its project and to place a relative path Codex read,
+    /// never as a place to read from.
     pub cwd: Option<PathBuf>,
     /// Its project, when the folder is one of the owner's (`label`).
     pub label: Option<String>,
     pub prompts: Vec<Prompt>,
     pub uses: Vec<Use>,
-    /// When each tool call was made.
-    pub calls: Vec<Ts>,
-    /// When a command threw work away (`git revert`, `git reset --hard`, `git checkout -- …`, `git restore`).
-    pub reverts: Vec<Ts>,
+    /// Every Skill call the transcript holds, worked or not, by tool-use id: loom's record of one is not another.
+    pub skill_calls: BTreeSet<String>,
 }
 
 impl Session {
-    pub fn new(id: &str, log: Log) -> Session {
+    pub fn new(id: &str, log: Log, account: &Path) -> Session {
         Session {
             id: id.to_string(),
             log,
+            account: account.to_path_buf(),
             cwd: None,
             label: None,
             prompts: Vec::new(),
             uses: Vec::new(),
-            calls: Vec::new(),
-            reverts: Vec::new(),
+            skill_calls: BTreeSet::new(),
         }
     }
 
@@ -87,19 +92,11 @@ impl Session {
     pub fn sort(&mut self) {
         self.prompts.sort_by_key(|p| p.at);
         self.uses.sort_by_key(|u| u.at);
-        self.calls.sort();
-        self.reverts.sort();
     }
 }
 
 /// Sessions by id; a subagent's facts join its parent's session.
 pub type Sessions = BTreeMap<String, Session>;
-
-/// A shell command that throws work away.
-pub fn reverts_work(command: &str) -> bool {
-    let c = command.split_whitespace().collect::<Vec<_>>().join(" ");
-    ["git revert", "git reset --hard", "git checkout -- ", "git restore "].iter().any(|p| c.contains(p))
-}
 
 /// What the report calls a project that is none of the owner's configured ones.
 pub const OTHER_PROJECT: &str = "other";
@@ -109,29 +106,35 @@ pub fn words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
+/// What is in `dir`, sorted, links left out: a transcript tree is read only where it really is.
+pub fn entries(dir: &Path) -> Vec<(PathBuf, std::fs::FileType)> {
+    let mut v: Vec<(PathBuf, std::fs::FileType)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.path(), e.file_type().ok()?)))
+        .filter(|(_, t)| !t.is_symlink())
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::{Log, Session, reverts_work};
+    use super::{Log, Session};
 
     #[test]
     fn a_project_is_named_only_when_it_is_one_of_the_owners() {
         let known = BTreeSet::from(["acme-app".to_string()]);
-        let mut s = Session::new("s", Log::Claude);
+        let mut s = Session::new("s", Log::Claude, Path::new("/h/.claude"));
         s.cwd = Some(PathBuf::from("/h/work/acme-app"));
         s.label(&known);
         assert_eq!(s.project(), "acme-app");
         s.cwd = Some(PathBuf::from("/h/work/orchidgarden"));
         s.label(&known);
         assert_eq!(s.project(), "other", "a folder name from a log is not printed");
-    }
-
-    #[test]
-    fn knows_commands_that_throw_work_away() {
-        assert!(reverts_work("git  reset --hard HEAD~1"));
-        assert!(reverts_work("cd x && git revert abc"));
-        assert!(!reverts_work("git reset --soft HEAD~1"));
     }
 }

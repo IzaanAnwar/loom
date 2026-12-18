@@ -147,32 +147,39 @@ fn only_the_chosen_accounts_are_read() {
 }
 
 #[test]
-fn archive_moves_a_skill_with_a_note_restore_brings_it_back_and_both_are_recorded() {
+fn archive_moves_the_planned_skill_restore_brings_it_back_and_both_are_recorded() {
     let bin = Bin::new("skills-cli-archive");
     let skills = bin.world.claude_dir().join("skills");
     let body = std::fs::read(skills.join("quiet-tool/SKILL.md")).unwrap();
     let plan = bin.ok(&["skills", "archive", "quiet-tool", "--why", "no prompt reaches it", "--dry-run"]);
     assert_eq!(plan["moved"].as_array().map(Vec::len), Some(2), "the second account's copy moves too: {plan}");
     assert!(skills.join("quiet-tool/SKILL.md").is_file(), "a dry run moves nothing");
-    let out = bin.ok(&["skills", "archive", "quiet-tool", "--why", "no prompt reaches it"]);
+    let (code, _) = bin.run(&["skills", "archive", "quiet-tool", "--why", "no prompt reaches it"]);
+    assert_eq!(code, 2, "an archive moves only a plan a dry run showed");
+    let hash = plan["hash"].as_str().unwrap();
+    let out = bin.ok(&["skills", "archive", "quiet-tool", "--why", "no prompt reaches it", "--expect", hash]);
     assert_eq!(out["key"], "quiet-tool");
-    let archive = bin.world.claude_dir().join("skills-archive");
+    let entry = bin.world.claude_dir().join("skills-archive/quiet-tool");
     let second = bin.world.second_account();
     assert!(!skills.join("quiet-tool").exists() && !second.join("skills/quiet-tool").exists());
-    assert!(second.join("skills-archive/quiet-tool.ARCHIVED.md").is_file());
-    assert_eq!(std::fs::read(archive.join("quiet-tool/SKILL.md")).unwrap(), body, "the skill file is kept as it was");
-    let note = std::fs::read_to_string(archive.join("quiet-tool.ARCHIVED.md")).unwrap();
-    assert!(note.contains("no prompt reaches it") && note.contains("Restore: move this folder back to "), "{note}");
+    assert!(second.join("skills-archive/quiet-tool/record.json").is_file());
+    assert_eq!(
+        std::fs::read(entry.join("skills/quiet-tool/SKILL.md")).unwrap(),
+        body,
+        "the skill file is kept as it was"
+    );
+    let note = std::fs::read_to_string(entry.join("ARCHIVED.md")).unwrap();
+    assert!(note.contains("no prompt reaches it") && note.contains("loom skills restore quiet-tool"), "{note}");
     let listed = bin.ok(&["skills", "archived"]);
-    assert_eq!(listed["archived"].as_array().map(Vec::len), Some(2), "{listed}");
+    assert_eq!(listed["archived"].as_array().map(Vec::len), Some(2), "one entry in each account: {listed}");
 
-    let (code, _) = bin.run(&["skills", "archive", "acme:beta-polish", "--why", "x"]);
+    let (code, _) = bin.run(&["skills", "archive", "acme:beta-polish", "--why", "x", "--dry-run"]);
     assert_eq!(code, 3, "a plugin's skill is changed at its source");
     assert!(bin.world.home.join("plugin-cache/acme/1.0.0/skills/beta-polish/SKILL.md").is_file());
 
     bin.ok(&["skills", "restore", "quiet-tool", "--why", "wanted after all"]);
     assert_eq!(std::fs::read(skills.join("quiet-tool/SKILL.md")).unwrap(), body);
-    assert!(!archive.join("quiet-tool.ARCHIVED.md").exists() && !archive.join("quiet-tool").exists());
+    assert!(!entry.exists(), "the archive entry goes once restored");
     assert!(second.join("skills/quiet-tool/SKILL.md").is_file(), "both copies come back");
 
     bin.ok(&["skills", "record", "beta-polish", "--change", "update", "--why", "rules fixed", "--file", "SKILL.md"]);
@@ -185,6 +192,19 @@ fn archive_moves_a_skill_with_a_note_restore_brings_it_back_and_both_are_recorde
         .collect();
     let want = [("quiet-tool", "archive"), ("quiet-tool", "restore"), ("beta-polish", "update")];
     assert_eq!(changes, want.map(|(a, b)| (a.to_string(), b.to_string())));
+}
+
+#[test]
+fn an_install_added_after_the_dry_run_stops_the_archive() {
+    let bin = Bin::new("skills-cli-plan-changed");
+    let plan = bin.ok(&["skills", "archive", "beta-polish", "--why", "unused", "--dry-run"]);
+    let hash = plan["hash"].as_str().unwrap().to_string();
+    let added = bin.world.second_account().join("skills/beta-polish");
+    std::fs::create_dir_all(&added).unwrap();
+    std::fs::write(added.join("SKILL.md"), "---\nname: beta-polish\ndescription: d\n---\n").unwrap();
+    let (code, _) = bin.run(&["skills", "archive", "beta-polish", "--why", "unused", "--expect", &hash]);
+    assert_eq!(code, 3, "the reviewed plan did not include the new install");
+    assert!(added.join("SKILL.md").is_file() && bin.world.claude_dir().join("skills/beta-polish/SKILL.md").is_file());
 }
 
 #[test]

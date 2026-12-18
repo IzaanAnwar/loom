@@ -67,6 +67,8 @@ fn clip(mut s: String) -> String {
 
 /// The tool's outcome as PostToolUse (`failure: None`) or PostToolUseFailure (`failure: Some(error)`) reports it.
 pub struct Call<'a> {
+    /// The tool-use id, which ties the call to its line in the transcript.
+    pub id: Option<&'a str>,
     pub tool: &'a str,
     pub input: &'a Value,
     pub response: &'a Value,
@@ -135,7 +137,10 @@ fn loaded_fact(call: &Call) -> Option<Fact> {
         return None;
     }
     match call.tool {
-        "Skill" => call.input.get("skill").and_then(Value::as_str).map(|s| Fact::new(ty::SKILL_INVOKED, s, json!({}))),
+        "Skill" => {
+            let data = call.id.map_or_else(|| json!({}), |id| json!({crate::skills::record::CALL_KEY: id}));
+            call.input.get("skill").and_then(Value::as_str).map(|s| Fact::new(ty::SKILL_INVOKED, s, data))
+        }
         "Read" => call
             .input
             .get("file_path")
@@ -338,7 +343,7 @@ mod tests {
         let cfg = Config::parse(TEST_CONFIG, "test").unwrap();
         let input = json!({"command": command});
         let response = json!({"stdout": stdout, "stderr": ""});
-        facts(&cfg, &Call { tool: "Bash", input: &input, response: &response, failure, cwd: Some("/repo") })
+        facts(&cfg, &Call { id: None, tool: "Bash", input: &input, response: &response, failure, cwd: Some("/repo") })
     }
 
     fn kinds(f: &[Fact]) -> Vec<&str> {
@@ -433,10 +438,35 @@ mod tests {
     fn file_tools() {
         let cfg = Config::parse(TEST_CONFIG, "test").unwrap();
         let input = json!({"file_path": "/repo/a.rs"});
-        let f = facts(&cfg, &Call { tool: "Edit", input: &input, response: &Value::Null, failure: None, cwd: None });
+        let f = facts(
+            &cfg,
+            &Call { id: None, tool: "Edit", input: &input, response: &Value::Null, failure: None, cwd: None },
+        );
         assert_eq!((f[0].kind, f[0].subject.as_str()), ("file.changed", "/repo/a.rs"));
-        let none = facts(&cfg, &Call { tool: "Read", input: &input, response: &Value::Null, failure: None, cwd: None });
+        let none = facts(
+            &cfg,
+            &Call { id: None, tool: "Read", input: &input, response: &Value::Null, failure: None, cwd: None },
+        );
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_skill_call_is_recorded_with_its_tool_use_id() {
+        let cfg = Config::parse(TEST_CONFIG, "test").unwrap();
+        let input = json!({"skill": "demo"});
+        let call = Call {
+            id: Some("toolu_1"),
+            tool: "Skill",
+            input: &input,
+            response: &Value::Null,
+            failure: None,
+            cwd: None,
+        };
+        let f = facts(&cfg, &call);
+        assert_eq!(
+            (f[0].kind, f[0].subject.as_str(), &f[0].data),
+            ("skill.invoked", "demo", &json!({"call": "toolu_1"}))
+        );
     }
 
     #[test]
