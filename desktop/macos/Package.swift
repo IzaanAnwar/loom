@@ -32,5 +32,6 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [.unsafeFlags(["-Xclang-linker", "-isysroot", "-Xclang-linker", sdk])]
         ),
+        .testTarget(name: "LoomTests", dependencies: ["Loom"]),
     ]
 )

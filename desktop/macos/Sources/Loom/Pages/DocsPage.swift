@@ -36,6 +36,11 @@ struct DocsPage: View {
             }
         }
         .keepsFresh(recent, model, every: 30)
+        .onChange(of: model.documentRequest, initial: true) { _, requested in
+            guard let requested else { return }
+            path = requested
+            model.documentRequest = nil
+        }
     }
 
     private var folders: String {
@@ -222,14 +227,27 @@ private struct DocsSource: View {
 private struct DocsPDF: NSViewRepresentable {
     let url: URL
 
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> PDFView {
         let view = PDFView()
+        view.delegate = context.coordinator
         view.autoScales = true
         view.document = PDFDocument(url: url)
         return view
     }
 
     func updateNSView(_ view: PDFView, context: Context) {
+        context.coordinator.openURL = context.environment.openURL
         if view.document?.documentURL != url { view.document = PDFDocument(url: url) }
+    }
+
+    /// A PDF's links go through the window's link action, as every other link does.
+    @MainActor final class Coordinator: NSObject, PDFViewDelegate {
+        var openURL: OpenURLAction?
+
+        func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
+            openURL?(url)
+        }
     }
 }

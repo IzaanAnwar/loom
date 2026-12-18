@@ -379,7 +379,7 @@ private struct InsightsPullRequests: View {
                     } content: {
                         ForEach(merged, id: \.["url"]) { pr in
                             ReportRow(title: pr["title"].text, detail: "\(pr["repo"].text)#\(pr["number"].text)",
-                                      action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } }) {
+                                      action: URL(string: pr["url"].string ?? "").map { url in { Task { await LinkPolicy.open(url, in: model) } } }) {
                                 Ago(value: pr["merged_at"])
                             }
                             .padding(.leading, 22)

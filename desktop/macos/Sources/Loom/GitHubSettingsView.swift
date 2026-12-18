@@ -101,7 +101,7 @@ final class GitHubModel {
         do {
             let code: GitHubSignIn = try await client.call("github.connect.start")
             signIn = code
-            NSWorkspace.shared.open(code.verificationURI)
+            LinkPolicy.openWeb(code.verificationURI)
             waiting = Task { await self.wait(client, every: code.interval) }
         } catch {
             message = error.localizedDescription
@@ -220,7 +220,7 @@ struct GitHubSettingsView: View {
                 Spacer()
                 Spinner(size: 12)
                 CopyButton(help: "Copy the code") { code.userCode }
-                Button("Open GitHub") { NSWorkspace.shared.open(code.verificationURI) }.buttonStyle(.secondary)
+                Button("Open GitHub") { LinkPolicy.openWeb(code.verificationURI) }.buttonStyle(.secondary)
                 Button("Cancel") { github.cancelSignIn() }.buttonStyle(.secondary)
             }
             .padding(.horizontal, 12)
