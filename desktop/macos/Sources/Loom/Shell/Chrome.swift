@@ -45,26 +45,22 @@ final class ChromeView: NSView {
     }
 }
 
-/// Empty room in a bar: drags the window, and a double-click zooms or minimises it as System Settings says.
-struct WindowDragArea: NSViewRepresentable {
-    func makeNSView(context: Context) -> DragView { DragView() }
-    func updateNSView(_ view: DragView, context: Context) {}
-}
-
-final class DragView: NSView {
-    override var mouseDownCanMoveWindow: Bool { false }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let window else { return }
-        if event.clickCount == 2 {
-            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-            case "Minimize": window.performMiniaturize(nil)
-            case "None": break
-            default: window.performZoom(nil)
+/// Empty room in a bar: drags the window, and a double-click zooms or minimises it as System Settings says. Drawn by
+/// SwiftUI, not an AppKit view: an AppKit view would sit above the bar's own buttons and take their clicks.
+struct WindowDragArea: View {
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
+            .onTapGesture(count: 2) {
+                guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+                switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+                case "Minimize": window.performMiniaturize(nil)
+                case "None": break
+                default: window.performZoom(nil)
+                }
             }
-        } else {
-            window.performDrag(with: event)
-        }
+            .accessibilityHidden(true)
     }
 }
 
