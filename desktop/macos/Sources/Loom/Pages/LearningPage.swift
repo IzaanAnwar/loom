@@ -317,7 +317,7 @@ struct LearningLoop: View {
                 }
                 section("Missed in review", learning["reviews"]["missed"]) { row in
                     ReportRow(title: row["mistake_id"].text, detail: row["review"].string ?? "No review recorded",
-                              action: URL(string: row["pr_url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } })
+                              action: URL(string: row["pr_url"].string ?? "").map { url in { Task { await LinkPolicy.open(url, in: model) } } })
                 }
             }
         }

@@ -84,7 +84,7 @@ struct ReleasesStatus: View {
         } content: {
             ForEach(Array(prs.enumerated()), id: \.offset) { _, pr in
                 ReportRow(title: pr["title"].text, detail: "#\(pr["number"].text)" + (pr["work_id"].string.map { ", \($0)" } ?? ""),
-                          action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } })
+                          action: URL(string: pr["url"].string ?? "").map { url in { Task { await LinkPolicy.open(url, in: model) } } })
                     .padding(.leading, 26)
             }
         }
@@ -168,7 +168,7 @@ struct ReleasesTrain: View {
                         .padding(.horizontal, 10).padding(.top, 8)
                     ForEach(Array(untracked.enumerated()), id: \.offset) { _, pr in
                         ReportRow(title: pr["title"].string ?? pr["label"].text, detail: pr["label"].string,
-                                  action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } })
+                                  action: URL(string: pr["url"].string ?? "").map { url in { Task { await LinkPolicy.open(url, in: model) } } })
                     }
                 }
                 let steps = service["rollback"]["steps"].array.compactMap(\.string)

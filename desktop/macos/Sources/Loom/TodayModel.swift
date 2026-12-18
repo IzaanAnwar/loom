@@ -242,6 +242,8 @@ final class TodayModel {
     let shell = Shell()
     /// Counts requests to open Settings from outside its menu, a link for one.
     private(set) var settingsRequests = 0
+    /// A document a link asked Docs to show; Docs takes it and clears it.
+    var documentRequest: String?
     private(set) var client: DesktopClient?
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var readWanted = false
@@ -424,6 +426,18 @@ final class TodayModel {
     }
 
     func openSettings() { settingsRequests += 1 }
+
+    /// Shows a document in Docs.
+    func openDocument(_ path: String) {
+        documentRequest = path
+        go(to: .docs)
+    }
+
+    /// The folders Docs may read, as loom names them; none when loom can't be asked.
+    func documentFolders() async -> [String] {
+        guard let client, let recent: JSON = try? await client.call("docs.recent") else { return [] }
+        return recent["roots"].array.compactMap(\.string)
+    }
 
     /// Today, scrolled to an ask, by its own id or the item's it waits on.
     func showAsk(_ id: String) {

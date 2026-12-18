@@ -41,13 +41,16 @@ struct MarkdownReader: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.scrolled = scrolled
+        context.coordinator.openURL = context.environment.openURL
         context.coordinator.show(source, folder: folder)
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) { coordinator.stop() }
 
-    @MainActor final class Coordinator: NSObject, NSTextLayoutManagerDelegate {
+    @MainActor final class Coordinator: NSObject, NSTextLayoutManagerDelegate, NSTextViewDelegate {
         var scrolled: Binding<Bool> = .constant(false)
+        /// The window's link action: every link in a document goes through `LinkPolicy`, never straight to macOS.
+        var openURL: OpenURLAction?
         private weak var text: ReaderTextView?
         private var shown: String?
         private var folder: URL?
@@ -56,8 +59,15 @@ struct MarkdownReader: NSViewRepresentable {
         private var building: Task<Void, Never>?
         private var observer: NSObjectProtocol?
 
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+            if let url { openURL?(url) }
+            return true
+        }
+
         func attach(_ scroll: NSScrollView, _ text: ReaderTextView) {
             self.text = text
+            text.delegate = self
             text.textLayoutManager?.delegate = self
             text.widthChanged = { [weak self] in self?.resetTables() }
             scroll.contentView.postsBoundsChangedNotifications = true

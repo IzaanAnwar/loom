@@ -8,6 +8,7 @@ struct LoomApp: App {
     var body: some Scene {
         Window("Loom", id: "main") {
             WorkspaceView(model: model)
+                .environment(\.openURL, LinkPolicy.action(model))
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(Themed())
         }
@@ -18,6 +19,7 @@ struct LoomApp: App {
         WindowGroup("Item", id: "item", for: String.self) { $id in
             if let id {
                 ItemWindow(model: model, id: id)
+                    .environment(\.openURL, LinkPolicy.action(model))
                     .frame(minWidth: 560, minHeight: 480)
                     .modifier(Themed())
             }
@@ -25,7 +27,7 @@ struct LoomApp: App {
         .defaultSize(width: 760, height: 720)
 
         Settings {
-            SettingsView(model: model).modifier(Themed())
+            SettingsView(model: model).environment(\.openURL, LinkPolicy.action(model)).modifier(Themed())
         }
     }
 }
