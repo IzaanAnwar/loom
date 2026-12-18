@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use loom::cli::core::run::Heartbeat;
 use loom::domain::event::ty;
 use loom::domain::model::Source;
 use loom::domain::ops::{self, wait};
@@ -111,4 +112,63 @@ fn only_the_waiting_session_cancels_its_wait_and_nothing_waits_more_than_a_week(
     let probes = Probes::none(env.now());
     let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| wait::arm(tx, ctx, too_long, &probes));
     assert_eq!(refused.unwrap_err().exit, 2, "a week at most");
+}
+
+/// A wait record this loom can't read stops nothing (review S59): a kind a newer loom armed is listed, swept and
+/// cancelled like any other, and a broken record is left out of the inbox read and the sweep.
+#[test]
+fn a_wait_this_loom_cannot_read_stops_no_inbox_sweep_or_cancel() {
+    let mut env = Env::new("waits-unreadable");
+    env.start_session("s1");
+    let deadline = env.now().plus(Duration::from_secs(3600));
+    let raw = |env: &mut Env, trigger: serde_json::Value| {
+        let data = serde_json::json!({"trigger": trigger, "deadline": deadline, "detached": true});
+        let armed =
+            env.as_(&session("s1"), |tx, ctx| ops::emit(tx, ctx, ctx.event(ty::WAIT_ARM).subject("x").data(data)));
+        format!("W-{}", armed.unwrap().seq)
+    };
+    let newer = raw(&mut env, serde_json::json!({"on": "deploy", "env": "prod"}));
+    raw(&mut env, serde_json::json!({"on": "port"}));
+    let soon = Trigger::Timer { at: env.now().plus(Duration::from_secs(60)) };
+    let mine = arm_as(&mut env, "s1", Arm { detached: true, ..arm(soon) }, &Fake::default());
+
+    let listed: Vec<String> = env.db_read(|r| wait::unsettled(r, Some("s1"))).into_iter().map(|w| w.id).collect();
+    assert_eq!(listed, [newer.clone(), mine.id.clone()], "the broken record is left out");
+    env.advance(2);
+    let probes = Probes::none(env.now());
+    let items = env.as_(&session("s1"), |tx, ctx| {
+        wait::settle_session(tx, ctx, "s1", &probes)?;
+        ops::inbox::list(tx, ctx, "s1")
+    });
+    assert_eq!(items.len(), 1, "its own wait still reaches it: {items:?}");
+    env.as_(&human(), |tx, ctx| wait::sweep(tx, ctx, &probes));
+    assert_eq!(env.as_(&session("s1"), |tx, ctx| wait::cancel(tx, ctx, &newer)).state, WaitState::Cancelled);
+}
+
+/// A blocking wait's heartbeat runs on loom's clock (review S60): a beat is due each minute of loom's time, and a
+/// run that beats through a wait longer than a call may take is not lost, where one that does not beat is.
+#[test]
+fn a_blocking_wait_beats_its_run_on_looms_clock() {
+    let mut env = Env::new("waits-heartbeat");
+    env.start_session("s1");
+    let w = env.work("Waits long");
+    let run = env.builder("s1", &w).unwrap();
+    let mut heartbeat = Heartbeat::start(env.now());
+    env.clock.advance(Duration::from_secs(59));
+    assert!(!heartbeat.due(env.now()));
+    env.clock.advance(Duration::from_secs(1));
+    assert!(heartbeat.due(env.now()));
+
+    for _ in 0..121 {
+        env.advance(1);
+        if heartbeat.due(env.now()) {
+            env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
+        }
+    }
+    let seen = env.db_read(|r| r.run(&run.id)).unwrap().last_seen_at;
+    assert_eq!(seen, env.now(), "the last beat moved its run");
+    assert!(env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx)).is_empty(), "two hours of beats: not lost");
+    env.advance(121);
+    let lost = env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx));
+    assert_eq!(lost.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [run.id.as_str()], "no beat: lost");
 }

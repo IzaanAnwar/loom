@@ -644,7 +644,7 @@ fn status_answer(app: &mut App, envelope: &str, timeout: Duration) -> Result<Opt
 /// the hub while it waits, so their answer can arrive.
 fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
     let started = Instant::now();
-    let mut heartbeat = super::run::Heartbeat::start();
+    let mut heartbeat = super::run::Heartbeat::start(app.clock.now());
     let mut last = None;
     let to_team = app.read(|r, _| Ok(msg::original(r, id).ok().is_some_and(|e| e.data.get("team_to").is_some())))?;
     loop {

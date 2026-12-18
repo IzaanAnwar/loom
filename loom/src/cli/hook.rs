@@ -1004,10 +1004,10 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     })))
 }
 
-/// Whether the caller's Bash call, run in `cwd`, polls, read as `loom replay` reads it (`Looks::see_event`): its
-/// run's Bash calls since its last wait ended (its `gh` writes among them), and every push since the first of them,
-/// whoever pushed. A call that names no `gh` neither reads nor moves state, so it is passed over unparsed: on a long
-/// run that keeps the hook cheap.
+/// Whether the caller's Bash call, run in `cwd`, polls, read as `loom replay` reads it (`Looks::see_event`): its run's
+/// Bash calls since its last CI or head wait fired (its `gh` writes among them), and every push since the first of
+/// them, whoever pushed. A call that names no `gh` neither reads nor moves state, so it is passed over unparsed: on a
+/// long run that keeps the hook cheap.
 fn polling(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: Option<&str>) -> Result<Option<poll::Poll>> {
     let Some(run) = &ctx.run_id else { return Ok(None) };
     let of_run = |kinds: &[&str], after_seq: Option<i64>, newest_first: bool, limit: Option<usize>| EventQuery {
@@ -1018,8 +1018,9 @@ fn polling(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: Option<&str>) -> Resul
         limit,
         ..Default::default()
     };
-    let waited = r.events(&of_run(&[ty::WAIT_FIRE, ty::WAIT_TIMEOUT], None, true, Some(1)))?;
-    let calls = r.events(&of_run(&[ty::TOOL_BASH], waited.first().map(|e| e.seq), false, None))?;
+    let fires = r.events(&of_run(&[ty::WAIT_FIRE], None, true, None))?;
+    let waited = fires.iter().find(|e| poll::is_state_wait(e));
+    let calls = r.events(&of_run(&[ty::TOOL_BASH], waited.map(|e| e.seq), false, None))?;
     let mut looks = poll::Looks::default();
     let Some(first) = calls.iter().find(|e| e.subject.as_deref().is_some_and(|c| c.contains("gh"))) else {
         return Ok(looks.see(command, cwd));
@@ -1248,7 +1249,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         failure,
         cwd: input.cwd.as_deref(),
     };
-    let facts = tools::facts(&app.cfg, &call);
+    let mut facts = tools::facts(&app.cfg, &call);
     let local: Vec<(String, String)> = facts
         .iter()
         .filter(|f| matches!(f.kind, ty::GIT_COMMIT | ty::GIT_PUSH) && f.outcome != Some("fail"))
@@ -1308,6 +1309,12 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             }
         }
         let Some(run) = ctx.run_id.clone() else { return emit_facts(tx, ctx, None, facts, input).map(|_| repeated) };
+        // The pre-bash guard judged the call (it needs a session and a run): `loom replay` judges M1's rule by it.
+        if ctx.session_id.is_some() {
+            for f in facts.iter_mut().filter(|f| f.kind == ty::TOOL_BASH) {
+                f.data["poll_guard"] = true.into();
+            }
+        }
         ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref(), input.agent_pid, host_pid)?;
         let work = tx.run(&run)?.and_then(|r| r.work_id);
         emit_facts(tx, ctx, work.as_deref(), facts, input).map(|_| repeated)

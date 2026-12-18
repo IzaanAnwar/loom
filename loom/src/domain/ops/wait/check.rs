@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 
+use super::own::{self, same};
 use super::settle::Probes;
 use super::{Found, Trigger, Wait, short};
 use crate::clock::Ts;
@@ -28,8 +29,8 @@ impl Happened {
 /// What `w`'s trigger shows at `now`, or `None` while it has not happened (or loom has no fresh enough look).
 pub(super) fn happened(r: &dyn Reader, cfg: &Config, w: &Wait, probes: &Probes, now: Ts) -> Result<Option<Happened>> {
     Ok(match &w.trigger {
-        Trigger::Ci { pr, head } => fresh_pr(r, w, pr)?.and_then(|p| moved(&p, head).or_else(|| ci_finished(&p))),
-        Trigger::Head { pr, head } => fresh_pr(r, w, pr)?.and_then(|p| moved(&p, head)),
+        Trigger::Ci { pr, head } => on_pr(r, w, pr, head, true)?,
+        Trigger::Head { pr, head } => on_pr(r, w, pr, head, false)?,
         Trigger::Ask { decision } => r.decision(decision)?.filter(|d| d.state != DecisionState::Open).and_then(|d| {
             let detail = d.answer.clone().unwrap_or_else(|| format!("{decision} {}", d.state.as_str()));
             Happened::new(d.state.as_str(), detail, d.answered_at.or(d.closed_at).unwrap_or(now))
@@ -45,6 +46,7 @@ pub(super) fn happened(r: &dyn Reader, cfg: &Config, w: &Wait, probes: &Probes, 
             .filter(|listening| *listening)
             .and_then(|_| Happened::new("listening", format!("port {port} listens"), probes.at)),
         Trigger::Timer { at } => (now >= *at).then(|| Happened::new("due", format!("{at} came"), *at)).flatten(),
+        Trigger::Unknown => None,
     })
 }
 
@@ -53,18 +55,31 @@ fn fresh_pr(r: &dyn Reader, w: &Wait, url: &str) -> Result<Option<Pr>> {
     Ok(r.pr(url)?.filter(|p| w.fresh_from.is_none_or(|from| p.synced_at >= from)))
 }
 
-/// The PR left the head the wait was armed on: a new head, a merge or a close, seen at its sync.
-fn moved(p: &Pr, head: &str) -> Option<Happened> {
+/// What a CI or head wait's PR shows, seen at its sync. A merge, a close or someone else's move of the head ends
+/// it. The head it expects is the waiter's own newest push of the branch since it armed, else the one it pinned: the
+/// waiter's own push is never a move. A head the waiter itself pushed from or to (GitHub not yet showing its push) is
+/// no look at that head. On the expected head, a CI wait ends when CI does.
+fn on_pr(r: &dyn Reader, w: &Wait, url: &str, head: &str, ci: bool) -> Result<Option<Happened>> {
+    let Some(p) = fresh_pr(r, w, url)? else { return Ok(None) };
     match p.state {
-        PrState::Merged => return Happened::new("merged", format!("{} merged", p.url), p.synced_at),
-        PrState::Closed => return Happened::new("closed", format!("{} closed", p.url), p.synced_at),
+        PrState::Merged => return Ok(Happened::new("merged", format!("{} merged", p.url), p.synced_at)),
+        PrState::Closed => return Ok(Happened::new("closed", format!("{} closed", p.url), p.synced_at)),
         _ => {}
     }
-    let now = p.head_sha.as_deref()?;
-    if now == head {
-        return None;
+    let Some(now) = p.head_sha.as_deref() else { return Ok(None) };
+    let moves: Vec<own::Move> = own::moves(r, w.session.as_deref(), &p)?
+        .into_iter()
+        .filter(|m| m.at >= w.armed_at || same(&m.to, head))
+        .collect();
+    let expected = moves.iter().rev().find(|m| m.at >= w.armed_at).map_or(head, |m| m.to.as_str());
+    if same(now, expected) {
+        return Ok(if ci { ci_finished(&p) } else { None });
     }
-    Happened::new("moved", format!("{} moved from {} to {}", p.url, short(head), short(now)), p.synced_at)
+    if moves.iter().any(|m| same(now, &m.from) || same(now, &m.to)) {
+        return Ok(None);
+    }
+    let detail = format!("{} moved from {} to {}", p.url, short(expected), short(now));
+    Ok(Happened::new("moved", detail, p.synced_at))
 }
 
 /// CI on the PR's head, once every check on it has an outcome (`gh::snapshot::check_state`, as stored) and its

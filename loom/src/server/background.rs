@@ -9,8 +9,6 @@ use crate::domain::model::Source;
 use crate::domain::ops;
 use crate::gh::{cmd, mirror, pipeline, sync::ACTOR, writeback};
 
-/// Who records a wait's end when the server settles it.
-const WAIT_SWEEPER: &str = "service:loom";
 const ESCALATE_EVERY: Duration = Duration::from_secs(60);
 /// The truth check runs after every sync and at least this often.
 const TRUTH_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -201,7 +199,7 @@ pub async fn settle_waits(db: &DbHandle) -> Result<(), String> {
     let probes = tokio::task::spawn_blocking(move || ops::wait::Probes::take(&triggers, &ops::wait::ThisMachine, at))
         .await
         .map_err(|e| e.to_string())?;
-    db.write_as(WAIT_SWEEPER, Source::Sync, move |tx, ctx| ops::wait::sweep(tx, ctx, &probes))
+    db.write_as(super::SWEEPER, Source::Sync, move |tx, ctx| ops::wait::sweep(tx, ctx, &probes))
         .await
         .map_err(|e| e.message)
 }

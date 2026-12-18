@@ -19,7 +19,6 @@ pub const KINDS: &[&str] = &[
     ty::POLL_REFUSED,
     ty::GIT_PUSH,
     ty::WAIT_FIRE,
-    ty::WAIT_TIMEOUT,
     ty::FILE_CHANGED,
     ty::TEST_RAN,
     ty::MSG_SENT,
@@ -61,6 +60,7 @@ pub fn event(e: &Event, known: &Known) -> Event {
         ty::DECISION_JOINED => (None, json!({"question_key": words(e, known), "call": call(e)})),
         ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED => (None, answer(d)),
         ty::OVERLAP_FOUND => (None, overlap(d)),
+        ty::WAIT_FIRE => (None, text(d, "on").map_or(json!({}), |on| json!({"on": on}))),
         _ => (None, json!({})),
     };
     Event {

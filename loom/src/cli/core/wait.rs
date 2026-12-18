@@ -3,7 +3,7 @@
 //! every `LOOK_EVERY`, GitHub every `GITHUB_EVERY` for a PR, the machine outside any write, and never past the
 //! deadline. Its run keeps its heartbeat meanwhile, so a long wait is not taken for a lost run.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use clap::{Args, Subcommand};
 
@@ -25,12 +25,18 @@ pub enum WaitCmd {
     /// CI finishing on the PR's current head: `loom wait ci app#728`.
     Ci {
         pr: String,
+        /// The commit to wait on; else GitHub's head, or your own newer push of the branch.
+        #[arg(long)]
+        head: Option<String>,
         #[command(flatten)]
         opts: ArmOpts,
     },
-    /// The PR's head changing, or the PR merging or closing.
+    /// The PR's head changing, or the PR merging or closing; your own pushes are not a change.
     Head {
         pr: String,
+        /// The commit it moves from; else GitHub's head, or your own newer push of the branch.
+        #[arg(long)]
+        head: Option<String>,
         #[command(flatten)]
         opts: ArmOpts,
     },
@@ -77,9 +83,9 @@ pub enum WaitCmd {
 
 #[derive(Debug, Args)]
 pub struct ArmOpts {
-    /// How long it may wait before it times out (at most 7d).
-    #[arg(long = "for", default_value = "24h")]
-    pub deadline: String,
+    /// How long it may wait before it times out.
+    #[arg(long = "for", value_parser = Span::parse, default_value_t = Span(wait::DEADLINE_DEFAULT))]
+    pub deadline: Span,
     /// Return at once; the session's inbox checks the wait and its end wakes the session. Main agents only.
     #[arg(long)]
     pub detach: bool,
@@ -103,8 +109,8 @@ pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
             let w = app.write(Source::Cli, |tx, ctx| wait::cancel(tx, ctx, &id))?;
             return Out::new(&w, format!("{} cancelled", w.id));
         }
-        WaitCmd::Ci { pr, opts } => pr_trigger(app, &pr, true, opts)?,
-        WaitCmd::Head { pr, opts } => pr_trigger(app, &pr, false, opts)?,
+        WaitCmd::Ci { pr, head, opts } => pr_trigger(app, &pr, true, head, opts)?,
+        WaitCmd::Head { pr, head, opts } => pr_trigger(app, &pr, false, head, opts)?,
         WaitCmd::Ask { decision, opts } => (Trigger::Ask { decision }, None, opts),
         WaitCmd::Reply { message, opts } => (Trigger::Reply { message }, None, opts),
         WaitCmd::Pid { pid, opts } => (Trigger::Process { pid }, None, opts),
@@ -116,8 +122,7 @@ pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
     if opts.detach {
         refuse_detached_subagent(app)?;
     }
-    let deadline = parse_duration(&opts.deadline)?;
-    let a = Arm { trigger, deadline, detached: opts.detach, then: opts.then, fetched_at };
+    let a = Arm { trigger, deadline: opts.deadline.0, detached: opts.detach, then: opts.then, fetched_at };
     let probes = Probes::take([&a.trigger], &ThisMachine, app.clock.now());
     let armed = app.write(Source::Cli, |tx, ctx| wait::arm(tx, ctx, a, &probes))?;
     let ended = match armed.detached {
@@ -127,21 +132,59 @@ pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
     Out::new(&ended, shown(&ended))
 }
 
-/// A CI or head trigger on the PR's head as GitHub has it now, and when it was fetched; when GitHub can't be read,
-/// loom's copy names the head and the wait waits for a fetch made after it is armed.
-fn pr_trigger(app: &mut App, spec: &str, ci: bool, opts: ArmOpts) -> Result<(Trigger, Option<Ts>, ArmOpts)> {
+/// A CI or head trigger on the PR as GitHub has it now, and when it was fetched. It is never armed on loom's stored
+/// row, which may name a head the branch has left: when GitHub can't be read, nothing is armed. The head is `head`
+/// when given, else `wait::pinned_head` (GitHub's, or the caller's own push GitHub does not show yet).
+fn pr_trigger(
+    app: &mut App,
+    spec: &str,
+    ci: bool,
+    head: Option<String>,
+    opts: ArmOpts,
+) -> Result<(Trigger, Option<Ts>, ArmOpts)> {
     let pr = app.cfg.gh.pr_url(spec)?;
-    let fetched_at = match refresh(app, &pr, None) {
-        Ok(at) => Some(at),
-        Err(e) => {
-            eprintln!("loom wait: could not read {pr} from GitHub ({}); waiting for a fresh read", e.message);
-            None
-        }
+    let is_sha = |h: &str| (7..=40).contains(&h.len()) && h.chars().all(|c| c.is_ascii_hexdigit());
+    if let Some(h) = head.as_deref().filter(|h| !is_sha(h)) {
+        return Err(Error::usage(format!("--head takes a commit sha (7 to 40 hex digits), not {h:?}")));
+    }
+    let fetched_at = refresh(app, &pr, None).map_err(|e| {
+        Error::refused(format!(
+            "could not read {pr} from GitHub ({}), so nothing is armed: arm it again, or wait on something else",
+            e.message
+        ))
+    })?;
+    let head = match head {
+        Some(h) => h,
+        None => app
+            .read(|r, ctx| match r.pr(&pr)? {
+                Some(p) => wait::pinned_head(r, ctx.session_id.as_deref(), &p),
+                None => Ok(None),
+            })?
+            .ok_or_else(|| Error::not_found("PR head", &pr))?,
     };
-    let head = app.read(|r, _| Ok(r.pr(&pr)?.and_then(|p| p.head_sha)))?;
-    let head = head.ok_or_else(|| Error::not_found("PR head", &pr))?;
     let trigger = if ci { Trigger::Ci { pr, head } } else { Trigger::Head { pr, head } };
-    Ok((trigger, fetched_at, opts))
+    Ok((trigger, Some(fetched_at), opts))
+}
+
+/// A wait's span as `--for` takes it ("90s", "15m", "24h", "7d"), shown in its largest whole unit.
+#[derive(Clone, Copy, Debug)]
+pub struct Span(Duration);
+
+impl Span {
+    fn parse(s: &str) -> std::result::Result<Span, String> {
+        parse_duration(s).map(Span).map_err(|e| e.message)
+    }
+}
+
+impl std::fmt::Display for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secs = self.0.as_secs();
+        let unit = [(86_400, "d"), (3600, "h"), (60, "m")].into_iter().find(|(n, _)| secs > 0 && secs % n == 0);
+        match unit {
+            Some((n, u)) => write!(f, "{}{u}", secs / n),
+            None => write!(f, "{secs}s"),
+        }
+    }
 }
 
 /// Fetches the PR from GitHub, waiting no longer than `budget` (and the configured GitHub timeout), and writes it;
@@ -170,13 +213,15 @@ fn refuse_detached_subagent(app: &mut App) -> Result<()> {
 /// Looks again until the wait ends. Each sleep and each GitHub fetch is cut to the time left before the deadline,
 /// and the settle after it records the timeout.
 fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
-    let mut heartbeat = Heartbeat::start();
-    let mut asked_github = Instant::now();
+    let mut heartbeat = Heartbeat::start(app.clock.now());
+    let mut asked_github = app.clock.now();
     while w.state == WaitState::Armed {
         std::thread::sleep(LOOK_EVERY.min(left_before(w.deadline, app.clock.now())));
         heartbeat.beat(app)?;
-        if let Some(pr) = w.trigger.pr().filter(|_| asked_github.elapsed() >= GITHUB_EVERY).map(str::to_string) {
-            asked_github = Instant::now();
+        let now = app.clock.now();
+        let github_due = now.secs_since(asked_github) >= GITHUB_EVERY.as_secs() as i64;
+        if let Some(pr) = w.trigger.pr().filter(|_| github_due).map(str::to_string) {
+            asked_github = now;
             let left = left_before(w.deadline, app.clock.now());
             if !left.is_zero()
                 && let Err(e) = refresh(app, &pr, Some(left))
@@ -211,5 +256,35 @@ fn shown(w: &Wait) -> String {
     match &w.then {
         Some(then) if w.state != WaitState::Armed => format!("{state}\nNext, as you said: {then}"),
         _ => state,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        cmd: WaitCmd,
+    }
+
+    fn deadline(args: &[&str]) -> Duration {
+        match Cli::try_parse_from(args).unwrap().cmd {
+            WaitCmd::Timer { opts, .. } => opts.deadline.0,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Review S61: `--for` defaults to the domain's `DEADLINE_DEFAULT`, so the two cannot drift.
+    #[test]
+    fn a_wait_without_for_takes_the_domains_default() {
+        assert_eq!(deadline(&["wait", "timer", "10m"]), wait::DEADLINE_DEFAULT);
+        assert_eq!(deadline(&["wait", "timer", "10m", "--for", "90s"]), Duration::from_secs(90));
+        for (secs, shown) in [(90, "90s"), (900, "15m"), (86_400, "1d"), (7_200, "2h")] {
+            assert_eq!(Span(Duration::from_secs(secs)).to_string(), shown);
+        }
     }
 }

@@ -2173,19 +2173,28 @@ fn polling_is_refused_and_names_the_wait_to_arm() {
     assert_eq!(refused(&bash("pre-bash", "PreToolUse", "t3", read)), None, "a first look");
     bash("post-tool", "PostToolUse", "t3", read);
     let again = refused(&bash("pre-bash", "PreToolUse", "t4", read)).expect("the same look, nothing pushed");
-    assert!(again.contains("nothing was pushed"), "{again}");
+    assert!(again.contains("nothing has moved it since"), "{again}");
 
-    let (_, report, _) = b.json(&["replay", "measure", "--from", "2026-11-01", "--to", "2026-11-05"], &[]);
-    let m1 = report["measures"].as_array().unwrap().iter().find(|m| m["id"] == "M1").unwrap().clone();
-    assert_eq!((m1["parts"]["refused"].as_u64(), m1["with_rules"].as_u64()), (Some(3), Some(3)), "{m1}");
+    let m1 = || {
+        let (_, report, _) = b.json(&["replay", "measure", "--from", "2026-11-01", "--to", "2026-11-05"], &[]);
+        report["measures"].as_array().unwrap().iter().find(|m| m["id"] == "M1").unwrap().clone()
+    };
+    let guarded = m1();
+    assert_eq!((guarded["parts"]["refused"].as_u64(), guarded["with_rules"].as_u64()), (Some(3), Some(3)), "{guarded}");
+
+    // Review S64: a call with no session was never judged, so the window is no longer one the guard covered.
+    let unjudged = json!({"cwd": "/w", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_use_id": "t5", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}});
+    b.hook("post-tool", unjudged);
+    assert_eq!(m1()["with_rules"], Value::Null, "an unjudged call leaves the rule's count unknown");
 }
 
 /// The guard keys a read by its repository and the state it reads, as `loom replay` does: a head lookup and a first
 /// CI read are two looks, and #12 in another directory is another PR. `--watch=<v>` is read by its value, a run list
-/// read again is a poll, and only a recorded push that moved a ref, or the end of one of the run's waits, makes the
-/// next read a first look again.
+/// read again is a poll, and only a recorded push that moved a ref, or the fire of one of the run's CI or head waits,
+/// makes the next read a first look again: an answered ask tells nothing about CI (review S58).
 #[test]
-fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_wait_end() {
+fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_state_wait() {
     let b = Bin::new("poll-facets", 2);
     b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
     let call = |hook: &str, event: &str, tool: &str, cwd: &str, command: &str, stdout: &str| {
@@ -2214,7 +2223,7 @@ fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_wait_end
     ran("t11", "/w/app", "gh pr checks 12", "");
 
     let s1 = [("LOOM_SESSION", "s1")];
-    let ask = ["decide", "ask", "From s1: which region?", "east or west", "the deploy", "--situation", "x"];
+    let ask = ["decide", "ask", "From Shiro: which region?", "east or west", "the deploy", "--situation", "x"];
     let (code, d, err) = b.json(&ask, &s1);
     assert_eq!(code, 0, "{err}");
     let d = d["id"].as_str().unwrap().to_string();
@@ -2223,8 +2232,7 @@ fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_wait_end
     assert!(refused("t12", "/w/app", "gh pr checks 12"));
     assert_eq!(b.json(&["decide", "answer", &d, "east"], &[]).0, 0);
     assert_eq!(b.json(&["inbox", "--session", "s1"], &s1).0, 0, "the inbox read settles the wait");
-    ran("t13", "/w/app", "gh pr checks 12", "");
-    assert!(refused("t14", "/w/app", "gh pr checks 12"));
+    assert!(refused("t13", "/w/app", "gh pr checks 12"), "an ask's answer moved nothing CI shows");
 
     // Review S33: another session's push moves the head under s1's reads.
     b.hook("session-start", json!({"session_id": "s2", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));

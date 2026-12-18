@@ -18,20 +18,20 @@ pub const M1: Measure = Measure {
     basis: Basis::Proxy,
     definition: "Bash calls that wait for something mechanical, as `cli/hook/poll.rs` reads them: a `sleep`; a CI \
                  watch (`gh pr checks --watch`, `gh run watch`); or a call that only reads state the same agent \
-                 already read, with nothing moved in that repository since and none of the agent's waits ended: no \
-                 push by anyone that moved a head (a push recorded before pushes said whether they moved one counts \
-                 as moving it) and no `gh` write of the agent's own (a PR merged, readied, closed, reopened, edited, \
-                 reviewed or opened; a run rerun or cancelled; a workflow run; an api write). No gap makes a reread \
-                 new: until then, the state can only move in a way a wait would have told the agent. State is read \
-                 per facet of one repository (named by -R, else the directory the call ran in): a PR's checks, \
-                 head, state, mergeability or review (`gh pr checks`, `gh pr view --json` with state fields only), a \
-                 run (`gh run view` without logs), a run list with its filters, a commit's checks (`gh api` check \
-                 and status paths). A first read of any facet, and a read of a PR's words or a run's logs, is not a \
-                 poll. A call the pre-bash guard refused (poll.refused) counts too: its model call was spent. Each \
-                 Bash call stands for the model call that issued it: the log has no model-turn ids. With rules: \
-                 when the guard was in force for every Bash call of the window (tool.bash poll_guard), what it left \
-                 is what the log shows, its refusals and any poll that got past it; for any other window it is \
-                 unknown.",
+                 already read, with nothing moved in that repository since and no CI or head wait of the agent's \
+                 fired: no push by anyone that moved a head (a push recorded before pushes said whether they moved \
+                 one counts as moving it) and no `gh` write of the agent's own (a PR merged, readied, closed, \
+                 reopened, edited, reviewed or opened; a run rerun or cancelled; a workflow run; an api write). No \
+                 gap makes a reread new, and nor does a timer, a timeout or another wait's end: until then, the \
+                 state can only move in a way a wait would have told the agent. State is read per facet of one \
+                 repository (named by -R, else the directory the call ran in): a PR's checks, head, state, \
+                 mergeability or review (`gh pr checks`, `gh pr view --json` with state fields only), a run (`gh run \
+                 view` without logs), a run list with its filters, a commit's checks (`gh api` check and status \
+                 paths). A first read of any facet, and a read of a PR's words or a run's logs, is not a poll. A \
+                 call the pre-bash guard refused (poll.refused) counts too: its model call was spent. Each Bash call \
+                 stands for the model call that issued it: the log has no model-turn ids. With rules: when the guard \
+                 judged every Bash call of the window (tool.bash poll_guard), what it left is what the log shows, \
+                 its refusals and any poll that got past it; for any other window it is unknown.",
 };
 
 #[derive(Default)]

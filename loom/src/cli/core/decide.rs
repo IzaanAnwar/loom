@@ -561,7 +561,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
 /// Polls until the decision leaves `open`; the caller's run keeps its heartbeat meanwhile.
 fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Decision> {
     let started = Instant::now();
-    let mut heartbeat = super::run::Heartbeat::start();
+    let mut heartbeat = super::run::Heartbeat::start(app.clock.now());
     loop {
         let d = app.read(|r, _| decide::get(r, id))?;
         if d.state != DecisionState::Open {

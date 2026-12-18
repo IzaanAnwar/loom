@@ -3,6 +3,7 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod heads;
 mod messages;
 mod time;
 
@@ -131,17 +132,24 @@ fn a_wait_fires_at_once_when_its_trigger_already_happened_and_a_moved_head_ends_
     assert_eq!(moved.found.unwrap().outcome, "moved", "green CI on another head is not this head's");
 }
 
-/// A PR wait is judged only on a row fetched since it was armed: when the fetch before arming failed, loom's older
-/// green row is no answer, and the wait waits for a fresh one (what `loom serve` fetches for the PRs waits watch).
+/// A PR wait never arms without a fresh read from GitHub (review S56): loom's stored row may name a head the branch
+/// has left, and the first fresh read would then report a move made before the wait. Armed on a fresh read, it is
+/// judged only on rows synced since (what `loom serve` fetches for the PRs waits watch).
 #[test]
-fn a_pr_wait_reads_only_a_row_fetched_since_it_was_armed() {
+fn a_pr_wait_arms_only_on_a_fresh_read_and_reads_only_rows_since() {
     let mut env = Env::new("waits-fresh");
     env.start_session("s1");
     let (then, fake) = (env.now(), Fake::default());
     set_pr(&mut env, "aaaaaaa1", CiState::Success, vec![check("test", "success", Some(then))], then);
     env.advance(30);
-    let unfetched = arm(Trigger::Ci { pr: PR.into(), head: "aaaaaaa1".into() });
-    let w = arm_as(&mut env, "s1", unfetched, &fake);
+    let unfetched = arm(Trigger::Head { pr: PR.into(), head: "aaaaaaa1".into() });
+    let probes = Probes::none(env.now());
+    let refused = env.try_as(&session("s1"), Source::Cli, |tx, ctx| wait::arm(tx, ctx, unfetched, &probes));
+    assert_eq!(refused.unwrap_err().exit, 3, "GitHub unread: nothing is armed");
+    assert!(env.db_read(|r| wait::unsettled(r, Some("s1"))).is_empty());
+
+    let fetched = env.now();
+    let w = arm_as(&mut env, "s1", ci_wait("aaaaaaa1", fetched), &fake);
     assert_eq!(w.state, WaitState::Armed, "a row from before the wait proves nothing");
     assert_eq!(env.db_read(wait::pr_targets), vec![PR.to_string()], "the sweep fetches what waits watch");
 

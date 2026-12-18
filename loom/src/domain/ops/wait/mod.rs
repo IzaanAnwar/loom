@@ -10,6 +10,7 @@
 //! a row loom synced at or after the wait's `fresh_from`: the fetch made as it was armed, or a later one.
 
 mod check;
+mod own;
 mod settle;
 
 use std::time::Duration;
@@ -24,28 +25,48 @@ use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
 
+pub use own::pinned_head;
 pub use settle::{Machine, Probes, ThisMachine, pr_targets, settle, settle_session, sweep};
 
 pub const DEADLINE_DEFAULT: Duration = Duration::from_secs(24 * 3600);
 pub const DEADLINE_MAX: Duration = Duration::from_secs(7 * 86_400);
 
-/// What a wait waits for.
+/// What a wait waits for. A field this loom doesn't know is ignored, and a kind it doesn't know (one a newer loom
+/// armed) is `Unknown`: listed, cancellable and timed out at its deadline, never fired here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "on", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "on", rename_all = "snake_case")]
 pub enum Trigger {
     /// CI finishes on this head of the PR: every check on it has an outcome.
-    Ci { pr: String, head: String },
+    Ci {
+        pr: String,
+        head: String,
+    },
     /// The PR gets a new head, merges or closes.
-    Head { pr: String, head: String },
+    Head {
+        pr: String,
+        head: String,
+    },
     /// The ask is answered, done or dropped.
-    Ask { decision: String },
+    Ask {
+        decision: String,
+    },
     /// A reply that answers the message arrives (`room::answer_in`, as `room wait` waits for).
-    Reply { message: String },
+    Reply {
+        message: String,
+    },
     /// The process exits.
-    Process { pid: u32 },
+    Process {
+        pid: u32,
+    },
     /// Something listens on the port.
-    Port { port: u16 },
-    Timer { at: Ts },
+    Port {
+        port: u16,
+    },
+    Timer {
+        at: Ts,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 impl Trigger {
@@ -58,6 +79,21 @@ impl Trigger {
             Trigger::Process { pid } => format!("process {pid} to exit"),
             Trigger::Port { port } => format!("port {port} to listen"),
             Trigger::Timer { at } => format!("{at}"),
+            Trigger::Unknown => "something this loom can't check".to_string(),
+        }
+    }
+
+    /// What it waits on, as `on` names it in its arm and its end.
+    pub fn on(&self) -> &'static str {
+        match self {
+            Trigger::Ci { .. } => "ci",
+            Trigger::Head { .. } => "head",
+            Trigger::Ask { .. } => "ask",
+            Trigger::Reply { .. } => "reply",
+            Trigger::Process { .. } => "process",
+            Trigger::Port { .. } => "port",
+            Trigger::Timer { .. } => "timer",
+            Trigger::Unknown => "unknown",
         }
     }
 
@@ -121,8 +157,8 @@ pub struct Arm {
     pub deadline: Duration,
     pub detached: bool,
     pub then: Option<String>,
-    /// For a PR wait: when loom fetched the PR from GitHub just before arming; `None` when that fetch failed, and
-    /// the wait then waits for a fetch made after it was armed.
+    /// For a PR wait: when loom fetched the PR from GitHub just before arming. A PR wait never arms without it: a
+    /// stored row may name a head the branch has left.
     pub fetched_at: Option<Ts>,
 }
 
@@ -135,7 +171,15 @@ pub fn arm(tx: &mut dyn Tx, ctx: &Ctx, a: Arm, probes: &Probes) -> Result<Wait> 
         return Err(Error::usage("a detached wait wakes its session, and this caller has none"));
     }
     let trigger = canonical(&*tx, ctx, a.trigger)?;
-    let fresh_from = trigger.pr().map(|_| a.fetched_at.unwrap_or(ctx.now));
+    let fresh_from = match (trigger.pr(), a.fetched_at) {
+        (Some(pr), None) => {
+            return Err(Error::refused(format!(
+                "a wait on {pr} arms only on a fresh read from GitHub, and there was none: nothing is armed"
+            )));
+        }
+        (Some(_), at) => at,
+        (None, _) => None,
+    };
     let deadline = ctx.now.plus(a.deadline);
     let data = json!({"trigger": trigger, "deadline": deadline, "fresh_from": fresh_from, "detached": a.detached,
         "then": a.then});
@@ -173,6 +217,7 @@ pub fn cancel(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Wait> {
 /// reads a run's ended waits. A detached wait's fire or timeout is an inbox item for its session.
 fn end(tx: &mut dyn Tx, ctx: &Ctx, wait: &Wait, kind: &str, mut data: Value) -> Result<()> {
     data["wait"] = wait.id.clone().into();
+    data["on"] = wait.trigger.on().into();
     let mut event = ctx
         .event(kind)
         .subject(wait.id.clone())
@@ -206,13 +251,24 @@ pub fn get(r: &dyn Reader, id: &str) -> Result<Wait> {
 }
 
 /// Waits with no end recorded, the session's or every session's, oldest first, however long ago they were armed: one
-/// past its deadline stays here until a settle records its timeout.
+/// past its deadline stays here until a settle records its timeout. An arm this loom can't read is left out and
+/// said, so one bad record stops no inbox read and no sweep.
 pub fn unsettled(r: &dyn Reader, session: Option<&str>) -> Result<Vec<Wait>> {
-    let by_session = |kinds: Vec<String>| EventQuery { kinds, session_id: session.map(str::to_string), ..Default::default() };
+    let by_session =
+        |kinds: Vec<String>| EventQuery { kinds, session_id: session.map(str::to_string), ..Default::default() };
     let arms = r.events(&by_session(vec![ty::WAIT_ARM.into()]))?;
     let ended: std::collections::HashSet<String> =
         r.events(&by_session(end_kinds()))?.into_iter().filter_map(|e| e.subject).collect();
-    arms.iter().filter(|a| !ended.contains(&format!("W-{}", a.seq))).map(|a| fold(a, None)).collect()
+    let open = arms.iter().filter(|a| !ended.contains(&format!("W-{}", a.seq)));
+    Ok(open
+        .filter_map(|a| match fold(a, None) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                eprintln!("loom: W-{} is a wait record this loom can't read, left as it is: {}", a.seq, e.message);
+                None
+            }
+        })
+        .collect())
 }
 
 fn end_kinds() -> Vec<String> {

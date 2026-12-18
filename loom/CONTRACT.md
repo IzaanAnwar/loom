@@ -124,15 +124,18 @@ no model cost, its run's heartbeat kept: an agent runs it in the background and 
 main agent only) returns at once; `loom inbox` and `loom serve`'s sweep (which fetches the PRs waits watch) settle it,
 and its fire or timeout is an inbox item that wakes the session. Processes and ports are probed outside any write. A
 wait fires only for a trigger that happened by its deadline: at loom's recorded time (an answer, a reply, a timer, the
-last check's completion) or, for what is only sampled (a process, a port, a PR's head), at the sample. A PR wait is
-judged only on a PR row synced at or after its `fresh_from` (the fetch as it was armed, else the arm). CI finishes
-when every check on the head has an outcome and the rollup is not pending; a wait whose PR moved to another head, merged
-or closed fires as that. A reply wait takes the reply `room wait` takes (`room::answer_in`: not the asker's, not only
+last check's completion) or, for what is only sampled (a process, a port, a PR's head), at the sample. A PR wait arms
+only on a fresh read from GitHub (else nothing is armed, exit 3) and is judged only on PR rows synced at or after it
+(`fresh_from`). Its head is `--head`, else GitHub's, or the caller's own newer push of the branch that GitHub does not
+show yet (`wait::pinned_head`, from the push's `moves`). CI finishes when every check on the head has an outcome and
+the rollup is not pending; a wait whose PR merged, closed or moved to a head the waiter's session did not push fires
+as that, and one its session pushed is the head it then waits on. A reply wait takes the reply `room wait` takes (`room::answer_in`: not the asker's, not only
 accepted or running) among those the waiter's session may read, and is refused on a message it may not read. A
 trigger that already happened fires as the wait is armed. `wait list|show|cancel` read and end them; a wait with no end
-stays listed and swept however old. The pre-bash guard refuses `sleep`, CI watches and a second read of the same state
-within 10 minutes (`cli/hook/poll.rs`, from the run's Bash calls, its pushes that moved a ref and its waits' ends),
-names the wait instead, and records `poll.refused`.
+stays listed and swept however old. The pre-bash guard refuses `sleep`, CI watches and a read of state the run read before, with
+nothing pushed, no `gh` write of its own and no CI or head wait of its ended since (`cli/hook/poll.rs`, from the
+run's Bash calls since its last such wait ended and everyone's pushes that moved a ref), names the wait instead, and
+records `poll.refused`.
 
 ## Files and ownership
 
@@ -574,9 +577,9 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `pr.check_failed` | work; subject PR URL; `{name, head_sha}` | none (KPIs: E2E failures per merged PR) |
 | `pr.ci` | work; subject PR URL; outcome ok\|fail; `{repo, number, head_sha, branch, state: success\|failure, total, passed, failed (names, at most 10), e2e {passed, total}?, at}` (v11); dedupe `pr.ci:<url>:<head>:<state>` | none: the head's checks once they all finished, one per head and result, so a PR keeps its CI history (a rerun that passes is a second record); `e2e` counts the checks `[kpi] e2e_checks` names |
 | `commit.seen` | work; subject `owner/name@sha`; `{repo, sha, branch, pr, number, message, login, name, person, at}` (v11); dedupe `commit.seen:<repo>:<sha>` | none: a commit GitHub has on a PR head (the last 10 of each PR whose head moved), or one pushed straight to a branch PRs merged into in the last 14 days (no associated PR, `pr` null; the lineage call's branch histories since the last sync), whoever pushed it; `person` is the configured person of its login |
-| `tool.bash` | run; subject command (masked); `{exit, dir?, cwd?, poll_guard}` (`cwd` where the call started, which names the repository of a `gh` read without `-R`; `dir` where its `cd`s left it; `poll_guard` the pre-bash polling guard was in force) | none (heartbeat only) |
+| `tool.bash` | run; subject command (masked); `{exit, dir?, cwd?, poll_guard?}` (`cwd` where the call started, which names the repository of a `gh` read without `-R`; `dir` where its `cd`s left it; `poll_guard` true when the pre-bash polling guard judged the call: a session's call with a run) | none (heartbeat only) |
 | `file.changed`, `test.ran` | run; subject path or command (masked) | none (heartbeat only) |
-| `git.commit`, `git.push`, `worktree.added` | run, work?; subject sha or branch; `{branch, message?, refs?, repo?}` (`repo` as `owner/name` from the directory the command ran in, v11; a push's `refs` only from git's own ref lines, and `changed` whether a ref moved: false for a dry run, a push whose every ref line is rejected or up to date, or "Everything up-to-date"; true for a push that printed no ref line, such as `--quiet`; records before `changed` count as moved) | `emit` binds one with no item to the item its `cer-n-…` branch names, or (a commit) its subject line's leading or parenthesised list or `Work:` line (`ops::bind`), so session work counts; with an item: activity (planned → building) |
+| `git.commit`, `git.push`, `worktree.added` | run, work?; subject sha or branch; `{branch, message?, refs?, repo?}` (`repo` as `owner/name` from the directory the command ran in, v11; a push's `refs` only from git's own ref lines, and `changed` whether a ref moved: false for a dry run, a push whose every ref line is rejected or up to date, or "Everything up-to-date"; true for a push that printed no ref line, such as `--quiet`; records before `changed` count as moved; a push's `moves` [{branch, from, to}] the short shas of each fast-forward or forced ref line, none for a dry run, which a PR wait reads so the waiter's own push is not a move) | `emit` binds one with no item to the item its `cer-n-…` branch names, or (a commit) its subject line's leading or parenthesised list or `Work:` line (`ops::bind`), so session work counts; with an item: activity (planned → building) |
 | `job.started` / `job.ended` | run; subject background task id; `{command}` / `{how}` | none (`Agent.jobs_open`: a quiet live run with open jobs or live subagents is waiting on them) |
 | `deploy.finished` | work?; subject run URL; outcome ok\|fail; `{repo, sha, workflow, branch, conclusion, pr}` | none |
 | `sync.failed` / `sync.recovered` | `{error}` | none (health is in `meta`) |
@@ -593,7 +596,7 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `hold.set`, `hold.released` | session, work?; subject `H-n`; `{kind, repo, value, label, branch}` / `{kind, value, why, by}` | none (rows written by the op) |
 | `overlap.found` | actor `service:loom`; subject the repo; `{a, b: {branch, pr, work, session}, files}`, dedupe `overlap:<repo>:<branch>\|<branch>:<files hash>` | none; each session side gets a room message (`msg.sent`/`msg.received` from `service:loom`) |
 | `wait.arm` | session, run, work?; subject what it waits for; `{trigger: {on: ci\|head\|ask\|reply\|process\|port\|timer, ...}, deadline, fresh_from, detached, then}` | none; its id is `W-<seq>` |
-| `wait.fire` / `wait.timeout` / `wait.cancel` | the waiter's session and run, whoever settled it; subject the W-n; fire `{outcome, detail, at}` (`at` when the trigger happened); dedupe `wait-end:<W-n>` | the wait ends; a detached wait's fire or timeout is an inbox item for its session, which wakes it |
+| `wait.fire` / `wait.timeout` / `wait.cancel` | the waiter's session and run, whoever settled it; subject the W-n; `{wait, on}` (`on` the trigger's kind: a `ci` or `head` fire is what makes the run's next read of that state a first look), and a fire's `{outcome, detail, at}` (`at` when the trigger happened); dedupe `wait-end:<W-n>` | the wait ends; a detached wait's fire or timeout is an inbox item for its session, which wakes it |
 | `poll.refused` | session, run; subject the masked command; `{poll: sleep\|watch\|reread}` | none (counted in M1 by `loom replay measure`) |
 | `session.named`, `claim.set`, `claim.released` | session; subject name or target; `{kind, how}` / `{kind, by}` | none (rows written by the op) |
 | `comment.edited` / `comment.deleted` | work; subject comment id; `{comment_id}` | none (the op writes the row) |

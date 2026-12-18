@@ -12,6 +12,16 @@ fn twice(l: &mut Log, command: &str, minutes_apart: f64) {
     l.bash(minutes_apart, "r1", command);
 }
 
+/// `CHECKS` read twice by r1, with `run`'s wait on `on` ending as `kind` between the reads.
+fn ended(l: &mut Log, kind: &str, on: &str, run: &str) {
+    l.bash(0.0, "r1", CHECKS);
+    l.push(1.0, kind, "service:loom", |e| {
+        e.run_id = Some(run.into());
+        e.data = json!({"on": on});
+    });
+    l.bash(2.0, "r1", CHECKS);
+}
+
 fn cases() -> Vec<Case> {
     vec![
         case("a sleep", |l| l.bash(0.0, "r1", "sleep 10"), 1, &[("sleep", 1)]),
@@ -225,22 +235,32 @@ fn cases() -> Vec<Case> {
             &[("reread", 0)],
         ),
         case(
-            "a wait of the caller ended, then the same read: what it waited on changed",
-            |l| {
-                l.bash(0.0, "r1", CHECKS);
-                l.push(1.0, ty::WAIT_FIRE, "service:loom", |e| e.run_id = Some("r1".into()));
-                l.bash(2.0, "r1", CHECKS);
-            },
+            "a CI wait of the caller fired, then the same read: the state it waited on changed",
+            |l| ended(l, ty::WAIT_FIRE, "ci", "r1"),
             0,
             &[("reread", 0)],
         ),
         case(
-            "another agent's wait ended, then the same read",
-            |l| {
-                l.bash(0.0, "r1", CHECKS);
-                l.push(1.0, ty::WAIT_TIMEOUT, "service:loom", |e| e.run_id = Some("r2".into()));
-                l.bash(2.0, "r1", CHECKS);
-            },
+            "a head wait of the caller fired, then the same read",
+            |l| ended(l, ty::WAIT_FIRE, "head", "r1"),
+            0,
+            &[("reread", 0)],
+        ),
+        case(
+            "a timer of the caller fired between two reads: polling with a timer (S58)",
+            |l| ended(l, ty::WAIT_FIRE, "timer", "r1"),
+            1,
+            &[("reread", 1)],
+        ),
+        case(
+            "a CI wait of the caller timed out: nothing changed (S58)",
+            |l| ended(l, ty::WAIT_TIMEOUT, "ci", "r1"),
+            1,
+            &[("reread", 1)],
+        ),
+        case(
+            "another agent's CI wait fired, then the same read",
+            |l| ended(l, ty::WAIT_FIRE, "ci", "r2"),
             1,
             &[("reread", 1)],
         ),
