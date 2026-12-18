@@ -6,6 +6,8 @@ struct WorkRow: View {
     let model: TodayModel
     let item: BoardItem
     var finished = false
+    /// False in a group already named for what it waits on, so each line does not say it again.
+    var showsAsk = true
     @State private var width: CGFloat = 800
 
     /// Below 640 pt a line keeps its mark, name and fact; the repo and the age give their room to the name.
@@ -22,7 +24,7 @@ struct WorkRow: View {
                 Text(item.short).foregroundStyle(Ink.label).lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ItemFact(item: item)
+            ItemFact(item: item, showsAsk: showsAsk)
             if !finished && !compact {
                 Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
                     .font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
@@ -46,10 +48,11 @@ struct WorkRow: View {
 /// What a line says after the name: what it waits for, else its PR and whether its checks failed.
 struct ItemFact: View {
     let item: BoardItem
+    var showsAsk = true
 
     var body: some View {
         Group {
-            if item.ask != nil {
+            if item.ask != nil && showsAsk {
                 Text("Waits on you").foregroundStyle(Ink.ask).help(item.askName ?? "It waits on your answer")
             } else if let pr = item.pr {
                 Text(pr.ci == "failure" && pr.state == "open" ? "#\(String(pr.number)) checks failed" : "#\(String(pr.number))")

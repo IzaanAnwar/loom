@@ -5,6 +5,7 @@ import SwiftUI
 struct MarkdownText: View {
     let source: String
     init(_ source: String) { self.source = source }
+    @Environment(\.reportsBlockFrames) private var reportsBlockFrames
 
     /// Texts up to this long are parsed and laid out whole where they are shown. A longer one shows its start at
     /// once, is parsed whole off the main thread, and is laid out a block at a time as it scrolls into view: a
@@ -31,7 +32,13 @@ struct MarkdownText: View {
     }
 
     private func rows(_ blocks: [Markdown.Block]) -> some View {
-        ForEach(blocks.indices, id: \.self) { block(blocks[$0]) }
+        ForEach(blocks.indices, id: \.self) { index in
+            if reportsBlockFrames {
+                block(blocks[index]).reportsBlockFrame(isProse: blocks[index].isProse)
+            } else {
+                block(blocks[index])
+            }
+        }
     }
 
     /// What shows at once: a short text, or a long one parsed before, whole; else the start of a long one, cut at a
@@ -99,6 +106,17 @@ struct MarkdownText: View {
             Rectangle().fill(Ink.line).frame(height: 1).padding(.vertical, 4)
         case .table(let head, let rows):
             MarkdownTable(head: head, rows: rows).padding(.vertical, 2)
+        }
+    }
+}
+
+private extension Markdown.Block {
+    /// Text set in lines of the body's height, which a fold may cut between.
+    var isProse: Bool {
+        switch self {
+        case .text(let text): Markdown.image(text) == nil
+        case .item, .quote: true
+        case .heading, .code, .rule, .table: false
         }
     }
 }

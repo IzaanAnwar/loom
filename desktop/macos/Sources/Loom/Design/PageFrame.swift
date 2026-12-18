@@ -35,13 +35,8 @@ struct PageFrame<Trailing: View, Content: View>: View {
             .environment(\.pageScrolled, $scrolled)
             .modifier(Rising(progress: shown || !animates ? 1 : 0))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .mask(alignment: .top) {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 12)
-                    Rectangle()
-                }
-            }
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: Metrics.bar) }
+            .fadesUnderBar()
             .overlayPreferenceValue(BarToolsKey.self, alignment: .top) { tools in
                 PageBar(title: title, subtitle: subtitle, scrolled: scrolled) {
                     HStack(spacing: 8) {
@@ -157,9 +152,15 @@ struct PageBar<Trailing: View>: View {
 extension View {
     /// A page's reading column: centred, at most `width` wide, with the page's margins.
     func pageColumn(_ width: CGFloat = Metrics.column) -> some View {
-        padding(.horizontal, 10)
-            .padding(.top, 22)
+        padding(.top, 22)
             .padding(.bottom, 60)
+            .pageColumnWidth(width)
+    }
+
+    /// The page column's sides alone: for what sits under or over a page's column and must line up with it, as the
+    /// message field under a conversation does.
+    func pageColumnWidth(_ width: CGFloat = Metrics.column) -> some View {
+        padding(.horizontal, 10)
             .frame(maxWidth: width, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)

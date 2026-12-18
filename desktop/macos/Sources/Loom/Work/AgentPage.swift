@@ -96,12 +96,8 @@ struct AgentPage: View {
     /// One line under what it is on: the full title of its item when that says more, without the name the headline
     /// already gives; else what it is doing.
     private func detail(_ session: AgentBoard.LiveSession) -> String {
-        if let work = session.work, work.title != session.line {
-            for name in [session.line, work.short] where work.title.hasPrefix(name + ":") {
-                let rest = String(work.title.dropFirst(name.count + 1)).trimmed
-                return rest.prefix(1).uppercased() + rest.dropFirst()
-            }
-            return work.title
+        if let work = session.work, let lead = work.title.withoutLeading(session.line, work.short) {
+            return lead
         }
         if session.askID != nil { return "It waits on your answer." }
         if session.work == nil { return "It hasn’t told loom which item it is on." }

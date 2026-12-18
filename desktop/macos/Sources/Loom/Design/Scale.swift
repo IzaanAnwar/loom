@@ -25,6 +25,8 @@ enum Radius {
 enum Metrics {
     /// The bar across the top of every column; the traffic lights are centred in it.
     static let bar: CGFloat = 52
+    /// How far content fades as it meets a bar.
+    static let barFade: CGFloat = 12
     static let sidebar = 236.0
     static let sidebarRange = 200.0...320.0
     static let panel = 372.0
@@ -41,6 +43,19 @@ extension View {
     /// above the scroll view: a scroll view reaches up under the title bar and would take the header's clicks.
     func pinnedHeader<Header: View>(@ViewBuilder _ header: () -> Header) -> some View {
         safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: Metrics.bar) }
+            .fadesUnderBar()
             .overlay(alignment: .top) { header().frame(height: Metrics.bar) }
+    }
+
+    /// Content that scrolls up to a bar fades out over the 12 pt below it and never shows under it. A scroll view
+    /// reaches up under the bar, so the fade is placed from the top of the whole area, past the bar's height.
+    func fadesUnderBar() -> some View {
+        mask(alignment: .top) {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: Metrics.bar)
+                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: Metrics.barFade)
+                Rectangle()
+            }
+        }
     }
 }

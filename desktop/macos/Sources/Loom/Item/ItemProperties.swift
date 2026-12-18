@@ -113,7 +113,7 @@ struct Properties: View {
                 let areas = detail?.detail.work.areas ?? item.labels
                 let repo = detail?.detail.work.repo ?? item.repo
                 if !areas.isEmpty {
-                    row("Areas") { FlowLayout(spacing: 4) { ForEach(areas, id: \.self) { ToneChip($0) } } }
+                    row("Areas") { Text(areas.joined(separator: ", ")).foregroundStyle(Ink.tertiary) }
                 }
                 row("Repo") { Text(repo ?? "None").foregroundStyle(repo == nil ? Ink.tertiary : Ink.label) }
             }

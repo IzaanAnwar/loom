@@ -141,8 +141,8 @@ final class Shell {
     var layout: WorkLayout = .list {
         didSet { UserDefaults.standard.set(layout.rawValue, forKey: SettingKey.workLayout) }
     }
-    /// The status groups folded shut on Work.
-    var folded: Set<Place> = [.notMoving]
+    /// The status groups folded shut on Work, by id: what moves stays open.
+    var folded: Set<String> = [Place.notMoving.rawValue, WorkGroup.notStarted]
     /// The item whose title is being edited in place.
     var renaming: TodayModel.Selection?
 

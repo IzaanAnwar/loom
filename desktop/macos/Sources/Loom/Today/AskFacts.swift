@@ -23,10 +23,10 @@ struct AskFacts: View {
                     }
                 }
                 if hasDiff {
-                    fact("minus.circle", tone: Ink.tertiary, "Before: \(card["diff"]["before"].text)")
-                    fact("plus.circle", tone: Ink.tertiary, "After: \(card["diff"]["after"].text)")
+                    fact("minus.circle", "Before: \(card["diff"]["before"].text)")
+                    fact("plus.circle", "After: \(card["diff"]["after"].text)")
                 }
-                if let verify = card["verify"].string { fact("checklist", tone: Ink.tertiary, "Checked by: \(verify)") }
+                if let verify = card["verify"].string { fact("checklist", "Checked by: \(verify)") }
             }
             .font(TextStyle.callout)
             .padding(.vertical, 10)
@@ -57,19 +57,17 @@ struct AskFacts: View {
         let ciOK = ci == "green" || ci == "success" || ci == "passed"
         let ciBad = ci == "red" || ci == "failure" || ci == "failed"
         HStack(spacing: 6) {
-            fact(ciOK ? "checkmark.circle.fill" : ciBad ? "xmark.circle.fill" : "clock",
-                 tone: ciOK ? Ink.ok : ciBad ? Ink.bad : Ink.tertiary,
+            fact(ciOK ? "checkmark" : ciBad ? "xmark" : "clock", isFailure: ciBad,
                  ciOK ? "CI passed" : ciBad ? "CI failed" : "CI \(ci == "unknown" ? "not reported" : ci.words)")
             if let url = gate["pr_url"].string.flatMap(URL.init(string:)) {
                 Link(gate["pr_label"].string ?? "the PR", destination: url).font(TextStyle.callout)
             }
         }
-        fact(gate["review_ok"].bool ? "checkmark.circle.fill" : "circle.dashed",
-             tone: gate["review_ok"].bool ? Ink.ok : Ink.tertiary,
+        fact(gate["review_ok"].bool ? "checkmark" : "circle.dashed",
              "Review: \(gate["review"].text)" + ((gate["rounds"].int ?? 0) > 0 ? " · \(plural(gate["rounds"].int ?? 0, "round"))" : ""))
-        if let reason = gate["reason"].string?.nilIfEmpty { fact("info.circle", tone: Ink.tertiary, reason) }
+        if let reason = gate["reason"].string?.nilIfEmpty { fact("info.circle", reason) }
         if let files = gate["files_changed"].int {
-            fact("doc.text", tone: Ink.tertiary, plural(files, "file") + " changed" + (gate["domain"].string.map { " · \($0)" } ?? ""))
+            fact("doc.text", plural(files, "file") + " changed" + (gate["domain"].string.map { " · \($0)" } ?? ""))
         }
         ForEach(Array(summary.enumerated()), id: \.offset) { _, part in
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -80,9 +78,9 @@ struct AskFacts: View {
         }
     }
 
-    private func fact(_ symbol: String, tone: Color, _ text: String) -> some View {
+    private func fact(_ symbol: String, isFailure: Bool = false, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(tone).frame(width: 14)
+            FactMark(symbol: symbol, isFailure: isFailure)
             Text(text).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

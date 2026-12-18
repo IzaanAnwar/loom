@@ -26,7 +26,8 @@ struct WorkView: View {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
             } else if shell.layout == .board {
-                WorkBoard(model: model, groups: groups.filter { $0.place != .notMoving }).transition(.pageEnter)
+                WorkBoard(model: model, groups: groups.filter { $0.id != Place.notMoving.rawValue && $0.id != WorkGroup.notStarted })
+                    .transition(.pageEnter)
             } else {
                 WorkList(model: model, groups: groups).transition(.pageEnter)
             }
@@ -75,6 +76,11 @@ struct WorkGroup: Identifiable {
     var place: Place?
     /// The plan lane it is, where a drop plans the item.
     var lane: Lane?
+    /// A status group folds shut with a click; a plan lane stays open to take drops.
+    var folds = false
+
+    /// The open items no one has started: on the Status grouping they close the list, so it counts what Plan counts.
+    static let notStarted = "not_started"
 }
 
 extension TodayModel {
@@ -83,11 +89,13 @@ extension TodayModel {
         let items = boardItems.filter(shell.matches)
         switch shell.grouping {
         case .status:
-            return Place.allCases.map { place in
+            let started = Place.allCases.map { place in
                 WorkGroup(id: place.rawValue, title: place.title,
                           items: items.filter { $0.place == place }.sorted { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) },
-                          place: place)
+                          place: place, folds: true)
             }
+            let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
+            return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
         case .plan, .shared:
             return Lane.allCases.map { lane in
                 WorkGroup(id: lane.rawValue, title: lane.title, items: self.items(in: lane).filter { !$0.isDone || shell.grouping == .shared }, lane: lane)

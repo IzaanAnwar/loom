@@ -168,3 +168,16 @@ struct Avatar: View {
         return colors[Int(hash % UInt32(colors.count))]
     }
 }
+
+/// A fact's mark beside its words: a passed check is a quiet grey tick, and only a failure takes colour.
+struct FactMark: View {
+    let symbol: String
+    var isFailure = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 12))
+            .foregroundStyle(isFailure ? Ink.bad : Ink.tertiary)
+            .frame(width: 16)
+    }
+}
