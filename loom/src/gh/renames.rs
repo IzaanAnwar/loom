@@ -1,7 +1,9 @@
 //! The old paths of a PR's renamed files. GitHub's GraphQL file list names only a rename's new path; its REST list
 //! gives `previous_filename`. `sync::prefetch` reads them before the sync's write transaction and hands them to it
 //! (`Renames`), kept only for the head and base GraphQL reported and only when the list is whole and every rename names
-//! its old path, so a path check never judges a diff it didn't read.
+//! its old path, so a path check never judges a diff it didn't read. Cost per sync: for each of the owner's open PRs
+//! whose GraphQL list has a rename, one REST read of its files (at most 30 pages of 100) and one of the PR; none for
+//! any other PR.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

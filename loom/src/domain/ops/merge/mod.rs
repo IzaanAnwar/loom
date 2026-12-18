@@ -24,7 +24,7 @@ pub use look::{
     refuse_copy,
 };
 pub use old_gates::{GATES_GONE, drop_old_gates};
-pub use waiver::{EarlyMerge, Pin, allow_early, early_merge};
+pub use waiver::Pin;
 pub use who::{
     AGENT_REPOS, GrantIds, Handover, RepoIds, canonical_repos, grant_ids, grant_words, hand_over, handed_to, handover,
     merger, synced_repo_ids,
@@ -91,17 +91,13 @@ pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waive
 }
 
 /// Before a merge of `pr` by the caller, from one read: refused (`refusal`), or where it stands at exactly the head
-/// and base the merge pins, with the caller's early merge or the owner's `--no-ci` (`waiver`). `Ok(Err(why))` is a
-/// refusal no wait clears.
+/// and base the merge pins, with the owner's own waiver of CI (`waiver`). `Ok(Err(why))` is a refusal no wait clears.
 pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::result::Result<Readiness, String>> {
     if let Some(why) = refusal(r, ctx, pr, pin)? {
         return Ok(Err(why));
     }
-    let (merger, session) = match ctx.is_human() {
-        true => (Merger::Owner, None),
-        false => (Merger::Agent, ctx.session_id.as_deref()),
-    };
-    let waiver = waiver::ci_waiver(r, pr, pin, session)?;
+    let merger = if ctx.is_human() { Merger::Owner } else { Merger::Agent };
+    let waiver = waiver::ci_waiver(pr, pin);
     let mut ready = readiness(r, ctx.cfg, pr, merger, waiver == Ok(true))?;
     ready.missing.extend(waiver.err());
     ready.missing.extend(pin_mismatches(pr, pin));
@@ -109,8 +105,8 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::resul
     Ok(Ok(ready))
 }
 
-/// Why the caller may not merge `pr` at all: someone else's PR; for an agent, a PR the owner merges and neither handed
-/// it nor let it merge early at this head, or a merge where no checks ran.
+/// Why the caller may not merge `pr` at all: someone else's PR; for an agent, a PR the owner merges and didn't hand
+/// it, or a merge without green CI.
 fn refusal(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<Option<String>> {
     if let Err(e) = who::refuse_others(ctx.cfg, pr) {
         return Ok(Some(e.message));
@@ -121,10 +117,8 @@ fn refusal(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<Option<Strin
     let full = format!("{}#{}", pr.repo, pr.number);
     if merger(r, ctx.cfg, pr)? == Merger::Owner {
         let label = super::proof::label(ctx.cfg, pr);
-        let early = pin.early && waiver::allowed(r, pr, ctx.session_id.as_deref())?.is_some();
         match handed_to(r, pr)? {
             Some(s) if ctx.session_id.as_deref() == Some(s.as_str()) => {}
-            _ if early => {}
             Some(s) => {
                 return Ok(Some(format!(
                     "the owner handed {full} to another session ({s}): only it merges, unless he hands it to you"
@@ -139,9 +133,11 @@ fn refusal(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<Option<Strin
             }
         }
     }
-    if pin.no_ci {
+    if pin.waives_ci() {
+        let label = super::proof::label(ctx.cfg, pr);
         return Ok(Some(format!(
-            "an agent never merges {full} where no checks ran; the owner may, himself, with --no-ci"
+            "an agent never merges {full} before CI is green. If the owner wants it merged now, he runs `loom pr merge \
+             {label} -- --owner-skip-ci` himself"
         )));
     }
     Ok(None)

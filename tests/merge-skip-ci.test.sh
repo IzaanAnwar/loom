@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run: tests/merge-skip-ci.test.sh. merge-when-green.sh --owner-skip-ci with a fake gh (checks still running or
-# failed) and a fake loom (`gate early` allows the early merge, or refuses it as the owner didn't confirm): nothing is
-# written to GitHub. loom's own tests judge which checks an early merge covers.
+# failed) and a fake loom whose gate passes the owner's own early merge and refuses an agent's: nothing is written to
+# GitHub. loom's own tests judge the gate.
 set -euo pipefail
 r="$(cd "$(dirname "$0")/.." && pwd)"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
@@ -24,11 +24,11 @@ echo "loom $*" >>"$FAKE_LOG"
 case "$*" in
   "--json sync gh --pr "*) echo '{"pr":{"own":true,"work_id":"CER-9","head_sha":"abc1234","base":"release"}}';;
   "sync gh --pr "*) ;;
-  "--json gate check --pr "*) echo '{"ok":true}';;
-  "--json gate early --pr "*)
-    if [[ "$FAKE_EARLY" == 0 ]]; then echo '{"allowed":true,"words":"Let Kaze merge acme/w#42 now at abc1234"}'
-    else echo '{"error":{"message":"the owner did not confirm"}}'; fi
-    exit "$FAKE_EARLY";;
+  "--json gate check --pr "*)
+    if [[ "$FAKE_AGENT" == 1 && "$*" == *--early* ]]; then
+      echo '{"ok":false,"refused":"an agent never merges acme/w#42 before CI is green"}'; exit 5
+    fi
+    echo '{"ok":true}';;
   *) echo "unexpected loom $*" >&2; exit 1;;
 esac
 LOOM
@@ -42,28 +42,25 @@ merges() { grep -c 'gh pr merge' "$t/log" || true; }
 running='[{"name":"build","bucket":"pending","link":"https://ci/b"},{"name":"lint","bucket":"pass","link":"https://ci/l"}]'
 failing='[{"name":"build","bucket":"pending","link":"https://ci/b"},{"name":"lint","bucket":"fail","link":"https://ci/l"}]'
 
-FAKE_CHECKS="$running" FAKE_EARLY=0 mwg
-chk "an allowed early merge merges with checks still running" "$code" 0
+FAKE_CHECKS="$running" FAKE_AGENT=0 mwg
+chk "the owner's own early merge merges with checks still running" "$code" 0
 chk "merged once" "$(merges)" 1
-grep -q 'loom --json gate early --pr https://github.com/acme/w/pull/42 --head abc1234' "$t/log" \
-  && ok "allows the early merge of exactly this head through loom" || bad "gate early call"
 grep -q 'gate check .*--early' "$t/log" && ok "the gate judges the early merge" || bad "no --early on the gate check"
-grep -q 'Let Kaze merge acme/w#42 now at abc1234' "$t/out" && ok "says what was allowed" || bad "allowed words"
+chk "nothing asks the owner" "$(grep -c 'gate early\|decide' "$t/log" || true)" 0
 
-FAKE_CHECKS="$failing" FAKE_EARLY=0 mwg
-chk "an allowed early merge goes over a failed check it named" "$(merges)" 1
+FAKE_CHECKS="$failing" FAKE_AGENT=0 mwg
+chk "the owner's own early merge goes over a failed check" "$(merges)" 1
 
-FAKE_CHECKS="$running" FAKE_EARLY=3 mwg
-chk "without the owner's confirmation it doesn't merge early" "$(merges)" 0
-chk "and waits for the checks until the timeout" "$code" 1
-grep -q 'waiting for CI' "$t/err" && ok "says it waits for CI" || bad "wait message"
-grep -q 'gate check .*--early' "$t/log" && bad "a refused early merge reached the gate" || ok "no --early after a refusal"
+FAKE_CHECKS="$running" FAKE_AGENT=1 mwg
+chk "an agent's --owner-skip-ci never merges" "$(merges)" 0
+chk "and is refused at once" "$code" 5
+grep -q 'never merges acme/w#42 before CI is green' "$t/err" && ok "says why" || bad "refusal message"
 
-FAKE_CHECKS="$failing" FAKE_EARLY=3 mwg
-chk "a failed check blocks without an early merge" "$(merges)" 0
+plain() { : >"$t/log"; code=0; "$M" acme/w 42 --keep-branch >"$t/out" 2>"$t/err" || code=$?; }
+FAKE_CHECKS="$failing" FAKE_AGENT=1 plain
+chk "a failed check blocks a merge without --owner-skip-ci" "$(merges)" 0
 grep -q 'lint (https://ci/l)' "$t/err" && ok "names the failed check by its link" || bad "failed check message"
 
-FAKE_CHECKS='[{"name":"build","bucket":"pass","link":"https://ci/b"}]' FAKE_EARLY=0 mwg
-chk "green checks merge without an early merge" "$(grep -c 'gate early' "$t/log" || true)" 0
-chk "and merge" "$(merges)" 1
+FAKE_CHECKS='[{"name":"build","bucket":"pass","link":"https://ci/b"}]' FAKE_AGENT=1 plain
+chk "green checks merge" "$(merges)" 1
 echo "all passed"

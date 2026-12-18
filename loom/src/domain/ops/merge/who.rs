@@ -74,10 +74,16 @@ fn ids_in(grant: &str) -> RepoIds {
 }
 
 /// The repos `value` grants by name, each as its canonical `owner/name`: a key or name resolved through `[gh.repos]`
-/// now and never again. `*` and an id after `@` are no names.
+/// now and never again. `*` and an id after `@` are no names; any other pattern is refused, as a grant names repos.
 fn granted_repos(cfg: &Config, value: &str) -> Result<Vec<String>> {
     let names = value.split(',').map(|x| x.trim().split('@').next().unwrap_or_default().trim());
-    names.filter(|x| !x.is_empty() && *x != "*").map(|name| canonical_name(cfg, name)).collect()
+    let names: Vec<&str> = names.filter(|x| !x.is_empty() && *x != "*").collect();
+    if let Some(pattern) = names.iter().find(|x| x.contains(['*', '?', '['])) {
+        return Err(Error::usage(format!(
+            "{pattern} is a pattern: name each repo (owner/name or its [gh.repos] key), or write * alone for every repo"
+        )));
+    }
+    names.into_iter().map(|name| canonical_name(cfg, name)).collect()
 }
 
 fn canonical_name(cfg: &Config, name: &str) -> Result<String> {
@@ -91,13 +97,14 @@ fn canonical_name(cfg: &Config, name: &str) -> Result<String> {
     cfg.gh.repo_full(&cfg.gh.repos[&key])
 }
 
-/// `value` as loom stores the grant: `*` when it names `*` anywhere, else each repo as `owner/name@id` with GitHub's
-/// id from `ids`, sorted, without repeats.
+/// `value` as loom stores the grant: `*` when one of its entries is exactly `*`, else each repo as `owner/name@id` with
+/// GitHub's id from `ids`, sorted, without repeats. Any other pattern is refused: a grant names repos.
 pub fn canonical_repos(cfg: &Config, value: &str, ids: &RepoIds) -> Result<String> {
-    if value.contains('*') {
+    let repos = granted_repos(cfg, value)?;
+    if value.split(',').any(|x| x.trim() == "*") {
         return Ok("*".to_string());
     }
-    let mut out: Vec<String> = granted_repos(cfg, value)?
+    let mut out: Vec<String> = repos
         .into_iter()
         .map(|full| match ids.get(&full.to_ascii_lowercase()) {
             Some(id) => Ok(format!("{full}@{id}")),
@@ -132,7 +139,7 @@ pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
 }
 
 /// GitHub's node id for `pr`, which binds the owner's word to it: another PR that later takes its URL never has it.
-pub(super) fn node_id(pr: &Pr) -> Result<&str> {
+fn node_id(pr: &Pr) -> Result<&str> {
     pr.detail.node_id.as_deref().ok_or_else(|| {
         Error::refused(format!(
             "loom hasn't read GitHub's id for {} yet, so nothing can be bound to it: run `loom sync gh`, then this again",
@@ -202,7 +209,7 @@ pub fn handover(r: &dyn Reader, ctx: &Ctx, url: &str) -> Result<Handover> {
 
 /// How the owner's words name `session`: its room handle (the caller's subagent with it, when it is the caller's) and
 /// the start of its id, as in "Kaze/builder-2 (session 5f0c8a2e)".
-pub(super) fn session_handle(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<String> {
+fn session_handle(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<String> {
     let member = super::super::msg::Member { session: session.to_string(), agent: None };
     let member = match ctx.session_id.as_deref() == Some(session) {
         true => super::super::msg::me(r, ctx)?.unwrap_or(member),

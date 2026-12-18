@@ -60,8 +60,6 @@ struct Pull<'a> {
     failed: &'a [&'a str],
     /// Checks still running on the head, by name, each with its own link.
     running: &'a [&'a str],
-    /// GitHub lists more checks than the sync read.
-    more_checks: bool,
     /// GitHub's node id for the PR; empty: `PR_<number>`.
     pr_id: &'a str,
     opened_at: &'a str,
@@ -82,7 +80,6 @@ impl Default for Pull<'_> {
             renamed: &[],
             failed: &[],
             running: &[],
-            more_checks: false,
             pr_id: "",
             opened_at: "2026-11-03T09:00:00Z",
             state: "OPEN",
@@ -107,7 +104,7 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
                 json!({"name": name, "status": "IN_PROGRESS", "conclusion": null, "detailsUrl": check_link("live", i)})
             });
             let nodes: Vec<_> = failed.chain(running).collect();
-            json!({"state": state, "contexts": {"nodes": nodes, "pageInfo": {"hasNextPage": p.more_checks}}})
+            json!({"state": state, "contexts": {"nodes": nodes, "pageInfo": {"hasNextPage": false}}})
         }
     };
     let files: Vec<_> = p
@@ -151,26 +148,6 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
 /// The link of the `i`th failed (`run`) or running (`live`) check: each check its own run, as GitHub links them.
 fn check_link(kind: &str, i: usize) -> String {
     format!("https://ci.example/{kind}/{i}")
-}
-
-/// What `who` would ask the owner to confirm to merge the PR at `HEAD` before CI finishes; None while allowed.
-fn early_merge(env: &mut Env, who: &Caller) -> Option<ops::merge::EarlyMerge> {
-    let (cfg, now, who) = (env.cfg.clone(), env.now(), who.clone());
-    env.db.read(|r| ops::merge::early_merge(r, &who.resolve(r, &cfg, now, Source::Cli)?, PR, HEAD)).unwrap()
-}
-
-/// `who` allows the merge of the PR at `HEAD` before CI finishes, with the owner's proof `proven` of its words.
-fn allow_early(
-    env: &mut Env,
-    who: &Caller,
-    c: Option<&Confirmation>,
-    proven: Option<&ops::proven::Proven>,
-) -> loom::error::Result<Option<Event>> {
-    env.try_as(who, Source::Cli, |tx, ctx| ops::merge::allow_early(tx, ctx, PR, HEAD, c, proven))
-}
-
-fn early() -> Pin {
-    Pin { head: Some(HEAD.into()), early: true, ..Pin::default() }
 }
 
 fn evidence(env: &mut Env, work: &str, head: &str, flags: &[&str]) {
@@ -936,55 +913,39 @@ fn the_owners_handover_grants_only_the_session_he_confirmed() {
     assert_eq!(handed_to(&mut env, PR), None, "nothing was granted");
 }
 
-/// F1: an agent merges before CI finishes only under the owner's confirmation of loom's words naming the PR, the
-/// exact head and each check not green by its link; that session, that PR and that head only, and a check that turns
-/// up later needs allowing again. The owner's own asks nothing. --no-ci covers only a PR where no checks ran.
+/// An agent never merges before CI is green, `--early` or `--no-ci` alike, and is told the owner's own command; the
+/// owner's own early merge goes over the checks still running or failed, and nothing asks him anything.
 #[test]
-fn an_early_merge_names_the_pr_head_and_each_check_it_goes_over() {
+fn only_the_owner_merges_before_ci_is_green() {
     let mut env = Env::new("merge-early");
     env.start_session("s1");
-    env.start_session("s2");
     let w = env.work("Invoices");
-    let pull = || Pull { rollup: "FAILURE", failed: &["lint"], running: &["build"], ..Pull::default() };
-    sync(&mut env, &w, pull());
+    agents_merge(&mut env, "app");
+    sync(&mut env, &w, Pull { rollup: "FAILURE", failed: &["lint"], running: &["build"], ..Pull::default() });
     evidence(&mut env, &w, HEAD, &[]);
-    let agent = check_pinned(&mut env, &session("s1"), PR, &early());
-    assert!(!agent.ok && agent.refused.is_some(), "nothing allowed it yet: the owner merges this PR");
-
-    let asked = early_merge(&mut env, &session("s1")).expect("an early merge to confirm");
-    let (build, lint) = (format!("build ({})", check_link("live", 0)), format!("lint ({})", check_link("run", 0)));
-    assert_eq!(
-        asked.confirmation.words,
-        format!(
-            "Let s1 (session s1) merge acme/acme-app#560 now at 1234567, before '{build}' finishes and over failed '{lint}'"
-        )
-    );
-    let c = &asked.confirmation;
-    let relayed = allow_early(&mut env, &session("s1"), Some(c), None);
-    assert_eq!(relayed.unwrap_err().code, ErrorCode::Refused, "relayed words never allow it");
-    let other = confirmed(format!("{} and more", c.words));
-    assert_eq!(allow_early(&mut env, &session("s1"), Some(c), Some(&other)).unwrap_err().code, ErrorCode::Refused);
-    let fact = allow_early(&mut env, &session("s1"), Some(c), Some(&confirmed(c.words.clone()))).unwrap().unwrap();
-    assert_eq!(fact.actor_id, "owner", "his confirmed act");
-    assert!(early_merge(&mut env, &session("s1")).is_none(), "allowed: nothing more to confirm");
-    assert!(check_pinned(&mut env, &session("s1"), PR, &early()).ok, "its session merges it early at that head");
-    assert!(check_pinned(&mut env, &session("s2"), PR, &early()).refused.is_some(), "no other session");
-    assert!(!check_as(&mut env, &session("s1"), PR).ok, "not without --early: CI is not green");
-
-    sync(&mut env, &w, Pull { failed: &["lint", "e2e"], ..pull() });
-    let c = check_pinned(&mut env, &session("s1"), PR, &early());
-    let named = format!("e2e ({})", check_link("run", 1));
-    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains(&named)), "a check it didn't name holds it");
-    sync(&mut env, &w, Pull { head: "89abcdef0123", ..pull() });
-    let moved = Pin { head: Some("89abcdef0123".into()), early: true, ..Pin::default() };
-    assert!(check_pinned(&mut env, &session("s1"), PR, &moved).refused.is_some(), "another head needs his word again");
-
-    sync(&mut env, &w, pull());
-    assert!(!check_pinned(&mut env, &human(), PR, &early()).ok, "the owner's own early merge is recorded first");
-    allow_early(&mut env, &human(), None, None).unwrap();
-    assert!(check_pinned(&mut env, &human(), PR, &early()).ok, "the owner's own asks him nothing");
+    let early = Pin { head: Some(HEAD.into()), early: true, ..Pin::default() };
     let no_ci = Pin { no_ci: true, ..Pin::default() };
+    for pin in [&early, &no_ci] {
+        let agent = check_pinned(&mut env, &session("s1"), PR, pin);
+        let why = agent.refused.unwrap_or_default();
+        assert!(why.contains("before CI is green") && why.contains("-- --owner-skip-ci"), "{why}");
+    }
+    assert!(!check_as(&mut env, &human(), PR).ok, "CI is not green");
+    assert!(check_pinned(&mut env, &human(), PR, &early).ok, "the owner's own early merge");
     assert!(!check_pinned(&mut env, &human(), PR, &no_ci).ok, "--no-ci never covers checks that ran");
+}
+
+/// N6: only an entry that is exactly `*` means every repo; any other pattern is refused with what to write.
+#[test]
+fn a_grant_pattern_other_than_star_is_refused() {
+    let mut env = Env::new("merge-grant-pattern");
+    seen_repos(&mut env);
+    let cfg = env.cfg.clone();
+    let key = ops::merge::AGENT_REPOS;
+    for pattern in ["acme/*", "app*", "acme/acme-ap?"] {
+        let err = env.db_read(|r| Ok(ops::settings::grant_ids(r, &cfg, key, Some(pattern)))).unwrap_err();
+        assert!(err.message.contains("write * alone for every repo"), "{pattern}: {}", err.message);
+    }
 }
 
 /// An unknown setting is refused before anything else, a reset too: no panic.
@@ -1127,22 +1088,6 @@ fn a_push_long_before_the_pr_opened_still_makes_a_builder() {
     evidence(&mut env, &w, HEAD, &[]);
     let c = check_as(&mut env, &human(), PR);
     assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("recorded by its builder")));
-}
-
-/// S14: an early merge names only a whole check list, each check by its own link: two failed checks of one name are
-/// two checks, and a list GitHub cut short allows nothing.
-#[test]
-fn an_early_merge_needs_every_check_and_names_each_by_its_link() {
-    let mut env = Env::new("merge-ci-identities");
-    let w = env.work("Invoices");
-    sync(&mut env, &w, Pull { rollup: "FAILURE", failed: &["lint", "lint"], ..Pull::default() });
-    evidence(&mut env, &w, HEAD, &[]);
-    let words = early_merge(&mut env, &human()).unwrap().confirmation.words;
-    let both = format!("'lint ({})', 'lint ({})'", check_link("run", 0), check_link("run", 1));
-    assert!(words.ends_with(&format!("over failed {both}")), "{words}");
-    sync(&mut env, &w, Pull { rollup: "FAILURE", failed: &["lint"], more_checks: true, ..Pull::default() });
-    let cut = env.try_as(&human(), Source::Cli, |tx, ctx| ops::merge::allow_early(tx, ctx, PR, HEAD, None, None));
-    assert!(cut.unwrap_err().message.contains("more checks on this head"), "a cut list");
 }
 
 /// A ready UI PR its agent merges, synced at `head` with a review and the UI rubric there.
