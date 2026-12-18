@@ -58,6 +58,8 @@ pub struct Row {
     pub ask: Option<Ask>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<Health>,
+    /// When it finished (`finished_at`); null while it has not.
+    pub finished_at: Option<Ts>,
 }
 
 impl std::ops::Deref for Row {
@@ -88,6 +90,7 @@ fn row(r: &dyn Reader, ctx: &Ctx, doing: &Doing, work: Work) -> Result<Row> {
         .max_by_key(|pr| (pr.state != PrState::Merged, pr.opened_at, pr.number));
     let health = doing.health(&work.id).cloned();
     Ok(Row {
+        finished_at: finished_at(&work),
         short: epic_rows::short_name(&work.title),
         place: doing.place(&work, pr.as_ref(), ctx.now),
         ask: doing.ask(&work.id).cloned(),
@@ -103,6 +106,18 @@ fn row(r: &dyn Reader, ctx: &Ctx, doing: &Doing, work: Work) -> Result<Row> {
         }),
         work,
     })
+}
+
+/// When an item finished: when it became done, else when its stage shipped (verified on QA or in prod, as Home's
+/// shipped list counts it); nothing while it has done neither.
+pub fn finished_at(work: &Work) -> Option<Ts> {
+    if work.state == WorkState::Done {
+        work.state_since
+    } else if work.stage.is_shipped() {
+        work.stage_since
+    } else {
+        None
+    }
 }
 
 /// Which Today list an item belongs in, if any.
@@ -411,6 +426,27 @@ pub fn rollup(parts: &[AgentPart]) -> (Stage, BTreeMap<Stage, usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Done is finished when it became done; a shipped stage when it shipped, done or not; anything else not yet.
+    #[test]
+    fn an_item_finished_when_it_became_done_or_shipped() {
+        let base: Work = serde_json::from_str(include_str!("../../../fixtures/cli/work.json")).unwrap();
+        let (state_at, stage_at): (Ts, Ts) =
+            ("2026-12-10T09:00:00Z".parse().unwrap(), "2026-12-09T09:00:00Z".parse().unwrap());
+        let table = [
+            (WorkState::Done, Stage::InProd, Some(state_at)),
+            (WorkState::Done, Stage::Merged, Some(state_at)),
+            (WorkState::InReview, Stage::InProd, Some(stage_at)),
+            (WorkState::InReview, Stage::QaVerified, Some(stage_at)),
+            (WorkState::InReview, Stage::OnQa, None),
+            (WorkState::InProgress, Stage::Building, None),
+            (WorkState::Cancelled, Stage::Cancelled, None),
+        ];
+        for (state, stage, want) in table {
+            let work = Work { state, stage, state_since: Some(state_at), stage_since: Some(stage_at), ..base.clone() };
+            assert_eq!(finished_at(&work), want, "{state:?} {stage:?}");
+        }
+    }
 
     /// With no `[today]` offset set, the day starts at this computer's midnight. At 01:30 on 8 Dec in UTC+5:30, an
     /// item done at 15:30 on 7 Dec is not done today (UTC midnight said it was).

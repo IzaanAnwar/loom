@@ -54,6 +54,28 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("github-repo", GithubRepo);
 }
 
+/// An agent card (`agent.list` items, Today's rows) is its item with its short name and when it finished.
+#[test]
+fn an_agent_card_says_when_it_finished() {
+    use loom::domain::model::{Work, WorkState};
+    use loom::domain::ops::today_board::{Row, finished_at};
+    let expected: Value = serde_json::from_str(include_str!("../fixtures/contract/agent-card.json")).unwrap();
+    let mut work: Work = serde_json::from_str(include_str!("../fixtures/cli/work.json")).unwrap();
+    work.state = WorkState::Done;
+    work.state_since = Some("2026-12-10T09:00:00Z".parse().unwrap());
+    let card = Row {
+        finished_at: finished_at(&work),
+        work,
+        pr: None,
+        on: None,
+        short: "Expiry email".into(),
+        place: None,
+        ask: None,
+        health: None,
+    };
+    assert_eq!(serde_json::to_value(&card).unwrap(), expected);
+}
+
 /// Every page operation has an args fixture, and each fixture round-trips through its args type.
 #[test]
 fn page_operation_args_round_trip() {

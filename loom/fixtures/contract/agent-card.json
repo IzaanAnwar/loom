@@ -1,0 +1,53 @@
+{
+  "accountable_id": "owner",
+  "areas": [
+    "notifications"
+  ],
+  "block_note": null,
+  "blocked": true,
+  "blocked_reasons": [
+    {
+      "kind": "dep",
+      "stage": "planned",
+      "state": "in_review",
+      "work_id": "CER-129"
+    },
+    {
+      "decision_id": "D-7",
+      "gate_for": "merge",
+      "kind": "gate"
+    },
+    {
+      "kind": "note",
+      "text": "waiting for the SMTP credentials"
+    }
+  ],
+  "body_md": "## Outcome\nOwners get an email 14 days before a certificate expires.\n",
+  "created_at": "2026-11-03T09:00:00.000Z",
+  "created_by": "agent:main",
+  "exec_summary": {
+    "counts": {
+      "lost": 1,
+      "running": 1
+    },
+    "worst": "lost"
+  },
+  "ext_ref": null,
+  "ext_source": null,
+  "finished_at": "2026-12-10T09:00:00.000Z",
+  "horizon": "now",
+  "id": "CER-131",
+  "overridden": false,
+  "parent_id": "CER-130",
+  "priority": "high",
+  "released_in": null,
+  "repo": "acme-app",
+  "risk": "medium",
+  "short": "Expiry email",
+  "stage": "building",
+  "stage_since": "2026-11-03T09:05:00.000Z",
+  "state": "done",
+  "state_since": "2026-12-10T09:00:00.000Z",
+  "title": "Expiring-certificate alerts",
+  "type": "feature"
+}
