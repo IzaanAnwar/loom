@@ -39,7 +39,7 @@ struct RoomPage: View {
             }
         }
         .sheet(isPresented: $sendingSecret) { SecretSendSheet(model: model) }
-        .background { stepKeys }
+        .focusedSceneValue(\.roomSteps, steps)
         .task(id: "\(model.wantedSession ?? "")|\(who.value != nil)") {
             guard let wanted = model.wantedSession, let members = who.value?["members"].array else { return }
             model.wantedSession = nil
@@ -78,19 +78,15 @@ struct RoomPage: View {
         follow += 1
     }
 
-    /// ⌥↑ and ⌥↓ step through the conversations, as in Mail and Messages.
-    private var stepKeys: some View {
+    /// ⌥↑ and ⌥↓ step through the conversations, as in Mail and Messages: the Navigate menu's items while Room is open.
+    private var steps: RoomSteps {
         let order = list.order
         let at = order.firstIndex(of: target)
-        return HStack {
-            Button("Previous Conversation") { if let at, at > 0 { show(order[at - 1]) } }
-                .keyboardShortcut(.upArrow, modifiers: .option)
-            Button("Next Conversation") { if let at, at + 1 < order.count { show(order[at + 1]) } else if at == nil, let first = order.first { show(first) } }
-                .keyboardShortcut(.downArrow, modifiers: .option)
+        return RoomSteps {
+            if let at, at > 0 { show(order[at - 1]) }
+        } next: {
+            if let at, at + 1 < order.count { show(order[at + 1]) } else if at == nil, let first = order.first { show(first) }
         }
-        .frame(width: 0, height: 0)
-        .opacity(0)
-        .accessibilityHidden(true)
     }
 
     @ViewBuilder
