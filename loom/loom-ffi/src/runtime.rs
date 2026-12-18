@@ -8,6 +8,7 @@ use loom::contract::{
     ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit,
     SharedId, SharedItem, Space,
 };
+use loom::domain::event::refreshes_pages;
 use loom::domain::input::WorkEdit;
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
@@ -453,10 +454,10 @@ impl ChangePoller {
             let next_seq = self.db.read(|r| r.last_seq())?;
             self.version = Some(version);
             self.drained = Some(next_seq);
-            return Ok(ChangesPage::new(vec![], next_seq, changed, false));
+            return Ok(ChangesPage { next_seq, changed, has_more: false, has_facts: false });
         }
         if !changed && self.drained == Some(args.after_seq) {
-            return Ok(ChangesPage::new(vec![], args.after_seq, false, false));
+            return Ok(ChangesPage { next_seq: args.after_seq, changed: false, has_more: false, has_facts: false });
         }
         let page = self.db.read(|r| {
             let query = EventQuery { after_seq: Some(args.after_seq), limit: Some(args.limit + 1), ..Default::default() };
@@ -468,7 +469,8 @@ impl ChangePoller {
             } else {
                 r.last_seq()?.max(args.after_seq)
             };
-            Ok(ChangesPage::new(events, next_seq, changed, has_more))
+            let has_facts = events.iter().any(|event| refreshes_pages(&event.kind));
+            Ok(ChangesPage { next_seq, changed, has_more, has_facts })
         })?;
         self.version = Some(version);
         self.drained = (!page.has_more).then_some(page.next_seq);

@@ -5,249 +5,294 @@ use serde_json::{Value, json};
 use super::model::Source;
 
 pub mod ty {
-    pub const SESSION_STARTED: &str = "session.started";
-    pub const SESSION_ENDED: &str = "session.ended";
-    pub const SESSION_ORCHESTRATOR: &str = "session.orchestrator_claimed";
-    pub const SESSION_PROCESS: &str = "session.process";
+    /// Declares each kind's constant and lists every one in `ALL`, so a new kind is in `ALL` the moment it exists.
+    macro_rules! kinds {
+        ($($(#[$doc:meta])* $name:ident = $kind:literal;)+) => {
+            $($(#[$doc])* pub const $name: &str = $kind;)+
 
-    pub const RUN_STARTED: &str = "run.started";
-    pub const RUN_QUEUED: &str = "run.queued";
-    pub const RUN_REFUSED: &str = "run.refused";
-    pub const RUN_BOUND: &str = "run.bound";
-    pub const RUN_CHECK_STARTED: &str = "run.check_started";
-    pub const RUN_CHECK_FINISHED: &str = "run.check_finished";
-    pub const RUN_ERROR: &str = "run.error";
-    pub const RUN_ENDED: &str = "run.ended";
-    pub const RUN_LOST: &str = "run.lost";
-    pub const RUN_REVIVED: &str = "run.revived";
-    /// The truth check set an item to what its facts say now (data: from and to stage and state).
-    pub const WORK_CHECKED: &str = "work.checked";
-    /// An item past its stage's normal time with no fact; its session was asked once (data: hours).
-    pub const WORK_STALE: &str = "work.stale";
-    /// A plan's management report was sent: work the plan's parent; data {status, items: {key: stage},
-    /// p50, p85, likely, latest}, what the next report compares against.
-    pub const REPORT_RECORDED: &str = "report.recorded";
-    /// A completed subagent run working again after its parent resumed it.
-    pub const RUN_REOPENED: &str = "run.reopened";
-    pub const RUN_RESUMED: &str = "run.resumed";
-    pub const RUN_USAGE: &str = "run.usage";
-    pub const CAPACITY_FREED: &str = "capacity.freed";
-    /// The owner changed a capacity setting (data: what, the new value, why).
-    pub const CAPACITY_SET: &str = "capacity.set";
-    /// The owner changed a runtime setting (subject: its key; data: the value, null for the default, and why).
-    pub const SETTING_SET: &str = "setting.set";
-    pub const DOMAIN_CONFLICT: &str = "domain.conflict";
+            /// Every event kind loom writes.
+            pub const ALL: &[&str] = &[$($name),+];
+        };
+    }
 
-    pub const WORK_CREATED: &str = "work.created";
-    pub const WORK_EDITED: &str = "work.edited";
-    pub const WORK_MOVED: &str = "work.moved";
-    pub const WORK_STATE_CHANGED: &str = "work.state_changed";
-    pub const WORK_STAGE_CHANGED: &str = "work.stage_changed";
-    pub const WORK_BLOCKED: &str = "work.blocked";
-    pub const WORK_UNBLOCKED: &str = "work.unblocked";
-    pub const WORK_CANCELLED: &str = "work.cancelled";
-    pub const WORK_COMMENTED: &str = "work.commented";
-    pub const WORK_DECOMPOSED: &str = "work.decomposed";
-    pub const WORK_PLANNED: &str = "work.planned";
-    pub const WORK_HANDOFF: &str = "work.handoff";
-    /// A handoff loom drafted at a compaction or a session's end for an item whose note was older than its last
-    /// commit (`ops::handoff::save_draft`): kept beside the note, never as it.
-    pub const WORK_HANDOFF_DRAFT: &str = "work.handoff_draft";
-    /// `work order --after` (data `after`, null when cleared).
-    pub const WORK_ORDERED: &str = "work.ordered";
+    kinds! {
+        SESSION_STARTED = "session.started";
+        SESSION_ENDED = "session.ended";
+        SESSION_ORCHESTRATOR = "session.orchestrator_claimed";
+        SESSION_PROCESS = "session.process";
 
-    pub const MSG_SENT: &str = "msg.sent";
-    pub const MSG_RECEIVED: &str = "msg.received";
-    pub const PIN_ADDED: &str = "pin.added";
-    pub const PIN_REMOVED: &str = "pin.removed";
-    pub const ARTEFACT_ADDED: &str = "artefact.added";
-    pub const SUPERVISOR_SET: &str = "room.supervisor_set";
-    pub const SUPERVISOR_CLEARED: &str = "room.supervisor_cleared";
+        RUN_STARTED = "run.started";
+        RUN_QUEUED = "run.queued";
+        RUN_REFUSED = "run.refused";
+        RUN_BOUND = "run.bound";
+        RUN_CHECK_STARTED = "run.check_started";
+        RUN_CHECK_FINISHED = "run.check_finished";
+        RUN_ERROR = "run.error";
+        RUN_ENDED = "run.ended";
+        RUN_LOST = "run.lost";
+        RUN_REVIVED = "run.revived";
+        /// The truth check set an item to what its facts say now (data: from and to stage and state).
+        WORK_CHECKED = "work.checked";
+        /// An item past its stage's normal time with no fact; its session was asked once (data: hours).
+        WORK_STALE = "work.stale";
+        /// A plan's management report was sent: work the plan's parent; data {status, items: {key: stage},
+        /// p50, p85, likely, latest}, what the next report compares against.
+        REPORT_RECORDED = "report.recorded";
+        /// A completed subagent run working again after its parent resumed it.
+        RUN_REOPENED = "run.reopened";
+        RUN_RESUMED = "run.resumed";
+        RUN_USAGE = "run.usage";
+        CAPACITY_FREED = "capacity.freed";
+        /// The owner changed a capacity setting (data: what, the new value, why).
+        CAPACITY_SET = "capacity.set";
+        /// The owner changed a runtime setting (subject: its key; data: the value, null for the default, and why).
+        SETTING_SET = "setting.set";
+        DOMAIN_CONFLICT = "domain.conflict";
 
-    pub const AREA_CLAIMED: &str = "area.claimed";
-    pub const AREA_RELEASED: &str = "area.released";
-    pub const COMMENT_EDITED: &str = "comment.edited";
-    pub const COMMENT_DELETED: &str = "comment.deleted";
-    pub const COMMENT_MIRRORED: &str = "comment.mirrored";
-    pub const COMMENT_MIRROR_FAILED: &str = "comment.mirror_failed";
+        WORK_CREATED = "work.created";
+        WORK_EDITED = "work.edited";
+        WORK_MOVED = "work.moved";
+        WORK_STATE_CHANGED = "work.state_changed";
+        WORK_STAGE_CHANGED = "work.stage_changed";
+        WORK_BLOCKED = "work.blocked";
+        WORK_UNBLOCKED = "work.unblocked";
+        WORK_CANCELLED = "work.cancelled";
+        WORK_COMMENTED = "work.commented";
+        WORK_DECOMPOSED = "work.decomposed";
+        WORK_PLANNED = "work.planned";
+        WORK_HANDOFF = "work.handoff";
+        /// A handoff loom drafted at a compaction or a session's end for an item whose note was older than its last
+        /// commit (`ops::handoff::save_draft`): kept beside the note, never as it.
+        WORK_HANDOFF_DRAFT = "work.handoff_draft";
+        /// `work order --after` (data `after`, null when cleared).
+        WORK_ORDERED = "work.ordered";
 
-    pub const EVIDENCE_ADDED: &str = "evidence.added";
-    /// A wrong evidence entry replaced by a new one (subject: the old id; data: by).
-    pub const EVIDENCE_SUPERSEDED: &str = "evidence.superseded";
+        MSG_SENT = "msg.sent";
+        MSG_RECEIVED = "msg.received";
+        PIN_ADDED = "pin.added";
+        PIN_REMOVED = "pin.removed";
+        ARTEFACT_ADDED = "artefact.added";
+        SUPERVISOR_SET = "room.supervisor_set";
+        SUPERVISOR_CLEARED = "room.supervisor_cleared";
 
-    pub const DECISION_ASKED: &str = "decision.asked";
-    pub const DECISION_ANSWERED: &str = "decision.answered";
-    pub const DECISION_DONE: &str = "decision.done";
-    pub const DECISION_DROPPED: &str = "decision.dropped";
-    pub const DECISION_REVIEWED: &str = "decision.reviewed";
-    pub const DECISION_STAGED: &str = "decision.staged";
-    /// A standing answer replaced (v13): `{answer, replaced, reason, from}`.
-    pub const DECISION_SUPERSEDED: &str = "decision.superseded";
-    /// An answer that disagreed with the standing one (v13): `{answer, standing, from}`; refused, kept as a fact.
-    pub const DECISION_CONFLICT: &str = "decision.conflict";
-    /// Another session asked the same question while it was open or just answered: it waits on this decision too.
-    pub const DECISION_JOINED: &str = "decision.joined";
-    /// A joined session told the answer (an inbox item).
-    pub const DECISION_SHARED: &str = "decision.shared";
-    /// An open question's words or context improved in place: `{what, ask, unblocks, situation?,
-    /// descriptions?, handle, before}`.
-    pub const DECISION_REWORDED: &str = "decision.reworded";
-    /// A session's ask was refused as a copy of this decision: it waits on this answer, which reaches it as a message.
-    pub const DECISION_WAITING: &str = "decision.waiting";
-    /// A new ask its asker says is another question than the decisions in `data.distinct_from` (the override).
-    pub const DECISION_DISTINCT: &str = "decision.distinct";
-    /// A later answer in other words that picks no other option: kept as a note on the decision.
-    pub const DECISION_NOTED: &str = "decision.noted";
-    /// The asking agent checked a task the owner marked done: passed or failed, and what it saw.
-    pub const DECISION_CHECKED: &str = "decision.checked";
-    /// The owner asked for a plainer explanation instead of answering (`{note?}`); the ask stays open and is
-    /// marked "explanation asked" until its asker rewords it in place.
-    pub const DECISION_EXPLAIN: &str = "decision.explain_asked";
-    /// The owner said they are away (questions wait for the Now page first) or back.
-    pub const OWNER_PRESENCE: &str = "owner.presence";
-    pub const RULE_ADDED: &str = "rule.added";
-    pub const RULE_CONFIRMED: &str = "rule.confirmed";
-    pub const RULE_RETIRED: &str = "rule.retired";
-    /// One PR head's council result (v13), recorded when it changes.
-    pub const COUNCIL_CHECKED: &str = "council.checked";
-    /// The owner's board edit of a repo's review profile (subject: the repo key).
-    pub const REVIEW_PROFILE_SET: &str = "review.profile_set";
+        AREA_CLAIMED = "area.claimed";
+        AREA_RELEASED = "area.released";
+        COMMENT_EDITED = "comment.edited";
+        COMMENT_DELETED = "comment.deleted";
+        COMMENT_MIRRORED = "comment.mirrored";
+        COMMENT_MIRROR_FAILED = "comment.mirror_failed";
 
-    pub const LOCK_ACQUIRED: &str = "lock.acquired";
-    pub const LOCK_RELEASED: &str = "lock.released";
-    pub const LOCK_RECLAIMED: &str = "lock.reclaimed";
-    /// A lease taken after waiting in its queue (subject the domain; data `waited_ms`).
-    pub const LOCK_WAITED: &str = "lock.waited";
+        EVIDENCE_ADDED = "evidence.added";
+        /// A wrong evidence entry replaced by a new one (subject: the old id; data: by).
+        EVIDENCE_SUPERSEDED = "evidence.superseded";
 
-    pub const PR_LINKED: &str = "pr.linked";
-    pub const PR_OPENED: &str = "pr.opened";
-    pub const PR_UPDATED: &str = "pr.updated";
-    pub const PR_MERGED: &str = "pr.merged";
-    pub const PR_CLOSED: &str = "pr.closed";
-    /// `work unlink`: the PR no longer delivers the item, and sync never links that pair again.
-    pub const PR_UNLINKED: &str = "pr.unlinked";
-    pub const PR_LINK_PROPOSED: &str = "pr.link_proposed";
-    pub const PR_LINK_DISMISSED: &str = "pr.link_dismissed";
-    /// The finished checks on a PR head (v11): one per head and result, so a PR keeps its CI history.
-    pub const PR_CI: &str = "pr.ci";
-    /// A commit GitHub has on a PR head (v11), whoever pushed it.
-    pub const COMMIT_SEEN: &str = "commit.seen";
+        DECISION_ASKED = "decision.asked";
+        DECISION_ANSWERED = "decision.answered";
+        DECISION_DONE = "decision.done";
+        DECISION_DROPPED = "decision.dropped";
+        DECISION_REVIEWED = "decision.reviewed";
+        DECISION_STAGED = "decision.staged";
+        /// A standing answer replaced (v13): `{answer, replaced, reason, from}`.
+        DECISION_SUPERSEDED = "decision.superseded";
+        /// An answer that disagreed with the standing one (v13): `{answer, standing, from}`; refused, kept as a fact.
+        DECISION_CONFLICT = "decision.conflict";
+        /// Another session asked the same question while it was open or just answered: it waits on this decision too.
+        DECISION_JOINED = "decision.joined";
+        /// A joined session told the answer (an inbox item).
+        DECISION_SHARED = "decision.shared";
+        /// An open question's words or context improved in place: `{what, ask, unblocks, situation?,
+        /// descriptions?, handle, before}`.
+        DECISION_REWORDED = "decision.reworded";
+        /// A session's ask was refused as a copy of this decision: it waits on this answer, which reaches it as a
+        /// message.
+        DECISION_WAITING = "decision.waiting";
+        /// A new ask its asker says is another question than the decisions in `data.distinct_from` (the override).
+        DECISION_DISTINCT = "decision.distinct";
+        /// A later answer in other words that picks no other option: kept as a note on the decision.
+        DECISION_NOTED = "decision.noted";
+        /// The asking agent checked a task the owner marked done: passed or failed, and what it saw.
+        DECISION_CHECKED = "decision.checked";
+        /// The owner asked for a plainer explanation instead of answering (`{note?}`); the ask stays open and is
+        /// marked "explanation asked" until its asker rewords it in place.
+        DECISION_EXPLAIN = "decision.explain_asked";
+        /// The owner said they are away (questions wait for the Now page first) or back.
+        OWNER_PRESENCE = "owner.presence";
+        RULE_ADDED = "rule.added";
+        RULE_CONFIRMED = "rule.confirmed";
+        RULE_RETIRED = "rule.retired";
+        /// One PR head's council result (v13), recorded when it changes.
+        COUNCIL_CHECKED = "council.checked";
+        /// The owner's board edit of a repo's review profile (subject: the repo key).
+        REVIEW_PROFILE_SET = "review.profile_set";
 
-    pub const ISSUE_CLOSED: &str = "issue.closed";
-    pub const ISSUE_REOPENED: &str = "issue.reopened";
-    pub const ISSUE_LINKED: &str = "issue.linked";
-    pub const ISSUE_UNLINKED: &str = "issue.unlinked";
-    /// The owner parked untriaged issues (`refs` in data): off the Planned page until they change on GitHub.
-    pub const ISSUE_PARKED: &str = "issue.parked";
-    pub const ISSUE_WRITTEN: &str = "issue.written";
-    pub const ISSUE_WRITE_FAILED: &str = "issue.write_failed";
-    /// An open PR names its item's Jira card (subject the PR url; data `key`, `added`), so the GitHub for
-    /// Jira app links it; `pr.jira_note_failed` when `gh` refused.
-    pub const PR_JIRA_NOTED: &str = "pr.jira_noted";
-    pub const PR_JIRA_NOTE_FAILED: &str = "pr.jira_note_failed";
+        LOCK_ACQUIRED = "lock.acquired";
+        LOCK_RELEASED = "lock.released";
+        LOCK_RECLAIMED = "lock.reclaimed";
+        /// A lease taken after waiting in its queue (subject the domain; data `waited_ms`).
+        LOCK_WAITED = "lock.waited";
 
-    /// An item goes to Jira although it has no children (`jira.marked`), or no longer (`jira.unmarked`).
-    pub const JIRA_MARKED: &str = "jira.marked";
-    pub const JIRA_UNMARKED: &str = "jira.unmarked";
-    /// The item's Jira issue (subject its key; data `board`, `how`: created, linked or adopted), and its end.
-    pub const JIRA_LINKED: &str = "jira.linked";
-    pub const JIRA_UNLINKED: &str = "jira.unlinked";
-    /// Loom wrote the item's loom-owned fields to its Jira issue (subject its key; data `changed`, and the
-    /// `labels_added` and `labels_removed`; The `status` and `summary` it wrote).
-    pub const JIRA_WRITTEN: &str = "jira.written";
-    /// Loom's settled view of a loom-owned field on the issue (subject the key; data `field`, `loom`, `jira`,
-    /// `how`: agreed, respected, kept_jira or kept_loom): a change made in Jira is respected, never written back.
-    pub const JIRA_SEEN: &str = "jira.seen";
-    /// Both loom and Jira changed a field since loom last settled it (subject the key; data `field`, `loom`,
-    /// `jira`, `asked`, `decision`): nothing is written until `work jira keep` or the decision answers it.
-    pub const JIRA_CONFLICT: &str = "jira.conflict";
-    /// A Jira comment named a session, which got it as a room message (subject the comment id).
-    pub const JIRA_MENTIONED: &str = "jira.mentioned";
+        PR_LINKED = "pr.linked";
+        PR_OPENED = "pr.opened";
+        PR_UPDATED = "pr.updated";
+        PR_MERGED = "pr.merged";
+        PR_CLOSED = "pr.closed";
+        /// `work unlink`: the PR no longer delivers the item, and sync never links that pair again.
+        PR_UNLINKED = "pr.unlinked";
+        PR_LINK_PROPOSED = "pr.link_proposed";
+        PR_LINK_DISMISSED = "pr.link_dismissed";
+        /// The finished checks on a PR head (v11): one per head and result, so a PR keeps its CI history.
+        PR_CI = "pr.ci";
+        /// A commit GitHub has on a PR head (v11), whoever pushed it.
+        COMMIT_SEEN = "commit.seen";
 
-    /// The vault (subject the name; never a value): stored, granted to or revoked from a session, used.
-    pub const SECRET_PUT: &str = "secret.put";
-    pub const SECRET_GRANTED: &str = "secret.granted";
-    pub const SECRET_REVOKED: &str = "secret.revoked";
-    pub const SECRET_USED: &str = "secret.used";
+        ISSUE_CLOSED = "issue.closed";
+        ISSUE_REOPENED = "issue.reopened";
+        ISSUE_LINKED = "issue.linked";
+        ISSUE_UNLINKED = "issue.unlinked";
+        /// The owner parked untriaged issues (`refs` in data): off the Planned page until they change on GitHub.
+        ISSUE_PARKED = "issue.parked";
+        ISSUE_WRITTEN = "issue.written";
+        ISSUE_WRITE_FAILED = "issue.write_failed";
+        /// An open PR names its item's Jira card (subject the PR url; data `key`, `added`), so the GitHub for
+        /// Jira app links it; `pr.jira_note_failed` when `gh` refused.
+        PR_JIRA_NOTED = "pr.jira_noted";
+        PR_JIRA_NOTE_FAILED = "pr.jira_note_failed";
 
-    pub const DEPLOY_FINISHED: &str = "deploy.finished";
-    pub const SYNC_FAILED: &str = "sync.failed";
-    pub const SYNC_RECOVERED: &str = "sync.recovered";
+        /// An item goes to Jira although it has no children (`jira.marked`), or no longer (`jira.unmarked`).
+        JIRA_MARKED = "jira.marked";
+        JIRA_UNMARKED = "jira.unmarked";
+        /// The item's Jira issue (subject its key; data `board`, `how`: created, linked or adopted), and its end.
+        JIRA_LINKED = "jira.linked";
+        JIRA_UNLINKED = "jira.unlinked";
+        /// Loom wrote the item's loom-owned fields to its Jira issue (subject its key; data `changed`, and the
+        /// `labels_added` and `labels_removed`; The `status` and `summary` it wrote).
+        JIRA_WRITTEN = "jira.written";
+        /// Loom's settled view of a loom-owned field on the issue (subject the key; data `field`, `loom`, `jira`,
+        /// `how`: agreed, respected, kept_jira or kept_loom): a change made in Jira is respected, never written back.
+        JIRA_SEEN = "jira.seen";
+        /// Both loom and Jira changed a field since loom last settled it (subject the key; data `field`, `loom`,
+        /// `jira`, `asked`, `decision`): nothing is written until `work jira keep` or the decision answers it.
+        JIRA_CONFLICT = "jira.conflict";
+        /// A Jira comment named a session, which got it as a room message (subject the comment id).
+        JIRA_MENTIONED = "jira.mentioned";
 
-    pub const SESSION_NAMED: &str = "session.named";
-    /// The owner put a session to rest, and it woke (data: why).
-    pub const SESSION_RESTED: &str = "session.rested";
-    pub const SESSION_WOKE: &str = "session.woke";
-    /// The owner set a session to work as a teammate's login (data: login; empty clears it; CER-481 review B3).
-    pub const SESSION_WORKS_AS: &str = "session.works_as";
-    /// An unanswered request escalated (subject: its M-n; data: to whom).
-    pub const MSG_ESCALATED: &str = "msg.escalated";
-    /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its
-    /// M-n), which wakes it.
-    pub const MSG_CHASED: &str = "msg.chased";
-    /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause).
-    pub const SESSION_UNREACHABLE: &str = "session.unreachable";
-    pub const CLAIM_SET: &str = "claim.set";
-    pub const CLAIM_RELEASED: &str = "claim.released";
-    pub const HOLD_SET: &str = "hold.set";
-    pub const HOLD_RELEASED: &str = "hold.released";
-    pub const OVERLAP_FOUND: &str = "overlap.found";
-    /// A session or the owner settled an overlap notice (who lands first is agreed).
-    pub const OVERLAP_ACKED: &str = "overlap.acked";
+        /// The vault (subject the name; never a value): stored, granted to or revoked from a session, used.
+        SECRET_PUT = "secret.put";
+        SECRET_GRANTED = "secret.granted";
+        SECRET_REVOKED = "secret.revoked";
+        SECRET_USED = "secret.used";
 
-    pub const RELEASE_RECORDED: &str = "release.recorded";
-    pub const RELEASE_VERIFIED: &str = "release.verified";
-    pub const RELEASE_AMENDED: &str = "release.amended";
-    /// An item a release claimed but does not carry, taken off it (`loom release unlink`).
-    pub const RELEASE_UNLINKED: &str = "release.unlinked";
-    pub const RELEASE_MERGED: &str = "release.merged";
-    /// A `[gh.repos]` key renamed in the config; its releases now carry the new key (data `from`, `to`).
-    pub const RELEASE_KEY_RENAMED: &str = "release.key_renamed";
-    /// A release 12h without prod checks, none covering it; the room was told once (data: hours, work_ids).
-    pub const RELEASE_UNCHECKED: &str = "release.unchecked";
-    /// The owner acknowledged a merged PR that names no item (subject its URL, data `reason`).
-    pub const TRAIN_ACKED: &str = "train.acked";
-    pub const INSTALL_RECORDED: &str = "install.recorded";
+        DEPLOY_FINISHED = "deploy.finished";
+        SYNC_FAILED = "sync.failed";
+        SYNC_RECOVERED = "sync.recovered";
 
-    pub const GRANT_GIVEN: &str = "grant.given";
-    pub const GRANT_REVOKED: &str = "grant.revoked";
-    pub const GRANT_USED: &str = "grant.used";
-    /// The owner added or refreshed a guest (subject its key, data `name`, `session`, `until`, `token_sha256`).
-    pub const GUEST_ADDED: &str = "guest.added";
-    /// A guest's access ended (subject its key, data `session`, `reason`: revoked or expired).
-    pub const GUEST_REVOKED: &str = "guest.revoked";
-    /// `loom doc open` showed a document in the board (subject its real path, data `kind`).
-    pub const DOC_OPENED: &str = "doc.opened";
+        SESSION_NAMED = "session.named";
+        /// The owner put a session to rest, and it woke (data: why).
+        SESSION_RESTED = "session.rested";
+        SESSION_WOKE = "session.woke";
+        /// The owner set a session to work as a teammate's login (data: login; empty clears it; CER-481 review B3).
+        SESSION_WORKS_AS = "session.works_as";
+        /// An unanswered request escalated (subject: its M-n; data: to whom).
+        MSG_ESCALATED = "msg.escalated";
+        /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its
+        /// M-n), which wakes it.
+        MSG_CHASED = "msg.chased";
+        /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause).
+        SESSION_UNREACHABLE = "session.unreachable";
+        CLAIM_SET = "claim.set";
+        CLAIM_RELEASED = "claim.released";
+        HOLD_SET = "hold.set";
+        HOLD_RELEASED = "hold.released";
+        OVERLAP_FOUND = "overlap.found";
+        /// A session or the owner settled an overlap notice (who lands first is agreed).
+        OVERLAP_ACKED = "overlap.acked";
 
-    pub const TOOL_BASH: &str = "tool.bash";
-    pub const FILE_CHANGED: &str = "file.changed";
-    pub const GIT_COMMIT: &str = "git.commit";
-    pub const GIT_PUSH: &str = "git.push";
-    pub const WORKTREE_ADDED: &str = "worktree.added";
-    pub const TEST_RAN: &str = "test.ran";
-    pub const JOB_STARTED: &str = "job.started";
-    pub const JOB_ENDED: &str = "job.ended";
-    pub const SKILL_INVOKED: &str = "skill.invoked";
-    pub const INSTRUCTIONS_LOADED: &str = "instructions.loaded";
-    pub const INSTRUCTIONS_READ: &str = "instructions.read";
+        RELEASE_RECORDED = "release.recorded";
+        RELEASE_VERIFIED = "release.verified";
+        RELEASE_AMENDED = "release.amended";
+        /// An item a release claimed but does not carry, taken off it (`loom release unlink`).
+        RELEASE_UNLINKED = "release.unlinked";
+        RELEASE_MERGED = "release.merged";
+        /// A `[gh.repos]` key renamed in the config; its releases now carry the new key (data `from`, `to`).
+        RELEASE_KEY_RENAMED = "release.key_renamed";
+        /// A release 12h without prod checks, none covering it; the room was told once (data: hours, work_ids).
+        RELEASE_UNCHECKED = "release.unchecked";
+        /// The owner acknowledged a merged PR that names no item (subject its URL, data `reason`).
+        TRAIN_ACKED = "train.acked";
+        INSTALL_RECORDED = "install.recorded";
 
-    pub const MISTAKE_RECORDED: &str = "mistake.recorded";
-    pub const MISTAKE_NOTED: &str = "mistake.noted";
-    /// Loom proposed a change to itself as an item (data: key, metric, its value then), and measured it
-    /// once the item shipped (data: metric, before, after, verdict).
-    pub const IMPROVE_PROPOSED: &str = "improve.proposed";
-    pub const IMPROVE_MEASURED: &str = "improve.measured";
-    /// The owner's prompt read as a correction of the session's last tool call (subject its tool_use id;
-    /// data: session, tool, the phrase that matched). A draft, never a mistake, until confirmed.
-    pub const MISTAKE_DRAFTED: &str = "mistake.drafted";
-    /// A draft confirmed (data `mistake`: the MK-n it became) or dropped (subject the MD-n).
-    pub const MISTAKE_DRAFT_CLOSED: &str = "mistake.draft_closed";
-    pub const CLASS_CREATED: &str = "mistake_class.created";
-    pub const CLASS_CHANGED: &str = "mistake_class.changed";
-    pub const FINDING_ADDED: &str = "finding.added";
-    pub const FINDING_RESOLVED: &str = "finding.resolved";
-    pub const FLAKE_SEEN: &str = "flake.seen";
-    pub const FLAKE_CHANGED: &str = "flake.changed";
+        GRANT_GIVEN = "grant.given";
+        GRANT_REVOKED = "grant.revoked";
+        GRANT_USED = "grant.used";
+        /// The owner added or refreshed a guest (subject its key, data `name`, `session`, `until`, `token_sha256`).
+        GUEST_ADDED = "guest.added";
+        /// A guest's access ended (subject its key, data `session`, `reason`: revoked or expired).
+        GUEST_REVOKED = "guest.revoked";
+        /// `loom doc open` showed a document in the board (subject its real path, data `kind`).
+        DOC_OPENED = "doc.opened";
+
+        TOOL_BASH = "tool.bash";
+        FILE_CHANGED = "file.changed";
+        GIT_COMMIT = "git.commit";
+        GIT_PUSH = "git.push";
+        WORKTREE_ADDED = "worktree.added";
+        TEST_RAN = "test.ran";
+        JOB_STARTED = "job.started";
+        JOB_ENDED = "job.ended";
+        SKILL_INVOKED = "skill.invoked";
+        INSTRUCTIONS_LOADED = "instructions.loaded";
+        INSTRUCTIONS_READ = "instructions.read";
+
+        MISTAKE_RECORDED = "mistake.recorded";
+        MISTAKE_NOTED = "mistake.noted";
+        /// Loom proposed a change to itself as an item (data: key, metric, its value then), and measured it
+        /// once the item shipped (data: metric, before, after, verdict).
+        IMPROVE_PROPOSED = "improve.proposed";
+        IMPROVE_MEASURED = "improve.measured";
+        /// The owner's prompt read as a correction of the session's last tool call (subject its tool_use id;
+        /// data: session, tool, the phrase that matched). A draft, never a mistake, until confirmed.
+        MISTAKE_DRAFTED = "mistake.drafted";
+        /// A draft confirmed (data `mistake`: the MK-n it became) or dropped (subject the MD-n).
+        MISTAKE_DRAFT_CLOSED = "mistake.draft_closed";
+        CLASS_CREATED = "mistake_class.created";
+        CLASS_CHANGED = "mistake_class.changed";
+        FINDING_ADDED = "finding.added";
+        FINDING_RESOLVED = "finding.resolved";
+        FLAKE_SEEN = "flake.seen";
+        FLAKE_CHANGED = "flake.changed";
+    }
+}
+
+/// Kinds no page shows: what a run used, the tools it called and the files it touched, locks, presence, secrets and
+/// grants used, and sync's notes on what it saw. Agents write them many times a minute, so they never make an app read
+/// its pages again.
+const PAGE_SILENT: &[&str] = &[
+    ty::RUN_USAGE,
+    ty::TOOL_BASH,
+    ty::FILE_CHANGED,
+    ty::JOB_STARTED,
+    ty::JOB_ENDED,
+    ty::SKILL_INVOKED,
+    ty::INSTRUCTIONS_LOADED,
+    ty::INSTRUCTIONS_READ,
+    ty::COMMIT_SEEN,
+    ty::JIRA_SEEN,
+    ty::FLAKE_SEEN,
+    ty::OWNER_PRESENCE,
+    ty::LOCK_ACQUIRED,
+    ty::LOCK_RELEASED,
+    ty::LOCK_WAITED,
+    ty::LOCK_RECLAIMED,
+    ty::SECRET_USED,
+    ty::GRANT_USED,
+    ty::DOC_OPENED,
+    ty::SESSION_PROCESS,
+];
+
+/// Whether an event of this kind changes something a page shows, so an app reads its pages again. A kind loom does
+/// not know refreshes them: showing a change late is worse than one read too many.
+pub fn refreshes_pages(kind: &str) -> bool {
+    !PAGE_SILENT.contains(&kind)
 }
 
 /// An event before it is written; `ops::emit` assigns id, ts and seq.
@@ -340,5 +385,169 @@ impl NewEvent {
         self.notify = true;
         self.to_session = to_session.map(str::to_string);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kind is decided here: a new kind fails this test until it is put in one list or the other.
+    #[test]
+    fn every_kind_either_refreshes_pages_or_is_silent() {
+        use ty::*;
+        let shown = [
+            SESSION_STARTED,
+            SESSION_ENDED,
+            SESSION_ORCHESTRATOR,
+            SESSION_NAMED,
+            SESSION_RESTED,
+            SESSION_WOKE,
+            SESSION_WORKS_AS,
+            SESSION_UNREACHABLE,
+            RUN_STARTED,
+            RUN_QUEUED,
+            RUN_REFUSED,
+            RUN_BOUND,
+            RUN_CHECK_STARTED,
+            RUN_CHECK_FINISHED,
+            RUN_ERROR,
+            RUN_ENDED,
+            RUN_LOST,
+            RUN_REVIVED,
+            RUN_REOPENED,
+            RUN_RESUMED,
+            WORK_CHECKED,
+            WORK_STALE,
+            REPORT_RECORDED,
+            CAPACITY_FREED,
+            CAPACITY_SET,
+            SETTING_SET,
+            DOMAIN_CONFLICT,
+            WORK_CREATED,
+            WORK_EDITED,
+            WORK_MOVED,
+            WORK_STATE_CHANGED,
+            WORK_STAGE_CHANGED,
+            WORK_BLOCKED,
+            WORK_UNBLOCKED,
+            WORK_CANCELLED,
+            WORK_COMMENTED,
+            WORK_DECOMPOSED,
+            WORK_PLANNED,
+            WORK_HANDOFF,
+            WORK_HANDOFF_DRAFT,
+            WORK_ORDERED,
+            MSG_SENT,
+            MSG_RECEIVED,
+            MSG_ESCALATED,
+            MSG_CHASED,
+            PIN_ADDED,
+            PIN_REMOVED,
+            ARTEFACT_ADDED,
+            SUPERVISOR_SET,
+            SUPERVISOR_CLEARED,
+            AREA_CLAIMED,
+            AREA_RELEASED,
+            COMMENT_EDITED,
+            COMMENT_DELETED,
+            COMMENT_MIRRORED,
+            COMMENT_MIRROR_FAILED,
+            EVIDENCE_ADDED,
+            EVIDENCE_SUPERSEDED,
+            DECISION_ASKED,
+            DECISION_ANSWERED,
+            DECISION_DONE,
+            DECISION_DROPPED,
+            DECISION_REVIEWED,
+            DECISION_STAGED,
+            DECISION_SUPERSEDED,
+            DECISION_CONFLICT,
+            DECISION_JOINED,
+            DECISION_SHARED,
+            DECISION_REWORDED,
+            DECISION_WAITING,
+            DECISION_DISTINCT,
+            DECISION_NOTED,
+            DECISION_CHECKED,
+            DECISION_EXPLAIN,
+            RULE_ADDED,
+            RULE_CONFIRMED,
+            RULE_RETIRED,
+            COUNCIL_CHECKED,
+            REVIEW_PROFILE_SET,
+            PR_LINKED,
+            PR_OPENED,
+            PR_UPDATED,
+            PR_MERGED,
+            PR_CLOSED,
+            PR_UNLINKED,
+            PR_LINK_PROPOSED,
+            PR_LINK_DISMISSED,
+            PR_CI,
+            PR_JIRA_NOTED,
+            PR_JIRA_NOTE_FAILED,
+            ISSUE_CLOSED,
+            ISSUE_REOPENED,
+            ISSUE_LINKED,
+            ISSUE_UNLINKED,
+            ISSUE_PARKED,
+            ISSUE_WRITTEN,
+            ISSUE_WRITE_FAILED,
+            JIRA_MARKED,
+            JIRA_UNMARKED,
+            JIRA_LINKED,
+            JIRA_UNLINKED,
+            JIRA_WRITTEN,
+            JIRA_CONFLICT,
+            JIRA_MENTIONED,
+            SECRET_PUT,
+            SECRET_GRANTED,
+            SECRET_REVOKED,
+            DEPLOY_FINISHED,
+            SYNC_FAILED,
+            SYNC_RECOVERED,
+            CLAIM_SET,
+            CLAIM_RELEASED,
+            HOLD_SET,
+            HOLD_RELEASED,
+            OVERLAP_FOUND,
+            OVERLAP_ACKED,
+            RELEASE_RECORDED,
+            RELEASE_VERIFIED,
+            RELEASE_AMENDED,
+            RELEASE_UNLINKED,
+            RELEASE_MERGED,
+            RELEASE_KEY_RENAMED,
+            RELEASE_UNCHECKED,
+            TRAIN_ACKED,
+            INSTALL_RECORDED,
+            GRANT_GIVEN,
+            GRANT_REVOKED,
+            GUEST_ADDED,
+            GUEST_REVOKED,
+            GIT_COMMIT,
+            GIT_PUSH,
+            WORKTREE_ADDED,
+            TEST_RAN,
+            MISTAKE_RECORDED,
+            MISTAKE_NOTED,
+            IMPROVE_PROPOSED,
+            IMPROVE_MEASURED,
+            MISTAKE_DRAFTED,
+            MISTAKE_DRAFT_CLOSED,
+            CLASS_CREATED,
+            CLASS_CHANGED,
+            FINDING_ADDED,
+            FINDING_RESOLVED,
+            FLAKE_CHANGED,
+        ];
+        for kind in ALL {
+            let decided = usize::from(shown.contains(kind)) + usize::from(PAGE_SILENT.contains(kind));
+            assert_eq!(decided, 1, "{kind} is in exactly one list");
+            assert_eq!(refreshes_pages(kind), shown.contains(kind), "{kind}");
+        }
+        assert_eq!(shown.len() + PAGE_SILENT.len(), ALL.len(), "every listed kind is a kind loom writes");
+        assert!(refreshes_pages("kind.unheard_of"), "an unknown kind refreshes pages");
     }
 }

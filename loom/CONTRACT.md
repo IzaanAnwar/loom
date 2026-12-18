@@ -50,7 +50,7 @@ structured error. These are the named operations for the first desktop app.
 | `spaces.list` | `{}` | `[{key, repo, name}]`: each configured repo, a space in the app |
 | `decision.answer` | `{id, answer}` | Decision |
 | `settings.set` | `{key, value}` | Updated setting |
-| `changes.poll` | `{after_seq, limit}` | `{events, next_seq, changed, has_more}` |
+| `changes.poll` | `{after_seq, limit}` | `{next_seq, changed, has_more, has_facts}`: `has_facts` when an event since the cursor changes what a page shows (`event::refreshes_pages`) |
 | `github.status` | `{}` | `{host, via, login, error, client_id_set, repos}`: `via` is `api`, `gh` or `none` |
 | `github.connect.start` | `{}` | `{user_code, verification_uri, expires_in, interval}` (owner only) |
 | `github.connect.poll` | `{}` | `{state, login, interval}`: `pending` or `connected`; call every `interval` seconds |
