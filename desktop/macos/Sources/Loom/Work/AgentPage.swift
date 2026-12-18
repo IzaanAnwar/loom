@@ -73,7 +73,7 @@ struct AgentPage: View {
             let messages = (data.value?["messages"].array ?? []).filter { isBetween($0, session) }
             if !messages.isEmpty {
                 SectionLabel("Messages")
-                ForEach(messages.suffix(20), id: \.self) { message in RoomBubble(post: message, me: model.me) }
+                ForEach(messages.suffix(20).map(RoomPost.init)) { message in RoomBubble(post: message, me: model.me) }
             }
         }
     }

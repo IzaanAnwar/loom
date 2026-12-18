@@ -174,3 +174,106 @@ enum PlainWords {
         ]
     }
 }
+
+extension PlainWords {
+    /// What a room message says, for people: no "loom:" or "service:gh:" lead, no run or message ids, "1 claim" for
+    /// "1 claim(s)", and each file path in its prose as its file name, with the paths kept for Reveal in Finder. A
+    /// link's target and a picture's source stay as written, so both still work.
+    struct Message: Hashable {
+        let text: String
+        let paths: [URL]
+
+        init(_ raw: String) {
+            var text = raw.replacingOccurrences(of: #"^\s*(service:[\w-]+:\s*)?(loom:\s*)?"#, with: "", options: .regularExpression)
+            var paths: [URL] = []
+            text = text.components(separatedBy: "`").enumerated().map { index, part in
+                if index.isMultiple(of: 2) {
+                    let named = Self.replacingPaths(in: part, collect: &paths) { "`\($0)`" }
+                    return Self.withoutIds(named)
+                }
+                return Self.replacingPaths(in: part, collect: &paths) { $0 }
+            }
+            .joined(separator: "`")
+            text = Self.plural.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed().reduce(text) { out, match in
+                guard let whole = Range(match.range, in: out), let count = Range(match.range(at: 1), in: out),
+                      let noun = Range(match.range(at: 2), in: out), let ending = Range(match.range(at: 3), in: out) else { return out }
+                var out = out
+                let one = out[count] == "1"
+                out.replaceSubrange(whole, with: "\(out[count]) \(out[noun])\(one ? "" : out[ending])")
+                return out
+            }
+            self.text = text.prefix(1).uppercased() + text.dropFirst()
+            self.paths = paths
+        }
+
+        /// The message as one plain line, for a list or a note: its first sentence.
+        var line: String {
+            let plain = text.plainLine
+            guard let stop = plain.range(of: ". ", range: plain.index(plain.startIndex, offsetBy: min(20, plain.count))..<plain.endIndex) else { return plain }
+            return String(plain[..<stop.lowerBound])
+        }
+
+        private static let path = try! NSRegularExpression(pattern: #"(?<![\w/:.])~?/(?:[\w.@-]+/)+[\w.@-]*[\w@-]"#)
+        private static let ids = try! NSRegularExpression(pattern: #"\s*\((?:[0-9A-HJKMNP-TV-Z]{26}|[0-9a-f]{12,})\)|\b(?:[0-9A-HJKMNP-TV-Z]{26}|[0-9a-f]{12,})\b"#)
+        private static let plural = try! NSRegularExpression(pattern: #"\b(\d+) ([A-Za-z]+?)\((e?s)\)"#)
+
+        private static let link = try! NSRegularExpression(pattern: #"!?\[[^\]]*\]\([^)]*\)"#)
+
+        private static func replacingPaths(in part: String, collect: inout [URL], as shown: (String) -> String) -> String {
+            var out = part
+            let whole = NSRange(part.startIndex..., in: part)
+            let links = link.matches(in: part, range: whole).map(\.range)
+            for match in path.matches(in: part, range: whole).reversed() where !links.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+                guard let range = Range(match.range, in: out) else { continue }
+                let written = String(out[range])
+                let url = URL(fileURLWithPath: (written as NSString).expandingTildeInPath)
+                guard !url.lastPathComponent.isEmpty else { continue }
+                collect.insert(url, at: 0)
+                out.replaceSubrange(range, with: shown(url.lastPathComponent))
+            }
+            return out
+        }
+
+        private static func withoutIds(_ part: String) -> String {
+            ids.stringByReplacingMatches(in: part, range: NSRange(part.startIndex..., in: part), withTemplate: "")
+                .replacingOccurrences(of: "  ", with: " ")
+                .replacingOccurrences(of: " ,", with: ",")
+        }
+    }
+
+    /// Who wrote in the room: loom itself for every service.
+    static func speaker(_ actor: String) -> String { actor.hasPrefix("service:") ? "loom" : actor }
+
+    /// A note loom wrote itself, not a person or a session.
+    static func isNote(_ post: JSON) -> Bool { post["from_actor"].text.hasPrefix("service:") && post["kind"].string != "request" }
+
+    /// Where a rule came from, in a line: "You asked for this 4 times, last on 5 Nov", with what was said kept apart;
+    /// a rule written from a note says which note.
+    struct Evidence {
+        let summary: String
+        let quotes: [String]
+
+        init(_ source: String) {
+            let text = source.trimmingCharacters(in: CharacterSet(charactersIn: "-•* ")).replacingOccurrences(of: "\"\"", with: "\"")
+            if let note = text.firstMatch(of: #/^\[([^\]]+)\]\([^)]*\)\s*[—-]\s*(.*)$/#) {
+                summary = "From the note “\(note.1)”"
+                quotes = [String(note.2)]
+                return
+            }
+            guard let head = text.firstMatch(of: #/^(\w[\w ]*?),\s*([\d\-; ]+):\s*(.*)$/#) else {
+                summary = text.plainLine
+                quotes = []
+                return
+            }
+            let who = head.1 == "owner" ? "You" : String(head.1).capitalized
+            let days = head.2.split(separator: ";").compactMap { try? Date(String($0).trimmingCharacters(in: .whitespaces), strategy: .iso8601.year().month().day()) }
+            let times = days.count == 1 ? "once" : "\(days.count) times"
+            let last = days.max().map { ", last on \($0.formatted(.dateTime.day().month(.abbreviated)))" } ?? ""
+            summary = "\(who) asked for this \(times)\(last)"
+            quotes = String(head.3).matches(of: #/"([^"]+)"(?:\s*\(([\d-]+)\))?/#).map { match in
+                "“\(match.1)”" + (match.2.map { " (\($0))" } ?? "")
+            }
+        }
+    }
+}
+

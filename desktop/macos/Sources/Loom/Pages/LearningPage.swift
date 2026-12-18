@@ -9,10 +9,11 @@ struct LearningRules: View {
     @State private var data = PageData("rules.list")
     @State private var retiring: JSON?
     @State private var retiredOpen = false
+    @State private var allProposals = false
 
     var body: some View {
         PageBody(data: data, title: "Rules") { rules in
-            let proposed = rules.array.filter { $0["status"].string == "proposed" }
+            let proposed = rules.array.filter { $0["status"].string == "proposed" }.sorted { ($0["added_at"].date ?? .distantPast) > ($1["added_at"].date ?? .distantPast) }
             let active = rules.array.filter { $0["status"].string == "active" }
             let retired = rules.array.filter { $0["status"].string == "retired" }
             InsightsColumn {
@@ -21,7 +22,14 @@ struct LearningRules: View {
                              lead: proposed.isEmpty ? "Sessions follow these. A rule you retire stays in the record." : "\(plural(active.count, "rule")) in force. Accept a proposal and sessions follow it from their next step.")
                 if !proposed.isEmpty {
                     SectionLabel("Proposed", top: 0)
-                    ForEach(proposed, id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) { retiring = rule } }
+                    ForEach(allProposals ? proposed : Array(proposed.prefix(10)), id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) { retiring = rule } }
+                    if proposed.count > 10 {
+                        Button(allProposals ? "Show Fewer" : "Show All \(proposed.count)") { withMotion(Motion.fold) { allProposals.toggle() } }
+                            .buttonStyle(.quietLink)
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.top, 8)
+                    }
                 }
                 SectionLabel("In force", top: proposed.isEmpty ? 0 : 24)
                 if active.isEmpty { EmptyLine("No rule is in force yet.").padding(.horizontal, 10) }
@@ -49,55 +57,83 @@ struct Picked: Identifiable {
     var id: String { value["id"].text }
 }
 
-/// One rule: what it says, where it came from, and Accept, Reject or Retire.
+/// One rule: what it says, where it came from in a line (what was said, behind Show More), and Accept as a quiet link
+/// with Reject or Retire in its menu.
 private struct RuleRow: View {
     let rule: JSON
     let data: PageData
     let model: TodayModel
     let retire: () -> Void
+    @State private var showsQuotes = false
 
     var body: some View {
         let status = rule["status"].string
+        let evidence = rule["source"].string.map(PlainWords.Evidence.init)
         VStack(alignment: .leading, spacing: 5) {
-            Text(rule["text"].text).font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            HStack(spacing: 6) {
-                Text([rule["scope"].string.flatMap { $0 == "all" ? nil : $0 }, rule["added_by"].string.map { "added by \(PlainWords.actor($0))" }]
-                    .compactMap { $0 }.joined(separator: " · "))
-                Ago(value: rule["added_at"])
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(rule["text"].text).font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Spacer(minLength: 8)
+                if status == "proposed" {
+                    ActionButton("Accept") { await data.act(model, "rule.confirm", ["id": rule["id"]], done: "Rule accepted") }
+                        .buttonStyle(.quietLink)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                if status != "retired" { menu(proposed: status == "proposed") }
             }
-            .font(.system(size: 12)).foregroundStyle(Ink.tertiary)
-            if let source = rule["source"].string {
-                ClampedText(Self.evidence(source), lines: 1).font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+            Text(meta).font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+            if let evidence {
+                FoldRow(isOpen: showsQuotes) {
+                    HStack(spacing: 8) {
+                        Text(evidence.summary).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                        if !evidence.quotes.isEmpty {
+                            Button(showsQuotes ? "Show Less" : "Show More") { withMotion(Motion.fold) { showsQuotes.toggle() } }
+                                .buttonStyle(.quietLink)
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                    }
+                } content: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(evidence.quotes, id: \.self) { quote in
+                            Text(quote).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, MarkdownStyle.quoteIndent)
+                                .overlay(alignment: .leading) { Capsule().fill(Ink.strongLine).frame(width: MarkdownStyle.quoteBar) }
+                        }
+                    }
+                    .padding(.top, 4)
+                    .textSelection(.enabled)
+                }
             }
             if !rule["when_words"].array.isEmpty {
                 Text("When a question says \(rule["when_words"].array.compactMap(\.string).map { "“\($0)”" }.joined(separator: ", "))")
                     .font(.system(size: 12)).foregroundStyle(Ink.secondary)
             }
             if let why = rule["retired_why"].string { Text("Retired: \(why)").font(.system(size: 12)).foregroundStyle(Ink.secondary) }
-            if status != "retired" {
-                HStack(spacing: 8) {
-                    if status == "proposed" {
-                        ActionButton("Accept") { await data.act(model, "rule.confirm", ["id": rule["id"]], done: "Rule accepted") }
-                            .buttonStyle(.secondary)
-                    }
-                    Button(status == "proposed" ? "Reject…" : "Retire…", action: retire).buttonStyle(.secondary)
-                }
-                .padding(.top, 4)
-            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1).padding(.horizontal, 10) }
     }
-}
 
-extension RuleRow {
-    /// Where a rule came from, as prose: list marks and doubled quotes gone, the rest left as Markdown to render.
-    static func evidence(_ source: String) -> String {
-        source.trimmingCharacters(in: CharacterSet(charactersIn: "-•* "))
-            .replacingOccurrences(of: "\"\"", with: "\"")
-            .replacingOccurrences(of: " agent:main", with: "")
+    /// Where it applies, who added it and when, in one weight.
+    private var meta: String {
+        let scope = rule["scope"].string.flatMap { $0 == "all" ? nil : $0.replacingOccurrences(of: "repo:", with: "") }
+        let by = rule["added_by"].string.map { "added by \(PlainWords.actor($0))" }
+        let when = rule["added_at"].date.map { $0.formatted(.relative(presentation: .named)) }
+        return [scope, by, when].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func menu(proposed: Bool) -> some View {
+        Menu {
+            Button(proposed ? "Reject…" : "Retire…", action: retire)
+        } label: {
+            Label(proposed ? "More actions for this proposal" : "More actions for this rule", systemImage: "ellipsis")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.icon)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(proposed ? "Reject it" : "Retire it")
     }
 }
 

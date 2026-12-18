@@ -6,6 +6,8 @@ struct RoomCatchUp: View {
     let open: (RoomTarget) -> Void
     @State private var hours = 24
     @State private var data = PageData("room.digest", args: ["hours": 24])
+    /// The one message several threads share, opened to show those threads.
+    @State private var shared: String?
 
     private static let spans = [(8, "Last 8 hours"), (24, "Since yesterday"), (72, "Last 3 days"), (168, "Last week")]
 
@@ -24,7 +26,22 @@ struct RoomCatchUp: View {
                         Text("No item thread moved.").foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.vertical, 10)
                     } else {
                         SectionLabel("Threads that moved", top: 0)
-                        ForEach(threads, id: \.["work"]) { thread in ThreadLine(thread: thread) { open(.channel(thread["work"].text)) } }
+                        ForEach(Self.byMessage(threads), id: \.first?["work"]) { group in
+                            if group.count == 1, let thread = group.first {
+                                ThreadLine(thread: thread) { open(.channel(thread["work"].text)) }
+                            } else {
+                                let key = group.first?["work"].text ?? ""
+                                FoldRow(isOpen: shared == key) {
+                                    SharedLine(threads: group, isOpen: shared == key) {
+                                        withMotion(Motion.fold) { shared = shared == key ? nil : key }
+                                    }
+                                } content: {
+                                    ForEach(group, id: \.["work"]) { thread in
+                                        ThreadLine(thread: thread, showsLast: false) { open(.channel(thread["work"].text)) }.padding(.leading, 30)
+                                    }
+                                }
+                            }
+                        }
                     }
                     let pins = digest["pins"].array
                     if !pins.isEmpty {
@@ -57,6 +74,20 @@ struct RoomCatchUp: View {
         .keepsFresh(data, model, every: 20, key: "\(hours)")
     }
 
+    /// Threads whose latest message is the same one (a session that handed several items back at once) together, in
+    /// the order the first of them moved.
+    private static func byMessage(_ threads: [JSON]) -> [[JSON]] {
+        var groups: [[JSON]] = []
+        for thread in threads {
+            if let at = groups.firstIndex(where: { $0[0]["last_from"] == thread["last_from"] && $0[0]["last_text"] == thread["last_text"] }) {
+                groups[at].append(thread)
+            } else {
+                groups.append([thread])
+            }
+        }
+        return groups
+    }
+
     private func headline(_ digest: JSON) -> String {
         let count = digest["messages"].int ?? 0
         let span = Self.spans.first { $0.0 == hours }?.1.lowercased() ?? "since yesterday"
@@ -77,6 +108,7 @@ struct RoomCatchUp: View {
 /// One item thread in the catch-up: the item, who spoke last and what they said.
 private struct ThreadLine: View {
     let thread: JSON
+    var showsLast = true
     let action: () -> Void
 
     var body: some View {
@@ -85,9 +117,11 @@ private struct ThreadLine: View {
                 Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(thread["title"].string ?? thread["work"].text).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label).fadesOut()
-                    Text("\(thread["last_from"].text): \(thread["last_text"].text.plainLine)")
-                        .font(.system(size: 12)).foregroundStyle(Ink.secondary).lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if showsLast {
+                        Text("\(PlainWords.speaker(thread["last_from"].text)): \(PlainWords.Message(thread["last_text"].text).line)")
+                            .font(.system(size: 12)).foregroundStyle(Ink.secondary).lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 4) {
@@ -101,6 +135,38 @@ private struct ThreadLine: View {
         }
         .buttonStyle(.row())
         .help("Open the thread of \(thread["work"].text)")
+    }
+}
+
+/// One message that came to several threads at once: who said it, what, and on how many threads; open, the threads.
+private struct SharedLine: View {
+    let threads: [JSON]
+    let isOpen: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let first = threads[0]
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                    .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 18).padding(.top, 3)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(PlainWords.speaker(first["last_from"].text)) on \(plural(threads.count, "thread"))")
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                    Text(PlainWords.Message(first["last_text"].text).line)
+                        .font(.system(size: 12)).foregroundStyle(Ink.secondary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Ago(value: first["last_at"])
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.row())
+        .accessibilityValue(isOpen ? "open" : "folded")
+        .help(threads.map { $0["work"].text }.joined(separator: ", "))
     }
 }
 
@@ -140,26 +206,36 @@ struct RoomSessionChat: View {
     let id: String
     let name: String
     @State private var data: PageData
+    /// Its messages as the list shows them, made again only when an answer arrives.
+    @State private var lines: [MessageLine]
     @State private var draft = ""
 
     init(model: TodayModel, id: String, name: String) {
         self.model = model
         self.id = id
         self.name = name
-        _data = State(initialValue: PageData("session.get", args: ["id": .string(id)]))
+        let data = PageData("session.get", args: ["id": .string(id)], answered: model)
+        _data = State(initialValue: data)
+        _lines = State(initialValue: Self.lines(data.value))
     }
+
+    private static func lines(_ view: JSON?) -> [MessageLine] { MessageLine.lines((view?["messages"].array ?? []).map(RoomPost.init)) }
 
     var body: some View {
         PageBody(data: data, title: name) { view in
-            MessageList(messages: view["messages"].array) {
+            MessageList(lines: lines) {
                 if let work = view["lane"]["now"]["work"]["id"].string {
                     ItemContext(model: model, work: work, title: view["lane"]["now"]["work"]["title"].string, caption: "\(name) is on \(work)") {
                         SessionMark(status: view["lane"]["status"].string)
                     }
                     .padding(.bottom, 8)
                 }
-            } row: { message, continues in
-                RoomBubble(post: message, me: model.me, continues: continues)
+            } row: { entry, continues in
+                switch entry {
+                case .notes(let notes): NoteRun(notes: notes)
+                case .post(let post) where post.isNote: NoteLine(note: post)
+                case .post(let post): RoomBubble(post: post, me: model.me, continues: continues)
+                }
             } footer: {
                 Composer(placeholder: "Message \(name)", draft: $draft, hint: "\(name) reads it after its next step, usually within a minute.") {
                     await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(name)")
@@ -169,14 +245,15 @@ struct RoomSessionChat: View {
             }
         }
         .keepsFresh(data, model, every: 4)
+        .onChange(of: data.revision) { lines = Self.lines(data.value) }
     }
 }
 
 /// Every session of this Mac, working first, then idle, then quiet: the sidebar lists only those at work, this
 /// lists them all, each opening its chat.
 struct RoomSessions: View {
-    let sessions: [JSON]
-    let work: (JSON) -> String?
+    let sessions: [RoomMember]
+    let work: (RoomMember) -> String?
     let open: (String) -> Void
 
     private static let groups = [("Working", ["busy", "working", "running"]), ("Idle", ["idle"]), ("Quiet", ["quiet"])]
@@ -187,26 +264,26 @@ struct RoomSessions: View {
                 PageHeadline(title: "\(plural(sessions.count, "session")) on this Mac",
                              lead: "Open one to read what it said and to message it.")
                 ForEach(Self.groups, id: \.0) { group in
-                    let members = sessions.filter { group.1.contains($0["status"].string ?? "quiet") }
+                    let members = sessions.filter { group.1.contains($0.status) }
                     if !members.isEmpty {
                         SectionLabel(group.0, top: group.0 == "Working" ? 0 : 24)
-                        ForEach(members, id: \.["session_id"]) { member in
-                            Button { open(member["session_id"].text) } label: {
+                        ForEach(members, id: \.sessionId) { member in
+                            Button { open(member.sessionId) } label: {
                                 HStack(spacing: 12) {
-                                    SessionMark(status: member["status"].string).frame(width: 18)
-                                    Text(PlainWords.session(member["handle"].text)).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                                    SessionMark(status: member.status).frame(width: 18)
+                                    Text(PlainWords.session(member.handle)).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
                                     Text(work(member) ?? "No item").foregroundStyle(Ink.secondary).fadesOut()
-                                    if let unread = member["unread"].int, unread > 0 {
-                                        Text("\(unread) unread").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.label).fixedSize()
+                                    if member.unread > 0 {
+                                        Text("\(member.unread) unread").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.label).fixedSize()
                                     }
-                                    Ago(value: member["last_seen_at"])
+                                    Ago(value: member.lastSeen)
                                 }
                                 .padding(.horizontal, 10)
                                 .frame(minHeight: 38)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.row())
-                            .accessibilityLabel("Session \(PlainWords.session(member["handle"].text)), \(work(member) ?? "no item")")
+                            .accessibilityLabel("Session \(PlainWords.session(member.handle)), \(work(member) ?? "no item")")
                         }
                     }
                 }
