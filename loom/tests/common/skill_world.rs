@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 /// A secret that must never reach the report, in the shape the mask knows.
 pub const SECRET_PROMPT: &str = "use the alpha-review skill, then gh auth login --with-token ghp_abc123XYZ";
+/// A token where a skill's name or a project's folder name should be.
+pub const TOKEN: &str = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
 
 pub struct World {
     pub home: PathBuf,
@@ -37,16 +39,34 @@ pub fn prompt(at: &str, cwd: &str, text: &str) -> Value {
 }
 
 pub fn tool(at: &str, name: &str, input: Value) -> Value {
+    let id = format!("toolu-{at}-{name}");
     json!({"type": "assistant", "timestamp": at,
-           "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": name, "input": input}]}})
+           "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}})
 }
 
+fn result(at: &str, call: &Value, error: bool) -> Value {
+    let id = &call["message"]["content"][0]["id"];
+    json!({"type": "user", "timestamp": at,
+           "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "is_error": error,
+                                                    "content": if error { "Unknown skill" } else { "Launching skill" }}]}})
+}
+
+/// A Skill call and its successful result: the skill came in.
 pub fn invoke(at: &str, skill: &str) -> Value {
-    tool(at, "Skill", json!({"skill": skill}))
+    let call = tool(at, "Skill", json!({"skill": skill}));
+    json!([call.clone(), result(at, &call, false)])
 }
 
+/// A Skill call that failed: nothing came in.
+pub fn invoke_failed(at: &str, skill: &str) -> Value {
+    let call = tool(at, "Skill", json!({"skill": skill}));
+    json!([call.clone(), result(at, &call, true)])
+}
+
+/// One JSON line per row; a row that is an array is several lines.
 fn lines(path: &Path, rows: &[Value]) {
-    let text: Vec<String> = rows.iter().map(Value::to_string).collect();
+    let flat = rows.iter().flat_map(|r| r.as_array().cloned().unwrap_or_else(|| vec![r.clone()]));
+    let text: Vec<String> = flat.map(|v| v.to_string()).collect();
     write(path, &(text.join("\n") + "\n"));
 }
 
@@ -152,6 +172,16 @@ impl World {
             &dir.join("sess-f/subagents/agent-one.jsonl"),
             &[invoke("2026-11-07T09:01:00Z", "delta-motion"), prompt("2026-11-07T09:02:00Z", &p, "not the owner")],
         );
+        // A failed call brings nothing in; a token where a skill's name and a project's folder should be is withheld.
+        let odd = self.home.join("work").join(TOKEN).display().to_string();
+        lines(
+            &dir.join("sess-h.jsonl"),
+            &[
+                prompt("2026-11-07T10:00:00Z", &odd, "check the build"),
+                invoke_failed("2026-11-07T10:00:10Z", "quiet-tool"),
+                invoke("2026-11-07T10:00:20Z", TOKEN),
+            ],
+        );
     }
 
     fn codex_sessions(&self) {
@@ -164,15 +194,30 @@ impl World {
             json!({"type": "response_item", "timestamp": at,
                    "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}})
         };
-        let read = r#"{"cmd":"sed -n 1,200p ~/.claude/skills/gamma-motion/SKILL.md"}"#;
+        let call = |at: &str, id: &str, cmd: &str| {
+            json!({"type": "response_item", "timestamp": at,
+                   "payload": {"type": "function_call", "name": "exec_command", "call_id": id,
+                               "arguments": json!({"cmd": cmd}).to_string()}})
+        };
+        let output = |at: &str, id: &str| {
+            json!({"type": "response_item", "timestamp": at,
+                   "payload": {"type": "function_call_output", "call_id": id, "output": "Exit code: 0\nOutput:\n"}})
+        };
         let sessions = self.codex_dir().join("sessions/2026/11/08");
         lines(
             &sessions.join("rollout-interactive.jsonl"),
             &[
                 meta("codex-one", "cli"),
                 user("2026-11-08T09:00:01Z", "tune the drawer motion"),
-                json!({"type": "response_item", "timestamp": "2026-11-08T09:00:05Z",
-                       "payload": {"type": "function_call", "name": "exec_command", "arguments": read}}),
+                call("2026-11-08T09:00:05Z", "c1", "sed -n 1,200p ~/.claude/skills/gamma-motion/SKILL.md"),
+                output("2026-11-08T09:00:06Z", "c1"),
+                // Naming a skill's file is not reading it.
+                call("2026-11-08T09:00:07Z", "c2", "rm ~/.claude/skills/alpha-review/SKILL.md"),
+                output("2026-11-08T09:00:08Z", "c2"),
+                // A skill archived since: its history stays its own.
+                user("2026-11-08T09:01:00Z", "now use the omega-old skill"),
+                call("2026-11-08T09:01:05Z", "c3", "cat ~/.claude/skills/omega-old/SKILL.md"),
+                output("2026-11-08T09:01:06Z", "c3"),
                 user("2026-11-08T09:05:00Z", "# AGENTS.md instructions for the repo"),
             ],
         );

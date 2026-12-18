@@ -22,9 +22,18 @@ const LOOSE_VERBS: &[&str] = &["do", "with", "via"];
 const VERB_REACH: usize = 3;
 const NEGATIONS: &[&str] = &["don't", "dont", "not", "never", "without", "skip", "avoid"];
 
-/// How `prompt` asks for the skill called `name` (its short name, without a plugin prefix), and the byte offset in
-/// `prompt` where it names it.
-pub fn asked(prompt: &str, name: &str) -> Option<(AskHow, usize)> {
+/// One place a prompt asks for a skill.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub how: AskHow,
+    /// The byte offset in the prompt where it names the skill.
+    pub at: usize,
+    /// The plugin he named (`/plugin:name`), which only that plugin's skill answers.
+    pub plugin: Option<String>,
+}
+
+/// How `prompt` asks for the skill called `name` (its short name, without a plugin prefix).
+pub fn asked(prompt: &str, name: &str) -> Option<Asked> {
     // ASCII lowering keeps every byte offset, so the offset points into `prompt` itself.
     let text = prompt.to_ascii_lowercase();
     let name = name.to_ascii_lowercase();
@@ -37,26 +46,29 @@ pub fn asked(prompt: &str, name: &str) -> Option<(AskHow, usize)> {
             if after.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_') {
                 continue;
             }
+            let plugin = before.ends_with(':').then(|| plugin_slash(before)).flatten();
             let how = match before.chars().next_back() {
                 Some('/') if mid_sentence_slash(before) => AskHow::Slash,
-                Some(':') if plugin_slash(before) => AskHow::Slash,
+                Some(':') if plugin.is_some() => AskHow::Slash,
                 Some('$') => AskHow::Dollar,
                 Some(c) if c.is_alphanumeric() || "-_/.~:".contains(c) => continue,
                 _ if phrase(before, after, many_words) => AskHow::Phrase,
                 _ => continue,
             };
             if !negated(before) {
-                return Some((how, at));
+                return Some(Asked { how, at, plugin: plugin.map(str::to_string) });
             }
         }
     }
     None
 }
 
-/// `/plugin:name`: the plugin's name and its slash before the colon, the slash mid-sentence.
-fn plugin_slash(before: &str) -> bool {
-    let plugin = before[..before.len() - 1].trim_end_matches(|c: char| c.is_alphanumeric() || c == '-');
-    plugin.ends_with('/') && mid_sentence_slash(plugin)
+/// `/plugin:name`: the plugin's name (returned) and its slash before the colon, the slash mid-sentence.
+fn plugin_slash(before: &str) -> Option<&str> {
+    let upto = &before[..before.len() - 1];
+    let rest = upto.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let plugin = &upto[rest.len()..];
+    (!plugin.is_empty() && rest.ends_with('/') && mid_sentence_slash(rest)).then_some(plugin)
 }
 
 /// `/name` after a space or at a line start, not inside a path (`skills/name`).
@@ -95,7 +107,7 @@ mod tests {
     use super::{AskHow, asked, line_at};
 
     fn how(prompt: &str, name: &str) -> Option<AskHow> {
-        asked(prompt, name).map(|(h, _)| h)
+        asked(prompt, name).map(|a| a.how)
     }
 
     #[test]
@@ -116,9 +128,16 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_plugin_an_ask_names() {
+        let plugin = |p: &str| asked(p, "alpha-review").and_then(|a| a.plugin);
+        assert_eq!(plugin("load /Acme:alpha-review now"), Some("acme".to_string()));
+        assert_eq!(plugin("load /alpha-review now"), None);
+    }
+
+    #[test]
     fn points_at_the_line_that_asks() {
         let p = "Ünïcode first line\nthen use the alpha-review skill\nlast";
-        let (_, at) = asked(p, "alpha-review").unwrap();
-        assert_eq!(line_at(p, at), "then use the alpha-review skill");
+        let a = asked(p, "alpha-review").unwrap();
+        assert_eq!(line_at(p, a.at), "then use the alpha-review skill");
     }
 }

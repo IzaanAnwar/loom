@@ -107,9 +107,38 @@ fn skill_texts(skill: &Skill) -> String {
     all
 }
 
+/// Licences that let loom ship a skill with its notice, as an SPDX id or a licence file's first line, compared whole
+/// (case and a trailing full stop aside). Anything else, a compound (`MIT OR …`) or custom terms included, is for a
+/// person to read.
+const PERMISSIVE: &[&str] = &[
+    "mit",
+    "mit license",
+    "the mit license",
+    "the mit license (mit)",
+    "apache-2.0",
+    "apache license",
+    "apache license 2.0",
+    "apache license, version 2.0",
+    "bsd-2-clause",
+    "bsd-3-clause",
+    "bsd 2-clause license",
+    "bsd 3-clause license",
+    "0bsd",
+    "isc",
+    "isc license",
+    "mpl-2.0",
+    "mozilla public license version 2.0",
+    "mozilla public license, version 2.0",
+    "unlicense",
+    "the unlicense",
+    "cc0-1.0",
+    "cc-by-4.0",
+    "zlib",
+];
+
 fn permissive(license: &str) -> bool {
-    let l = license.to_lowercase();
-    ["mit", "apache", "bsd", "isc", "mpl", "unlicense", "cc0", "cc-by-4", "cc by 4"].iter().any(|k| l.contains(k))
+    let l = license.trim().trim_end_matches('.').to_ascii_lowercase();
+    PERMISSIVE.contains(&l.as_str())
 }
 
 /// Each kind of private value in `text`, once, with where it first shows. A config word written with a capital
@@ -191,6 +220,16 @@ fn text_spans(line: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_known_licences_allow_shipping() {
+        for ok in ["MIT", "MIT License", "Apache-2.0", "Apache License", "BSD-3-Clause", "ISC."] {
+            assert!(super::permissive(ok), "{ok}");
+        }
+        for no in ["Redistribution is not permitted", "MIT OR GPL-3.0", "Proprietary", "present", "submit a PR"] {
+            assert!(!super::permissive(no), "{no}");
+        }
+    }
+
     use super::{private_marks, programs};
 
     #[test]

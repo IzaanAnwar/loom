@@ -12,10 +12,13 @@ use crate::error::Result;
 use crate::store::Reader;
 use crate::store::search::SearchDb;
 
+/// The folders an audit reads as the owner's: only those he chose (`[skills]` or the command's flags).
 pub struct Places {
     pub claude_dirs: Vec<PathBuf>,
     pub codex_dir: Option<PathBuf>,
     pub home: PathBuf,
+    /// His id, which loom's search index labels his prompts with.
+    pub me: Option<String>,
 }
 
 /// What loom recorded, for `gather`: its store, and the search index of the owner's prompts.
@@ -34,7 +37,10 @@ pub fn gather(places: &Places, loom: Option<Loom>, since: Option<Ts>, private_wo
     }
     let (mistakes, changes) = match loom {
         Some(l) => {
-            record::add_gone_sessions(l.reader, l.search, since, &mut sessions)?;
+            let accounts =
+                places.claude_dirs.iter().filter_map(|d| d.file_name()).map(|n| n.to_string_lossy().to_string());
+            let owner = record::Owner { id: places.me.clone(), accounts: accounts.collect() };
+            record::add_loom_records(l.reader, l.search, since, &owner, &mut sessions)?;
             (record::mistakes(l.reader, since)?, record::changes(l.reader)?)
         }
         None => (Vec::new(), Vec::new()),
@@ -54,5 +60,6 @@ pub fn gather(places: &Places, loom: Option<Loom>, since: Option<Ts>, private_wo
         home: places.home.clone(),
         private_words,
         since,
+        transcripts: places.claude_dirs.iter().chain(&places.codex_dir).cloned().collect(),
     })
 }

@@ -235,6 +235,11 @@ impl SearchDb {
         Ok(SearchDb { conn })
     }
 
+    /// The index read so that nothing on disk changes (`readonly::untouched`).
+    pub fn open_untouched(path: &Path) -> Result<SearchDb> {
+        Ok(SearchDb { conn: crate::store::readonly::untouched(path)? })
+    }
+
     fn tx<T>(&mut self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let out = f(&tx)?;

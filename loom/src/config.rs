@@ -82,6 +82,8 @@ pub struct Config {
     #[serde(default)]
     pub search: SearchConfig,
     #[serde(default)]
+    pub skills: SkillsConfig,
+    #[serde(default)]
     pub doc: crate::doc::DocConfig,
     #[serde(default)]
     pub council: crate::domain::ops::council::CouncilConfig,
@@ -289,6 +291,18 @@ pub struct SearchConfig {
     /// is found whichever one a session ran in. Unset, only the globs above.
     #[serde(default)]
     pub accounts: Option<String>,
+}
+
+/// Whose history `loom skills audit` reads: transcripts hold whoever typed into them, so only the folders the owner
+/// names here (or passes to the command) are read as his.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SkillsConfig {
+    /// His Claude account folders (`~/` allowed, or a glob such as `~/.claude*`).
+    #[serde(default)]
+    pub claude: Vec<String>,
+    /// His Codex folder (`~/.codex`).
+    #[serde(default)]
+    pub codex: Option<String>,
 }
 
 impl Default for MistakesConfig {

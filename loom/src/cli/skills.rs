@@ -1,8 +1,9 @@
-//! `loom skills`: `audit` reads every installed skill's history and prints the facts (read-only: it opens loom's
-//! database with SQLite's read-only flags before any `App`, so it never creates, migrates or writes a record);
-//! `archive`, `restore` and `record` make and record the changes an audit led to.
+//! `loom skills`: `audit` reads every installed skill's history and prints the facts (read-only: it reads loom's
+//! database before any `App`, through a connection that changes nothing on disk); `archive`, `restore`, `archived`
+//! and `record` make, list and record the changes an audit led to. Only the transcripts of the folders the owner
+//! chose (`[skills]` in loom.toml, or the flags) are read as his.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
@@ -11,25 +12,26 @@ use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::model::Source;
 use crate::error::{Error, Result};
+use crate::search::index::{account_dirs, expand_home};
 use crate::skills::sources::{self, Loom, Places};
 use crate::skills::{archive, installed, record};
 use crate::store::search::SearchDb;
-use crate::store::{Db, Store};
-
-/// Claude config dirs read when neither `--claude-dir` nor `[search] accounts` names them.
-const DEFAULT_ACCOUNTS: &str = "~/.claude*";
+use crate::store::{Db, Store, readonly};
 
 #[derive(Debug, Subcommand)]
 pub enum SkillsCmd {
     /// Facts about every installed skill: used, asked for and not used, what followed it, overlaps, never
     /// triggered, cost, and candidates to ship in loom. Read-only.
     #[command(after_help = "Examples:\n  loom skills audit\n  loom skills audit --since 2026-11-01 --json\n  \
-                            loom skills audit --db <snapshot> --claude-dir ~/.claude")]
+                            loom skills audit --db <snapshot> --claude-dir ~/.claude --codex-dir ~/.codex")]
     Audit(AuditArgs),
-    /// Move one of your own skills to `skills-archive/` beside it, with a note saying why; restorable, never deleted.
-    Archive(ChangeArgs),
-    /// Move an archived skill back where it was.
+    /// Move one of your own skills, every install of it, to `skills-archive/` beside its skills folder, with a
+    /// `<key>.ARCHIVED.md` note saying why; restorable, never deleted. `--dry-run` shows what would move.
+    Archive(ArchiveArgs),
+    /// Move an archived skill back where it was, by the key `archive` and `archived` print.
     Restore(ChangeArgs),
+    /// The archived skills that `restore` can bring back, with their keys.
+    Archived,
     /// Record a change made to a skill (update, merge, always_on, keep), so the next audit compares before and after.
     Record(RecordArgs),
 }
@@ -45,20 +47,32 @@ pub struct AuditArgs {
     /// Read without loom's records: transcripts and skill folders only.
     #[arg(long, conflicts_with = "db")]
     pub no_loom: bool,
-    /// A Claude config dir to read (its projects, skills and plugins); repeatable. Default: `[search] accounts`, else
-    /// every `~/.claude*` with a projects folder.
+    /// One of your Claude config dirs to read (its projects, skills and plugins); repeatable. Default: `[skills]
+    /// claude` in loom.toml; none when unset.
     #[arg(long = "claude-dir")]
     pub claude_dirs: Vec<PathBuf>,
-    /// Codex's dir (its sessions and skills); default `$CODEX_HOME`, else `~/.codex`.
+    /// Your Codex dir (its sessions and skills). Default: `[skills] codex`; none when unset.
     #[arg(long)]
     pub codex_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
-pub struct ChangeArgs {
-    /// The skill's id as the audit prints it (`name`, or `plugin:name`).
+pub struct ArchiveArgs {
+    /// The skill's id as the audit prints it.
     pub skill: String,
     /// Why, in a sentence: the evidence the audit showed.
+    #[arg(long)]
+    pub why: String,
+    /// Show every folder that would move, and the key, and move nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ChangeArgs {
+    /// The archive key (`loom skills archived` lists them).
+    pub key: String,
+    /// Why, in a sentence.
     #[arg(long)]
     pub why: String,
 }
@@ -90,8 +104,9 @@ pub fn audit(args: AuditArgs) -> Result<Out> {
     let home = home();
     let places = Places {
         claude_dirs: claude_dirs(&args.claude_dirs, cfg.as_ref()),
-        codex_dir: codex_dir(args.codex_dir, &home),
+        codex_dir: codex_dir(args.codex_dir, cfg.as_ref()),
         home,
+        me: cfg.as_ref().map(|c| c.me.id.clone()),
     };
     let private = cfg.as_ref().map(private_words).unwrap_or_default();
     let inputs = if args.no_loom {
@@ -103,30 +118,44 @@ pub fn audit(args: AuditArgs) -> Result<Out> {
                 cfg.as_ref().ok_or_else(|| Error::usage("no loom config; pass --db or --no-loom"))?.store.db_path()?
             }
         };
-        if !path.is_file() {
-            return Err(Error::usage(format!("{} is no file", path.display())));
+        let was_live = readonly::live(&path);
+        let mut db = Db::open_untouched(&path)?;
+        let search = SearchDb::open_untouched(&path).ok();
+        let inputs = db.read(|reader| {
+            sources::gather(&places, Some(Loom { reader, search: search.as_ref() }), args.since, private)
+        })?;
+        // Read as unchanging, a database a loom opened meanwhile may have changed under the read.
+        if !was_live && readonly::live(&path) {
+            return Err(Error::refused(format!(
+                "{} was opened by a loom during the audit; run it again",
+                path.display()
+            )));
         }
-        let mut db = Db::open_read_only(&path)?;
-        let search = SearchDb::open(&path, true).ok();
-        db.read(|reader| sources::gather(&places, Some(Loom { reader, search: search.as_ref() }), args.since, private))?
+        inputs
     };
     let report = crate::skills::audit(&inputs);
     Out::new(&report, crate::skills::text::render(&report))
 }
 
+/// The Claude account folders the owner chose: the flags, else `[skills] claude` (folders or globs).
 fn claude_dirs(given: &[PathBuf], cfg: Option<&Config>) -> Vec<PathBuf> {
     if !given.is_empty() {
         return given.to_vec();
     }
-    let pattern = cfg.and_then(|c| c.search.accounts.clone()).filter(|a| !a.is_empty());
-    crate::search::index::account_dirs(pattern.as_deref().unwrap_or(DEFAULT_ACCOUNTS))
+    let chosen = cfg.map(|c| c.skills.claude.as_slice()).unwrap_or_default();
+    let mut out: Vec<PathBuf> = chosen
+        .iter()
+        .flat_map(|p| if p.contains('*') { account_dirs(p) } else { vec![expand_home(p)] })
+        .filter(|d| d.is_dir())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
-fn codex_dir(given: Option<PathBuf>, home: &Path) -> Option<PathBuf> {
-    given
-        .or_else(|| std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from))
-        .or_else(|| Some(home.join(".codex")))
-        .filter(|d| d.is_dir())
+/// The Codex folder the owner chose: the flag, else `[skills] codex`.
+fn codex_dir(given: Option<PathBuf>, cfg: Option<&Config>) -> Option<PathBuf> {
+    given.or_else(|| cfg.and_then(|c| c.skills.codex.as_deref()).map(expand_home)).filter(|d| d.is_dir())
 }
 
 /// The config's names that make a skill this owner's: people's ids, names and logins, the org and its repos.
@@ -153,6 +182,16 @@ pub fn run(app: &mut App, cmd: SkillsCmd) -> Result<Out> {
         SkillsCmd::Audit(_) => Err(Error::internal("this command runs before the database opens")),
         SkillsCmd::Archive(a) => archive(app, a),
         SkillsCmd::Restore(a) => restore(app, a),
+        SkillsCmd::Archived => {
+            let home = home();
+            let entries = archive::list(&roots(app));
+            let mut text = format!("Archived skills ({})", entries.len());
+            for e in &entries {
+                let path = crate::skills::tilde(&e.path, &home);
+                text.push_str(&format!("\n  {}: {path}, {}", e.key, e.why));
+            }
+            Out::new(&serde_json::json!({"archived": entries}), text)
+        }
         SkillsCmd::Record(a) => {
             app.write(Source::Cli, |tx, ctx| record::record_change(tx, ctx, &a.skill, &a.change, &a.why, &a.files))?;
             let v = serde_json::json!({"skill": a.skill, "change": a.change});
@@ -161,12 +200,12 @@ pub fn run(app: &mut App, cmd: SkillsCmd) -> Result<Out> {
     }
 }
 
-/// The skill folders the audit reads, for this machine and the current project.
+/// The skill folders of the owner's chosen accounts, Codex, and the current project.
 fn roots(app: &App) -> Vec<installed::Root> {
     let home = home();
     let mut roots: Vec<installed::Root> =
         claude_dirs(&[], Some(&app.cfg)).iter().flat_map(|d| installed::claude_roots(d)).collect();
-    if let Some(dir) = codex_dir(None, &home) {
+    if let Some(dir) = codex_dir(None, Some(&app.cfg)) {
         roots.extend(installed::codex_roots(&dir, &home));
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -175,35 +214,41 @@ fn roots(app: &App) -> Vec<installed::Root> {
     roots
 }
 
-fn archive(app: &mut App, a: ChangeArgs) -> Result<Out> {
+fn archive(app: &mut App, a: ArchiveArgs) -> Result<Out> {
     let skills = installed::discover(&roots(app));
     let skill = skills
         .iter()
         .find(|s| s.id == a.skill)
-        .ok_or_else(|| Error::usage(format!("no installed skill {}", a.skill)))?;
-    let moved = archive::archive(skill, &a.why)?;
-    record_moves(app, &skill.id, "archive", &a.why, &moved)?;
-    let mut text = format!("archived {}", skill.id);
-    for m in &moved {
+        .ok_or_else(|| Error::usage(format!("no installed skill {} in your chosen folders", a.skill)))?;
+    let done = archive::archive(skill, &a.why, app.clock.now(), a.dry_run)?;
+    if !a.dry_run {
+        record_moves(app, &skill.id, "archive", &a.why, &done.moved)?;
+    }
+    let verb = if a.dry_run { "would archive" } else { "archived" };
+    let mut text = format!("{verb} {} as {}", skill.id, done.key);
+    for m in &done.moved {
         text.push_str(&format!("\n  {} -> {}", m.from.display(), m.to.display()));
         if let Some(target) = &m.link_to {
             text.push_str(&format!(" (a link; {} is unchanged)", target.display()));
         }
     }
-    Out::new(&serde_json::json!({"skill": skill.id, "moved": moved}), text)
+    text.push_str(&format!("\nrestore with: loom skills restore {} --why \"<why>\"", done.key));
+    let v = serde_json::json!({"skill": skill.id, "key": done.key, "dry_run": a.dry_run, "moved": done.moved});
+    Out::new(&v, text)
 }
 
 fn restore(app: &mut App, a: ChangeArgs) -> Result<Out> {
-    let name = crate::skills::catalog::short_name(&a.skill).to_string();
-    let moved = archive::restore(&name, &roots(app))?;
-    record_moves(app, &a.skill, "restore", &a.why, &moved)?;
+    let moved = archive::restore(&a.key, &roots(app))?;
+    let skill = moved.iter().find_map(|m| installed::own_id(&m.to.join("SKILL.md"))).unwrap_or_else(|| a.key.clone());
+    record_moves(app, &skill, "restore", &a.why, &moved)?;
     let to: Vec<String> = moved.iter().map(|m| m.to.display().to_string()).collect();
     Out::new(
-        &serde_json::json!({"skill": a.skill, "moved": moved}),
-        format!("restored {} to {}", a.skill, to.join(", ")),
+        &serde_json::json!({"skill": skill, "key": a.key, "moved": moved}),
+        format!("restored {skill} to {}", to.join(", ")),
     )
 }
 
+/// The change, with each move's (from, to) as its files.
 fn record_moves(app: &mut App, skill: &str, change: &str, why: &str, moved: &[archive::Moved]) -> Result<()> {
     let files: Vec<String> =
         moved.iter().flat_map(|m| [m.from.display().to_string(), m.to.display().to_string()]).collect();

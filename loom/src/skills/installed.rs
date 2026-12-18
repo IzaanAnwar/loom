@@ -128,8 +128,9 @@ pub fn project_roots(cwds: &BTreeSet<PathBuf>, home: &Path) -> Vec<Root> {
     dirs.into_iter().flat_map(|d| [root(d.join(".claude/skills")), root(d.join(".agents/skills"))]).collect()
 }
 
-/// Every skill under `roots`, once per id: the first root's copy is the skill, and the same id found again (a link,
-/// another Claude account's copy, Codex's) is listed in its `copies`, which an edit must reach too.
+/// Every skill under `roots`, once per id: the first root's copy is the skill, and every other place the same id is
+/// installed (another Claude account's copy, Codex's, a second link to the same file) is listed in its `copies`, which
+/// an edit or an archive must reach too.
 pub fn discover(roots: &[Root]) -> Vec<Skill> {
     let mut seen = BTreeSet::new();
     let mut out: Vec<Skill> = Vec::new();
@@ -140,8 +141,8 @@ pub fn discover(roots: &[Root]) -> Vec<Skill> {
         dirs.sort();
         for dir in dirs {
             let path = dir.join("SKILL.md");
-            let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if !seen.insert(real) {
+            // A root listed twice reads the same folder twice; another path to the same file is another install.
+            if !seen.insert(path.clone()) {
                 continue;
             }
             let Some(skill) = read_skill(root, &path) else { continue };
@@ -155,6 +156,13 @@ pub fn discover(roots: &[Root]) -> Vec<Skill> {
         }
     }
     out
+}
+
+/// The id of the owner's own skill whose SKILL.md is `path`: its frontmatter name, else its folder's.
+pub fn own_id(path: &Path) -> Option<String> {
+    let root =
+        Root { dir: path.parent()?.parent()?.to_path_buf(), origin: Origin::User, plugin: None, plugin_author: None };
+    read_skill(&root, path).map(|s| s.id)
 }
 
 fn read_skill(root: &Root, path: &Path) -> Option<Skill> {

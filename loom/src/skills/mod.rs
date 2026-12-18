@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use self::catalog::Catalog;
+use self::catalog::{ArchivedSkill, Catalog};
 use self::history::{Log, Sessions};
 use self::installed::{Origin, Skill};
 use self::record::{Change, MistakeFact};
@@ -46,6 +46,8 @@ pub struct Inputs {
     /// Values from the config (the owner's names and logins, org, repos, the item prefix) that make a skill private.
     pub private_words: Vec<String>,
     pub since: Option<Ts>,
+    /// The account and Codex folders whose transcripts were read, as the owner chose them.
+    pub transcripts: Vec<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -67,6 +69,8 @@ pub struct Report {
 /// How much history the audit read.
 #[derive(Debug, Default, Serialize)]
 pub struct Read {
+    /// The folders whose transcripts were read (`~/`); none when the owner chose none.
+    pub from: Vec<String>,
     pub sessions: BTreeMap<String, usize>,
     pub prompts: usize,
     pub invocations: usize,
@@ -107,7 +111,7 @@ pub struct GoneRow {
 }
 
 pub fn audit(inp: &Inputs) -> Report {
-    let cat = Catalog::new(&inp.skills, &inp.home);
+    let cat = Catalog::new(&inp.skills, &inp.home, &archived(&inp.changes));
     let all_turns = turns::turns(&cat, &inp.sessions);
     let asks = turns::asks(&cat, &inp.sessions);
     let (usage, gone) = stats::usage(&cat, &inp.sessions);
@@ -126,7 +130,7 @@ pub fn audit(inp: &Inputs) -> Report {
     for (i, skill) in inp.skills.iter().enumerate() {
         let u = usage[i].clone();
         let effects = stats::effects(&cat, i, &all_turns, &inp.mistakes, u.sessions, sessions_all);
-        let mine: Vec<&Ask> = asks.iter().filter(|a| a.skill == skill.name).collect();
+        let mine: Vec<&Ask> = asks.iter().filter(|a| a.skill == skill.id).collect();
         let missed = mine.iter().filter(|a| !a.used).count();
         let usage_for_ship = ship::Usage {
             uses: u.uses,
@@ -157,7 +161,15 @@ pub fn audit(inp: &Inputs) -> Report {
     }
     rows.sort_by(|a, b| b.usage.uses.cmp(&a.usage.uses).then(a.id.cmp(&b.id)));
     ship.sort_by(|a, b| b.sessions.cmp(&a.sessions).then(b.uses.cmp(&a.uses)));
-    let changes = inp.changes.iter().map(|c| changes::effect(c, &cat, &inp.sessions, &asks, &all_turns)).collect();
+    let changes = inp
+        .changes
+        .iter()
+        .map(|c| {
+            let mut e = changes::effect(c, &cat, &inp.sessions, &asks, &all_turns);
+            e.change.files = e.change.files.iter().map(|f| tilde(Path::new(f), &inp.home)).collect();
+            e
+        })
+        .collect();
     Report {
         since: inp.since,
         read: read(inp),
@@ -169,6 +181,28 @@ pub fn audit(inp: &Inputs) -> Report {
         ship,
         changes,
     }
+}
+
+/// The skills an audit archived and nothing restored since, from the record of changes: each archive's `files` are
+/// (from, to) pairs, the folders it was installed in first.
+fn archived(changes: &[Change]) -> Vec<ArchivedSkill> {
+    let mut by_id: BTreeMap<String, ArchivedSkill> = BTreeMap::new();
+    let mut ordered: Vec<&Change> = changes.iter().collect();
+    ordered.sort_by_key(|c| c.at);
+    for c in ordered {
+        let id = history::plain_name(&c.skill);
+        match c.change.as_str() {
+            "archive" => {
+                let folders = c.files.iter().step_by(2).map(PathBuf::from).collect();
+                by_id.insert(id.clone(), ArchivedSkill { id, folders });
+            }
+            "restore" => {
+                by_id.remove(&id);
+            }
+            _ => {}
+        }
+    }
+    by_id.into_values().collect()
 }
 
 fn flags(u: &Usage, e: &Effects, missed: usize, reachable: usize, overlapping: bool) -> Vec<&'static str> {
@@ -192,7 +226,8 @@ fn flags(u: &Usage, e: &Effects, missed: usize, reachable: usize, overlapping: b
 }
 
 fn read(inp: &Inputs) -> Read {
-    let mut r = Read { mistakes: inp.mistakes.len(), ..Default::default() };
+    let from = inp.transcripts.iter().map(|d| tilde(d, &inp.home)).collect();
+    let mut r = Read { from, mistakes: inp.mistakes.len(), ..Default::default() };
     for s in inp.sessions.values() {
         let log = match s.log {
             Log::Claude => "claude",

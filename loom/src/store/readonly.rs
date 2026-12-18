@@ -20,6 +20,55 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Whether a database is open in a live loom: SQLite keeps its write-ahead log (`-wal`) beside it while it is.
+pub fn live(path: &Path) -> bool {
+    sidecar(path, "-wal").exists()
+}
+
+fn sidecar(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// A connection that reads `path` and changes nothing on disk, neither the database nor any file beside it. A
+/// database no loom has open is read as unchanging (`immutable=1`), so SQLite creates no `-wal` or `-shm`; one a live
+/// loom has open is read through its log with the shared-memory index opened read-only (`readonly_shm=1`), so this
+/// reader writes no lock marks into it either. A live database without its index is refused: SQLite would create one.
+pub fn untouched(path: &Path) -> Result<Connection> {
+    let live = live(path);
+    if live && !sidecar(path, "-shm").exists() {
+        return Err(Error::usage(format!(
+            "{} is open in a loom without its shared-memory file; read a copy (`loom db backup <file>`)",
+            path.display()
+        )));
+    }
+    if !path.is_file() {
+        return Err(Error::usage(format!("{} is no file", path.display())));
+    }
+    let mode = if live { "mode=ro&readonly_shm=1" } else { "mode=ro&immutable=1" };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(format!("file:{}?{mode}", uri_path(path)), flags).map_err(internal)?;
+    conn.pragma_update(None, "query_only", true).map_err(internal)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(internal)?;
+    Ok(conn)
+}
+
+/// `path` as a `file:` URI's path: `/` separators, every byte but letters, digits and `/-._~` percent-encoded.
+fn uri_path(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = if !s.starts_with('/') && path.is_absolute() { format!("/{s}") } else { s };
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// A query's rows as objects by column name (at most its limit), the column names in order, and how many rows it
 /// had in all: counted up to `COUNT_MAX`, and `more` says there were still others.
 #[derive(Debug)]

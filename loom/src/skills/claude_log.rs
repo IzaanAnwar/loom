@@ -1,7 +1,9 @@
 //! What the audit reads from Claude Code transcripts (`<config dir>/projects/*/<session>.jsonl`, and each
-//! subagent's `<session>/subagents/*.jsonl`): the owner's prompts, Skill calls, typed `/name` commands, and each tool
-//! call's time. Only lines that can hold one of those are parsed; assistant text and thinking are skipped.
+//! subagent's `<session>/subagents/*.jsonl`): the owner's prompts, Skill calls that succeeded (a call counts once its
+//! result comes back without an error; a refused or unanswered one brought nothing in), typed `/name` commands, and
+//! each tool call's time. Only lines that can hold one of those are parsed; assistant text and thinking are skipped.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -73,12 +75,14 @@ pub fn read_all(config_dir: &Path, since: Option<Ts>, sessions: &mut Sessions) {
 fn read_one(path: &Path, sub: bool, since: Option<Ts>, s: &mut Session) -> std::io::Result<()> {
     let mut r = BufReader::with_capacity(256 * 1024, std::fs::File::open(path)?);
     let mut buf = Vec::new();
+    // Skill calls by tool-use id, until their result says whether they worked.
+    let mut pending: HashMap<String, Use> = HashMap::new();
     loop {
         buf.clear();
         if r.read_until(b'\n', &mut buf)? == 0 {
             break;
         }
-        if buf.len() > LINE_CAP || !worth_parsing(&buf, sub, s.cwd.is_none()) {
+        if buf.len() > LINE_CAP || !worth_parsing(&buf, sub, s.cwd.is_none(), !pending.is_empty()) {
             continue;
         }
         let Ok(line) = serde_json::from_slice::<Line>(&buf) else { continue };
@@ -91,7 +95,11 @@ fn read_one(path: &Path, sub: bool, since: Option<Ts>, s: &mut Session) -> std::
         }
         let content = line.message.and_then(|m| m.content).unwrap_or(Value::Null);
         match line.kind.as_deref() {
-            Some("user") if !sub => {
+            Some("user") => {
+                results(&content, &mut pending, s);
+                if sub {
+                    continue;
+                }
                 let text = texts(&content);
                 if let Some(name) = typed_command(&text) {
                     s.uses.push(Use { at, skill: name, how: UseHow::Slash });
@@ -101,21 +109,38 @@ fn read_one(path: &Path, sub: bool, since: Option<Ts>, s: &mut Session) -> std::
                     s.prompts.push(Prompt { at, text: words });
                 }
             }
-            Some("assistant") => tool_calls(&content, at, s),
+            Some("assistant") => tool_calls(&content, at, s, &mut pending),
             _ => {}
         }
     }
     Ok(())
 }
 
-/// A cheap look at the raw line before parsing it: a prompt, a tool call, or the cwd still unknown.
-fn worth_parsing(line: &[u8], sub: bool, need_cwd: bool) -> bool {
+/// A cheap look at the raw line before parsing it: a prompt, a tool call, a Skill call's result, or the cwd still
+/// unknown.
+fn worth_parsing(line: &[u8], sub: bool, need_cwd: bool, awaiting: bool) -> bool {
     let has = |n: &[u8]| line.windows(n.len()).any(|w| w == n);
     has(b"\"tool_use\"")
+        || (awaiting && has(b"\"tool_result\""))
         || (!sub && (has(b"\"kind\":\"human\"") || has(b"<command-name>") || need_cwd && has(b"\"cwd\"")))
 }
 
-fn tool_calls(content: &Value, at: Ts, s: &mut Session) {
+/// Skill calls whose result came back: one without an error counts as the skill coming in.
+fn results(content: &Value, pending: &mut HashMap<String, Use>, s: &mut Session) {
+    for block in content.as_array().into_iter().flatten() {
+        if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+            continue;
+        }
+        let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else { continue };
+        if let Some(u) = pending.remove(id)
+            && block.get("is_error").and_then(Value::as_bool) != Some(true)
+        {
+            s.uses.push(u);
+        }
+    }
+}
+
+fn tool_calls(content: &Value, at: Ts, s: &mut Session, pending: &mut HashMap<String, Use>) {
     for block in content.as_array().into_iter().flatten() {
         if block.get("type").and_then(Value::as_str) != Some("tool_use") {
             continue;
@@ -124,8 +149,10 @@ fn tool_calls(content: &Value, at: Ts, s: &mut Session) {
         let input = block.get("input").unwrap_or(&Value::Null);
         match block.get("name").and_then(Value::as_str) {
             Some("Skill") => {
-                if let Some(name) = input.get("skill").and_then(Value::as_str) {
-                    s.uses.push(Use { at, skill: name.trim_start_matches('/').to_string(), how: UseHow::Tool });
+                let name = input.get("skill").and_then(Value::as_str);
+                if let (Some(name), Some(id)) = (name, block.get("id").and_then(Value::as_str)) {
+                    let u = Use { at, skill: name.trim_start_matches('/').to_string(), how: UseHow::Tool };
+                    pending.insert(id.to_string(), u);
                 }
             }
             Some("Bash") if input.get("command").and_then(Value::as_str).is_some_and(reverts_work) => {

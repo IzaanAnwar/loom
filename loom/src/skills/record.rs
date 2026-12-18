@@ -1,5 +1,5 @@
 //! What loom itself recorded that the audit reads: `skill.invoked` events (the hooks write one per Skill call, so
-//! they reach back past transcripts Claude Code has deleted), mistakes with the skills loaded when they happened,
+//! they reach back past transcripts Claude Code has deleted, and fill in calls a transcript lacks), mistakes with the skills loaded when they happened,
 //! and `skill.changed`, what an earlier audit changed and why. Writing `skill.changed` lives here too.
 
 use serde::Serialize;
@@ -39,30 +39,61 @@ pub struct Change {
     pub files: Vec<String>,
 }
 
-/// For sessions whose transcripts are gone: their `skill.invoked` events, and the owner's prompts search indexed
-/// (masked when indexed) from the first recorded invocation on, since before it an ask could not be answered from
-/// loom's record.
-pub fn add_gone_sessions(
+/// Whose prompts loom's search index holds as the owner's: his id, and the Claude account folders he chose
+/// (their names, `.claude`), the only ones whose sessions' prompts are read.
+#[derive(Clone, Debug, Default)]
+pub struct Owner {
+    pub id: Option<String>,
+    pub accounts: Vec<String>,
+}
+
+/// A loom `skill.invoked` event this close to a transcript's call of the same skill in the same session is that call.
+const SAME_CALL_MS: i64 = 60_000;
+
+/// What loom recorded beside the transcripts. Its `skill.invoked` events join the sessions' uses one for one: an
+/// event matching a transcript's call (same session and skill, within `SAME_CALL_MS`) is that call, any other is a
+/// use the transcript lacks (cut short, or deleted). For sessions with no prompt in a transcript, the owner's prompts
+/// search indexed (masked when indexed) from the first recorded invocation on, since before it an ask could not be
+/// answered from loom's record; only prompts indexed as his, from the accounts he chose.
+pub fn add_loom_records(
     r: &dyn Reader,
     search: Option<&SearchDb>,
     since: Option<Ts>,
+    owner: &Owner,
     sessions: &mut Sessions,
 ) -> Result<()> {
     let q = EventQuery { kinds: vec![ty::SKILL_INVOKED.into()], since, ..Default::default() };
-    let covered: BTreeSet<String> =
-        sessions.iter().filter(|(_, s)| !s.uses.is_empty() || !s.prompts.is_empty()).map(|(k, _)| k.clone()).collect();
+    let prompted: BTreeSet<String> =
+        sessions.iter().filter(|(_, s)| !s.prompts.is_empty()).map(|(k, _)| k.clone()).collect();
     let events = r.events(&q)?;
     let Some(first) = events.iter().map(|e| e.ts).min() else { return Ok(()) };
+    let mut matched: BTreeSet<(String, usize)> = BTreeSet::new();
     for e in events {
         let (Some(session), Some(skill)) = (e.session_id, e.subject) else { continue };
-        if !covered.contains(&session) {
-            loom_session(r, sessions, &session)?.uses.push(Use { at: e.ts, skill, how: UseHow::Tool });
-        }
+        let skill = skill.trim_start_matches('/').to_string();
+        let s = loom_session(r, sessions, &session)?;
+        let same = s.uses.iter().enumerate().position(|(i, u)| {
+            u.how == UseHow::Tool
+                && u.skill == skill
+                && (u.at.unix_ms() - e.ts.unix_ms()).abs() <= SAME_CALL_MS
+                && !matched.contains(&(session.clone(), i))
+        });
+        let at = match same {
+            Some(i) => i,
+            None => {
+                s.uses.push(Use { at: e.ts, skill, how: UseHow::Tool });
+                s.uses.len() - 1
+            }
+        };
+        matched.insert((session, at));
     }
-    let Some(search) = search else { return Ok(()) };
+    let (Some(search), Some(me)) = (search, owner.id.as_deref()) else { return Ok(()) };
     for doc in search.newest(PROMPT_KIND, usize::MAX)? {
         let (Some(session), Ok(at)) = (doc.session_id.clone(), doc.at.parse::<Ts>()) else { continue };
-        if covered.contains(&session) || at < first || since.is_some_and(|s| at < s) {
+        if prompted.contains(&session) || at < first || since.is_some_and(|s| at < s) {
+            continue;
+        }
+        if doc.actor_id.as_deref() != Some(me) || !chosen_account(r, owner, &session)? {
             continue;
         }
         let text = doc_text(search, doc.id)?;
@@ -72,6 +103,12 @@ pub fn add_gone_sessions(
 }
 
 const PROMPT_KIND: &str = "prompt";
+
+/// The session ran in one of the accounts the owner chose; one whose account loom never learned is not his to quote.
+fn chosen_account(r: &dyn Reader, owner: &Owner, session: &str) -> Result<bool> {
+    let account = r.session(session)?.and_then(|s| s.account);
+    Ok(account.is_some_and(|a| owner.accounts.contains(&a)))
+}
 
 fn loom_session<'a>(r: &dyn Reader, sessions: &'a mut Sessions, id: &str) -> Result<&'a mut Session> {
     if !sessions.contains_key(id) {

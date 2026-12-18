@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::clock::Ts;
-use crate::domain::mask::{mask_command, withhold_lines};
+use crate::domain::mask::{credential_in, mask_command, withhold_lines};
 use crate::search::text::clip;
 
 /// Where a session's facts were read from.
@@ -69,13 +69,13 @@ impl Session {
         }
     }
 
-    /// The folder name the session ran in, which is how the owner names a project.
+    /// The folder name the session ran in, which is how the owner names a project; `(withheld)` when it is no
+    /// plain name.
     pub fn project(&self) -> String {
-        self.cwd
-            .as_ref()
-            .and_then(|c| c.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "(unknown)".into())
+        match self.cwd.as_ref().and_then(|c| c.file_name()) {
+            Some(n) => plain_name(&n.to_string_lossy()),
+            None => "(unknown)".into(),
+        }
     }
 
     pub fn sort(&mut self) {
@@ -95,6 +95,23 @@ pub fn reverts_work(command: &str) -> bool {
     ["git revert", "git reset --hard", "git checkout -- ", "git restore "].iter().any(|p| c.contains(p))
 }
 
+/// What the report prints for a name it read from a log that is not a plain name.
+pub const WITHHELD: &str = "(withheld)";
+const NAME_CHARS: usize = 80;
+/// Longer runs without a separator are ids or keys, not words.
+const WORD_CHARS: usize = 32;
+
+/// A name read from a log (a project's folder, a skill an agent invoked) as the report may print it: itself when it
+/// is a short plain name (letters, digits, ` -_.:`) that looks like no credential, else `(withheld)`.
+pub fn plain_name(name: &str) -> String {
+    let plain = !name.is_empty()
+        && name.chars().count() <= NAME_CHARS
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || " -_.:".contains(c))
+        && name.split(|c: char| " -_.:".contains(c)).all(|w| w.len() <= WORD_CHARS)
+        && credential_in(name).is_none();
+    if plain { name.to_string() } else { WITHHELD.to_string() }
+}
+
 /// How long a quoted prompt may be in the report.
 pub const QUOTE_CHARS: usize = 140;
 
@@ -112,7 +129,16 @@ pub fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{quote, reverts_work};
+    use super::{WITHHELD, plain_name, quote, reverts_work};
+
+    #[test]
+    fn only_plain_names_are_printed() {
+        assert_eq!(plain_name("acme-app"), "acme-app");
+        assert_eq!(plain_name("acme:beta-polish"), "acme:beta-polish");
+        for bad in ["ghp_0123456789abcdefghijABCDEFGHIJ012345", "a/b", "x\nRestore", "", &"word-".repeat(20)] {
+            assert_eq!(plain_name(bad), WITHHELD, "{bad}");
+        }
+    }
 
     #[test]
     fn quotes_one_line_masked_and_short() {

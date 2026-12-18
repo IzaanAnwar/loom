@@ -33,6 +33,15 @@ pub fn render(r: &Report) -> String {
 }
 
 fn read(r: &Report, o: &mut String) {
+    if r.read.from.is_empty() {
+        let _ = writeln!(
+            o,
+            "Read no transcripts: name your Claude account folders and Codex folder in loom.toml [skills] (or pass \
+             --claude-dir / --codex-dir); only those are read as yours."
+        );
+    } else {
+        let _ = writeln!(o, "Transcripts from {}.", r.read.from.join(", "));
+    }
     let logs: Vec<String> = r.read.sessions.iter().map(|(k, v)| format!("{k} {v}")).collect();
     let span = match (&r.read.first, &r.read.last) {
         (Some(a), Some(b)) => format!(", {} to {}", day(a), day(b)),
@@ -67,8 +76,10 @@ fn asked(r: &Report, o: &mut String) {
     names.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
     let _ = writeln!(o, "Asked for and not used ({} times, {} skills)", r.asked_not_used.len(), names.len());
     for (name, asks) in names {
-        let of = r.skills.iter().filter(|s| s.id.rsplit(':').next() == Some(name)).map(|s| s.asked).max().unwrap_or(0);
-        let _ = writeln!(o, "  {name}: {} of {of} asks", asks.len());
+        match r.skills.iter().find(|s| s.id == name) {
+            Some(row) => _ = writeln!(o, "  {name}: {} of {} asks", asks.len(), row.asked),
+            None => _ = writeln!(o, "  {name} (not installed now): {} asks", asks.len()),
+        }
         for a in asks.iter().rev().take(CASES_SHOWN) {
             let before = if a.loaded_before { ", loaded earlier in the session" } else { "" };
             let how = format!("{:?}", a.how).to_lowercase();
@@ -89,14 +100,18 @@ fn harmful(r: &Report, o: &mut String) {
         let e = &s.effects;
         let _ = writeln!(
             o,
-            "  {}: in {} turns, the next prompt corrects {} ({} of them), {} thrown away; {} mistakes ({} a session)",
+            "  {}: the next prompt corrects {} of {} turns ({}) against {} of the other {} turns in the same \
+             sessions; {} thrown away after it; {} mistakes, {} a session against {} in the sessions without it",
             s.id,
-            e.turns,
-            pct(e.corrected_rate),
             e.corrected,
+            e.judged,
+            pct(e.corrected_rate),
+            pct(e.compared_rate),
+            e.compared_turns,
             e.reverted,
             e.mistakes,
-            e.mistakes_per_session
+            e.mistakes_per_session,
+            e.mistakes_per_other_session
         );
         for c in &e.cases {
             let _ = writeln!(o, "    {} {} {}: {}", day(&c.at), c.project, c.what, c.detail);
@@ -177,7 +192,7 @@ fn ship(r: &Report, o: &mut String) {
         let ok = match (c.licence_allows, c.license.as_str()) {
             (true, _) => "",
             (false, "none found") => " (no licence: confirm who wrote it before shipping)",
-            (false, _) => " (its licence does not allow shipping it as is)",
+            (false, _) => " (its licence is not one loom knows: review it before shipping)",
         };
         let _ = writeln!(
             o,

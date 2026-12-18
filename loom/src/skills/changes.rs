@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::catalog::{Catalog, Target, short_name};
+use super::catalog::{Catalog, Target};
 use super::history::Sessions;
 use super::record::Change;
 use super::turns::{Ask, Turn, resolved};
@@ -27,14 +27,14 @@ pub struct Period {
 }
 
 pub fn effect(c: &Change, cat: &Catalog, sessions: &Sessions, asks: &[Ask], turns: &[Turn]) -> ChangeEffect {
-    // An archived skill is no longer installed: its earlier invocations are found by name.
+    // An archived skill is no longer installed: the catalog keeps its id and folders for this.
     let target = cat.by_skill_name(&c.skill).unwrap_or_else(|| Target::Gone(c.skill.clone()));
-    let short = short_name(&c.skill).to_string();
+    let id = cat.id_of(&target);
     let period = |after: bool| {
         let side = |t: Ts| (t >= c.at) == after;
         let uses = sessions.values().flat_map(|s| resolved(cat, s)).filter(|(t, x)| side(*t) && *x == target).count();
-        let mine: Vec<&Ask> = asks.iter().filter(|a| a.skill == short && side(a.at)).collect();
-        let with: Vec<&Turn> = turns.iter().filter(|t| side(t.at) && t.skills.contains(&target)).collect();
+        let mine: Vec<&Ask> = asks.iter().filter(|a| a.skill == id && side(a.at)).collect();
+        let with: Vec<&Turn> = turns.iter().filter(|t| side(t.at) && t.has(&target)).collect();
         Period {
             uses,
             asked: mine.len(),
