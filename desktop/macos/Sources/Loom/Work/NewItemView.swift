@@ -43,7 +43,7 @@ struct NewItemView: View {
             .formStyle(.grouped)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 480)
+        .frame(width: Metrics.sheet)
         .navigationTitle("New Shared Item")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }

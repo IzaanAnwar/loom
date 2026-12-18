@@ -115,7 +115,7 @@ struct StatusMark: View {
 }
 
 /// A slice of a circle, clockwise from `start` to `end` degrees, 0 at three o'clock.
-private struct Pie: Shape {
+private nonisolated struct Pie: Shape {
     let start: Double
     let end: Double
 

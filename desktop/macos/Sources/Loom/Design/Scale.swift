@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The type scale: SF Pro at the preview's sizes. Body 400, what is read first 510, headings 590. Nothing below 11 pt.
-enum TextStyle {
+nonisolated enum TextStyle {
     static let display = Font.system(size: 22, weight: .semibold)
     /// An item's or a pane's name over its page.
     static let heading = Font.system(size: 17, weight: .semibold)
@@ -32,7 +32,7 @@ enum TextStyle {
 }
 
 /// SF Symbols beside text, by the job they do: one size and weight per job everywhere.
-enum Glyph {
+nonisolated enum Glyph {
     /// A pop-up's up-down chevron.
     static let popUp = Font.system(size: 8, weight: .semibold)
     /// A group's turning chevron.
@@ -58,7 +58,7 @@ enum Glyph {
 }
 
 /// Corner radii, continuous: chips, icon buttons, rows and buttons, cards, open groups, floating sheets.
-enum Radius {
+nonisolated enum Radius {
     static let chip: CGFloat = 5
     static let control: CGFloat = 7
     static let row: CGFloat = 8
@@ -68,7 +68,7 @@ enum Radius {
 }
 
 /// How far a surface stands off the page, as its shadow: one scale, so things at the same height cast the same shadow.
-struct Elevation: Equatable {
+nonisolated struct Elevation: Equatable {
     let opacity: Double
     let radius: CGFloat
     let y: CGFloat
@@ -93,7 +93,7 @@ extension View {
 }
 
 /// The window's fixed measures, in points.
-enum Metrics {
+nonisolated enum Metrics {
     /// The bar across the top of every column; the traffic lights are centred in it.
     static let bar: CGFloat = 52
     /// How far content fades as it meets a bar.
@@ -107,6 +107,17 @@ enum Metrics {
     /// A reading page's column, and the Work list's.
     static let column: CGFloat = 760
     static let wideColumn: CGFloat = 1080
+    /// A board column: wide enough for two lines of a name, never so wide its cards turn into bands.
+    static let boardColumn: ClosedRange<CGFloat> = 240...360
+    /// The list a page keeps beside what it opens: Docs' files, Room's conversations.
+    static let listPane: CGFloat = 264
+    /// A sheet's width: one form, read top to bottom.
+    static let sheet: CGFloat = 460
+    /// A popover's text and fields: a short note or a reason, a few lines at most.
+    static let popover: CGFloat = 280
+    /// The command palette, and how tall its list grows before it scrolls.
+    static let palette: CGFloat = 600
+    static let paletteList: CGFloat = 420
 }
 
 extension View {

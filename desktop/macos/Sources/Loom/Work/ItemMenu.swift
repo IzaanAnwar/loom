@@ -110,8 +110,8 @@ struct SessionMessage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Message \(session.name)").font(.headline)
-            TextField("It reads this after its next step", text: $text, axis: .vertical).lineLimit(2...5).frame(width: 280)
+            Text("Message \(session.name)").font(TextStyle.headline)
+            TextField("It reads this after its next step", text: $text, axis: .vertical).lineLimit(2...5).frame(width: Metrics.popover)
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)

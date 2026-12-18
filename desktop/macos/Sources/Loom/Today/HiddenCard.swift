@@ -36,7 +36,7 @@ struct HiddenCard: View {
                     .popover(isPresented: $explaining, arrowEdge: .bottom) {
                         Text("An agent that could see your decisions could also answer them, and approve its own merge. Loom tells the windows apart by who started them: a window an agent session started reads the board, the room and insights, but never your asks.")
                             .font(TextStyle.body)
-                            .frame(width: 300)
+                            .frame(width: Metrics.popover)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(14)
                     }

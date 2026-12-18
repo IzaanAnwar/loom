@@ -93,13 +93,13 @@ private struct PaletteCard: View {
                     }
                     .padding(6)
                 }
-                .frame(maxHeight: 420)
+                .frame(maxHeight: Metrics.paletteList)
                 .fixedSize(horizontal: false, vertical: true)
                 .onChange(of: highlighted) { _, index in proxy.scrollTo(index) }
             }
         }
         .font(TextStyle.body)
-        .frame(width: 600)
+        .frame(width: Metrics.palette)
         .background(shape.fill(Ink.card).elevation(.floating))
         .overlay(shape.strokeBorder(Ink.line))
         .clipShape(shape)

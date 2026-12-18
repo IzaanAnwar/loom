@@ -6,18 +6,29 @@ struct CopyButton: View {
     let text: () -> String
     let help: String
     var symbol = "doc.on.doc"
+    /// A secret: copied as `SecretCopy` does, kept out of clipboard history and cleared after a minute.
+    var conceals = false
     @State private var copied = false
 
-    init(help: String, symbol: String = "doc.on.doc", text: @escaping () -> String) {
+    init(help: String, symbol: String = "doc.on.doc", conceals: Bool = false, text: @escaping () -> String) {
         self.help = help
         self.symbol = symbol
+        self.conceals = conceals
         self.text = text
     }
 
     var body: some View {
         IconButton(copied ? "checkmark" : symbol, help: copied ? "Copied" : help) {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text(), forType: .string)
+            if conceals {
+                let written = SecretCopy.write(text(), to: .general)
+                Task {
+                    try? await Task.sleep(for: SecretCopy.lifetime)
+                    SecretCopy.clear(.general, ifStill: written)
+                }
+            } else {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text(), forType: .string)
+            }
             copied = true
             Task {
                 try? await Task.sleep(for: .seconds(1.4))
@@ -62,5 +73,31 @@ struct ActionButton<Title: View>: View {
 extension ActionButton where Title == Text {
     init(_ title: String, role: ButtonRole? = nil, action: @escaping () async -> Void) {
         self.init(role: role, action: action) { Text(title) }
+    }
+}
+
+/// An opened secret on the pasteboard, as password managers put one there: marked concealed and transient, so
+/// clipboard history apps and Universal Clipboard leave it out, and cleared after a minute if it is still the last
+/// thing copied.
+enum SecretCopy {
+    static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    static let lifetime: Duration = .seconds(60)
+
+    /// Puts `secret` on `pasteboard` with both marks, and returns the pasteboard's change count after it, which
+    /// `clear` compares.
+    @discardableResult
+    static func write(_ secret: String, to pasteboard: NSPasteboard) -> Int {
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.string, concealed, transient], owner: nil)
+        pasteboard.setString(secret, forType: .string)
+        pasteboard.setData(Data(), forType: concealed)
+        pasteboard.setData(Data(), forType: transient)
+        return pasteboard.changeCount
+    }
+
+    /// Empties `pasteboard` if nothing was copied since `write` returned `changeCount`.
+    static func clear(_ pasteboard: NSPasteboard, ifStill changeCount: Int) {
+        if pasteboard.changeCount == changeCount { pasteboard.clearContents() }
     }
 }

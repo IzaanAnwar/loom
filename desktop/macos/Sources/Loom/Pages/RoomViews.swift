@@ -62,7 +62,7 @@ struct RoomCatchUp: View {
             }
             .pageScroll()
         }
-        .barTools {
+        .barTools("room.catchup.since") {
             BarMenu(title: Self.spans.first { $0.0 == hours }?.1 ?? "Since yesterday", symbol: "clock", help: "How far back to look") {
                 Picker("Since", selection: $hours) {
                     ForEach(Self.spans, id: \.0) { Text($0.1).tag($0.0) }
@@ -371,7 +371,7 @@ private struct OpenedSecret: View {
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(width: Metrics.sheet)
     }
 }
 
@@ -416,7 +416,7 @@ struct SecretSendSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: Metrics.sheet)
         .onDisappear { value = "" }
     }
 }

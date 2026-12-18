@@ -205,7 +205,7 @@ final class Shell {
 }
 
 /// A JSON value for operations that tell a left-out field from a null one.
-nonisolated enum JSONArg: Encodable {
+nonisolated enum JSONArg: Encodable, Sendable {
     case string(String)
     case strings([String])
     case bool(Bool)
@@ -390,7 +390,7 @@ extension TodayModel {
 }
 
 /// The plan an item has after a move or a rename: the part of the item the page shows at once.
-private nonisolated struct MovedWork: Decodable {
+private nonisolated struct MovedWork: Decodable, Sendable {
     let horizon: String?
     let planRank: Double?
 

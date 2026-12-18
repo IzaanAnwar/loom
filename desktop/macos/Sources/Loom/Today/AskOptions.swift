@@ -54,7 +54,7 @@ struct RejectForm: View {
             Text("Reject This").font(TextStyle.headline)
             TextField("Why (the session reads it)", text: $reason, axis: .vertical)
                 .lineLimit(2...5)
-                .frame(width: 280)
+                .frame(width: Metrics.popover)
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).buttonStyle(.secondary).keyboardShortcut(.cancelAction)

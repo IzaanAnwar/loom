@@ -2,7 +2,7 @@ import AppKit
 import Observation
 
 /// Where an open item sits, as loom reads it from what is asked, what runs and what its PR does.
-nonisolated enum Place: String, Decodable, CaseIterable, Identifiable {
+nonisolated enum Place: String, Decodable, CaseIterable, Identifiable, Sendable {
     case needsYou = "needs_you"
     case workedOn = "worked_on"
     case inReview = "in_review"
@@ -22,9 +22,10 @@ nonisolated enum Place: String, Decodable, CaseIterable, Identifiable {
 }
 
 /// An item as Today and Work list it: its stage (from facts), its PR and that PR's CI, and who is on it.
-nonisolated struct AgentCard: Decodable, Identifiable, Hashable {
-    nonisolated struct PullRequest: Decodable, Hashable {
+nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
+    nonisolated struct PullRequest: Decodable, Hashable, Sendable {
         let number: Int
+        let title: String?
         let url: URL
         let state: String
         let ci: String
@@ -72,13 +73,13 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable {
 }
 
 /// The fact that last moved an item's stage.
-nonisolated struct StageCause: Decodable, Hashable {
+nonisolated struct StageCause: Decodable, Hashable, Sendable {
     let kind: String
     let actor: String
 }
 
 /// A live session on an item: working, quiet for `minutes`, or waiting on the owner.
-nonisolated struct SessionHealth: Decodable, Hashable {
+nonisolated struct SessionHealth: Decodable, Hashable, Sendable {
     let session: String
     let state: String
     let minutes: Int
@@ -94,9 +95,9 @@ nonisolated struct SessionHealth: Decodable, Hashable {
 }
 
 /// `agent.list`: the agent board's items, the live sessions and the builder slots in use.
-nonisolated struct AgentBoard: Decodable {
-    nonisolated struct LiveSession: Decodable, Identifiable, Hashable {
-        nonisolated struct Work: Decodable, Hashable {
+nonisolated struct AgentBoard: Decodable, Sendable {
+    nonisolated struct LiveSession: Decodable, Identifiable, Hashable, Sendable {
+        nonisolated struct Work: Decodable, Hashable, Sendable {
             let id: String
             let title: String
             let short: String
@@ -118,7 +119,7 @@ nonisolated struct AgentBoard: Decodable {
         }
     }
 
-    nonisolated struct Builders: Decodable, Hashable {
+    nonisolated struct Builders: Decodable, Hashable, Sendable {
         let load: Int
         let limit: Int?
         let full: Bool
@@ -129,7 +130,7 @@ nonisolated struct AgentBoard: Decodable {
     let builders: Builders?
 }
 
-nonisolated struct TodaySnapshot: Decodable, Equatable {
+nonisolated struct TodaySnapshot: Decodable, Equatable, Sendable {
     let date: String
     let owner: Bool
     let decisions: [OwnerAsk]
@@ -153,7 +154,7 @@ nonisolated struct TodaySnapshot: Decodable, Equatable {
         case doneToday = "done_today"
     }
 
-    nonisolated struct Person: Decodable, Hashable {
+    nonisolated struct Person: Decodable, Hashable, Sendable {
         let id: String
         let name: String
     }
@@ -219,7 +220,7 @@ final class TodayModel {
     var shownAgent: String?
     var wantedSession: String?
     /// What each page's operations last answered, so a page shows at once when it comes back.
-    @ObservationIgnored var answers: [JSON: JSON] = [:]
+    @ObservationIgnored var answers = RecentAnswers(limit: 64)
     /// The Insights tab ⌘K asked for by an old page's name (Releases, Reviews, Learning).
     var insightsTab: InsightsPage.Tab?
 
@@ -327,11 +328,12 @@ final class TodayModel {
     func refresh(facts: Bool = true) async {
         guard let client else { return }
         do {
-            let today: TodaySnapshot = try await client.call("today.get")
+            // One answer for Today and the agent board, from one read of what each session is doing.
+            let filter = agentFilter
+            let answer: TodayAnswer = try await client.call("today.get", arguments: TodayQuery(agents: filter == .done))
+            let today = answer.today, board = answer.agents
             Avatar.owner = (today.me.id, today.me.name)
             if snapshot != today { snapshot = today }
-            let filter = agentFilter
-            let board: AgentBoard = try await client.call("agent.list", arguments: AgentQuery(done: filter == .done))
             if agents != board.items { agents = board.items }
             if agentsShown != filter { agentsShown = filter }
             if liveSessions != board.sessions { liveSessions = board.sessions }
@@ -526,6 +528,30 @@ final class TodayModel {
             return nil
         } catch {
             return error.localizedDescription
+        }
+    }
+}
+
+/// Page answers by request, the most recently answered first kept: every page and the threads and documents opened
+/// lately come back at once, without keeping every document and thread ever opened for the life of the window.
+nonisolated struct RecentAnswers {
+    let limit: Int
+    private var values: [JSON: JSON] = [:]
+    /// Requests from the longest unanswered to the latest.
+    private var order: [JSON] = []
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    subscript(key: JSON) -> JSON? {
+        get { values[key] }
+        set {
+            order.removeAll { $0 == key }
+            values[key] = newValue
+            guard newValue != nil else { return }
+            order.append(key)
+            while order.count > limit { values[order.removeFirst()] = nil }
         }
     }
 }

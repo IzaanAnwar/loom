@@ -30,8 +30,7 @@ struct RoomPage: View {
         ItemHost(model: model) {
             HStack(spacing: 0) {
                 RoomList(model: model, list: list, target: picked, follow: follow, pick: pick)
-                    .frame(width: 264)
-                    .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1) }
+                    .listPane()
                 conversation
                     .id(target)
                     .transition(.pageEnter)

@@ -44,7 +44,7 @@ struct MarkdownText: View {
     }
 
     /// A long text parsed whole off the main thread, its inline styles too, so laying it out only measures.
-    private nonisolated static func parsedApart(_ source: String) async -> [Markdown.Block] {
+    @concurrent private nonisolated static func parsedApart(_ source: String) async -> [Markdown.Block] {
         let blocks = Markdown.blocks(source)
         for block in blocks {
             switch block {
@@ -87,7 +87,7 @@ struct MarkdownText: View {
             .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
         case .text(let text):
             if let image = Markdown.image(text) {
-                MarkdownPicture(alt: image.alt, image: Markdown.picture(image.source, in: nil, width: MarkdownStyle.measure), width: MarkdownStyle.measure)
+                MarkdownPicture(alt: image.alt, source: image.source, width: MarkdownStyle.measure)
             } else {
                 Text(Markdown.inline(text)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: MarkdownStyle.measure, alignment: .leading)
             }

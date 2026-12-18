@@ -20,7 +20,7 @@ struct BarLead: Equatable {
 /// room in the bar drags the window. A view deep in the page adds its own controls to the bar with `.barTools`.
 /// The page comes up under a bar that stays put: the old page is gone at once and the new one rises 5 pt. Content
 /// fades out over 12 pt where it meets the bar, and once a scroll view marked `.pageScroll()` has moved, the bar shows a
-/// hairline.
+/// hairline. VoiceOver reads the bar first, though it is drawn over the page.
 struct PageFrame<Trailing: View, Content: View>: View {
     let title: String
     var subtitle: String?
@@ -44,7 +44,9 @@ struct PageFrame<Trailing: View, Content: View>: View {
                         trailing()
                     }
                 }
+                .accessibilitySortPriority(1)
             }
+            .accessibilityElement(children: .contain)
             .onAppear {
                 if animates { withMotion(Motion.page) { shown = true } } else { shown = true }
             }
@@ -90,19 +92,21 @@ struct Rising: ViewModifier {
     }
 }
 
-struct BarTool: Identifiable {
+nonisolated struct BarTool: Identifiable {
     let id: String
     let view: AnyView
 }
 
-struct BarToolsKey: PreferenceKey {
-    static let defaultValue: [BarTool] = []
+nonisolated struct BarToolsKey: PreferenceKey {
+    /// Made fresh on each read: the views it holds belong to whichever page reads them.
+    static var defaultValue: [BarTool] { [] }
     static func reduce(value: inout [BarTool], nextValue: () -> [BarTool]) { value += nextValue() }
 }
 
 extension View {
-    /// Puts controls in the page's bar, left of the page's own, for as long as this view shows.
-    func barTools<Tools: View>(_ id: String = #fileID + "\(#line)", @ViewBuilder _ tools: () -> Tools) -> some View {
+    /// Puts controls in the page's bar, left of the page's own, for as long as this view shows. `id` names them: two
+    /// views that put tools in the bar at once need two names.
+    func barTools<Tools: View>(_ id: String, @ViewBuilder _ tools: () -> Tools) -> some View {
         preference(key: BarToolsKey.self, value: [BarTool(id: id, view: AnyView(tools()))])
     }
 }
@@ -155,6 +159,12 @@ struct PageBar<Trailing: View>: View {
 }
 
 extension View {
+    /// The list a page keeps on its left, with a hairline between it and what it opens.
+    func listPane() -> some View {
+        frame(width: Metrics.listPane)
+            .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1) }
+    }
+
     /// A page's reading column: centred, at most `width` wide, with the page's margins.
     func pageColumn(_ width: CGFloat = Metrics.column) -> some View {
         padding(.top, 22)

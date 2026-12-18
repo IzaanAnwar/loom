@@ -4,7 +4,7 @@ import SwiftUI
 /// Markdown as loom reads it: the blocks a text is made of (headings, paragraphs, list items, quotes, code, rules and
 /// tables), each paragraph's inline styles, and the images it names. Parsed once per text and cached, off the main
 /// thread for a long one. `MarkdownText` lays these out in a page; `MarkdownReader` lays out a whole document.
-enum Markdown {
+nonisolated enum Markdown {
     enum Marker: Sendable, Hashable { case bullet, number(String), box(Bool) }
 
     enum Block: Sendable, Hashable {
@@ -44,29 +44,36 @@ enum Markdown {
     /// Only a regular file under 40 MB is read (never a pipe or a device a message names), decoded at the size it is
     /// drawn, and kept until the file changes.
     static func picture(_ source: String, in folder: URL?, width: CGFloat) -> NSImage? {
+        guard let image = pixels(source, in: folder, width: width) else { return nil }
+        return NSImage(cgImage: image, size: CGSize(width: CGFloat(image.width) / 2, height: CGFloat(image.height) / 2))
+    }
+
+    /// The same picture read off the main thread, for a page that draws it once it is ready.
+    @concurrent static func pixelsLater(_ source: String, in folder: URL?, width: CGFloat) async -> CGImage? {
+        pixels(source, in: folder, width: width)
+    }
+
+    private static func pixels(_ source: String, in folder: URL?, width: CGFloat) -> CGImage? {
         guard let url = source.hasPrefix("/") ? URL(fileURLWithPath: source) : folder?.appendingPathComponent(source),
               let facts = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
               facts.isRegularFile == true, (facts.fileSize ?? .max) < 40_000_000 else { return nil }
         let key = "\(url.path)|\(facts.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(Int(width))" as NSString
-        if let hit = pictures.object(forKey: key) { return hit }
+        if let hit = pictures.object(forKey: key) { return hit.value }
         guard let file = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(file, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                                                        kCGImageSourceThumbnailMaxPixelSize: width * 2,
                                                                        kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary)
         else { return nil }
-        let picture = NSImage(cgImage: image, size: CGSize(width: CGFloat(image.width) / 2, height: CGFloat(image.height) / 2))
-        pictures.setObject(picture, forKey: key, cost: image.width * image.height * 4)
-        return picture
+        pictures.setObject(Box(image), forKey: key, cost: image.width * image.height * 4)
+        return image
     }
 
-    private final class Box<Value>: @unchecked Sendable { let value: Value; init(_ value: Value) { self.value = value } }
-    private nonisolated(unsafe) static let blockCache = NSCache<NSString, Box<[Block]>>()
-    private nonisolated(unsafe) static let inlineCache = NSCache<NSString, Box<AttributedString>>()
-    private nonisolated(unsafe) static let pictures: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 128 << 20
-        return cache
-    }()
+    private final class Box<Value: Sendable>: Sendable { let value: Value; init(_ value: Value) { self.value = value } }
+    /// The texts of a few busy conversations, and their lines.
+    private static let blockCache = SharedCache<NSString, Box<[Block]>>(countLimit: 500)
+    private static let inlineCache = SharedCache<NSString, Box<AttributedString>>(countLimit: 4000)
+    /// Pictures by the bytes they take once drawn.
+    private static let pictures = SharedCache<NSString, Box<CGImage>>(totalCostLimit: 128 << 20)
 
     private static func parse(_ source: String) -> [Block] {
         var out: [Block] = []
@@ -176,7 +183,7 @@ enum Markdown {
 
 /// How markdown looks, one table for both layouts: text in a page (`MarkdownText`) and a document in the reader
 /// (`MarkdownReader`), so a heading, a list or a code block reads the same in each.
-enum MarkdownStyle {
+nonisolated enum MarkdownStyle {
     /// The widest a line of text runs.
     static let measure: CGFloat = 720
     static let blockSpacing: CGFloat = 6
@@ -193,7 +200,7 @@ enum MarkdownStyle {
     static let readerTop: CGFloat = 26
 
     /// A table: its head's type, the room in and around its cells.
-    enum Table {
+    nonisolated enum Table {
         static let headSize: CGFloat = 11
         static let inset: CGFloat = 12
         static let columnGap: CGFloat = 16
@@ -242,7 +249,7 @@ struct MarkdownTable: View {
     @ViewBuilder
     private func cell(_ text: String) -> some View {
         if let image = Markdown.image(text) {
-            MarkdownPicture(alt: image.alt, image: Markdown.picture(image.source, in: nil, width: 240), width: 240)
+            MarkdownPicture(alt: image.alt, source: image.source, width: 240)
         } else {
             Text(Markdown.inline(text)).fixedSize(horizontal: false, vertical: true)
         }
@@ -252,21 +259,30 @@ struct MarkdownTable: View {
 /// An image in markdown, at most `width` wide, or its alt text when it can't be read.
 struct MarkdownPicture: View {
     let alt: String
-    let image: NSImage?
+    let source: String
+    var folder: URL?
     let width: CGFloat
+    /// The picture once read, off the main thread; nil while it is read, and when it can't be.
+    @State private var image: CGImage?
+    @State private var read = false
 
     var body: some View {
-        if let image {
-            Image(nsImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: min(width, image.size.width), alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
-                .accessibilityLabel(alt.isEmpty ? "Image" : alt)
-        } else {
-            Label(alt.isEmpty ? "An image that can’t be shown" : alt, systemImage: "photo")
-                .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+        Group {
+            if let image {
+                Image(image, scale: 2, label: Text(alt.isEmpty ? "Image" : alt))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: min(width, CGFloat(image.width) / 2), alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
+            } else if read {
+                Label(alt.isEmpty ? "An image that can’t be shown" : alt, systemImage: "photo")
+                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+            }
+        }
+        .task(id: source) {
+            image = await Markdown.pixelsLater(source, in: folder, width: width)
+            read = true
         }
     }
 }

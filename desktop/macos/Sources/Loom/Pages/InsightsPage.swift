@@ -324,7 +324,7 @@ private struct InsightsKpi: View {
                 }
             }
         }
-        .barTools {
+        .barTools("insights.split") {
             BarMenu(title: by.isEmpty ? "Not Split" : by == "repo" ? "By Repo" : "By Kind", symbol: "square.split.2x1", help: "Split each number by repo or kind") {
                 Picker("Split", selection: $by) {
                     Text("Not Split").tag("")

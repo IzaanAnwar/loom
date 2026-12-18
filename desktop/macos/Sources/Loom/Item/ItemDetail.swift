@@ -35,7 +35,7 @@ struct ItemDetail: View {
                     VStack(alignment: .leading, spacing: 16) {
                         TitleLine(model: model, item: item)
                         Steps(stage: item.stage).padding(.top, 2)
-                        Properties(model: model, item: item, card: shared, detail: detail, since: since, cause: causeWords(item))
+                        Properties(model: model, item: item, card: shared, detail: detail, since: since, cause: detail?.movedBy)
                         Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
                         switch tab {
                         case .overview: ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
@@ -85,51 +85,7 @@ struct ItemDetail: View {
     }
 
     private var activity: [TimelineEntry] {
-        if let detail { return detail.timeline }
-        guard let card = shared else { return [] }
-        let edits = card.history.filter { $0.field != "rank" }.map { change in
-            TimelineEntry(at: change.at, kind: change.field == "stage" ? "stage" : "edit", tone: change.field == "stage" ? "stage" : "plain",
-                          title: words(for: change), detail: change.field == "stage" ? "From a linked item’s facts" : person(change.actor))
-        }
-        let comments = (card.comments ?? []).map { comment in
-            TimelineEntry(at: comment.at, kind: "message", tone: "plain", title: comment.body, detail: person(comment.author))
-        }
-        return (edits + comments).sorted { $0.at > $1.at }
-    }
-
-    private func person(_ id: String) -> String {
-        id == model.me.id ? "You" : model.teammates.first { $0.id == id }?.label ?? id
-    }
-
-    /// "Plan: Later → Now", "Description edited".
-    private func words(for change: FieldChange) -> String {
-        let name = FieldChange.name(change.field)
-        let say: (String) -> String = { value in
-            switch change.field {
-            case "stage": StageTrack.name(value)
-            case "horizon": value.sentence
-            case "assignee" where value != "—": person(value)
-            case "parent": model.title(ofShared: value) ?? (value == "—" ? "None" : "another item")
-            default: value == "—" || value.isEmpty ? "None" : value
-            }
-        }
-        if change.field == "body" { return "Description edited" }
-        return "\(name): \(say(change.old.label)) → \(say(change.new.label))"
-    }
-
-    /// "when PR #418 opened": the fact that moved the stage, in words.
-    private func causeWords(_ item: BoardItem) -> String? {
-        guard let cause = detail?.detail.work.stageCause else { return nil }
-        let pr = item.pr.map { "PR #\($0.number)" } ?? "a PR"
-        switch cause.kind {
-        case "pr.opened", "pr.linked": return "when \(pr) opened"
-        case "pr.merged": return "when \(pr) merged"
-        case "pr.ci": return "when CI reported on \(pr)"
-        case "run.started": return "when a run started"
-        case "deploy.finished": return "when a deploy finished"
-        case "evidence.added": return "when evidence was recorded"
-        default: return cause.kind.hasPrefix("release.") ? "when a release took it" : nil
-        }
+        detail?.timeline ?? shared?.timeline ?? []
     }
 
     /// The item's id and, on the right, its own window, the ••• menu and close; level with the page's bar.
@@ -209,21 +165,6 @@ extension BoardItem {
             stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, askID: nil, askName: nil, health: nil,
             sharedID: detail.sharedID
         ))
-    }
-}
-
-extension FieldChange {
-    /// A field as Activity names it.
-    static func name(_ field: String) -> String {
-        switch field {
-        case "body", "body_md": "Description"
-        case "horizon", "plan": "Plan"
-        case "rank": "Order"
-        case "parent", "parent_id": "Module"
-        case "repo": "Repo"
-        case "accountable_id", "assignee": "Assignee"
-        default: field.sentence
-        }
     }
 }
 

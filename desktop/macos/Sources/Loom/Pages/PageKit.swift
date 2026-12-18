@@ -4,7 +4,7 @@
 import SwiftUI
 
 /// Any JSON a page operation returns. Pages read the fields they show; a field the core adds later is ignored.
-nonisolated enum JSON: Codable, Hashable {
+nonisolated enum JSON: Codable, Hashable, Sendable {
     case null
     case bool(Bool)
     case number(Double)
@@ -273,7 +273,7 @@ struct Ago: View {
 }
 
 
-private struct OpenItemKey: EnvironmentKey {
+private nonisolated struct OpenItemKey: EnvironmentKey {
     static let defaultValue: @MainActor (String) -> Void = { _ in }
 }
 

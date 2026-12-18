@@ -74,13 +74,13 @@ struct ClampedText: View {
 }
 
 /// Where one block of a `MarkdownText` sits, and whether it is prose a fold may cut between its lines.
-struct MarkdownBlockFrame: Equatable {
+nonisolated struct MarkdownBlockFrame: Equatable, Sendable {
     let frame: CGRect
     let isProse: Bool
 }
 
 /// The blocks of a `MarkdownText` that reports them, in the coordinate space named `space`.
-enum MarkdownBlockFrames: PreferenceKey {
+nonisolated enum MarkdownBlockFrames: PreferenceKey {
     static let space = "MarkdownBlockFrames"
     static let defaultValue: [MarkdownBlockFrame] = []
     static func reduce(value: inout [MarkdownBlockFrame], nextValue: () -> [MarkdownBlockFrame]) { value += nextValue() }

@@ -165,7 +165,7 @@ private struct RetireSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: Metrics.sheet)
     }
 }
 
@@ -259,7 +259,7 @@ private struct MistakeNote: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: Metrics.sheet)
         .onAppear { detectedBy = mistake["detected_by"].string ?? "" }
     }
 }

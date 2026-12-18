@@ -29,7 +29,12 @@ let package = Package(
         .executableTarget(
             name: "Loom",
             dependencies: ["LoomCore"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+                .defaultIsolation(MainActor.self),
+                .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+                .enableUpcomingFeature("InferIsolatedConformances"),
+            ],
             linkerSettings: [.unsafeFlags(["-Xclang-linker", "-isysroot", "-Xclang-linker", sdk])]
         ),
         .testTarget(name: "LoomTests", dependencies: ["Loom"]),

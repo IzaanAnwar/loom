@@ -27,8 +27,7 @@ struct DocsPage: View {
                 } else {
                     HStack(spacing: 0) {
                         DocsList(docs: docs, path: picked ?? path, pick: open)
-                            .frame(width: 264)
-                            .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1) }
+                            .listPane()
                         Group {
                             if let path { DocsReader(model: model, path: path).id(path).transition(.pageEnter) }
                         }

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-nonisolated struct GitHubStatus: Decodable {
+nonisolated struct GitHubStatus: Decodable, Sendable {
     let host: String
     let via: String
     let login: String?
@@ -15,7 +15,7 @@ nonisolated struct GitHubStatus: Decodable {
     }
 }
 
-nonisolated struct GitHubSignIn: Decodable {
+nonisolated struct GitHubSignIn: Decodable, Sendable {
     let userCode: String
     let verificationURI: URL
     let expiresIn: Int
@@ -29,13 +29,13 @@ nonisolated struct GitHubSignIn: Decodable {
     }
 }
 
-private nonisolated struct GitHubPoll: Decodable {
+private nonisolated struct GitHubPoll: Decodable, Sendable {
     let state: String
     let login: String?
     let interval: Int
 }
 
-nonisolated struct GitHubRepo: Decodable, Identifiable {
+nonisolated struct GitHubRepo: Decodable, Identifiable, Sendable {
     let fullName: String
     let `private`: Bool
     let archived: Bool
@@ -49,12 +49,12 @@ nonisolated struct GitHubRepo: Decodable, Identifiable {
     }
 }
 
-private nonisolated struct RepoPick: Encodable { let repos: [String] }
-private nonisolated struct PickResult: Decodable {
-    nonisolated struct Added: Decodable { let key: String; let repo: String }
+private nonisolated struct RepoPick: Encodable, Sendable { let repos: [String] }
+private nonisolated struct PickResult: Decodable, Sendable {
+    nonisolated struct Added: Decodable, Sendable { let key: String; let repo: String }
     let added: [Added]
 }
-private nonisolated struct Removed: Decodable { let removed: Bool }
+private nonisolated struct Removed: Decodable, Sendable { let removed: Bool }
 
 @MainActor
 @Observable

@@ -54,6 +54,7 @@ struct MarkdownReader: NSViewRepresentable {
         /// The window's link action: every link in a document goes through `LinkPolicy`, never straight to macOS.
         var openURL: OpenURLAction?
         private weak var text: ReaderTextView?
+        private weak var scroll: NSScrollView?
         private var shown: String?
         private var folder: URL?
         /// The line width the tables were set for.
@@ -69,13 +70,14 @@ struct MarkdownReader: NSViewRepresentable {
 
         func attach(_ scroll: NSScrollView, _ text: ReaderTextView) {
             self.text = text
+            self.scroll = scroll
             text.delegate = self
             text.textLayoutManager?.delegate = self
             text.widthChanged = { [weak self] in self?.resetTables() }
             scroll.contentView.postsBoundsChangedNotifications = true
-            observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] note in
+            observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let clip = note.object as? NSClipView else { return }
+                    guard let self, let clip = self.scroll?.contentView else { return }
                     let moved = clip.bounds.minY > 0.5
                     if self.scrolled.wrappedValue != moved { self.scrolled.wrappedValue = moved }
                 }
@@ -95,7 +97,7 @@ struct MarkdownReader: NSViewRepresentable {
                 let built = isPlain ? await ReaderDocument.plain(source) : await ReaderDocument.build(source, folder: folder, width: width)
                 guard !Task.isCancelled, let self, let text = self.text else { return }
                 self.tableWidth = width
-                text.textStorage?.setAttributedString(built.text)
+                text.textStorage?.setAttributedString(built)
                 text.scroll(.zero)
                 text.window?.makeFirstResponder(text)
             }
@@ -181,7 +183,7 @@ final class ReaderTextView: NSTextView {
     }
 }
 
-extension NSAttributedString.Key {
+nonisolated extension NSAttributedString.Key {
     /// Which drawn block a paragraph is: "code", "quote", "rule", or a table's "tableHead", "tableRow" or "tableEnd".
     static let markdownBlock = NSAttributedString.Key("loom.markdownBlock")
     /// The table a stretch of rows was set from, to set it again for a new width.
@@ -192,7 +194,7 @@ extension NSAttributedString.Key {
 
 /// A paragraph with something drawn under it: a code block's ground, a quote's bar, a rule's line, a table row's
 /// ground and the line above it.
-private final class BlockFragment: NSTextLayoutFragment {
+private nonisolated final class BlockFragment: NSTextLayoutFragment {
     enum Kind: String { case code, quote, rule, tableHead, tableRow, tableEnd }
     let kind: Kind?
     let tableWidth: CGFloat
@@ -273,10 +275,9 @@ private final class BlockFragment: NSTextLayoutFragment {
 }
 
 /// A document's blocks as one styled text, built off the main thread.
-private enum ReaderDocument {
-    struct Built: @unchecked Sendable { let text: NSAttributedString }
-
-    static func build(_ source: String, folder: URL?, width: CGFloat) async -> Built {
+private nonisolated enum ReaderDocument {
+    /// Runs off the main actor; the text it hands back is the caller's alone.
+    @concurrent static func build(_ source: String, folder: URL?, width: CGFloat) async -> sending NSAttributedString {
         let out = NSMutableAttributedString()
         for block in Markdown.blocks(source) {
             if Task.isCancelled { break }
@@ -284,18 +285,18 @@ private enum ReaderDocument {
             out.append(NSAttributedString(string: "\n", attributes: [.font: body]))
         }
         if out.length > 0 { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
-        return Built(text: out)
+        return out
     }
 
-    /// Text shown as written, in the code face.
-    static func plain(_ source: String) async -> Built {
+    /// Text shown as written, in the code face; a long log is made into text off the main actor too.
+    @concurrent static func plain(_ source: String) async -> sending NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 3
-        return Built(text: NSAttributedString(string: source, attributes: [.font: mono, .foregroundColor: NSColor(Ink.label), .paragraphStyle: style]))
+        return NSAttributedString(string: source, attributes: [.font: mono, .foregroundColor: NSColor(Ink.label), .paragraphStyle: style])
     }
 
-    fileprivate static let body = NSFont.systemFont(ofSize: MarkdownStyle.documentSize)
-    private static let mono = NSFont.monospacedSystemFont(ofSize: MarkdownStyle.codeSize, weight: .regular)
+    fileprivate static var body: NSFont { NSFont.systemFont(ofSize: MarkdownStyle.documentSize) }
+    private static var mono: NSFont { NSFont.monospacedSystemFont(ofSize: MarkdownStyle.codeSize, weight: .regular) }
     private static let gap: CGFloat = 10
 
     fileprivate static func style(_ change: (NSMutableParagraphStyle) -> Void = { _ in }) -> NSParagraphStyle {
@@ -417,7 +418,7 @@ private enum ReaderDocument {
 }
 
 /// A table's cells, kept with its rows so they can be set again for a new line width.
-final class ReaderTable: NSObject, @unchecked Sendable {
+nonisolated final class ReaderTable: NSObject, @unchecked Sendable {
     let head: [String]
     let rows: [[String]]
     let folder: URL?
@@ -431,7 +432,7 @@ final class ReaderTable: NSObject, @unchecked Sendable {
     }
 }
 
-extension ReaderDocument {
+nonisolated extension ReaderDocument {
     /// A table as text: one paragraph a row, its columns set at tab stops, each cell broken into lines that fit its
     /// column, so VoiceOver reads the cells and Find finds them. A cell's picture sits in it at most 240 points wide.
     /// It looks as `MarkdownTable` does in a page: the same type, lines and ground. Copied, a row is its markdown row.

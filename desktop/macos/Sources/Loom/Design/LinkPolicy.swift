@@ -7,7 +7,7 @@ import SwiftUI
 /// - A file in a folder Docs reads opens in Docs when Docs can show it, and is shown in Finder otherwise; a program, a
 ///   script or a package is never opened, wherever it is.
 /// - Anything else is refused, and the window says so.
-enum LinkPolicy {
+nonisolated enum LinkPolicy {
     enum Route: Equatable {
         case system
         case loom
@@ -67,7 +67,7 @@ enum LinkPolicy {
 
     /// Opens a web address loom itself gives, such as a sign-in page, where no window's model is at hand: only what
     /// `route` sends to the browser goes out.
-    @discardableResult static func openWeb(_ url: URL) -> Bool {
+    @MainActor @discardableResult static func openWeb(_ url: URL) -> Bool {
         guard route(url, roots: []) == .system else { return false }
         return NSWorkspace.shared.open(url)
     }

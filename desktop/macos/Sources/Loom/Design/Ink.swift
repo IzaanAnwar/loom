@@ -2,7 +2,7 @@
 import AppKit
 import SwiftUI
 
-extension Color {
+nonisolated extension Color {
     /// A colour with one value for light mode and one for dark, resolved by AppKit as the appearance changes.
     init(light: UInt32, dark: UInt32, lightAlpha: Double = 1, darkAlpha: Double = 1) {
         self.init(nsColor: NSColor(name: nil) { appearance in
@@ -20,7 +20,7 @@ extension Color {
 
 /// Colour roles, from the preview the owner approved. Components use these, never a raw value. Text measures 4.5:1 or
 /// better on the surface it sits on; marks 3:1.
-enum Ink {
+nonisolated enum Ink {
     /// The page.
     static let window = Color(light: 0xFFFFFF, dark: 0x171718)
     /// The sidebar: opaque, one step off the page.
