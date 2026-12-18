@@ -10,6 +10,9 @@ struct RoomPage: View {
     @State private var channels = PageData("room.channels")
     @State private var waiting = PageData("secret.waiting")
     @State private var target: RoomTarget = .channel("all")
+    /// The conversation the list shows as picked. It moves on the click itself; the conversation follows a frame
+    /// later, so the list answers at once even when a long conversation takes a moment to draw.
+    @State private var picked: RoomTarget = .channel("all")
     @State private var sendingSecret = false
 
     var body: some View {
@@ -24,7 +27,7 @@ struct RoomPage: View {
     private var page: some View {
         ItemHost(model: model) {
             HStack(spacing: 0) {
-                RoomList(model: model, list: list, target: target, pick: pick)
+                RoomList(model: model, list: list, target: picked, pick: pick)
                     .frame(width: 264)
                     .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1) }
                 conversation
@@ -39,7 +42,7 @@ struct RoomPage: View {
             guard let wanted = model.wantedSession, let members = who.value?["members"].array else { return }
             model.wantedSession = nil
             let session = members.first { $0["session_id"].string == wanted || $0["handle"].string == wanted }
-            if let id = session?["session_id"].string { target = .session(id) } else { model.notice = "That session has ended" }
+            if let id = session?["session_id"].string { show(.session(id)) } else { model.notice = "That session has ended" }
         }
         .keepsFresh(who, model, every: 5)
         .keepsFresh(channels, model, every: 5)
@@ -50,8 +53,19 @@ struct RoomPage: View {
 
     /// A click moves with the page's rise; the keyboard moves at once.
     private func pick(_ next: RoomTarget) {
-        guard next != target else { return }
-        withMotion(Motion.page) { target = next }
+        guard next != picked else { return }
+        picked = next
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard picked == next else { return }
+            withMotion(Motion.page) { target = next }
+        }
+    }
+
+    /// The keyboard and links move at once, list and conversation together.
+    private func show(_ next: RoomTarget) {
+        picked = next
+        target = next
     }
 
     /// ⌥↑ and ⌥↓ step through the conversations, as in Mail and Messages.
@@ -59,9 +73,9 @@ struct RoomPage: View {
         let order = list.order
         let at = order.firstIndex(of: target)
         return HStack {
-            Button("Previous Conversation") { if let at, at > 0 { target = order[at - 1] } }
+            Button("Previous Conversation") { if let at, at > 0 { show(order[at - 1]) } }
                 .keyboardShortcut(.upArrow, modifiers: .option)
-            Button("Next Conversation") { if let at, at + 1 < order.count { target = order[at + 1] } else if at == nil, let first = order.first { target = first } }
+            Button("Next Conversation") { if let at, at + 1 < order.count { show(order[at + 1]) } else if at == nil, let first = order.first { show(first) } }
                 .keyboardShortcut(.downArrow, modifiers: .option)
         }
         .frame(width: 0, height: 0)

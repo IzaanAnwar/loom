@@ -119,7 +119,9 @@ struct RoomQuestion: View {
                         .surface(Radius.group)
                     if let work = question.work {
                         SectionLabel("About")
-                        ItemLink(id: work, title: model.agents.first { $0.id == work }?.title).padding(.horizontal, 10)
+                        ItemReportRow(model: model, id: work, title: model.agents.first { $0.id == work }?.title) {
+                            StageTrack(stage: model.agents.first { $0.id == work }?.stage ?? "")
+                        }
                     }
                 }
                 .pageColumn()

@@ -308,7 +308,7 @@ struct MarkdownText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { entry in
+            ForEach(Array(Self.parsed(source).enumerated()), id: \.offset) { entry in
                 block(entry.element)
             }
         }
@@ -324,7 +324,19 @@ struct MarkdownText: View {
         case table(head: [String], rows: [[String]])
     }
 
-    private var blocks: [Block] {
+    /// Parsed once per text: a conversation redraws its messages often, and parsing is the slow part.
+    private final class Box<Value> { let value: Value; init(_ value: Value) { self.value = value } }
+    private nonisolated(unsafe) static let parsedCache = NSCache<NSString, Box<[Block]>>()
+    private nonisolated(unsafe) static let inlineCache = NSCache<NSString, Box<AttributedString>>()
+
+    private static func parsed(_ source: String) -> [Block] {
+        if let hit = parsedCache.object(forKey: source as NSString) { return hit.value }
+        let blocks = parse(source)
+        parsedCache.setObject(Box(blocks), forKey: source as NSString)
+        return blocks
+    }
+
+    private static func parse(_ source: String) -> [Block] {
         var out: [Block] = []
         var paragraph: [String] = []
         var quote: [String] = []
@@ -503,30 +515,15 @@ struct MarkdownText: View {
     }
 
     private func inline(_ text: String) -> AttributedString {
+        if let hit = Self.inlineCache.object(forKey: text as NSString) { return hit.value }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        Self.inlineCache.setObject(Box(parsed), forKey: text as NSString)
+        return parsed
     }
 }
 
 /// A row with a title and the facts beside it, as the board's lists.
-
-/// Opens an item's full page from any page: the id, as a link.
-struct ItemLink: View {
-    let id: String
-    var title: String? = nil
-    @Environment(\.openItem) private var openItem
-
-    var body: some View {
-        Button {
-            openItem(id)
-        } label: {
-            if let title { Text("\(title) · \(id)") } else { Text(id).monospaced() }
-        }
-        .buttonStyle(.link)
-        .multilineTextAlignment(.leading)
-        .help("Open \(id)")
-    }
-}
 
 private struct OpenItemKey: EnvironmentKey {
     static let defaultValue: @MainActor (String) -> Void = { _ in }
@@ -540,7 +537,7 @@ extension EnvironmentValues {
     }
 }
 
-/// Lets a page open items: wraps it so `ItemLink` and `openItem` show `WorkPage` in a sheet. A link inside the sheet
+/// Lets a page open items: wraps it so `openItem` shows `WorkPage` in a sheet. A link inside the sheet
 /// turns the sheet to that item.
 struct ItemHost<Content: View>: View {
     let model: TodayModel

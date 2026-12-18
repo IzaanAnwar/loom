@@ -395,6 +395,13 @@ struct RoomBubble: View {
         .onHover { isHovered = $0 }
         .motion(Motion.hover, value: isHovered)
         .accessibilityElement(children: .contain)
+        .accessibilityActions {
+            if let reply { Button("Reply in a thread", action: reply) }
+            Button("Copy the message") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(post["text"].text, forType: .string)
+            }
+        }
     }
 
     private var theirs: some View {
@@ -423,7 +430,7 @@ struct RoomBubble: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isOpen ? Ink.selected : isHovered ? Ink.hover : .clear))
-        .overlay(alignment: .topTrailing) { tools.padding(6) }
+        .overlay(alignment: .topTrailing) { tools.padding(6).transition(.opacity) }
         .padding(.horizontal, -10)
     }
 
@@ -431,7 +438,7 @@ struct RoomBubble: View {
         VStack(alignment: .trailing, spacing: 5) {
             HStack(alignment: .center, spacing: 6) {
                 Spacer(minLength: 96)
-                tools
+                tools.frame(width: 62, alignment: .trailing)
                 MarkdownText(post["text"].text.pathsAsCode)
                     .font(TextStyle.body)
                     .foregroundStyle(Ink.label)
@@ -499,8 +506,13 @@ struct RoomBubble: View {
         }
     }
 
-    /// Reply and Copy, under the pointer only.
+    /// Reply and Copy, under the pointer only: made only while it is there, so a long conversation stays light.
+    @ViewBuilder
     private var tools: some View {
+        if isHovered { toolBar }
+    }
+
+    private var toolBar: some View {
         HStack(spacing: 0) {
             if let reply { IconButton("arrowshape.turn.up.left", help: "Reply in a thread", action: reply) }
             CopyButton(help: "Copy the message") { post["text"].text }
@@ -508,9 +520,6 @@ struct RoomBubble: View {
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 4, y: 1))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Ink.line))
-        .opacity(isHovered ? 1 : 0)
-        .allowsHitTesting(isHovered)
-        .accessibilityHidden(!isHovered)
     }
 
     private var receipt: String? {
