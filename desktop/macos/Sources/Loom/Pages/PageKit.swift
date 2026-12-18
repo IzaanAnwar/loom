@@ -243,39 +243,52 @@ struct EmptyLine: View {
     }
 }
 
-extension ToneChip {
-    /// A state loom records ("in_pr", "qa_verified", "running") as a person says it, with its colour. Nothing for a
-    /// state that says nothing.
-    init?(state: String?) {
-        guard let state, !state.isEmpty, !["none", "unknown"].contains(state) else { return nil }
-        let tone: Tone = switch state {
-        case "in_prod", "qa_verified", "done", "success", "passed", "answered", "fixed", "enforced", "ok": .ok
-        case "merged": .merged
-        case "failed", "failure", "lost", "error", "killed", "stalled": .bad
-        case "running", "starting": .accent
-        default: .neutral
-        }
-        self.init(StageTrack.name(state), tone: tone)
+/// A state as a quiet word beside a row: no pill and no colour, except red for what failed.
+struct StateWord: View {
+    let text: String
+    var isBad = false
+
+    init(_ text: String, isBad: Bool = false) {
+        self.text = text
+        self.isBad = isBad
     }
 
-    /// A PR's CI in words, or nothing before it reports.
+    /// A state loom records ("in_pr", "qa_verified", "running") as a person says it; nothing for one that says nothing.
+    init?(state: String?) {
+        guard let state, !state.isEmpty, !["none", "unknown"].contains(state) else { return nil }
+        self.init(Self.words[state] ?? StageTrack.name(state), isBad: ["failed", "failure", "lost", "error", "killed", "escaped"].contains(state))
+    }
+
+    /// A pull request's CI, or nothing before it reports.
     init?(ci: String?) {
         switch ci {
-        case "success": self.init("CI passed", tone: .ok)
-        case "failure": self.init("CI failed", tone: .bad)
+        case "success": self.init("CI passed")
+        case "failure": self.init("CI failed", isBad: true)
         case "pending": self.init("CI running")
         default: return nil
         }
     }
 
-    /// A PR's review in words, or nothing before one.
+    /// A pull request's review, or nothing before one.
     init?(review: String?) {
         switch review {
-        case "approved": self.init("Approved", tone: .ok)
-        case "changes_requested": self.init("Changes requested")
+        case "approved": self.init("Approved")
+        case "changes_requested": self.init("Changes asked for")
         case "commented": self.init("Commented")
         default: return nil
         }
+    }
+
+    private static let words = [
+        "running": "Running", "starting": "Starting", "completed": "Done", "done": "Done", "interrupted": "Interrupted",
+        "validating": "Checking", "awaiting_owner": "Waits on you", "stalled": "Stalled", "lost": "Lost", "killed": "Stopped",
+        "failed": "Failed", "open": "Open", "closed": "Closed", "draft": "Draft", "answered": "Answered", "dropped": "Dropped",
+        "caught_before_merge": "Caught before merge", "escaped": "Escaped", "prevented": "Stopped by a guard", "fixed": "Fixed",
+        "enforced": "Enforced", "quarantined": "Kept out of CI",
+    ]
+
+    var body: some View {
+        Text(text).font(.system(size: 12)).foregroundStyle(isBad ? Ink.bad : Ink.tertiary).lineLimit(1).fixedSize()
     }
 }
 
@@ -295,6 +308,8 @@ struct Ago: View {
 extension EnvironmentValues {
     /// Markdown shown as a document of its own (the Docs reader), not inside a message.
     @Entry var readsAsDocument = false
+    /// The folder a document's relative image paths start from.
+    @Entry var markdownFolder: URL?
 }
 
 /// Markdown as the reader sees it: headings, lists, quotes, tables, links and code, selectable, its lines no wider
@@ -302,6 +317,7 @@ extension EnvironmentValues {
 struct MarkdownText: View {
     let source: String
     @Environment(\.readsAsDocument) private var isDocument
+    @Environment(\.markdownFolder) private var folder
     init(_ source: String) { self.source = source }
 
     private static let measure: CGFloat = 720
@@ -469,6 +485,8 @@ struct MarkdownText: View {
             }
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.grouped))
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line))
+        case .text(let text) where Self.image(text) != nil:
+            picture(text, width: Self.measure)
         case .text(let text):
             Text(inline(text)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: Self.measure, alignment: .leading)
         case .quote(let text):
@@ -493,6 +511,32 @@ struct MarkdownText: View {
         }
     }
 
+    /// "![alt](path)" alone: its alt text and where the image is.
+    private static func image(_ text: String) -> (alt: String, source: String)? {
+        let bare = text.trimmingCharacters(in: .whitespaces)
+        guard bare.hasPrefix("!["), bare.hasSuffix(")"), let middle = bare.range(of: "](") else { return nil }
+        return (String(bare[bare.index(bare.startIndex, offsetBy: 2)..<middle.lowerBound]), String(bare[middle.upperBound..<bare.index(before: bare.endIndex)]))
+    }
+
+    /// An image from the document's folder, at most `width` wide; its alt text when it can't be read.
+    @ViewBuilder
+    private func picture(_ text: String, width: CGFloat) -> some View {
+        let parts = Self.image(text)
+        let path = parts.map { $0.source.hasPrefix("/") ? URL(fileURLWithPath: $0.source) : folder?.appendingPathComponent($0.source) } ?? nil
+        if let path, let image = NSImage(contentsOf: path) {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: min(width, image.size.width), alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line))
+                .accessibilityLabel(parts?.alt ?? "Image")
+        } else {
+            Label(parts?.alt.isEmpty == false ? parts!.alt : "An image that can’t be shown", systemImage: "photo")
+                .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+        }
+    }
+
     private func table(head: [String], rows: [[String]]) -> some View {
         Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 0) {
             GridRow {
@@ -504,7 +548,14 @@ struct MarkdownText: View {
                 Rectangle().fill(Ink.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
                 GridRow {
                     ForEach(head.indices, id: \.self) { column in
-                        Text(inline(rows[row][column])).fixedSize(horizontal: false, vertical: true).padding(.vertical, 6)
+                        Group {
+                            if Self.image(rows[row][column]) != nil {
+                                picture(rows[row][column], width: 240)
+                            } else {
+                                Text(inline(rows[row][column])).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, 6)
                     }
                 }
             }
@@ -545,43 +596,26 @@ struct MarkdownText: View {
     }
 }
 
-/// A row with a title and the facts beside it, as the board's lists.
-
 private struct OpenItemKey: EnvironmentKey {
     static let defaultValue: @MainActor (String) -> Void = { _ in }
 }
 
 extension EnvironmentValues {
-    /// Opens an item's full page (`WorkPage`) in a sheet over the current page.
+    /// Opens an item in the item panel beside the page, as Today and Work do.
     var openItem: @MainActor (String) -> Void {
         get { self[OpenItemKey.self] }
         set { self[OpenItemKey.self] = newValue }
     }
 }
 
-/// Lets a page open items: wraps it so `openItem` shows `WorkPage` in a sheet. A link inside the sheet
-/// turns the sheet to that item.
+/// Lets a page open items: an item named anywhere in it opens in the window's item panel, the one item view the app
+/// has.
 struct ItemHost<Content: View>: View {
     let model: TodayModel
     @ViewBuilder var content: () -> Content
-    @State private var open: Open?
-
-    /// One sheet whatever item it shows, so following a link changes its page in place.
-    private struct Open: Identifiable {
-        let item: String
-        let id = 0
-    }
 
     var body: some View {
-        let show: @MainActor (String) -> Void = { open = Open(item: $0) }
-        content()
-            .environment(\.openItem, show)
-            .sheet(item: $open) { open in
-                WorkPage(model: model, id: open.item)
-                    .id(open.item)
-                    .environment(\.openItem, show)
-                    .frame(minWidth: 760, idealWidth: 900, minHeight: 560, idealHeight: 720)
-            }
+        content().environment(\.openItem) { id in model.select(.agent(id)) }
     }
 }
 

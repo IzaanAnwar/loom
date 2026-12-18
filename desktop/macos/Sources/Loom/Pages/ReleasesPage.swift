@@ -7,6 +7,7 @@ import SwiftUI
 struct ReleasesStatus: View {
     let model: TodayModel
     let tabs: ReportTabs
+    let days: Int
     @State private var data = PageData("releases.get")
     @State private var open: String?
 
@@ -33,15 +34,15 @@ struct ReleasesStatus: View {
                 SectionLabel("Services", top: leases.isEmpty ? 0 : 24)
                 if services.isEmpty { EmptyLine("No services are set up for releases.").padding(.horizontal, 10) }
                 ForEach(services, id: \.["key"]) { service in self.service(service) }
-                let releases = view["releases"].array
+                let releases = view["releases"].array.filter { within($0["recorded_at"], days: days) }
                 if !releases.isEmpty {
-                    SectionLabel("Recorded releases")
+                    SectionLabel("Released in the last \(days) days")
                     ForEach(Array(releases.prefix(30).enumerated()), id: \.offset) { _, release in
                         ReportRow(title: release["tags"].entries.map { "\($0.key) \($0.value.text)" }.joined(separator: ", "),
                                   detail: plural(release["work"].count + release["work_ids"].count, "item")) {
-                            if !release["verified_at"].isNull || release["checked"].bool { ToneChip("Checked in prod", tone: .ok) }
-                            else if release["checks_missing"].bool { ToneChip("Prod checks missing", tone: .bad) }
-                            else { ToneChip("Checks due") }
+                            if !release["verified_at"].isNull || release["checked"].bool { StateWord("Checked in prod") }
+                            else if release["checks_missing"].bool { StateWord("Prod checks missing", isBad: true) }
+                            else { StateWord("Checks due") }
                             Ago(value: release["recorded_at"])
                         }
                     }
@@ -70,7 +71,7 @@ struct ReleasesStatus: View {
                 Spacer(minLength: 8)
                 Text(prs.isEmpty ? "Nothing waiting" : "\(plural(prs.count, "change")) waiting").font(.system(size: 12)).foregroundStyle(prs.isEmpty ? Ink.tertiary : Ink.label)
                 Text(service["tag"].string ?? "Never released").font(TextStyle.mono).foregroundStyle(Ink.secondary)
-                if !service["verified_at"].isNull { ToneChip("Prod checked", tone: .ok) } else if !service["tag"].isNull { ToneChip("Prod check missing") }
+                if !service["verified_at"].isNull { StateWord("Prod checked") } else if !service["tag"].isNull { StateWord("Prod check missing") }
             }
             .padding(.horizontal, 10)
             .frame(minHeight: 46)
@@ -148,7 +149,7 @@ struct ReleasesTrain: View {
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(key).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
-                    Text(service["reasons"].array.first?.string ?? (after.isEmpty ? plural(items.count, "item") : "After \(after.joined(separator: ", "))"))
+                    Text(PlainWords.reasons(service["reasons"].array.compactMap(\.string)) ?? (after.isEmpty ? plural(items.count, "item") : "After \(after.joined(separator: ", "))"))
                         .font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -163,9 +164,6 @@ struct ReleasesTrain: View {
         VStack(alignment: .leading, spacing: 2) {
             if isOpen {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(service["reasons"].array.dropFirst().compactMap(\.string), id: \.self) { reason in
-                        Label(reason, systemImage: "exclamationmark.circle").font(TextStyle.callout).foregroundStyle(Ink.secondary).padding(.horizontal, 10)
-                    }
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in TrainItem(model: model, item: item) }
                     let untracked = service["untracked"].array
                     if !untracked.isEmpty {
@@ -220,7 +218,7 @@ private struct TrainItem: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(mark == "yes" ? Ink.secondary : mark == "no" ? Ink.bad : Ink.tertiary)
                             .lineLimit(1)
-                            .help(cell["text"].text)
+                            .help(PlainWords.proof(cell["text"].text))
                     }
                 }
                 if let next = item["next"]["what"].string {

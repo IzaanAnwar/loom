@@ -23,7 +23,7 @@ struct SettingsView: View {
             switch self {
             case .general: "gearshape"
             case .loom: "slider.horizontal.3"
-            case .github: "arrow.triangle.pull"
+            case .github: "arrow.triangle.branch"
             }
         }
     }
@@ -33,10 +33,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(Pane.allCases) { item in
                     Button { pane = item } label: {
-                        Label(item.title, systemImage: item.symbol)
-                            .font(.system(size: 13, weight: pane == item ? .medium : .regular))
-                            .foregroundStyle(Ink.label)
-                            .padding(.horizontal, 10)
+                        HStack(spacing: 8) {
+                            Image(systemName: item.symbol).font(.system(size: 15)).foregroundStyle(Ink.secondary).frame(width: 20)
+                            Text(item.title).font(.system(size: 13, weight: pane == item ? .medium : .regular)).foregroundStyle(Ink.label)
+                        }
+                            .padding(.horizontal, 8)
                             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                             .contentShape(Rectangle())
                     }
@@ -49,8 +50,8 @@ struct SettingsView: View {
             .padding(.top, 12)
             .frame(width: 188)
             .frame(maxHeight: .infinity)
-            .background(Ink.side)
-            .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1) }
+            .background(Ink.side.ignoresSafeArea())
+            .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1).ignoresSafeArea() }
             Group {
                 switch pane {
                 case .general: GeneralSettingsView()
