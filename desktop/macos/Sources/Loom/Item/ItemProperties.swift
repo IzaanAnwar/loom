@@ -108,11 +108,14 @@ struct Properties: View {
                         await model.editShared(card.id, ["repo": .optional($0)])
                     }
                 }
-            } else if let work = detail?.detail.work {
-                if let areas = work.areas, !areas.isEmpty {
+            } else {
+                // The board's card carries both, so the rows are there from the first frame; the detail only refreshes them.
+                let areas = detail?.detail.work.areas ?? item.labels
+                let repo = detail?.detail.work.repo ?? item.repo
+                if !areas.isEmpty {
                     row("Areas") { FlowLayout(spacing: 4) { ForEach(areas, id: \.self) { ToneChip($0) } } }
                 }
-                row("Repo") { Text(work.repo ?? "None").foregroundStyle(work.repo == nil ? Ink.tertiary : Ink.label) }
+                row("Repo") { Text(repo ?? "None").foregroundStyle(repo == nil ? Ink.tertiary : Ink.label) }
             }
         }
         .font(TextStyle.body)

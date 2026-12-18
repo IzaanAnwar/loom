@@ -60,7 +60,7 @@ struct AgentPage: View {
     @ViewBuilder
     private func content(_ session: AgentBoard.LiveSession) -> some View {
         let asks = model.snapshot.map(Need.all)?.filter { $0.from == session.name } ?? []
-        let items = model.agents.filter { $0.health?.session == session.name || $0.id == session.work?.id }.map(BoardItem.init)
+        let items = model.agentItems.filter { $0.health?.session == session.name || $0.id == session.work?.id }
         VStack(alignment: .leading, spacing: 0) {
             PageHeadline(title: session.line, lead: detail(session))
             if !asks.isEmpty {

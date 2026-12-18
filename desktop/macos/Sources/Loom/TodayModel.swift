@@ -168,8 +168,23 @@ final class TodayModel {
     var snapshot: TodaySnapshot?
     var error: String?
     var sharedError: String?
-    var shared: [SharedCard] = []
-    var agents: [AgentCard] = []
+    var shared: [SharedCard] = [] {
+        didSet {
+            sharedItems = shared.map(BoardItem.init)
+            nameRepos()
+        }
+    }
+    var agents: [AgentCard] = [] {
+        didSet {
+            agentItems = agents.map(BoardItem.init)
+            nameRepos()
+        }
+    }
+    /// The cards as Work draws them, made once per change of the cards, not on every read.
+    private(set) var sharedItems: [BoardItem] = []
+    private(set) var agentItems: [BoardItem] = []
+    /// Repos by the names Work shows.
+    private(set) var repoNames: [String: String] = [:]
     var liveSessions: [AgentBoard.LiveSession] = []
     var builders: AgentBoard.Builders?
     /// What the last action did, shown briefly at the bottom of the window.
@@ -241,6 +256,9 @@ final class TodayModel {
         case agent(String)
     }
 
+    private func nameRepos() {
+        repoNames = Self.shortNames(of: agents.compactMap(\.repo) + shared.compactMap(\.repo))
+    }
 
     /// Opens loom's database and follows it while the window is open. A failure is said and tried again, so a busy
     /// database never leaves the page behind for good.

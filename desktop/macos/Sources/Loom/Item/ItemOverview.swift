@@ -12,7 +12,7 @@ struct ItemOverview: View {
     @State private var draft = ""
 
     /// The description, without a first paragraph that only repeats the title shown above it.
-    private var body_: String {
+    private var descriptionText: String {
         let text = card?.body ?? detail?.detail.work.body ?? ""
         var paragraphs = text.components(separatedBy: "\n\n")
         let title = item.title.trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -63,11 +63,14 @@ struct ItemOverview: View {
                     .padding(8)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
-            } else if body_.trimmed.isEmpty {
+            } else if card == nil, detail == nil {
+                // An agent item's description comes with its detail; until then nothing claims it has none.
+                EmptyView()
+            } else if descriptionText.trimmed.isEmpty {
                 Text(card == nil ? "No description." : "No description yet. Add why it matters and when it’s done.")
                     .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
             } else {
-                MarkdownText(body_).font(TextStyle.body).foregroundStyle(Ink.label)
+                MarkdownText(descriptionText).font(TextStyle.body).foregroundStyle(Ink.label)
             }
         }
         .padding(.vertical, 14)

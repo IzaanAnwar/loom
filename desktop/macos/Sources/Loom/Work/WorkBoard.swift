@@ -58,7 +58,7 @@ private struct BoardColumn: View {
             .accessibilityAddTraits(.isHeader)
             ForEach(isOpen ? group.items : Array(group.items.prefix(Self.shown))) { item in
                 WorkCard(model: model, item: item)
-                    .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: item.id) }
+                    .plansDrop(model, on: group, before: item.id)
                     .transition(.opacity)
             }
             if !isOpen && group.items.count > Self.shown {
@@ -76,7 +76,7 @@ private struct BoardColumn: View {
         .padding(4)
         .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(isTargeted ? Ink.hover : .clear))
         .motion(Motion.hover, value: isTargeted)
-        .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: nil) } isTargeted: { isTargeted = group.lane != nil && $0 }
+        .plansDrop(model, on: group, before: nil) { isTargeted = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(group.title), \(group.items.count)")
     }
