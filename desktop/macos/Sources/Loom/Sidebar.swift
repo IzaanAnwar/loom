@@ -105,7 +105,7 @@ private struct AgentRow: View {
     var body: some View {
         Button { model.go(toAgent: session.id) } label: {
             HStack(spacing: 9) {
-                AgentMark(name: session.name, state: session.state).frame(width: 18)
+                AgentMark(name: session.name, state: session.state, minutes: session.minutes, turns: true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                     Text(session.line).font(TextStyle.detail).foregroundStyle(isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
@@ -133,13 +133,7 @@ private struct AgentRow: View {
         .transition(.opacity)
     }
 
-    private var state: String {
-        switch session.state {
-        case "waits": "waits on you"
-        case "working": "working"
-        default: "quiet for \(span(minutes: session.minutes))"
-        }
-    }
+    private var state: String { session.state.phrase(minutes: session.minutes) }
 }
 
 /// Who this is, and Settings.

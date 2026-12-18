@@ -90,7 +90,7 @@ struct ItemOverview: View {
                 }
                 ForEach(links) { link in
                     ListRow(action: { open(.agent(link.id)) }) {
-                        HealthDot(word: model.agents.first { $0.id == link.id }?.health?.state)
+                        HealthDot(model.agents.first { $0.id == link.id }?.health?.state ?? .gone)
                         Text(link.id).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                         Text(link.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         Text(StageTrack.name(link.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
@@ -98,7 +98,7 @@ struct ItemOverview: View {
                 }
                 ForEach(Array(others.enumerated()), id: \.offset) { _, part in
                     ListRow {
-                        HealthDot(.off)
+                        HealthDot(.gone)
                         Text(part.link.localID).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                         Text("On \(part.link.laptop)").foregroundStyle(Ink.secondary).frame(maxWidth: .infinity, alignment: .leading)
                         Text(StageTrack.name(part.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
@@ -142,8 +142,8 @@ struct ItemOverview: View {
                         HStack(spacing: 10) {
                             Text("#\(String(pr.number))").font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                             Text(pr.title ?? pr.repo).foregroundStyle(Ink.label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(prWords(pr)).font(TextStyle.callout)
-                                .foregroundStyle(pr.state != "merged" && pr.ci == "failure" ? Ink.bad : Ink.tertiary)
+                            Text(pr.status).font(TextStyle.callout)
+                                .foregroundStyle(pr.isFailing ? Ink.bad : Ink.tertiary)
                                 .lineLimit(1).fixedSize()
                         }
                         .font(TextStyle.body)
@@ -154,9 +154,9 @@ struct ItemOverview: View {
                     .buttonStyle(.plain)
                     .help("Open \(pr.url.absoluteString)")
                 }
-                ForEach(evidence) { item in
-                    fact(item.ok ? "checkmark" : "xmark", isFailure: !item.ok, item.kind.sentence)
-                        .help(item.body)
+                ForEach(EvidenceInfo.byKind(evidence), id: \.latest.id) { line in
+                    fact(line.latest.ok ? "checkmark" : "xmark", isFailure: !line.latest.ok, line.words)
+                        .help(line.latest.body)
                 }
                 if !children.isEmpty {
                     SectionLabel("Parts", count: children.count, top: 14)
@@ -181,17 +181,6 @@ struct ItemOverview: View {
             .padding(.horizontal, -10)
             .padding(.bottom, 4)
             .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1).padding(.horizontal, 10) }
-        }
-    }
-
-    /// A PR's state in a few quiet words; only a failure takes colour.
-    private func prWords(_ pr: PullRequestInfo) -> String {
-        if pr.state == "merged" { return "Merged" }
-        switch pr.ci {
-        case "failure": return "Checks failed"
-        case "success": return "Checks passed"
-        case "pending": return "Checks running"
-        default: return pr.state.sentence
         }
     }
 

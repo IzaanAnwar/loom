@@ -106,7 +106,7 @@ private struct Heartbeat: View {
     var body: some View {
         let age = at.date.map { Date().timeIntervalSince($0) } ?? .infinity
         Group {
-            if age < 120 { Spinner(size: 11, color: Ink.secondary) } else { HealthDot(.off) }
+            if age < 120 { Spinner(size: 11, color: Ink.secondary) } else { HealthDot(.gone) }
         }
         .frame(width: 12)
         .help(at.date.map { "Last heard \($0.formatted(.relative(presentation: .named)))" } ?? "Never heard")

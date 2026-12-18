@@ -23,12 +23,14 @@ nonisolated enum Place: String, Decodable, CaseIterable, Identifiable, Sendable 
 
 /// An item as Today and Work list it: its stage (from facts), its PR and that PR's CI, and who is on it.
 nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
-    nonisolated struct PullRequest: Decodable, Hashable, Sendable {
+    nonisolated struct PullRequest: PullRequestFacts, Decodable, Hashable, Sendable {
         let number: Int
         let title: String?
         let url: URL
-        let state: String
-        let ci: String
+        let state: PullRequestState
+        let checks: Checks
+
+        private enum CodingKeys: String, CodingKey { case number, title, url, state, checks = "ci" }
     }
 
     let id: String
@@ -47,6 +49,8 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
     let parentID: String?
     let areas: [String]?
     let accountable: String?
+    /// When its state last changed: for a finished item, when it finished.
+    let stateSince: String?
     /// When it reached its stage, and the fact that moved it there.
     let stageSince: String?
     let stageCause: StageCause?
@@ -66,6 +70,7 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
         case planRank = "plan_rank"
         case parentID = "parent_id"
         case accountable = "accountable_id"
+        case stateSince = "state_since"
         case stageSince = "stage_since"
         case stageCause = "stage_cause"
         case sharedID = "shared_id"
@@ -81,16 +86,43 @@ nonisolated struct StageCause: Decodable, Hashable, Sendable {
 /// A live session on an item: working, quiet for `minutes`, or waiting on the owner.
 nonisolated struct SessionHealth: Decodable, Hashable, Sendable {
     let session: String
-    let state: String
+    let state: SessionState
     let minutes: Int
 
-    /// "Fern working", "Moss quiet 38 min", "Ember waits on you".
-    var words: String {
-        switch state {
-        case "quiet": "\(session) quiet \(span(minutes: minutes))"
-        case "waits": "\(session) waits on you"
-        default: "\(session) working"
+    /// "Fern is working", "Moss is quiet for 38 min", "Ember waits on you".
+    var words: String { state.words(session, minutes: minutes) }
+}
+
+/// How a session is doing, as loom words it: at work, waiting on the owner, quiet, or gone. One set of words for it
+/// everywhere it shows.
+nonisolated enum SessionState: Decodable, Hashable, Sendable {
+    case working, waits, quiet, gone
+
+    init(_ word: String?) {
+        switch word {
+        case "working", "busy", "running", "live": self = .working
+        case "waits": self = .waits
+        case "quiet", "idle": self = .quiet
+        default: self = .gone
         }
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(try decoder.singleValueContainer().decode(String?.self))
+    }
+
+    /// "working", "waits on you", "quiet for 38 min".
+    func phrase(minutes: Int) -> String {
+        switch self {
+        case .working: "working"
+        case .waits: "waits on you"
+        case .quiet, .gone: "quiet for \(span(minutes: minutes))"
+        }
+    }
+
+    /// "Kaze is working", "Aki waits on you", "Moss is quiet for 38 min".
+    func words(_ name: String, minutes: Int) -> String {
+        self == .waits ? "\(name) waits on you" : "\(name) is \(phrase(minutes: minutes))"
     }
 }
 
@@ -105,8 +137,7 @@ nonisolated struct AgentBoard: Decodable, Sendable {
         }
         let id: String
         let name: String
-        /// working, quiet or waits.
-        let state: String
+        let state: SessionState
         let minutes: Int
         /// What it waits for or is on, in one line.
         let line: String

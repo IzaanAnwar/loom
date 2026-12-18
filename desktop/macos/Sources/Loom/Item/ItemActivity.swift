@@ -85,7 +85,7 @@ struct TimelineMark: View {
         default: ("circle.fill", Ink.secondary, Ink.fill)
         }
         Image(systemName: symbol)
-            .font(.system(size: symbol == "circle.fill" ? 4 : 8, weight: .bold))
+            .font(symbol == "circle.fill" ? Glyph.entryDot : Glyph.entry)
             .foregroundStyle(fg)
             .frame(width: 18, height: 18)
             .background(Circle().fill(bg))

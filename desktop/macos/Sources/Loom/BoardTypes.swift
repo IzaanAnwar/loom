@@ -251,15 +251,67 @@ nonisolated struct WorkRef: Decodable, Identifiable, Hashable, Sendable {
 }
 
 /// A PR as the item panel shows it: its state, CI and review.
-nonisolated struct PullRequestInfo: Decodable, Identifiable, Hashable, Sendable {
+nonisolated struct PullRequestInfo: PullRequestFacts, Decodable, Identifiable, Hashable, Sendable {
     let url: URL
     let repo: String
     let number: Int
     let title: String?
-    let state: String
+    let state: PullRequestState
     let review: String
-    let ci: String
+    let checks: Checks
     var id: URL { url }
+
+    private enum CodingKeys: String, CodingKey { case url, repo, number, title, state, review, checks = "ci" }
+}
+
+/// Where a pull request is.
+nonisolated enum PullRequestState: String, Decodable, Hashable, Sendable {
+    case open, merged, closed
+
+    init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self).lowercased()) ?? .open
+    }
+}
+
+/// Where a pull request's checks are; nothing when none ran.
+nonisolated enum Checks: Decodable, Hashable, Sendable {
+    case passed, failed, running, none
+
+    init(from decoder: Decoder) throws {
+        switch try decoder.singleValueContainer().decode(String?.self) {
+        case "success": self = .passed
+        case "failure": self = .failed
+        case "pending": self = .running
+        default: self = .none
+        }
+    }
+}
+
+/// What every pull request record says the same way, wherever it shows: the card's and the item's.
+nonisolated protocol PullRequestFacts {
+    var number: Int { get }
+    var state: PullRequestState { get }
+    var checks: Checks { get }
+}
+
+extension PullRequestFacts {
+    /// Open with failed checks: the one case that takes colour.
+    var isFailing: Bool { state == .open && checks == .failed }
+
+    /// "Merged", "Checks failed", "Checks running", "Open".
+    var status: String {
+        switch (state, checks) {
+        case (.merged, _): "Merged"
+        case (.closed, _): "Closed"
+        case (.open, .failed): "Checks failed"
+        case (.open, .passed): "Checks passed"
+        case (.open, .running): "Checks running"
+        case (.open, .none): "Open"
+        }
+    }
+
+    /// "#418 checks passed", "#415 merged".
+    var words: String { "#\(number) \(status.lowercased())" }
 }
 
 /// Evidence recorded for an item: a review, a QA check, a test run.
@@ -275,6 +327,37 @@ nonisolated struct EvidenceInfo: Decodable, Identifiable, Hashable, Sendable {
         case reference = "ref"
         case body = "body_md"
         case createdAt = "created_at"
+    }
+}
+
+extension EvidenceInfo {
+    /// One line for each kind of evidence, as the latest of that kind says it: a review given in two rounds is
+    /// "Review · 2 rounds", not two lines that look the same.
+    struct Line {
+        let latest: EvidenceInfo
+        let count: Int
+
+        var words: String {
+            var words = latest.kind.sentence
+            if count > 1 { words += " · \(count) rounds" }
+            if let reference = latest.reference, !reference.isEmpty { words += " · \(reference)" }
+            return words
+        }
+    }
+
+    static func byKind(_ evidence: [EvidenceInfo]) -> [Line] {
+        var order: [String] = []
+        var lines: [String: Line] = [:]
+        for item in evidence {
+            if let line = lines[item.kind] {
+                let newer = item.createdAt > line.latest.createdAt ? item : line.latest
+                lines[item.kind] = Line(latest: newer, count: line.count + 1)
+            } else {
+                order.append(item.kind)
+                lines[item.kind] = Line(latest: item, count: 1)
+            }
+        }
+        return order.compactMap { lines[$0] }
     }
 }
 

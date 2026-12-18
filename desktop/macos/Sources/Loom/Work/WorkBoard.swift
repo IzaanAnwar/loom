@@ -17,7 +17,9 @@ struct WorkBoard: View {
         let shown = groups.filter { !$0.items.isEmpty || $0.lane != nil || $0.place == .needsYou }
         let room = (width - 44 - Self.gap * CGFloat(max(shown.count - 1, 0))) / CGFloat(max(shown.count, 1))
         let column = min(max(Metrics.boardColumn.lowerBound, room), Metrics.boardColumn.upperBound)
-        ScrollView(room < Metrics.boardColumn.lowerBound ? [.horizontal, .vertical] : .vertical) {
+        // Both ways always: a board that only scrolled down would be as wide as its columns, so when the panel took
+        // room the page would push the sidebar out of the window instead of the columns scrolling.
+        ScrollView([.horizontal, .vertical]) {
             // A row of stacks, not a lazy grid: a lazy grid gives each cell the height it guessed, which cut titles
             // that had room for another line.
             HStack(alignment: .top, spacing: Self.gap) {
@@ -33,6 +35,7 @@ struct WorkBoard: View {
             .padding(.bottom, 40)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .pageScroll()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
@@ -76,13 +79,17 @@ private struct BoardColumn: View {
                     Text("Show \(group.items.count - Self.shown) More").foregroundStyle(Ink.secondary)
                     Spacer(minLength: 0)
                 }
+                // Gone in the click's frame: the cards that take its place never fade in under it.
+                .transition(.identity)
             }
             if group.items.isEmpty {
                 EmptyState.line(empty).padding(.horizontal, 6).padding(.top, 2)
             }
         }
-        .padding(4)
-        .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(isTargeted ? Ink.hover : .clear))
+        .padding(6)
+        // A lane under the cards, so white cards never sit straight on a white page.
+        .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(Ink.lane))
+        .overlay(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(isTargeted ? Ink.hover : .clear).allowsHitTesting(false))
         .motion(Motion.hover, value: isTargeted)
         .plansDrop(model, on: group.lane, before: nil) { isTargeted = $0 }
         .accessibilityElement(children: .contain)
@@ -90,9 +97,9 @@ private struct BoardColumn: View {
     }
 }
 
-/// A card: a thin edge in its status's colour, the short name, then who is on it, its repo, its PR with its checks,
-/// and how long it has been where it is. The same parts in the same places on every card, none taking room it
-/// doesn't use.
+/// A card: the short name, then who is on it, its repo, its PR with its checks, and how long it has been where it is;
+/// a thin edge only when it waits on you or its checks failed. The same parts in the same places on every card, and
+/// one tooltip for all of them.
 private struct WorkCard: View {
     let model: TodayModel
     let item: BoardItem
@@ -109,15 +116,13 @@ private struct WorkCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 6) {
-                    if let health = item.health { AgentMark(name: health.session, state: health.state, size: 16) }
+                    if let health = item.health { AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16) }
                     if let repo = item.repo {
-                        RepoMark(repo: repo)
-                        Text(model.repoNames[repo] ?? repo).foregroundStyle(Ink.tertiary).lineLimit(1).help(repo)
+                        Text(model.repoNames[repo] ?? repo).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
                     if item.ask != nil || item.pr != nil { ItemFact(item: item, showsAsk: showsAsk) }
                     Text(item.since.map(age) ?? "").foregroundStyle(Ink.tertiary).monospacedDigit()
-                        .help(item.since.map { "In this step since \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
                 }
                 .font(TextStyle.callout)
             }
@@ -127,11 +132,11 @@ private struct WorkCard: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
         .overlay(alignment: .leading) {
-            if let hue = item.place?.hue {
+            if let hue = item.exceptionHue {
                 Capsule().fill(hue).frame(width: 3).padding(.vertical, 9).padding(.leading, 3).allowsHitTesting(false)
             }
         }
-        .help(item.title)
+        .help(item.tooltip(finished: false))
         .draggable(item.id) { DragCard(title: item.short) }
         .contextMenu { ItemMenu(model: model, item: item) }
     }

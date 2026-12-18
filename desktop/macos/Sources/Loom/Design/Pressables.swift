@@ -15,6 +15,13 @@ enum PressKind {
     case link
     /// Draws nothing of its own and only sinks to `scale`: a round send button, an avatar.
     case plain(scale: CGFloat)
+
+    var isSelected: Bool {
+        switch self {
+        case .row(let selected, _), .card(let selected): selected
+        default: false
+        }
+    }
 }
 
 struct PressStyle: ButtonStyle {
@@ -47,6 +54,8 @@ private struct PressBody<Label: View>: View {
 
     var body: some View {
         styled
+            // A pick moves at once, as in Mail and Finder, whatever animation the change came in.
+            .transaction(value: kind.isSelected) { $0.animation = nil }
             .scaleEffect(isPressed && isEnabled && !reduceMotion ? pressedScale : 1)
             .animation(isPressed ? Motion.press : Motion.release, value: isPressed)
             .animation(isHovered ? Motion.hover : .easeOut(duration: 0.16), value: isHovered)

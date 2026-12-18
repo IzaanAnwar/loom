@@ -1,20 +1,5 @@
 import SwiftUI
 
-/// An item's head, the same in the panel, its own window and its full page: the short name, the full title under it
-/// when that says more, and where it is in five steps.
-struct ItemHeader: View {
-    let short: String
-    let title: String
-    let stage: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ItemTitle(short: short, title: title)
-            Steps(stage: stage).padding(.top, 2)
-        }
-    }
-}
-
 /// The short name in 17 pt, and the full title under it when it says more.
 struct ItemTitle: View {
     let short: String
@@ -54,10 +39,14 @@ struct TitleLine: View {
     }
 }
 
-/// Where the item is in five steps: started, in review, merged and on its way, then live. Done steps are grey, the
-/// current one the accent.
+/// Where the item is in five steps: planned, worked on, in review, on its way, shipped. Done steps are grey, the
+/// current one takes the item's status colour, and a shipped item is all green. Each step names itself on hover.
 struct Steps: View {
     let stage: String
+    /// The item's status colour; the accent when it has none.
+    var hue: Color = Ink.accent
+
+    static let names = ["Planned", "Being worked on", "In review", "On its way", "Shipped"]
 
     static func step(_ stage: String) -> Int {
         switch stage {
@@ -65,21 +54,26 @@ struct Steps: View {
         case "building": 1
         case "in_pr": 2
         case "merged", "on_qa", "qa_verified": 3
-        case "in_prod": 5
+        case "in_prod": 4
         default: 0
         }
     }
 
     var body: some View {
         let current = Self.step(stage)
+        let shipped = stage == "in_prod"
         HStack(spacing: 4) {
-            ForEach(0..<5, id: \.self) { index in
+            ForEach(0..<Self.names.count, id: \.self) { index in
                 Capsule()
-                    .fill(index < current ? Ink.tertiary : index == current ? Ink.accent : Ink.fill)
+                    .fill(shipped ? Ink.ok : index < current ? Ink.tertiary : index == current ? hue : Ink.fill)
                     .frame(height: 3)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .help(Self.names[index])
             }
         }
+        .padding(.vertical, -4)
         .accessibilityElement()
-        .accessibilityLabel("Stage: \(StageTrack.name(stage))")
+        .accessibilityLabel("Stage: \(Self.names[current])")
     }
 }

@@ -16,7 +16,7 @@ struct SendButton: View {
                     Spinner(size: 12, color: .white).transition(.opacity)
                 } else {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: (size * 0.46).rounded(), weight: .bold))
+                        .font(Glyph.send(size))
                         .foregroundStyle(isEnabled ? AnyShapeStyle(.white) : AnyShapeStyle(Ink.tertiary))
                         .transition(.opacity)
                 }

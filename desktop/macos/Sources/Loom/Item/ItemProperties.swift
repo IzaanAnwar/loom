@@ -53,14 +53,24 @@ struct Properties: View {
             }
             if let health = item.health {
                 row("Agent") {
-                    Text(health.state == "quiet" ? "\(health.session), quiet \(span(minutes: health.minutes))" : health.session)
+                    let session = model.liveSessions.first { $0.name == health.session }
+                    Button { session.map { model.showAgent($0.id) } } label: {
+                        HStack(spacing: 6) {
+                            AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16)
+                            Text(health.words)
+                        }
+                    }
+                    .buttonStyle(.quietLink)
+                    .disabled(session == nil)
+                    .help(session == nil ? health.words : "Open \(health.session)'s page")
                 }
             }
             if let pr = item.pr {
+                // The item's own record when it has one, so this line and Links and evidence never disagree.
+                let facts: any PullRequestFacts = detail?.detail.prs.first { $0.number == pr.number } ?? pr
                 row("Pull request") {
                     Link(destination: pr.url) {
-                        let failed = pr.ci == "failure" && pr.state == "open"
-                        Text("#\(String(pr.number)), \(Text(failed ? "checks failed" : pr.state).foregroundStyle(failed ? Ink.bad : Ink.label))")
+                        Text("#\(String(pr.number)), \(Text(facts.status.lowercased()).foregroundStyle(facts.isFailing ? Ink.bad : Ink.label))")
                     }
                     .foregroundStyle(Ink.label)
                     .help("Open \(pr.url.absoluteString)")

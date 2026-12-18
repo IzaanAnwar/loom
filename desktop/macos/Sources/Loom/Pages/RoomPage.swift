@@ -268,7 +268,7 @@ private struct RoomList: View {
                         let parts = address.components(separatedBy: "/")
                         RoomRow(title: parts.dropFirst().joined(separator: "/"), detail: model.person(parts[0]),
                                 isOn: target == .teammateSession(address)) {
-                            HealthDot(word: session.status)
+                            HealthDot(SessionState(session.status))
                         } action: { pick(.teammateSession(address)) }
                         .id(RoomTarget.teammateSession(address))
                     }

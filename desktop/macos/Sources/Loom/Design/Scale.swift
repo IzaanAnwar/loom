@@ -55,6 +55,14 @@ nonisolated enum Glyph {
     static let notice = Font.system(size: 15, weight: .semibold)
     /// An empty page's picture.
     static let empty = Font.system(size: 26, weight: .light)
+    /// A timeline entry's mark inside its 18 pt disc; a plain entry is a small dot.
+    static let entry = Font.system(size: 8, weight: .bold)
+    static let entryDot = Font.system(size: 4, weight: .bold)
+
+    /// An avatar's letters: half the avatar.
+    static func avatar(_ size: CGFloat) -> Font { .system(size: size * 0.5, weight: .semibold) }
+    /// The send arrow, a little under half its button.
+    static func send(_ size: CGFloat) -> Font { .system(size: (size * 0.46).rounded(), weight: .bold) }
 }
 
 /// Corner radii, continuous: chips, icon buttons, rows and buttons, cards, open groups, floating sheets.
@@ -84,6 +92,8 @@ nonisolated struct Elevation: Equatable {
     static let lifted = Elevation(opacity: 0.12, radius: 12, y: 4)
     /// What floats over the window: search, a note, a panel over the page.
     static let floating = Elevation(opacity: 0.18, radius: 22, y: 10)
+    /// Search over the whole window: it stands well off the page, so the page behind needs no dimming.
+    static let spotlight = Elevation(opacity: 0.22, radius: 32, y: 24)
 }
 
 extension View {
@@ -106,6 +116,9 @@ nonisolated enum Metrics {
     static let narrowestPage: CGFloat = 420
     /// A reading page's column, and the Work list's.
     static let column: CGFloat = 760
+    /// The column beside a page's own at wide sizes, and the gap before it.
+    static let sideColumn: CGFloat = 340
+    static let sideGap: CGFloat = 40
     static let wideColumn: CGFloat = 1080
     /// A board column: wide enough for two lines of a name, never so wide its cards turn into bands.
     static let boardColumn: ClosedRange<CGFloat> = 240...360

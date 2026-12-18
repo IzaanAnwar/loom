@@ -53,6 +53,8 @@ struct BoardItem: Identifiable, Hashable {
     let health: SessionHealth?
     /// When it reached its stage (agent items).
     let stageSince: Date?
+    /// When it finished, for a finished agent item.
+    let finishedAt: Date?
     /// The shared item an agent item carries out.
     let sharedID: String?
 
@@ -87,6 +89,7 @@ struct BoardItem: Identifiable, Hashable {
         askName = nil
         health = card.health
         stageSince = nil
+        finishedAt = nil
         sharedID = nil
     }
 
@@ -112,6 +115,7 @@ struct BoardItem: Identifiable, Hashable {
         askName = card.askName
         health = card.health
         stageSince = card.stageSince?.loomDate
+        finishedAt = isDone ? card.stateSince?.loomDate : nil
         sharedID = card.sharedID
     }
 }
@@ -134,8 +138,9 @@ final class Shell {
     var fullScreen = false
     /// The sidebar row just clicked, lit at once while its page is built on the next pass.
     var heading: String?
-    /// How Work groups its items, and whether as a list or as columns.
-    var grouping: Grouping = .status {
+    /// How Work groups its items, and whether as a list or as columns. It opens on what changed since he looked:
+    /// agents move the work, so what he needs is what needs him, what moved and what is stuck.
+    var grouping: Grouping = .changes {
         didSet { UserDefaults.standard.set(grouping.rawValue, forKey: SettingKey.workGrouping) }
     }
     var layout: WorkLayout = .list {
@@ -147,7 +152,7 @@ final class Shell {
     /// nothing changes group under his eyes, and moves on when he leaves.
     private(set) var lookedAt = UserDefaults.standard.object(forKey: SettingKey.workLookedAt) as? Date ?? .distantPast
 
-    /// Work was looked at until now.
+    /// Work was looked at until now: on leaving it, on Mark All Seen, and on quitting.
     func leftWork() {
         lookedAt = .now
         UserDefaults.standard.set(lookedAt, forKey: SettingKey.workLookedAt)
@@ -165,7 +170,7 @@ final class Shell {
     init() {
         let defaults = UserDefaults.standard
         spaceKey = defaults.string(forKey: SettingKey.lastSpace)
-        grouping = defaults.choice(SettingKey.workGrouping, default: Grouping.status)
+        grouping = defaults.choice(SettingKey.workGrouping, default: Grouping.changes)
         layout = defaults.choice(SettingKey.workLayout, default: WorkLayout.list)
     }
 

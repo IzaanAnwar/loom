@@ -20,7 +20,7 @@ struct WorkList: View {
                             if isOpen(group) {
                                 ForEach(group.items) { item in
                                     // Rows leave quickly, so the group below never slides under them while they fade.
-                                    ItemLine(model: model, item: item, selected: model.selection == item.selection, showsAsk: group.place != .needsYou)
+                                    ItemLine(model: model, item: item, selected: model.selection == item.selection, finished: item.isDone, showsAsk: group.place != .needsYou)
                                         .draggable(item.id) { DragCard(title: item.short) }
                                         .plansDrop(model, on: group.lane, before: item.id)
                                         .id(item.selection)

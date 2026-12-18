@@ -50,6 +50,8 @@ struct AgentPage: View {
                     }
                     .background(Ink.window)
                 }
+            } else if let stopped = data.value?["session"], stopped["name"].string != nil {
+                ScrollView { stoppedContent(stopped).pageColumn() }.pageScroll()
             } else {
                 EmptyState(symbol: "person", title: "This agent has stopped",
                            detail: "It is no longer running and nothing of it waits on you.") {
@@ -68,13 +70,16 @@ struct AgentPage: View {
         let asks = model.snapshot.map(Need.all)?.filter { $0.from == session.name } ?? []
         let items = model.agentItems.filter { $0.health?.session == session.name || $0.id == session.work?.id }
         VStack(alignment: .leading, spacing: 0) {
-            PageHeadline(title: session.line, lead: detail(session))
+            AgentHeadline(name: session.name, state: session.state, minutes: session.minutes,
+                          words: session.state.words(session.name, minutes: session.minutes))
+            SectionLabel("Now", top: 0)
+            Text(detail(session)).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
             if !asks.isEmpty {
                 SectionLabel("Waits on you", top: 0)
                 NeedList(model: model, needs: asks)
             }
             if !items.isEmpty {
-                ItemSection(model: model, title: "Its work", items: items, none: "")
+                ItemSection(model: model, title: "Its work", items: items, none: "", showsAgent: false)
             }
             if !messages.isEmpty {
                 SectionLabel("Messages")
@@ -83,13 +88,24 @@ struct AgentPage: View {
         }
     }
 
-    private func state(_ session: AgentBoard.LiveSession) -> String {
-        switch session.state {
-        case "waits": "Waits on you"
-        case "working": "Working"
-        default: "Quiet for \(span(minutes: session.minutes))"
+    /// A stopped agent from its own record: who it was, when it was last heard, and what it last said.
+    @ViewBuilder
+    private func stoppedContent(_ record: JSON) -> some View {
+        let name = record["name"].text
+        let said = (data.value?["messages"].array ?? []).filter { $0["from_name"].string == name || $0["from_session"].string == id }
+        VStack(alignment: .leading, spacing: 0) {
+            let ended = record["ended_at"].date ?? record["last_seen_at"].date
+            let why = record["end_reason"].string.map { " (\($0.words))" } ?? ""
+            AgentHeadline(name: name, state: .gone, minutes: 0,
+                          words: ended.map { "\(name) stopped \($0.formatted(.relative(presentation: .named)))\(why)." } ?? "\(name) has stopped.")
+            if let last = said.last {
+                SectionLabel("Its last message", top: 0)
+                RoomBubble(post: RoomPost(last), me: model.me)
+            }
         }
     }
+
+    private func state(_ session: AgentBoard.LiveSession) -> String { session.state.phrase(minutes: session.minutes).sentence }
 
     /// Only what this agent said and what was said to it; the room's broadcasts stay in Room.
     private func isBetween(_ message: JSON, _ session: AgentBoard.LiveSession) -> Bool {
@@ -106,6 +122,25 @@ struct AgentPage: View {
         }
         if session.askID != nil { return "It waits on your answer." }
         if session.work == nil { return "It hasn’t told loom which item it is on." }
-        return session.state == "working" ? "Working on it now." : "It has been quiet for \(span(minutes: session.minutes))."
+        return session.state == .working ? "Working on it now." : "It has been quiet for \(span(minutes: session.minutes))."
+    }
+}
+
+/// An agent's name over its page with its avatar, and how it is doing in words.
+private struct AgentHeadline: View {
+    let name: String
+    let state: SessionState
+    let minutes: Int
+    let words: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            AgentMark(name: name, state: state, minutes: minutes, size: 32, turns: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).displayStyle().foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
+                Text(words).foregroundStyle(Ink.secondary)
+            }
+        }
+        .padding(.bottom, 22)
     }
 }

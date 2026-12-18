@@ -1,8 +1,9 @@
 import Foundation
 
 /// `NSCache`, which Foundation documents as safe to use from any thread at once, as a type the compiler accepts as
-/// shared: this is the one place that vouches for it. A limit of 0 is no limit.
-nonisolated final class SharedCache<Key: AnyObject, Value: AnyObject>: @unchecked Sendable {
+/// shared: this is the one place that vouches for it, and only for keys and values that are themselves safe to share.
+/// A limit of 0 is no limit.
+nonisolated final class SharedCache<Key: AnyObject & Sendable, Value: AnyObject & Sendable>: @unchecked Sendable {
     private let cache = NSCache<Key, Value>()
 
     init(countLimit: Int = 0, totalCostLimit: Int = 0) {

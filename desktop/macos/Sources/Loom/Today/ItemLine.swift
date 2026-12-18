@@ -8,6 +8,8 @@ struct ItemSection: View {
     let items: [BoardItem]
     let none: String
     var finished = false
+    /// False on an agent's own page, where every line is its own.
+    var showsAgent = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -16,7 +18,8 @@ struct ItemSection: View {
                 Text(none).foregroundStyle(Ink.tertiary).padding(.horizontal, 12).padding(.vertical, 10)
             }
             ForEach(items) { item in
-                ItemLine(model: model, item: item, selected: model.selection == item.selection, finished: finished).transition(.opacity)
+                ItemLine(model: model, item: item, selected: model.selection == item.selection, finished: finished, showsAgent: showsAgent)
+                    .transition(.opacity)
             }
         }
         .motion(Motion.fold, value: items.map(\.id))
@@ -32,10 +35,11 @@ struct ItemLine: View {
     var finished = false
     /// False in a group already named for what it waits on.
     var showsAsk = true
+    var showsAgent = true
 
     var body: some View {
         Button { model.click(item.selection) } label: {
-            WorkRow(model: model, item: item, finished: finished, showsAsk: showsAsk)
+            WorkRow(model: model, item: item, finished: finished, showsAsk: showsAsk, showsAgent: showsAgent)
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .contentShape(Rectangle())

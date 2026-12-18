@@ -34,7 +34,7 @@ struct ItemDetail: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         TitleLine(model: model, item: item)
-                        Steps(stage: item.stage).padding(.top, 2)
+                        Steps(stage: item.stage, hue: item.place?.hue ?? Ink.accent).padding(.top, 2)
                         Properties(model: model, item: item, card: shared, detail: detail, since: since, cause: detail?.movedBy)
                         Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
                         switch tab {
@@ -162,7 +162,7 @@ extension BoardItem {
         self.init(AgentCard(
             id: work.id, title: work.title, short: detail.short, stage: work.stage, place: nil, pr: nil, on: nil, state: nil,
             horizon: work.horizon, planRank: nil, repo: work.repo, parentID: work.parentID, areas: work.areas, accountable: nil,
-            stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, askID: nil, askName: nil, health: nil,
+            stateSince: nil, stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, askID: nil, askName: nil, health: nil,
             sharedID: detail.sharedID
         ))
     }

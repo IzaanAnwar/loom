@@ -10,15 +10,17 @@ struct SearchPalette: View {
     var body: some View {
         ZStack(alignment: .top) {
             if model.search {
-                Color.black.opacity(0.22)
+                // Barely there: it only takes the click that closes search; the card's shadow sets it apart.
+                Color.black.opacity(0.04)
                     .ignoresSafeArea()
                     .onTapGesture { close() }
-                    .transition(.opacity.animation(.easeOut(duration: 0.15)))
+                    .transition(.opacity)
                     .accessibilityHidden(true)
                 PaletteCard(model: model, close: close)
                     .padding(.top, 110)
-                    // Opaque from its first frame; it only grows into place, and leaves quicker than it came.
-                    .transition(.asymmetric(insertion: .reducible(.scale(scale: 0.975, anchor: .top)),
+                    // Opaque from its first frame; it only grows into place, or under Reduce Motion is simply there, and
+                    // leaves quicker than it came.
+                    .transition(.asymmetric(insertion: Motion.reduced ? .identity : .scale(scale: 0.975, anchor: .top),
                                             removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
         }
@@ -100,7 +102,7 @@ private struct PaletteCard: View {
         }
         .font(TextStyle.body)
         .frame(width: Metrics.palette)
-        .background(shape.fill(Ink.card).elevation(.floating))
+        .background(shape.fill(Ink.card).elevation(.spotlight))
         .overlay(shape.strokeBorder(Ink.line))
         .clipShape(shape)
         .onChange(of: model.query) { highlighted = 0 }

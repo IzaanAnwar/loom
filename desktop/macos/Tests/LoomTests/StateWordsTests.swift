@@ -1,0 +1,38 @@
+import Foundation
+import Testing
+@testable import Loom
+
+/// A session, a pull request and an item's evidence each say their state one way, wherever they show.
+@Suite struct StateWordsTests {
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        try JSONDecoder().decode(T.self, from: Data(json.utf8))
+    }
+
+    @Test func aSessionReadsTheWordsLoomUses() throws {
+        #expect(try decode([SessionState].self, #"["working", "busy", "waits", "idle", "quiet", "ended", null]"#)
+            == [.working, .working, .waits, .quiet, .quiet, .gone, .gone])
+        #expect(SessionState.waits.words("Aki", minutes: 3) == "Aki waits on you")
+        #expect(SessionState.quiet.words("Moss", minutes: 38) == "Moss is quiet for 38 min")
+        #expect(SessionState.working.phrase(minutes: 0) == "working")
+    }
+
+    @Test func aPullRequestSaysWhereItIsAndOnlyAnOpenFailureIsFailing() throws {
+        let json = #"[{"number": 1, "url": "https://x/1", "state": "merged", "ci": "failure"},"#
+            + #"{"number": 2, "url": "https://x/2", "state": "open", "ci": "failure"},"#
+            + #"{"number": 3, "url": "https://x/3", "state": "OPEN", "ci": "success"},"#
+            + #"{"number": 4, "url": "https://x/4", "state": "open", "ci": null}]"#
+        let prs = try decode([AgentCard.PullRequest].self, json)
+        #expect(prs.map(\.status) == ["Merged", "Checks failed", "Checks passed", "Open"])
+        #expect(prs.map(\.isFailing) == [false, true, false, false])
+        #expect(prs[0].words == "#1 merged")
+    }
+
+    @Test func evidenceIsOneLinePerKindAtItsLatest() throws {
+        let json = #"[{"id": "e1", "kind": "review", "ok": false, "body_md": "", "created_at": "2026-12-01T10:00:00Z"},"#
+            + #"{"id": "e2", "kind": "qa_check", "ok": true, "body_md": "", "created_at": "2026-12-01T11:00:00Z"},"#
+            + #"{"id": "e3", "kind": "review", "ok": true, "body_md": "", "created_at": "2026-12-02T09:00:00Z"}]"#
+        let lines = EvidenceInfo.byKind(try decode([EvidenceInfo].self, json))
+        #expect(lines.map(\.words) == ["Review · 2 rounds", "QA check"])
+        #expect(lines.map(\.latest.id) == ["e3", "e2"])
+    }
+}

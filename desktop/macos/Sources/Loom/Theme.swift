@@ -12,6 +12,7 @@ enum SettingKey {
     static let sidebarWidth = "sidebarWidth"
     static let panelWidth = "panelWidth"
     static let workLookedAt = "workLookedAt"
+    static let avatarColors = "avatarColors"
 }
 
 extension UserDefaults {

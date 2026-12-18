@@ -87,8 +87,11 @@ struct Rising: ViewModifier {
     let progress: Double
     @Environment(\.accessibilityReduceMotion) private var reduce
 
+    // Drawn moved, never laid out moved: a scroll view under it keeps its offset at the top, so the bar's line under
+    // it does not show for a page that has not scrolled.
     func body(content: Content) -> some View {
-        content.offset(y: reduce ? 0 : 5 * (1 - progress))
+        let rise = reduce ? 0 : 5 * (1 - progress)
+        return content.visualEffect { effect, _ in effect.offset(y: rise) }
     }
 }
 

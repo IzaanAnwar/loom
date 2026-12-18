@@ -27,6 +27,8 @@ nonisolated enum Ink {
     static let side = Color(light: 0xF3F3F4, dark: 0x202022)
     /// Raised surfaces: an open ask, a card, the palette.
     static let card = Color(light: 0xFFFFFF, dark: 0x29292C)
+    /// A board column's lane under its cards.
+    static let lane = Color(light: 0xF5F5F7, dark: 0x1D1D1F)
     /// Quiet fills: a secondary button, a code block, a segmented track.
     static let fill = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.05, darkAlpha: 0.065)
     /// Under the pointer: a third of the picked fill, so a hovered row never reads as a second pick.
@@ -59,6 +61,7 @@ nonisolated enum Ink {
     static let merged = Color(light: 0x7A50C7, dark: 0xB397EE)
     static let mergedFill = Color(light: 0x7A50C7, dark: 0xB397EE, lightAlpha: 0.1, darkAlpha: 0.14)
 
-    /// Being worked on.
-    static let working = Color(light: 0xB97F1C, dark: 0xD99A22)
+    /// Being worked on: a blue-green at least 40° of hue from the ask's orange, the ready green and the review purple,
+    /// so no two states read as one colour in either look.
+    static let working = Color(light: 0x1C7A99, dark: 0x5EC2E0)
 }

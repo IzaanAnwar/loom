@@ -14,13 +14,19 @@ struct WorkspaceView: View {
 
     private var shell: Shell { model.shell }
     private var panelShown: Bool { model.selection != nil || model.shownPlan != nil }
-    /// In a narrow window the panel floats over the page's right edge instead of taking room from it.
-    private func panelFloats(in width: CGFloat) -> Bool { width - (shell.sidebarShown ? sidebarWidth : 0) - panelWidth < Metrics.narrowestPage }
+    /// Below this window width an open panel takes the sidebar's room, so the page keeps enough to read.
+    private static let roomForAll: CGFloat = 1100
+    /// The sidebar shows unless the panel needs its room in a narrow window; hiding it so is not saved.
+    private func sidebarHere(in width: CGFloat) -> Bool { shell.sidebarShown && !(panelShown && width < Self.roomForAll) }
+    /// In a window too narrow even without the sidebar, the panel floats over the page's right edge.
+    private func panelFloats(in width: CGFloat) -> Bool {
+        width - (sidebarHere(in: width) ? sidebarWidth : 0) - panelWidth < Metrics.narrowestPage
+    }
 
     var body: some View {
         // The window's own width, whatever the columns would like: it decides whether the panel floats.
         GeometryReader { window in
-            columns(floating: panelFloats(in: window.size.width))
+            columns(sidebar: sidebarHere(in: window.size.width), floating: panelFloats(in: window.size.width))
                 .frame(width: window.size.width, height: window.size.height)
         }
         .background(Ink.window)
@@ -48,9 +54,9 @@ struct WorkspaceView: View {
         .onChange(of: model.settingsRequests) { openSettings() }
     }
 
-    private func columns(floating: Bool) -> some View {
+    private func columns(sidebar: Bool, floating: Bool) -> some View {
         HStack(spacing: 0) {
-            if shell.sidebarShown {
+            if sidebar {
                 SidebarView(model: model)
                     .frame(width: sidebarWidth)
                     .overlay(alignment: .trailing) {
@@ -61,15 +67,18 @@ struct WorkspaceView: View {
             }
             page
                 .frame(minWidth: Metrics.narrowestPage, maxWidth: .infinity, maxHeight: .infinity)
-                .environment(\.barLead, BarLead(showsSidebarButton: !shell.sidebarShown,
+                .environment(\.barLead, BarLead(showsSidebarButton: !sidebar,
                                                 trafficLights: shell.fullScreen ? 0 : 66,
-                                                toggleSidebar: { model.toggleSidebar() }))
+                                                toggleSidebar: {
+                                                    // Hidden only for the panel's sake: showing it again closes the panel.
+                                                    if shell.sidebarShown && !sidebar { model.select(nil) } else { model.toggleSidebar() }
+                                                }))
             if panelShown && !floating { panel }
         }
         .overlay(alignment: .trailing) {
             if panelShown && floating { panel.compositingGroup().elevation(.floating) }
         }
-        .motion(Motion.sidebar, value: shell.sidebarShown)
+        .motion(sidebar ? Motion.sidebar : Motion.exit, value: sidebar)
     }
 
     private var panel: some View {
@@ -79,7 +88,8 @@ struct WorkspaceView: View {
                 Rectangle().fill(Ink.line).frame(width: 1)
                     .overlay { ResizeHandle(width: $panelWidth, range: Metrics.panelRange, growsRight: false) }
             }
-            .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(Motion.leave)))
+            // It leaves as one piece, sliding off quicker than it came; under Reduce Motion it is gone in the click's frame.
+            .transition(.asymmetric(insertion: .identity, removal: Motion.reduced ? .identity : .move(edge: .trailing).animation(Motion.exit)))
     }
 
     /// The page showing. The old one is gone at once; the new one's content rises under a bar that stays put

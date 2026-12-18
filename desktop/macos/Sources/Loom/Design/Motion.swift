@@ -16,6 +16,8 @@ enum Motion {
     /// The item panel and the sidebar sliding in and out.
     static let panel = Animation.spring(duration: 0.3, bounce: 0)
     static let sidebar = Animation.spring(duration: 0.28, bounce: 0)
+    /// A side column leaving, the sidebar or the item panel: quicker than it came.
+    static let exit = Animation.spring(duration: 0.22, bounce: 0)
     /// A new page, tab or filter result rising into place.
     static let page = Animation.spring(duration: 0.2, bounce: 0)
     /// The List and Board thumb.

@@ -67,7 +67,7 @@ struct NeedList: View {
     }
 }
 
-/// One ask: a dot, its short name, who asked and how long ago. Open, it is a raised card with everything to answer
+/// One ask: who asked, as their avatar, its short name and how long ago. Open, it is a raised card with everything to answer
 /// it; the card grows and its contents are revealed as it does.
 private struct NeedRow: View {
     let model: TodayModel
@@ -86,9 +86,9 @@ private struct NeedRow: View {
                 withMotion(Motion.fold) { model.openNeed = isOpen ? nil : need.id }
             } label: {
                 HStack(spacing: 11) {
-                    Circle().fill(Ink.ask).frame(width: 7, height: 7).padding(.horizontal, 4.5)
+                    Avatar(name: need.from ?? "loom", size: 18)
                     Text(need.short).fontWeight(.medium).foregroundStyle(Ink.label).fadesOut()
-                    Text([need.from, need.at.map(age)].compactMap { $0 }.joined(separator: ", "))
+                    Text(need.at.map(age) ?? "")
                         .font(TextStyle.callout).foregroundStyle(Ink.tertiary).fixedSize()
                     Image(systemName: "chevron.right")
                         .font(Glyph.disclosure)
@@ -108,7 +108,7 @@ private struct NeedRow: View {
             // the card closes round it; it leaves the hierarchy once the card has closed.
             if isOpen || isClosing {
                 content
-                    .padding(.leading, 35)
+                    .padding(.leading, 41)
                     .padding(.trailing, 14)
                     .padding(.top, 2)
                     .padding(.bottom, 14)

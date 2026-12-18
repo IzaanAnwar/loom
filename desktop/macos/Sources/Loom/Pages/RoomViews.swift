@@ -226,7 +226,7 @@ struct RoomSessionChat: View {
             MessageList(lines: lines) {
                 if let work = view["lane"]["now"]["work"]["id"].string {
                     ItemContext(model: model, work: work, title: view["lane"]["now"]["work"]["title"].string, caption: "\(name) is on \(work)") {
-                        HealthDot(word: view["lane"]["status"].string)
+                        HealthDot(SessionState(view["lane"]["status"].string))
                     }
                     .padding(.bottom, 8)
                 }
@@ -270,7 +270,7 @@ struct RoomSessions: View {
                         ForEach(members, id: \.sessionId) { member in
                             Button { open(member.sessionId) } label: {
                                 HStack(spacing: 12) {
-                                    HealthDot(word: member.status).frame(width: 18)
+                                    HealthDot(SessionState(member.status)).frame(width: 18)
                                     Text(PlainWords.session(member.handle)).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                                     Text(work(member) ?? "No item").foregroundStyle(Ink.secondary).fadesOut()
                                     if member.unread > 0 {

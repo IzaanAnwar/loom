@@ -19,6 +19,7 @@ struct WorkView: View {
             model.showAgents(grouping == .finished ? .done : .active)
         }
         .onDisappear { shell.leftWork() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in shell.leftWork() }
     }
 
     @ViewBuilder
@@ -26,7 +27,7 @@ struct WorkView: View {
         ZStack {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
-            } else if shell.layout == .board {
+            } else if shell.layout == .board && shell.grouping != .changes {
                 WorkBoard(model: model, groups: groups.filter { ![Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged].contains($0.id) })
                     .transition(.pageEnter)
             } else {
@@ -43,7 +44,14 @@ struct WorkView: View {
         case .shared:
             if case .failing = model.hub { return "Hub not reachable, showing the last copy" }
             return "\(count) shared"
-        default: return "\(count) open"
+        case .status:
+            // What the page shows: the started groups, then the planned ones the board leaves out.
+            let planned = groups.first { $0.id == WorkGroup.notStarted }?.items.count ?? 0
+            return "\(count - planned) in flight · \(planned) planned"
+        case .changes:
+            let moved = groups.first { $0.id == "moved" }?.items.count ?? 0
+            return "\(moved) moved since you looked"
+        case .plan: return "\(count) open"
         }
     }
 }
@@ -55,8 +63,15 @@ private struct WorkTools: View {
     var body: some View {
         @Bindable var shell = model.shell
         HStack(spacing: 8) {
-            Segments(selection: $shell.layout, options: WorkLayout.allCases.map { ($0, $0.title) })
-                .help("List or board (⇧⌘L)")
+            // Since You Looked is a list to work down, so it has no board.
+            if shell.grouping == .changes {
+                Button("Mark All Seen") { shell.leftWork() }
+                    .buttonStyle(.secondary)
+                    .help("Everything moved so far counts as seen")
+            } else {
+                Segments(selection: $shell.layout, options: WorkLayout.allCases.map { ($0, $0.title) })
+                    .help("List or board (⇧⌘L)")
+            }
             GroupMenu(model: model)
             if shell.grouping == .shared {
                 Button("New Item", systemImage: "plus") { model.create = true }
@@ -123,7 +138,11 @@ extension TodayModel {
                 WorkGroup(id: lane.rawValue, title: lane.title, items: self.items(in: lane).filter { !$0.isDone || shell.grouping == .shared }, lane: lane)
             }
         case .finished:
-            return [WorkGroup(id: "finished", title: "Finished", items: items)]
+            // Only what finished, each once, newest first: while the finished list loads, the open one never shows here.
+            var seen = Set<String>()
+            let done = items.filter { $0.isDone && seen.insert($0.id).inserted }
+                .sorted { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
+            return [WorkGroup(id: "finished", title: "Finished", items: done)]
         }
     }
 }
