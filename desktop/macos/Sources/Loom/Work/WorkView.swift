@@ -101,12 +101,17 @@ extension TodayModel {
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
         case .changes:
             // What he looks for when he comes back: what needs him, what moved, what is stuck; the rest out of the way.
-            let open = items.filter { !$0.isDone }
             let newest: (BoardItem, BoardItem) -> Bool = { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
-            let needs = open.filter { $0.place == .needsYou }
-            let moved = open.filter { $0.place != .needsYou && ($0.since ?? .distantPast) > shell.lookedAt }
-            let stuck = open.filter { $0.place == .notMoving && ($0.since ?? .distantPast) <= shell.lookedAt }
-            let rest = open.filter { item in ![needs, moved, stuck].contains { $0.contains { $0.id == item.id } } }
+            var needs: [BoardItem] = [], moved: [BoardItem] = [], stuck: [BoardItem] = [], rest: [BoardItem] = []
+            for item in items where !item.isDone {
+                let movedSince = (item.since ?? .distantPast) > shell.lookedAt
+                switch item.place {
+                case .needsYou?: needs.append(item)
+                case _ where movedSince: moved.append(item)
+                case .notMoving?: stuck.append(item)
+                default: rest.append(item)
+                }
+            }
             return [
                 WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: needs.sorted(by: newest), place: .needsYou, folds: true),
                 WorkGroup(id: "moved", title: "Moved since you looked", items: moved.sorted(by: newest), folds: true),

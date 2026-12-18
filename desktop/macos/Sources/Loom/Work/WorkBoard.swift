@@ -62,10 +62,12 @@ private struct BoardColumn: View {
             }
             .frame(height: 34)
             .padding(.horizontal, 4)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(group.title), \(group.items.count) items")
             .accessibilityAddTraits(.isHeader)
             ForEach(isOpen ? group.items : Array(group.items.prefix(Self.shown))) { item in
-                WorkCard(model: model, item: item, showsAsk: group.place != .needsYou)
-                    .plansDrop(model, on: group, before: item.id)
+                WorkCard(model: model, item: item, showsAsk: group.place != .needsYou, selected: model.selection == item.selection)
+                    .plansDrop(model, on: group.lane, before: item.id)
                     .transition(.opacity)
             }
             if !isOpen && group.items.count > Self.shown {
@@ -82,7 +84,7 @@ private struct BoardColumn: View {
         .padding(4)
         .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(isTargeted ? Ink.hover : .clear))
         .motion(Motion.hover, value: isTargeted)
-        .plansDrop(model, on: group, before: nil) { isTargeted = $0 }
+        .plansDrop(model, on: group.lane, before: nil) { isTargeted = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(group.title), \(group.items.count)")
     }
@@ -95,10 +97,11 @@ private struct WorkCard: View {
     let model: TodayModel
     let item: BoardItem
     /// False in the column named for what it waits on.
-    var showsAsk = true
+    let showsAsk: Bool
+    let selected: Bool
 
     var body: some View {
-        Button(action: open) {
+        Button { model.click(item.selection) } label: {
             VStack(alignment: .leading, spacing: 8) {
                 Text(item.short)
                     .foregroundStyle(Ink.label)
@@ -119,7 +122,10 @@ private struct WorkCard: View {
                 .font(TextStyle.callout)
             }
         }
-        .buttonStyle(.card(selected: model.selection == item.selection))
+        .buttonStyle(.card(selected: selected))
+        .accessibilityLabel(item.spoken)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
         .overlay(alignment: .leading) {
             if let hue = item.place?.hue {
                 Capsule().fill(hue).frame(width: 3).padding(.vertical, 9).padding(.leading, 3).allowsHitTesting(false)
@@ -128,16 +134,5 @@ private struct WorkCard: View {
         .help(item.title)
         .draggable(item.id) { DragCard(title: item.short) }
         .contextMenu { ItemMenu(model: model, item: item) }
-    }
-
-    /// A click opens the item beside the board, or closes it when it is open; the second click of a double-click
-    /// opens it in its own window instead, so only one of the two shows.
-    private func open() {
-        if NSApp.currentEvent?.clickCount == 2 {
-            model.select(nil)
-            model.openWindow(item.selection)
-        } else {
-            model.select(model.selection == item.selection ? nil : item.selection)
-        }
     }
 }

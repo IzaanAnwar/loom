@@ -54,6 +54,7 @@ struct FoldHead: View {
         }
         .buttonStyle(.row())
         .accessibilityLabel("\(title), \(count)")
+        .accessibilityAddTraits(.isHeader)
         .accessibilityValue(isOpen ? "open" : "folded")
         .accessibilityHint(isOpen ? "Folds the group" : "Opens the group")
     }

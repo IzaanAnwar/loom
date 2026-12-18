@@ -45,7 +45,6 @@ struct WorkRow: View {
         .font(TextStyle.body)
         .onGeometryChange(for: Bool.self) { $0.size.width < 640 } action: { width = $0 ? 600 : 800 }
         .help(item.title)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -65,6 +64,19 @@ struct ItemFact: View {
         .font(TextStyle.callout)
         .lineLimit(1)
         .fixedSize()
+    }
+}
+
+extension BoardItem {
+    /// What VoiceOver reads for its line or card, in words rather than marks: the name, where it sits, what it waits
+    /// on or its PR, its repo, and how long it has been in this step ("3 days", not "3d").
+    var spoken: String {
+        var parts = [short]
+        if let place { parts.append(place.title) }
+        if ask != nil { parts.append(askName ?? "waits on your answer") } else if let pr { parts.append(pr.words) }
+        if let repo { parts.append(repo) }
+        if let since { parts.append("in this step since \(since.formatted(.relative(presentation: .named, unitsStyle: .wide)))") }
+        return parts.joined(separator: ", ")
     }
 }
 

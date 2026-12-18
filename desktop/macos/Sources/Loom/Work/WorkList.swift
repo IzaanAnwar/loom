@@ -20,7 +20,10 @@ struct WorkList: View {
                             if isOpen(group) {
                                 ForEach(group.items) { item in
                                     // Rows leave quickly, so the group below never slides under them while they fade.
-                                    WorkLine(model: model, item: item, group: group).id(item.selection)
+                                    ItemLine(model: model, item: item, selected: model.selection == item.selection, showsAsk: group.place != .needsYou)
+                                        .draggable(item.id) { DragCard(title: item.short) }
+                                        .plansDrop(model, on: group.lane, before: item.id)
+                                        .id(item.selection)
                                         .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(Motion.leave)))
                                 }
                                 if group.items.isEmpty {
@@ -28,7 +31,7 @@ struct WorkList: View {
                                         .foregroundStyle(Ink.tertiary)
                                         .padding(.horizontal, 12)
                                         .frame(height: 38)
-                                        .plansDrop(model, on: group, before: nil)
+                                        .plansDrop(model, on: group.lane, before: nil)
                                 }
                             }
                         } header: {
@@ -85,7 +88,7 @@ struct WorkList: View {
             }
         }
         .background(Ink.window)
-        .plansDrop(model, on: group, before: nil)
+        .plansDrop(model, on: group.lane, before: nil)
     }
 
     private func isOpen(_ group: WorkGroup) -> Bool {
@@ -101,35 +104,6 @@ struct WorkList: View {
         model.select(next)
         reader.scrollTo(next)
         return .handled
-    }
-}
-
-/// A list line that opens its item, takes drags, and on the plan takes drops before it.
-private struct WorkLine: View {
-    let model: TodayModel
-    let item: BoardItem
-    let group: WorkGroup
-
-    var body: some View {
-        Button(action: open) {
-            WorkRow(model: model, item: item, showsAsk: group.place != .needsYou)
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.row(selected: model.selection == item.selection))
-        .contextMenu { ItemMenu(model: model, item: item) }
-        .draggable(item.id) { DragCard(title: item.short) }
-        .plansDrop(model, on: group, before: item.id)
-    }
-
-    private func open() {
-        if NSApp.currentEvent?.clickCount == 2 {
-            model.select(nil)
-            model.openWindow(item.selection)
-        } else {
-            model.select(model.selection == item.selection ? nil : item.selection)
-        }
     }
 }
 
@@ -153,20 +127,33 @@ extension View {
     /// Takes a dragged item on a plan lane and plans it there, before `target`. Other groups take no drops, so they
     /// register no drop target at all.
     @ViewBuilder
-    func plansDrop(_ model: TodayModel, on group: WorkGroup, before target: String?, isTargeted: @escaping (Bool) -> Void = { _ in }) -> some View {
-        if group.lane == nil {
-            self
+    func plansDrop(_ model: TodayModel, on lane: Lane?, before target: String?, isTargeted: @escaping (Bool) -> Void = { _ in }) -> some View {
+        if let lane {
+            dropDestination(for: String.self) { ids, _ in model.drop(ids, on: lane, before: target) } isTargeted: { isTargeted($0) }
         } else {
-            dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: target) } isTargeted: { isTargeted($0) }
+            self
         }
     }
 }
 
 extension TodayModel {
     /// A drop on a plan lane plans the item there, before the line it fell on.
-    func drop(_ ids: [String], on group: WorkGroup, before target: String?) -> Bool {
-        guard let lane = group.lane, let id = ids.first, id != target, let item = boardItems.first(where: { $0.id == id }) else { return false }
+    func drop(_ ids: [String], on lane: Lane, before target: String?) -> Bool {
+        guard let id = ids.first, id != target, let item = boardItems.first(where: { $0.id == id }) else { return false }
         Task { await move(item, to: lane, before: target) }
         return true
+    }
+}
+
+extension TodayModel {
+    /// A click on an item opens it beside the page, or closes it when it is open; the second click of a double-click
+    /// opens it in its own window instead, so only one of the two shows.
+    func click(_ item: Selection) {
+        if NSApp.currentEvent?.clickCount == 2 {
+            select(nil)
+            openWindow(item)
+        } else {
+            select(selection == item ? nil : item)
+        }
     }
 }

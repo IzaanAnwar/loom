@@ -387,11 +387,12 @@ final class TodayModel {
         }
     }
 
+    /// Writes only what changes: every view that reads one of these redraws on any write, equal or not.
     func select(_ selection: Selection?) {
-        if self.selection != selection { shell.renaming = nil }
-        if let selection { lastSelection = selection }
-        shownPlan = nil
-        self.selection = selection
+        if self.selection != selection, shell.renaming != nil { shell.renaming = nil }
+        if let selection, lastSelection != selection { lastSelection = selection }
+        if shownPlan != nil { shownPlan = nil }
+        if self.selection != selection { self.selection = selection }
     }
 
     /// The panel shows the plan an ask proposes, by the ask's id.
