@@ -30,8 +30,8 @@ fn failing_pr(env: &mut Env, works: &[&str], checks: Value) {
         author_id: Some("owner".into()),
         branch: Some("billing".into()),
         base: Some("release".into()),
-        work_id: works.first().map(|work| work.to_string()),
-        also_work: works.iter().skip(1).map(|work| work.to_string()).collect(),
+        work_id: Some(works[0].to_owned()),
+        also_work: works[1..].iter().map(|work| work.to_string()).collect(),
         title: Some("Billing".into()),
         state: PrState::Open,
         review: PrReview::None,
@@ -47,7 +47,7 @@ fn failing_pr(env: &mut Env, works: &[&str], checks: Value) {
         detail: PrDetail::default(),
     };
     env.as_(&sync(), |tx, _| tx.upsert_pr(&row));
-    env.emit(&sync(), Source::Sync, |ctx| ctx.event(ty::PR_OPENED).work(works.first().copied()).subject(PR_URL));
+    env.emit(&sync(), Source::Sync, |ctx| ctx.event(ty::PR_OPENED).work(Some(works[0])).subject(PR_URL));
 }
 
 /// CI reported `state` on the PR's head.
@@ -182,4 +182,23 @@ fn the_read_takes_each_items_newest_move_alone() {
             (index, "PR opened · 2m".to_owned()),
         ]
     );
+}
+
+/// A CI failure on a PR moves every open item the PR is for, as its failing CI makes each of them stuck.
+#[test]
+fn a_ci_failure_moves_every_item_on_its_pr() {
+    let mut env = Env::new("work-since-pr-items");
+    let (billing, invoices) = (env.work("Billing"), env.work("Invoices"));
+    failing_pr(&mut env, &[&billing, &invoices], json!([]));
+    env.advance(1);
+    let since = env.now();
+    env.advance(1);
+    ci_reported(&mut env, "failure");
+
+    let mut moved: Vec<(String, String)> =
+        read(&mut env, since).moved.into_iter().map(|change| (change.id, change.line)).collect();
+    moved.sort();
+    let mut want = vec![(billing, "CI failed · 1m".to_owned()), (invoices, "CI failed · 1m".to_owned())];
+    want.sort();
+    assert_eq!(moved, want);
 }

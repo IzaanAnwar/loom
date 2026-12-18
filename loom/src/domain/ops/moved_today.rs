@@ -58,23 +58,23 @@ pub(super) fn newest_lines(r: &dyn Reader, ctx: &Ctx, since: Ts, items: Option<&
 
 /// The newest move of each item at or after `start`, newest first.
 pub(super) fn moved(lines: &[FeedLine], start: Ts) -> Vec<Moved> {
-    let mut moves: Vec<Moved> = lines.iter().filter(|line| line.at >= start).filter_map(line).collect();
+    let mut moves: Vec<Moved> = lines.iter().filter(|line| line.at >= start).flat_map(line).collect();
     moves.sort_by(|a, b| b.at.cmp(&a.at));
     let mut seen = BTreeSet::new();
     moves.retain(|line| seen.insert(line.work.clone()));
     moves
 }
 
-fn line(line: &FeedLine) -> Option<Moved> {
-    let work = line.works.first()?;
+/// The line's move, once for each item on it: a CI failure on a PR moves every item the PR is for.
+fn line(line: &FeedLine) -> Vec<Moved> {
     let (kind, verb) = (line.kind.as_str(), line.verb.as_str());
     if NOT_MOVES.contains(&(kind, verb)) {
-        return None;
+        return Vec::new();
     }
     let (tone, what) = match (kind, verb) {
         ("ci", _) => (Tone::Bad, "CI failed".to_owned()),
         ("stage", to) => reached(to),
-        _ => return None,
+        _ => return Vec::new(),
     };
     let detail = match (&line.pr, line.who.as_str()) {
         (Some(pr), "") => Some(format!("PR #{}", pr.number)),
@@ -82,7 +82,17 @@ fn line(line: &FeedLine) -> Option<Moved> {
         (None, "") => None,
         (None, who) => Some(who.to_owned()),
     };
-    Some(Moved { at: line.at, work: work.id.clone(), title: work.title.clone(), tone, what, detail })
+    line.works
+        .iter()
+        .map(|work| Moved {
+            at: line.at,
+            work: work.id.clone(),
+            title: work.title.clone(),
+            tone,
+            what: what.clone(),
+            detail: detail.clone(),
+        })
+        .collect()
 }
 
 /// A stage an item reached, as a move says it.
@@ -107,8 +117,12 @@ mod tests {
     use crate::domain::ops::today_board::day_start;
 
     fn feed_line(work: &str, kind: &str, verb: &str, at: Ts) -> FeedLine {
+        feed_line_on(&[work], kind, verb, at)
+    }
+
+    fn feed_line_on(works: &[&str], kind: &str, verb: &str, at: Ts) -> FeedLine {
         FeedLine {
-            id: format!("{kind}:{work}:{}", at.unix_ms()),
+            id: format!("{kind}:{}:{}", works.join(","), at.unix_ms()),
             at,
             seq: 1,
             upd_seq: 1,
@@ -119,12 +133,15 @@ mod tests {
             repo: None,
             branch: None,
             pr: None,
-            works: vec![WorkRef {
-                id: work.into(),
-                title: work.into(),
-                state: WorkState::InProgress,
-                stage: Stage::Building,
-            }],
+            works: works
+                .iter()
+                .map(|work| WorkRef {
+                    id: (*work).into(),
+                    title: (*work).into(),
+                    state: WorkState::InProgress,
+                    stage: Stage::Building,
+                })
+                .collect(),
             person: None,
             who: "Kaze".into(),
             session_id: None,
@@ -149,18 +166,23 @@ mod tests {
         assert_eq!(moves.iter().map(|m| m.work.as_str()).collect::<Vec<_>>(), ["A-2"]);
     }
 
-    /// Each item shows its newest move only, newest first; a passing CI run is no move, a failing one is; a feed with
-    /// nothing in it moves nothing.
+    /// Each item shows its newest move only, newest first; a passing CI run is no move, a failing one is, for every
+    /// item on its PR; a feed with nothing in it moves nothing.
     #[test]
     fn each_item_shows_its_newest_move() {
         let start = ts("2026-12-07T00:00:00Z");
-        let cases: [(&str, Vec<FeedLine>, Vec<(&str, &str)>); 4] = [
+        let cases: [(&str, Vec<FeedLine>, Vec<(&str, &str)>); 5] = [
             ("empty", vec![], vec![]),
             ("CI passed", vec![feed_line("A-1", "ci", "passed", ts("2026-12-07T09:00:00Z"))], vec![]),
             (
                 "CI failed",
                 vec![feed_line("A-1", "ci", "failed", ts("2026-12-07T09:00:00Z"))],
                 vec![("A-1", "CI failed")],
+            ),
+            (
+                "CI failed on a PR for two items",
+                vec![feed_line_on(&["A-1", "A-2"], "ci", "failed", ts("2026-12-07T09:00:00Z"))],
+                vec![("A-1", "CI failed"), ("A-2", "CI failed")],
             ),
             (
                 "newest per item",
@@ -187,7 +209,7 @@ mod tests {
             FeedPr { url: "https://github.com/acme/app/pull/12".into(), number: 12, title: None, state: PrState::Open };
         let at = ts("2026-12-07T09:00:00Z");
         let with = |pr: Option<FeedPr>, who: &str| {
-            line(&FeedLine { pr, who: who.into(), ..feed_line("A-1", "stage", "in_pr", at) }).unwrap().detail
+            line(&FeedLine { pr, who: who.into(), ..feed_line("A-1", "stage", "in_pr", at) }).remove(0).detail
         };
         assert_eq!(with(Some(pr.clone()), "Kaze").as_deref(), Some("PR #12 · Kaze"));
         assert_eq!(with(Some(pr), "").as_deref(), Some("PR #12"));
