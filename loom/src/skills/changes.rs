@@ -3,7 +3,6 @@
 use serde::Serialize;
 
 use super::catalog::{Catalog, Target};
-
 use super::record::{Change, MistakeFact};
 use super::turns::{Ask, Resolved};
 use crate::clock::Ts;

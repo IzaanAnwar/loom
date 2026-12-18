@@ -1,6 +1,6 @@
-//! Skills that compete for the same requests: two copies of one file, two skills invoked by one name, or two
-//! descriptions (all a model sees when it picks a skill) built from the same distinctive words, with the words they
-//! share shown.
+//! Skills that compete for the same requests: two skills invoked by one name, or two descriptions (all a model sees
+//! when it picks a skill) built from the same distinctive words, with the words they share shown. Copies of one text
+//! under several ids are not a pair here: they are one group (`Report::same_text`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +34,7 @@ pub fn terms(text: &str) -> BTreeSet<String> {
 pub struct Overlap {
     pub a: String,
     pub b: String,
-    /// `same_name`: two skills invoked by one name; `same_text`: two copies of one file; `description`: shared words.
+    /// `same_name`: two skills invoked by one name; `description`: shared words.
     pub why: &'static str,
     /// The shared share of the smaller description, 0 to 1.
     pub share: f64,
@@ -53,7 +53,8 @@ pub fn overlaps(skills: &[Skill], together: &BTreeMap<(usize, usize), usize>) ->
             let smaller = words[i].len().min(words[j].len()).max(1);
             let share = shared.len() as f64 / smaller as f64;
             let why = if a.text == b.text {
-                "same_text"
+                // Reported once as a group (`Report::same_text`).
+                continue;
             } else if a.name == b.name {
                 "same_name"
             } else if shared.len() >= MIN_SHARED && share >= MIN_SHARE {

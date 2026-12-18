@@ -3,7 +3,8 @@
 //! short name, or (Codex) by the SKILL.md path, resolved at the date it was read: loom's record of archives and
 //! restores says which skill a folder held when, else the skill installed there now; a folder that is neither is no
 //! skill. A skill archived through loom keeps its id, so its history stays its own after it is gone. A Codex command
-//! that named a SKILL.md counts only when its output holds a line of that skill's text that no other skill has.
+//! that named a SKILL.md counts only when its output holds a line of that skill's text that no other text has (copies
+//! of one text under several ids share their lines).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -42,7 +43,8 @@ pub struct Catalog<'a> {
     by_path: HashMap<PathBuf, usize>,
     archived: HashMap<String, ArchivedSkill>,
     spans: Vec<PathSpan>,
-    /// How many skills' texts (installed and archived) hold each line long enough to show a read.
+    /// How many distinct texts (installed and archived skills') hold each line long enough to show a read: copies of
+    /// one text under several ids are one owner.
     line_owners: HashMap<String, usize>,
     home: PathBuf,
 }
@@ -79,7 +81,8 @@ impl<'a> Catalog<'a> {
         let spans = history.spans.iter().map(|s| PathSpan { dir: real(&s.dir), ..s.clone() }).collect();
         let mut line_owners: HashMap<String, usize> = HashMap::new();
         let archived_texts = history.archived.iter().filter(|a| !by_id.contains_key(&a.id)).map(|a| a.text.as_str());
-        for text in skills.iter().map(|s| s.text.as_str()).chain(archived_texts) {
+        let texts: BTreeSet<&str> = skills.iter().map(|s| s.text.as_str()).chain(archived_texts).collect();
+        for text in texts {
             for line in long_lines(text).collect::<BTreeSet<_>>() {
                 *line_owners.entry(line.to_string()).or_default() += 1;
             }
@@ -285,6 +288,18 @@ mod tests {
         let cb = cat.resolve(&read("/h/.codex/skills/cb/SKILL.md", &cb_text), &s);
         assert_eq!(cb, Some(Target::Installed(1)));
         assert_eq!(cat.resolve(&read("/h/.codex/skills/cb/SKILL.md", "Exit code: 0\nOutput:\n"), &s), None);
+    }
+
+    #[test]
+    fn a_read_of_a_skill_with_an_identical_copy_counts_once_for_the_copy_read() {
+        let dup = codex_skill("dup", "Draft the weekly status digest.");
+        let mut plugin = skill("dup", Some("acme"), "/h/.claude");
+        plugin.text = dup.text.clone();
+        let skills = [dup, plugin];
+        let cat = Catalog::new(&skills, Path::new("/h"), &History::default());
+        let s = Session::new("s", Log::Codex, Path::new("/h/.codex"));
+        let got = cat.resolve(&read("/h/.codex/skills/dup/SKILL.md", &skills[0].text), &s);
+        assert_eq!(got, Some(Target::Installed(0)), "the same text under two ids is one owner of its lines");
     }
 
     #[test]

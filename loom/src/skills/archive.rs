@@ -46,7 +46,7 @@ const SUFFIX_ROOM: usize = 6;
 
 /// Archive and restore move folders only through directory handles; where there are none, they are refused.
 fn handles_supported() -> Result<()> {
-    if cfg!(unix) {
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
         Ok(())
     } else {
         Err(Error::refused(

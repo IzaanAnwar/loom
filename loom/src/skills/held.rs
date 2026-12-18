@@ -47,7 +47,7 @@ impl HeldDir {
 
 #[cfg(unix)]
 mod imp {
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::io::{self, Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::path::{Component, Path};
@@ -62,6 +62,25 @@ mod imp {
 
     fn check(r: libc::c_int) -> io::Result<libc::c_int> {
         if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+    }
+
+    /// Renames `from` in `fd` to `to` in `tfd` in one step that refuses to replace anything.
+    #[cfg(target_os = "macos")]
+    fn rename_excl(fd: libc::c_int, from: &CStr, tfd: libc::c_int, to: &CStr) -> io::Result<()> {
+        // SAFETY: valid descriptors and NUL-terminated single names.
+        check(unsafe { libc::renameatx_np(fd, from.as_ptr(), tfd, to.as_ptr(), libc::RENAME_EXCL) }).map(drop)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rename_excl(fd: libc::c_int, from: &CStr, tfd: libc::c_int, to: &CStr) -> io::Result<()> {
+        // SAFETY: valid descriptors and NUL-terminated single names.
+        check(unsafe { libc::renameat2(fd, from.as_ptr(), tfd, to.as_ptr(), libc::RENAME_NOREPLACE) }).map(drop)
+    }
+
+    /// Elsewhere there is no rename that refuses to replace in one step, and a check before one can be raced.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn rename_excl(_: libc::c_int, _: &CStr, _: libc::c_int, _: &CStr) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no rename that refuses to replace on this system"))
     }
 
     impl HeldDir {
@@ -160,23 +179,7 @@ mod imp {
 
         /// Moves `name` (a link moves as the link) to `to_name` in `to`, only when nothing is there.
         pub fn rename_new(&self, name: &str, to: &HeldDir, to_name: &str) -> io::Result<()> {
-            let (f, t) = (c(name)?, c(to_name)?);
-            let (fd, tfd) = (self.fd.as_raw_fd(), to.fd.as_raw_fd());
-            // SAFETY: valid descriptors and NUL-terminated single names.
-            #[cfg(target_os = "macos")]
-            let r = unsafe { libc::renameatx_np(fd, f.as_ptr(), tfd, t.as_ptr(), libc::RENAME_EXCL) };
-            // SAFETY: as above.
-            #[cfg(target_os = "linux")]
-            let r = unsafe { libc::renameat2(fd, f.as_ptr(), tfd, t.as_ptr(), libc::RENAME_NOREPLACE) };
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            let r = {
-                if to.kind(to_name)?.is_some() {
-                    return Err(io::ErrorKind::AlreadyExists.into());
-                }
-                // SAFETY: as above.
-                unsafe { libc::renameat(fd, f.as_ptr(), tfd, t.as_ptr()) }
-            };
-            check(r).map(drop)
+            rename_excl(self.fd.as_raw_fd(), &c(name)?, to.fd.as_raw_fd(), &c(to_name)?)
         }
 
         /// Removes the file `name` (a link is removed as the link, never what it points to).

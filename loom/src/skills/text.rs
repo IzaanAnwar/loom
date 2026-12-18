@@ -25,6 +25,7 @@ pub fn render(r: &Report) -> String {
     harmful(r, &mut o);
     unused(r, &mut o);
     overlaps(r, &mut o);
+    same_text(r, &mut o);
     used(r, &mut o);
     gone(r, &mut o);
     ship(r, &mut o);
@@ -112,7 +113,7 @@ fn harmful(r: &Report, o: &mut String) {
 }
 
 fn unused(r: &Report, o: &mut String) {
-    let mut rows: Vec<&Row> = r.skills.iter().filter(|s| s.usage.uses == 0).collect();
+    let mut rows: Vec<&Row> = r.skills.iter().filter(|s| s.flags.contains(&"unused")).collect();
     rows.sort_by_key(|s| std::cmp::Reverse(s.tokens));
     let tokens: u64 = rows.iter().map(|s| (s.description_chars as u64).div_ceil(super::BYTES_PER_TOKEN)).sum();
     let _ = writeln!(
@@ -142,6 +143,18 @@ fn overlaps(r: &Report, o: &mut String) {
             v.together,
             v.shared.join(", ")
         );
+    }
+    o.push('\n');
+}
+
+fn same_text(r: &Report, o: &mut String) {
+    if r.same_text.is_empty() {
+        return;
+    }
+    let _ =
+        writeln!(o, "Same text under several ids ({}; one skill: archive none while any is used)", r.same_text.len());
+    for g in &r.same_text {
+        let _ = writeln!(o, "  {}: {} uses together", g.members.join(" = "), g.uses);
     }
     o.push('\n');
 }

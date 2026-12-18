@@ -63,6 +63,8 @@ pub struct Report {
     /// Every time the owner asked for a skill that did not come in within the ask window.
     pub asked_not_used: Vec<Ask>,
     pub overlaps: Vec<overlap::Overlap>,
+    /// Skills under several ids with the same text: one skill in practice, each group once.
+    pub same_text: Vec<SameText>,
     /// Invoked but not installed now: each skill archived through loom, and one row counting every other name.
     pub gone: Vec<GoneRow>,
     pub ship: Vec<ship::Candidate>,
@@ -93,6 +95,9 @@ pub struct Row {
     /// The same id elsewhere (another account, Codex), `(differs)` when its text is not this one's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<String>,
+    /// The other ids whose text is exactly this one's (`Report::same_text`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub same_text_as: Vec<String>,
     #[serde(flatten)]
     pub usage: Usage,
     pub asked: usize,
@@ -102,6 +107,13 @@ pub struct Row {
     pub tokens: u64,
     pub description_chars: usize,
     pub flags: Vec<&'static str>,
+}
+
+/// Ids whose text is the same, and the uses of them all: a read of one copy counts for the copy read.
+#[derive(Debug, Serialize)]
+pub struct SameText {
+    pub members: Vec<String>,
+    pub uses: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,15 +134,19 @@ pub fn audit(inp: &Inputs) -> Report {
     let overlapping: BTreeSet<&str> = overlaps.iter().flat_map(|o| [o.a.as_str(), o.b.as_str()]).collect();
     let shipped: BTreeSet<String> =
         inp.skills.iter().filter(|s| s.plugin.as_deref() == Some(ship::LOOM_PLUGIN)).map(|s| s.name.clone()).collect();
+    let groups = same_text(&inp.skills);
+    let group_of = |i: usize| groups.iter().find(|g| g.contains(&i)).map(Vec::as_slice).unwrap_or_default();
     let mut rows = Vec::new();
     let mut ship = Vec::new();
     for (i, skill) in inp.skills.iter().enumerate() {
+        let group = group_of(i);
+        let group_used = group.iter().any(|&j| usage[j].uses > 0);
         let u = usage[i].clone();
         let effects = stats::effects(&cat, i, &came_in[i], &inp.sessions, &inp.mistakes);
         let mine: Vec<&Ask> = asks.iter().filter(|a| a.skill == skill.id).collect();
         let missed = mine.iter().filter(|a| !a.used).count();
         ship.extend(ship::candidate(skill, &u, &effects, &inp.private_words, &shipped));
-        let flags = flags(&u, &effects, missed, overlapping.contains(skill.id.as_str()));
+        let flags = flags(&u, &effects, missed, overlapping.contains(skill.id.as_str()), group_used);
         rows.push(Row {
             id: skill.id.clone(),
             origin: skill.origin,
@@ -140,6 +156,7 @@ pub fn audit(inp: &Inputs) -> Report {
                 .iter()
                 .map(|c| format!("{}{}", tilde(&c.path, &inp.home), if c.same_text { "" } else { " (differs)" }))
                 .collect(),
+            same_text_as: group.iter().filter(|&&j| j != i).map(|&j| inp.skills[j].id.clone()).collect(),
             usage: u,
             asked: mine.len(),
             asked_not_used: missed,
@@ -167,6 +184,13 @@ pub fn audit(inp: &Inputs) -> Report {
         skills: rows,
         asked_not_used: asks.into_iter().filter(|a| !a.used).collect(),
         overlaps,
+        same_text: groups
+            .iter()
+            .map(|g| SameText {
+                members: g.iter().map(|&j| inp.skills[j].id.clone()).collect(),
+                uses: g.iter().map(|&j| usage[j].uses).sum(),
+            })
+            .collect(),
         gone: gone.into_iter().map(|(skill, usage)| GoneRow { skill, usage }).collect(),
         ship,
         changes,
@@ -209,10 +233,20 @@ fn history(changes: &[Change]) -> History {
     History { archived: archived.into_values().collect(), spans }
 }
 
-fn flags(u: &Usage, e: &Effects, missed: usize, overlapping: bool) -> Vec<&'static str> {
+/// Groups of skills (indexes) under different ids whose text is the same.
+fn same_text(skills: &[Skill]) -> Vec<Vec<usize>> {
+    let mut by_text: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, s) in skills.iter().enumerate() {
+        by_text.entry(s.text.as_str()).or_default().push(i);
+    }
+    by_text.into_values().filter(|g| g.len() > 1).collect()
+}
+
+/// `group_used`: another id with the same text was used, so this one is a copy in use, never unused.
+fn flags(u: &Usage, e: &Effects, missed: usize, overlapping: bool, group_used: bool) -> Vec<&'static str> {
     let mut f = Vec::new();
     if u.uses == 0 {
-        f.push("unused");
+        f.push(if group_used { "copy_in_use" } else { "unused" });
     }
     if missed > 0 {
         f.push("asked_not_used");
@@ -251,5 +285,48 @@ pub fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
         _ => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{Inputs, audit};
+    use crate::skills::history::{Log, Session, Sessions, Use, UseHow};
+    use crate::skills::installed::Origin;
+    use crate::skills::turns::tests::skill;
+
+    #[test]
+    fn identical_copies_are_one_group_and_a_used_one_is_never_unused() {
+        let text = "---\nname: dup\ndescription: Draft the weekly status digest from merged work.\n---\n";
+        let mut dup = skill("dup", None, "/h/.codex");
+        (dup.origin, dup.path, dup.text) = (Origin::Codex, PathBuf::from("/h/.codex/skills/dup/SKILL.md"), text.into());
+        let mut plugin = skill("dup", Some("acme"), "/h/.claude");
+        plugin.text = text.into();
+        let mut s = Session::new("s", Log::Codex, Path::new("/h/.codex"));
+        let how = UseHow::Read { shown: format!("Exit code: 0\nOutput:\n{text}") };
+        s.uses.push(Use {
+            at: "2026-11-01T09:00:00Z".parse().unwrap(),
+            skill: "/h/.codex/skills/dup/SKILL.md".into(),
+            how,
+        });
+        let r = audit(&Inputs {
+            skills: vec![dup, plugin],
+            sessions: Sessions::from([("s".to_string(), s)]),
+            mistakes: Vec::new(),
+            changes: Vec::new(),
+            home: PathBuf::from("/h"),
+            private_words: Vec::new(),
+            since: None,
+            transcripts: Vec::new(),
+        });
+        let row = |id: &str| r.skills.iter().find(|x| x.id == id).unwrap();
+        assert_eq!(row("dup").usage.uses, 1, "the read of its own path counts");
+        assert_eq!(row("acme:dup").flags, ["copy_in_use"], "its copy is used: nothing to archive");
+        assert_eq!(row("acme:dup").same_text_as, ["dup"]);
+        assert_eq!(r.same_text.len(), 1, "one group, reported once");
+        assert_eq!((r.same_text[0].members.len(), r.same_text[0].uses), (2, 1));
+        assert!(r.overlaps.is_empty(), "the pair is the group, not an overlap");
     }
 }
