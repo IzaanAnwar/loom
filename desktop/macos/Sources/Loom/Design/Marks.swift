@@ -182,7 +182,7 @@ struct AgentMark: View {
                     .offset(x: 2, y: 2)
             }
         }
-        .help(state.words(name, minutes: minutes))
+        // No tooltip of its own: a line or a card says it in its one tooltip, and the sidebar and a page's head in words.
         .accessibilityElement()
         .accessibilityLabel(state.words(name, minutes: minutes))
     }

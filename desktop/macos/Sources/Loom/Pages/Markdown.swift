@@ -15,21 +15,21 @@ nonisolated enum Markdown {
 
     /// A text's blocks, parsed once: a conversation redraws its messages often, and parsing is the slow part.
     static func blocks(_ source: String) -> [Block] {
-        if let hit = blockCache.object(forKey: source as NSString) { return hit.value }
+        if let hit = blockCache.object(forKey: source) { return hit.value }
         let blocks = parse(source)
-        blockCache.setObject(Box(blocks), forKey: source as NSString)
+        blockCache.setObject(Box(blocks), forKey: source)
         return blocks
     }
 
     /// Whether a text's blocks are parsed already.
-    static func isParsed(_ source: String) -> Bool { blockCache.object(forKey: source as NSString) != nil }
+    static func isParsed(_ source: String) -> Bool { blockCache.object(forKey: source) != nil }
 
     /// A block's inline markdown (bold, italics, code, links) as styled text, parsed once.
     static func inline(_ text: String) -> AttributedString {
-        if let hit = inlineCache.object(forKey: text as NSString) { return hit.value }
+        if let hit = inlineCache.object(forKey: text) { return hit.value }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-        inlineCache.setObject(Box(parsed), forKey: text as NSString)
+        inlineCache.setObject(Box(parsed), forKey: text)
         return parsed
     }
 
@@ -57,7 +57,7 @@ nonisolated enum Markdown {
         guard let url = source.hasPrefix("/") ? URL(fileURLWithPath: source) : folder?.appendingPathComponent(source),
               let facts = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
               facts.isRegularFile == true, (facts.fileSize ?? .max) < 40_000_000 else { return nil }
-        let key = "\(url.path)|\(facts.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(Int(width))" as NSString
+        let key = "\(url.path)|\(facts.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(Int(width))"
         if let hit = pictures.object(forKey: key) { return hit.value }
         guard let file = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(file, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -70,10 +70,10 @@ nonisolated enum Markdown {
 
     private final class Box<Value: Sendable>: Sendable { let value: Value; init(_ value: Value) { self.value = value } }
     /// The texts of a few busy conversations, and their lines.
-    private static let blockCache = SharedCache<NSString, Box<[Block]>>(countLimit: 500)
-    private static let inlineCache = SharedCache<NSString, Box<AttributedString>>(countLimit: 4000)
+    private static let blockCache = SharedCache<Box<[Block]>>(countLimit: 500)
+    private static let inlineCache = SharedCache<Box<AttributedString>>(countLimit: 4000)
     /// Pictures by the bytes they take once drawn.
-    private static let pictures = SharedCache<NSString, Box<CGImage>>(totalCostLimit: 128 << 20)
+    private static let pictures = SharedCache<Box<CGImage>>(totalCostLimit: 128 << 20)
 
     private static func parse(_ source: String) -> [Block] {
         var out: [Block] = []

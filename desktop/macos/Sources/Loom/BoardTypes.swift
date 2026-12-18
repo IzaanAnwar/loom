@@ -294,7 +294,7 @@ nonisolated protocol PullRequestFacts {
     var checks: Checks { get }
 }
 
-extension PullRequestFacts {
+nonisolated extension PullRequestFacts {
     /// Open with failed checks: the one case that takes colour.
     var isFailing: Bool { state == .open && checks == .failed }
 
@@ -330,7 +330,7 @@ nonisolated struct EvidenceInfo: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
-extension EvidenceInfo {
+nonisolated extension EvidenceInfo {
     /// One line for each kind of evidence, as the latest of that kind says it: a review given in two rounds is
     /// "Review · 2 rounds", not two lines that look the same.
     struct Line {
