@@ -162,7 +162,7 @@ impl TodayBoard {
 
 /// The local calendar day `at` falls in, and the instant it began. `offset_at` gives minutes east of UTC at an
 /// instant; it is read again at the day's start, so a daylight-saving change since midnight moves the start with it.
-fn day_start(at: Ts, offset_at: impl Fn(Ts) -> i16) -> (Date, Ts) {
+pub(super) fn day_start(at: Ts, offset_at: impl Fn(Ts) -> i16) -> (Date, Ts) {
     let east = |t: Ts| i64::from(offset_at(t)) * 60_000;
     let midnight = (at.unix_ms() + east(at)).div_euclid(DAY_MS) * DAY_MS;
     let day = OffsetDateTime::from_unix_timestamp(midnight / 1000).expect("date in range").date();
