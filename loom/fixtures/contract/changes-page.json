@@ -2,5 +2,6 @@
   "events": [],
   "next_seq": 13,
   "changed": true,
-  "has_more": false
+  "has_more": false,
+  "has_facts": false
 }

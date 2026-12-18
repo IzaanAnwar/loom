@@ -5,17 +5,17 @@ use loom::clock::SystemClock;
 use loom::config::Config;
 use loom::contract::{
     AgentEdit, AgentListArgs, AgentOrder, ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn,
-    HistoryEntry, ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit,
+    ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit,
     SharedId, SharedItem, Space,
 };
 use loom::domain::input::WorkEdit;
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
 use loom::link::desktop;
-use loom::domain::model::{Event, Source};
+use loom::domain::model::Source;
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
-use loom::domain::ops::{today_board, work};
+use loom::domain::ops::{timeline, today_board, work};
 use loom::error::{Error, Result};
 use loom::store::{Db, EventQuery, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -185,12 +185,14 @@ impl Runtime {
                     let shared_id = today_board::linked_id(r, &detail.work.id)?;
                     // Every change the item ever had, not only the newest events `work show` keeps.
                     let events = r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
-                    let history = item_history(&events);
-                    let timeline = crate::views::timeline(r, ctx, &detail.work.id, &events, &history)?;
+                    let history = timeline::history(&events);
+                    let entries = timeline::of_work(r, ctx, &detail.work.id, &events, &history)?;
+                    let moved_by = detail.work.stage_cause.as_ref().and_then(|cause| timeline::moved_by(&cause.kind, detail.prs.first().map(|pr| pr.number)));
                     let handoff = loom::domain::ops::handoff::get(r, &detail.work.id)?;
                     let short = loom::domain::ops::epic_rows::short_name(&detail.work.title);
                     Ok(json!({
-                        "detail": detail, "short": short, "shared_id": shared_id, "history": history, "timeline": timeline, "handoff": handoff,
+                        "detail": detail, "short": short, "shared_id": shared_id, "history": history, "timeline": entries,
+                        "moved_by": moved_by, "handoff": handoff,
                     }))
                 })
             }
@@ -425,43 +427,6 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     })
 }
 
-fn item_history(events: &[Event]) -> Vec<HistoryEntry> {
-    use loom::domain::event::ty;
-    let mut before = serde_json::Map::new();
-    let mut history = Vec::new();
-    for event in events {
-        if event.kind == ty::WORK_CREATED {
-            if let Some(fields) = event.data.as_object() {
-                before.extend(fields.clone());
-            }
-        } else if event.kind == ty::WORK_EDITED {
-            let fields = event.data.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-            for field in fields {
-                let change = &event.data["changes"][field];
-                if let Some(new) = change.get("new").or_else(|| event.data.get(field)) {
-                    let prior = before.insert(field.to_owned(), new.clone()).unwrap_or_default();
-                    let old = change.get("old").cloned().unwrap_or(prior);
-                    history.push(HistoryEntry {
-                        field: field.to_owned(), old, new: new.clone(), actor: event.actor_id.clone(), at: event.ts,
-                    });
-                }
-            }
-        } else if event.kind == ty::WORK_PLANNED && event.data["from"] != event.data["to"] {
-            history.push(HistoryEntry {
-                field: "plan".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
-                actor: event.actor_id.clone(), at: event.ts,
-            });
-        } else if event.kind == ty::WORK_STAGE_CHANGED {
-            history.push(HistoryEntry {
-                field: "stage".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
-                actor: event.actor_id.clone(), at: event.ts,
-            });
-        }
-    }
-    history.reverse();
-    history
-}
-
 struct ChangePoller {
     db: Db,
     version: Option<i64>,
@@ -488,10 +453,10 @@ impl ChangePoller {
             let next_seq = self.db.read(|r| r.last_seq())?;
             self.version = Some(version);
             self.drained = Some(next_seq);
-            return Ok(ChangesPage { events: vec![], next_seq, changed, has_more: false });
+            return Ok(ChangesPage::new(vec![], next_seq, changed, false));
         }
         if !changed && self.drained == Some(args.after_seq) {
-            return Ok(ChangesPage { next_seq: args.after_seq, events: vec![], changed: false, has_more: false });
+            return Ok(ChangesPage::new(vec![], args.after_seq, false, false));
         }
         let page = self.db.read(|r| {
             let query = EventQuery { after_seq: Some(args.after_seq), limit: Some(args.limit + 1), ..Default::default() };
@@ -503,7 +468,7 @@ impl ChangePoller {
             } else {
                 r.last_seq()?.max(args.after_seq)
             };
-            Ok(ChangesPage { events, next_seq, changed, has_more })
+            Ok(ChangesPage::new(events, next_seq, changed, has_more))
         })?;
         self.version = Some(version);
         self.drained = (!page.has_more).then_some(page.next_seq);

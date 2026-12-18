@@ -72,6 +72,8 @@ impl std::ops::Deref for Row {
 pub struct RowPr {
     pub repo: String,
     pub number: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub url: String,
     pub state: PrState,
     pub ci: CiState,
@@ -91,7 +93,14 @@ fn row(r: &dyn Reader, ctx: &Ctx, doing: &Doing, work: Work) -> Result<Row> {
         ask: doing.ask(&work.id).cloned(),
         on: health.as_ref().map(|h| h.session.clone()).or_else(|| work.accountable_id.clone()),
         health,
-        pr: pr.map(|pr| RowPr { repo: pr.repo, number: pr.number, url: pr.url, state: pr.state, ci: pr.ci }),
+        pr: pr.map(|pr| RowPr {
+            repo: pr.repo,
+            number: pr.number,
+            title: pr.title,
+            url: pr.url,
+            state: pr.state,
+            ci: pr.ci,
+        }),
         work,
     })
 }
@@ -163,6 +172,11 @@ fn day_start(at: Ts, offset_at: impl Fn(Ts) -> i16) -> (Date, Ts) {
     (day, Ts::from_unix_ms(midnight - east(guess)))
 }
 
+/// The moment today began, as Today counts days.
+pub fn today_start(ctx: &Ctx) -> Ts {
+    day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes)).1
+}
+
 /// Today's day starts at `[today] utc_offset_minutes` when set, else at this computer's local midnight.
 fn offset_at(configured: Option<i16>) -> impl Fn(Ts) -> i16 {
     move |t: Ts| configured.unwrap_or_else(|| crate::sys::local_offset_minutes(t.unix_ms().div_euclid(1000)))
@@ -174,6 +188,11 @@ pub fn reads_as_owner(ctx: &Ctx) -> bool {
 }
 
 pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
+    read_with(r, ctx, &Doing::read(r, ctx, reads_as_owner(ctx))?)
+}
+
+/// Today from what is going on now, read once by the caller and shared with what else it shows in the same answer.
+pub fn read_with(r: &dyn Reader, ctx: &Ctx, doing: &Doing) -> Result<TodayBoard> {
     let (day, start) = day_start(ctx.now, offset_at(ctx.cfg.today.utc_offset_minutes));
     let mut board = TodayBoard::new(day);
     board.owner = reads_as_owner(ctx);
@@ -198,14 +217,13 @@ pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<TodayBoard> {
         .filter(|(_, date)| Date::parse(date, DATE).is_ok_and(|until| day < until))
         .filter_map(|(key, _)| key.strip_prefix(SNOOZE).map(str::to_owned))
         .collect();
-    let doing = Doing::read(r, ctx, board.owner)?;
     for work in r.works(&WorkQuery { horizons: vec![Horizon::Now], done_since: Some(start), ..Default::default() })? {
         if snoozed.contains(&work.id) {
             continue;
         }
         let touched = touched.contains(&work.id) || (start..=ctx.now).contains(&work.created_at);
         if let Some(slot) = TodayBoard::slot(&work, &ctx.actor.id, touched, start, ctx.now) {
-            let row = row(r, ctx, &doing, work)?;
+            let row = row(r, ctx, doing, work)?;
             board.list(slot).push(row);
         }
     }

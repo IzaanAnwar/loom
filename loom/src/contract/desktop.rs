@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::domain::event::ty;
 use crate::domain::model::Event;
 
 macro_rules! operations {
@@ -221,6 +222,51 @@ pub struct ChangesPage {
     pub next_seq: i64,
     pub changed: bool,
     pub has_more: bool,
+    /// Something a page shows happened: an app reads its pages again for these, and only for these.
+    pub has_facts: bool,
+}
+
+/// Events that record loom's own work: what a run used, the tools it called, the files it touched, locks, presence
+/// and the like. A page shows none of them, so they never make an app read its pages again.
+const BOOKKEEPING: &[&str] = &[
+    ty::RUN_USAGE,
+    ty::RUN_CHECK_STARTED,
+    ty::RUN_CHECK_FINISHED,
+    ty::TOOL_BASH,
+    ty::FILE_CHANGED,
+    ty::GIT_COMMIT,
+    ty::GIT_PUSH,
+    ty::WORKTREE_ADDED,
+    ty::TEST_RAN,
+    ty::JOB_STARTED,
+    ty::JOB_ENDED,
+    ty::SKILL_INVOKED,
+    ty::INSTRUCTIONS_LOADED,
+    ty::INSTRUCTIONS_READ,
+    ty::COMMIT_SEEN,
+    ty::JIRA_SEEN,
+    ty::FLAKE_SEEN,
+    ty::OWNER_PRESENCE,
+    ty::LOCK_ACQUIRED,
+    ty::LOCK_RELEASED,
+    ty::LOCK_WAITED,
+    ty::LOCK_RECLAIMED,
+    ty::SECRET_USED,
+    ty::GRANT_USED,
+    ty::DOC_OPENED,
+    ty::SESSION_PROCESS,
+];
+
+/// Whether an event of this kind is something a page shows.
+pub fn is_fact(kind: &str) -> bool {
+    !BOOKKEEPING.contains(&kind)
+}
+
+impl ChangesPage {
+    pub fn new(events: Vec<Event>, next_seq: i64, changed: bool, has_more: bool) -> Self {
+        let has_facts = events.iter().any(|event| is_fact(&event.kind));
+        Self { events, next_seq, changed, has_more, has_facts }
+    }
 }
 
 /// How loom reaches GitHub. `via` is `api` (Connect GitHub's token), `gh` (the gh CLI, until then) or `none`.
@@ -268,4 +314,22 @@ pub struct GithubRepo {
 pub struct RepoPickArgs {
     /// `owner/name` of each repo to add to `[gh.repos]`.
     pub repos: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a run used or a lock taken is bookkeeping; an item, a decision or a message moving is a fact, and so is a
+    /// kind this list has never heard of.
+    #[test]
+    fn only_what_a_page_shows_is_a_fact() {
+        for kind in ["run.usage", "tool.bash", "lock.acquired", "owner.presence", "doc.opened"] {
+            assert!(!is_fact(kind), "{kind}");
+        }
+        for kind in ["work.created", "work.stage_changed", "decision.asked", "msg.sent", "pr.opened", "kind.unheard_of"]
+        {
+            assert!(is_fact(kind), "{kind}");
+        }
+    }
 }

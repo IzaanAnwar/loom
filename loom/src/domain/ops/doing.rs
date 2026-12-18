@@ -12,6 +12,7 @@ use crate::error::Result;
 use crate::store::{DecisionQuery, Reader, RunQuery};
 
 const MINUTE_MS: i64 = 60_000;
+const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
 /// A session silent this long reads as quiet.
 const QUIET_MINUTES: i64 = 10;
 /// Its item counts as worked on until it has been silent this long: a build or a long answer takes a while.
@@ -185,25 +186,49 @@ impl Doing {
 
     /// Where an item sits; nothing for a planned or finished one no agent is on and nobody is asked about.
     pub fn place(&self, work: &Work, pr: Option<&Pr>, now: Ts) -> Option<Place> {
-        if matches!(work.state, WorkState::Done | WorkState::Cancelled) {
+        let moved = [work.stage_since, pr.and_then(|pr| pr.detail.updated_at), pr.and_then(|pr| pr.opened_at)]
+            .into_iter()
+            .flatten()
+            .max();
+        let item = Item {
+            state: work.state,
+            stage: work.stage,
+            asked: self.asks.contains_key(&work.id),
+            silent_minutes: self.health.get(&work.id).map(|health| health.minutes),
+            moved,
+        };
+        item.place(now)
+    }
+}
+
+/// What decides where an item sits.
+struct Item {
+    state: WorkState,
+    stage: Stage,
+    /// An ask waits on the owner about it.
+    asked: bool,
+    /// How long the session on it has been silent, when one is.
+    silent_minutes: Option<i64>,
+    /// When its stage or its PR last moved.
+    moved: Option<Ts>,
+}
+
+impl Item {
+    fn place(&self, now: Ts) -> Option<Place> {
+        if matches!(self.state, WorkState::Done | WorkState::Cancelled) {
             return None;
         }
-        if self.asks.contains_key(&work.id) {
+        if self.asked {
             return Some(Place::NeedsYou);
         }
-        if self.health.get(&work.id).is_some_and(|health| health.minutes < WORKED_ON_MINUTES) {
+        if self.silent_minutes.is_some_and(|minutes| minutes < WORKED_ON_MINUTES) {
             return Some(Place::WorkedOn);
         }
-        match work.stage {
+        match self.stage {
             Stage::Planned | Stage::Cancelled => None,
             Stage::Merged | Stage::OnQa | Stage::QaVerified => Some(Place::ReadyToShip),
             Stage::InPr => {
-                let moved = [work.stage_since, pr.and_then(|pr| pr.detail.updated_at), pr.and_then(|pr| pr.opened_at)]
-                    .into_iter()
-                    .flatten()
-                    .max();
-                let fresh =
-                    moved.is_some_and(|at| now.unix_ms() - at.unix_ms() < REVIEW_DAYS * GONE_MINUTES * MINUTE_MS);
+                let fresh = self.moved.is_some_and(|at| now.unix_ms() - at.unix_ms() < REVIEW_DAYS * DAY_MS);
                 Some(if fresh { Place::InReview } else { Place::NotMoving })
             }
             Stage::Building | Stage::InProd => Some(Place::NotMoving),
@@ -253,6 +278,43 @@ mod tests {
         assert_eq!(state(false, 38), Some(State::Quiet));
         assert_eq!(state(false, 23_978), None);
         assert_eq!(state(true, 23_978), Some(State::Waits));
+    }
+
+    fn item(state: WorkState, stage: Stage) -> Item {
+        Item { state, stage, asked: false, silent_minutes: None, moved: None }
+    }
+
+    #[test]
+    fn merged_on_qa_and_verified_items_are_ready_to_ship() {
+        let now = Ts::from_unix_ms(1_800_000_000_000);
+        for stage in [Stage::Merged, Stage::OnQa, Stage::QaVerified] {
+            assert_eq!(item(WorkState::InProgress, stage).place(now), Some(Place::ReadyToShip), "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn a_done_or_cancelled_item_sits_nowhere_even_when_asked_about() {
+        let now = Ts::from_unix_ms(1_800_000_000_000);
+        for state in [WorkState::Done, WorkState::Cancelled] {
+            let asked = Item { asked: true, silent_minutes: Some(1), ..item(state, Stage::Merged) };
+            assert_eq!(asked.place(now), None, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_pr_stays_in_review_for_three_days_after_it_last_moved() {
+        let now = Ts::from_unix_ms(1_800_000_000_000);
+        let moved = |minutes_ago: i64| Item {
+            moved: Some(Ts::from_unix_ms(now.unix_ms() - minutes_ago * MINUTE_MS)),
+            ..item(WorkState::InProgress, Stage::InPr)
+        };
+        assert_eq!(moved(3 * 24 * 60 - 1).place(now), Some(Place::InReview));
+        assert_eq!(moved(3 * 24 * 60 + 1).place(now), Some(Place::NotMoving));
+        assert_eq!(
+            item(WorkState::InProgress, Stage::InPr).place(now),
+            Some(Place::NotMoving),
+            "a PR with no date has not moved"
+        );
     }
 
     #[test]
