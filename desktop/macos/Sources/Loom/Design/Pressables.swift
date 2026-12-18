@@ -68,12 +68,12 @@ private struct PressBody<Label: View>: View {
     private var styled: some View {
         switch kind {
         case .row(let selected, _):
-            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
             label
                 .background(shape.fill(selected || isPressed ? Ink.selected : isHovered ? Ink.hover : .clear))
                 .contentShape(shape)
         case .card(let selected):
-            let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
             label
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -82,7 +82,7 @@ private struct PressBody<Label: View>: View {
                 .overlay(shape.strokeBorder(selected ? Ink.accent : Ink.line, lineWidth: selected ? 1.5 : 1))
                 .contentShape(shape)
         case .push(let primary):
-            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
             label
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(primary ? AnyShapeStyle(.white) : AnyShapeStyle(Ink.label))
@@ -93,7 +93,7 @@ private struct PressBody<Label: View>: View {
                 .opacity(isEnabled ? 1 : 0.4)
                 .contentShape(shape)
         case .icon:
-            let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
             label
                 .labelStyle(.iconOnly)
                 .font(.system(size: 14))

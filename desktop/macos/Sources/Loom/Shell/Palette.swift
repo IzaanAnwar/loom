@@ -49,7 +49,7 @@ private struct PaletteCard: View {
 
     var body: some View {
         let results = results
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous)
         VStack(spacing: 0) {
             TextField("Search work, agents and pages", text: $model.query)
                 .textFieldStyle(.plain)

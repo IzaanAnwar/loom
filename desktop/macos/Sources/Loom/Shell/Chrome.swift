@@ -18,8 +18,7 @@ struct WindowChrome: NSViewRepresentable {
 }
 
 final class ChromeView: NSView {
-    /// The bar the traffic lights are centred in, and where the first of them starts.
-    static let barHeight: CGFloat = 52
+    /// Where the first traffic light starts.
     static let lightsLeft: CGFloat = 20
 
     var fullScreen: (Bool) -> Void = { _ in }
@@ -73,7 +72,7 @@ final class ChromeView: NSView {
         defer { placing = false }
         // SwiftUI may hand the window a toolbar of its own later; it would draw the strip this view exists to prevent.
         if window.toolbar != nil { window.toolbar = nil }
-        let height = Self.barHeight
+        let height = Metrics.bar
         let wanted = NSRect(x: 0, y: frame.bounds.height - height, width: frame.bounds.width, height: height)
         if titlebar.frame != wanted { titlebar.frame = wanted }
         let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap(window.standardWindowButton)

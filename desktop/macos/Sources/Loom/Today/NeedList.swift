@@ -1,0 +1,137 @@
+import SwiftUI
+
+/// The asks, one open at a time. One loom accepted leaves in two steps: its content fades in 120 ms, then the gap
+/// closes over 240 ms and the page under it moves up with it; the next ask opens as it does. A newer change cancels
+/// the steps still to come, and the list then shows what is open now.
+struct NeedList: View {
+    let model: TodayModel
+    let needs: [Need]
+    /// What the list draws: the open asks, plus those just answered while they leave.
+    @State private var shown: [Need] = []
+    @State private var fading: Set<String> = []
+    @State private var closing: Set<String> = []
+    @State private var leaving: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(shown) { need in
+                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id)
+                    .opacity(fading.contains(need.id) ? 0 : 1)
+                    .frame(height: closing.contains(need.id) ? 0 : nil, alignment: .top)
+                    .clipped()
+                    .allowsHitTesting(!fading.contains(need.id))
+                    .id(need.id)
+                    .transition(.reducible(.opacity))
+            }
+        }
+        .onChange(of: needs.map(\.id), initial: true) { _, ids in update(ids) }
+    }
+
+    private func update(_ ids: [String]) {
+        leaving?.cancel()
+        let gone = shown.map(\.id).filter { !ids.contains($0) }
+        let next = model.openNeed.map(ids.contains) == true ? model.openNeed : ids.first
+        guard !shown.isEmpty else {
+            // The first look: everything is simply there.
+            shown = needs
+            model.openNeed = next
+            return
+        }
+        guard !gone.isEmpty else {
+            withMotion(Motion.fold) {
+                shown = needs
+                fading = []
+                closing = []
+                model.openNeed = next
+            }
+            return
+        }
+        // Keep each answered ask where it was while it leaves.
+        var merged = needs
+        for (index, need) in shown.enumerated() where gone.contains(need.id) { merged.insert(need, at: min(index, merged.count)) }
+        shown = merged
+        withAnimation(Motion.reduced ? Motion.fade : .easeOut(duration: 0.12)) { fading.formUnion(gone) }
+        leaving = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            withMotion(Motion.close) {
+                closing.formUnion(gone)
+                model.openNeed = next
+            }
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            shown = needs
+            fading.subtract(gone)
+            closing.subtract(gone)
+        }
+    }
+}
+
+/// One ask: a dot, its short name, who asked and how long ago. Open, it is a raised card with everything to answer
+/// it; the card grows and its contents are revealed as it does.
+private struct NeedRow: View {
+    let model: TodayModel
+    let need: Need
+    let isFirst: Bool
+
+    private var isOpen: Bool { model.openNeed == need.id }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.group, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withMotion(Motion.fold) { model.openNeed = isOpen ? nil : need.id }
+            } label: {
+                HStack(spacing: 11) {
+                    Circle().fill(Ink.ask).frame(width: 7, height: 7).padding(.horizontal, 4.5)
+                    Text(need.short).fontWeight(.medium).foregroundStyle(Ink.label).fadesOut()
+                    Text([need.from, need.at.map(age)].compactMap { $0 }.joined(separator: ", "))
+                        .font(.system(size: 12)).foregroundStyle(Ink.tertiary).fixedSize()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Ink.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 42)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.row(selected: false))
+            .help(need.short)
+            .accessibilityLabel("\(need.short), from \(need.from ?? "loom")")
+            .accessibilityValue(isOpen ? "open" : "closed")
+            .accessibilityHint(isOpen ? "Closes it" : "Opens it to answer")
+            if isOpen {
+                content
+                    .padding(.leading, 35)
+                    .padding(.trailing, 14)
+                    .padding(.top, 2)
+                    .padding(.bottom, 14)
+                    // Closing content is gone in 100 ms, well before the card has closed round it.
+                    .transition(.asymmetric(insertion: .reducible(.opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
+            }
+        }
+        // The fill and the outline belong to the card that clips: as it grows or closes, they follow its edge.
+        .background(shape.fill(Ink.card).opacity(isOpen ? 1 : 0))
+        .overlay(shape.strokeBorder(Ink.line).opacity(isOpen ? 1 : 0))
+        .clipShape(shape)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch need.kind {
+        case .ask(let ask): AskCard(ask: ask, model: model, isFirst: isFirst, inList: true)
+        case .question(let message): QuestionCard(message: message, model: model, inList: true)
+        case .review(let review):
+            HStack(spacing: 10) {
+                if let number = review.number { Text("#\(String(number))").foregroundStyle(Ink.tertiary) }
+                if let ci = review.ci { Text(ci == "failure" ? "Checks failed" : ci == "success" ? "Checks passed" : "Checks running")
+                    .foregroundStyle(ci == "failure" ? Ink.bad : Ink.tertiary) }
+                Spacer(minLength: 8)
+                Link(destination: review.url) { Label("Open the Pull Request", systemImage: "arrow.up.right") }
+                    .buttonStyle(.secondary)
+            }
+            .font(TextStyle.body)
+        }
+    }
+}
