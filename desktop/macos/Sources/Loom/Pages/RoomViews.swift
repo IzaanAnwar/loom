@@ -1,0 +1,324 @@
+import SwiftUI
+
+/// The catch-up: what the room said while the owner was away, by item thread, with the questions still open.
+struct RoomCatchUp: View {
+    let model: TodayModel
+    let open: (RoomTarget) -> Void
+    @State private var hours = 24
+    @State private var data = PageData("room.digest", args: ["hours": 24])
+
+    private static let spans = [(8, "Last 8 hours"), (24, "Since yesterday"), (72, "Last 3 days"), (168, "Last week")]
+
+    var body: some View {
+        PageBody(data: data, title: "the catch-up") { digest in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    PageHeadline(title: headline(digest), lead: lead(digest))
+                    if let supervisor = digest["supervisor"]["handle"].string {
+                        Label("\(supervisor) takes your questions while you are away", systemImage: "person.badge.shield.checkmark")
+                            .font(TextStyle.callout).foregroundStyle(Ink.secondary)
+                            .padding(.bottom, 8)
+                    }
+                    let threads = digest["threads"].array
+                    if threads.isEmpty {
+                        Text("No item thread moved.").foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.vertical, 10)
+                    } else {
+                        SectionLabel("Threads that moved", top: 0)
+                        ForEach(threads, id: \.["work"]) { thread in ThreadLine(thread: thread) { open(.channel(thread["work"].text)) } }
+                    }
+                    let pins = digest["pins"].array
+                    if !pins.isEmpty {
+                        SectionLabel("Pinned")
+                        ForEach(pins, id: \.self) { pin in
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Image(systemName: "pin").font(.system(size: 11)).foregroundStyle(Ink.tertiary).frame(width: 18)
+                                Text(pin["text"].text.plainLine).foregroundStyle(Ink.label).lineLimit(2)
+                                Spacer(minLength: 8)
+                                Ago(value: pin["at"])
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 34)
+                        }
+                    }
+                }
+                .pageColumn()
+            }
+        }
+        .barTools {
+            BarMenu(title: Self.spans.first { $0.0 == hours }?.1 ?? "Since yesterday", symbol: "clock", help: "How far back to look") {
+                Picker("Since", selection: $hours) {
+                    ForEach(Self.spans, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .pickerStyle(.inline)
+            }
+        }
+        .onChange(of: hours) { _, value in data.args = ["hours": .number(Double(value))] }
+        .keepsFresh(data, model, every: 20, key: "\(hours)")
+    }
+
+    private func headline(_ digest: JSON) -> String {
+        let count = digest["messages"].int ?? 0
+        let span = Self.spans.first { $0.0 == hours }?.1.lowercased() ?? "since yesterday"
+        return count == 0 ? "A quiet room" : "\(plural(count, "message")) \(span.hasPrefix("since") ? span : "in the \(span.dropFirst(5))")"
+    }
+
+    private func lead(_ digest: JSON) -> String {
+        var parts: [String] = []
+        let asked = digest["decisions_asked"].int ?? 0
+        if asked > 0 { parts.append("\(plural(asked, "decision")) asked, \(digest["decisions_answered"].int ?? 0) answered") }
+        let unanswered = digest["unanswered"].count
+        if unanswered > 0 { parts.append("\(plural(unanswered, "request")) between sessions without an answer") }
+        if parts.isEmpty { return (digest["messages"].int ?? 0) == 0 ? "Nobody wrote in the room." : "Nothing waits on an answer." }
+        return parts.joined(separator: ". ") + "."
+    }
+}
+
+/// One item thread in the catch-up: the item, who spoke last and what they said.
+private struct ThreadLine: View {
+    let thread: JSON
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(thread["title"].string ?? thread["work"].text).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label).fadesOut()
+                    Text("\(thread["last_from"].text): \(thread["last_text"].text.plainLine)")
+                        .font(.system(size: 12)).foregroundStyle(Ink.secondary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Ago(value: thread["last_at"])
+                    if let open = thread["open_requests"].int, open > 0 { ToneChip("\(open) unanswered") }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.row())
+        .help("Open the thread of \(thread["work"].text)")
+    }
+}
+
+/// A question a session asked the owner, in full, with its reply box.
+struct RoomQuestion: View {
+    let model: TodayModel
+    let id: String
+
+    var body: some View {
+        if let question = model.snapshot?.asks.first(where: { $0.id == id }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    PageHeadline(title: question.short ?? question.text.plainLine,
+                                 lead: [question.fromName.map { "\($0) asked" } ?? "A session asked",
+                                        question.at.loomDate.map { $0.formatted(.relative(presentation: .named)) }].compactMap { $0 }.joined(separator: " "))
+                    QuestionCard(message: question, model: model)
+                        .surface(Radius.group)
+                    if let work = question.work {
+                        SectionLabel("About")
+                        ItemLink(id: work, title: model.agents.first { $0.id == work }?.title).padding(.horizontal, 10)
+                    }
+                }
+                .pageColumn()
+            }
+        } else {
+            EmptyState(symbol: "checkmark.circle", title: "Answered", detail: "This question no longer waits on you.")
+        }
+    }
+}
+
+/// A chat with one of this Mac's sessions: its messages, and a box to message it; it reads it on its next turn.
+struct RoomSessionChat: View {
+    let model: TodayModel
+    let id: String
+    let name: String
+    @State private var data: PageData
+    @State private var draft = ""
+
+    init(model: TodayModel, id: String, name: String) {
+        self.model = model
+        self.id = id
+        self.name = name
+        _data = State(initialValue: PageData("session.get", args: ["id": .string(id)]))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageBody(data: data, title: name) { view in
+                MessageList(messages: view["messages"].array) {
+                    if let work = view["lane"]["now"]["work"]["id"].string {
+                        SessionNow(status: view["lane"]["status"].string, name: name, work: work, title: view["lane"]["now"]["work"]["title"].string)
+                            .padding(.bottom, 8)
+                    }
+                } row: { message, continues in
+                    RoomBubble(post: message, me: model.me, continues: continues)
+                }
+            }
+            Composer(placeholder: "Message \(name)", draft: $draft, hint: "\(name) reads it after its next step, usually within a minute.") {
+                await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(name)")
+            } extra: {
+                EmptyView()
+            }
+        }
+        .keepsFresh(data, model, every: 4)
+    }
+}
+
+/// What a session is on now, over its messages.
+private struct SessionNow: View {
+    let status: String?
+    let name: String
+    let work: String
+    let title: String?
+    @Environment(\.openItem) private var openItem
+
+    var body: some View {
+        Button { openItem(work) } label: {
+            HStack(spacing: 10) {
+                SessionMark(status: status).frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title ?? work).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label).lineLimit(2)
+                    Text("\(name) is on \(work)").font(.system(size: 11.5)).foregroundStyle(Ink.tertiary)
+                }
+                Spacer(minLength: 8)
+                Text("Open").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.accent)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.row())
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+        .help("Open \(work)")
+    }
+}
+
+/// What teammates sent this person: each opened once, a secret shown once, a file saved to Downloads.
+struct RoomSecrets: View {
+    let model: TodayModel
+    let waiting: PageData
+    @State private var opened: JSON?
+
+    var body: some View {
+        PageBody(data: waiting, title: "your secrets") { list in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    PageHeadline(title: list.count == 0 ? "No secrets wait for you" : "\(plural(list.count, "secret")) for you",
+                                 lead: "Each opens once: the hub deletes it as it hands it to this Mac.")
+                    ForEach(list.array, id: \.["id"]) { send in
+                        HStack(spacing: 12) {
+                            Image(systemName: send["kind"].string == "file" ? "doc" : "lock").foregroundStyle(Ink.secondary).frame(width: 18)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(send["label"].text).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                                HStack(spacing: 4) {
+                                    Text("From \(model.person(send["from"].text)), expires")
+                                    Ago(value: send["expires_at"])
+                                }
+                                .font(.system(size: 11.5)).foregroundStyle(Ink.tertiary)
+                            }
+                            Spacer(minLength: 8)
+                            ActionButton("Open") {
+                                opened = await waiting.fetch(model, "secret.open", ["id": send["id"]])
+                                await waiting.load(model)
+                            }
+                            .buttonStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 48)
+                    }
+                }
+                .pageColumn()
+            }
+        }
+        .sheet(item: Binding(get: { opened.map(OpenedSend.init) }, set: { if $0 == nil { opened = nil } })) { send in
+            OpenedSecret(model: model, value: send.value) { opened = nil }
+        }
+    }
+
+    private struct OpenedSend: Identifiable {
+        let value: JSON
+        var id: String { value["id"].text }
+    }
+}
+
+/// A secret just opened: shown this once, with a copy button; a file says where it went.
+private struct OpenedSecret: View {
+    let model: TodayModel
+    let value: JSON
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(value["label"].text).font(TextStyle.title).foregroundStyle(Ink.label)
+            if let saved = value["saved"].string {
+                Label("Saved to \(saved)", systemImage: "arrow.down.doc").foregroundStyle(Ink.secondary)
+            } else {
+                HStack(spacing: 8) {
+                    Text(value["value"].text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    CopyButton(help: "Copy the secret") { value["value"].text }
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 40)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
+            }
+            Text("From \(model.person(value["from"].text)).\(value["saved"].isNull ? " Shown once: copy it now." : "")")
+                .font(TextStyle.callout).foregroundStyle(Ink.secondary)
+            HStack {
+                Spacer()
+                Button("Done", action: done).buttonStyle(.primary).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+}
+
+/// Text sealed to each linked laptop of one teammate. The value never shows again here.
+struct SecretSendSheet: View {
+    let model: TodayModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var data = PageData("secret.waiting")
+    @State private var to = ""
+    @State private var label = ""
+    @State private var value = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Send a secret").font(TextStyle.title).foregroundStyle(Ink.label)
+                Text("Encrypted on this Mac to each of their linked laptops. Only they can open it, once.")
+                    .font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Form {
+                Picker("To", selection: $to) {
+                    Text("Choose a teammate").tag("")
+                    ForEach(model.teammates) { person in Text(person.label).tag(person.id) }
+                }
+                TextField("What it is", text: $label, prompt: Text("Shown to them"))
+                SecureField("Secret", text: $value)
+            }
+            .formStyle(.columns)
+            if let error = data.error {
+                Label(error, systemImage: "exclamationmark.circle.fill").font(TextStyle.callout).foregroundStyle(Ink.bad)
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.buttonStyle(.secondary).keyboardShortcut(.cancelAction)
+                ActionButton("Send Secret") {
+                    data.error = nil
+                    if await data.fetch(model, "secret.send", ["to": .string(to), "label": .string(label), "value": .string(value)]) != nil { dismiss() }
+                }
+                .buttonStyle(.primary)
+                .keyboardShortcut(.defaultAction)
+                .off(to.isEmpty ? "Pick who gets it" : label.trimmed.isEmpty ? "Name the secret" : value.isEmpty ? "Type the secret" : nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .onDisappear { value = "" }
+    }
+}
