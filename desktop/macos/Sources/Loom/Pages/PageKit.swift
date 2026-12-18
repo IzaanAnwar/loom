@@ -256,7 +256,7 @@ struct StateWord: View {
     /// A state loom records ("in_pr", "qa_verified", "running") as a person says it; nothing for one that says nothing.
     init?(state: String?) {
         guard let state, !state.isEmpty, !["none", "unknown"].contains(state) else { return nil }
-        self.init(Self.words[state] ?? StageTrack.name(state), isBad: ["failed", "failure", "lost", "error", "killed", "escaped"].contains(state))
+        self.init(PlainWords.state(state), isBad: PlainWords.failed(state))
     }
 
     /// A pull request's CI, or nothing before it reports.
@@ -279,13 +279,6 @@ struct StateWord: View {
         }
     }
 
-    private static let words = [
-        "running": "Running", "starting": "Starting", "completed": "Done", "done": "Done", "interrupted": "Interrupted",
-        "validating": "Checking", "awaiting_owner": "Waits on you", "stalled": "Stalled", "lost": "Lost", "killed": "Stopped",
-        "failed": "Failed", "open": "Open", "closed": "Closed", "draft": "Draft", "answered": "Answered", "dropped": "Dropped",
-        "caught_before_merge": "Caught before merge", "escaped": "Escaped", "prevented": "Stopped by a guard", "fixed": "Fixed",
-        "enforced": "Enforced", "quarantined": "Kept out of CI",
-    ]
 
     var body: some View {
         Text(text).font(.system(size: 12)).foregroundStyle(isBad ? Ink.bad : Ink.tertiary).lineLimit(1).fixedSize()

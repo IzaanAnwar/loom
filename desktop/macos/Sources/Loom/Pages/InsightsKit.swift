@@ -293,31 +293,6 @@ extension ReportRow where Trailing == EmptyView {
     }
 }
 
-/// The views inside one report, as quiet text tabs under its answer.
-struct SubTabs<Value: Hashable>: View {
-    @Binding var selection: Value
-    let options: [(value: Value, title: String)]
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(options, id: \.value) { option in
-                let isOn = option.value == selection
-                Button { selection = option.value } label: {
-                    Text(option.title)
-                        .font(.system(size: 13, weight: isOn ? .medium : .regular))
-                        .foregroundStyle(isOn ? Ink.label : Ink.secondary)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                }
-                .buttonStyle(.row(selected: isOn, scale: 0.97))
-                .accessibilityAddTraits(isOn ? .isSelected : [])
-            }
-        }
-        .padding(.bottom, 18)
-        .accessibilityElement(children: .contain)
-    }
-}
-
 extension JSON {
     /// A weekly series as points: `values` against the weeks' start dates.
     static func weekly(_ weeks: [Date], _ values: JSON, _ name: String) -> [WeekPoint] {

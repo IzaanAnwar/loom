@@ -132,7 +132,9 @@ struct RoomConversation: View {
         let hidden = page["notices_hidden"].int ?? 0
         if work != nil || hidden > 0 || notes {
             VStack(spacing: 10) {
-                if let work { ThreadSubject(model: model, work: work) }
+                if let work {
+                    ItemContext(model: model, work: work) { Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
+                }
                 if hidden > 0 || notes {
                     Button(notes ? "Hide Status Notes" : "Show \(plural(hidden, "Status Note")) Between Sessions") {
                         notes.toggle()
@@ -191,25 +193,30 @@ struct RoomConversation: View {
     }
 }
 
-/// The item an item thread is about, over its first message: its short name, and the full title under it when it says
-/// more, as the item panel shows it.
-private struct ThreadSubject: View {
+/// The item a conversation is about, over its first message: its short name and id, the full title under it when it
+/// says more, as the item panel shows it. A click opens it in the panel.
+struct ItemContext<Mark: View>: View {
     let model: TodayModel
     let work: String
+    var title: String?
+    var caption: String?
+    @ViewBuilder var mark: () -> Mark
     @Environment(\.openItem) private var openItem
 
     var body: some View {
         let item = model.agents.first { $0.id == work }
+        let short = item?.short ?? title ?? work
+        let full = item?.title ?? title
         Button { openItem(work) } label: {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 1)
+                mark().frame(width: 18).padding(.top, 1)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(item?.short ?? work).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
-                        Text(work).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Ink.tertiary)
+                        Text(short).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
+                        Text(caption ?? work).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Ink.tertiary)
                     }
-                    if let item, item.title != item.short {
-                        Text(item.title).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let full, full != short {
+                        Text(full).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)
@@ -222,6 +229,7 @@ private struct ThreadSubject: View {
         .buttonStyle(.row())
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line).allowsHitTesting(false))
         .help("Open \(work)")
+        .accessibilityLabel("\(short), \(caption ?? work)")
     }
 }
 

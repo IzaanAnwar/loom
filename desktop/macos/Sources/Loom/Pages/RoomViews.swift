@@ -151,8 +151,10 @@ struct RoomSessionChat: View {
         PageBody(data: data, title: name) { view in
             MessageList(messages: view["messages"].array) {
                 if let work = view["lane"]["now"]["work"]["id"].string {
-                    SessionNow(model: model, status: view["lane"]["status"].string, name: name, work: work, title: view["lane"]["now"]["work"]["title"].string)
-                        .padding(.bottom, 8)
+                    ItemContext(model: model, work: work, title: view["lane"]["now"]["work"]["title"].string, caption: "\(name) is on \(work)") {
+                        SessionMark(status: view["lane"]["status"].string)
+                    }
+                    .padding(.bottom, 8)
                 }
             } row: { message, continues in
                 RoomBubble(post: message, me: model.me, continues: continues)
@@ -165,45 +167,6 @@ struct RoomSessionChat: View {
             }
         }
         .keepsFresh(data, model, every: 4)
-    }
-}
-
-/// What a session is on now, over its messages: the item's short name, and its full title under it.
-private struct SessionNow: View {
-    let model: TodayModel
-    let status: String?
-    let name: String
-    let work: String
-    let title: String?
-    @Environment(\.openItem) private var openItem
-
-    var body: some View {
-        let item = model.agents.first { $0.id == work }
-        let short = item?.short ?? title ?? work
-        Button { openItem(work) } label: {
-            HStack(alignment: .top, spacing: 10) {
-                SessionMark(status: status).frame(width: 18).padding(.top, 2)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(short).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
-                        Text(work).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Ink.tertiary)
-                    }
-                    let full = item?.title ?? title
-                    if let full, full != short {
-                        Text(full).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 8)
-                Text("Open").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.accent)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.row())
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line).allowsHitTesting(false))
-        .help("Open \(work)")
-        .accessibilityLabel("\(name) is on \(short)")
     }
 }
 

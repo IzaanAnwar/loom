@@ -161,7 +161,8 @@ private struct InsightsLocal: View {
             InsightsColumn {
                 tabs
                 PageHeadline(title: "\(plural(Int(total("done")), "item")) finished in \(span)",
-                             lead: "\(plural(Int(total("merged_prs")), "pull request")) merged and \(plural(Int(total("released")), "release")) recorded on this Mac.")
+                             lead: "\(plural(Int(total("merged_prs")), "pull request")) merged and \(plural(Int(total("released")), "release")) recorded on this Mac."
+                                 + (model.hub == .notLinked ? " This Mac is linked to no team hub, so these are its own numbers." : ""))
                 StatLine(stats: [
                     .init(value: lead(value["lead"]["idea_to_merged"]), label: "half of all items merge within", help: "The median time from an item's creation to its merge"),
                     .init(value: short(runs), label: "agent runs"),
