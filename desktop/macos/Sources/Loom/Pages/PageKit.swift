@@ -476,8 +476,8 @@ struct MarkdownText: View {
             ScrollView(.horizontal) {
                 Text(text).font(.system(size: 12, design: .monospaced)).padding(8)
             }
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.fill))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line))
+            .background(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).fill(Ink.fill))
+            .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
         case .text(let text) where Self.image(text) != nil:
             picture(text, width: Self.measure)
         case .text(let text):
@@ -521,8 +521,8 @@ struct MarkdownText: View {
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: min(width, image.size.width), alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line))
+                .clipShape(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
                 .accessibilityLabel(parts?.alt ?? "Image")
         } else {
             Label(parts?.alt.isEmpty == false ? parts!.alt : "An image that can’t be shown", systemImage: "photo")
@@ -554,7 +554,7 @@ struct MarkdownText: View {
             }
         }
         .padding(.horizontal, 12)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
+        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
         .padding(.vertical, 2)
     }
 

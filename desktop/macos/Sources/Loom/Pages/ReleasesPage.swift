@@ -182,7 +182,7 @@ struct ReleasesTrain: View {
                             .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Ink.secondary).textSelection(.enabled)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
+                            .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
                             .padding(.horizontal, 10)
                     }
                 }

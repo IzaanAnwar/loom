@@ -142,8 +142,8 @@ struct ReviewProfiles: View {
                         .scrollContentBackground(.hidden)
                         .padding(8)
                         .frame(minHeight: 160)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+                        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.card))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.strongLine))
                     TextField("Why it changes", text: $why).textFieldStyle(.roundedBorder)
                     HStack(spacing: 8) {
                         Spacer()

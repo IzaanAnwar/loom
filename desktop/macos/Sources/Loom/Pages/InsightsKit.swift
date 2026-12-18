@@ -27,6 +27,7 @@ struct InsightsColumn<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) { content() }
                 .pageColumn()
         }
+        .pageScroll()
     }
 }
 
@@ -175,8 +176,8 @@ struct WeekBars: View {
         }
         .padding(8)
         .frame(minWidth: 150)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.12), radius: 6, y: 2))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.12), radius: 6, y: 2))
+        .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
     }
 
     /// What the chart shows, for VoiceOver: each series' total and its busiest week.

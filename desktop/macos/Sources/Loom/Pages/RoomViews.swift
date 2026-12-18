@@ -43,6 +43,7 @@ struct RoomCatchUp: View {
                 }
                 .pageColumn()
             }
+            .pageScroll()
         }
         .barTools {
             BarMenu(title: Self.spans.first { $0.0 == hours }?.1 ?? "Since yesterday", symbol: "clock", help: "How far back to look") {
@@ -126,6 +127,7 @@ struct RoomQuestion: View {
                 }
                 .pageColumn()
             }
+            .pageScroll()
         } else {
             EmptyState(symbol: "checkmark.circle", title: "Answered", detail: "This question no longer waits on you.")
         }
@@ -250,6 +252,7 @@ struct RoomSecrets: View {
                 }
                 .pageColumn()
             }
+            .pageScroll()
         }
         .sheet(item: Binding(get: { opened.map(OpenedSend.init) }, set: { if $0 == nil { opened = nil } })) { send in
             OpenedSecret(model: model, value: send.value) { opened = nil }
@@ -281,7 +284,7 @@ private struct OpenedSecret: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(minHeight: 40)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
+                .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
             }
             Text("From \(model.person(value["from"].text)).\(value["saved"].isNull ? " Shown once: copy it now." : "")")
                 .font(TextStyle.callout).foregroundStyle(Ink.secondary)

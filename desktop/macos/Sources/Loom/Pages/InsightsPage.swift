@@ -6,7 +6,7 @@ import SwiftUI
 /// view answers one question in its headline, then shows what backs it.
 struct InsightsPage: View {
     let model: TodayModel
-    @State private var report = Report.progress
+    /// The view shown; its report follows from it.
     @State private var view = Tab.progress
     /// The days every view that counts over time covers, so their numbers agree.
     @AppStorage("insightsDays") private var days = 30
@@ -77,8 +77,8 @@ struct InsightsPage: View {
                     .pickerStyle(.inline)
                 }
             }
-            BarMenu(title: report.rawValue, symbol: report.symbol, help: "Pick a report") {
-                Picker("Report", selection: Binding(get: { report }, set: { pick($0) })) {
+            BarMenu(title: view.report.rawValue, symbol: view.report.symbol, help: "Pick a report") {
+                Picker("Report", selection: Binding(get: { view.report }, set: { pick($0) })) {
                     ForEach(Report.allCases, id: \.self) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
                 }
                 .pickerStyle(.inline)
@@ -93,19 +93,18 @@ struct InsightsPage: View {
         }
         .onChange(of: model.insightsTab, initial: true) { _, wanted in
             guard let wanted else { return }
-            report = wanted.report
             view = wanted
             model.insightsTab = nil
         }
     }
 
     private func pick(_ next: Report) {
-        report = next
+        guard next != view.report else { return }
         withMotion(Motion.page) { view = next.views[0] }
     }
 
     private var tabs: ReportTabs {
-        ReportTabs(selection: Binding(get: { view }, set: { next in withMotion(Motion.page) { view = next } }), views: report.views)
+        ReportTabs(selection: Binding(get: { view }, set: { next in withMotion(Motion.page) { view = next } }), views: view.report.views)
     }
 
     @ViewBuilder
