@@ -25,9 +25,9 @@
   async function saveSetting(key: string, value: string | null) {
     await live.act(async () => {
       // Who merges changes only once the owner confirmed the exact repos it names.
-      const { words } = await api.settingWords(key, value);
-      if (words && !window.confirm(words)) return;
-      const s = await api.setSetting(key, value, undefined, words ?? undefined);
+      const confirmation = await api.settingConfirmation(key, value);
+      if (confirmation && !window.confirm(confirmation.words)) return;
+      const s = await api.setSetting(key, value, undefined, confirmation ?? undefined);
       runtime = (runtime ?? []).map((x) => (x.key === key ? s : x));
       delete edits[key];
     });

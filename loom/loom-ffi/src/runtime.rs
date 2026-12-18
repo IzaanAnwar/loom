@@ -406,20 +406,22 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
-    let (value, native) = app.read(|r, ctx| {
+    let (ids, native) = app.read(|r, ctx| {
         require_owner(ctx)?;
-        Ok((settings::stored_form(r, ctx.cfg, &args.key, &args.value)?, ask_native(r)?))
+        Ok((settings::grant_ids(r, ctx.cfg, &args.key, Some(&args.value))?, ask_native(r)?))
     })?;
-    let prompt = proven::setting_prompt(&args.key, &value)
-        .ok_or_else(|| Error::refused("this setting value is too long to confirm in the desktop dialog"))?;
+    let confirmation =
+        settings::confirmation(&app.cfg, &args.key, Some(&args.value), &ids.complete(loom::gh::repo_id)?)?;
     if native {
-        loom::owner::confirm_action(&prompt)?;
+        loom::owner::confirm_action(&confirmation.words)?;
     }
-    // Only words the owner was shown count as shown: who merges never changes without its dialog.
-    let shown = native.then_some(prompt);
+    // Only a dialog the owner saw counts as his confirmation: who merges never changes without one.
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
-        settings::set_shown(tx, ctx, &args.key, Some(&value), None, shown.as_deref())
+        match native {
+            true => settings::set_confirmed(tx, ctx, &args.key, Some(&args.value), None, &confirmation, None),
+            false => settings::set(tx, ctx, &args.key, Some(&args.value), None),
+        }
     })
 }
 

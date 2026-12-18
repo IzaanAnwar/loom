@@ -106,23 +106,30 @@ pub struct SettingEdit {
     /// Absent: back to loom.toml's default.
     pub value: Option<String>,
     pub why: Option<String>,
-    /// What the board showed the owner before he saved: for who merges, its exact repos (`settings::confirm_words`).
+    /// What the board showed the owner before he saved, as `setting_confirmation` gave it: for who merges, its exact
+    /// repos.
     #[serde(default)]
-    pub confirmed: Option<String>,
+    pub confirmed: Option<ops::proven::Confirmation>,
 }
 
-/// What the board must show the owner, in its confirmation, before he saves `value` for `key`; null for a setting
-/// that needs none.
-pub async fn setting_words(
+/// What the board must show the owner, and send back once he confirmed, before he saves `value` for `key`; null for
+/// a setting that needs none. GitHub gives the id of a repo loom synced no PR of.
+pub async fn setting_confirmation(
     State(s): State<Shared>,
     Path(key): Path<String>,
     Body(req): Body<SettingEdit>,
-) -> ApiResult<Json<serde_json::Value>> {
-    if key.len() > 64 {
-        return Err(Error::usage("no such setting").into());
+) -> ApiResult<Json<Option<ops::proven::Confirmation>>> {
+    if key.len() > 64 || !ops::settings::needs_confirmation(&key) {
+        return Ok(Json(None));
     }
-    let words = s.db.read(move |r, ctx| ops::settings::confirm_words(r, ctx.cfg, &key, req.value.as_deref())).await?;
-    Ok(Json(serde_json::json!({ "words": words })))
+    let (k, v) = (key.clone(), req.value.clone());
+    let ids = s.db.read(move |r, ctx| ops::settings::grant_ids(r, ctx.cfg, &k, v.as_deref())).await?;
+    let ids = tokio::task::spawn_blocking(move || ids.complete(crate::gh::repo_id))
+        .await
+        .map_err(|e| Error::internal(e.to_string()))??;
+    let confirmation =
+        s.db.read(move |_, ctx| ops::settings::confirmation(ctx.cfg, &key, req.value.as_deref(), &ids)).await?;
+    Ok(Json(Some(confirmation)))
 }
 
 pub async fn set_setting(
@@ -134,8 +141,9 @@ pub async fn set_setting(
         return Err(Error::usage("no such setting").into());
     }
     Ok(Json(
-        s.db.write(move |tx, ctx| {
-            ops::settings::set_shown(tx, ctx, &key, req.value.as_deref(), req.why.as_deref(), req.confirmed.as_deref())
+        s.db.write(move |tx, ctx| match &req.confirmed {
+            Some(c) => ops::settings::set_confirmed(tx, ctx, &key, req.value.as_deref(), req.why.as_deref(), c, None),
+            None => ops::settings::set(tx, ctx, &key, req.value.as_deref(), req.why.as_deref()),
         })
         .await?,
     ))

@@ -194,6 +194,10 @@ scope_checks() {
 }
 
 # The checks as gh reports them (a JSON array; [] for none).
+# A failed check as the owner's early-merge question names it, and loom's gate matches it: its name and its own link
+# (GitHub lets two checks share a name, never a link).
+check_id='def id: if (.link // "") == "" then .name else "\(.name) (\(.link))" end;'
+
 read_checks() {
   checks="$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>&1)" || true
   if [[ "$checks" == *'no checks reported'* ]]; then
@@ -214,7 +218,7 @@ ask_skip() {
   read_checks
   blocking="$(jq -c --argjson ig "$ignored_json" 'map(select(.name as $n | $ig | index($n) | not))' <<<"$checks")"
   pending="$(jq -r '.[] | select(.bucket == "pending") | .name' <<<"$blocking" | sort -u)"
-  failed="$(jq -r '.[] | select(.bucket == "fail" or .bucket == "cancel") | .name' <<<"$blocking" | sort -u)"
+  failed="$(jq -r "$check_id"' .[] | select(.bucket == "fail" or .bucket == "cancel") | id' <<<"$blocking" | sort -u)"
   [[ -n "$pending$failed" ]] || return 0
   while IFS= read -r n; do [[ -z "$n" ]] || args+=(--pending "$n"); done <<<"$pending"
   while IFS= read -r n; do [[ -z "$n" ]] || args+=(--failed "$n"); done <<<"$failed"
@@ -287,7 +291,7 @@ while (( $(date +%s) < deadline )); do
       | "Ignoring \(.bucket)ed check: \(.name)"' <<<"$checks" | sort -u)"
     [[ -z "$notice" || "$notice" == "$shown_notice" ]] || { echo "$notice"; shown_notice="$notice"; }
     blocking="$(jq -c --argjson ig "$ignored_json" 'map(select(.name as $n | $ig | index($n) | not))' <<<"$checks")"
-    failed="$(jq -r '.[] | select(.bucket == "fail" or .bucket == "cancel") | .name' <<<"$blocking" | sort -u)"
+    failed="$(jq -r "$check_id"' .[] | select(.bucket == "fail" or .bucket == "cancel") | id' <<<"$blocking" | sort -u)"
     if $skip_ok; then
       failed="$(comm -23 <(printf '%s\n' "$failed" | sed '/^$/d') <(printf '%s\n' "$skip_named" | sed '/^$/d' | sort -u))"
     fi

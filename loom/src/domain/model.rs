@@ -939,6 +939,13 @@ pub struct PrDetail {
     /// GitHub's id for the PR's repo, so a grant by name holds only for the same repo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_id: Option<i64>,
+    /// GitHub's node id for the PR, so a handover or a look holds only for this PR, never one that took its URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// The check list read for the head is the whole of it (GitHub gave no further page): a CI waiver judges only a
+    /// whole list.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub checks_complete: bool,
     /// The base branch requires branches to be up to date before merging; None when GitHub didn't say (no rule, or
     /// the token may not read it).
     #[serde(skip_serializing_if = "Option::is_none")]

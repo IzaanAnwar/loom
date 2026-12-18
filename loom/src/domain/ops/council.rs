@@ -196,11 +196,9 @@ fn identity(r: &dyn Reader, session: Option<&str>, run: Option<&str>) -> Result<
     Ok(session.map(|s| format!("session:{s}")))
 }
 
-/// How far back a push or commit to the PR's branch is looked for before the PR opened.
-const BUILT_BEFORE_OPENED: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
-
 /// Everyone who committed to or pushed the PR's branch in its repo, as `identity` names them: any recorded push or
-/// commit, with or without an item, whose branch (a push's every ref) is the PR's.
+/// commit, however long before the PR opened and with or without an item, whose branch (a push's every ref) is the
+/// PR's.
 fn builders(r: &dyn Reader, pr: &Pr) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     let Some(branch) = pr.branch.as_deref() else { return Ok(out) };
@@ -212,17 +210,14 @@ fn builders(r: &dyn Reader, pr: &Pr) -> Result<BTreeSet<String>> {
         }
         match e.kind.as_str() {
             ty::GIT_PUSH => {
-                let refs = e.data.get("refs").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str());
+                let refs =
+                    e.data.get("refs").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str());
                 e.subject.as_deref().is_some_and(names_branch) || refs.into_iter().any(names_branch)
             }
             _ => e.data.get("branch").and_then(|b| b.as_str()).is_some_and(names_branch),
         }
     };
-    let q = EventQuery {
-        kinds: vec![ty::GIT_PUSH.to_string(), ty::GIT_COMMIT.to_string()],
-        since: pr.opened_at.map(|t| t.minus(BUILT_BEFORE_OPENED)),
-        ..Default::default()
-    };
+    let q = EventQuery { kinds: vec![ty::GIT_PUSH.to_string(), ty::GIT_COMMIT.to_string()], ..Default::default() };
     for e in r.events(&q)?.iter().filter(|e| built(e)) {
         out.extend(identity(r, e.session_id.as_deref(), e.run_id.as_deref())?);
     }

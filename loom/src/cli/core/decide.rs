@@ -393,13 +393,13 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 let look = app.read(|r, ctx| {
                     let d = crate::domain::ops::need_decision(r, &id)?;
                     match merge::look_needs_proof(ctx, &d, &answer) {
-                        true => merge::look_prompt(r, ctx, &d).map(Some),
+                        true => merge::look_confirmation(r, ctx, &d).map(Some),
                         false => Ok(None),
                     }
                 })?;
-                if let Some(prompt) = look {
-                    let p = proven::Proven::by(prompt, None, &crate::owner::prove_fresh)?;
-                    return one(app.write(Source::Cli, |tx, ctx| merge::answer_look(tx, ctx, &id, &answer, &p))??);
+                if let Some(c) = look {
+                    let p = proven::Proven::by(c.words.clone(), None, &crate::owner::prove_fresh)?;
+                    return one(app.write(Source::Cli, |tx, ctx| merge::answer_look(tx, ctx, &id, &answer, &c, &p))??);
                 }
                 let how = decide::How { relayed, context, head: None };
                 // An agent's yes to a gate asks the owner's proof, showing loom's own words for the act.

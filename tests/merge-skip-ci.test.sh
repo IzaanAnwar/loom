@@ -61,5 +61,13 @@ grep -q 'lint' "$t/err" && ok "names the failed check" || bad "failed check mess
 FAKE_CHECKS='[{"name":"build","bucket":"pending"},{"name":"lint","bucket":"fail"}]' FAKE_SKIP=0 FAKE_NAMED='["lint"]' mwg
 chk "a failed check the owner was asked about merges" "$(merges)" 1
 
+two_lints='[{"name":"lint","bucket":"fail","link":"https://ci/1"},{"name":"lint","bucket":"fail","link":"https://ci/2"}]'
+FAKE_CHECKS="$two_lints" FAKE_SKIP=0 FAKE_NAMED='["lint (https://ci/1)"]' mwg
+chk "a second failed check of the same name the question didn't name still blocks" "$(merges)" 0
+grep -q 'gate skip-ci .*--failed lint (https://ci/1) --failed lint (https://ci/2)' "$t/log" \
+  && ok "asks about each failed check by its name and link" || bad "skip-ci names the checks by link"
+FAKE_CHECKS="$two_lints" FAKE_SKIP=0 FAKE_NAMED='["lint (https://ci/1)","lint (https://ci/2)"]' mwg
+chk "both named, it merges" "$(merges)" 1
+
 FAKE_CHECKS='[{"name":"build","bucket":"pass"}]' FAKE_SKIP=0 FAKE_NAMED='[]' mwg
 chk "green checks merge without asking" "$(grep -c 'gate skip-ci' "$t/log" || true)" 0

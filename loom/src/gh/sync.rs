@@ -34,8 +34,9 @@ pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response,
             continue;
         }
         crate::gh::heads::PrClone::open(gh, &snap.pr);
-        if let (true, Some(head)) = (snap.own && super::renames::has_rename(node), snap.pr.head_sha.as_deref()) {
-            super::renames::fetch(repo, &snap.pr, head);
+        let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
+        if let (true, (Some(head), Some(base))) = (snap.own && super::renames::has_rename(node), revisions) {
+            super::renames::fetch(repo, &snap.pr, head, base);
         }
     }
 }

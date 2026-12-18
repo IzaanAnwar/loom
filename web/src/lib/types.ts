@@ -2344,6 +2344,12 @@ export interface Rule {
 }
 
 /** v3 runtime settings with where each value came from. */
+/** What the owner confirms: the words he is shown, and the exact repos, PR or session they stand for. */
+export interface Confirmation {
+  words: string;
+  identity: string;
+}
+
 export interface RuntimeSetting {
   key: string;
   kind: 'duration' | 'count' | 'text' | 'flag';

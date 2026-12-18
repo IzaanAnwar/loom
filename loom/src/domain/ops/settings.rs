@@ -13,7 +13,9 @@ use crate::domain::event::ty;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
 
-use super::{Ctx, emit};
+use super::proven::{Confirmation, Proven};
+use super::{Ctx, emit, merge};
+use crate::config::Config;
 
 const STORED: &str = "settings";
 
@@ -35,7 +37,7 @@ pub struct Spec {
 }
 
 /// Who merges ready PRs is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an
-/// agent can write one, and an agent changes it only with the owner's proof (`set_proven`).
+/// agent can write one, and an agent changes it only with the owner's proof (`set_confirmed`).
 const OWNER_OWN: &str = super::merge::AGENT_REPOS;
 
 pub const SPECS: &[Spec] = &[
@@ -360,90 +362,95 @@ fn check(s: &Spec, value: &str) -> Result<String> {
     Ok(v.to_string())
 }
 
-/// The owner changes a setting (`None` goes back to the default); in force at the next read.
+/// The owner changes a setting that needs no confirmation (`None` goes back to the default); in force at the next
+/// read.
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
-    set_shown(tx, ctx, key, value, why, None)
+    spec(key)?;
+    let ctx = owners_setting(ctx, key)?;
+    if needs_confirmation(key) {
+        return Err(Error::refused(format!(
+            "{key} changes only once the owner confirmed the exact repos it names: in a terminal, on the board's \
+             Settings, or with his system check for an agent's `loom setting set`"
+        )));
+    }
+    let stored = value.map(|v| check(spec(key)?, v)).transpose()?;
+    write(tx, &ctx, key, stored, why)
 }
 
-/// `set` by the owner on a channel that showed him `shown` first (his terminal's system check, the board's confirm,
-/// the desktop's dialog). Who merges changes only when `shown` is exactly `confirm_words` for this value: he always
-/// sees the repos it names.
-pub fn set_shown(
+/// Settings the owner confirms before they change: who merges, whose words name its exact repos.
+pub fn needs_confirmation(key: &str) -> bool {
+    key == OWNER_OWN
+}
+
+/// What the owner confirms before `key` takes `value` (None: back to its default): loom's words for it
+/// (`proven::setting_prompt`), and as its identity the value as stored, with GitHub's ids (`ids`) for who merges.
+pub fn confirmation(cfg: &Config, key: &str, value: Option<&str>, ids: &merge::RepoIds) -> Result<Confirmation> {
+    let stored = match value {
+        Some(v) => stored_form(cfg, key, v, ids)?,
+        None => String::new(),
+    };
+    let words = super::proven::setting_prompt(key, &stored)
+        .ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?;
+    Ok(Confirmation { words, identity: stored })
+}
+
+/// The ids loom has for the repos `value` grants, the rest to ask GitHub (`merge::GrantIds::complete`); none for
+/// another setting.
+pub fn grant_ids(r: &dyn Reader, cfg: &Config, key: &str, value: Option<&str>) -> Result<merge::GrantIds> {
+    match (needs_confirmation(key), value) {
+        (true, Some(v)) => merge::grant_ids(r, cfg, v),
+        _ => Ok(merge::GrantIds { known: merge::RepoIds::new(), unknown: Vec::new() }),
+    }
+}
+
+/// `key` takes `value` as the owner confirmed it (`confirmation`), checked again here, in the write: his own act, or an
+/// agent's command with his proof of its words. A repo whose GitHub id loom now reads otherwise grants nothing.
+pub fn set_confirmed(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     key: &str,
     value: Option<&str>,
     why: Option<&str>,
-    shown: Option<&str>,
+    confirmed: &Confirmation,
+    proven: Option<&Proven>,
 ) -> Result<Setting> {
     spec(key)?;
-    let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
-    if key == OWNER_OWN && !ctx.is_human() {
-        return Err(Error::refused(format!(
-            "{OWNER_OWN} is the owner's own: he changes it in a terminal or on the board's Settings, or confirms an \
-             agent's `loom setting set` with his system check"
-        )));
-    }
-    let words = confirm_words(&*tx, ctx.cfg, key, value)?;
-    if words.is_some() && words.as_deref() != shown {
-        return Err(Error::refused(format!(
-            "{key} changes only once the owner was shown \"{}\": nothing was recorded",
-            words.unwrap_or_default()
-        )));
-    }
-    write(tx, &ctx, key, value, why)
+    let mut ids = merge::ids_in(&confirmed.identity);
+    ids.extend(merge::synced_repo_ids(&*tx)?);
+    let now = confirmation(ctx.cfg, key, value, &ids)?;
+    let ctx = match ctx.is_human() {
+        true => owners_setting(ctx, key)?,
+        false => ctx.clone(),
+    };
+    let owner = super::proven::owner_confirmed(&ctx, confirmed, &now, proven)?;
+    let stored = value.map(|_| now.identity);
+    write(tx, &owner, key, stored, why)
 }
 
-/// A value as it is stored: checked against its kind, and for who merges the canonical repos it names
-/// (`merge::canonical_repos`).
-pub fn stored_form(r: &dyn Reader, cfg: &crate::config::Config, key: &str, value: &str) -> Result<String> {
+/// The owner's own context to change `key`.
+fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str) -> Result<Ctx<'a>> {
+    let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
+    if needs_confirmation(key) && !ctx.is_human() {
+        return Err(Error::refused(format!(
+            "{key} is the owner's own: he changes it in a terminal or on the board's Settings, or confirms an agent's \
+             `loom setting set` with his system check"
+        )));
+    }
+    Ok(ctx)
+}
+
+/// A value as it is stored: checked against its kind, and for who merges the canonical repos it names with their
+/// GitHub ids (`merge::canonical_repos`).
+fn stored_form(cfg: &Config, key: &str, value: &str, ids: &merge::RepoIds) -> Result<String> {
     let v = check(spec(key)?, value)?;
-    match key == OWNER_OWN {
-        true => super::merge::canonical_repos(r, cfg, &v),
+    match needs_confirmation(key) {
+        true => merge::canonical_repos(cfg, &v, ids),
         false => Ok(v),
     }
 }
 
-/// What the owner must be shown before `key` takes `value` (None: back to the default): for who merges, the exact
-/// repos (`proven::setting_prompt`); None for any other setting.
-pub fn confirm_words(
-    r: &dyn Reader,
-    cfg: &crate::config::Config,
-    key: &str,
-    value: Option<&str>,
-) -> Result<Option<String>> {
-    if key != OWNER_OWN {
-        return Ok(None);
-    }
-    let v = value.map(|v| stored_form(r, cfg, key, v)).transpose()?.unwrap_or_default();
-    super::proven::setting_prompt(key, &v)
-        .map(Some)
-        .ok_or_else(|| Error::usage("too many repos to show in one confirmation"))
-}
-
-/// An agent's change to who merges, once the owner confirmed loom's words for that exact value (`confirm_words`):
-/// recorded as his.
-pub fn set_proven(
-    tx: &mut dyn Tx,
-    ctx: &Ctx,
-    value: Option<&str>,
-    why: Option<&str>,
-    proven: &super::proven::Proven,
-) -> Result<Setting> {
-    if confirm_words(&*tx, ctx.cfg, OWNER_OWN, value)?.as_deref() != Some(proven.prompt()) {
-        return Err(Error::refused(format!(
-            "the owner confirmed \"{}\", not this change: nothing was recorded",
-            proven.prompt()
-        )));
-    }
-    let owner = Ctx { actor: super::self_actor(ctx.cfg), grant: None, on_behalf_of: None, ..ctx.clone() };
-    write(tx, &owner, OWNER_OWN, value, why)
-}
-
-fn write(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
+fn write(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<String>, why: Option<&str>) -> Result<Setting> {
     let mut all = stored(&*tx)?;
-    spec(key)?;
-    let value = value.map(|v| stored_form(&*tx, ctx.cfg, key, v)).transpose()?;
     match &value {
         Some(v) => all.insert(key.to_string(), v.clone()),
         None => all.remove(key),

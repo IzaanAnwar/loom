@@ -92,6 +92,9 @@ impl<T> Nodes<T> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrNode {
+    /// GitHub's node id for the PR: another repo that takes its name and number never has it.
+    #[serde(default)]
+    pub id: Option<String>,
     pub number: i64,
     pub title: String,
     pub url: String,
@@ -107,6 +110,9 @@ pub struct PrNode {
     pub head_ref_name: String,
     pub head_ref_oid: Option<String>,
     pub base_ref_name: Option<String>,
+    /// The base branch's tip as GitHub has it.
+    #[serde(default)]
+    pub base_ref_oid: Option<String>,
     #[serde(default)]
     pub base_ref: Option<BaseRef>,
     pub author: Option<Login>,

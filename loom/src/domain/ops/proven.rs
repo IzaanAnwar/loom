@@ -2,6 +2,8 @@
 //! The system's dialog shows loom's own words for the act, built from the decision's facts (the gate, its PR and head,
 //! its item and risk), never from text an agent wrote. One proof is one answer, for that decision.
 
+use serde::{Deserialize, Serialize};
+
 use super::{Ctx, decide, need_decision, self_actor};
 use crate::domain::event::ty;
 use crate::domain::model::*;
@@ -24,6 +26,57 @@ impl Proven {
 
     pub fn prompt(&self) -> &str {
         &self.prompt
+    }
+}
+
+/// What the owner confirms: the words his check shows him, and the exact identity they stand for, which the words
+/// shorten or leave out (a whole session id, GitHub's ids for a repo or a PR). A write takes his confirmation only
+/// while it reads both the same itself: two things the same words could name never share an identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Confirmation {
+    pub words: String,
+    pub identity: String,
+}
+
+/// The owner's context for an act he confirmed, checked in its write: `confirmed` must be `now`, the same
+/// confirmation as the write reads it, and it is his own act (`ctx` is the owner, at his terminal or board) or an
+/// agent's command with his proof of exactly those words. Relayed words never stand in for him.
+pub fn owner_confirmed<'a>(
+    ctx: &Ctx<'a>,
+    confirmed: &Confirmation,
+    now: &Confirmation,
+    proven: Option<&Proven>,
+) -> Result<Ctx<'a>> {
+    if confirmed.words != now.words {
+        return Err(Error::refused(format!(
+            "this changed while the owner confirmed \"{}\" (now: \"{}\"): nothing was recorded; run it again to \
+             confirm it as it is now",
+            confirmed.words, now.words
+        )));
+    }
+    if confirmed.identity != now.identity {
+        return Err(Error::refused(format!(
+            "\"{}\" now names another session, repo or PR than the one the owner confirmed: nothing was recorded; run \
+             it again to confirm it as it is now",
+            now.words
+        )));
+    }
+    if ctx.is_human() {
+        return Ok(ctx.clone());
+    }
+    match proven {
+        Some(p) if p.prompt == confirmed.words => {
+            Ok(Ctx { actor: self_actor(ctx.cfg), grant: None, on_behalf_of: None, ..ctx.clone() })
+        }
+        Some(p) => Err(Error::refused(format!(
+            "the owner confirmed \"{}\", not \"{}\": nothing was recorded",
+            p.prompt, confirmed.words
+        ))),
+        None => Err(Error::refused(format!(
+            "only the owner's own confirmation counts here, never relayed words: run the command where he can confirm \
+             \"{}\" with his system check, or he does it himself on the board",
+            confirmed.words
+        ))),
     }
 }
 

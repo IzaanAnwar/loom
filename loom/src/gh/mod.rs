@@ -329,6 +329,15 @@ pub struct SyncedPr {
     pub own: bool,
 }
 
+/// GitHub's id for the repo `full` (`owner/name`), asked of GitHub itself: for a repo loom synced no PR of yet.
+pub fn repo_id(full: &str) -> crate::error::Result<i64> {
+    host::current().repo_id(full, std::time::Duration::from_secs(30)).map_err(|e| {
+        crate::error::Error::usage(format!(
+            "GitHub gave loom no id for {full} ({e}): check the name, and that `gh auth status` is signed in"
+        ))
+    })
+}
+
 /// The web base of a GitHub host as `[gh] host` names it (empty: github.com).
 pub fn web_base(host: &str) -> String {
     api::Endpoints::for_host(host).map(|e| e.web).unwrap_or_else(|_| "https://github.com".into())

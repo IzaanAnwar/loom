@@ -130,29 +130,28 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
                 return Err(crate::error::Error::usage("give a value, or --default to go back to loom.toml's"));
             }
             let value = if default { None } else { value };
-            // Who merges changes only once the owner saw its exact repos: his proof of an agent's command, or his own
-            // terminal's system check.
-            let (agent, words) = app.read(|r, ctx| {
-                Ok((ctx.actor.kind == ActorKind::Agent, settings::confirm_words(r, ctx.cfg, &key, value.as_deref())?))
-            })?;
-            if let Some(words) = words {
-                let s = match agent {
-                    true => {
-                        let p = proven::Proven::by(words, None, &crate::owner::prove_fresh)?;
-                        app.write(Source::Cli, |tx, ctx| {
-                            settings::set_proven(tx, ctx, value.as_deref(), why.as_deref(), &p)
-                        })?
-                    }
-                    false => {
-                        crate::owner::prove_act(&words)?;
-                        app.write(Source::Cli, |tx, ctx| {
-                            settings::set_shown(tx, ctx, &key, value.as_deref(), why.as_deref(), Some(&words))
-                        })?
-                    }
-                };
+            if !settings::needs_confirmation(&key) {
+                let s =
+                    app.write(Source::Cli, |tx, ctx| settings::set(tx, ctx, &key, value.as_deref(), why.as_deref()))?;
                 return Out::new(&s, setting_line(&s));
             }
-            let s = app.write(Source::Cli, |tx, ctx| settings::set(tx, ctx, &key, value.as_deref(), why.as_deref()))?;
+            // Who merges changes only once the owner saw its exact repos: his proof of an agent's command, or his own
+            // terminal's system check. GitHub gives the id of a repo loom synced no PR of, before he is asked.
+            let (agent, ids) = app.read(|r, ctx| {
+                Ok((ctx.actor.kind == ActorKind::Agent, settings::grant_ids(r, ctx.cfg, &key, value.as_deref())?))
+            })?;
+            let confirmation =
+                settings::confirmation(&app.cfg, &key, value.as_deref(), &ids.complete(crate::gh::repo_id)?)?;
+            let proven = match agent {
+                true => Some(proven::Proven::by(confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
+                false => {
+                    crate::owner::prove_act(&confirmation.words)?;
+                    None
+                }
+            };
+            let s = app.write(Source::Cli, |tx, ctx| {
+                settings::set_confirmed(tx, ctx, &key, value.as_deref(), why.as_deref(), &confirmation, proven.as_ref())
+            })?;
             Out::new(&s, setting_line(&s))
         }
     }

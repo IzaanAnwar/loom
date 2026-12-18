@@ -9,6 +9,7 @@ use loom::domain::input::{DecisionAsk, EvidenceAdd, WorkCreate};
 use loom::domain::model::*;
 use loom::domain::ops;
 use loom::domain::ops::merge::{GATES_GONE, LOOK, Pin, READY};
+use loom::domain::ops::proven::Confirmation;
 use loom::error::ErrorCode;
 use loom::gh::node::Response;
 use loom::store::{DecisionQuery, EventQuery, Store, Tx};
@@ -51,8 +52,13 @@ struct Pull<'a> {
     files: &'a [&'a str],
     /// Of `files`, those GitHub lists as COPIED.
     copied: &'a [&'a str],
-    /// Checks that failed on the head, by name.
+    /// Checks that failed on the head, by name, each with its own link (`failed_check`).
     failed: &'a [&'a str],
+    /// GitHub lists more checks than the sync read.
+    more_checks: bool,
+    /// GitHub's node id for the PR; empty: `PR_<number>`.
+    pr_id: &'a str,
+    opened_at: &'a str,
     state: &'a str,
     author: &'a str,
     /// `main` requires branches to be up to date (None: GitHub didn't say).
@@ -68,6 +74,9 @@ impl Default for Pull<'_> {
             files: &["src/lib/payments/invoice.ts"],
             copied: &[],
             failed: &[],
+            more_checks: false,
+            pr_id: "",
+            opened_at: "2026-11-03T09:00:00Z",
             state: "OPEN",
             author: "owner-login",
             strict: None,
@@ -83,9 +92,13 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
     let rollup = match p.rollup {
         "" => json!(null),
         state => {
-            let failed: Vec<_> =
-                p.failed.iter().map(|n| json!({"name": n, "status": "COMPLETED", "conclusion": "FAILURE"})).collect();
-            json!({"state": state, "contexts": {"nodes": failed}})
+            let failed: Vec<_> = (0..p.failed.len())
+                .map(|i| {
+                    let (name, link) = failed_check(p.failed, i);
+                    json!({"name": name, "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": link})
+                })
+                .collect();
+            json!({"state": state, "contexts": {"nodes": failed, "pageInfo": {"hasNextPage": p.more_checks}}})
         }
     };
     let files: Vec<_> = p
@@ -93,10 +106,12 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
         .iter()
         .map(|f| json!({"path": f, "changeType": if p.copied.contains(f) { "COPIED" } else { "MODIFIED" }}))
         .collect();
+    let pr_id = if p.pr_id.is_empty() { format!("PR_{number}") } else { p.pr_id.to_string() };
     let node = json!({
         "repository": {"nameWithOwner": "acme/acme-app", "databaseId": APP_ID},
+        "id": pr_id, "baseRefOid": "ba5e0000",
         "number": number, "title": "feat: invoices", "url": p.url, "state": p.state, "isDraft": false,
-        "createdAt": "2026-11-03T09:00:00Z", "mergedAt": if merged { json!(at) } else { json!(null) },
+        "createdAt": p.opened_at, "mergedAt": if merged { json!(at) } else { json!(null) },
         "closedAt": if p.state == "OPEN" { json!(null) } else { json!(at) }, "body": "",
         "headRefName": format!("{}-invoices-{number}", work.to_lowercase()), "headRefOid": p.head, "baseRefName": "main",
         "author": {"login": p.author, "__typename": "User"},
@@ -114,18 +129,39 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
 }
 
+/// The name and link of the `i`th of `failed`: each check its own run, as GitHub links them.
+fn failed_check(failed: &[&str], i: usize) -> (String, String) {
+    (failed[i].to_string(), format!("https://ci.example/run/{i}"))
+}
+
+/// The `i`th failed check as the owner's early-merge question names it.
+fn named_check(failed: &[&str], i: usize) -> String {
+    let (name, link) = failed_check(failed, i);
+    format!("{name} ({link})")
+}
+
 fn evidence(env: &mut Env, work: &str, head: &str, flags: &[&str]) {
     let input = EvidenceAdd {
-        work_id: work.into(),
         kind: if flags.is_empty() { EvidenceKind::Review } else { EvidenceKind::Manual },
-        proof_n: None,
         revision: Some(head.into()),
+        flags: flags.iter().map(|f| f.to_string()).collect(),
+        ..review(work)
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+}
+
+/// A passing review of `PR` at `HEAD` on `work`.
+fn review(work: &str) -> EvidenceAdd {
+    EvidenceAdd {
+        work_id: work.into(),
+        kind: EvidenceKind::Review,
+        proof_n: None,
+        revision: Some(HEAD.into()),
         reference: Some(PR.into()),
         body_md: "two reviewers, no findings".into(),
         ok: true,
-        flags: flags.iter().map(|f| f.to_string()).collect(),
-    };
-    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+        flags: Vec::new(),
+    }
 }
 
 fn check_as(env: &mut Env, who: &Caller, url: &str) -> GateCheck {
@@ -150,11 +186,25 @@ fn lines(env: &mut Env, what: &str, state: DecisionState) -> Vec<Decision> {
 /// The owner gives agents `repos`, having been shown exactly what that does.
 fn agents_merge(env: &mut Env, repos: &str) {
     seen_repos(env);
-    let key = ops::merge::AGENT_REPOS;
+    let c = grant_confirmation(env, repos, no_github);
     env.as_(&human(), |tx, ctx| {
-        let words = ops::settings::confirm_words(&*tx, ctx.cfg, key, Some(repos))?;
-        ops::settings::set_shown(tx, ctx, key, Some(repos), None, words.as_deref())
+        ops::settings::set_confirmed(tx, ctx, ops::merge::AGENT_REPOS, Some(repos), None, &c, None)
     });
+}
+
+/// What the owner confirms to give agents `repos`, with `ask_github` for a repo loom synced no PR of.
+fn grant_confirmation(
+    env: &mut Env,
+    repos: &str,
+    ask_github: impl Fn(&str) -> loom::error::Result<i64>,
+) -> Confirmation {
+    let (cfg, key) = (env.cfg.clone(), ops::merge::AGENT_REPOS);
+    let ids = env.db_read(|r| ops::settings::grant_ids(r, &cfg, key, Some(repos))).complete(ask_github).unwrap();
+    ops::settings::confirmation(&cfg, key, Some(repos), &ids).unwrap()
+}
+
+fn no_github(full: &str) -> loom::error::Result<i64> {
+    panic!("asked GitHub for the id of {full}, which loom synced")
 }
 
 /// A ready PR on `work`: synced green at `HEAD` with an independent review of that head.
@@ -314,9 +364,21 @@ fn confirmed(words: String) -> ops::proven::Proven {
     ops::proven::Proven::by(words, None, &|_| Ok(())).unwrap()
 }
 
-fn handover_words(env: &mut Env, who: &Caller, url: &str) -> String {
+/// What the owner confirms when `who` hands over the PR at `url`.
+fn handover(env: &mut Env, who: &Caller, url: &str) -> Confirmation {
     let (cfg, now, who, url) = (env.cfg.clone(), env.now(), who.clone(), url.to_string());
-    env.db.read(|r| ops::merge::handover_prompt(r, &who.resolve(r, &cfg, now, Source::Cli)?, &url)).unwrap().0
+    env.db.read(|r| ops::merge::handover(r, &who.resolve(r, &cfg, now, Source::Cli)?, &url)).unwrap().confirmation
+}
+
+/// `who` hands the PR at `url` over with the owner's proof of exactly what `handover` shows.
+fn hand_over(env: &mut Env, who: &str, url: &str) {
+    let c = handover(env, &session(who), url);
+    let p = confirmed(c.words.clone());
+    env.as_(&session(who), |tx, ctx| ops::merge::hand_over(tx, ctx, url, "merge it", &c, Some(&p)));
+}
+
+fn handed_to(env: &mut Env, url: &str) -> Option<String> {
+    env.db_read(|r| ops::merge::handed_to(r, &r.pr(url)?.unwrap()))
 }
 
 #[test]
@@ -326,14 +388,15 @@ fn a_relayed_handover_without_the_owners_confirmation_merges_nothing() {
     let w = env.work("Invoices");
     ready_pr(&mut env, &w);
     let words = "owner in chat 14:02: merge it";
+    let c = handover(&mut env, &session("s1"), PR);
     let relayed =
-        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, words, None, None));
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, words, &c, None));
     let err = relayed.unwrap_err();
     assert_eq!(err.code, ErrorCode::Refused, "relayed words alone never hand a PR over");
-    assert!(err.message.contains("never relayed words alone"), "{}", err.message);
+    assert!(err.message.contains("never relayed words"), "{}", err.message);
     let other = confirmed("Let s1 (session s1) merge acme/acme-app#561 when its checks pass".into());
-    let wrong = env
-        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, words, None, Some(&other)));
+    let wrong =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, words, &c, Some(&other)));
     assert_eq!(wrong.unwrap_err().code, ErrorCode::Refused, "a confirmation of other words counts for nothing");
     let c = check_as(&mut env, &session("s1"), PR);
     assert!(!c.ok && c.refused.is_some(), "still the owner's to merge: {c:?}");
@@ -348,11 +411,11 @@ fn a_confirmed_handover_merges_only_that_pr_whatever_comes_after() {
     ready_pr(&mut env, &w);
     sync(&mut env, &w, Pull { url: OTHER, ..Pull::default() });
 
-    let words = handover_words(&mut env, &session("s1"), PR);
-    assert_eq!(words, "Let s1 (session s1) merge acme/acme-app#560 when its checks pass", "who asks and which PR");
-    let p = confirmed(words);
+    let c = handover(&mut env, &session("s1"), PR);
+    assert_eq!(c.words, "Let s1 (session s1) merge acme/acme-app#560 when its checks pass", "who asks and which PR");
+    let p = confirmed(c.words.clone());
     env.as_(&session("s1"), |tx, ctx| {
-        ops::merge::hand_over(tx, ctx, PR, "owner in chat 14:02: merge it", None, Some(&p))
+        ops::merge::hand_over(tx, ctx, PR, "owner in chat 14:02: merge it", &c, Some(&p))
     });
     let q = EventQuery { kinds: vec!["pr.handed_over".into()], ..Default::default() };
     let fact = env.db.read(|r| r.events(&q)).unwrap().remove(0);
@@ -383,9 +446,10 @@ fn someone_elses_pr_is_refused_in_both_modes() {
             assert!(!c.ok && c.refused.as_deref().is_some_and(|r| r.contains("read-only here")), "{c:?}");
         }
     }
-    let p = confirmed(handover_words(&mut env, &session("s1"), PR));
-    let handed = env
-        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "merge it", None, Some(&p)));
+    let c = handover(&mut env, &session("s1"), PR);
+    let p = confirmed(c.words.clone());
+    let handed =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "merge it", &c, Some(&p)));
     assert_eq!(handed.unwrap_err().code, ErrorCode::Refused, "his confirmation never makes another's PR his");
     assert!(lines(&mut env, READY, DecisionState::Open).is_empty());
 }
@@ -462,13 +526,15 @@ fn customer_ui_waits_for_the_owners_look_only_when_an_agent_merges() {
     });
     assert_eq!(own.unwrap_err().code, ErrorCode::Refused, "relayed words alone never pass the look");
     assert_eq!(env.db_decision(&look.id).state, DecisionState::Open);
-    let words = {
-        let (cfg, now, d) = (env.cfg.clone(), env.now(), env.db_decision(&look.id));
-        env.db.read(|r| ops::merge::look_prompt(r, &session("s1").resolve(r, &cfg, now, Source::Cli)?, &d)).unwrap()
-    };
-    let p = confirmed(words);
-    env.as_(&session("s1"), |tx, ctx| ops::merge::answer_look(tx, ctx, &look.id, "Looks good", &p)).unwrap();
+    let c = look_confirmation(&mut env, &look.id);
+    let p = confirmed(c.words.clone());
+    env.as_(&session("s1"), |tx, ctx| ops::merge::answer_look(tx, ctx, &look.id, "Looks good", &c, &p)).unwrap();
     assert!(check_as(&mut env, &session("s1"), PR).ok, "his confirmed look passes it once, for any head");
+}
+
+fn look_confirmation(env: &mut Env, id: &str) -> Confirmation {
+    let (cfg, now, d) = (env.cfg.clone(), env.now(), env.db_decision(id));
+    env.db.read(|r| ops::merge::look_confirmation(r, &session("s1").resolve(r, &cfg, now, Source::Cli)?, &d)).unwrap()
 }
 
 #[test]
@@ -494,18 +560,16 @@ fn an_agent_changes_who_merges_only_with_the_owners_proof_of_those_words() {
     let refused =
         env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::settings::set(tx, ctx, key, Some("app"), None));
     assert_eq!(refused.unwrap_err().code, ErrorCode::Refused);
-    let cfg = env.cfg.clone();
-    let words = |env: &mut Env, v: &str| {
-        env.db_read(|r| ops::settings::confirm_words(r, &cfg, key, Some(v))).unwrap_or_default()
+    let app = grant_confirmation(&mut env, "app", no_github);
+    assert_eq!(app.words, "Let agents merge ready PRs in acme/acme-app (you merge the rest)", "the exact repos");
+    let other = confirmed(grant_confirmation(&mut env, "*", no_github).words);
+    let set = |env: &mut Env, p: &ops::proven::Proven| {
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+            ops::settings::set_confirmed(tx, ctx, key, Some("app"), None, &app, Some(p))
+        })
     };
-    let app = words(&mut env, "app");
-    assert_eq!(app, "Let agents merge ready PRs in acme/acme-app (you merge the rest)", "the exact repos");
-    let other = confirmed(words(&mut env, "*"));
-    let wrong = env
-        .try_as(&session("s1"), Source::Cli, |tx, ctx| ops::settings::set_proven(tx, ctx, Some("app"), None, &other));
-    assert_eq!(wrong.unwrap_err().code, ErrorCode::Refused, "the proof was for other words");
-    let p = confirmed(app);
-    let s = env.as_(&session("s1"), |tx, ctx| ops::settings::set_proven(tx, ctx, Some("app"), None, &p));
+    assert_eq!(set(&mut env, &other).unwrap_err().code, ErrorCode::Refused, "the proof was for other words");
+    let s = set(&mut env, &confirmed(app.words.clone())).unwrap();
     assert_eq!((s.value.as_str(), s.set_by.as_deref()), ("acme/acme-app@101", Some("owner")), "name and GitHub id");
     let mut cfg = env.cfg.clone();
     cfg.settings.insert(key.into(), "*".into());
@@ -521,9 +585,13 @@ fn the_owner_changes_who_merges_only_after_seeing_the_exact_repos() {
     let key = ops::merge::AGENT_REPOS;
     let unshown = env.try_as(&human(), Source::Ui, |tx, ctx| ops::settings::set(tx, ctx, key, Some("app"), None));
     assert_eq!(unshown.unwrap_err().code, ErrorCode::Refused, "the board must show the repos first");
-    let stale = "Let agents merge ready PRs in app (you merge the rest)";
-    let other = env
-        .try_as(&human(), Source::Ui, |tx, ctx| ops::settings::set_shown(tx, ctx, key, Some("app"), None, Some(stale)));
+    let stale = Confirmation {
+        words: "Let agents merge ready PRs in app (you merge the rest)".into(),
+        identity: "acme/acme-app@101".into(),
+    };
+    let other = env.try_as(&human(), Source::Ui, |tx, ctx| {
+        ops::settings::set_confirmed(tx, ctx, key, Some("app"), None, &stale, None)
+    });
     assert_eq!(
         other.unwrap_err().code,
         ErrorCode::Refused,
@@ -550,7 +618,7 @@ fn an_alias_changed_later_grants_nothing() {
 
 /// The owner is never shown words that don't say who asks: an unknown session gets no prompt at all.
 #[test]
-fn a_handover_prompt_names_who_asks_or_is_not_shown() {
+fn a_handover_names_who_asks_or_is_not_shown() {
     let mut env = Env::new("merge-handover-words");
     env.start_session("s1");
     let w = env.work("Invoices");
@@ -558,19 +626,19 @@ fn a_handover_prompt_names_who_asks_or_is_not_shown() {
     let (cfg, now) = (env.cfg.clone(), env.now());
     let unknown = env.db.read(|r| {
         let ctx = session("ghost").resolve(r, &cfg, now, Source::Cli)?;
-        ops::merge::handover_prompt(r, &ctx, PR)
+        ops::merge::handover(r, &ctx, PR)
     });
     let err = unknown.unwrap_err();
     assert_eq!(err.code, ErrorCode::Refused);
     assert!(err.message.contains("can't tell which session would merge"), "{}", err.message);
     let missing = env.db.read(|r| {
         let ctx = session("s1").resolve(r, &cfg, now, Source::Cli)?;
-        ops::merge::handover_prompt(r, &ctx, "https://github.com/acme/acme-app/pull/999")
+        ops::merge::handover(r, &ctx, "https://github.com/acme/acme-app/pull/999")
     });
     assert!(missing.is_err(), "no PR, no words");
     let none_holds = env.db.read(|r| {
         let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
-        ops::merge::handover_prompt(r, &ctx, PR)
+        ops::merge::handover(r, &ctx, PR)
     });
     assert!(none_holds.is_err(), "the owner's own handover binds the session holding the PR, and none does");
 }
@@ -653,8 +721,7 @@ fn a_handover_binds_the_session_it_names() {
     env.start_session("s2");
     let w = env.work("Invoices");
     ready_pr(&mut env, &w);
-    let p = confirmed(handover_words(&mut env, &session("s1"), PR));
-    env.as_(&session("s1"), |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "merge it", None, Some(&p)));
+    hand_over(&mut env, "s1", PR);
     let c = check_as(&mut env, &session("s2"), PR);
     assert!(!c.ok && c.refused.as_deref().is_some_and(|r| r.contains("another session (s1)")), "{c:?}");
     assert!(check_as(&mut env, &session("s1"), PR).ok);
@@ -798,10 +865,9 @@ fn a_fresh_handover_always_wins() {
     let w = env.work("Invoices");
     ready_pr(&mut env, &w);
     for who in ["s1", "s2", "s1"] {
-        let p = confirmed(handover_words(&mut env, &session(who), PR));
-        env.as_(&session(who), |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "merge it", None, Some(&p)));
+        hand_over(&mut env, who, PR);
     }
-    assert_eq!(env.db_read(|r| ops::merge::handed_to(r, PR)).as_deref(), Some("s1"));
+    assert_eq!(handed_to(&mut env, PR).as_deref(), Some("s1"));
     assert!(check_as(&mut env, &session("s1"), PR).ok);
     assert!(check_as(&mut env, &session("s2"), PR).refused.is_some());
 }
@@ -819,14 +885,14 @@ fn the_owners_handover_grants_only_the_session_he_confirmed() {
         env.as_(&session(sid), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, PR, ClaimHow::Explicit, None))
     };
     claim(&mut env, "s1");
-    let seen = handover_words(&mut env, &human(), PR);
-    assert!(seen.starts_with("Let s1 (session s1)"), "{seen}");
+    let seen = handover(&mut env, &human(), PR);
+    assert!(seen.words.starts_with("Let s1 (session s1)"), "{}", seen.words);
     env.as_(&human(), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Pr, PR));
     claim(&mut env, "s2");
     let moved =
-        env.try_as(&human(), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "merge it", Some(&seen), None));
-    assert!(moved.unwrap_err().message.contains("changed while you confirmed"));
-    assert_eq!(env.db_read(|r| ops::merge::handed_to(r, PR)), None, "nothing was granted");
+        env.try_as(&human(), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "merge it", &seen, None));
+    assert!(moved.unwrap_err().message.contains("changed while the owner confirmed"));
+    assert_eq!(handed_to(&mut env, PR), None, "nothing was granted");
 }
 
 /// The owner's early merge covers only the failed checks his question named, as the last sync read them; any other
@@ -835,15 +901,19 @@ fn the_owners_handover_grants_only_the_session_he_confirmed() {
 fn the_owners_waiver_covers_only_the_failures_he_named() {
     let mut env = Env::new("merge-ci-waiver");
     let w = env.work("Invoices");
-    sync(&mut env, &w, Pull { rollup: "FAILURE", failed: &["lint", "e2e"], ..Pull::default() });
+    let failed = &["lint", "e2e"];
+    sync(&mut env, &w, Pull { rollup: "FAILURE", failed, ..Pull::default() });
     evidence(&mut env, &w, HEAD, &[]);
-    let early = |named: &[&str]| Pin {
+    let early = |named: &[usize]| Pin {
         early: true,
-        accepted_failed: named.iter().map(|n| n.to_string()).collect(),
+        accepted_failed: named.iter().map(|i| named_check(failed, *i)).collect(),
         ..Pin::default()
     };
-    assert!(!check_pinned(&mut env, &human(), PR, &early(&["lint"])).ok, "e2e failed too and was never named");
-    assert!(check_pinned(&mut env, &human(), PR, &early(&["lint", "e2e"])).ok);
+    let c = check_pinned(&mut env, &human(), PR, &early(&[0]));
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("didn't name: e2e")), "e2e was never named");
+    assert!(check_pinned(&mut env, &human(), PR, &early(&[0, 1])).ok);
+    let by_name = Pin { early: true, accepted_failed: vec!["lint".into(), "e2e".into()], ..Pin::default() };
+    assert!(!check_pinned(&mut env, &human(), PR, &by_name).ok, "a name alone names no check");
     let no_ci = Pin { no_ci: true, ..Pin::default() };
     assert!(!check_pinned(&mut env, &human(), PR, &no_ci).ok, "--no-ci never covers failed checks");
 }
@@ -872,4 +942,143 @@ fn a_push_naming_the_branch_among_other_refs_makes_a_builder() {
     evidence(&mut env, &w, HEAD, &[]);
     let c = check_as(&mut env, &human(), PR);
     assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("recorded by its builder")));
+}
+
+/// S3: the owner's grant binds the repo GitHub's id named when he confirmed: an id a sync read otherwise meanwhile
+/// grants nothing, though the words stay the same.
+#[test]
+fn a_repo_id_that_changed_while_the_owner_confirmed_grants_nothing() {
+    let mut env = Env::new("merge-setting-id-moved");
+    seen_repos(&mut env);
+    let c = grant_confirmation(&mut env, "app", no_github);
+    assert_eq!(c.identity, format!("acme/acme-app@{APP_ID}"));
+    let replaced = Pr {
+        number: 2,
+        synced_at: env.now(),
+        ..pr_row("https://github.com/acme/acme-app/pull/2", "acme/acme-app", 999)
+    };
+    env.advance(1);
+    env.as_(&human(), |tx, _| tx.upsert_pr(&replaced));
+    let key = ops::merge::AGENT_REPOS;
+    let set = env.try_as(&human(), Source::Ui, |tx, ctx| {
+        ops::settings::set_confirmed(tx, ctx, key, Some("app"), None, &c, None)
+    });
+    let err = set.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused, "{}", err.message);
+    let cfg = env.cfg.clone();
+    assert_eq!(env.db_read(|r| ops::settings::get(r, &cfg, key)), "", "nothing was granted");
+}
+
+/// S19: a repo loom synced no PR of yet gets GitHub's id from GitHub itself, before the owner confirms.
+#[test]
+fn a_repo_with_no_synced_pr_gets_its_id_from_github() {
+    let mut env = Env::new("merge-setting-new-repo");
+    let c = grant_confirmation(&mut env, "app", |full| {
+        assert_eq!(full, "acme/acme-app");
+        Ok(555)
+    });
+    assert_eq!(c.identity, "acme/acme-app@555");
+    let key = ops::merge::AGENT_REPOS;
+    let s = env.as_(&human(), |tx, ctx| ops::settings::set_confirmed(tx, ctx, key, Some("app"), None, &c, None));
+    assert_eq!(s.value, "acme/acme-app@555");
+    let pr = Pr { state: PrState::Open, ..pr_row(PR, "acme/acme-app", 555) };
+    let cfg = env.cfg.clone();
+    assert_eq!(env.db_read(|r| ops::merge::merger(r, &cfg, &pr)), ops::merge::Merger::Agent);
+}
+
+/// S4: the owner's handover binds the whole session id he confirmed, not the eight characters and the name he was
+/// shown: another session that shows the same words gets nothing.
+#[test]
+fn a_handover_binds_the_whole_session_id_not_the_words_shown() {
+    let mut env = Env::new("merge-handover-same-words");
+    let (first, second) = ("019abcde-1111", "019abcde-2222");
+    env.start_session(first);
+    env.start_session(second);
+    let w = env.work("Invoices");
+    ready_pr(&mut env, &w);
+    let claim = |env: &mut Env, sid: &str| {
+        env.as_(&session(sid), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, PR, ClaimHow::Explicit, None))
+    };
+    claim(&mut env, first);
+    let seen = handover(&mut env, &human(), PR);
+    env.as_(&human(), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Pr, PR));
+    claim(&mut env, second);
+    assert_eq!(handover(&mut env, &human(), PR).words, seen.words, "both sessions show the same words");
+    let moved =
+        env.try_as(&human(), Source::Cli, |tx, ctx| ops::merge::hand_over(tx, ctx, PR, "merge it", &seen, None));
+    assert_eq!(moved.unwrap_err().code, ErrorCode::Refused);
+    assert_eq!(handed_to(&mut env, PR), None, "nothing was granted");
+}
+
+/// S18: a handover and a look bind the PR by GitHub's node id: another PR that takes its URL (a replacement repo
+/// with the same name and number) gets neither, and loom asks the look again.
+#[test]
+fn a_pr_that_takes_the_url_gets_neither_the_handover_nor_the_look() {
+    let mut env = Env::new("merge-pr-replaced");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    ready_pr(&mut env, &w);
+    hand_over(&mut env, "s1", PR);
+    assert!(check_as(&mut env, &session("s1"), PR).ok);
+    sync(&mut env, &w, Pull { pr_id: "PR_replacement", ..Pull::default() });
+    assert_eq!(handed_to(&mut env, PR), None);
+    assert!(check_as(&mut env, &session("s1"), PR).refused.is_some(), "the owner's to merge again");
+
+    let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    agents_merge(&mut env, "app");
+    let ui = |pr_id| Pull { url: OTHER, files: &["web/src/Pricing.svelte"], pr_id, ..Pull::default() };
+    sync(&mut env, &w, ui("PR_first"));
+    for flags in [vec![], vec!["ui_rubric".to_string()]] {
+        let kind = if flags.is_empty() { EvidenceKind::Review } else { EvidenceKind::Manual };
+        let input = EvidenceAdd { reference: Some(OTHER.into()), kind, flags, ..review(&w) };
+        env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+    }
+    let look = lines(&mut env, LOOK, DecisionState::Open).remove(0);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &look.id, "Looks good"));
+    assert!(check_as(&mut env, &session("s1"), OTHER).ok);
+    sync(&mut env, &w, ui("PR_second"));
+    let c = check_as(&mut env, &session("s1"), OTHER);
+    assert!(
+        !c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("UI customers see")),
+        "his look was for the first"
+    );
+    let again = lines(&mut env, LOOK, DecisionState::Open);
+    assert!(again.len() == 1 && again[0].id != look.id, "a new look for the PR there now");
+}
+
+/// S8: whoever pushed the PR's branch is its builder however long before the PR opened.
+#[test]
+fn a_push_long_before_the_pr_opened_still_makes_a_builder() {
+    let mut env = Env::new("merge-pusher-old");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    let branch = format!("{}-invoices-560", w.to_lowercase());
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event("git.push").subject(branch).data(json!({"repo": "acme/acme-app"}))
+    });
+    sync(&mut env, &w, Pull { opened_at: "2027-03-01T09:00:00Z", ..Pull::default() });
+    evidence(&mut env, &w, HEAD, &[]);
+    let c = check_as(&mut env, &human(), PR);
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("recorded by its builder")));
+}
+
+/// S14: an early merge judges only a whole check list, and names each failed check by its own link: a second failed
+/// check of the same name, or one on a page loom didn't read, holds it.
+#[test]
+fn an_early_merge_needs_every_check_and_names_each_by_its_link() {
+    let mut env = Env::new("merge-ci-identities");
+    let w = env.work("Invoices");
+    let failed = &["lint", "lint"];
+    sync(&mut env, &w, Pull { rollup: "FAILURE", failed, ..Pull::default() });
+    evidence(&mut env, &w, HEAD, &[]);
+    let early = |named: &[usize]| Pin {
+        early: true,
+        accepted_failed: named.iter().map(|i| named_check(failed, *i)).collect(),
+        ..Pin::default()
+    };
+    assert!(!check_pinned(&mut env, &human(), PR, &early(&[0])).ok, "the second lint was never named");
+    assert!(check_pinned(&mut env, &human(), PR, &early(&[0, 1])).ok);
+    sync(&mut env, &w, Pull { rollup: "FAILURE", failed, more_checks: true, ..Pull::default() });
+    let c = check_pinned(&mut env, &human(), PR, &early(&[0, 1]));
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("more checks on this head")), "a cut list");
 }

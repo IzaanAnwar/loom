@@ -354,7 +354,7 @@ fn routes() -> Router<Shared> {
         .route("/api/rules/{id}/retire", post(owner::retire_rule))
         .route("/api/settings/runtime", get(owner::runtime_settings))
         .route("/api/settings/runtime/{key}", post(owner::set_setting))
-        .route("/api/settings/runtime/{key}/words", post(owner::setting_words))
+        .route("/api/settings/runtime/{key}/confirmation", post(owner::setting_confirmation))
         .route("/api/capacity", post(api::set_capacity))
         .route("/api/review/{repo}", axum::routing::put(api::put_review))
         .route("/api/decisions/{id}/done", post(api::done))

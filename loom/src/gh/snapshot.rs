@@ -128,11 +128,12 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     }
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     let files: Vec<String> = n.files.as_ref().map(|f| f.iter().map(|p| p.path.clone()).collect()).unwrap_or_default();
-    // The old paths of its renames, read for exactly this head before the sync's transaction (`renames::fetch`).
-    let previous = match (super::renames::has_rename(n), n.head_ref_oid.as_deref()) {
-        (false, _) => Some(Vec::new()),
-        (true, Some(head)) => super::renames::previous(&n.url, head),
-        (true, None) => None,
+    // The old paths of its renames, read for exactly this head and base before the sync's transaction
+    // (`renames::fetch`).
+    let previous = match (super::renames::has_rename(n), n.head_ref_oid.as_deref(), n.base_ref_oid.as_deref()) {
+        (false, _, _) => Some(Vec::new()),
+        (true, Some(head), Some(base)) => super::renames::previous(&n.url, head, base),
+        _ => None,
     };
     let detail = PrDetail {
         reviews: latest,
@@ -151,7 +152,12 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         previous_files: previous.clone().unwrap_or_default(),
         renamed: super::renames::has_rename(n) && previous.is_none(),
         repo_id: None,
-        base_strict: n.base_ref.as_ref().map(|b| b.branch_protection_rule.as_ref().is_some_and(|r| r.requires_strict_status_checks)),
+        node_id: n.id.clone(),
+        checks_complete: rollup.is_none_or(|r| !r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)),
+        base_strict: n
+            .base_ref
+            .as_ref()
+            .map(|b| b.branch_protection_rule.as_ref().is_some_and(|r| r.requires_strict_status_checks)),
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
         unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())
