@@ -638,8 +638,21 @@ impl SqliteTx<'_> {
         }
         let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
         f.any_of("kind", &kinds);
+        for (kind, verb) in &q.except {
+            f.raw("NOT (kind = ? AND verb = ?)", [SqlValue::Text(kind.clone()), SqlValue::Text(verb.clone())]);
+        }
         if let Some(w) = &q.work_id {
             f.raw("id IN (SELECT feed_id FROM feed_work WHERE work_id = ?)", [SqlValue::Text(w.clone())]);
+        }
+        let works: Vec<&str> = q.work_ids.iter().map(String::as_str).collect();
+        if !works.is_empty() {
+            let marks = vec!["?"; works.len()].join(", ");
+            let linked = if q.newest_per_work {
+                format!("w.work_id IN ({marks})")
+            } else {
+                format!("id IN (SELECT feed_id FROM feed_work WHERE work_id IN ({marks}))")
+            };
+            f.raw(&linked, works.iter().map(|w| SqlValue::Text(w.to_string())));
         }
         f.eq("repo", q.repo.as_deref());
         f.eq("branch", q.branch.as_deref());
@@ -648,7 +661,19 @@ impl SqliteTx<'_> {
         if q.sessioned {
             f.raw("session_id IS NOT NULL", []);
         }
-        let sql = format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit));
+        // Each item's newest row is the first of its rows by (at, id), its rows read through `feed_work_by`; a row
+        // newest for several items is read once.
+        let sql = if q.newest_per_work {
+            format!(
+                "SELECT {FEED_COLS} FROM feed WHERE id IN (SELECT feed_id FROM (SELECT w.feed_id, row_number() \
+                 OVER (PARTITION BY w.work_id ORDER BY f.at DESC, f.id DESC) AS nth \
+                 FROM feed_work w JOIN feed f ON f.id = w.feed_id{}) WHERE nth = 1) ORDER BY at DESC, id DESC{}",
+                f.sql(),
+                limit(q.limit)
+            )
+        } else {
+            format!("SELECT {FEED_COLS} FROM feed{} ORDER BY at DESC, id DESC{}", f.sql(), limit(q.limit))
+        };
         self.many(&sql, params_from_iter(f.args), feed_row)
     }
 

@@ -154,7 +154,14 @@ pub struct FeedQuery {
     /// Only rows some event changed after this seq: what is new since a live client's last read.
     pub changed_after: Option<i64>,
     pub kinds: Vec<String>,
+    /// Rows left out by kind and verb, as `("ci", "passed")`.
+    pub except: Vec<(String, String)>,
     pub work_id: Option<String>,
+    /// Only rows linked to one of these items.
+    pub work_ids: Vec<String>,
+    /// Only each linked item's newest row, of the `work_ids` items when some are named; a row newest for two items
+    /// comes once.
+    pub newest_per_work: bool,
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub person: Option<String>,

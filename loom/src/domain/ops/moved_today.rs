@@ -6,17 +6,19 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::Ctx;
-use super::feed::{self, FeedFilter, FeedLine};
+use super::feed::{self, FeedLine};
 use super::timeline::Tone;
 use super::today_board::today_start;
 use crate::clock::Ts;
 use crate::error::Result;
-use crate::store::Reader;
+use crate::store::{FeedQuery, Reader};
 
 /// Moved today shows at most this many lines.
 const SHOWN: usize = 12;
 /// The feed lines a move is read from: stage changes and CI results.
-const KINDS: &str = "stage,ci";
+const KINDS: [&str; 2] = ["stage", "ci"];
+/// The lines of those kinds that are no move: a passing CI run.
+const NOT_MOVES: [(&str, &str); 1] = [("ci", "passed")];
 
 /// One line: an item reached a stage, or its CI failed.
 #[derive(Debug, PartialEq, Serialize)]
@@ -33,17 +35,28 @@ pub struct Moved {
 /// Today's moves, newest first.
 pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Moved>> {
     let start = today_start(ctx);
-    let mut moves = moved(&lines_since(r, ctx, start)?, start);
+    let mut moves = moved(&newest_lines(r, ctx, start, None)?, start);
     moves.truncate(SHOWN);
     Ok(moves)
 }
 
-/// Every stage and CI line at or after `since`.
-pub(super) fn lines_since(r: &dyn Reader, ctx: &Ctx, since: Ts) -> Result<Vec<FeedLine>> {
-    feed::lines_back_to(r, ctx, &FeedFilter { kind: Some(KINDS.into()), ..Default::default() }, since)
+/// Each item's newest move line at or after `since`, in one read: of `items` when named, else of every item.
+pub(super) fn newest_lines(r: &dyn Reader, ctx: &Ctx, since: Ts, items: Option<&[String]>) -> Result<Vec<FeedLine>> {
+    if items.is_some_and(<[String]>::is_empty) {
+        return Ok(Vec::new());
+    }
+    let query = FeedQuery {
+        since: Some(since),
+        kinds: KINDS.map(String::from).to_vec(),
+        except: NOT_MOVES.map(|(kind, verb)| (kind.to_owned(), verb.to_owned())).to_vec(),
+        work_ids: items.map(<[String]>::to_vec).unwrap_or_default(),
+        newest_per_work: true,
+        ..Default::default()
+    };
+    feed::query_lines(r, ctx, &query)
 }
 
-/// The newest move of each item at or after `start`, newest first. A passing CI run is no move.
+/// The newest move of each item at or after `start`, newest first.
 pub(super) fn moved(lines: &[FeedLine], start: Ts) -> Vec<Moved> {
     let mut moves: Vec<Moved> = lines.iter().filter(|line| line.at >= start).filter_map(line).collect();
     moves.sort_by(|a, b| b.at.cmp(&a.at));
@@ -54,8 +67,11 @@ pub(super) fn moved(lines: &[FeedLine], start: Ts) -> Vec<Moved> {
 
 fn line(line: &FeedLine) -> Option<Moved> {
     let work = line.works.first()?;
-    let (tone, what) = match (line.kind.as_str(), line.verb.as_str()) {
-        ("ci", "passed") => return None,
+    let (kind, verb) = (line.kind.as_str(), line.verb.as_str());
+    if NOT_MOVES.contains(&(kind, verb)) {
+        return None;
+    }
+    let (tone, what) = match (kind, verb) {
         ("ci", _) => (Tone::Bad, "CI failed".to_owned()),
         ("stage", to) => reached(to),
         _ => return None,

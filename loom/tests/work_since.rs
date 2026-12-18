@@ -10,8 +10,8 @@ use loom::domain::input::WorkCreate;
 use loom::domain::model::*;
 use loom::domain::ops::feed::PAGE_MAX;
 use loom::domain::ops::moved_since::{self, Reason, SinceLooked};
-use loom::store::Store;
-use serde_json::json;
+use loom::store::{FeedQuery, Store};
+use serde_json::{Value, json};
 
 const HOUR: u64 = 60;
 
@@ -19,28 +19,26 @@ fn sync() -> loom::cli::app::Caller {
     loom::cli::app::Caller { actor_id: Some("service:gh".into()), ..Default::default() }
 }
 
-/// An open PR on `work` whose CI failed on its head at `failed_at`.
-fn failing_pr(env: &mut Env, work: &str, failed_at: Ts) {
-    let url = "https://github.com/acme/acme-app/pull/9".to_owned();
+const PR_URL: &str = "https://github.com/acme/acme-app/pull/9";
+
+/// An open PR for `works` (the first is its item, the rest its other items) whose CI failed with `checks`.
+fn failing_pr(env: &mut Env, works: &[&str], checks: Value) {
     let row = Pr {
-        url: url.clone(),
+        url: PR_URL.into(),
         repo: "acme/acme-app".into(),
         number: 9,
         author_id: Some("owner".into()),
         branch: Some("billing".into()),
         base: Some("release".into()),
-        work_id: Some(work.into()),
-        also_work: vec![],
+        work_id: works.first().map(|work| work.to_string()),
+        also_work: works.iter().skip(1).map(|work| work.to_string()).collect(),
         title: Some("Billing".into()),
         state: PrState::Open,
         review: PrReview::None,
         awaiting: PrAwaiting::None,
         review_rounds: 0,
         ci: CiState::Failure,
-        checks: json!([
-            {"name": "test", "conclusion": "failure", "started_at": null, "completed_at": failed_at},
-            {"name": "lint", "conclusion": "success", "started_at": failed_at, "completed_at": null},
-        ]),
+        checks,
         head_sha: Some("ccccccc0003".into()),
         merge_sha: None,
         opened_at: Some(env.now()),
@@ -49,7 +47,23 @@ fn failing_pr(env: &mut Env, work: &str, failed_at: Ts) {
         detail: PrDetail::default(),
     };
     env.as_(&sync(), |tx, _| tx.upsert_pr(&row));
-    env.emit(&sync(), Source::Sync, |ctx| ctx.event(ty::PR_OPENED).work(Some(work)).subject(url.as_str()));
+    env.emit(&sync(), Source::Sync, |ctx| ctx.event(ty::PR_OPENED).work(works.first().copied()).subject(PR_URL));
+}
+
+/// CI reported `state` on the PR's head.
+fn ci_reported(env: &mut Env, state: &str) {
+    env.emit(&sync(), Source::Sync, |ctx| {
+        ctx.event(ty::PR_CI).subject(PR_URL).data(json!({"head_sha": "ccccccc0003", "state": state}))
+    });
+}
+
+fn stage(env: &mut Env, work: &str, from: &str, to: &str) {
+    let (work, from, to) = (work.to_owned(), from.to_owned(), to.to_owned());
+    env.emit(&human(), Source::Sync, move |ctx| {
+        NewEvent::new(ty::WORK_STAGE_CHANGED, &ctx.actor.id, Source::Sync)
+            .work(Some(&work))
+            .data(json!({"from": from, "to": to, "cause_seq": 0}))
+    });
 }
 
 fn read(env: &mut Env, since: Ts) -> SinceLooked {
@@ -77,7 +91,14 @@ fn each_stuck_item_says_why_and_each_move_reads_as_one_line() {
     env.builder("s2", &docs).unwrap();
     env.advance(HOUR);
     let failed_at = env.now();
-    failing_pr(&mut env, &billing, failed_at);
+    failing_pr(
+        &mut env,
+        &[&billing],
+        json!([
+            {"name": "test", "conclusion": "failure", "started_at": null, "completed_at": failed_at},
+            {"name": "lint", "conclusion": "success", "started_at": failed_at, "completed_at": null},
+        ]),
+    );
     env.advance(24 * HOUR);
     env.emit(&session("s2"), Source::Hook, |ctx| {
         ctx.event(ty::GIT_COMMIT).work(Some(docs.as_str())).subject("abc1234")
@@ -111,16 +132,54 @@ fn every_move_since_the_time_is_read_past_one_page() {
     let since = env.now();
     for id in &ids {
         env.advance(1);
-        let id = id.clone();
-        env.emit(&human(), Source::Sync, move |ctx| {
-            NewEvent::new(ty::WORK_STAGE_CHANGED, &ctx.actor.id, Source::Sync)
-                .work(Some(&id))
-                .data(json!({"from": "planned", "to": "in_pr", "cause_seq": 0}))
-        });
+        stage(&mut env, id, "planned", "in_pr");
     }
 
     let view = read(&mut env, since);
     let moved: Vec<&str> = view.moved.iter().map(|change| change.id.as_str()).collect();
     let newest_first: Vec<&str> = ids.iter().rev().map(String::as_str).collect();
     assert_eq!(moved, newest_first);
+}
+
+/// The read takes each asked item's newest move and nothing else: one row per item however often it moved, a passing
+/// CI run after a move hides no move, and an item not asked for is not read.
+#[test]
+fn the_read_takes_each_items_newest_move_alone() {
+    let mut env = Env::new("work-since-newest");
+    let (index, billing, docs) = (env.work("Index"), env.work("Billing"), env.work("Docs"));
+    failing_pr(&mut env, &[&billing], json!([]));
+    env.advance(1);
+    let since = env.now();
+    env.advance(1);
+    stage(&mut env, &index, "planned", "building");
+    env.advance(1);
+    stage(&mut env, &index, "building", "in_pr");
+    env.advance(1);
+    stage(&mut env, &billing, "planned", "building");
+    env.advance(1);
+    ci_reported(&mut env, "success");
+    stage(&mut env, &docs, "planned", "building");
+
+    let query = FeedQuery {
+        since: Some(since),
+        kinds: vec!["stage".into(), "ci".into()],
+        except: vec![("ci".into(), "passed".into())],
+        work_ids: vec![index.clone(), billing.clone()],
+        newest_per_work: true,
+        ..Default::default()
+    };
+    let rows = env.db_read(|r| r.feed(&query));
+    let rows: Vec<(Vec<String>, &str)> = rows.iter().map(|row| (row.works.clone(), row.verb.as_str())).collect();
+    assert_eq!(rows, [(vec![billing.clone()], "building"), (vec![index.clone()], "in_pr")]);
+
+    let moved: Vec<(String, String)> =
+        read(&mut env, since).moved.into_iter().map(|change| (change.id, change.line)).collect();
+    assert_eq!(
+        moved,
+        [
+            (docs, "Building started · 1m".to_owned()),
+            (billing, "Building started · 1m".to_owned()),
+            (index, "PR opened · 2m".to_owned()),
+        ]
+    );
 }

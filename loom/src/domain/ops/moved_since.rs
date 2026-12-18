@@ -63,10 +63,10 @@ pub enum Reason {
 
 pub fn read(r: &dyn Reader, ctx: &Ctx, since: Ts) -> Result<SinceLooked> {
     let open = r.works(&WorkQuery { states: OPEN.to_vec(), ..Default::default() })?;
-    let ids: BTreeSet<&str> = open.iter().map(|work| work.id.as_str()).collect();
-    let moved = moved_today::moved(&moved_today::lines_since(r, ctx, since)?, since)
+    let ids: Vec<String> = open.iter().map(|work| work.id.clone()).collect();
+    let moved = moved_today::moved(&moved_today::newest_lines(r, ctx, since, Some(&ids))?, since)
         .into_iter()
-        .filter(|change| ids.contains(change.work.as_str()))
+        .filter(|change| ids.contains(&change.work))
         .map(|change| Change::of(change, ctx.now))
         .collect();
     let failing = failing_since(&r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })?);
