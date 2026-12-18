@@ -69,7 +69,6 @@ struct WorkspaceView: View {
         .overlay(alignment: .trailing) {
             if panelShown && floating { panel.compositingGroup().shadow(color: .black.opacity(0.18), radius: 20) }
         }
-        .motion(Motion.panel, value: panelShown)
         .motion(Motion.sidebar, value: shell.sidebarShown)
     }
 
@@ -80,7 +79,7 @@ struct WorkspaceView: View {
                 Rectangle().fill(Ink.line).frame(width: 1)
                     .overlay { ResizeHandle(width: $panelWidth, range: Metrics.panelRange, growsRight: false) }
             }
-            .transition(.reducible(.move(edge: .trailing)))
+            .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(Motion.leave)))
     }
 
     /// The page showing. The old one is gone at once; the new one's content rises under a bar that stays put

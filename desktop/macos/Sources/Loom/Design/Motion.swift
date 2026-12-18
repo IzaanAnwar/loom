@@ -36,9 +36,10 @@ enum Motion {
 }
 
 /// Runs `body` once the change in hand has been drawn: the click's own feedback shows in its frame, and a heavy view
-/// it asks for is built on the pass after.
+/// it asks for is built on the pass after. A block queued for now would run before the run loop draws; one a
+/// millisecond out runs after the frame is committed.
 @MainActor func afterThisFrame(_ body: @escaping @MainActor () -> Void) {
-    DispatchQueue.main.async { MainActor.assumeIsolated(body) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1)) { MainActor.assumeIsolated(body) }
 }
 
 /// Runs a state change with `animation`; under Reduce Motion the change is immediate, and only transitions marked
