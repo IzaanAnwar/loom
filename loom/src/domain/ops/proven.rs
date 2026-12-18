@@ -1,7 +1,7 @@
 //! What the owner confirms with his system check, and the proof an agent's command gets from it. The dialog shows
 //! loom's own words for the act, built from loom's facts, never from text an agent wrote: a gate (its PR, head, item
-//! and risk), an owner config change, or a `Confirmation` (a setting, a handover, a look, an early merge) whose
-//! identity the write checks again. One proof is one act.
+//! and risk), an owner config change, or a `Confirmation` (a setting, a handover, a look) whose identity the
+//! write checks again. One proof is one act.
 
 use serde::{Deserialize, Serialize};
 

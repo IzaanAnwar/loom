@@ -145,8 +145,12 @@ pub(super) fn close(tx: &mut dyn Tx, loom: &Ctx, d: &Decision, kind: &str, why: 
     emit(tx, loom, ev.data(json!({"reason": why}))).map(|_| ())
 }
 
-/// The PR merged or closed: its open lines go. A Ready line is done once the PR merged.
+/// The PR merged or closed: its open lines go, a Ready line done once the PR merged; a merge before CI was green is
+/// recorded on its items (`waiver::record_merged_before_green`).
 pub fn retire(tx: &mut dyn Tx, ctx: &Ctx, url: &str, merged: bool) -> Result<()> {
+    if let (true, Some(pr)) = (merged, tx.pr(url)?) {
+        super::waiver::record_merged_before_green(tx, ctx, &pr)?;
+    }
     let open = [DecisionState::Open];
     let mut found = lines(&*tx, url, Line::Ready, &open)?;
     found.extend(lines(&*tx, url, Line::Look, &open)?);

@@ -136,8 +136,8 @@ gate() {
     exit 5
   }
   # One read: loom judges exactly the head and base this merge pins, against the checks as this sync read them. Only
-  # the owner's own merge may go without green CI: --no-ci where none ran, or his "Merge now" over checks still
-  # running and the failed ones his question named; loom refuses an agent's.
+  # the owner's own merge may go without green CI: --no-ci where none ran, or --owner-skip-ci, run by him, over the
+  # checks still running or failed; loom refuses an agent's.
   local waived=()
   if $no_ci; then waived+=(--no-ci); fi
   if $owner_skip; then waived+=(--early); fi

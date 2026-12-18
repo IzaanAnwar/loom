@@ -1,5 +1,4 @@
-//! The owner answers decisions by typing them in a session's prompt, and merges a PR before its CI
-//! finishes only on their own "Merge now" for that head.
+//! The owner answers decisions by typing them in a session's prompt.
 
 mod common;
 

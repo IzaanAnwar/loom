@@ -1214,3 +1214,38 @@ fn a_relayed_look_answer_never_reaches_a_dialog() {
     assert!(!proof, "no proof dialog for a relayed yes");
     assert_eq!(guard.unwrap_err().code, ErrorCode::Refused);
 }
+
+/// n4: the owner's merge before CI was green leaves one failing CI fact on the PR's item, naming the head and the
+/// checks still running or failed, so nothing later reads its CI as passed; a green merge leaves none.
+#[test]
+fn a_merge_before_ci_was_green_is_recorded_on_the_item() {
+    let mut env = Env::new("merge-before-green");
+    let w = env.work("Invoices");
+    let red = Pull { rollup: "FAILURE", failed: &["lint"], running: &["build"], ..Pull::default() };
+    sync(&mut env, &w, red);
+    sync(
+        &mut env,
+        &w,
+        Pull { state: "MERGED", rollup: "FAILURE", failed: &["lint"], running: &["build"], ..Pull::default() },
+    );
+    sync(
+        &mut env,
+        &w,
+        Pull { state: "MERGED", rollup: "FAILURE", failed: &["lint"], running: &["build"], ..Pull::default() },
+    );
+    let flagged = |env: &mut Env, w: &str| -> Vec<Evidence> {
+        let all = env.db.read(|r| r.evidence(w)).unwrap();
+        all.into_iter().filter(|e| e.flags.iter().any(|f| f == ops::merge::MERGED_BEFORE_GREEN)).collect()
+    };
+    let facts = flagged(&mut env, &w);
+    assert_eq!(facts.len(), 1, "once");
+    let e = &facts[0];
+    assert!(!e.ok && e.kind == EvidenceKind::Ci && e.revision.as_deref() == Some(HEAD));
+    assert!(e.body_md.contains("Still running: build") && e.body_md.contains("Failed: lint"), "{}", e.body_md);
+
+    let green = env.work("Reports");
+    let url = "https://github.com/acme/acme-app/pull/561";
+    sync(&mut env, &green, Pull { url, ..Pull::default() });
+    sync(&mut env, &green, Pull { url, state: "MERGED", ..Pull::default() });
+    assert!(flagged(&mut env, &green).is_empty(), "a green merge records nothing");
+}

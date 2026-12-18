@@ -24,7 +24,7 @@ pub use look::{
     refuse_copy,
 };
 pub use old_gates::{GATES_GONE, drop_old_gates};
-pub use waiver::Pin;
+pub use waiver::{MERGED_BEFORE_GREEN, Pin};
 pub use who::{
     AGENT_REPOS, GrantIds, Handover, RepoIds, canonical_repos, grant_ids, grant_words, hand_over, handed_to, handover,
     merger, synced_repo_ids,

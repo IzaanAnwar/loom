@@ -314,6 +314,7 @@ fn check_json(c: &CheckContext) -> Value {
             "started_at": c.started_at,
             "completed_at": c.completed_at,
             "url": c.details_url,
+            "state": check_state(c),
         }),
         (None, ctx) => {
             let state = c.state.as_deref().unwrap_or("PENDING");
@@ -325,6 +326,7 @@ fn check_json(c: &CheckContext) -> Value {
                 "started_at": c.created_at,
                 "completed_at": Value::Null,
                 "url": c.target_url,
+                "state": check_state(c),
             })
         }
     }
@@ -334,7 +336,7 @@ fn check_json(c: &CheckContext) -> Value {
 mod tests {
     use super::*;
 
-    /// One verdict per check: every conclusion but success, neutral and skipped is a failure.
+    /// One verdict per check, stored with it: every conclusion but success, neutral and skipped is a failure.
     #[test]
     fn every_non_success_conclusion_is_a_failure() {
         let check = |conclusion: &str| -> CheckContext {
@@ -342,6 +344,7 @@ mod tests {
         };
         for c in ["FAILURE", "CANCELLED", "STALE", "ACTION_REQUIRED", "TIMED_OUT"] {
             assert_eq!(check_state(&check(c)), CiState::Failure, "{c}");
+            assert_eq!(check_json(&check(c))["state"], "failure", "{c}");
         }
         assert_eq!(check_state(&check("SKIPPED")), CiState::Success);
         let running: CheckContext = serde_json::from_value(json!({"name": "e2e", "status": "IN_PROGRESS"})).unwrap();
