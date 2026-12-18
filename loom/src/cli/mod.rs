@@ -8,6 +8,7 @@ pub mod import;
 pub mod kpi;
 pub mod pr;
 pub mod release;
+pub mod replay;
 pub mod search;
 pub mod sync;
 pub mod transcript;
@@ -379,6 +380,9 @@ pub enum Command {
     Pr(pr::PrCmd),
     /// Delivery, quality, agent and load KPIs.
     Kpi(kpi::KpiArgs),
+    /// The Room and Brief measures counted from loom's own log: `loom replay measure --from 2026-11-04`.
+    #[command(subcommand)]
+    Replay(replay::ReplayCmd),
     /// Search items, sessions, PRs, commits, the room and docs: `loom search "words" [--json] [--explain]`.
     Search(search::SearchArgs),
     /// Serve the web board on 127.0.0.1.
@@ -492,7 +496,9 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Digest => core::work::digest_cmd(app),
         C::Doctor => core::status::doctor(app),
         C::Hub(crate::hub::HubCmd::Cards { column, person }) => crate::link::cards(app, column.as_deref(), person.as_deref()),
-        C::Bench(_) | C::Hub(_) => Err(crate::error::Error::internal("this command runs before the database opens")),
+        C::Bench(_) | C::Hub(_) | C::Replay(_) => {
+            Err(crate::error::Error::internal("this command runs before the database opens"))
+        }
         C::Link(c) => crate::link::run(app, c),
         C::Team(c) => crate::link::pins::run(app, c),
         C::Config(c) => core::config::run(c),

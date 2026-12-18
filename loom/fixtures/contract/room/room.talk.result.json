@@ -1,0 +1,46 @@
+{
+ "items": [
+  {
+   "id": "M-2144962",
+   "kind": "handoff",
+   "from": "Umi",
+   "to": "Kaze",
+   "text": "PRs #7, #8 and #9 pushed, nothing uncommitted. Next: a fresh final review of each.",
+   "expects": "a readback before the claims move",
+   "track": [
+    {
+     "what": "Sent",
+     "at": "2026-12-17T09:02:37.935Z"
+    },
+    {
+     "what": "Read back",
+     "at": "2026-12-17T09:05:10.000Z"
+    }
+   ],
+   "readback": {
+    "text": "I start the three final reviews from the ready briefs and bring you one merge ask per PR.",
+    "verdict": "understood"
+   }
+  },
+  {
+   "id": "M-2290001",
+   "kind": "request",
+   "from": "Kaminari",
+   "to": "Sol",
+   "work": "ENG-895",
+   "text": "Review the firewall cookie change.",
+   "expects": "a review by 14:00, else it moves to the next reviewer",
+   "by": "2026-12-18T09:00:00.000Z",
+   "track": [
+    {
+     "what": "Sent",
+     "at": "2026-12-18T06:20:00.000Z"
+    },
+    {
+     "what": "Accepted",
+     "at": "2026-12-18T06:21:00.000Z"
+    }
+   ]
+  }
+ ]
+}

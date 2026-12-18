@@ -1,0 +1,165 @@
+{
+  "from": "2026-01-05T00:00:00.000Z",
+  "to": "2026-01-08T00:00:00.000Z",
+  "measures": [
+    {
+      "id": "M1",
+      "measure": "Model calls spent polling",
+      "unit": "calls",
+      "basis": "proxy",
+      "definition": "Bash calls that wait for something mechanical, as `cli/hook/poll.rs` reads them: a `sleep`; a CI watch (`gh pr checks --watch`, `gh run watch`); or a read of a PR's, a CI run's or a commit's state (`gh pr checks`, `gh pr view --json` with state fields only, `gh run view` without logs, `gh api` check and status paths) that the same agent already made in the last 10 minutes with nothing pushed since. A first read, and a read of a PR's words or a run's logs, is not a poll. Each Bash call stands for the model call that issued it: the log has no model-turn ids.",
+      "seen": 4,
+      "with_rules": null,
+      "goal": "thousandfold",
+      "target": 0,
+      "parts": {
+        "reread": 2,
+        "sleep": 1,
+        "watch": 1
+      }
+    },
+    {
+      "id": "M2",
+      "measure": "Status messages written by agents",
+      "unit": "messages",
+      "basis": "recorded",
+      "definition": "Room messages of kind fyi (no request, reply, handoff or ack) sent by an agent: a session's main agent or a subagent. loom's own notices and people's messages are shown apart and not counted.",
+      "seen": 2,
+      "with_rules": null,
+      "goal": "thousandfold",
+      "target": 0,
+      "parts": {
+        "agents": 1,
+        "loom_notices_not_counted": 2,
+        "people_not_counted": 1,
+        "subagents": 1
+      }
+    },
+    {
+      "id": "M4",
+      "measure": "The same question presented again",
+      "unit": "asks",
+      "basis": "estimate",
+      "definition": "An ask opened for the owner (refused copies are not opened) whose question matches one opened in the 24 hours before, while that one still waited or after its answer. Questions match when their words (what, ask, options) and item are equal after lowercasing and dropping punctuation and D-n ids; a question reworded in place is compared in its last words. Copies loom refused (decision.joined) are shown apart.",
+      "seen": 2,
+      "with_rules": null,
+      "goal": "zero",
+      "target": 0,
+      "parts": {
+        "after_answer": 1,
+        "refused_copies_not_counted": 1,
+        "while_waiting": 1
+      }
+    },
+    {
+      "id": "M5",
+      "measure": "Asks open past their end",
+      "unit": "asks",
+      "basis": "recorded",
+      "definition": "Asks still waiting for an answer after the end their asker set. Asks that recorded no end cannot be judged and are shown as without_an_end; M5.age gives their ages.",
+      "seen": 1,
+      "with_rules": null,
+      "goal": "zero",
+      "target": 0,
+      "parts": {
+        "without_an_end": 9
+      }
+    },
+    {
+      "id": "M5.age",
+      "measure": "Asks that waited more than a day",
+      "unit": "asks",
+      "basis": "recorded",
+      "definition": "Asks that waited more than 24 hours from opening to the first answer by anyone, their close, or the window's end. An age, not a missed deadline: these asks recorded no end.",
+      "seen": 5,
+      "with_rules": null,
+      "goal": "zero",
+      "target": 0,
+      "parts": {
+        "answered_after": 0,
+        "closed_unanswered_after": 1,
+        "open_at_end": 4
+      }
+    },
+    {
+      "id": "M6",
+      "measure": "Answers an agent gave in the owner's name",
+      "unit": "answers",
+      "basis": "recorded",
+      "definition": "Answers, and replacements of an answer (decision.superseded), written by an agent and marked as the owner's: relayed (the agent recording what the owner said) or given under a full-access grant on the owner's behalf. Agent answers with neither mark are shown apart, not counted: one may be an agent answering its own question.",
+      "seen": 3,
+      "with_rules": null,
+      "goal": "zero",
+      "target": 0,
+      "parts": {
+        "relayed": 2,
+        "under_full_access": 1,
+        "unmarked_not_counted": 1
+      }
+    },
+    {
+      "id": "M7",
+      "measure": "Messages lost without anyone knowing",
+      "unit": "messages",
+      "basis": "recorded",
+      "definition": "Inbox copies of a message (one per recipient session) not delivered by the window's end, whose session ended or became unreachable while the copy waited, and about which nobody was told: the message was not escalated, and loom posted the owner no notice when it marked that session unreachable. A send held for a name tells its sender at once and is not counted; a copy still waiting on a live session is shown as still_waiting.",
+      "seen": 2,
+      "with_rules": null,
+      "goal": "zero",
+      "target": 0,
+      "parts": {
+        "escalated": 1,
+        "owner_told": 1,
+        "still_waiting": 1
+      }
+    },
+    {
+      "id": "M8",
+      "measure": "Duplicate copies of one message",
+      "unit": "messages",
+      "basis": "recorded",
+      "definition": "A second inbox copy of the same message id (M-n) for the same session and subagent.",
+      "seen": 1,
+      "with_rules": null,
+      "goal": "zero",
+      "target": 0
+    },
+    {
+      "id": "M8.resend",
+      "measure": "The same words sent again as a new message",
+      "unit": "messages",
+      "basis": "estimate",
+      "definition": "A delivered copy whose words equal one the same sender (session and subagent, or loom's service) sent the same recipient (session and subagent) within the hour before, under a new message id. Words are compared by key; the log has no op id that marks a resend.",
+      "seen": 4,
+      "with_rules": null,
+      "goal": "zero",
+      "target": 0
+    },
+    {
+      "id": "M9",
+      "measure": "Overlapping edits found after they were made",
+      "unit": "warnings",
+      "basis": "proxy",
+      "definition": "loom's warnings that two open branches change the same files in a way git cannot merge or that both add one migration number (overlap.found), one per pair. A stand-in for the overlaps: edits the detector never saw (no commits read, or no session on either branch) are not in it.",
+      "seen": 2,
+      "with_rules": null,
+      "goal": "zero",
+      "target": 0,
+      "parts": {
+        "both_branches_held_by_sessions": 1,
+        "one_branch_held_by_a_session": 1
+      }
+    },
+    {
+      "id": "M10",
+      "measure": "Agent time idle on its own open question",
+      "unit": "minutes",
+      "basis": "estimate",
+      "definition": "Minutes an agent (a run: a session's main agent or a subagent) made no tool call, edit, test run or message while a question it asked the owner was open: from the question to the first of its next act, the question's answer or close, its run's or session's end, or the window's end. Waits that overlap count once per agent; a stretch under 15 minutes is a long turn and not counted. Idleness is read from gaps in the recorded activity.",
+      "seen": 2335,
+      "with_rules": null,
+      "goal": "thousandfold",
+      "target": 2
+    }
+  ]
+}

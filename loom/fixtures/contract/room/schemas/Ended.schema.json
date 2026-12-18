@@ -1,0 +1,106 @@
+{
+  "$defs": {
+    "EndReason": {
+      "oneOf": [
+        {
+          "enum": [
+            "withdrawn"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "defaulted",
+          "description": "The ask's end passed and its default ran.",
+          "type": "string"
+        },
+        {
+          "const": "escalated",
+          "description": "The ask's end passed and it moved up its route.",
+          "type": "string"
+        },
+        {
+          "const": "timed_out",
+          "description": "A wait's deadline passed before its trigger.",
+          "type": "string"
+        },
+        {
+          "const": "forwarded",
+          "description": "A message's session had ended, so it went to the parent.",
+          "type": "string"
+        },
+        {
+          "const": "lapsed",
+          "description": "A claim's holder went quiet past its lease.",
+          "type": "string"
+        },
+        {
+          "const": "checks_passed",
+          "description": "A merge gate ended because the brief's agreed checks passed on the head.",
+          "type": "string"
+        },
+        {
+          "const": "never_created",
+          "description": "An answer an agent gave in the owner's name: read as never created.",
+          "type": "string"
+        }
+      ]
+    },
+    "EndedObject": {
+      "enum": [
+        "ask",
+        "gate",
+        "wait",
+        "message",
+        "request",
+        "claim"
+      ],
+      "type": "string"
+    },
+    "Ts": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Something that ran out, with why, told once (Room → Ended, the \"ended on their own\" line on Today).",
+  "properties": {
+    "at": {
+      "$ref": "#/$defs/Ts"
+    },
+    "id": {
+      "description": "The object that ended: `D-n`, `M-n`, `W-n`, or a claim's target.",
+      "type": "string"
+    },
+    "object": {
+      "$ref": "#/$defs/EndedObject"
+    },
+    "then": {
+      "description": "What happened at its end, in plain words: \"Kai plans as if the credit is cash\".",
+      "type": "string"
+    },
+    "what": {
+      "description": "What it was, in plain words.",
+      "type": "string"
+    },
+    "why": {
+      "$ref": "#/$defs/EndReason"
+    },
+    "work": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "object",
+    "what",
+    "why",
+    "then",
+    "at"
+  ],
+  "title": "Ended",
+  "type": "object"
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`brief.draft`: new words for a new brief, or more words for a draft.",
+  "properties": {
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "words"
+  ],
+  "title": "BriefDraftArgs",
+  "type": "object"
+}

@@ -1,0 +1,173 @@
+{
+  "$defs": {
+    "CheckDot": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/CheckState"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CheckState": {
+      "enum": [
+        "unproven",
+        "running",
+        "passing",
+        "failing"
+      ],
+      "type": "string"
+    },
+    "Lane": {
+      "additionalProperties": false,
+      "description": "One slice of an outcome held by one agent.",
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/CheckDot"
+          },
+          "type": "array"
+        },
+        "files": {
+          "description": "The files its claim holds.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "holder": {
+          "description": "The session or subagent that holds it, as the room names it: `Kaze/builder-50`.",
+          "type": "string"
+        },
+        "line": {
+          "description": "One line in plain words, computed: \"Building slice 3 of 5 since 09:40\". Never agent text.",
+          "type": "string"
+        },
+        "since": {
+          "$ref": "#/$defs/Ts"
+        },
+        "state": {
+          "$ref": "#/$defs/LaneState"
+        },
+        "waits": {
+          "items": {
+            "$ref": "#/$defs/WaitLine"
+          },
+          "type": "array"
+        },
+        "work": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work",
+        "holder",
+        "state",
+        "line",
+        "since",
+        "checks",
+        "waits",
+        "files"
+      ],
+      "type": "object"
+    },
+    "LaneState": {
+      "enum": [
+        "building",
+        "waiting",
+        "blocked",
+        "idle",
+        "done"
+      ],
+      "type": "string"
+    },
+    "Outcome": {
+      "additionalProperties": false,
+      "properties": {
+        "brief": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lanes": {
+          "items": {
+            "$ref": "#/$defs/Lane"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "work": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "work",
+        "title",
+        "lanes"
+      ],
+      "type": "object"
+    },
+    "Ts": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "WaitLine": {
+      "additionalProperties": false,
+      "description": "A wait the lane armed: what it waits on, and the model calls it cost (none on a mechanical outcome).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "model_calls": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on": {
+          "type": "string"
+        },
+        "since": {
+          "$ref": "#/$defs/Ts"
+        }
+      },
+      "required": [
+        "id",
+        "on",
+        "since",
+        "model_calls"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`room.now`: every outcome in flight and its lanes, worked out from claims, checks, waits and stage facts.",
+  "properties": {
+    "outcomes": {
+      "items": {
+        "$ref": "#/$defs/Outcome"
+      },
+      "type": "array"
+    },
+    "summary": {
+      "description": "\"No two agents hold the same files. 3 waits armed, 0 model calls spent on them.\"",
+      "type": "string"
+    }
+  },
+  "required": [
+    "summary",
+    "outcomes"
+  ],
+  "title": "RoomNow",
+  "type": "object"
+}

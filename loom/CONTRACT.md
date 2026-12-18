@@ -89,6 +89,26 @@ the options from the app's `--config` and `--db` arguments (null when not given)
 `loom_desktop_owner_window(hwnd)` names the window that owns the Windows Hello dialog for a gate or an owner setting
 (`loom-ffi/src/c_abi_launch.rs`).
 
+## Room and Brief (CER-901)
+
+The Room shows state worked out from facts, never what an agent wrote about itself; a brief keeps the owner's words
+as said beside loom's reading of them. `src/contract/room.rs` holds the types and `ROOM_OPERATIONS` the apps call, and `fixtures/contract/room/schemas/` the
+JSON Schemas generated from those types
+(`room.now`, `room.talk`, `room.ended`, `ask.answer`, `ask.confirm`, `brief.draft`, `brief.read`, `brief.start`,
+`brief.steer.preview`, `brief.steer.apply`); `fixtures/contract/room/` has each one's args and result, built from
+loom's own record, and `tests/room_contract.rs` round-trips them. An operation joins the bridge's `Operation` list when
+its state is built.
+
+`loom replay measure [--from D] [--to D] [--db FILE]` counts the design's measures M1 to M10 (M3 lives in the owner's
+prompts) from the event log over a window; each row carries its definition (the `Measure` constant in
+`src/replay/`), its basis (recorded, a proxy, or an estimate) and its parts. `seen` is what the log shows, `with_rules`
+what loom's rules would have left, filled in as each rule lands. It runs before any `App` opens and reads its
+database (`--db`, default this laptop's) with SQLite's read-only open, so it never creates, migrates or writes one.
+`tests/replay.rs` replays `fixtures/replay/synthetic.jsonl`, made-up events in the shape `replay::sanitize` gives that cover each
+measure's rules and edge cases, and pins its report. `fixtures/replay/report.json` holds the measures of loom's own log
+of 4 Nov to 17 Dec 2026, numbers and definitions only; it is checked against a local snapshot with `loom replay
+measure --db <snapshot> --check fixtures/replay/report.json`, and no snapshot or log data is ever committed.
+
 ## Files and ownership
 
 | Path | Owner |

@@ -12,6 +12,7 @@ pub mod link;
 pub mod jira;
 pub mod kpi;
 pub mod owner;
+pub mod replay;
 pub mod search;
 pub mod server;
 pub mod store;

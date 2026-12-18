@@ -1,0 +1,20 @@
+{
+ "items": [
+  {
+   "id": "D-1615",
+   "object": "ask",
+   "what": "A plan confirmation an agent relayed for you",
+   "why": "never_created",
+   "then": "Read as never asked; an agent proposes again if the plan is still needed",
+   "at": "2026-12-18T05:11:13.803Z"
+  },
+  {
+   "id": "M-2293125",
+   "object": "message",
+   "what": "A note for Kaze/builder-48 after it finished",
+   "why": "forwarded",
+   "then": "Delivered to Kaze, its parent",
+   "at": "2026-12-18T05:38:47.110Z"
+  }
+ ]
+}

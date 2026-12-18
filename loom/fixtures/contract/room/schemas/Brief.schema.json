@@ -1,0 +1,305 @@
+{
+  "$defs": {
+    "BriefState": {
+      "enum": [
+        "draft",
+        "started"
+      ],
+      "type": "string"
+    },
+    "BriefVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Ts"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "words": {
+          "description": "The words that made this version: the brief's own, then each steer's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "at",
+        "words"
+      ],
+      "type": "object"
+    },
+    "Call": {
+      "enum": [
+        "technical",
+        "value",
+        "taste"
+      ],
+      "type": "string"
+    },
+    "Check": {
+      "additionalProperties": false,
+      "properties": {
+        "n": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "n",
+        "text",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "Plan": {
+      "additionalProperties": false,
+      "properties": {
+        "lanes": {
+          "items": {
+            "$ref": "#/$defs/PlanLane"
+          },
+          "type": "array"
+        },
+        "latest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "likely": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "lanes"
+      ],
+      "type": "object"
+    },
+    "PlanLane": {
+      "additionalProperties": false,
+      "properties": {
+        "holder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slices": {
+          "items": {
+            "$ref": "#/$defs/Slice"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "slices"
+      ],
+      "type": "object"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "properties": {
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "call": {
+          "$ref": "#/$defs/Call"
+        },
+        "n": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "suggestion": {
+          "description": "Only on a technical call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "n",
+        "text",
+        "call",
+        "options"
+      ],
+      "type": "object"
+    },
+    "Reading": {
+      "additionalProperties": false,
+      "description": "How loom reads the owner's words: what should be true when the work is done, and how that is proven.",
+      "properties": {
+        "done_when": {
+          "items": {
+            "$ref": "#/$defs/Check"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "plan": {
+          "$ref": "#/$defs/Plan"
+        },
+        "questions": {
+          "description": "At most two.",
+          "items": {
+            "$ref": "#/$defs/Question"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "description": "The owner's earlier rules that apply, shown with their date and never applied unseen.",
+          "items": {
+            "$ref": "#/$defs/RuleChip"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "outcome",
+        "done_when",
+        "rules",
+        "questions",
+        "plan"
+      ],
+      "type": "object"
+    },
+    "RuleChip": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "`R-n`.",
+          "type": "string"
+        },
+        "left_out": {
+          "type": "boolean"
+        },
+        "said_at": {
+          "$ref": "#/$defs/Ts"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "said_at",
+        "left_out"
+      ],
+      "type": "object"
+    },
+    "Slice": {
+      "additionalProperties": false,
+      "description": "One planned PR or step of a lane. Its id stays the same across brief versions, so a steer can name it.",
+      "properties": {
+        "id": {
+          "description": "`S-n`, unique within the brief.",
+          "type": "string"
+        },
+        "proves": {
+          "description": "The checks (`Check::n`) this slice proves; a steer reopens the slices whose checks change.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "proves"
+      ],
+      "type": "object"
+    },
+    "Ts": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A brief: the owner's words as said, loom's reading of them, and every version since.",
+  "properties": {
+    "id": {
+      "description": "`B-n`.",
+      "type": "string"
+    },
+    "reading": {
+      "$ref": "#/$defs/Reading"
+    },
+    "state": {
+      "$ref": "#/$defs/BriefState"
+    },
+    "version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/$defs/BriefVersion"
+      },
+      "type": "array"
+    },
+    "words": {
+      "type": "string"
+    },
+    "work": {
+      "description": "The outcome item Start created.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "words",
+    "reading",
+    "state",
+    "versions"
+  ],
+  "title": "Brief",
+  "type": "object"
+}

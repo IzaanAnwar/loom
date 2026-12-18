@@ -376,6 +376,22 @@ impl SqliteStore {
         Ok(store)
     }
 
+    /// A database file opened so that nothing can write it: SQLite's read-only open (no create, no write lock, no
+    /// journal of its own) and `query_only`. What `loom replay` measures, so a measure never changes a record.
+    pub fn open_read_only(path: &Path) -> Result<SqliteStore> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.pragma_update(None, "query_only", true)?;
+        plan_once(&conn)?;
+        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let v = store.schema_version()?;
+        if v != SCHEMA_VERSION {
+            return Err(Error::usage(format!("{} has schema v{v}; this loom reads v{SCHEMA_VERSION}", path.display())));
+        }
+        Ok(store)
+    }
+
     /// The server's connections read the file through a memory map instead of copying each page out of the
     /// OS cache (SQLite's own page cache is 2 MB; the board's reads touch far more of an 870k-event log).
     pub fn map_for_reads(&self) -> Result<()> {
