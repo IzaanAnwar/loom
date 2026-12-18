@@ -323,7 +323,7 @@ private struct ThreadRows: View {
     /// How many rows are built: it follows `showsAll` a batch a frame.
     @State private var drawn = Self.first
     private static let first = 5
-    private static let batch = 8
+    private static let batch = 5
 
     var body: some View {
         ForEach(threads.prefix(built)) { channel in
