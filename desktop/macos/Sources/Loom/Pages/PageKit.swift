@@ -256,7 +256,7 @@ struct StateWord: View {
     /// A state loom records ("in_pr", "qa_verified", "running") as a person says it; nothing for one that says nothing.
     init?(state: String?) {
         guard let state, !state.isEmpty, !["none", "unknown"].contains(state) else { return nil }
-        self.init(Self.words[state] ?? StageTrack.name(state), isBad: ["failed", "failure", "lost", "error", "killed", "escaped"].contains(state))
+        self.init(PlainWords.state(state), isBad: PlainWords.failed(state))
     }
 
     /// A pull request's CI, or nothing before it reports.
@@ -279,13 +279,6 @@ struct StateWord: View {
         }
     }
 
-    private static let words = [
-        "running": "Running", "starting": "Starting", "completed": "Done", "done": "Done", "interrupted": "Interrupted",
-        "validating": "Checking", "awaiting_owner": "Waits on you", "stalled": "Stalled", "lost": "Lost", "killed": "Stopped",
-        "failed": "Failed", "open": "Open", "closed": "Closed", "draft": "Draft", "answered": "Answered", "dropped": "Dropped",
-        "caught_before_merge": "Caught before merge", "escaped": "Escaped", "prevented": "Stopped by a guard", "fixed": "Fixed",
-        "enforced": "Enforced", "quarantined": "Kept out of CI",
-    ]
 
     var body: some View {
         Text(text).font(.system(size: 12)).foregroundStyle(isBad ? Ink.bad : Ink.tertiary).lineLimit(1).fixedSize()
@@ -483,8 +476,8 @@ struct MarkdownText: View {
             ScrollView(.horizontal) {
                 Text(text).font(.system(size: 12, design: .monospaced)).padding(8)
             }
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.fill))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line))
+            .background(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).fill(Ink.fill))
+            .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
         case .text(let text) where Self.image(text) != nil:
             picture(text, width: Self.measure)
         case .text(let text):
@@ -528,8 +521,8 @@ struct MarkdownText: View {
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: min(width, image.size.width), alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line))
+                .clipShape(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
                 .accessibilityLabel(parts?.alt ?? "Image")
         } else {
             Label(parts?.alt.isEmpty == false ? parts!.alt : "An image that can’t be shown", systemImage: "photo")
@@ -561,7 +554,7 @@ struct MarkdownText: View {
             }
         }
         .padding(.horizontal, 12)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
+        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
         .padding(.vertical, 2)
     }
 

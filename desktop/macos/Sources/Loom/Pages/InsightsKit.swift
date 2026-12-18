@@ -27,6 +27,7 @@ struct InsightsColumn<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) { content() }
                 .pageColumn()
         }
+        .pageScroll()
     }
 }
 
@@ -175,8 +176,8 @@ struct WeekBars: View {
         }
         .padding(8)
         .frame(minWidth: 150)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.12), radius: 6, y: 2))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.12), radius: 6, y: 2))
+        .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
     }
 
     /// What the chart shows, for VoiceOver: each series' total and its busiest week.
@@ -290,31 +291,6 @@ struct ReportRow<Trailing: View>: View {
 extension ReportRow where Trailing == EmptyView {
     init(title: String, detail: String? = nil, action: (() -> Void)? = nil) {
         self.init(title: title, detail: detail, action: action) { EmptyView() }
-    }
-}
-
-/// The views inside one report, as quiet text tabs under its answer.
-struct SubTabs<Value: Hashable>: View {
-    @Binding var selection: Value
-    let options: [(value: Value, title: String)]
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(options, id: \.value) { option in
-                let isOn = option.value == selection
-                Button { selection = option.value } label: {
-                    Text(option.title)
-                        .font(.system(size: 13, weight: isOn ? .medium : .regular))
-                        .foregroundStyle(isOn ? Ink.label : Ink.secondary)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                }
-                .buttonStyle(.row(selected: isOn, scale: 0.97))
-                .accessibilityAddTraits(isOn ? .isSelected : [])
-            }
-        }
-        .padding(.bottom, 18)
-        .accessibilityElement(children: .contain)
     }
 }
 

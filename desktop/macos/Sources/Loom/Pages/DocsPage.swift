@@ -128,7 +128,7 @@ private struct DocsReader: View {
     var body: some View {
         PageBody(data: data, title: "this document") { doc in
             DocsBody(doc: doc)
-                .safeAreaInset(edge: .top, spacing: 0) { head(doc) }
+                .pinnedHeader { head(doc) }
         }
         .task { await data.load(model) }
     }
@@ -150,7 +150,7 @@ private struct DocsReader: View {
         }
         .padding(.leading, 24)
         .padding(.trailing, 14)
-        .frame(height: 52)
+        .frame(maxHeight: .infinity)
         .background(Ink.window)
         .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
     }
@@ -173,9 +173,10 @@ private struct DocsBody: View {
                     .padding(.horizontal, 32)
                     .padding(.top, 26)
                     .padding(.bottom, 60)
-                    .frame(maxWidth: 760, alignment: .leading)
+                    .frame(maxWidth: Metrics.column, alignment: .leading)
                     .frame(maxWidth: .infinity)
             }
+            .pageScroll()
         case "image":
             ScrollView([.horizontal, .vertical]) {
                 if let image = NSImage(contentsOfFile: path) {

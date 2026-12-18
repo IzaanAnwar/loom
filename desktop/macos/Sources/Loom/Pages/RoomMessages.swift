@@ -17,7 +17,6 @@ struct RoomConversation: View {
     @State private var asRequest = false
     /// Too narrow for the feed and a thread side by side: the thread takes the feed's place, with a way back.
     @State private var isNarrow = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: TodayModel, target: RoomTarget, title: String, work: String?) {
         self.model = model
@@ -77,7 +76,7 @@ struct RoomConversation: View {
                 .frame(width: isNarrow ? nil : 372)
                 .frame(maxWidth: isNarrow ? .infinity : nil)
                 .overlay(alignment: .leading) { if !isNarrow { Rectangle().fill(Ink.line).frame(width: 1) } }
-                .transition(reduceMotion || isNarrow ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                .transition(isNarrow ? .pageEnter : .reducible(.move(edge: .trailing).combined(with: .opacity)))
             }
         }
         .clipped()
@@ -132,7 +131,9 @@ struct RoomConversation: View {
         let hidden = page["notices_hidden"].int ?? 0
         if work != nil || hidden > 0 || notes {
             VStack(spacing: 10) {
-                if let work { ThreadSubject(model: model, work: work) }
+                if let work {
+                    ItemContext(model: model, work: work) { Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
+                }
                 if hidden > 0 || notes {
                     Button(notes ? "Hide Status Notes" : "Show \(plural(hidden, "Status Note")) Between Sessions") {
                         notes.toggle()
@@ -191,25 +192,30 @@ struct RoomConversation: View {
     }
 }
 
-/// The item an item thread is about, over its first message: its short name, and the full title under it when it says
-/// more, as the item panel shows it.
-private struct ThreadSubject: View {
+/// The item a conversation is about, over its first message: its short name and id, the full title under it when it
+/// says more, as the item panel shows it. A click opens it in the panel.
+struct ItemContext<Mark: View>: View {
     let model: TodayModel
     let work: String
+    var title: String?
+    var caption: String?
+    @ViewBuilder var mark: () -> Mark
     @Environment(\.openItem) private var openItem
 
     var body: some View {
         let item = model.agents.first { $0.id == work }
+        let short = item?.short ?? title ?? work
+        let full = item?.title ?? title
         Button { openItem(work) } label: {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 1)
+                mark().frame(width: 18).padding(.top, 1)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(item?.short ?? work).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
-                        Text(work).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Ink.tertiary)
+                        Text(short).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
+                        Text(caption ?? work).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Ink.tertiary)
                     }
-                    if let item, item.title != item.short {
-                        Text(item.title).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let full, full != short {
+                        Text(full).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)
@@ -220,8 +226,9 @@ private struct ThreadSubject: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.row())
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line).allowsHitTesting(false))
+        .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line).allowsHitTesting(false))
         .help("Open \(work)")
+        .accessibilityLabel("\(short), \(caption ?? work)")
     }
 }
 
@@ -239,7 +246,6 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
     @State private var atEnd = true
     /// Messages that arrive while shown rise in; the first page simply shows.
     @State private var settled = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
@@ -268,7 +274,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                         row(line.message, line.continues)
                     }
                     .id(line.id)
-                    .transition(!settled ? .identity : reduceMotion ? .opacity : .asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity))
+                    .transition(settled ? .reducible(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity)) : .identity)
                 }
             }
             .padding(.horizontal, 24)
@@ -279,6 +285,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
             .motion(Motion.fold, value: messages.last?["id"])
         }
         .scrollPosition($position)
+        .pageScroll()
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .defaultScrollAnchor(.top, for: .alignment)
@@ -313,7 +320,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                         .background(Circle().fill(Ink.card).shadow(color: .black.opacity(0.14), radius: 6, y: 2))
                         .overlay(Circle().strokeBorder(Ink.line))
                         .offset(y: -40)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                        .transition(.reducible(.opacity.combined(with: .offset(y: 8))))
                     }
                 }
         }
@@ -452,7 +459,7 @@ struct RoomBubble: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isOpen ? Ink.selected : isHovered ? Ink.hover : .clear))
+        .background(RoundedRectangle(cornerRadius: Radius.group - 2, style: .continuous).fill(isOpen ? Ink.selected : isHovered ? Ink.hover : .clear))
         .overlay(alignment: .topTrailing) { tools.padding(6).transition(.opacity) }
         .padding(.horizontal, -10)
     }
@@ -541,8 +548,8 @@ struct RoomBubble: View {
             CopyButton(help: "Copy the message") { post["text"].text }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 4, y: 1))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Ink.line))
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 4, y: 1))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Ink.line))
     }
 
     private var receipt: String? {
@@ -565,8 +572,8 @@ struct SpeakerMark: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Ink.secondary)
                 .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+                .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
+                .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
                 .accessibilityHidden(true)
         } else {
             Avatar(name: name, size: 28).accessibilityHidden(true)
@@ -635,8 +642,7 @@ private struct RoomThread: View {
                 .background(Ink.window)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 44) }
-        .overlay(alignment: .top) {
+        .pinnedHeader {
             HStack(spacing: 6) {
                 if let back {
                     Button(action: close) {
@@ -652,7 +658,7 @@ private struct RoomThread: View {
             }
             .padding(.leading, 18)
             .padding(.trailing, 10)
-            .frame(height: 44)
+            .frame(maxHeight: .infinity)
             .background(Ink.window)
         }
         .background(Ink.window)
