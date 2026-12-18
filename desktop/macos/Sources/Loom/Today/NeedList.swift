@@ -118,6 +118,9 @@ private struct NeedRow: View {
                     .transition(.reducible(.opacity))
             }
         }
+        // The card moves while an ask above it closes; its frame is resolved first, so content that arrives mid-move is
+        // laid out inside the moving card instead of at the place the card is going to.
+        .geometryGroup()
         .onChange(of: isOpen) { _, open in
             closing?.cancel()
             guard !open else { return isClosing = false }
