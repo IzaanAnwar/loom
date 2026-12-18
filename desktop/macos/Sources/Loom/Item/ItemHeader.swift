@@ -28,8 +28,8 @@ struct ItemTitle: View {
                 .foregroundStyle(Ink.label)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            if title != short {
-                Text(title).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if let lead = title.withoutLeading(short) {
+                Text(lead).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .textSelection(.enabled)

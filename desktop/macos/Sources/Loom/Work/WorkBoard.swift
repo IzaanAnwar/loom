@@ -57,7 +57,7 @@ private struct BoardColumn: View {
             .padding(.horizontal, 4)
             .accessibilityAddTraits(.isHeader)
             ForEach(isOpen ? group.items : Array(group.items.prefix(Self.shown))) { item in
-                WorkCard(model: model, item: item)
+                WorkCard(model: model, item: item, showsAsk: group.place != .needsYou)
                     .plansDrop(model, on: group, before: item.id)
                     .transition(.opacity)
             }
@@ -87,6 +87,8 @@ private struct BoardColumn: View {
 private struct WorkCard: View {
     let model: TodayModel
     let item: BoardItem
+    /// False in the column named for what it waits on.
+    var showsAsk = true
 
     var body: some View {
         Button(action: open) {
@@ -98,7 +100,7 @@ private struct WorkCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 8) {
                     if item.ask != nil || item.pr != nil {
-                        ItemFact(item: item)
+                        ItemFact(item: item, showsAsk: showsAsk)
                     } else {
                         Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "").foregroundStyle(Ink.tertiary).lineLimit(1)
                     }

@@ -67,7 +67,7 @@ struct ItemOverview: View {
                 // An agent item's description comes with its detail; until then nothing claims it has none.
                 EmptyView()
             } else if descriptionText.trimmed.isEmpty {
-                Text(card == nil ? "No description." : "No description yet. Add why it matters and when it’s done.")
+                Text(card == nil ? "No description yet" : "No description yet. Add why it matters and when it’s done.")
                     .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
             } else {
                 MarkdownText(descriptionText).font(TextStyle.body).foregroundStyle(Ink.label)
@@ -105,9 +105,9 @@ struct ItemOverview: View {
                     }
                 }
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, -10)
             .padding(.bottom, 4)
-            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
+            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1).padding(.horizontal, 10) }
         } else if let shared = detail?.sharedID {
             VStack(alignment: .leading, spacing: 0) {
                 SectionLabel("Carries out", top: 14)
@@ -122,9 +122,9 @@ struct ItemOverview: View {
                     Text("Shared board").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                 }
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, -10)
             .padding(.bottom, 4)
-            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
+            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1).padding(.horizontal, 10) }
         }
     }
 
@@ -155,8 +155,7 @@ struct ItemOverview: View {
                     .help("Open \(pr.url.absoluteString)")
                 }
                 ForEach(evidence) { item in
-                    fact(item.ok ? "checkmark.seal.fill" : "xmark.seal.fill", tone: item.ok ? Ink.ok : Ink.bad,
-                         item.kind.sentence)
+                    fact(item.ok ? "checkmark" : "xmark", isFailure: !item.ok, item.kind.sentence)
                         .help(item.body)
                 }
                 if !children.isEmpty {
@@ -179,9 +178,9 @@ struct ItemOverview: View {
                     .padding(.bottom, 10)
                 }
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, -10)
             .padding(.bottom, 4)
-            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
+            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1).padding(.horizontal, 10) }
         }
     }
 
@@ -196,9 +195,9 @@ struct ItemOverview: View {
         }
     }
 
-    private func fact(_ symbol: String, tone: Color, _ text: String) -> some View {
+    private func fact(_ symbol: String, isFailure: Bool, _ text: String) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(tone).frame(width: 16)
+            FactMark(symbol: symbol, isFailure: isFailure)
             Text(text).foregroundStyle(Ink.secondary).lineLimit(2)
             Spacer(minLength: 0)
         }

@@ -66,11 +66,10 @@ struct WorkList: View {
 
     private func head(_ group: WorkGroup) -> some View {
         Group {
-            if group.place != nil {
+            if group.folds {
                 FoldHead(title: group.title, count: group.items.count, isOpen: isOpen(group)) {
-                    guard let place = group.place else { return }
                     withMotion(Motion.fold) {
-                        if model.shell.folded.contains(place) { model.shell.folded.remove(place) } else { model.shell.folded.insert(place) }
+                        if model.shell.folded.contains(group.id) { model.shell.folded.remove(group.id) } else { model.shell.folded.insert(group.id) }
                     }
                 }
             } else {
@@ -90,7 +89,7 @@ struct WorkList: View {
     }
 
     private func isOpen(_ group: WorkGroup) -> Bool {
-        group.place.map { !model.shell.folded.contains($0) } ?? true
+        !group.folds || !model.shell.folded.contains(group.id)
     }
 
     /// Moves the open item up or down the visible lines; with none open, opens the first.
@@ -113,7 +112,7 @@ private struct WorkLine: View {
 
     var body: some View {
         Button(action: open) {
-            WorkRow(model: model, item: item)
+            WorkRow(model: model, item: item, showsAsk: group.place != .needsYou)
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .contentShape(Rectangle())

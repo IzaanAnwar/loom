@@ -49,11 +49,9 @@ struct Composer<Extra: View>: View {
             .motion(Motion.hover, value: isFocused)
             Text(hint).font(.system(size: 11)).foregroundStyle(Ink.tertiary).lineLimit(1)
         }
-        .padding(.horizontal, 24)
         .padding(.top, 6)
         .padding(.bottom, 14)
-        .frame(maxWidth: 768)
-        .frame(maxWidth: .infinity)
+        .pageColumnWidth()
         .onChange(of: wantsFocus.wrappedValue, initial: true) { _, wants in
             guard wants else { return }
             isFocused = true

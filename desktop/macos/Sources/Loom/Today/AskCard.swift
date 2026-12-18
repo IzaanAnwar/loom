@@ -28,16 +28,9 @@ struct AskCard: View {
             if let plan = ask.plan {
                 PlanLine(model: model, ask: ask, plan: plan)
             } else {
-                if ask.card["kind"].string == "command" {
-                    if let situation = ask.situation { ClampedText(situation).foregroundStyle(Ink.secondary) }
-                    CommandBlock(command: ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask)
-                } else if ask.situation != nil || ask.ask != ask.headline {
-                    ClampedText([ask.situation, ask.ask != ask.headline ? ask.ask : nil].compactMap { $0 }.joined(separator: "\n\n"))
-                        .foregroundStyle(Ink.secondary)
-                }
-                if let why = ask.why {
-                    Text("Why now: \(why)").font(TextStyle.body).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
-                }
+                let isCommand = ask.card["kind"].string == "command"
+                if let body = body(isCommand: isCommand) { ClampedText(body).foregroundStyle(Ink.secondary) }
+                if isCommand { CommandBlock(command: ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask) }
             }
             AskFacts(card: ask.card)
             if ask.gate == nil && ask.plan == nil && ask.options.count > 1 {
@@ -60,6 +53,14 @@ struct AskCard: View {
         .overlay { if !inList { RoundedRectangle(cornerRadius: Radius.group, style: .continuous).strokeBorder(Ink.line) } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(ask.kind): \(ask.headline)")
+    }
+
+    /// What the ask says under its title, with why it matters now as its last paragraph, so the fold measures all of it;
+    /// a first line that only repeats the title is left out. A command's own line is shown apart, in its block.
+    private func body(isCommand: Bool) -> String? {
+        let said = isCommand || ask.ask == ask.headline ? nil : ask.ask
+        return [ask.situation, said, ask.why.map { "Why now: \($0)" }].compactMap { $0 }.joined(separator: "\n\n")
+            .withoutLeading(ask.headline, ask.short)
     }
 
     private var header: some View {
