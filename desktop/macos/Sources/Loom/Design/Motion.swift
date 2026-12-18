@@ -36,12 +36,22 @@ enum Motion {
 }
 
 extension AnyTransition {
-    /// A new page or result list: it rises 5 pt as it fades in while the old one fades out quicker, so the window is
-    /// never blank between them. Reduce Motion: a cross-fade.
+    /// A new page or result list: the old one leaves at once, so two pages are never readable together, and the new
+    /// one rises 5 pt as it comes up from 40% to full, so the window is never blank between them. Reduce Motion: the
+    /// same without the rise.
     static var pageEnter: AnyTransition {
-        .asymmetric(insertion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                        ? .opacity : .opacity.combined(with: .offset(y: 5)),
-                    removal: .opacity.animation(Motion.leave))
+        .asymmetric(insertion: .modifier(active: PageEnter(progress: 0), identity: PageEnter(progress: 1)), removal: .identity)
+    }
+}
+
+private struct PageEnter: ViewModifier {
+    let progress: Double
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(0.4 + 0.6 * progress)
+            .offset(y: reduce ? 0 : 5 * (1 - progress))
     }
 }
 
