@@ -501,6 +501,7 @@ fn session_view(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<Value> {
         "claims": r.claims(Some(id))?,
         "repos": ops::area::session_repos(r, ctx.cfg, &session)?,
         "messages": ops::msg::thread(r, ctx.now, id)?,
+        "finished": ops::session::finished(r, id, ctx.now)?,
         "session": session,
     }))
 }

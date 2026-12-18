@@ -1,12 +1,16 @@
-use serde_json::json;
+use std::collections::BTreeMap;
 
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::clock::{DAY_MS, Ts};
 use crate::domain::event::ty;
 use crate::domain::input::RunStart;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::store::{Reader, RunQuery, Tx};
+use crate::store::{EventQuery, Reader, RunQuery, Tx, WorkQuery};
 
-use super::{Ctx, emit, live_states, run};
+use super::{Ctx, emit, epic_rows, live_states, run};
 
 /// `session.started` plus the session's run (reused on resume, clear and compact); also sweeps lost runs.
 /// A hook passes `dedupe`, so a re-fire changes nothing.
@@ -180,4 +184,53 @@ pub fn ensure(tx: &mut dyn Tx, ctx: &Ctx) -> Result<()> {
         start(tx, ctx, id, None, "registered by a loom call (its hooks never ran: `loom plugin status`)", None)?;
     }
     Ok(())
+}
+
+/// How far back a session's page lists what it finished.
+const FINISHED_FOR_MS: i64 = 7 * DAY_MS;
+
+/// An item a session moved to done.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Finished {
+    pub id: String,
+    pub short: String,
+    pub title: String,
+    pub finished_at: Ts,
+}
+
+/// The items `session` moved to done in the last week that are still done, newest first: one read of its state
+/// changes and one of their items, never a read per item.
+pub fn finished(r: &dyn Reader, session: &str, now: Ts) -> Result<Vec<Finished>> {
+    let changes = EventQuery {
+        session_id: Some(session.to_owned()),
+        kinds: vec![ty::WORK_STATE_CHANGED.to_owned()],
+        since: Some(Ts::from_unix_ms(now.unix_ms() - FINISHED_FOR_MS)),
+        ..Default::default()
+    };
+    let mut done_at: BTreeMap<String, Ts> = BTreeMap::new();
+    for change in r.events(&changes)? {
+        let to_done = change.data.get("to").and_then(Value::as_str) == Some(WorkState::Done.as_str());
+        let (true, Some(work)) = (to_done, change.work_id) else { continue };
+        let at = done_at.entry(work).or_insert(change.ts);
+        *at = (*at).max(change.ts);
+    }
+    if done_at.is_empty() {
+        return Ok(vec![]);
+    }
+    let still_done =
+        WorkQuery { ids: done_at.keys().cloned().collect(), states: vec![WorkState::Done], ..Default::default() };
+    let mut finished: Vec<Finished> = r
+        .works(&still_done)?
+        .into_iter()
+        .filter_map(|work| {
+            Some(Finished {
+                finished_at: *done_at.get(&work.id)?,
+                short: epic_rows::short_name(&work.title),
+                id: work.id,
+                title: work.title,
+            })
+        })
+        .collect();
+    finished.sort_by(|a, b| b.finished_at.cmp(&a.finished_at).then_with(|| a.id.cmp(&b.id)));
+    Ok(finished)
 }
