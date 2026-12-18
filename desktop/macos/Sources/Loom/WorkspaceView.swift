@@ -10,19 +10,16 @@ struct WorkspaceView: View {
     @AppStorage(SettingKey.sidebarWidth) private var sidebarWidth = 236.0
     @AppStorage(SettingKey.panelWidth) private var panelWidth = 372.0
 
-    @State private var width: CGFloat = 1280
-
     private var shell: Shell { model.shell }
     private var panelShown: Bool { model.selection != nil || model.shownPlan != nil }
     /// In a narrow window the panel floats over the page's right edge instead of taking room from it.
-    private var panelFloats: Bool { width - (shell.sidebarShown ? sidebarWidth : 0) - panelWidth < 420 }
+    private func panelFloats(in width: CGFloat) -> Bool { width - (shell.sidebarShown ? sidebarWidth : 0) - panelWidth < 420 }
 
     var body: some View {
         // The window's own width, whatever the columns would like: it decides whether the panel floats.
         GeometryReader { window in
-            columns
+            columns(floating: panelFloats(in: window.size.width))
                 .frame(width: window.size.width, height: window.size.height)
-                .onChange(of: window.size.width, initial: true) { _, value in width = value }
         }
         .background(Ink.window)
         .overlay { SearchPalette(model: model) }
@@ -49,7 +46,7 @@ struct WorkspaceView: View {
         .onChange(of: model.settingsRequests) { openSettings() }
     }
 
-    private var columns: some View {
+    private func columns(floating: Bool) -> some View {
         HStack(spacing: 0) {
             if shell.sidebarShown {
                 SidebarView(model: model)
@@ -65,10 +62,10 @@ struct WorkspaceView: View {
                 .environment(\.barLead, BarLead(showsSidebarButton: !shell.sidebarShown,
                                                 trafficLights: shell.fullScreen ? 0 : 66,
                                                 toggleSidebar: { model.toggleSidebar() }))
-            if panelShown && !panelFloats { panel }
+            if panelShown && !floating { panel }
         }
         .overlay(alignment: .trailing) {
-            if panelShown && panelFloats { panel.compositingGroup().shadow(color: .black.opacity(0.18), radius: 20) }
+            if panelShown && floating { panel.compositingGroup().shadow(color: .black.opacity(0.18), radius: 20) }
         }
         .motion(Motion.panel, value: panelShown)
         .motion(Motion.sidebar, value: shell.sidebarShown)
