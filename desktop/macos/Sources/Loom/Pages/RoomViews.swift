@@ -9,7 +9,7 @@ struct RoomCatchUp: View {
     /// The one message several threads share, opened to show those threads.
     @State private var shared: String?
 
-    private static let spans = [(8, "Last 8 hours"), (24, "Since yesterday"), (72, "Last 3 days"), (168, "Last week")]
+    private static let spans = [(8, "Last 8 Hours"), (24, "Last 24 Hours"), (72, "Last 3 Days"), (168, "Last Week")]
 
     var body: some View {
         PageBody(data: data, title: "the catch-up") { digest in
@@ -21,7 +21,7 @@ struct RoomCatchUp: View {
                             .font(TextStyle.callout).foregroundStyle(Ink.secondary)
                             .padding(.bottom, 8)
                     }
-                    let threads = digest["threads"].array
+                    let threads = Self.within(digest)
                     if threads.isEmpty {
                         Text("No item thread moved.").foregroundStyle(Ink.tertiary).padding(.horizontal, 10).padding(.vertical, 10)
                     } else {
@@ -63,7 +63,7 @@ struct RoomCatchUp: View {
             .pageScroll()
         }
         .barTools("room.catchup.since") {
-            BarMenu(title: Self.spans.first { $0.0 == hours }?.1 ?? "Since yesterday", symbol: "clock", help: "How far back to look") {
+            BarMenu(title: Self.spans.first { $0.0 == hours }?.1 ?? "Last 24 Hours", symbol: "clock", help: "How far back to look") {
                 Picker("Since", selection: $hours) {
                     ForEach(Self.spans, id: \.0) { Text($0.1).tag($0.0) }
                 }
@@ -88,10 +88,30 @@ struct RoomCatchUp: View {
         return groups
     }
 
+    /// The threads whose latest message falls in the window: the headline names where it starts, and nothing older
+    /// shows under it.
+    private static func within(_ digest: JSON) -> [JSON] {
+        guard let since = digest["since"].date else { return digest["threads"].array }
+        return digest["threads"].array.filter { ($0["last_at"].date ?? .distantPast) >= since }
+    }
+
     private func headline(_ digest: JSON) -> String {
         let count = digest["messages"].int ?? 0
-        let span = Self.spans.first { $0.0 == hours }?.1.lowercased() ?? "since yesterday"
-        return count == 0 ? "A quiet room" : "\(plural(count, "message")) \(span.hasPrefix("since") ? span : "in the \(span.dropFirst(5))")"
+        guard count > 0 else { return "A quiet room" }
+        guard let since = digest["since"].date else { return plural(count, "message") }
+        return "\(plural(count, "message")) since \(Self.start(since))"
+    }
+
+    /// Where the window starts, as a person says it: "09:30", "yesterday at 09:30", "Monday at 09:30", "12 Dec".
+    private static func start(_ date: Date) -> String {
+        let calendar = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDateInToday(date) { return time }
+        if calendar.isDateInYesterday(date) { return "yesterday at \(time)" }
+        if let days = calendar.dateComponents([.day], from: date, to: .now).day, days < 7 {
+            return "\(date.formatted(.dateTime.weekday(.wide))) at \(time)"
+        }
+        return date.formatted(.dateTime.day().month(.abbreviated))
     }
 
     private func lead(_ digest: JSON) -> String {
@@ -116,7 +136,7 @@ private struct ThreadLine: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(thread["title"].string ?? thread["work"].text).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fadesOut()
+                    Text(thread["title"].string ?? thread["work"].text).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(1)
                     if showsLast {
                         Text("\(PlainWords.speaker(thread["last_from"].text)): \(PlainWords.Message(thread["last_text"].text).line)")
                             .font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
@@ -270,20 +290,21 @@ struct RoomSessions: View {
                         ForEach(members, id: \.sessionId) { member in
                             Button { open(member.sessionId) } label: {
                                 HStack(spacing: 12) {
-                                    HealthDot(SessionState(member.status)).frame(width: 18)
-                                    Text(PlainWords.session(member.handle)).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
-                                    Text(work(member) ?? "No item").foregroundStyle(Ink.secondary).fadesOut()
+                                    AgentMark(name: member.markName, state: SessionState(member.status), minutes: 0, size: 28)
+                                    Text(member.name).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fixedSize()
+                                    if let work = work(member) { Text(work).foregroundStyle(Ink.secondary).lineLimit(1) }
+                                    Spacer(minLength: 8)
                                     if member.unread > 0 {
                                         Text("\(member.unread) unread").font(TextStyle.detail).foregroundStyle(Ink.label).fixedSize()
                                     }
                                     Ago(value: member.lastSeen)
                                 }
                                 .padding(.horizontal, 10)
-                                .frame(minHeight: 38)
+                                .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.row())
-                            .accessibilityLabel("Session \(PlainWords.session(member.handle)), \(work(member) ?? "no item")")
+                            .accessibilityLabel([member.name, work(member)].compactMap { $0 }.joined(separator: ", "))
                         }
                     }
                 }

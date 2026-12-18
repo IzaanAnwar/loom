@@ -6,7 +6,6 @@ import SwiftUI
 /// went.
 struct ReviewFindings: View {
     let model: TodayModel
-    let tabs: ReportTabs
     let days: Int
     @State private var data = PageData("progress.get", args: ["weeks": 13])
 
@@ -18,7 +17,6 @@ struct ReviewFindings: View {
             let reviewed = sum("reviewed"), first = sum("first_pass"), escaped = sum("escaped")
             let waits = weeks.compactMap { $0["wait_median_h"].double }.sorted()
             InsightsColumn {
-                tabs
                 PageHeadline(title: reviewed > 0 ? "\(Int((first / reviewed * 100).rounded()))% of changes passed review the first time" : "No change was reviewed yet",
                              lead: "\(plural(Int(reviewed), "change")) reviewed in the last \(days) days, from loom’s own review evidence.")
                 StatLine(stats: [
@@ -85,7 +83,6 @@ struct ItemReportRow<Trailing: View>: View {
 /// which can be edited here.
 struct ReviewProfiles: View {
     let model: TodayModel
-    let tabs: ReportTabs
     @State private var data = PageData("review.list")
     @State private var open: String?
     @State private var editing: String?
@@ -96,7 +93,6 @@ struct ReviewProfiles: View {
         PageBody(data: data, title: "review profiles") { profiles in
             let repos = profiles.array
             InsightsColumn {
-                tabs
                 PageHeadline(title: "What reviewers check in \(plural(repos.count, "repo"))",
                              lead: "Each line says where it comes from. Your own layer adds to a repo’s files.")
                 if repos.isEmpty {
@@ -107,7 +103,7 @@ struct ReviewProfiles: View {
                     let lines = profile["sections"].array.reduce(0) { $0 + $1["lines"].count }
                     FoldRow(isOpen: open == repo) {
                         FoldHead(title: profile["name"].text, count: lines, isOpen: open == repo) {
-                            withMotion(Motion.fold) { open = open == repo ? nil : repo }
+                            withMotion(open == repo ? Motion.shut : Motion.fold) { open = open == repo ? nil : repo }
                         }
                     } content: {
                         detail(profile)

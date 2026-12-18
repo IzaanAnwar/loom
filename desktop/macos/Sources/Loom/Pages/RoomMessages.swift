@@ -14,7 +14,12 @@ struct RoomConversation: View {
     @State private var older: [JSON] = []
     @State private var before: JSON?
     @State private var notes = false
+    /// The thread the column shows, and the one the feed marks: the mark moves on the click, the column once the
+    /// thread is read (at most half a second), so the old thread stays until the new one can draw.
     @State private var thread: String?
+    @State private var picked: String?
+    /// Whether the column beside the feed is open. The thread stays in it while it closes, so it never empties first.
+    @State private var isColumnOpen = false
     @State private var draft = ""
     @State private var asRequest = false
     /// Too narrow for the feed and a thread side by side: the thread takes the feed's place, with a way back.
@@ -93,18 +98,12 @@ struct RoomConversation: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if !(isNarrow && thread != nil) { feed.transition(.opacity) }
-            if let thread {
-                // The panel slides in and out; another message's thread only swaps what it holds.
-                ZStack {
-                    RoomThread(model: model, id: thread, back: isNarrow ? title : nil) { open(nil) }
-                        .id(thread)
-                        .transition(.asymmetric(insertion: .opacity.animation(Motion.swap.delay(0.08)), removal: .opacity.animation(.easeOut(duration: 0.08))))
-                }
-                .frame(width: isNarrow ? nil : Metrics.panel)
-                .frame(maxWidth: isNarrow ? .infinity : nil)
-                .overlay(alignment: .leading) { if !isNarrow { Rectangle().fill(Ink.line).frame(width: 1) } }
-                .transition(isNarrow ? .pageEnter : .reducible(.move(edge: .trailing).combined(with: .opacity)))
+            // Narrow, the thread takes the feed's place in the click's frame, as Mail does: one or the other, never both.
+            if !(isNarrow && thread != nil) { feed }
+            if isNarrow {
+                if let thread { threadView(thread).frame(maxWidth: .infinity) }
+            } else {
+                column
             }
         }
         .clipped()
@@ -125,6 +124,27 @@ struct RoomConversation: View {
         .onChange(of: older.count) { lines = Self.lines(target, older: older, page: data.value) }
     }
 
+    /// The thread beside the feed. It opens by growing to its width, the thread laid out whole and cut to it so it
+    /// comes in from the window's edge, and closes the same way on a quicker spring, fading with its width; the feed
+    /// re-centres on the same spring. Under Reduce Motion the width changes at once. Another message's thread swaps
+    /// only its messages, in place.
+    private var column: some View {
+        ZStack(alignment: .leading) {
+            if let thread { threadView(thread) }
+        }
+        .frame(width: Metrics.panel)
+        .opacity(isColumnOpen ? 1 : 0)
+        .frame(width: isColumnOpen ? Metrics.panel : 0, alignment: .trailing)
+        .clipped()
+        .overlay(alignment: .leading) { if isColumnOpen { Rectangle().fill(Ink.line).frame(width: 1) } }
+    }
+
+    /// Another thread is a new view in the same frame, with no transition: its messages are already read, so it
+    /// draws whole at once, and its header and reply box land on the old ones' pixels.
+    private func threadView(_ id: String) -> some View {
+        RoomThread(model: model, id: id, back: isNarrow ? title : nil) { open(nil) }.id(id)
+    }
+
     /// The messages and the box under them.
     private var feed: some View {
             PageBody(data: data, title: title) { page in
@@ -135,7 +155,7 @@ struct RoomConversation: View {
                     case .notes(let notes): NoteRun(notes: notes)
                     case .post(let post) where post.isNote: NoteLine(note: post)
                     case .post(let post):
-                        RoomBubble(post: post, me: model.me, continues: continues, isOpen: thread == post.id) { open(post.id) }
+                        RoomBubble(post: post, me: model.me, continues: continues, isOpen: picked == post.id) { open(post.id) }
                     }
                 } footer: {
                     composer
@@ -155,7 +175,27 @@ struct RoomConversation: View {
     }
 
     private func open(_ id: String?) {
-        withMotion(thread == nil || id == nil ? Motion.panel : Motion.swap) { thread = id }
+        picked = id
+        guard let id else { return close() }
+        Task {
+            await PageData.readAhead(model, "room.message", args: ["id": .string(id)])
+            guard picked == id else { return }
+            thread = id
+            guard !isColumnOpen else { return }
+            if isNarrow { isColumnOpen = true } else { withMotion(Motion.sidebar) { isColumnOpen = true } }
+        }
+    }
+
+    private func close() {
+        guard thread != nil else { return }
+        if isNarrow {
+            thread = nil
+            isColumnOpen = false
+            return
+        }
+        withAnimation(Motion.of(Motion.exit)) { isColumnOpen = false } completion: {
+            if picked == nil { thread = nil }
+        }
     }
 
     /// Above the first message: the item a thread is about, and the status notes left out.
@@ -414,7 +454,7 @@ struct NoteRun: View {
     var body: some View {
         FoldRow(isOpen: isOpen) {
             Button {
-                withMotion(Motion.fold) { isOpen.toggle() }
+                withMotion(isOpen ? Motion.shut : Motion.fold) { isOpen.toggle() }
             } label: {
                 Label(isOpen ? "Hide \(plural(notes.count, "note")) from loom" : "\(plural(notes.count, "note")) from loom", systemImage: "info.circle")
             }
@@ -447,7 +487,7 @@ private struct RoomThread: View {
         self.id = id
         self.back = back
         self.close = close
-        _data = State(initialValue: PageData("room.message", args: ["id": .string(id)]))
+        _data = State(initialValue: PageData("room.message", args: ["id": .string(id)], answered: model))
     }
 
     var body: some View {

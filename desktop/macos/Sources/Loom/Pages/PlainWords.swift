@@ -101,8 +101,10 @@ enum PlainWords {
     }
 
     /// A session's name, or "Unnamed session" for the id loom gives one nobody named.
-    static func session(_ handle: String) -> String {
-        handle.range(of: #"^[0-9a-f]{8}$"#, options: .regularExpression) != nil ? "Unnamed session" : handle
+    /// A session by its name, or one never named by the day it started: "Session from Mon 15 Dec".
+    static func session(_ handle: String, started: Date? = nil) -> String {
+        guard handle.range(of: #"^[0-9a-f]{8}$"#, options: .regularExpression) != nil else { return handle }
+        return started.map { "Session from \($0.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))" } ?? "Unnamed session"
     }
 
     /// Text loom cut short, marked as cut.

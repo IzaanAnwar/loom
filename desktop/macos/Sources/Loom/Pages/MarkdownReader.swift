@@ -55,7 +55,7 @@ struct MarkdownReader: NSViewRepresentable {
         var openURL: OpenURLAction?
         private weak var text: ReaderTextView?
         private weak var scroll: NSScrollView?
-        private var document: Document?
+        private var document: ReaderSource?
         /// The line width the text is set, or being set, for.
         private var width: CGFloat = 0
         /// The text being built or its tables set again, off the main thread; a newer one cancels it.
@@ -63,12 +63,6 @@ struct MarkdownReader: NSViewRepresentable {
         /// The whole document is in the text, not only its first parts.
         private var isWhole = false
         private var observer: NSObjectProtocol?
-
-        private struct Document: Equatable {
-            let source: String
-            let folder: URL?
-            let isPlain: Bool
-        }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
@@ -92,10 +86,10 @@ struct MarkdownReader: NSViewRepresentable {
             }
         }
 
-        /// The old document goes at once; the new one shows when it is built, from its top, with the keyboard in it so
-        /// Find and Select All work on it.
+        /// The old document goes at once; the new one shows when it is built (at once when it was made ready ahead),
+        /// from its top, with the keyboard in it so Find and Select All work on it.
         func show(_ source: String, folder: URL?, isPlain: Bool) {
-            let next = Document(source: source, folder: folder, isPlain: isPlain)
+            let next = ReaderSource(source: source, folder: folder, isPlain: isPlain)
             guard let text, next != document else { return }
             document = next
             work?.cancel()
@@ -110,6 +104,7 @@ struct MarkdownReader: NSViewRepresentable {
         func widthChanged() {
             guard let text, let document, text.lineWidth > 0, text.lineWidth != width else { return }
             width = text.lineWidth
+            ReaderAhead.width = width
             work?.cancel()
             if isWhole {
                 work = setTables(width: width)
@@ -126,21 +121,27 @@ struct MarkdownReader: NSViewRepresentable {
 
         /// The document goes in part by part, a frame apart: the first part fills the screen at once, and no frame lays
         /// out more than one part.
-        private func build(_ document: Document, width: CGFloat) -> Task<Void, Never> {
-            Task { [weak self] in
-                let parts = document.isPlain ? await ReaderDocument.plain(document.source)
-                    : await ReaderDocument.build(document.source, folder: document.folder, width: width)
+        private func build(_ document: ReaderSource, width: CGFloat) -> Task<Void, Never> {
+            let ready = ReaderAhead.take(document, width: width)
+            if let first = ready?.first { put(first, isFirst: true) }
+            return Task { [weak self] in
+                let parts = if let ready { Array(ready.dropFirst()) } else { await document.parts(width: width) }
                 for (index, part) in parts.enumerated() {
-                    if index > 0 { try? await Task.sleep(for: .milliseconds(8)) }
-                    guard !Task.isCancelled, let text = self?.text, let storage = text.textStorage else { return }
-                    storage.append(part)
-                    if index == 0 {
-                        text.scroll(.zero)
-                        text.window?.makeFirstResponder(text)
-                    }
+                    if index > 0 || ready != nil { try? await Task.sleep(for: .milliseconds(8)) }
+                    guard !Task.isCancelled, let self else { return }
+                    put(part, isFirst: index == 0 && ready == nil)
                 }
                 guard !Task.isCancelled else { return }
                 self?.isWhole = true
+            }
+        }
+
+        private func put(_ part: NSAttributedString, isFirst: Bool) {
+            guard let text, let storage = text.textStorage else { return }
+            storage.append(part)
+            if isFirst {
+                text.scroll(.zero)
+                text.window?.makeFirstResponder(text)
             }
         }
 
@@ -310,6 +311,39 @@ private nonisolated final class BlockFragment: NSTextLayoutFragment {
     }
 }
 
+/// What a reader shows: its text, where its pictures start from, and whether it is plain text.
+private nonisolated struct ReaderSource: Equatable, Sendable {
+    let source: String
+    let folder: URL?
+    let isPlain: Bool
+
+    @concurrent func parts(width: CGFloat) async -> sending [NSAttributedString] {
+        isPlain ? await ReaderDocument.plain(source) : await ReaderDocument.build(source, folder: folder, width: width)
+    }
+}
+
+/// A document made ready before it shows: the page that opens it waits for this (as it waits for the file), and the
+/// reader then puts its first screen in the frame it appears, so the old document stays until the new one can draw.
+@MainActor enum ReaderAhead {
+    /// The line width the last reader set its text for: the width the next one most likely has.
+    fileprivate static var width: CGFloat = 0
+    private static var made: (document: ReaderSource, width: CGFloat, parts: [NSAttributedString])?
+
+    static func prepare(_ source: String, folder: URL?, isPlain: Bool = false) async {
+        let document = ReaderSource(source: source, folder: folder, isPlain: isPlain)
+        let width = width
+        guard width > 0, made?.document != document || made?.width != width else { return }
+        let parts = await document.parts(width: width)
+        made = (document, width, parts)
+    }
+
+    fileprivate static func take(_ document: ReaderSource, width: CGFloat) -> [NSAttributedString]? {
+        guard let made, made.document == document, made.width == width else { return nil }
+        self.made = nil
+        return made.parts
+    }
+}
+
 /// A document's blocks as one styled text, built off the main thread.
 private nonisolated enum ReaderDocument {
     /// Runs off the main actor; the parts it hands back are the caller's alone.
@@ -350,8 +384,8 @@ private nonisolated enum ReaderDocument {
 
     private static let partLength = 4000
 
-    fileprivate static var body: NSFont { NSFont.systemFont(ofSize: MarkdownStyle.documentSize) }
-    private static var mono: NSFont { NSFont.monospacedSystemFont(ofSize: MarkdownStyle.codeSize, weight: .regular) }
+    fileprivate static var body: NSFont { MarkdownStyle.font(MarkdownStyle.documentSize) }
+    private static var mono: NSFont { MarkdownStyle.codeFont() }
     private static let gap: CGFloat = 10
 
     fileprivate static func style(_ change: (NSMutableParagraphStyle) -> Void = { _ in }) -> NSParagraphStyle {
@@ -366,7 +400,7 @@ private nonisolated enum ReaderDocument {
         switch block {
         case .heading(let level, let text):
             let look = MarkdownStyle.heading(level, inDocument: true)
-            let out = styled(text, font: .systemFont(ofSize: look.size, weight: look.weight), color: NSColor(Ink.label), folder: folder)
+            let out = styled(text, font: MarkdownStyle.font(look.size, weight: look.weight), color: NSColor(Ink.label), folder: folder)
             out.addAttributes([.paragraphStyle: style { $0.paragraphSpacingBefore = look.above; $0.paragraphSpacing = 6 },
                                .kern: level == 1 ? -0.3 : 0], range: NSRange(location: 0, length: out.length))
             return out
@@ -420,7 +454,7 @@ private nonisolated enum ReaderDocument {
         let out = NSMutableAttributedString()
         for run in inline.runs {
             let intent = run.inlinePresentationIntent ?? []
-            var face = intent.contains(.code) ? NSFont.monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular) : font
+            var face = intent.contains(.code) ? MarkdownStyle.inlineCode(in: font) : font
             var traits = face.fontDescriptor.symbolicTraits
             if intent.contains(.stronglyEmphasized) { traits.insert(.bold) }
             if intent.contains(.emphasized) { traits.insert(.italic) }
@@ -445,7 +479,7 @@ private nonisolated enum ReaderDocument {
             return NSAttributedString(string: number + ".", attributes: tint.merging([.markdownSource: indent + number + "."]) { $1 })
         case .box(let checked):
             let attachment = NSTextAttachment()
-            let config = NSImage.SymbolConfiguration(pointSize: MarkdownStyle.documentSize - 1, weight: .regular)
+            let config = NSImage.SymbolConfiguration(pointSize: MarkdownStyle.checkboxSize, weight: .regular)
                 .applying(.init(paletteColors: [NSColor(checked ? Ink.ok : Ink.tertiary)]))
             attachment.image = NSImage(systemSymbolName: checked ? "checkmark.square.fill" : "square", accessibilityDescription: checked ? "Done" : "Not done")?
                 .withSymbolConfiguration(config)
@@ -499,7 +533,7 @@ nonisolated extension ReaderDocument {
     /// It looks as `MarkdownTable` does in a page: the same type, lines and ground. Copied, a row is its markdown row.
     static func rows(_ table: ReaderTable, width: CGFloat) -> NSAttributedString {
         typealias T = MarkdownStyle.Table
-        let headFont = NSFont.systemFont(ofSize: T.headSize, weight: .medium)
+        let headFont = MarkdownStyle.font(T.headSize, weight: .medium)
         let cells: [[NSAttributedString]] = [table.head.map { styled($0, font: headFont, color: NSColor(Ink.tertiary), folder: table.folder) }]
             + table.rows.map { row in row.map { cell($0, folder: table.folder) } }
         let columns = table.head.count
@@ -546,7 +580,7 @@ nonisolated extension ReaderDocument {
         guard let image = Markdown.image(text) else { return styled(text, font: body, color: NSColor(Ink.label), folder: folder) }
         guard let picture = Markdown.picture(image.source, in: folder, width: pictureWidth) else {
             return NSAttributedString(string: image.alt.isEmpty ? "An image that can’t be shown" : image.alt,
-                                      attributes: [.font: NSFont.systemFont(ofSize: MarkdownStyle.noteSize), .foregroundColor: NSColor(Ink.tertiary)])
+                                      attributes: [.font: MarkdownStyle.font(MarkdownStyle.noteSize), .foregroundColor: NSColor(Ink.tertiary)])
         }
         let attachment = NSTextAttachment()
         attachment.image = picture

@@ -44,7 +44,7 @@ struct MarkdownText: View {
     }
 
     /// A long text parsed whole off the main thread, its inline styles too, so laying it out only measures.
-    @concurrent private nonisolated static func parsedApart(_ source: String) async -> [Markdown.Block] {
+    @concurrent private static func parsedApart(_ source: String) async -> [Markdown.Block] {
         let blocks = Markdown.blocks(source)
         for block in blocks {
             switch block {
@@ -75,13 +75,13 @@ struct MarkdownText: View {
             .frame(maxWidth: MarkdownStyle.measure, alignment: .leading)
         case .heading(let level, let text):
             let style = MarkdownStyle.heading(level, inDocument: false)
-            Text(Markdown.inline(text)).font(.system(size: style.size, weight: Font.Weight(style.weight)))
+            Text(Markdown.inline(text)).font(MarkdownStyle.text(style.size, weight: style.weight))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, style.above)
                 .accessibilityAddTraits(.isHeader)
         case .code(let text):
             ScrollView(.horizontal) {
-                Text(text).font(.system(size: MarkdownStyle.codeSize, design: .monospaced)).padding(MarkdownStyle.codeInset)
+                Text(text).font(MarkdownStyle.code).padding(MarkdownStyle.codeInset)
             }
             .background(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).fill(Ink.fill))
             .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
@@ -111,17 +111,6 @@ private extension Markdown.Block {
         case .text(let text): Markdown.image(text) == nil
         case .item, .quote: true
         case .heading, .code, .rule, .table: false
-        }
-    }
-}
-
-private extension Font.Weight {
-    init(_ weight: NSFont.Weight) {
-        switch weight {
-        case .bold: self = .bold
-        case .semibold: self = .semibold
-        case .medium: self = .medium
-        default: self = .regular
         }
     }
 }

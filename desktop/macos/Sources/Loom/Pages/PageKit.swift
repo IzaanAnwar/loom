@@ -131,11 +131,13 @@ final class PageData {
         }
     }
 
-    /// Reads an answer ahead into the window's answers, waiting no longer than `limit`: what a click opens can then
-    /// draw whole in its first frame, and what is slower than that opens with its loading mark instead of a blank.
-    static func readAhead(_ model: TodayModel, _ operation: String, args: JSON, limit: Duration = .milliseconds(500)) async {
+    /// Reads an answer ahead into the window's answers, waiting no longer than `limit`, and hands it back: what a click
+    /// opens can then draw whole in its first frame, and what is slower than that opens with its loading mark instead
+    /// of a blank.
+    @discardableResult
+    static func readAhead(_ model: TodayModel, _ operation: String, args: JSON, limit: Duration = .milliseconds(500)) async -> JSON? {
         let key = key(operation, args)
-        guard model.answers[key] == nil, let client = model.client else { return }
+        guard model.answers[key] == nil, let client = model.client else { return model.answers[key] }
         let reading = Task { @MainActor in
             if let answer: JSON = try? await client.call(operation, arguments: args) { model.answers[key] = answer }
         }
@@ -146,6 +148,15 @@ final class PageData {
             await group.next()
             waiting.cancel()
         }
+        return model.answers[key]
+    }
+
+    /// Takes the window's last answer for the arguments asked when what shows answers other ones, or nothing shows:
+    /// a view drawn for an answer read ahead draws it in its first frame.
+    func seed(_ model: TodayModel) {
+        guard value == nil || shown != args, let last = model.answers[Self.key(operation, args)] else { return }
+        value = last
+        shown = args
     }
 
     private static func key(_ operation: String, _ args: JSON) -> JSON { ["operation": .string(operation), "args": args] }
@@ -209,10 +220,12 @@ final class PageData {
 }
 
 extension View {
-    /// Loads `data` now and whenever `key` changes; while the view is shown, again at most every `every` seconds, and
-    /// only when something happened in loom since.
+    /// Shows the last answer the window has for `data` at once, then loads it now and whenever `key` changes; while
+    /// the view is shown, again at most every `every` seconds, and only when something happened in loom since.
     func keepsFresh(_ data: PageData, _ model: TodayModel, every seconds: Double = 8, key: String = "") -> some View {
-        task(id: "\(key)|\(model.client != nil)") {
+        onAppear { data.seed(model) }
+        .onChange(of: data.args) { data.seed(model) }
+        .task(id: "\(key)|\(model.client != nil)") {
             var read: Int?
             while !Task.isCancelled {
                 if read != model.refreshCount {

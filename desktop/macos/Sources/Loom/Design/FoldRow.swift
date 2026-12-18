@@ -11,9 +11,11 @@ struct FoldRow<Head: View, Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             head()
+            // Full width open or shut, so only its height moves: content never lays out narrow on the way in.
             VStack(alignment: .leading, spacing: 0) {
                 if isOpen { content().transition(.opacity) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
         }
         .geometryGroup()

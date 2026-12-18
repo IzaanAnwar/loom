@@ -26,7 +26,6 @@ struct RoomBubble: View {
     /// Written by the owner here. One an agent sent for the owner comes from their account too, so it says so.
     private var isMine: Bool { post.isMine }
     private var isSentForMe: Bool { !isMine && post.fromSession == nil && post.fromActor == me.id }
-    private var isAgent: Bool { post.fromSession != nil || isSentForMe || post.fromActor.hasPrefix("service:") }
 
     private var name: String {
         if isSentForMe { return "Sent for you" }
@@ -57,7 +56,7 @@ struct RoomBubble: View {
             if continues {
                 Color.clear.frame(width: 28, height: 1)
             } else {
-                SpeakerMark(name: name, isAgent: isAgent)
+                SpeakerMark(name: isSentForMe ? me.name : name)
             }
             VStack(alignment: .leading, spacing: 3) {
                 if !continues {
@@ -192,23 +191,20 @@ struct RoomBubble: View {
     }
 }
 
-/// Who wrote a message: a person's round picture, an agent's rounded square, each in its own colour.
+/// Who wrote a message: the kit avatar, a helper in the colour of the session it works for.
 struct SpeakerMark: View {
     let name: String
-    let isAgent: Bool
 
     var body: some View {
-        if isAgent {
-            let base = name.components(separatedBy: [" ", "/"]).first ?? name
-            Text(base.first.map { String($0).uppercased() } ?? "·")
-                .font(TextStyle.label)
-                .foregroundStyle(Ink.secondary)
-                .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
-                .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
-                .accessibilityHidden(true)
-        } else {
-            Avatar(name: name, size: 28).accessibilityHidden(true)
+        Avatar(name: Self.family(name), size: 28).accessibilityHidden(true)
+    }
+
+    /// The session a helper works for, whose colour it takes: "Kaze/builder-50" and "Kaze builder" are Kaze's.
+    static func family(_ name: String) -> String {
+        let session = name.components(separatedBy: "/").first ?? name
+        guard let space = session.lastIndex(of: " "), ["builder", "reviewer"].contains(session[session.index(after: space)...].lowercased()) else {
+            return session
         }
+        return String(session[..<space])
     }
 }

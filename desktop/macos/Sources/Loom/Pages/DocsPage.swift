@@ -50,7 +50,7 @@ struct DocsPage: View {
         guard next != picked else { return }
         picked = next
         Task { @MainActor in
-            await PageData.readAhead(model, "doc.view", args: ["path": .string(next)])
+            if let doc = await PageData.readAhead(model, "doc.view", args: ["path": .string(next)]) { await DocsBody.prepare(doc) }
             guard picked == next else { return }
             withMotion(Motion.page) { path = next }
         }
@@ -140,7 +140,7 @@ private struct DocRow: View, Equatable {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: doc.symbol).font(Glyph.row).foregroundStyle(Ink.secondary).frame(width: 18).padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(doc.name).font(TextStyle.body).foregroundStyle(Ink.label).fadesOut()
+                    Text(doc.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1).truncationMode(.middle)
                     HStack(spacing: 4) {
                         Text(doc.by)
                         if !doc.by.isEmpty, doc.openedAt != nil { Text("·") }
@@ -153,7 +153,7 @@ private struct DocRow: View, Equatable {
             .padding(.vertical, 7)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.row(selected: isOn, scale: 0.985))
+        .buttonStyle(.row(selected: isOn))
         .help(doc.path)
         .accessibilityLabel("\(doc.name), opened by \(doc.by)")
         .accessibilityAddTraits(isOn ? .isSelected : [])
@@ -206,36 +206,30 @@ private struct DocsReader: View {
 private struct DocsBody: View {
     let doc: JSON
 
+    /// Makes a document's text ready to show before the page swaps to it.
+    static func prepare(_ doc: JSON) async {
+        switch doc["kind"].string {
+        case "markdown": await ReaderAhead.prepare(doc["text"].string ?? "", folder: folder(doc))
+        case "csv", "tsv", "image", "pdf", "html": break
+        default: await ReaderAhead.prepare(doc["text"].string ?? "", folder: nil, isPlain: true)
+        }
+    }
+
+    private static func folder(_ doc: JSON) -> URL {
+        URL(fileURLWithPath: doc["dir"].string ?? (doc["path"].text as NSString).deletingLastPathComponent)
+    }
+
     var body: some View {
         let path = doc["path"].text
         switch doc["kind"].string {
         case "markdown":
-            MarkdownReader(source: doc["text"].string ?? "", folder: URL(fileURLWithPath: doc["dir"].string ?? (path as NSString).deletingLastPathComponent))
+            MarkdownReader(source: doc["text"].string ?? "", folder: Self.folder(doc))
         case "image":
             DocsImage(url: URL(fileURLWithPath: path))
         case "pdf":
             DocsPDF(url: URL(fileURLWithPath: path))
         case "csv", "tsv":
-            let rows = doc["rows"].array.map { $0.array.map(\.text) }
-            ScrollView([.horizontal, .vertical]) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                            GridRow {
-                                ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                    Text(cell).font(index == 0 ? TextStyle.label : TextStyle.callout)
-                                        .foregroundStyle(index == 0 ? Ink.secondary : Ink.label)
-                                        .lineLimit(2).frame(maxWidth: 260, alignment: .leading).padding(.vertical, 6)
-                                }
-                            }
-                            if index == 0 { Rectangle().fill(Ink.line).frame(height: 1).gridCellUnsizedAxes(.horizontal) }
-                        }
-                    }
-                    .textSelection(.enabled)
-                    if doc["truncated"].bool { Text("The first \(rows.count) rows.").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
-                }
-                .padding(24)
-            }
+            DocsTable(doc: doc)
         case "html":
             VStack(alignment: .leading, spacing: 0) {
                 Label("HTML shows as its source here: loom never runs a document’s page.", systemImage: "lock")
@@ -245,6 +239,123 @@ private struct DocsBody: View {
         default:
             MarkdownReader(source: doc["text"].string ?? "", folder: nil, isPlain: true)
         }
+    }
+}
+
+/// A CSV or TSV in AppKit's table, which asks for only the cells on screen: a file of thousands of rows opens as fast
+/// as a short one. Its columns are sized once from their text off the main thread and can be resized; picked rows
+/// copy as tab-separated lines.
+private struct DocsTable: View {
+    let doc: JSON
+    @State private var sheet: Sheet?
+
+    var body: some View {
+        Group {
+            if let sheet {
+                VStack(alignment: .leading, spacing: 0) {
+                    SheetTable(sheet: sheet)
+                    if sheet.isCut {
+                        Text("The first \(sheet.rows.count) rows.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                            .padding(.horizontal, 24).padding(.vertical, 8)
+                    }
+                }
+            } else {
+                LoadingMark()
+            }
+        }
+        .task(id: doc["path"].text) { sheet = await Sheet.make(doc["rows"], isCut: doc["truncated"].bool) }
+    }
+}
+
+/// A table's cells, read once from the file's answer.
+private nonisolated struct Sheet: Sendable {
+    let head: [String]
+    let rows: [[String]]
+    /// Each column as wide as its widest cell, at most `widest`.
+    let widths: [CGFloat]
+    let isCut: Bool
+
+    static let widest: CGFloat = 320
+    /// The cells' type: a document's, as the reader sets the cells of a markdown table.
+    static var font: NSFont { MarkdownStyle.font(MarkdownStyle.documentSize) }
+
+    func cell(_ row: Int, _ column: Int) -> String { column < rows[row].count ? rows[row][column] : "" }
+
+    @concurrent static func make(_ json: JSON, isCut: Bool) async -> Sheet? {
+        let lines = json.array.map { $0.array.map(\.text) }
+        guard let head = lines.first else { return nil }
+        let font = [NSAttributedString.Key.font: Self.font]
+        let widths = (0..<(lines.map(\.count).max() ?? 0)).map { column in
+            let widest = lines.lazy.map { (column < $0.count ? $0[column] : "") as NSString }.map { $0.size(withAttributes: font).width }.max() ?? 0
+            return min(Self.widest, ceil(widest) + 16)
+        }
+        return Sheet(head: head, rows: Array(lines.dropFirst()), widths: widths, isCut: isCut)
+    }
+}
+
+/// The reader reads a document once, and another document is another reader, so the table is made once.
+private struct SheetTable: NSViewRepresentable {
+    let sheet: Sheet
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.documentView = SheetView(sheet)
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {}
+}
+
+/// A sheet in AppKit's table: it asks for the cells on screen and no others, and copies its picked rows as
+/// tab-separated lines.
+private final class SheetView: NSTableView, NSTableViewDataSource, NSTableViewDelegate {
+    private let sheet: Sheet
+    private static let cell = NSUserInterfaceItemIdentifier("cell")
+
+    init(_ sheet: Sheet) {
+        self.sheet = sheet
+        super.init(frame: .zero)
+        style = .inset
+        usesAlternatingRowBackgroundColors = true
+        allowsMultipleSelection = true
+        columnAutoresizingStyle = .noColumnAutoresizing
+        for (index, title) in sheet.head.enumerated() {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("\(index)"))
+            column.title = title
+            column.width = index < sheet.widths.count ? sheet.widths[index] : Sheet.widest
+            column.minWidth = 48
+            addTableColumn(column)
+        }
+        dataSource = self
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { sheet.rows.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let column = tableColumn.flatMap({ Int($0.identifier.rawValue) }) else { return nil }
+        let field = makeView(withIdentifier: Self.cell, owner: nil) as? NSTextField ?? {
+            let field = NSTextField(labelWithString: "")
+            field.identifier = Self.cell
+            field.lineBreakMode = .byTruncatingTail
+            field.font = Sheet.font
+            return field
+        }()
+        field.stringValue = sheet.cell(row, column)
+        field.toolTip = field.stringValue
+        return field
+    }
+
+    @objc func copy(_ sender: Any?) {
+        let lines = selectedRowIndexes.map { sheet.rows[$0].joined(separator: "\t") }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
     }
 }
 
@@ -261,7 +372,7 @@ private struct DocsFileText: View {
         .task(id: url) { text = await Self.read(url) }
     }
 
-    @concurrent private nonisolated static func read(_ url: URL) async -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+    @concurrent private static func read(_ url: URL) async -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
 }
 
 /// A picture, decoded off the main thread at the size it can be drawn.
@@ -324,7 +435,7 @@ private struct DocsPDF: NSViewRepresentable {
             }
         }
 
-        @concurrent private nonisolated static func read(_ url: URL) async -> sending PDFDocument? { PDFDocument(url: url) }
+        @concurrent private static func read(_ url: URL) async -> sending PDFDocument? { PDFDocument(url: url) }
 
         func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
             openURL?(url)

@@ -18,8 +18,10 @@ struct RoomPage: View {
     @State private var list = RoomDirectory()
 
     var body: some View {
-        PageFrame(title: "Room", subtitle: name(of: target)) {
-            IconButton("lock", help: "Send a teammate a secret") { sendingSecret = true }
+        PageFrame(title: "Room", subtitle: name(of: picked)) {
+            Button("Send a Secret", systemImage: "lock") { sendingSecret = true }
+                .buttonStyle(.secondary)
+                .help("Send a teammate a password or key, sealed so only they can read it")
                 .off(model.teammates.isEmpty ? "Link this Mac to a hub to send a teammate a secret" : nil)
         } content: {
             page
@@ -109,7 +111,7 @@ struct RoomPage: View {
             if let work = list.work(of: id) { model.agents.first { $0.id == work }?.short ?? work }
             else { list.channel(id)?.name ?? (id == "all" ? "Everyone" : id) }
         case .person(let id): model.person(id)
-        case .session(let id): list.session(id).map { PlainWords.session($0.handle) } ?? "Session"
+        case .session(let id): list.session(id)?.name ?? "Session"
         case .teammateSession(let address): address
         case .secrets: "Secrets for you"
         case .sessions: "Sessions"
@@ -158,7 +160,7 @@ struct RoomDirectory {
     var people: [String] = []
     var order: [RoomTarget] = [.catchUp]
     private var channels: [String: RoomChannel] = [:]
-    /// The title of the item each session last worked on, by session.
+    /// The title of the item each session is on, or last worked on, by session; none when loom has no title for it.
     private var workTitles: [String: String] = [:]
 
     init() {}
@@ -178,8 +180,10 @@ struct RoomDirectory {
         let online = Set(teammateSessions.compactMap { $0.address.components(separatedBy: "/").first })
         people = Set(model.teammates.map(\.id)).union(online).subtracting([model.me.id]).sorted()
         let titles = Dictionary(model.agents.map { ($0.id, $0.title) }) { first, _ in first }
+        let live = Dictionary(model.liveSessions.compactMap { session in session.work.map { (session.name, $0.title) } }) { first, _ in first }
         workTitles = Dictionary(sessions.compactMap { member in
-            member.work.last.map { id in (member.sessionId, titles[id] ?? channels[id]?.label ?? id) }
+            if let title = live[member.handle] { return (member.sessionId, title) }
+            return member.work.last.flatMap { id in titles[id] ?? channels[id]?.label }.map { (member.sessionId, $0) }
         }) { first, _ in first }
         order = [.catchUp] + (secrets > 0 ? [.secrets] : []) + asks.map { .question($0.id) } + shared.map { .channel($0.id) }
             + (sessions.isEmpty ? [] : [.sessions]) + people.map { .person($0) }
@@ -380,9 +384,9 @@ private struct RoomRow<Mark: View>: View {
                     Text(title)
                         .font(count > 0 || isLoud ? TextStyle.headline : TextStyle.body)
                         .foregroundStyle(Ink.label)
-                        .fadesOut()
+                        .lineLimit(1)
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).fadesOut()
+                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                 }
                 if count > 0 {
@@ -397,7 +401,7 @@ private struct RoomRow<Mark: View>: View {
             .frame(minHeight: detail?.isEmpty == false ? 42 : 30)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.row(selected: isOn, scale: 0.985))
+        .buttonStyle(.row(selected: isOn))
         .help([title, detail].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityLabel([title, detail, count > 0 ? "\(count) unread" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(isOn ? .isSelected : [])

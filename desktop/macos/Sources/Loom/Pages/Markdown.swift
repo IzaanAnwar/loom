@@ -181,46 +181,6 @@ nonisolated enum Markdown {
     }
 }
 
-/// How markdown looks, one table for both layouts: text in a page (`MarkdownText`) and a document in the reader
-/// (`MarkdownReader`), so a heading, a list or a code block reads the same in each.
-nonisolated enum MarkdownStyle {
-    /// The widest a line of text runs.
-    static let measure: CGFloat = 720
-    static let blockSpacing: CGFloat = 6
-    static let listIndent: CGFloat = 16
-    static let markerGap: CGFloat = 8
-    static let codeSize: CGFloat = 12
-    /// A note where something can't be shown: a picture's alt text.
-    static let noteSize: CGFloat = 12
-    static let codeInset: CGFloat = 8
-    static let quoteIndent: CGFloat = 12
-    static let quoteBar: CGFloat = 3
-    static let documentSize: CGFloat = 13.5
-    static let documentLineSpacing: CGFloat = 4
-    /// The reader's least room either side of its column, and above its first line.
-    static let readerMargin: CGFloat = 32
-    static let readerTop: CGFloat = 26
-
-    /// A table: its head's type, the room in and around its cells.
-    nonisolated enum Table {
-        static let headSize: CGFloat = 11
-        static let inset: CGFloat = 12
-        static let columnGap: CGFloat = 16
-        static let cellPadding: CGFloat = 6
-    }
-
-    /// A heading's size and weight, and the room above it: a document has a larger title and section heads, a
-    /// message keeps them close to its text.
-    static func heading(_ level: Int, inDocument: Bool) -> (size: CGFloat, weight: NSFont.Weight, above: CGFloat) {
-        guard inDocument else { return (level <= 2 ? 15 : 13, .semibold, 6) }
-        switch level {
-        case 1: return (22, .semibold, 4)
-        case 2: return (17, .semibold, 14)
-        default: return (15, .semibold, 14)
-        }
-    }
-}
-
 /// A markdown table in a page: its head in small grey type, a line between rows, on a faint ground. The reader draws
 /// its tables to the same measures.
 struct MarkdownTable: View {
@@ -231,7 +191,7 @@ struct MarkdownTable: View {
         Grid(alignment: .topLeading, horizontalSpacing: MarkdownStyle.Table.columnGap, verticalSpacing: 0) {
             GridRow {
                 ForEach(head.indices, id: \.self) { column in
-                    Text(Markdown.inline(head[column])).font(.system(size: MarkdownStyle.Table.headSize, weight: .medium)).foregroundStyle(Ink.tertiary)
+                    Text(Markdown.inline(head[column])).font(MarkdownStyle.text(MarkdownStyle.Table.headSize, weight: .medium)).foregroundStyle(Ink.tertiary)
                         .padding(.vertical, MarkdownStyle.Table.cellPadding)
                 }
             }

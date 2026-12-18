@@ -5,7 +5,6 @@ import SwiftUI
 /// The agents at work: each session's runs as a tree, with their state and heartbeat; a run opens in place.
 struct AgentTree: View {
     let model: TodayModel
-    let tabs: ReportTabs
     @State private var data = PageData("agents.list")
     @State private var open: String?
 
@@ -16,7 +15,6 @@ struct AgentTree: View {
             let sessions = Dictionary(grouping: runs) { $0["session_id"].string ?? "" }
             let order = sessions.keys.sorted { name(sessions[$0] ?? []) < name(sessions[$1] ?? []) }
             InsightsColumn {
-                tabs
                 PageHeadline(title: working.isEmpty ? "No helper is at work" : "\(plural(working.count, "helper")) at work",
                              lead: runs.isEmpty ? "Helpers show here while sessions start them."
                                  : "Started by \(plural(sessions.count, "session")). Room counts the sessions themselves. Open a helper to see what it is on and what it used.")
@@ -34,7 +32,7 @@ struct AgentTree: View {
                     }
                     ForEach(flatten(roots, all: inSession), id: \.run["id"]) { entry in
                         RunRow(model: model, run: entry.run, depth: entry.depth, isOpen: open == entry.run["id"].string) {
-                            withMotion(Motion.fold) { open = open == entry.run["id"].string ? nil : entry.run["id"].string }
+                            withMotion(open == entry.run["id"].string ? Motion.shut : Motion.fold) { open = open == entry.run["id"].string ? nil : entry.run["id"].string }
                         }
                     }
                 }
@@ -43,7 +41,7 @@ struct AgentTree: View {
         .keepsFresh(data, model, every: 5)
     }
 
-    private func name(_ runs: [JSON]) -> String { runs.lazy.compactMap { $0["session_name"].string }.first.map(PlainWords.session) ?? "No session" }
+    private func name(_ runs: [JSON]) -> String { runs.lazy.compactMap { $0["session_name"].string }.first.map { PlainWords.session($0) } ?? "No session" }
 
     private func flatten(_ runs: [JSON], all: [JSON], depth: Int = 0) -> [(run: JSON, depth: Int)] {
         runs.flatMap { run in
@@ -168,7 +166,6 @@ private struct RunFacts: View {
 /// long-lived processes.
 struct AgentsCoord: View {
     let model: TodayModel
-    let tabs: ReportTabs
     @State private var data = PageData("coord.get")
 
     var body: some View {
@@ -176,7 +173,6 @@ struct AgentsCoord: View {
             let builders = coord["builders"].double ?? 0, limit = coord["builders_limit"].double ?? 0
             let queue = coord["queue"].array
             InsightsColumn {
-                tabs
                 PageHeadline(title: "\(Int(builders)) of \(Int(limit)) builders at work",
                              lead: (queue.isEmpty ? "Nothing waits in the queue." : "\(plural(queue.count, "builder")) waiting in the queue.")
                                  + (coord["typical_builder_secs"].double.map { " A build usually takes \(hours($0 / 3600))." } ?? ""))
@@ -199,7 +195,7 @@ struct AgentsCoord: View {
                     SectionLabel("Held")
                     ForEach(Array(holds.enumerated()), id: \.offset) { _, hold in
                         ReportRow(title: PlainWords.clipped((hold["value"].string ?? hold["topic"].string ?? hold["domain"].string ?? hold["name"].text).plainLine),
-                                  detail: [(hold["holder"].string ?? hold["session_name"].string).map(PlainWords.session), hold["work_id"].string].compactMap { $0 }.joined(separator: " · ")) {
+                                  detail: [(hold["holder"].string ?? hold["session_name"].string).map { PlainWords.session($0) }, hold["work_id"].string].compactMap { $0 }.joined(separator: " · ")) {
                             Ago(value: hold["held_at"].isNull ? hold["since"] : hold["held_at"])
                         }
                     }
@@ -232,7 +228,6 @@ struct AgentsCoord: View {
 /// This machine's limits against their load, how much of each model account is used, its locks and what waits.
 struct AgentsCapacity: View {
     let model: TodayModel
-    let tabs: ReportTabs
     @State private var data = PageData("capacity.get")
 
     var body: some View {
@@ -240,7 +235,6 @@ struct AgentsCapacity: View {
             let limits = capacity["limits"].array
             let full = limits.filter { $0["status"].string == "full" }
             InsightsColumn {
-                tabs
                 PageHeadline(title: full.isEmpty ? "There is room for more work"
                                  : "No room left: \(full.map { PlainWords.limit($0["name"].text).lowercased() }.joined(separator: " and "))",
                              lead: "New builders wait while a limit is full; heavy runs go one at a time.")

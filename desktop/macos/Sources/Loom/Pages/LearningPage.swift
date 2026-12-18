@@ -5,7 +5,6 @@ import SwiftUI
 /// The owner's rules as data: those proposed and waiting on the owner, those in force, and those retired.
 struct LearningRules: View {
     let model: TodayModel
-    let tabs: ReportTabs
     @State private var data = PageData("rules.list")
     @State private var retiring: JSON?
     @State private var retiredOpen = false
@@ -17,14 +16,13 @@ struct LearningRules: View {
             let active = rules.array.filter { $0["status"].string == "active" }
             let retired = rules.array.filter { $0["status"].string == "retired" }
             InsightsColumn {
-                tabs
                 PageHeadline(title: proposed.isEmpty ? "\(plural(active.count, "rule")) in force" : "\(plural(proposed.count, "rule")) \(proposed.count == 1 ? "waits" : "wait") for your answer",
                              lead: proposed.isEmpty ? "Sessions follow these. A rule you retire stays in the record." : "\(plural(active.count, "rule")) in force. Accept a proposal and sessions follow it from their next step.")
                 if !proposed.isEmpty {
                     SectionLabel("Proposed", top: 0)
                     ForEach(allProposals ? proposed : Array(proposed.prefix(10)), id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) { retiring = rule } }
                     if proposed.count > 10 {
-                        Button(allProposals ? "Show Fewer" : "Show All \(proposed.count)") { withMotion(Motion.fold) { allProposals.toggle() } }
+                        Button(allProposals ? "Show Fewer" : "Show All \(proposed.count)") { withMotion(allProposals ? Motion.shut : Motion.fold) { allProposals.toggle() } }
                             .buttonStyle(.quietLink)
                             .font(TextStyle.label)
                             .padding(.horizontal, 10)
@@ -36,7 +34,7 @@ struct LearningRules: View {
                 ForEach(active, id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) { retiring = rule } }
                 if !retired.isEmpty {
                     FoldRow(isOpen: retiredOpen) {
-                        FoldHead(title: "Retired", count: retired.count, isOpen: retiredOpen) { withMotion(Motion.fold) { retiredOpen.toggle() } }
+                        FoldHead(title: "Retired", count: retired.count, isOpen: retiredOpen) { withMotion(retiredOpen ? Motion.shut : Motion.fold) { retiredOpen.toggle() } }
                             .padding(.top, 18)
                     } content: {
                         ForEach(retired, id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) {} }
@@ -86,7 +84,7 @@ private struct RuleRow: View {
                     HStack(spacing: 8) {
                         Text(evidence.summary).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                         if !evidence.quotes.isEmpty {
-                            Button(showsQuotes ? "Show Less" : "Show More") { withMotion(Motion.fold) { showsQuotes.toggle() } }
+                            Button(showsQuotes ? "Show Less" : "Show More") { withMotion(showsQuotes ? Motion.shut : Motion.fold) { showsQuotes.toggle() } }
                                 .buttonStyle(.quietLink)
                                 .font(TextStyle.label)
                         }
@@ -173,7 +171,6 @@ private struct RetireSheet: View {
 /// kind and repo, and each record.
 struct LearningMistakes: View {
     let model: TodayModel
-    let tabs: ReportTabs
     let days: Int
     @State private var data = PageData("mistakes.list")
     @State private var noting: JSON?
@@ -183,7 +180,6 @@ struct LearningMistakes: View {
             let stats = page["stats"]
             let records = page["mistakes"].array
             InsightsColumn {
-                tabs
                 PageHeadline(title: "\(plural(stats["escaped"].int ?? 0, "mistake")) escaped in \(days) days; \(stats["caught_before_merge"].text) caught before a merge",
                              lead: "Guards stopped \(stats["prevented"].text) more. Only mistakes loom saw or you recorded count\((stats["claims_left_out"].int ?? 0) > 0 ? "; \(plural(stats["claims_left_out"].int ?? 0, "agent claim")) left out" : "").")
                 StatLine(stats: [
@@ -268,7 +264,6 @@ private struct MistakeNote: View {
 /// guards and flaky tests.
 struct LearningLoop: View {
     let model: TodayModel
-    let tabs: ReportTabs
     let days: Int
     @State private var data = PageData("learning.get")
 
@@ -278,7 +273,6 @@ struct LearningLoop: View {
             let escaped = weeks.compactMap { $0["escaped"].double }.reduce(0, +)
             let caught = weeks.compactMap { $0["caught"].double }.reduce(0, +)
             InsightsColumn {
-                tabs
                 PageHeadline(title: escaped + caught == 0 ? "No mistake in the last \(days) days"
                                  : "\(Int((caught / (escaped + caught) * 100).rounded()))% of mistakes were caught before a merge",
                              lead: "\(plural(Int(caught), "mistake")) caught and \(Int(escaped)) escaped in the last \(days) days. \(plural(learning["classes"].array.filter { $0["status"].string == "enforced" }.count, "kind")) became a check.")

@@ -186,6 +186,7 @@ struct RoomMember: Hashable {
     let address: String
     let unread: Int
     let lastSeen: JSON
+    let started: Date?
 
     init(_ json: JSON) {
         sessionId = json["session_id"].text
@@ -195,7 +196,15 @@ struct RoomMember: Hashable {
         address = json["address"].text
         unread = json["unread"].int ?? 0
         lastSeen = json["last_seen_at"]
+        started = json["since"].date
     }
+
+    /// Its name, or the day it started when it was never named.
+    var name: String { PlainWords.session(handle, started: started) }
+
+    /// The name its mark is drawn for: the session it helps, or one shared mark for every session never named, so
+    /// they don't each take a colour of their own.
+    var markName: String { name == handle ? SpeakerMark.family(handle) : "Session" }
 
     var isWorking: Bool { ["busy", "working", "running"].contains(status) }
 }

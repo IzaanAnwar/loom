@@ -6,7 +6,6 @@ import SwiftUI
 /// and their prod checks, and who holds a release lease.
 struct ReleasesStatus: View {
     let model: TodayModel
-    let tabs: ReportTabs
     let days: Int
     @State private var data = PageData("releases.get")
     @State private var open: String?
@@ -17,7 +16,6 @@ struct ReleasesStatus: View {
             let waiting = services.filter { !waitingPRs($0).isEmpty }
             let leases = view["leases"].array
             InsightsColumn {
-                tabs
                 PageHeadline(title: waiting.isEmpty ? "Prod has everything that merged"
                                  : "\(plural(waiting.count, "service")) \(waiting.count == 1 ? "has" : "have") changes waiting for prod",
                              lead: view["synced_at"].date.map { "From GitHub, synced \($0.formatted(.relative(presentation: .named)))." }
@@ -60,7 +58,7 @@ struct ReleasesStatus: View {
         let prs = waitingPRs(service)
         let isOpen = open == key
         FoldRow(isOpen: isOpen) {
-            Button { withMotion(Motion.fold) { open = isOpen ? nil : key } } label: {
+            Button { withMotion(isOpen ? Motion.shut : Motion.fold) { open = isOpen ? nil : key } } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
                         .rotationEffect(.degrees(isOpen ? 90 : 0)).opacity(prs.isEmpty ? 0 : 1)
@@ -95,7 +93,6 @@ struct ReleasesStatus: View {
 /// to go back.
 struct ReleasesTrain: View {
     let model: TodayModel
-    let tabs: ReportTabs
     @State private var data = PageData("train.get")
     @State private var open: String?
 
@@ -107,7 +104,6 @@ struct ReleasesTrain: View {
             let ready = services.filter { $0["state"].string == "ready" }
             let blocked = services.filter { $0["state"].string == "blocked" }
             InsightsColumn {
-                tabs
                 PageHeadline(title: services.isEmpty ? "Nothing waits for a release" : "\(ready.count) of \(plural(services.count, "service")) ready to ship",
                              lead: blocked.isEmpty ? orderLine(train) : "\(plural(blocked.count, "service")) blocked. \(orderLine(train))")
                 if !train["cycle"].array.isEmpty {
@@ -141,7 +137,7 @@ struct ReleasesTrain: View {
         let items = service["items"].array
         let after = service["after"].array.compactMap(\.string)
         FoldRow(isOpen: isOpen) {
-            Button { withMotion(Motion.fold) { open = isOpen ? nil : key } } label: {
+            Button { withMotion(isOpen ? Motion.shut : Motion.fold) { open = isOpen ? nil : key } } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
