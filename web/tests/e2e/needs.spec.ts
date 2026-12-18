@@ -1,6 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { SESSION, loom, root, seeded, signIn } from './loom';
+import { SESSION, loom, seeded, signIn } from './loom';
 
 test.beforeEach(async ({ page }) => {
   await page.goto(signIn());
@@ -167,31 +166,4 @@ test('an ask stands alone, and Explain more keeps it open until the asker reword
   await page.locator(`[data-row="${d}"]`).click();
   await expect(card.locator('[data-explain-asked]')).toHaveCount(0);
   await expect(card.locator('[data-part="why"]')).toContainText('ships with the next release');
-});
-
-// D-1023: a merge gate gives the owner something to judge: the PR, why it is gated, the screenshots for a UI gate,
-// and what Approve and Hold do.
-test('a UI merge gate shows its PR, its screenshots and what each answer does', async ({ page }) => {
-  const s = seeded();
-  mkdirSync(`${root}clones/shots`, { recursive: true });
-  // A 1×1 PNG: enough for the reader to serve it as an image.
-  writeFileSync(`${root}clones/shots/gate.png`, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64'));
-  loom(['evidence', 'add', '--work', s.planned, '--kind', 'screenshot', '--note', `Desktop: ${root}clones/shots/gate.png`]);
-  const pr = 'https://github.com/acme/acme-app/pull/9401';
-  const g = loom<{ id: string }>(['decide', 'ask', 'Merge gate: acme-app#9401 needs screenshot approval (ui)', 'Approve the screenshots before merge',
-    `${s.planned} merge (${pr})`, '--kind', 'approval', '--gate', 'merge', '--option', 'Approve', '--option', 'Hold', '--work', s.planned]).id;
-  await page.goto('/now');
-  await page.locator(`[data-row="${g}"]`).click();
-  const card = page.locator(`[data-now="${g}"]`);
-  await expect(card.locator('.headline')).toHaveText('Approve the screenshots of acme-app#9401?');
-  await expect(card.locator('[data-gate] .pr a')).toHaveAttribute('href', pr);
-  await expect(card.locator('[data-gate] .reason')).toContainText('what people see');
-  const img = card.locator('[data-gate] .shots img');
-  await expect(img).toHaveAttribute('src', `/api/docs/file${root}clones/shots/gate.png`);
-  await expect.poll(() => img.evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBe(1);
-  await expect(card.getByRole('button', { name: /^Approve/ })).toContainText('Merges the PR once its checks pass');
-  // No session holds the PR: Hold says nobody is told rather than promise it (review S10), and a gate is never
-  // offered as "no longer needed".
-  await expect(card.getByRole('button', { name: /^Hold/ })).toContainText('nobody is told');
-  await expect(card.locator('[data-still-needed]')).toHaveCount(0);
 });

@@ -4,7 +4,7 @@ use crate::domain::event::ty;
 use crate::domain::input::EvidenceAdd;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::store::{Reader, Tx};
+use crate::store::{PrQuery, Reader, Tx};
 
 use super::{Ctx, emit, need_work, new_id};
 
@@ -179,11 +179,15 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, input: &EvidenceAdd) -> Result<Evidence> 
     }
     let ev = ev.outcome(if e.ok { "ok" } else { "fail" }).data(data);
     emit(tx, ctx, ev)?;
-    if e.kind == EvidenceKind::Review {
-        let data = json!({"via": "evidence", "evidence": e.id});
-        super::gate::record_review(tx, ctx, &e, data)?;
-    } else if !e.flags.is_empty() {
-        super::gate::restage(tx, ctx, &e.work_id, None)?;
+    if e.kind == EvidenceKind::Review || !e.flags.is_empty() {
+        let q = PrQuery {
+            work_id: Some(e.work_id.clone()),
+            states: vec![PrState::Open, PrState::Draft],
+            ..Default::default()
+        };
+        for p in tx.prs(&q)? {
+            super::merge::settle(tx, ctx, &p.url)?;
+        }
     }
     Ok(e)
 }

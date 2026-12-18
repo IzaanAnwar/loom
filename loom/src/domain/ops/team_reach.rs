@@ -247,7 +247,7 @@ pub fn conflicts(
                 repo.is_some()
                     && c.repo == repo
                     && (c.key == "*"
-                        || files.is_none_or(|fs| fs.iter().any(|f| crate::gh::gate::glob_match(&c.key, f))))
+                        || files.is_none_or(|fs| fs.iter().any(|f| crate::gh::glob::glob_match(&c.key, f))))
             }
             _ => false,
         };

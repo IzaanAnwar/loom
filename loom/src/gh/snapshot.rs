@@ -16,23 +16,10 @@ pub struct Snapshot {
     /// "Review round N" headings in the body.
     pub body_rounds: u32,
     pub failed_checks: Vec<String>,
-    /// The first 100 changed paths.
-    pub files: Vec<String>,
-    /// How many files the PR changes; more than `files` holds means the list is cut short.
-    pub changed_files: Option<u32>,
     /// The head's last commits, oldest first.
     pub commits: Vec<SeenCommit>,
     /// The checks on the head once they all finished.
     pub ci_run: Option<CiRun>,
-    /// The base branch's tip per GitHub (`baseRefOid`).
-    pub base_oid: Option<String>,
-    /// GitHub's list has a renamed or copied file, whose source path it doesn't give: the list
-    /// doesn't show every path the PR touches.
-    pub renamed: bool,
-    /// The repo's trunk tips per GitHub (`Data::trunk_tips`), as (branch, commit id); set by the sync.
-    pub trunk_tips: Vec<(String, String)>,
-    /// The repo's default branch per GitHub; set by the sync.
-    pub default_branch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,10 +100,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
     let failed_checks = contexts
         .iter()
-        .filter(|c| {
-            matches!(c.conclusion.as_deref(), Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE"))
-                || matches!(c.state.as_deref(), Some("FAILURE" | "ERROR"))
-        })
+        .filter(|c| check_state(c) == CiState::Failure)
         .filter_map(|c| c.name.clone().or_else(|| c.context.clone()))
         .collect();
     let stale = matches!((n.updated_at, who.stale_before), (Some(u), Some(b)) if u < b);
@@ -141,10 +125,6 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     }
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     let files: Vec<String> = n.files.as_ref().map(|f| f.iter().map(|p| p.path.clone()).collect()).unwrap_or_default();
-    let renamed = n
-        .files
-        .as_ref()
-        .is_some_and(|f| f.iter().any(|p| matches!(p.change_type.as_deref(), Some("RENAMED" | "COPIED"))));
     let detail = PrDetail {
         reviews: latest,
         requested: requested.clone(),
@@ -157,8 +137,16 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
             .map(|i| super::issue_ref(&i.repository.name_with_owner, i.number))
             .collect(),
         author_login: login.clone(),
-        files: files.clone(),
+        files,
         changed_files: n.changed_files,
+        previous_files: Vec::new(),
+        renamed: super::renames::has_rename(n),
+        repo_id: None,
+        node_id: n.id.clone(),
+        base_strict: n
+            .base_ref
+            .as_ref()
+            .map(|b| b.branch_protection_rule.as_ref().is_some_and(|r| r.requires_strict_status_checks)),
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
         unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())
@@ -224,22 +212,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         }
         _ => None,
     };
-    Snapshot {
-        pr,
-        own,
-        closed_at: n.closed_at,
-        reviews,
-        body_rounds,
-        failed_checks,
-        files,
-        changed_files: n.changed_files,
-        commits,
-        ci_run,
-        base_oid: n.base_ref_oid.clone(),
-        renamed,
-        trunk_tips: Vec::new(),
-        default_branch: None,
-    }
+    Snapshot { pr, own, closed_at: n.closed_at, reviews, body_rounds, failed_checks, commits, ci_run }
 }
 
 /// GitHub's commit rollup can include deployment runs on a tag or branch other than the PR's head ref.
@@ -276,6 +249,8 @@ fn unrelated_push(check: &CheckContext, head_ref: &str) -> bool {
     })
 }
 
+/// The one verdict on a check: green (success, neutral, skipped), failed (any other conclusion, a failed or errored
+/// status), or still running.
 fn check_state(check: &CheckContext) -> CiState {
     match (check.state.as_deref(), check.status.as_deref(), check.conclusion.as_deref()) {
         (Some("SUCCESS"), _, _) | (_, Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED")) => CiState::Success,
@@ -339,6 +314,7 @@ fn check_json(c: &CheckContext) -> Value {
             "started_at": c.started_at,
             "completed_at": c.completed_at,
             "url": c.details_url,
+            "state": check_state(c),
         }),
         (None, ctx) => {
             let state = c.state.as_deref().unwrap_or("PENDING");
@@ -350,6 +326,7 @@ fn check_json(c: &CheckContext) -> Value {
                 "started_at": c.created_at,
                 "completed_at": Value::Null,
                 "url": c.target_url,
+                "state": check_state(c),
             })
         }
     }
@@ -359,6 +336,21 @@ fn check_json(c: &CheckContext) -> Value {
 mod tests {
     use super::*;
 
+    /// One verdict per check, stored with it: every conclusion but success, neutral and skipped is a failure.
+    #[test]
+    fn every_non_success_conclusion_is_a_failure() {
+        let check = |conclusion: &str| -> CheckContext {
+            serde_json::from_value(json!({"name": "e2e", "status": "COMPLETED", "conclusion": conclusion})).unwrap()
+        };
+        for c in ["FAILURE", "CANCELLED", "STALE", "ACTION_REQUIRED", "TIMED_OUT"] {
+            assert_eq!(check_state(&check(c)), CiState::Failure, "{c}");
+            assert_eq!(check_json(&check(c))["state"], "failure", "{c}");
+        }
+        assert_eq!(check_state(&check("SKIPPED")), CiState::Success);
+        let running: CheckContext = serde_json::from_value(json!({"name": "e2e", "status": "IN_PROGRESS"})).unwrap();
+        assert_eq!(check_state(&running), CiState::Pending);
+    }
+
     #[test]
     fn open_and_merged_prs_keep_their_changed_files() {
         let repos: Value = serde_json::from_str(include_str!("../../fixtures/gh/graphql-repos.json")).unwrap();
@@ -366,7 +358,6 @@ mod tests {
         let now: Ts = "2026-11-04T12:00:00Z".parse().unwrap();
         let who = || Who { self_login: None, author_id: None, work_id: None, stale_before: None };
         let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now);
-        assert_eq!(open.files.len(), 2, "the gates still read them");
         assert_eq!(open.pr.detail.files.len(), 2, "the council reads an open PR's paths (migration numbers)");
         node["state"] = "MERGED".into();
         let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now);

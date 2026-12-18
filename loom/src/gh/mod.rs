@@ -4,7 +4,7 @@
 pub mod api;
 pub mod client;
 pub mod cmd;
-pub mod gate;
+pub mod glob;
 pub mod heads;
 pub mod host;
 pub mod jira_note;
@@ -15,6 +15,7 @@ pub mod node;
 pub mod pipeline;
 pub mod prod_tag;
 pub mod release;
+pub mod renames;
 pub mod snapshot;
 pub mod sync;
 pub mod thread;
@@ -308,8 +309,6 @@ pub struct SyncReport {
     pub repos: Vec<String>,
     pub prs_seen: u32,
     pub events: u32,
-    /// Policy gates this sync opened.
-    pub gates_opened: Vec<String>,
     pub open_own: u32,
     /// Other authors' open PRs: shown read-only.
     pub open_team: u32,
@@ -328,6 +327,15 @@ pub struct SyncedPr {
     #[serde(flatten)]
     pub pr: Pr,
     pub own: bool,
+}
+
+/// GitHub's id for the repo `full` (`owner/name`), asked of GitHub itself: for a repo loom synced no PR of yet.
+pub fn repo_id(full: &str) -> crate::error::Result<i64> {
+    host::current().repo_id(full, std::time::Duration::from_secs(30)).map_err(|e| {
+        crate::error::Error::usage(format!(
+            "GitHub gave loom no id for {full} ({e}): check the name, and that `gh auth status` is signed in"
+        ))
+    })
 }
 
 /// The web base of a GitHub host as `[gh] host` names it (empty: github.com).

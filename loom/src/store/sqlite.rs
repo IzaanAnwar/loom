@@ -827,7 +827,6 @@ sql_enum!(
     DecisionKind,
     DecisionState,
     GateFor,
-    GateStage,
     EvidenceKind,
     Source,
     PrState,
@@ -3835,7 +3834,7 @@ mod tests {
         drop(conn);
         let mut again = SqliteStore::open(&path).unwrap();
         let mut stage = |id: &str| again.read(|r| r.decision(id)).unwrap().unwrap().stage;
-        assert_eq!(stage("D-1"), Some(GateStage::AwaitingReview));
+        assert_eq!(stage("D-1").as_deref(), Some("awaiting_review"));
         assert_eq!((stage("D-2"), stage("D-3")), (None, None), "only gates the sync opened have a stage");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

@@ -40,59 +40,18 @@ impl Data {
         out
     }
 
-    /// What GitHub reported about `repo`'s trunks (its default branch and each `[gate.merge]
-    /// trunks` branch that exists); the first time the repo appears says it.
-    pub fn trunks(&self, repo: &str) -> Option<&Trunks> {
-        self.open
-            .iter()
-            .chain(self.done.iter())
-            .flat_map(|n| n.iter())
-            .map(|s| (&s.repository.name_with_owner, &s.repository.trunks))
-            .chain(self.r0.iter().map(|r| (&r.name_with_owner, &r.trunks)))
-            .find(|(name, _)| name.as_str() == repo)
-            .map(|(_, t)| t)
-    }
-}
-
-/// A repository's `...trunks` fields: its default branch and the trunk refs, each aliased `t<n>`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Trunks {
-    pub default_branch_ref: Option<RefNode>,
-    #[serde(flatten)]
-    pub refs: std::collections::BTreeMap<String, serde_json::Value>,
-}
-
-impl Trunks {
-    /// Default branch first, then each trunk ref GitHub found, as (branch, commit id); none twice.
-    pub fn tips(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = Vec::new();
-        let more = self.refs.values().filter_map(|v| serde_json::from_value::<RefNode>(v.clone()).ok());
-        for r in self.default_branch_ref.iter().cloned().chain(more) {
-            if let Some(oid) = r.target.and_then(|t| t.oid)
-                && !out.iter().any(|(n, _)| *n == r.name)
-            {
-                out.push((r.name, oid));
-            }
+    /// GitHub's id for each repo the response names.
+    pub fn repo_ids(&self) -> std::collections::BTreeMap<String, i64> {
+        let searched = self.open.iter().chain(self.done.iter()).flat_map(|n| n.iter()).map(|s| &s.repository);
+        let mut out: std::collections::BTreeMap<String, i64> =
+            searched.filter_map(|r| Some((r.name_with_owner.clone(), r.database_id?))).collect();
+        if let Some(r) = &self.r0
+            && let Some(id) = r.database_id
+        {
+            out.insert(r.name_with_owner.clone(), id);
         }
         out
     }
-
-    /// The default branch's name, when GitHub said it.
-    pub fn default_branch(&self) -> Option<&str> {
-        self.default_branch_ref.as_ref().map(|r| r.name.as_str())
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct RefNode {
-    pub name: String,
-    pub target: Option<RefTarget>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct RefTarget {
-    pub oid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,9 +65,10 @@ pub struct SearchPr {
 #[serde(rename_all = "camelCase")]
 pub struct RepoNode {
     pub name_with_owner: String,
+    /// GitHub's id for the repo, which a rename or a new repo with the old name doesn't take over.
+    #[serde(default)]
+    pub database_id: Option<i64>,
     pub pull_request: Option<PrNode>,
-    #[serde(flatten)]
-    pub trunks: Trunks,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +92,9 @@ impl<T> Nodes<T> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrNode {
+    /// GitHub's node id for the PR: another repo that takes its name and number never has it.
+    #[serde(default)]
+    pub id: Option<String>,
     pub number: i64,
     pub title: String,
     pub url: String,
@@ -150,6 +113,8 @@ pub struct PrNode {
     /// The base branch's tip as GitHub has it.
     #[serde(default)]
     pub base_ref_oid: Option<String>,
+    #[serde(default)]
+    pub base_ref: Option<BaseRef>,
     pub author: Option<Login>,
     pub merge_commit: Option<Oid>,
     pub review_decision: Option<String>,
@@ -252,8 +217,8 @@ pub struct IssueNode {
 #[serde(rename_all = "camelCase")]
 pub struct RepoName {
     pub name_with_owner: String,
-    #[serde(flatten)]
-    pub trunks: Trunks,
+    #[serde(default)]
+    pub database_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,6 +228,21 @@ pub struct FileNode {
     /// ADDED, MODIFIED, DELETED, RENAMED, COPIED or CHANGED; a RENAMED or COPIED path's source isn't listed.
     #[serde(default)]
     pub change_type: Option<String>,
+}
+
+/// The PR's base branch, with its protection rule when the token may read it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseRef {
+    pub branch_protection_rule: Option<ProtectionRule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionRule {
+    /// GitHub's "Require branches to be up to date before merging".
+    #[serde(default)]
+    pub requires_strict_status_checks: bool,
 }
 
 #[derive(Debug, Deserialize)]

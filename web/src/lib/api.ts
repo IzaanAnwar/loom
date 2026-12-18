@@ -14,6 +14,7 @@ import type {
   WorkState,
   WorkView,
   ApiErrorBody,
+  Confirmation,
   ClaimKind,
   Home,
   IssueLink,
@@ -215,8 +216,12 @@ export const api = {
   confirmRule: (id: string) => call<Rule>('POST', `/api/rules/${enc(id)}/confirm`),
   retireRule: (id: string, why: string) => call<Rule>('POST', `/api/rules/${enc(id)}/retire`, { why }),
   runtimeSettings: () => call<RuntimeSetting[]>('GET', '/api/settings/runtime'),
-  setSetting: (key: string, value: string | null, why?: string) =>
-    call<RuntimeSetting>('POST', `/api/settings/runtime/${enc(key)}`, { value, why }),
+  setSetting: (key: string, value: string | null, why?: string, confirmed?: Confirmation) =>
+    call<RuntimeSetting>('POST', `/api/settings/runtime/${enc(key)}`, { value, why, confirmed }),
+  /** What the owner must confirm before saving `value` for `key` (who merges: its exact repos), sent back with the
+   * save; null for a setting that needs none. */
+  settingConfirmation: (key: string, value: string | null) =>
+    call<Confirmation | null>('POST', `/api/settings/runtime/${enc(key)}/confirmation`, { value }),
   seenPlan: (seq: number) => call<{ seen_seq: number }>('POST', '/api/roadmap/seen', { seq }),
   approvePlan: (id: string, decision: string) => call<Decomposition>('POST', `/api/work/${enc(id)}/decompose`, { decision }),
   plan: (id: string, horizon: Horizon, rank?: number) =>

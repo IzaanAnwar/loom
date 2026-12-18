@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::input::{PlanFile, PlanFileItem};
-use crate::gh::gate::glob_match;
+use crate::gh::glob::glob_match;
 
 /// Two files are one lane once they changed together in this many commits.
 const TOGETHER: usize = 2;

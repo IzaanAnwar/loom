@@ -118,7 +118,7 @@ fn flag_repo(args: &[String]) -> Option<String> {
 /// `git tag <prod tag>` (not a list or a delete) and `git push` of a prod tag or of `--tags`; a prod tag matches one
 /// of `prod_tags` (`[coord] prod_tags`).
 pub fn release_tags(command: &str, cwd: &str, prod_tags: &[String]) -> Vec<TagCut> {
-    let prod = |t: &str| prod_tags.iter().any(|g| crate::gh::gate::glob_match(g, t));
+    let prod = |t: &str| prod_tags.iter().any(|g| crate::gh::glob::glob_match(g, t));
     let simples = shell::expand(command);
     let mut out = Vec::new();
     for (s, dir) in walk(&simples, cwd) {

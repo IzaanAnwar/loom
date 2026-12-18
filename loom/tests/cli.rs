@@ -277,12 +277,14 @@ fn a_task_carries_its_body_and_attachments_and_takes_sent_done_or_not_now() {
 fn gate_check_exits_5_while_open() {
     let cli = Cli::new("cli-gate");
     let w = cli.work("Billing change", "high");
-    let d = cli.ok(T0, &["decide", "ask", "Approve billing", "Approve", "merge", "--gate", "merge", "--work", &w]);
-    let (code, g) = cli.json(T0, &["gate", "check", "--work", &w, "--before", "merge"]);
+    let d = cli.ok(T0, &["decide", "ask", "Approve billing", "Approve", "release", "--gate", "release", "--work", &w]);
+    let (code, g) = cli.json(T0, &["gate", "check", "--work", &w, "--before", "release"]);
     assert_eq!((code, g["ok"].as_bool()), (5, Some(false)));
-    assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "release"]).0, 0);
+    assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "prod"]).0, 0);
     cli.ok(T0, &["decide", "answer", d["id"].as_str().unwrap(), "Approve"]);
-    assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "merge"]).0, 0);
+    assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "release"]).0, 0);
+    let (code, _) = cli.json(T0, &["decide", "ask", "Approve merge", "Approve", "merge", "--gate", "merge", "--work", &w]);
+    assert_eq!(code, 3, "merges ask nobody");
 }
 
 #[cfg(unix)] // only Unix-only tests use it
@@ -434,7 +436,7 @@ fn a_long_lock_run_keeps_its_run_alive() {
 fn an_agent_session_cannot_claim_to_be_the_owner() {
     let cli = Cli::new("cli-actor");
     let w = cli.work("Gate target", "medium");
-    let d = cli.ok(T0, &["decide", "ask", "Approve", "Approve", "merge", "--gate", "merge", "--work", &w]);
+    let d = cli.ok(T0, &["decide", "ask", "Approve", "Approve", "merge", "--gate", "release", "--work", &w]);
     let id = d["id"].as_str().unwrap();
     for env in [
         vec![("CLAUDE_CODE_SESSION_ID", "x"), ("LOOM_ACTOR", "owner")],
@@ -468,7 +470,7 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     let cli = Cli::new("cli-grant");
     let w = cli.work("Granted", "medium");
     let gate = |what: &str| {
-        let d = cli.ok(T0, &["decide", "ask", what, "Approve", "merge", "--gate", "merge", "--work", &w]);
+        let d = cli.ok(T0, &["decide", "ask", what, "Approve", "merge", "--gate", "release", "--work", &w]);
         d["id"].as_str().unwrap().to_string()
     };
     let (d1, d2, d3) = (gate("First"), gate("Second"), gate("Third"));
@@ -488,13 +490,9 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert!(status["line"].as_str().unwrap().contains("agents: full access"), "{status}");
 
     assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve"]).0, 3, "a gate under the grant says why");
-    let why = "owner rule: merge gates on green reviewed PRs are the orchestrator's";
-    // Merge gates are the owner's alone by default, whatever the agent says; the owner turns that off.
-    assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]).0, 3, "the owner's alone");
-    assert_eq!(as_agent(&cli, T0, &["setting", "set", "gates.owner_only", "off"]).0, 3, "not the agent's to change");
-    cli.ok(T0, &["setting", "set", "gates.owner_only", "off", "--why", "the flow before D-1023"]);
-    // With the setting off too, an agent's yes to a gate takes the owner's own proof, which a
-    // database without owner proof can't give: refused, never passed on the grant.
+    let why = "owner rule: release gates on green reviewed PRs are the orchestrator's";
+    // An agent's yes to a gate takes the owner's own proof, which a database without owner proof can't give:
+    // refused, never passed on the grant.
     let (code, d) = as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]);
     assert_eq!(code, 3, "{d}");
     cli.ok(T0, &["decide", "answer", &d1, "Approve"]);
@@ -596,7 +594,7 @@ fn a_long_lease_still_heartbeats_within_lost_after() {
 fn an_agent_process_above_the_caller_makes_it_an_agent() {
     let cli = Cli::new("cli-ancestor");
     let w = cli.work("Gate behind an agent", "medium");
-    let d = cli.ok(T0, &["decide", "ask", "Approve", "Approve", "merge", "--gate", "merge", "--work", &w]);
+    let d = cli.ok(T0, &["decide", "ask", "Approve", "Approve", "merge", "--gate", "release", "--work", &w]);
     let id = d["id"].as_str().unwrap();
     let fake = cli.dir.join(FAKE_AGENT);
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_loom"), &fake).unwrap();

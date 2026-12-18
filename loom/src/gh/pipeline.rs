@@ -264,7 +264,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     let full_every = cfg.sync_full_every()?;
     let full = health.full_at.is_none_or(|t| now.secs_since(t) >= full_every.as_secs() as i64);
     let since = sync::last_synced(r)?.map(|t| t.minus(OVERLAP)).unwrap_or_else(|| now.minus(FIRST_LOOKBACK));
-    let prs_query = client::repos_query(&cfg.gh, &cfg.gate.merge.trunks, since)?;
+    let prs_query = client::repos_query(&cfg.gh, since)?;
 
     let people = cfg.people().iter().filter_map(|p| p.gh_login.clone()).collect();
     let mut linked: Vec<String> = r.issue_links(None)?.into_iter().map(|l| l.reference).collect();
@@ -505,6 +505,8 @@ fn followed(r: &dyn Reader, now: Ts) -> Result<Vec<Pr>> {
 pub struct Fetched {
     pub at: Ts,
     pub prs: std::result::Result<super::node::Response, String>,
+    /// The old paths of the renames in `prs`, read before the write (`sync::prefetch`).
+    pub renames: super::renames::Renames,
     pub lineage: Option<std::result::Result<lineage::Response, String>>,
     pub tags: Vec<(String, String, std::result::Result<Vec<String>, String>)>,
     pub threads: Vec<(thread::RepoAsk, std::result::Result<thread::Response, String>)>,
@@ -517,9 +519,10 @@ pub struct Fetched {
 pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     let t = plan.gh_timeout;
     let prs = client::run(&plan.prs_query, t).map_err(|e| e.message);
-    if let Ok(resp) = &prs {
-        sync::prefetch(&plan.clones, plan.self_login.as_deref(), resp, at);
-    }
+    let renames = match &prs {
+        Ok(resp) => sync::prefetch(&plan.clones, plan.self_login.as_deref(), resp, at),
+        Err(_) => Default::default(),
+    };
     let lineage = plan.lineage_query.as_deref().map(|q| lineage::run(q, t).map_err(|e| e.message));
     let tags = plan
         .tags
@@ -536,7 +539,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         Some(Ok(resp)) => (contained(plan, resp, at), prod_releases(plan, resp, at, &more)),
         _ => (Vec::new(), Vec::new()),
     };
-    Fetched { at, prs, lineage, tags, threads, contained, releases }
+    Fetched { at, prs, renames, lineage, tags, threads, contained, releases }
 }
 
 /// Pages read past the first for one prod tag ask, at most.
@@ -671,7 +674,7 @@ pub fn contained(
 
 fn qa_tag_matches(deploy: &crate::config::DeployConfig, key: Option<&str>, tag: &str) -> bool {
     key.and_then(|key| deploy.qa_tags.get(key))
-        .is_some_and(|globs| globs.iter().any(|glob| super::gate::glob_match(glob, tag)))
+        .is_some_and(|globs| globs.iter().any(|glob| super::glob::glob_match(glob, tag)))
 }
 
 /// `sync gh --json` for a whole sync.
@@ -716,7 +719,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     ops::people::reconcile(tx, caller.cfg)?;
     match &f.prs {
         Ok(resp) => {
-            let report = sync::apply(tx, caller, resp, f.at, None)?;
+            let report = sync::apply(tx, caller, resp, &f.renames, f.at, None)?;
             health.warnings.extend(report.errors.iter().map(|e| format!("GitHub: {e}")));
             out.prs = Some(report);
         }

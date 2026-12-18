@@ -35,7 +35,7 @@ pub struct Detected {
 }
 
 fn qa_tag(deploy: &DeployConfig, key: &str, tag: &str) -> bool {
-    deploy.qa_tags.get(key).is_some_and(|globs| globs.iter().any(|g| super::gate::glob_match(g, tag)))
+    deploy.qa_tags.get(key).is_some_and(|globs| globs.iter().any(|g| super::glob::glob_match(g, tag)))
 }
 
 /// The keys with a deploy workflow and a local clone that have a recorded family or `[coord] prod_tags` to follow.
@@ -88,7 +88,7 @@ fn literal(glob: &str) -> String {
 }
 
 fn prod_tag(w: &Watch, tag: &str) -> bool {
-    w.prod_tags.iter().any(|g| super::gate::glob_match(g, tag))
+    w.prod_tags.iter().any(|g| super::glob::glob_match(g, tag))
 }
 
 /// The prefixes a prod tag of `w` may have: its recorded families and its globs' literal prefixes.

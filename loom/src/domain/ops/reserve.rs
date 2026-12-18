@@ -9,7 +9,7 @@ use super::Ctx;
 use super::council::migration_number;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::gh::gate::glob_match;
+use crate::gh::glob::glob_match;
 use crate::store::{HoldQuery, PrQuery, Tx};
 
 /// A migration number already used somewhere, and where.

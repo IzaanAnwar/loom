@@ -62,8 +62,8 @@ fn task_preview(d: &Decision) -> String {
     s
 }
 
-/// Open items the owner can act on, answers waiting for the asking agent, the owner's notes, and a count of the
-/// gates still waiting on review; empty when there are none.
+/// Open items the owner can act on, answers waiting for the asking agent, and the owner's notes; empty when there are
+/// none.
 pub fn decisions(all: &[Decision]) -> String {
     decisions_for(all, &Briefs::new(), 0)
 }
@@ -71,7 +71,6 @@ pub fn decisions(all: &[Decision]) -> String {
 /// `decisions` for one session: its own items with their context, and one line counting the other sessions'.
 pub fn decisions_for(all: &[Decision], briefs: &Briefs, others: usize) -> String {
     let open: Vec<&Decision> = owner_actionable(all).collect();
-    let waiting: Vec<&str> = all.iter().filter(|d| d.waits_on_review()).map(|d| d.id.as_str()).collect();
     let answered: Vec<&Decision> = all.iter().filter(|d| d.state == DecisionState::Answered).collect();
     let notes: Vec<&Decision> =
         all.iter().filter(|d| d.state == DecisionState::Open && d.kind == DecisionKind::Note).collect();
@@ -97,17 +96,6 @@ pub fn decisions_for(all: &[Decision], briefs: &Briefs, others: usize) -> String
             let _ = write!(s, "\n- [{}] {}: {by} answered \"{}\"", d.id, d.what, d.answer.as_deref().unwrap_or(""));
         }
         parts.push(s);
-    }
-    if !waiting.is_empty() {
-        let n = waiting.len();
-        parts.push(format!(
-            "{n} approval{} waiting on review ({}): not the owner's yet, so leave {} out of \"Needs you\". loom \
-             shows each to the owner once its PR's checks are green and a review passed for its head (`loom evidence \
-             add --work <item> --kind review --pass`, or `loom decide ready <id>`).",
-            if n == 1 { "" } else { "s" },
-            waiting.join(", "),
-            if n == 1 { "it" } else { "them" },
-        ));
     }
     if !notes.is_empty() {
         let mut s = format!(
@@ -135,12 +123,9 @@ pub fn others_line(n: usize) -> String {
     )
 }
 
-/// What identifies the owner items a session was shown: each id with its state and gate stage. Empty with none.
+/// What identifies the owner items a session was shown: each id with its state. Empty with none.
 pub fn fingerprint(all: &[Decision]) -> String {
-    let mut ids: Vec<String> = all
-        .iter()
-        .map(|d| format!("{}:{}:{}", d.id, d.state.as_str(), d.stage.map(|s| s.as_str()).unwrap_or("-")))
-        .collect();
+    let mut ids: Vec<String> = all.iter().map(|d| format!("{}:{}", d.id, d.state.as_str())).collect();
     ids.sort();
     ids.join(",")
 }
@@ -240,9 +225,9 @@ pub fn queued(p: &crate::domain::ops::queue::Place, work: Option<&str>) -> Strin
     )
 }
 
-/// Open decisions and gates that are the owner's to answer now: not notes, not gates still waiting on review.
+/// Open decisions and gates that are the owner's to answer now: not notes.
 pub fn owner_actionable(all: &[Decision]) -> impl Iterator<Item = &Decision> {
-    all.iter().filter(|d| d.state == DecisionState::Open && d.kind != DecisionKind::Note && !d.waits_on_review())
+    all.iter().filter(|d| d.state == DecisionState::Open && d.kind != DecisionKind::Note)
 }
 
 pub fn stop_reason(open: &[Decision]) -> String {
@@ -495,26 +480,5 @@ mod tests {
         assert!(
             !decisions(&[decision("D-1", DecisionKind::Approval, DecisionState::Open)]).contains("never a file path")
         );
-    }
-
-    #[test]
-    fn gates_waiting_on_review_are_a_count_not_items() {
-        let waiting = |id: &str| Decision {
-            stage: Some(GateStage::AwaitingReview),
-            ..decision(id, DecisionKind::Approval, DecisionState::Open)
-        };
-        let ready =
-            Decision { stage: Some(GateStage::Ready), ..decision("D-4", DecisionKind::Approval, DecisionState::Open) };
-        let text = decisions(&[waiting("D-7"), waiting("D-9"), ready.clone()]);
-        assert!(text.starts_with("These items need the owner (1 open)."), "{text}");
-        assert!(text.contains("\n1. [D-4]"));
-        assert!(!text.contains("[D-7]") && !text.contains("[D-9]"), "{text}");
-        assert!(text.contains("2 approvals waiting on review (D-7, D-9): not the owner's yet"), "{text}");
-
-        let only_waiting = decisions(&[waiting("D-7")]);
-        assert!(!only_waiting.contains("Needs you\" block ("), "no rule to list them: {only_waiting}");
-        assert!(only_waiting.starts_with("1 approval waiting on review (D-7)"), "{only_waiting}");
-        let all = [waiting("D-7"), ready];
-        assert_eq!(owner_actionable(&all).map(|d| d.id.as_str()).collect::<Vec<_>>(), vec!["D-4"]);
     }
 }

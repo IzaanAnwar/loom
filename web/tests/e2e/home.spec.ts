@@ -83,7 +83,7 @@ test('full access shows on the machine strip, and an agent answer under it says 
     const strip = page.locator('[data-access="full"]');
     await expect(strip).toContainText('Agents: full access since');
     await expect(strip).toContainText('by owner');
-    const gate = loom<{ id: string }>(['decide', 'ask', 'Merge gate probe', 'Approve?', 'the merge', '--gate', 'merge', '--work', s.retry]).id;
+    const gate = loom<{ id: string }>(['decide', 'ask', 'Release gate probe', 'Approve?', 'the release', '--gate', 'release', '--work', s.retry]).id;
     loom(['decide', 'answer', gate, 'Approve'], { CLAUDECODE: '1' });
     await page.goto(`/decisions/${gate}`);
     await expect(page.locator('.answer')).toContainText('agent:main (full access):');
@@ -93,28 +93,6 @@ test('full access shows on the machine strip, and an agent answer under it says 
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Needs you', exact: true })).toBeVisible();
   await expect(page.locator('[data-access="full"]')).toHaveCount(0);
-});
-
-test('a gate waiting on review is a quiet count on Needs you, and the owner can still answer it early', async ({ page }) => {
-  const pr = 'https://github.com/acme/acme-app/pull/9301';
-  const gate = loom<{ id: string; stage: string }>(
-    ['decide', 'ask', 'Merge gate: acme-app#9301 changes billing paths', 'Approve the billing change', `${s.retry} merge (${pr})`,
-      '--kind', 'approval', '--gate', 'merge', '--option', 'Approve', '--work', s.retry],
-    { LOOM_ACTOR: 'service:gh' },
-  );
-  expect(gate.stage).toBe('awaiting_review');
-  await page.reload();
-  const needs = page.locator('.needs');
-  await expect(needs.locator('[data-waiting-review]')).toHaveText('1 approval waiting on review');
-  await expect(needs.locator(`[data-now="${gate.id}"]`)).toHaveCount(0);
-
-  await page.goto(`/decisions/${gate.id}`);
-  const item = page.locator(`[data-decision="${gate.id}"]`);
-  await expect(item).toContainText('Waiting on review');
-  await item.getByRole('button', { name: /^Approve/ }).click();
-  await expect(item.locator('.answer')).toContainText('Approve');
-  await page.goto('/');
-  await expect(page.locator('.needs [data-waiting-review]')).toHaveCount(0);
 });
 
 test('the Now page answers a question in one tap, and the away switch is the owner\'s', async ({ page }) => {

@@ -249,8 +249,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         let q = DecisionQuery { work_id: Some(id.clone()), states: vec![DecisionState::Open], ..Default::default() };
         for d in r.decisions(&q)? {
             let kind = d.gate_for.map(|g| format!("{g} gate")).unwrap_or_else(|| "decision".into());
-            let stage = if d.waits_on_review() { "waiting on review" } else { "waiting on the owner" };
-            gates.push(clip(&format!("{} {kind} on {id}, {stage}: {}", d.id, d.what), LINE));
+            gates.push(clip(&format!("{} {kind} on {id}, waiting on the owner: {}", d.id, d.what), LINE));
         }
     }
     let sides = if ctx.cfg.jira.enabled() { crate::jira::map::sides(r)? } else { Default::default() };

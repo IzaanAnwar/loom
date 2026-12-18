@@ -55,7 +55,7 @@ fn sync(env: &mut Env, nodes: &[&Node]) {
     let nodes: Vec<Value> = nodes.iter().map(|n| n.json()).collect();
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": nodes}}})).unwrap();
     let at = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &Default::default(), at, None));
 }
 
 fn links(env: &mut Env, url: &str) -> Vec<String> {
@@ -229,7 +229,7 @@ fn sync_by(env: &mut Env, login: &str, nodes: &[&Node]) {
         .collect();
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": nodes}}})).unwrap();
     let at = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &Default::default(), at, None));
 }
 
 fn proposed(env: &mut Env, work: &str) -> Vec<String> {
@@ -348,7 +348,7 @@ fn an_item_linked_after_the_qa_deploy_shares_it() {
     node["mergeCommit"] = json!({"oid": merge});
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let at = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &Default::default(), at, None));
     let input = loom::domain::input::EvidenceAdd {
         work_id: first.clone(),
         kind: EvidenceKind::QaDeploy,

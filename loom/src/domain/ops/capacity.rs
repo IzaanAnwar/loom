@@ -205,17 +205,7 @@ fn review_owner_load(r: &dyn Reader, ctx: &Ctx) -> Result<(u32, u32)> {
         kinds: vec![DecisionKind::Approval, DecisionKind::Review],
         ..Default::default()
     })?;
-    let mut waiting = 0;
-    for d in decisions.iter().filter(|d| !d.waits_on_review()) {
-        // A gate on a PR that merged or closed waits on nobody.
-        let moot = match d.gate_pr() {
-            Some(url) => r.pr(&url)?.is_some_and(|p| !matches!(p.state, PrState::Open | PrState::Draft)),
-            None => false,
-        };
-        waiting += u32::from(!moot);
-    }
-    let decisions = waiting;
-    Ok((prs.len() as u32, decisions))
+    Ok((prs.len() as u32, decisions.len() as u32))
 }
 
 /// The weekly sample, unless it is older than `model.stale_after`.

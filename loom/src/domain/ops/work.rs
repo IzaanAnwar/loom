@@ -373,18 +373,6 @@ pub fn unblock(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: Option<&str>) -> Re
 
 pub fn cancel(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: &str) -> Result<Work> {
     need_work(tx, id)?;
-    // An item whose open PR a merge gate holds is the owner's to cancel; a cancel never releases
-    // the gate, so anyone else's (an agent's, a service's) would only hide the PR behind a cancelled card.
-    if !ctx.is_human() {
-        let held = super::gate::held_prs(&*tx, ctx, id)?;
-        if let Some((url, gates)) = held.first() {
-            return Err(Error::refused(format!(
-                "{id} has an open PR ({url}) waiting on the owner's merge gate ({}). Only the owner cancels it: close \
-                 the PR first, or ask the owner",
-                gates.join(", ")
-            )));
-        }
-    }
     let mut ev = ctx.event(ty::WORK_CANCELLED).work(Some(id)).data(json!({"reason": reason}));
     if ctx.notifies() {
         ev = ev.notify(None);
@@ -552,7 +540,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             proofs_total: proofs.len() as u32,
             decisions_open: open.len() as u32,
             gates_open: open.iter().filter(|d| d.gate_for.is_some()).count() as u32,
-            gates_waiting: open.iter().filter(|d| d.waits_on_review()).count() as u32,
+            gates_waiting: 0,
             prs,
             conflicts,
             owner: None,
@@ -952,14 +940,13 @@ pub fn board_with(
         .map(Pr::listed)
         .collect();
     let open = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
-    let waiting_on_review = open.iter().filter(|d| d.waits_on_review()).count() as u32;
     Ok(Board {
         seq: r.last_seq()?,
         columns,
         team_prs,
         gh_synced_at: r.prs_synced_at()?,
-        needs_you: open.into_iter().filter(|d| !d.waits_on_review()).collect(),
-        waiting_on_review,
+        needs_you: open,
+        waiting_on_review: 0,
         capacity: capacity::compute(r, ctx)?,
         sync: Some(crate::gh::pipeline::SyncHealth::read(r)?),
     })

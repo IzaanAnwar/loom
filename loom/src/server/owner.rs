@@ -66,7 +66,6 @@ pub struct RuleNew {
     #[serde(default)]
     pub when_words: Vec<String>,
     pub answer: Option<String>,
-    pub gate: Option<GateFor>,
 }
 
 pub async fn add_rule(State(s): State<Shared>, Body(req): Body<RuleNew>) -> ApiResult<Json<Rule>> {
@@ -76,7 +75,6 @@ pub async fn add_rule(State(s): State<Shared>, Body(req): Body<RuleNew>) -> ApiR
         scope: req.scope,
         when_words: req.when_words,
         answer: req.answer,
-        gate: req.gate,
         proposed: false,
     };
     Ok(Json(s.db.write(move |tx, ctx| ops::rule::add(tx, ctx, &n)).await?))
@@ -108,6 +106,26 @@ pub struct SettingEdit {
     /// Absent: back to loom.toml's default.
     pub value: Option<String>,
     pub why: Option<String>,
+    /// What the board showed the owner before he saved, as `setting_confirmation` gave it: for who merges, its exact
+    /// repos.
+    #[serde(default)]
+    pub confirmed: Option<ops::proven::Confirmation>,
+}
+
+/// What the board must show the owner, and send back once he confirmed, before he saves `value` for `key`; null for
+/// a setting that needs none. GitHub gives the id of a repo loom synced no PR of.
+pub async fn setting_confirmation(
+    State(s): State<Shared>,
+    Path(key): Path<String>,
+    Body(req): Body<SettingEdit>,
+) -> ApiResult<Json<Option<ops::proven::Confirmation>>> {
+    if key.len() > 64 || !ops::settings::needs_confirmation(&key) {
+        return Ok(Json(None));
+    }
+    let ids = repo_ids(&s, &key, req.value.clone()).await?;
+    let confirmation =
+        s.db.read(move |_, ctx| ops::settings::confirmation(ctx.cfg, &key, req.value.as_deref(), &ids)).await?;
+    Ok(Json(Some(confirmation)))
 }
 
 pub async fn set_setting(
@@ -118,9 +136,29 @@ pub async fn set_setting(
     if key.len() > 64 {
         return Err(Error::usage("no such setting").into());
     }
+    let ids_after = match req.confirmed {
+        Some(_) => repo_ids(&s, &key, req.value.clone()).await?,
+        None => ops::merge::RepoIds::new(),
+    };
     Ok(Json(
-        s.db.write(move |tx, ctx| ops::settings::set(tx, ctx, &key, req.value.as_deref(), req.why.as_deref())).await?,
+        s.db.write(move |tx, ctx| match &req.confirmed {
+            Some(c) => {
+                let confirmed = ops::settings::Confirmed { confirmation: c, proven: None, ids_after: &ids_after };
+                ops::settings::set_confirmed(tx, ctx, &key, req.value.as_deref(), req.why.as_deref(), &confirmed)
+            }
+            None => ops::settings::set(tx, ctx, &key, req.value.as_deref(), req.why.as_deref()),
+        })
+        .await?,
     ))
+}
+
+/// GitHub's ids for the repos `value` gives agents: the synced PRs', else GitHub's own, read off the async thread.
+async fn repo_ids(s: &Shared, key: &str, value: Option<String>) -> ApiResult<ops::merge::RepoIds> {
+    let key = key.to_string();
+    let ids = s.db.read(move |r, ctx| ops::settings::grant_ids(r, ctx.cfg, &key, value.as_deref())).await?;
+    Ok(tokio::task::spawn_blocking(move || ids.complete(crate::gh::repo_id))
+        .await
+        .map_err(|e| Error::internal(e.to_string()))??)
 }
 
 pub async fn cards(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::cards::Card>>> {

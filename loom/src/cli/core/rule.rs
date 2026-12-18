@@ -2,15 +2,14 @@ use clap::Subcommand;
 
 use crate::cli::app::{App, Out};
 use crate::domain::model::*;
-use crate::domain::ops::{cockpit, rule, settings};
+use crate::domain::ops::{cockpit, proven, rule, settings};
 use crate::error::Result;
 use crate::store::DecisionQuery;
 
 #[derive(Debug, Subcommand)]
 pub enum RuleCmd {
     /// Record an owner rule, in the owner's words (`--source`). The owner's is in force at once; an agent's is
-    /// proposed until the owner confirms it. `--when` words plus `--answer` let it answer the questions it covers;
-    /// `--gate merge` passes merge gates in its scope once nothing fails.
+    /// proposed until the owner confirms it. `--when` words plus `--answer` let it answer the questions it covers.
     Add {
         text: String,
         #[arg(long)]
@@ -22,8 +21,6 @@ pub enum RuleCmd {
         when_words: Vec<String>,
         #[arg(long)]
         answer: Option<String>,
-        #[arg(long)]
-        gate: Option<GateFor>,
     },
     /// The rules in force and proposed (`--all` adds retired ones).
     List {
@@ -49,22 +46,14 @@ pub enum RuleCmd {
 
 pub fn run(app: &mut App, cmd: RuleCmd) -> Result<Out> {
     match cmd {
-        RuleCmd::Add { text, source, scope, when_words, answer, gate } => {
-            let n = rule::NewRule { text, source, scope, when_words, answer, gate, proposed: false };
+        RuleCmd::Add { text, source, scope, when_words, answer } => {
+            let n = rule::NewRule { text, source, scope, when_words, answer, proposed: false };
             let r = app.write(Source::Cli, |tx, ctx| rule::add(tx, ctx, &n))?;
-            let mut next = if r.status == RuleStatus::Proposed {
+            let next = if r.status == RuleStatus::Proposed {
                 format!("\nnext: the owner confirms it on the board's Rules page or with `loom rule confirm {}`", r.id)
             } else {
                 String::new()
             };
-            // While merge gates are the owner's alone, a merge-gate rule passes nothing.
-            let key = settings::GATES_OWNER_ONLY;
-            if gate == Some(GateFor::Merge) && app.read(|r, ctx| settings::gates_owner_only(r, ctx.cfg))? {
-                next.push_str(&format!(
-                    "\nnote: merge gates are the owner's alone ({key} = on): this rule passes no merge gate until the \
-                     owner turns that off (`loom setting set {key} off`)"
-                ));
-            }
             Out::new(&r, format!("{}{next}", rule::line(&r)))
         }
         RuleCmd::List { all } => {
@@ -141,10 +130,38 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
                 return Err(crate::error::Error::usage("give a value, or --default to go back to loom.toml's"));
             }
             let value = if default { None } else { value };
-            let s = app.write(Source::Cli, |tx, ctx| settings::set(tx, ctx, &key, value.as_deref(), why.as_deref()))?;
+            if !settings::needs_confirmation(&key) {
+                let s =
+                    app.write(Source::Cli, |tx, ctx| settings::set(tx, ctx, &key, value.as_deref(), why.as_deref()))?;
+                return Out::new(&s, setting_line(&s));
+            }
+            // Who merges changes only once the owner saw its exact repos: his proof of an agent's command, or his own
+            // terminal's system check. GitHub gives the id of a repo loom synced no PR of, before he is asked and
+            // again for the write.
+            let agent = app.read(|_, ctx| Ok(ctx.actor.kind == ActorKind::Agent))?;
+            let ids = repo_ids(app, &key, value.as_deref())?;
+            let confirmation = settings::confirmation(&app.cfg, &key, value.as_deref(), &ids)?;
+            let proven = match agent {
+                true => Some(proven::Proven::by(confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
+                false => {
+                    crate::owner::prove_act(&confirmation.words)?;
+                    None
+                }
+            };
+            let ids_after = repo_ids(app, &key, value.as_deref())?;
+            let confirmed =
+                settings::Confirmed { confirmation: &confirmation, proven: proven.as_ref(), ids_after: &ids_after };
+            let s = app.write(Source::Cli, |tx, ctx| {
+                settings::set_confirmed(tx, ctx, &key, value.as_deref(), why.as_deref(), &confirmed)
+            })?;
             Out::new(&s, setting_line(&s))
         }
     }
+}
+
+/// GitHub's ids for the repos `value` gives agents: the synced PRs', else GitHub's own, read outside any transaction.
+fn repo_ids(app: &mut App, key: &str, value: Option<&str>) -> Result<crate::domain::ops::merge::RepoIds> {
+    app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, key, value))?.complete(crate::gh::repo_id)
 }
 
 fn setting_line(s: &settings::Setting) -> String {
@@ -190,7 +207,7 @@ pub fn now(app: &mut App, a: NowArgs) -> Result<Out> {
         None => {
             let (away, open) = app.read(|r, ctx| {
                 let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
-                let open: Vec<Decision> = r.decisions(&q)?.into_iter().filter(|d| !d.waits_on_review()).collect();
+                let open: Vec<Decision> = r.decisions(&q)?;
                 Ok((cockpit::owner_away(r, ctx)?, open))
             })?;
             let mut lines = vec![format!(

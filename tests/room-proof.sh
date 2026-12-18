@@ -17,9 +17,11 @@ if [[ -z "${LOOM_BIN:-}" ]]; then
   (cd "$r/loom" && cargo build -q)
   LOOM_BIN="${CARGO_TARGET_DIR:-$r/loom/target}/debug/loom"
 fi
+source "$r/tests/scratch-store.sh"
 export LOOM_BIN LOOM_DB="$t/loom.db" LOOM_CONFIG="$r/loom/fixtures/test-loom.toml"
 unset LOOM_SESSION LOOM_AGENT LOOM_RUN LOOM_ACTOR LOOM_HOOKS LOOM_NOW
 "$LOOM_BIN" doctor >/dev/null || true # hooks never create the database
+never_asks_the_owner "$LOOM_DB"
 TRIALS="${ROOM_PROOF_TRIALS:-10}" GAP_MS="${ROOM_PROOF_GAP_MS:-1000}" POLL_MS="${ROOM_PROOF_POLL_MS:-1500}"
 H="$r/hooks/loom-hook.sh"
 A=a0a0a0a0-1111-4000-8000-000000000001 B=b1b1b1b1-2222-4000-8000-000000000002 AG=c2c2c2c2c2c20001

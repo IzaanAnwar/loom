@@ -150,7 +150,6 @@ fn a_rule_answers_the_questions_it_covers_and_says_so() {
         scope: "all".into(),
         when_words: vec!["merge".into()],
         answer: Some("merge".into()),
-        gate: None,
         proposed: false,
     };
     // An agent's rule is only proposed: it answers nothing until the owner confirms it.
@@ -203,24 +202,6 @@ fn the_owner_is_away_after_a_quiet_spell_or_by_saying_so() {
     let s = read(&mut env, |r, ctx| settings::list(r, ctx.cfg));
     let away = s.iter().find(|x| x.key == "cockpit.away_after").unwrap();
     assert_eq!((away.value.as_str(), away.from.as_str(), away.why.as_deref()), ("1h", "set", Some("I read slowly")));
-}
-
-#[test]
-fn a_gate_rule_passes_a_gate_only_when_nothing_fails_and_never_an_owner_check() {
-    let mut env = Env::new("cockpit-gate-rule");
-    let r = rule::NewRule {
-        text: "loom PRs merge without my approval".into(),
-        source: "again its your tool so decide".into(),
-        scope: "repo:engineering".into(),
-        gate: Some(GateFor::Merge),
-        ..Default::default()
-    };
-    let r = env.as_(&human(), |tx, ctx| rule::add(tx, ctx, &r));
-    let cfg = env.cfg.clone();
-    assert!(read(&mut env, |rd, _| rule::passing_gate(rd, &cfg, GateFor::Merge, Some("engineering"))).is_some());
-    assert!(read(&mut env, |rd, _| rule::passing_gate(rd, &cfg, GateFor::Merge, Some("app"))).is_none());
-    env.as_(&human(), |tx, ctx| rule::retire(tx, ctx, &r.id, "the owner reviews loom again"));
-    assert!(read(&mut env, |rd, _| rule::passing_gate(rd, &cfg, GateFor::Merge, Some("engineering"))).is_none());
 }
 
 mod delivery {
@@ -647,7 +628,8 @@ fn todays_copies_are_linked_and_different_questions_still_open() {
                 ask: text,
                 unblocks: r.unblocks.clone(),
                 options: r.options.clone(),
-                gate_for: r.gate,
+                // Merges ask nobody now: that day's merge gate replays as a release gate, still a gate.
+                gate_for: r.gate.map(|g| if g == GateFor::Merge { GateFor::Release } else { g }),
                 work_id: r.work.clone(),
             };
             let extra = json!({"via": if r.pop_up { "ask_tool" } else { "cli" }, "descriptions": r.descriptions});
@@ -1190,7 +1172,7 @@ fn only_the_original_asker_checks_a_task_and_never_a_question_or_a_gate() {
     let q = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::check(tx, ctx, &approval, true, "ok"));
     assert!(q.unwrap_err().message.contains("task"), "an approval isn't checked");
 
-    let gated = ask_with(&mut env, "s1", DecisionKind::Task, Some(GateFor::Merge), "Gated task");
+    let gated = ask_with(&mut env, "s1", DecisionKind::Task, Some(GateFor::Release), "Gated task");
     env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &gated, "Done"));
     let g = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::check(tx, ctx, &gated, true, "ok"));
     assert!(g.unwrap_err().message.contains("gate"), "a gate is the owner's to close");
