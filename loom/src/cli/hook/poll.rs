@@ -1,21 +1,17 @@
 //! Polling: a Bash call whose purpose is to wait for something mechanical (design M1). It sleeps; it watches CI
-//! until it ends; or it reads only state the same agent already read in the last ten minutes, with no head of that
-//! repo pushed and none of its waits ended since, to see whether it changed. State is read per facet (a PR's checks,
+//! until it ends; or it reads only state the same agent already read, with no head of that repo pushed and none of
+//! its waits ended since, to see whether it changed. No gap makes such a read new: until a push or a wait's end, the
+//! state can only have moved in a way a wait would have told the agent. State is read per facet (a PR's checks,
 //! head, state, mergeability, review; a run; a run list; a commit's checks) of one repository, named by `-R` or by
 //! the directory the call runs in, so a head lookup and a first CI read are two looks. A first read is a look, not a
 //! wait, and a read of a PR's words (title, body, files, comments) or a run's logs is neither. The pre-bash guard and
 //! `loom replay` both read calls through `Looks`, so the rule and its measure cannot drift apart.
 
-use std::collections::{BTreeSet, HashMap};
-use std::time::Duration;
+use std::collections::{BTreeSet, HashSet};
 
 use sha2::Digest;
 
 use super::shell;
-use crate::clock::Ts;
-
-/// A state read of the same target this soon after the last, with nothing pushed between, is a second look.
-pub const REREAD_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 /// Words a shell puts before a command inside a loop or a branch (`until x; do sleep 5; done`).
 const KEYWORDS: &[&str] = &["do", "then", "else", "elif", "while", "until", "if", "!", "time", "{"];
@@ -55,7 +51,7 @@ pub enum Poll {
     Sleep,
     /// `gh pr checks --watch`, `gh run watch`: a look that blocks until CI ends.
     Watch,
-    /// Only state read again within `REREAD_WITHIN`, nothing pushed and no wait ended since.
+    /// Only state read before, nothing pushed and no wait ended since.
     Reread,
 }
 
@@ -76,15 +72,15 @@ struct Target {
     what: String,
 }
 
-/// One agent's recent state reads: what tells a second look from a first.
+/// The state one agent has read since its last push or wait's end: what tells a second look from a first.
 #[derive(Default)]
 pub struct Looks {
-    reads: HashMap<Target, Ts>,
+    reads: HashSet<Target>,
 }
 
 impl Looks {
-    /// Whether the Bash call `command`, run in `cwd`, at `at` polls; its reads are remembered for the calls after it.
-    pub fn see(&mut self, command: &str, cwd: Option<&str>, at: Ts) -> Option<Poll> {
+    /// Whether the Bash call `command`, run in `cwd`, polls; its reads are remembered for the calls after it.
+    pub fn see(&mut self, command: &str, cwd: Option<&str>) -> Option<Poll> {
         let programs = programs(command, cwd);
         if programs.iter().any(|(p, _)| is_sleep(p)) {
             return Some(Poll::Sleep);
@@ -93,10 +89,8 @@ impl Looks {
             return Some(Poll::Watch);
         }
         let targets: BTreeSet<Target> = programs.iter().flat_map(|(p, repo)| state_targets(p, repo)).collect();
-        let again = !targets.is_empty() && targets.iter().all(|t| self.reads.get(t).is_some_and(|r| fresh(*r, at)));
-        for t in targets {
-            self.reads.insert(t, at);
-        }
+        let again = !targets.is_empty() && targets.iter().all(|t| self.reads.contains(t));
+        self.reads.extend(targets);
         again.then_some(Poll::Reread)
     }
 
@@ -104,7 +98,7 @@ impl Looks {
     /// and those of calls that named no repository, start over.
     pub fn pushed(&mut self, repo: Option<&str>) {
         let repo = repo.map(str::to_lowercase);
-        self.reads.retain(|t, _| match &repo {
+        self.reads.retain(|t| match &repo {
             Some(r) => *r != t.repo && !t.repo.starts_with(DIR_REPO),
             None => false,
         });
@@ -114,10 +108,6 @@ impl Looks {
     pub fn waited(&mut self) {
         self.reads.clear();
     }
-}
-
-fn fresh(read: Ts, at: Ts) -> bool {
-    at.unix_ms() - read.unix_ms() < REREAD_WITHIN.as_millis() as i64
 }
 
 /// Each program the shell runs for `command`, without its loop keywords, and the repository a `gh` read in it
@@ -244,24 +234,25 @@ fn pr_facets(fields: &[&str]) -> Vec<&'static str> {
     out
 }
 
-/// What a `gh run list` reads: its filters (branch, workflow, commit, status, limit...), sorted, without its output
-/// shaping or its repository.
+/// What a `gh run list` reads: its filters (branch, workflow, commit, status, limit...) as `flag=value` pairs,
+/// sorted, without its output shaping or its repository. A pair is one filter: `--branch a --workflow b` and
+/// `--branch b --workflow a` read different runs.
 fn run_filters(args: &[String]) -> String {
-    let mut kept = Vec::new();
-    let mut skip = false;
-    for a in args {
-        let flag = a.split('=').next().unwrap_or_default();
-        if std::mem::take(&mut skip) {
-            continue;
+    let mut filters = Vec::new();
+    let mut words = args.iter().peekable();
+    while let Some(word) = words.next() {
+        let takes_value = word.starts_with('-') && !word.contains('=');
+        let filter = match words.next_if(|value| takes_value && !value.starts_with('-')) {
+            Some(value) => format!("{word}={value}"),
+            None => word.clone(),
+        };
+        let flag = filter.split('=').next().unwrap_or_default();
+        if !RUN_OUTPUT_FLAGS.contains(&flag) && !matches!(flag, "-R" | "--repo") {
+            filters.push(filter);
         }
-        if RUN_OUTPUT_FLAGS.contains(&flag) || matches!(flag, "-R" | "--repo") {
-            skip = !a.contains('=');
-            continue;
-        }
-        kept.push(a.clone());
     }
-    kept.sort();
-    kept.join(" ")
+    filters.sort();
+    filters.join(" ")
 }
 
 /// The fields of `--json a,b` or `--json=a,b`; `None` when the call has no `--json`.
@@ -278,20 +269,16 @@ fn json_fields(args: &[String]) -> Option<Vec<&str>> {
 mod tests {
     use super::*;
 
-    fn at(min: i64) -> Ts {
-        Ts::from_unix_ms(1_800_000_000_000 + min * 60_000)
-    }
-
-    fn see(l: &mut Looks, command: &str, min: i64) -> Option<Poll> {
-        l.see(command, Some("/w/app"), at(min))
+    fn see(l: &mut Looks, command: &str) -> Option<Poll> {
+        l.see(command, Some("/w/app"))
     }
 
     #[test]
     fn sleeps_poll_wherever_the_shell_runs_them() {
         let mut l = Looks::default();
-        assert_eq!(see(&mut l, "until gh pr checks 12 | grep -q pass; do sleep 10; done", 0), Some(Poll::Sleep));
-        assert_eq!(see(&mut l, "sleep 240; cat /tmp/out | tail -3", 1), Some(Poll::Sleep));
-        assert_eq!(see(&mut l, "bash -c 'sleep 5 && curl localhost:8080'", 2), Some(Poll::Sleep));
+        assert_eq!(see(&mut l, "until gh pr checks 12 | grep -q pass; do sleep 10; done"), Some(Poll::Sleep));
+        assert_eq!(see(&mut l, "sleep 240; cat /tmp/out | tail -3"), Some(Poll::Sleep));
+        assert_eq!(see(&mut l, "bash -c 'sleep 5 && curl localhost:8080'"), Some(Poll::Sleep));
     }
 
     /// Review S22: a watch flag is read by its value.
@@ -299,23 +286,23 @@ mod tests {
     fn watching_ci_polls_whatever_the_flag_spelling() {
         let mut l = Looks::default();
         for watch in ["gh pr checks 12 --watch", "gh pr checks 12 --watch=true", "gh -R o/r run watch 99"] {
-            assert_eq!(see(&mut l, watch, 0), Some(Poll::Watch), "{watch}");
+            assert_eq!(see(&mut l, watch), Some(Poll::Watch), "{watch}");
         }
-        assert_eq!(see(&mut l, "gh pr checks 12 --watch=false", 1), None, "a first look at the checks");
+        assert_eq!(see(&mut l, "gh pr checks 12 --watch=false"), None, "a first look at the checks");
     }
 
     #[test]
     fn a_state_read_polls_only_as_a_second_look_at_every_facet_it_reads() {
         let mut l = Looks::default();
-        assert_eq!(see(&mut l, "gh pr checks 12 --repo o/r", 0), None, "a first look");
-        assert_eq!(see(&mut l, "gh pr view 12 -R O/R --json statusCheckRollup", 2), Some(Poll::Reread));
-        assert_eq!(see(&mut l, "gh pr view 12 -R o/r --json statusCheckRollup,state", 3), None, "its state is new");
-        assert_eq!(see(&mut l, "gh pr checks 13 --repo o/r", 3), None, "another PR is a first look");
-        assert_eq!(see(&mut l, "gh pr checks 12 --repo o/r", 16), None, "ten minutes on, a look is new");
-        assert_eq!(see(&mut l, "gh run view 991", 20), None);
-        assert_eq!(see(&mut l, "gh run view 991 --json status,conclusion", 21), Some(Poll::Reread));
+        assert_eq!(see(&mut l, "gh pr checks 12 --repo o/r"), None, "a first look");
+        assert_eq!(see(&mut l, "gh pr view 12 -R O/R --json statusCheckRollup"), Some(Poll::Reread));
+        assert_eq!(see(&mut l, "gh pr view 12 -R o/r --json statusCheckRollup,state"), None, "its state is new");
+        assert_eq!(see(&mut l, "gh pr checks 13 --repo o/r"), None, "another PR is a first look");
+        assert_eq!(see(&mut l, "gh pr checks 12 --repo o/r"), Some(Poll::Reread), "no gap makes a look new");
+        assert_eq!(see(&mut l, "gh run view 991"), None);
+        assert_eq!(see(&mut l, "gh run view 991 --json status,conclusion"), Some(Poll::Reread));
         let api = "gh api repos/o/r/commits/abc/check-runs";
-        assert_eq!((see(&mut l, api, 22), see(&mut l, api, 23)), (None, Some(Poll::Reread)));
+        assert_eq!((see(&mut l, api), see(&mut l, api)), (None, Some(Poll::Reread)));
     }
 
     /// Review S21: a head lookup and the first CI read are two looks, and one PR number in two directories is two
@@ -323,11 +310,11 @@ mod tests {
     #[test]
     fn a_head_lookup_then_the_first_ci_read_are_two_looks() {
         let mut l = Looks::default();
-        assert_eq!(see(&mut l, "gh pr view 12 -R o/r --json headRefOid", 0), None);
-        assert_eq!(see(&mut l, "gh pr checks 12 -R o/r", 1), None, "the checks were never read");
-        assert_eq!(l.see("gh pr checks 12", Some("/w/one"), at(2)), None);
-        assert_eq!(l.see("gh pr checks 12", Some("/w/two"), at(3)), None, "another directory's #12");
-        assert_eq!(l.see("cd /w/one && gh pr checks 12", Some("/w"), at(4)), Some(Poll::Reread));
+        assert_eq!(see(&mut l, "gh pr view 12 -R o/r --json headRefOid"), None);
+        assert_eq!(see(&mut l, "gh pr checks 12 -R o/r"), None, "the checks were never read");
+        assert_eq!(l.see("gh pr checks 12", Some("/w/one")), None);
+        assert_eq!(l.see("gh pr checks 12", Some("/w/two")), None, "another directory's #12");
+        assert_eq!(l.see("cd /w/one && gh pr checks 12", Some("/w")), Some(Poll::Reread));
     }
 
     /// Review S22: the same run list read again polls; only a push that changed a head of its repo (as recorded,
@@ -336,30 +323,39 @@ mod tests {
     fn run_lists_poll_and_only_a_recorded_push_or_a_wait_starts_over() {
         let mut l = Looks::default();
         let list = "gh run list -R o/r --branch cer-1 --json status,conclusion";
-        assert_eq!(see(&mut l, list, 0), None);
-        assert_eq!(see(&mut l, "gh run list -R o/r --json status --branch cer-1 -q .", 1), Some(Poll::Reread));
-        assert_eq!(see(&mut l, "gh run list -R o/r --json databaseId,headBranch", 1), None, "no state field");
-        assert_eq!(see(&mut l, "git push --dry-run origin cer-1", 2), None);
-        assert_eq!(see(&mut l, list, 3), Some(Poll::Reread), "a dry run pushed nothing");
+        assert_eq!(see(&mut l, list), None);
+        assert_eq!(see(&mut l, "gh run list -R o/r --json status --branch cer-1 -q ."), Some(Poll::Reread));
+        assert_eq!(see(&mut l, "gh run list -R o/r --json databaseId,headBranch"), None, "no state field");
+        assert_eq!(see(&mut l, "git push --dry-run origin cer-1"), None);
+        assert_eq!(see(&mut l, list), Some(Poll::Reread), "a dry run pushed nothing");
         l.pushed(Some("other/repo"));
-        assert_eq!(see(&mut l, list, 4), Some(Poll::Reread), "a push elsewhere changes nothing here");
+        assert_eq!(see(&mut l, list), Some(Poll::Reread), "a push elsewhere changes nothing here");
         l.pushed(Some("O/R"));
-        assert_eq!(see(&mut l, list, 5), None, "a push to its repo starts over");
+        assert_eq!(see(&mut l, list), None, "a push to its repo starts over");
         l.waited();
-        assert_eq!(see(&mut l, list, 6), None, "a wait that ended starts over");
+        assert_eq!(see(&mut l, list), None, "a wait that ended starts over");
+    }
+
+    /// Review S41: a run list's filter keeps its own value.
+    #[test]
+    fn run_lists_with_their_filter_values_swapped_read_different_runs() {
+        let mut l = Looks::default();
+        assert_eq!(see(&mut l, "gh run list -R o/r --branch a --workflow b --json status"), None);
+        assert_eq!(see(&mut l, "gh run list -R o/r --branch b --workflow a --json status"), None);
+        assert_eq!(see(&mut l, "gh run list -R o/r --workflow=b --json status --branch a"), Some(Poll::Reread));
     }
 
     #[test]
     fn reading_what_a_pr_says_or_a_runs_logs_never_polls() {
         let mut l = Looks::default();
-        for min in 0..3 {
-            assert_eq!(see(&mut l, "gh pr view 12 --json title,body", min), None);
-            assert_eq!(see(&mut l, "gh pr view 12 --json number,url", min), None);
-            assert_eq!(see(&mut l, "gh pr view 12", min), None);
-            assert_eq!(see(&mut l, "gh run view 991 --log-failed", min), None);
+        for _ in 0..3 {
+            assert_eq!(see(&mut l, "gh pr view 12 --json title,body"), None);
+            assert_eq!(see(&mut l, "gh pr view 12 --json number,url"), None);
+            assert_eq!(see(&mut l, "gh pr view 12"), None);
+            assert_eq!(see(&mut l, "gh run view 991 --log-failed"), None);
         }
         for cmd in ["gh pr create --title t", "echo 'sleep 10'", "grep -r sleep src"] {
-            assert_eq!(see(&mut l, cmd, 5), None, "{cmd}");
+            assert_eq!(see(&mut l, cmd), None, "{cmd}");
         }
     }
 
@@ -370,12 +366,13 @@ mod tests {
             "gh pr view 12 --json statusCheckRollup --jq '.statusCheckRollup[] | .name'",
             "cd /w/two && gh pr checks 12",
             "gh run list --branch b",
+            "gh api repos/o/r/commits/abc/check-runs",
             "SECRET=x npm test",
         ];
         let (mut whole, mut kept) = (Looks::default(), Looks::default());
-        for (i, line) in lines.iter().cycle().take(10).enumerate() {
+        for line in lines.iter().cycle().take(12) {
             let essence = essence(line, Some("/w/one"));
-            assert_eq!(whole.see(line, Some("/w/one"), at(i as i64)), kept.see(&essence, None, at(i as i64)), "{line}");
+            assert_eq!(whole.see(line, Some("/w/one")), kept.see(&essence, None), "{line}");
             assert!(!essence.contains("/w/"), "a directory is kept only as a key: {essence}");
         }
         assert_eq!(essence("SECRET=x npm test", Some("/w")), "");

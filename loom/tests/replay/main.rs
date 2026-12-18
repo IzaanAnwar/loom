@@ -5,9 +5,15 @@
 //! the definitions the code has. `asks` and `measures` pin each measure's definition on one shape each.
 
 mod asks;
+mod cases;
 #[path = "../common/mod.rs"]
 mod common;
 mod log;
+mod m1;
+mod m4;
+mod m5;
+mod m7;
+mod m8;
 mod measures;
 
 use std::path::Path;
@@ -47,19 +53,20 @@ fn the_synthetic_log_gives_the_hand_worked_report() {
 
     let r = env.db.read(|r| replay::measure(r, w)).unwrap();
     let seen = |id: &str| row(&r, id).seen;
-    assert_eq!((seen("M1"), part(&r, "M1", "watch"), part(&r, "M1", "reread")), (7, 2, 4));
+    assert_eq!((seen("M1"), part(&r, "M1", "watch"), part(&r, "M1", "reread")), (8, 2, 5));
     assert_eq!(
         (seen("M2"), part(&r, "M2", "loom_notices_not_counted"), part(&r, "M2", "people_not_counted")),
         (2, 3, 1)
     );
     let m4 = (part(&r, "M4", "while_waiting"), part(&r, "M4", "after_answer"));
     let m4_apart = (part(&r, "M4", "unknown_delivery_not_counted"), part(&r, "M4", "refused_copies_not_counted"));
-    assert_eq!((seen("M4"), m4, m4_apart), (2, (1, 1), (1, 1)));
+    assert_eq!((seen("M4"), m4, m4_apart), (3, (1, 2), (1, 1)));
     assert_eq!((seen("M5"), part(&r, "M5", "without_an_end")), (1, 10));
     assert_eq!((seen("M5.age"), part(&r, "M5.age", "open_at_end")), (5, 5));
     assert_eq!((seen("M6"), part(&r, "M6", "unmarked_not_counted")), (3, 1));
     let m7 = (part(&r, "M7", "owner_told"), part(&r, "M7", "owner_told_by_time"), part(&r, "M7", "escalated"));
-    assert_eq!((seen("M7"), m7, part(&r, "M7", "still_waiting")), (3, (1, 1, 1), 2));
+    let m7_range = (row(&r, "M7").seen_low, seen("M7"));
+    assert_eq!((m7_range, m7, part(&r, "M7", "still_waiting")), ((Some(3), 4), (1, 1, 1), 2));
     assert_eq!((seen("M8"), seen("M8.resend")), (1, 3));
     assert_eq!((seen("M9"), seen("M10")), (2, 25 + 780 + 1480 + 30 + 20));
 

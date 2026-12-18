@@ -151,5 +151,9 @@ fn line(m: &Row) -> String {
     };
     let parts: Vec<String> = m.parts.iter().map(|(k, v)| format!("{k} {v}")).collect();
     let parts = if parts.is_empty() { String::new() } else { format!(" ({})", parts.join(", ")) };
-    format!("{:<9} {:<45} {} {}{parts}; with rules: {rules}", m.id, m.measure, m.seen, m.unit.as_str())
+    let seen = match m.seen_low {
+        Some(low) => format!("{low}–{}", m.seen),
+        None => m.seen.to_string(),
+    };
+    format!("{:<9} {:<45} {seen} {}{parts}; with rules: {rules}", m.id, m.measure, m.unit.as_str())
 }

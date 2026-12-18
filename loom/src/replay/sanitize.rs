@@ -33,7 +33,6 @@ pub const KINDS: &[&str] = &[
     ty::DECISION_DROPPED,
     ty::DECISION_JOINED,
     ty::DECISION_WAITING,
-    ty::DECISION_REWORDED,
     ty::OVERLAP_FOUND,
 ];
 
@@ -51,16 +50,10 @@ pub fn event(e: &Event, known: &Known) -> Event {
         ty::MSG_SENT => (None, sent(e, known)),
         ty::MSG_RECEIVED => (None, received(d)),
         ty::DECISION_ASKED => {
-            let key = e.decision_id.as_ref().and_then(|id| known.opened_words.get(id)).cloned();
             let ends = d.get("ends").cloned().unwrap_or(Value::Null);
-            let key = key.or_else(|| text(d, "question_key"));
-            (None, json!({"question_key": key, "ends": ends, "call": call(e)}))
+            (None, json!({"question_key": words(e, known), "ends": ends, "call": call(e)}))
         }
-        ty::DECISION_JOINED => (None, json!({"call": call(e)})),
-        ty::DECISION_REWORDED => {
-            let key = known.reworded_words.get(&e.id).cloned().or_else(|| text(d, "question_key"));
-            (None, json!({"question_key": key}))
-        }
+        ty::DECISION_JOINED => (None, json!({"question_key": words(e, known), "call": call(e)})),
         ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED => (None, answer(d)),
         ty::OVERLAP_FOUND => (None, overlap(d)),
         _ => (None, json!({})),
@@ -84,6 +77,13 @@ pub fn event(e: &Event, known: &Known) -> Event {
         delivered_at: e.delivered_at,
         dedupe: None,
     }
+}
+
+/// The words the question of decision event `e` had right after it, as `Known` has them, else as `e` says (an event
+/// already sanitized, read without its decision).
+fn words(e: &Event, known: &Known) -> Option<String> {
+    let id = e.decision_id.as_deref()?;
+    known.words_at(id, e.seq).map(str::to_string).or_else(|| text(&e.data, "question_key"))
 }
 
 /// The question-box call an ask or a join was shown in, as a key; `None` for one asked on the command line. A call

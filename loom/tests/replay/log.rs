@@ -70,11 +70,16 @@ impl Log {
 
     /// A Bash call of run `run`, started in `/w/app`.
     pub fn bash(&mut self, minutes: f64, run: &str, command: &str) {
+        self.bash_in(minutes, run, "/w/app", command);
+    }
+
+    /// A Bash call of run `run`, started in `cwd`.
+    pub fn bash_in(&mut self, minutes: f64, run: &str, cwd: &str, command: &str) {
         self.push(minutes, ty::TOOL_BASH, "agent:main", |e| {
             e.run_id = Some(run.into());
             e.session_id = Some(format!("s-{run}"));
             e.subject = Some(command.into());
-            e.data = json!({"cwd": "/w/app"});
+            e.data = json!({"cwd": cwd});
         });
     }
 
@@ -106,6 +111,48 @@ impl Log {
             e.decision_id = Some(id.into());
             e.data = json!({"question_key": key, "call": call});
         });
+    }
+
+    /// An ask of decision `id` from the command line that set an end, `ends` minutes after the log's start.
+    pub fn asked_ending(&mut self, minutes: f64, id: &str, ends: f64) {
+        self.push(minutes, ty::DECISION_ASKED, "agent:main", |e| {
+            e.decision_id = Some(id.into());
+            e.data = json!({"question_key": id, "ends": at(ends), "call": null});
+        });
+    }
+
+    /// Decision `id`, worded `key` then, shown again in question-box call `call` (`decision.joined`).
+    pub fn joined(&mut self, minutes: f64, id: &str, key: &str, call: &str) {
+        self.push(minutes, ty::DECISION_JOINED, "agent:main", |e| {
+            e.decision_id = Some(id.into());
+            e.data = json!({"question_key": key, "call": call});
+        });
+    }
+
+    /// An inbox copy of message `msg` for session `to` (subagent `to_agent`), from session `s-sender`'s subagent
+    /// `from_agent`, worded `words`, delivered at `delivered` if ever.
+    pub fn copy(&mut self, minutes: f64, to: &str, msg: &str, words: &str, delivered: Option<f64>) {
+        self.copy_between(minutes, ("", to, ""), msg, words, delivered);
+    }
+
+    /// `copy` with the sending subagent, the recipient session and its subagent named: `(from_agent, to, to_agent)`.
+    pub fn copy_between(
+        &mut self,
+        minutes: f64,
+        who: (&str, &str, &str),
+        msg: &str,
+        words: &str,
+        delivered: Option<f64>,
+    ) {
+        let (from_agent, to, to_agent) = who;
+        let mut data = json!({"msg": msg, "from_session": "s-sender", "text_key": words});
+        if !from_agent.is_empty() {
+            data["from_agent"] = json!(from_agent);
+        }
+        if !to_agent.is_empty() {
+            data["to_agent"] = json!(to_agent);
+        }
+        self.received(minutes, to, data, delivered);
     }
 
     pub fn decision(&mut self, minutes: f64, kind: &str, actor: &str, id: &str) {

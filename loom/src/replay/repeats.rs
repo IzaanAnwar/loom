@@ -3,10 +3,9 @@
 //! by an owner rule in the same instant or by an earlier answer loom reused. A question opened from the command line
 //! goes to the board and the asker's "Needs you" block, which the log cannot see being read: its delivery is
 //! unknown, so a repeat involving one is shown apart, never counted. Each presentation is keyed by the words it had
-//! then, so a later reword changes nothing.
+//! then, so a later reword changes nothing. No time apart makes a showing new: the owner sees the same words again.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use serde_json::Value;
 
@@ -22,24 +21,15 @@ pub const M4: Measure = Measure {
     unit: Unit::Asks,
     goal: Goal::Zero,
     basis: Basis::Estimate,
-    definition: "A question shown to the owner whose words match one shown in the 24 hours before, while that one \
-                 still waited or after its answer. Shown means the question box opened on it: a pop-up call is shown \
-                 unless every question in it was answered before it opened (by an owner rule, or an answer loom \
-                 reused). Words are those the question had when shown (what, ask, options and item, lowercased, \
-                 without punctuation or D-n ids). A question asked on the command line reaches the board, whose \
-                 reading the log does not record: repeats involving one are shown as unknown_delivery, not counted. \
-                 Copies loom refused (decision.waiting) are shown apart.",
+    definition: "A question shown to the owner whose words match one shown before, however long before: \
+                 while_waiting when that one still waited, after_answer when it was settled. Shown means the \
+                 question box opened on it, by an ask or a join: a pop-up call is shown unless every question in \
+                 it was answered before it opened (by an owner rule, or an answer loom reused). Words are those the \
+                 question had when shown (what, ask, options and item, lowercased, without punctuation or D-n ids). \
+                 A question asked on the command line reaches the board, whose reading the log does not record: \
+                 repeats involving one are shown as unknown_delivery, not counted. Copies loom refused \
+                 (decision.waiting) are shown apart.",
 };
-
-/// How far back a question counts as presented already.
-const SAME_WITHIN: Duration = Duration::from_secs(24 * 3600);
-
-/// A question shown, or opened where the log cannot see it shown.
-#[derive(Clone)]
-struct Shown {
-    decision: String,
-    at: Ts,
-}
 
 /// One pop-up call's questions, held until every event of its instant is read.
 struct Call {
@@ -49,14 +39,12 @@ struct Call {
 
 #[derive(Default)]
 pub struct Repeats {
-    /// Each decision's words now, by key: what a later showing of it presents.
-    words: HashMap<String, String>,
     /// Decisions answered, done or dropped.
     settled: HashSet<String>,
     calls: HashMap<String, Call>,
-    /// By question: the last time the box showed it, and the last command-line ask of it.
-    last_shown: HashMap<String, Shown>,
-    last_unknown: HashMap<String, Shown>,
+    /// By words: the decision the box last showed them in, and the last one asked in them on the command line.
+    last_shown: HashMap<String, String>,
+    last_unknown: HashMap<String, String>,
     while_waiting: u64,
     after_answer: u64,
     unknown_delivery: u64,
@@ -70,21 +58,14 @@ impl Repeats {
         match e.kind.as_str() {
             ty::DECISION_ASKED => {
                 let (Some(d), Some(key)) = (decision, text(e, "question_key")) else { return };
-                self.words.insert(d.clone(), key.clone());
                 match text(e, "call") {
                     Some(call) => self.hold(call, e.ts, d, key),
-                    None => self.show(key, Shown { decision: d, at: e.ts }, false),
+                    None => self.show(key, d, false),
                 }
             }
             ty::DECISION_JOINED => {
-                let (Some(d), Some(call)) = (decision, text(e, "call")) else { return };
-                if let Some(key) = self.words.get(&d).cloned() {
+                if let (Some(d), Some(key), Some(call)) = (decision, text(e, "question_key"), text(e, "call")) {
                     self.hold(call, e.ts, d, key);
-                }
-            }
-            ty::DECISION_REWORDED => {
-                if let (Some(d), Some(key)) = (decision, text(e, "question_key")) {
-                    self.words.insert(d, key);
                 }
             }
             ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED | ty::DECISION_DONE | ty::DECISION_DROPPED => {
@@ -111,25 +92,23 @@ impl Repeats {
                 continue;
             }
             for (decision, key) in call.questions {
-                self.show(key, Shown { decision, at: call.at }, true);
+                self.show(key, decision, true);
             }
         }
     }
 
-    /// Records `now`, shown by the box or (`by_box` false) asked where nobody sees it shown, and counts it when a
-    /// showing of its question came within the day before.
-    fn show(&mut self, key: String, now: Shown, by_box: bool) {
-        let recent =
-            |m: &HashMap<String, Shown>| m.get(&key).filter(|p| within(p.at, now.at)).map(|p| p.decision.clone());
-        let (shown, unknown) = (recent(&self.last_shown), recent(&self.last_unknown));
-        match (by_box, shown) {
-            (true, Some(prev)) if self.settled.contains(&prev) => self.after_answer += 1,
+    /// Records `decision` worded `key`, shown by the box or (`by_box` false) asked where nobody sees it shown, and
+    /// counts it when those words were shown before.
+    fn show(&mut self, key: String, decision: String, by_box: bool) {
+        let asked_unseen = self.last_unknown.contains_key(&key);
+        match (by_box, self.last_shown.get(&key)) {
+            (true, Some(prev)) if self.settled.contains(prev) => self.after_answer += 1,
             (true, Some(_)) => self.while_waiting += 1,
-            (_, shown) if shown.is_some() || unknown.is_some() => self.unknown_delivery += 1,
+            (_, shown) if shown.is_some() || asked_unseen => self.unknown_delivery += 1,
             _ => {}
         }
         let last = if by_box { &mut self.last_shown } else { &mut self.last_unknown };
-        last.insert(key, now);
+        last.insert(key, decision);
     }
 
     pub fn row(mut self) -> Row {
@@ -140,10 +119,6 @@ impl Repeats {
             .part("unknown_delivery_not_counted", self.unknown_delivery)
             .part("refused_copies_not_counted", self.refused_copies)
     }
-}
-
-fn within(earlier: Ts, now: Ts) -> bool {
-    now.unix_ms() - earlier.unix_ms() < SAME_WITHIN.as_millis() as i64
 }
 
 fn text(e: &Event, k: &str) -> Option<String> {

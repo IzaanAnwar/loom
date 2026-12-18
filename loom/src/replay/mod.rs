@@ -104,6 +104,10 @@ pub struct Row {
     pub basis: Basis,
     pub definition: String,
     pub seen: u64,
+    /// When part of `seen` rests on an estimate, the least the log allows: the count is the range `seen_low` to
+    /// `seen`, never one number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_low: Option<u64>,
     /// What the rules that exist would have left; `None` until the rule for this measure is built.
     pub with_rules: Option<u64>,
     pub goal: Goal,
@@ -127,11 +131,18 @@ impl Row {
             basis: m.basis,
             definition: m.definition.into(),
             seen,
+            seen_low: None,
             with_rules: None,
             goal: m.goal,
             target,
             parts: BTreeMap::new(),
         }
+    }
+
+    /// When `estimated`, the count is a range: at least `low` (which leaves out what was estimated), at most `seen`.
+    fn at_least_when(mut self, estimated: bool, low: u64) -> Row {
+        self.seen_low = estimated.then_some(low);
+        self
     }
 
     fn part(mut self, name: &str, n: u64) -> Row {
@@ -145,13 +156,18 @@ impl Row {
     }
 }
 
-/// What the measures look up besides the events, read once: which runs are subagents, and each question's words as
-/// shown at a time: as it was opened (before any reword), and after each reword (by the reword event's id).
+/// What the measures look up besides the events, read once: which runs are subagents, and each question's words
+/// over time.
 #[derive(Default)]
 pub struct Known {
     pub subagent_runs: HashSet<String>,
-    pub opened_words: HashMap<String, String>,
-    pub reworded_words: HashMap<String, String>,
+    wordings: HashMap<String, Wording>,
+}
+
+/// One question's words: those it was opened in, then each reword's, with the seq of the reword, oldest first.
+struct Wording {
+    opened: String,
+    rewords: Vec<(i64, String)>,
 }
 
 impl Known {
@@ -160,29 +176,32 @@ impl Known {
         let subagent_runs = runs.into_iter().filter(|run| run.kind != RunKind::Session).map(|run| run.id).collect();
         let decisions: HashMap<String, Decision> =
             r.decisions(&DecisionQuery::default())?.into_iter().map(|d| (d.id.clone(), d)).collect();
-        let mut known = Known {
-            subagent_runs,
-            opened_words: decisions.iter().map(|(id, d)| (id.clone(), asks::question_key(d))).collect(),
-            reworded_words: HashMap::new(),
-        };
+        let mut wordings: HashMap<String, Wording> = HashMap::new();
         let rewords = r.events(&EventQuery { kinds: vec![ty::DECISION_REWORDED.into()], ..Default::default() })?;
-        // Newest first, so the oldest reword's `before`, the words the question was opened in, is written last.
-        for e in rewords.iter().rev() {
-            if let Some(d) = e.decision_id.as_ref().and_then(|id| decisions.get(id)) {
-                known.reworded(d, e);
-            }
+        for e in &rewords {
+            let Some(d) = e.decision_id.as_ref().and_then(|id| decisions.get(id)) else { continue };
+            let words = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+            let key =
+                |v: &Value| asks::words_key(&words(v, "what"), &words(v, "ask"), &d.options, d.work_id.as_deref());
+            let w = wordings.entry(d.id.clone()).or_insert_with(|| Wording {
+                opened: e.data.get("before").map_or_else(|| asks::question_key(d), key),
+                rewords: Vec::new(),
+            });
+            w.rewords.push((e.seq, key(&e.data)));
         }
-        Ok(known)
+        for (id, d) in &decisions {
+            wordings
+                .entry(id.clone())
+                .or_insert_with(|| Wording { opened: asks::question_key(d), rewords: Vec::new() });
+        }
+        Ok(Known { subagent_runs, wordings })
     }
 
-    /// `e` reworded `d`: its words after, and before it (the opening words when it is the first reword).
-    fn reworded(&mut self, d: &Decision, e: &Event) {
-        let words = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-        let key = |v: &Value| asks::words_key(&words(v, "what"), &words(v, "ask"), &d.options, d.work_id.as_deref());
-        if let Some(before) = e.data.get("before") {
-            self.opened_words.insert(d.id.clone(), key(before));
-        }
-        self.reworded_words.insert(e.id.clone(), key(&e.data));
+    /// The words `decision` had right after event `seq`: those of the last reword up to it, else its opening words.
+    pub fn words_at(&self, decision: &str, seq: i64) -> Option<&str> {
+        let w = self.wordings.get(decision)?;
+        let reworded = w.rewords.iter().rev().find(|(at, _)| *at <= seq).map(|(_, key)| key);
+        Some(reworded.unwrap_or(&w.opened))
     }
 }
 

@@ -32,9 +32,11 @@ pub const M7: Measure = Measure {
     definition: "Inbox copies of a message (one per recipient session) not delivered by the window's end whose \
                  session is gone then (it ended, or loom marked it unreachable and it did nothing since), and about \
                  which nobody was told: the message was not escalated, and the owner got no notice when its session \
-                 last went away. The notice is the one the unreachable record names; older records name none, so a \
-                 notice posted in the same instant stands in, shown as owner_told_by_time (an estimate). A copy \
-                 waiting on a session that is there at the window's end is shown as still_waiting.",
+                 last went away. The notice is the one the unreachable record names (owner_told). Older records name \
+                 none; a notice posted in the same instant may be theirs or another session's, so those copies \
+                 (owner_told_by_time) make the count a range: at least the copies nobody was told about by record, \
+                 at most those and the time-linked ones. A copy waiting on a session that is there at the window's \
+                 end is shown as still_waiting.",
 };
 
 /// M8, a message delivered again.
@@ -208,7 +210,8 @@ impl Messages {
                 .part("subagents", fyi("subagents"))
                 .part("loom_notices_not_counted", fyi("loom_notices"))
                 .part("people_not_counted", fyi("people")),
-            Row::of(M7, lost)
+            Row::of(M7, lost + told_by_time)
+                .at_least_when(told_by_time > 0, lost)
                 .part("owner_told", told)
                 .part("owner_told_by_time", told_by_time)
                 .part("escalated", escalated)

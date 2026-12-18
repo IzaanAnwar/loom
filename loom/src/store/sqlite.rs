@@ -500,10 +500,6 @@ fn backfill_outcomes(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// A cached statement is planned once. Without the planner stability guarantee SQLite marks nearly every
-/// `col = ?` filter as "re-plan when rebound", and rusqlite clears a statement's bindings when it goes back to the
-/// cache, so every read was parsed and planned again (a fifth of the board's time at 870k events). Loom keeps no
-/// ANALYZE statistics, so a bound value never changes a plan anyway. The cache holds the board's distinct reads.
 /// Whether the file's header says WAL: bytes 18 and 19 (write and read format) are 2 in WAL mode, 1 otherwise.
 fn is_wal_file(path: &Path) -> Result<bool> {
     use std::io::Read as _;
@@ -526,6 +522,10 @@ fn uri_path(path: &Path) -> String {
     out
 }
 
+/// A cached statement is planned once. Without the planner stability guarantee SQLite marks nearly every
+/// `col = ?` filter as "re-plan when rebound", and rusqlite clears a statement's bindings when it goes back to the
+/// cache, so every read was parsed and planned again (a fifth of the board's time at 870k events). Loom keeps no
+/// ANALYZE statistics, so a bound value never changes a plan anyway. The cache holds the board's distinct reads.
 fn plan_once(conn: &Connection) -> Result<()> {
     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);

@@ -78,6 +78,10 @@ pub fn arm(cfg: &Config, clone: &Path, base: &str, branches: &[String]) -> Resul
     if let Some(flag) = std::iter::once(base).chain(branches.iter().map(String::as_str)).find(|r| r.starts_with('-')) {
         return Err(Error::usage(format!("{flag} is no branch or ref")));
     }
+    if !overlap::is_working_clone(clone) {
+        let why = "has no .git: a bare clone or a folder in one, where no merge can be tried";
+        return Err(Error::usage(format!("{} {why}; give a clone with a working tree", clone.display())));
+    }
     let sides = branches.iter().map(|b| side(clone, base, b)).collect::<Result<Vec<Side>>>()?;
     let repo = clone.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let found = overlap::pairs(cfg, &repo, Some(clone), &sides);

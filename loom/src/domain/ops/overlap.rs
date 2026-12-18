@@ -298,12 +298,18 @@ fn contains(clone: Option<&Path>, a: &Side, b: &Side) -> bool {
     ancestor(hb, ha) || ancestor(ha, hb)
 }
 
+/// Whether `dir` is the top of a clone with a working tree, the only place `merges` runs git: in a bare clone or a
+/// plain folder, git would read whichever repository encloses it.
+pub fn is_working_clone(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
 /// Whether git merges the two heads cleanly: `merge-tree --write-tree` prints the merged tree and exits 0 on a clean
 /// merge, 1 on a conflict. It also exits 1 on a head it can't read, so both heads must be commits in the clone and a
 /// conflict must print its tree; anything else (no clone, a head the clone lacks) is unknown.
 fn merges(clone: Option<&Path>, a: &Side, b: &Side) -> Option<bool> {
     let (ha, hb) = (a.head.as_deref()?, b.head.as_deref()?);
-    let dir = clone.filter(|d| d.join(".git").exists())?;
+    let dir = clone.filter(|d| is_working_clone(d))?;
     let git = |args: &[&str]| crate::gh::cmd::git(dir, args, crate::gh::cmd::GIT_DEADLINE).ok();
     for h in [ha, hb] {
         git(&["cat-file", "-e", &format!("{h}^{{commit}}")]).filter(|o| o.status.success())?;
