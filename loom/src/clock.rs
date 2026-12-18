@@ -11,6 +11,10 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::error::{Error, Result};
 
+pub const MINUTE_MS: i64 = 60_000;
+pub const HOUR_MS: i64 = 60 * MINUTE_MS;
+pub const DAY_MS: i64 = 24 * HOUR_MS;
+
 /// A UTC instant, written as RFC 3339 with milliseconds so text order is time order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ts(OffsetDateTime);

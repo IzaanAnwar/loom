@@ -6,13 +6,11 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{Ctx, ask_card, epic_rows, msg};
-use crate::clock::Ts;
+use crate::clock::{DAY_MS, MINUTE_MS, Ts};
 use crate::domain::model::{Decision, DecisionKind, DecisionState, GateFor, Pr, Stage, Work, WorkState};
 use crate::error::Result;
 use crate::store::{DecisionQuery, Reader, RunQuery};
 
-const MINUTE_MS: i64 = 60_000;
-const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
 /// A session silent this long reads as quiet.
 const QUIET_MINUTES: i64 = 10;
 /// Its item counts as worked on until it has been silent this long: a build or a long answer takes a while.
@@ -190,19 +188,19 @@ impl Doing {
             .into_iter()
             .flatten()
             .max();
-        let item = Item {
+        let facts = PlaceFacts {
             state: work.state,
             stage: work.stage,
             asked: self.asks.contains_key(&work.id),
             silent_minutes: self.health.get(&work.id).map(|health| health.minutes),
             moved,
         };
-        item.place(now)
+        facts.place(now)
     }
 }
 
 /// What decides where an item sits.
-struct Item {
+struct PlaceFacts {
     state: WorkState,
     stage: Stage,
     /// An ask waits on the owner about it.
@@ -213,7 +211,7 @@ struct Item {
     moved: Option<Ts>,
 }
 
-impl Item {
+impl PlaceFacts {
     fn place(&self, now: Ts) -> Option<Place> {
         if matches!(self.state, WorkState::Done | WorkState::Cancelled) {
             return None;
@@ -280,8 +278,8 @@ mod tests {
         assert_eq!(state(true, 23_978), Some(State::Waits));
     }
 
-    fn item(state: WorkState, stage: Stage) -> Item {
-        Item { state, stage, asked: false, silent_minutes: None, moved: None }
+    fn item(state: WorkState, stage: Stage) -> PlaceFacts {
+        PlaceFacts { state, stage, asked: false, silent_minutes: None, moved: None }
     }
 
     #[test]
@@ -296,7 +294,7 @@ mod tests {
     fn a_done_or_cancelled_item_sits_nowhere_even_when_asked_about() {
         let now = Ts::from_unix_ms(1_800_000_000_000);
         for state in [WorkState::Done, WorkState::Cancelled] {
-            let asked = Item { asked: true, silent_minutes: Some(1), ..item(state, Stage::Merged) };
+            let asked = PlaceFacts { asked: true, silent_minutes: Some(1), ..item(state, Stage::Merged) };
             assert_eq!(asked.place(now), None, "{state:?}");
         }
     }
@@ -304,7 +302,7 @@ mod tests {
     #[test]
     fn a_pr_stays_in_review_for_three_days_after_it_last_moved() {
         let now = Ts::from_unix_ms(1_800_000_000_000);
-        let moved = |minutes_ago: i64| Item {
+        let moved = |minutes_ago: i64| PlaceFacts {
             moved: Some(Ts::from_unix_ms(now.unix_ms() - minutes_ago * MINUTE_MS)),
             ..item(WorkState::InProgress, Stage::InPr)
         };

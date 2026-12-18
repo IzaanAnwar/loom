@@ -6,7 +6,7 @@ use time::{Date, OffsetDateTime};
 
 use super::doing::{Ask, Doing, Health, Place};
 use super::{Ctx, epic_rows, home, msg, need_work, question};
-use crate::clock::Ts;
+use crate::clock::{DAY_MS, Ts};
 use crate::contract::{AgentItemLink, AgentPart, SharedId};
 use crate::domain::model::{CiState, Horizon, LimitStatus, Pr, PrState, Stage, Work, WorkState};
 use crate::domain::{project, stage};
@@ -159,8 +159,6 @@ impl TodayBoard {
         }
     }
 }
-
-const DAY_MS: i64 = 86_400_000;
 
 /// The local calendar day `at` falls in, and the instant it began. `offset_at` gives minutes east of UTC at an
 /// instant; it is read again at the day's start, so a daylight-saving change since midnight moves the start with it.
