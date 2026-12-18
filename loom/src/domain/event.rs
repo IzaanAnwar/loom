@@ -200,6 +200,17 @@ pub mod ty {
     pub const OVERLAP_FOUND: &str = "overlap.found";
     /// A session or the owner settled an overlap notice (who lands first is agreed).
     pub const OVERLAP_ACKED: &str = "overlap.acked";
+    /// A wait armed (`ops::wait`; its id is `W-<seq>`; subject what it waits for; data `{trigger, deadline,
+    /// detached, then}`).
+    pub const WAIT_ARM: &str = "wait.arm";
+    /// A wait's trigger happened (subject its W-n; data `{outcome, detail}`); a detached one's reaches its session.
+    pub const WAIT_FIRE: &str = "wait.fire";
+    /// A wait reached its deadline first (subject its W-n); a detached one's reaches its session.
+    pub const WAIT_TIMEOUT: &str = "wait.timeout";
+    pub const WAIT_CANCEL: &str = "wait.cancel";
+    /// The pre-bash guard refused a polling call (subject the masked command; data `{poll}`): a model call spent
+    /// before the agent armed a wait instead.
+    pub const POLL_REFUSED: &str = "poll.refused";
 
     pub const RELEASE_RECORDED: &str = "release.recorded";
     pub const RELEASE_VERIFIED: &str = "release.verified";

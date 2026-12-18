@@ -2150,3 +2150,32 @@ fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
     assert_eq!(h["permissionDecision"], "allow", "{h}");
     assert_eq!(h["updatedInput"]["answers"], json!({spaced: "Update"}), "keyed as asked: {h}");
 }
+
+/// The pre-bash guard refuses a sleep, a CI watch and a second look at the same CI with nothing pushed, names the
+/// wait to arm instead, and records each refusal for the M1 count.
+#[test]
+fn polling_is_refused_and_names_the_wait_to_arm() {
+    let b = Bin::new("poll-guard", 2);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let bash = |hook: &str, event: &str, tool: &str, command: &str| {
+        b.hook(hook, json!({"session_id": "s1", "cwd": "/w", "hook_event_name": event, "tool_name": "Bash",
+            "tool_use_id": tool, "tool_input": {"command": command}, "tool_response": {"stdout": ""}}))
+    };
+    let refused = |out: &Value| {
+        let out = &out["hookSpecificOutput"];
+        (out["permissionDecision"] == "deny").then(|| out["permissionDecisionReason"].as_str().unwrap().to_string())
+    };
+    let why = refused(&bash("pre-bash", "PreToolUse", "t1", "until false; do sleep 10; done")).expect("sleep");
+    assert!(why.contains("loom wait ci <repo>#<n>") && why.contains("background"), "{why}");
+    assert!(refused(&bash("pre-bash", "PreToolUse", "t2", "gh pr checks 12 --watch")).is_some(), "a watch");
+
+    let read = "gh pr checks 12 --repo acme/acme-app";
+    assert_eq!(refused(&bash("pre-bash", "PreToolUse", "t3", read)), None, "a first look");
+    bash("post-tool", "PostToolUse", "t3", read);
+    let again = refused(&bash("pre-bash", "PreToolUse", "t4", read)).expect("the same look, nothing pushed");
+    assert!(again.contains("pushed nothing since"), "{again}");
+
+    let (_, report, _) = b.json(&["replay", "measure", "--from", "2026-11-01", "--to", "2026-11-05"], &[]);
+    let m1 = report["measures"].as_array().unwrap().iter().find(|m| m["id"] == "M1").unwrap().clone();
+    assert_eq!((m1["parts"]["refused"].as_u64(), m1["with_rules"].as_u64()), (Some(3), Some(3)), "{m1}");
+}

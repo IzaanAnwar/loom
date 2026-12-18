@@ -313,6 +313,22 @@ fn json_fields(args: &[String]) -> Option<Vec<&str>> {
     Some(list.split(',').map(str::trim).filter(|f| !f.is_empty()).collect())
 }
 
+/// Why the guard refuses a polling call, and the wait that replaces it.
+pub fn refusal(poll: Poll) -> String {
+    let what = match poll {
+        Poll::Sleep => "`sleep` spends a model call waiting",
+        Poll::Watch => "watching CI spends a model call for as long as it runs",
+        Poll::Reread => "you read this a few minutes ago and pushed nothing since; looking again spends a model call",
+    };
+    format!(
+        "{what}. Arm a wait instead and run it in the background; you are told once when it ends. CI on a PR: \
+         `loom wait ci <repo>#<n>`; a new head: `loom wait head <repo>#<n>`; an answer: `loom wait ask D-n`; a reply: \
+         `loom wait reply M-n`; a process: `loom wait pid <pid>`; a server: `loom wait port <port>`; time: `loom wait \
+         timer 10m`. A command of your own: run it in the background instead. A session can arm with `--detach` and \
+         end its turn; loom wakes it."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

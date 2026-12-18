@@ -32,4 +32,5 @@ pub mod text;
 pub mod train;
 pub mod usage;
 pub mod vault;
+pub mod wait;
 pub mod work;

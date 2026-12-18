@@ -942,6 +942,16 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         return Ok(guard_block(app, input, reason));
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
+    if let Some(poll) = app.read(|r, ctx| polling(r, ctx, command))? {
+        let refused = |tx: &mut dyn Tx, ctx: &Ctx| {
+            let data = json!({"poll": poll.as_str()});
+            ops::emit(tx, ctx, ctx.event(ty::POLL_REFUSED).subject(mask_command(command)).data(data)).map(drop)
+        };
+        if let Err(e) = app.write(Source::Hook, refused) {
+            eprintln!("loom hook: poll record: {}", e.message);
+        }
+        return Ok(guard_block(app, input, poll::refusal(poll)));
+    }
     let prefix = cfg.work.prefix.clone();
     // The branches the line creates, read as the shell reads it; a claim run and
     // succeeded first in an `&&` chain covers its branch, anything else is checked.
@@ -992,6 +1002,22 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context},
         "systemMessage": text,
     })))
+}
+
+/// Whether the caller's Bash call polls, given its own calls of the last few minutes.
+fn polling(r: &dyn Reader, ctx: &Ctx, command: &str) -> Result<Option<poll::Poll>> {
+    let Some(run) = &ctx.run_id else { return Ok(None) };
+    let recent = r.events(&EventQuery {
+        kinds: vec![ty::TOOL_BASH.into()],
+        run_id: Some(run.clone()),
+        since: Some(ctx.now.minus(poll::REREAD_WITHIN)),
+        ..Default::default()
+    })?;
+    let mut looks = poll::Looks::default();
+    for e in &recent {
+        looks.see(e.subject.as_deref().unwrap_or_default(), e.ts);
+    }
+    Ok(looks.see(command, ctx.now))
 }
 
 /// Why session `sid` may not merge the PR at `url`: another live session claims it. The same for a command that runs

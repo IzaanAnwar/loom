@@ -117,6 +117,15 @@ M9 by `loom replay conflicts --clone <dir> [--base main] <branch>...`: loom's ov
 (`ops::overlap::pairs`) over the branches an arm left, whoever held them; a clone without a working tree (a bare
 clone) is refused, since no merge can be tried in it.
 
+`loom wait ci|head <pr>`, `ask D-n`, `reply M-n`, `pid <pid>`, `port <port>`, `timer <span>` (`--for` up to 7d,
+default 24h; `--then` what the waiter does next) arms a wait (`ops::wait`, Weft §6.5) and blocks until it fires or
+times out, looking again itself (loom's record every 3 s, GitHub every 30 s for a PR) at no model cost: an agent runs
+it in the background and is told once. `--detach` (a session's main agent only) returns at once; the session's inbox
+reads and `loom serve`'s sweep settle it, and its fire or timeout is an inbox item that wakes the session. A trigger
+that already happened fires as the wait is armed; a CI wait whose PR moved to another head fires as `moved`.
+`wait list|show|cancel` read and end them. The pre-bash guard refuses `sleep`, CI watches and the same CI or PR read
+within 10 minutes with nothing pushed (`cli/hook/poll.rs`), names the wait instead, and records `poll.refused`.
+
 ## Files and ownership
 
 | Path | Owner |
@@ -575,6 +584,9 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `doc.opened` | work?; subject the document's real path; `{kind}` (CER-351, `doc open`) | none (the board's Docs page lists them) |
 | `hold.set`, `hold.released` | session, work?; subject `H-n`; `{kind, repo, value, label, branch}` / `{kind, value, why, by}` | none (rows written by the op) |
 | `overlap.found` | actor `service:loom`; subject the repo; `{a, b: {branch, pr, work, session}, files}`, dedupe `overlap:<repo>:<branch>\|<branch>:<files hash>` | none; each session side gets a room message (`msg.sent`/`msg.received` from `service:loom`) |
+| `wait.arm` | session, run, work?; subject what it waits for; `{trigger: {on: ci\|head\|ask\|reply\|process\|port\|timer, ...}, deadline, detached, then}` | none; its id is `W-<seq>` |
+| `wait.fire` / `wait.timeout` / `wait.cancel` | subject the W-n; fire `{outcome, detail}`; dedupe `wait-end:<W-n>` | the wait ends; a detached wait's fire or timeout is an inbox item for its session, which wakes it |
+| `poll.refused` | session, run; subject the masked command; `{poll: sleep\|watch\|reread}` | none (counted in M1 by `loom replay measure`) |
 | `session.named`, `claim.set`, `claim.released` | session; subject name or target; `{kind, how}` / `{kind, by}` | none (rows written by the op) |
 | `comment.edited` / `comment.deleted` | work; subject comment id; `{comment_id}` | none (the op writes the row) |
 | `work.planned` | work; `{from, to, rank}`; notifies when a human changes the horizon | `horizon` (now when the item is in progress or further), `plan_rank` |
