@@ -197,6 +197,7 @@ struct AskCard: View {
                 }
                 .buttonStyle(.row())
                 .accessibilityAddTraits(isOn ? [.isSelected] : [])
+                .accessibilityValue(isOn ? "picked" : "")
                 .accessibilityHint(index == 0 ? "Recommended" : "")
             }
         }
@@ -409,12 +410,6 @@ struct PlanPanel: View {
     var body: some View {
         if let plan = ask.plan {
             VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("Plan").foregroundStyle(Ink.tertiary)
-                    Spacer()
-                    IconButton("xmark", help: "Close (Esc)") { model.select(nil) }
-                }
-                .frame(height: 52)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         Text(ask.short).font(.system(size: 17, weight: .semibold)).tracking(-0.17).foregroundStyle(Ink.label)
@@ -444,6 +439,16 @@ struct PlanPanel: View {
                     .font(TextStyle.body)
                     .textSelection(.enabled)
                     .padding(.bottom, 30)
+                }
+                .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 52) }
+                .overlay(alignment: .top) {
+                    HStack {
+                        Text("Plan").foregroundStyle(Ink.tertiary)
+                        Spacer()
+                        IconButton("xmark", help: "Close (Esc)") { model.select(nil) }.padding(.trailing, -8)
+                    }
+                    .frame(height: 52)
+                    .background(Ink.window)
                 }
             }
             .padding(.horizontal, 20)

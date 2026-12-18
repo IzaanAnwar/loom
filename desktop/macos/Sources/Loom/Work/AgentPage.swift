@@ -23,43 +23,36 @@ struct AgentPage: View {
     private var page: some View {
         Group {
             if let session {
-                VStack(spacing: 0) {
-                    ScrollView {
-                        content(session)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 22)
-                            .frame(maxWidth: 760, alignment: .leading)
-                            .frame(maxWidth: .infinity)
-                    }
-                    Composer(placeholder: "Message \(session.name)", draft: $draft,
-                             hint: "\(session.name) reads it after its next step, usually within a minute.") {
+                ScrollView {
+                    content(session).pageColumn()
+                }
+                // An inset, not an overlay: the scroll view would sit above an overlay and take its clicks.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    AgentComposer(name: session.name, draft: $draft) {
                         await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(session.name)")
-                    } extra: {
-                        EmptyView()
                     }
-                    .frame(maxWidth: 780)
                 }
             } else {
                 EmptyState(symbol: "person", title: "This agent has stopped",
-                           detail: "It is no longer running and nothing of it waits on you.")
+                           detail: "It is no longer running and nothing of it waits on you.") {
+                    Button("Open Today") { model.page = .today }.buttonStyle(.secondary)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // An item named in a message opens in the panel beside the page.
+        .environment(\.openItem) { id in model.select(.agent(id)) }
         .keepsFresh(data, model, every: 4, key: id)
     }
 
     @ViewBuilder
     private func content(_ session: AgentBoard.LiveSession) -> some View {
         let asks = model.snapshot.map(Need.all)?.filter { $0.from == session.name } ?? []
-        let items = model.agentItems.filter { $0.health?.session == session.name || $0.id == session.work?.id }
+        let items = model.agents.filter { $0.health?.session == session.name || $0.id == session.work?.id }.map(BoardItem.init)
         VStack(alignment: .leading, spacing: 0) {
-            Text(session.line).font(.system(size: 22, weight: .semibold)).tracking(-0.33).foregroundStyle(Ink.label)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 3)
-            Text(detail(session)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true).padding(.bottom, 22)
+            PageHeadline(title: session.line, lead: detail(session))
             if !asks.isEmpty {
-                Text("Waits on you").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
-                    .padding(.horizontal, 10).padding(.bottom, 6)
+                SectionLabel("Waits on you", top: 0)
                 NeedList(model: model, needs: asks)
             }
             if !items.isEmpty {
@@ -67,8 +60,7 @@ struct AgentPage: View {
             }
             let messages = data.value?["messages"].array ?? []
             if !messages.isEmpty {
-                Text("Messages").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
-                    .padding(.horizontal, 10).padding(.top, 24).padding(.bottom, 6)
+                SectionLabel("Messages")
                 ForEach(messages.suffix(20), id: \.self) { message in RoomBubble(post: message, me: model.me) }
             }
         }
@@ -88,5 +80,52 @@ struct AgentPage: View {
         if session.askID != nil { return "It waits on your answer." }
         if session.work == nil { return "It hasn’t told loom which item it is on." }
         return session.state == "working" ? "Working on it now." : "It has been quiet for \(span(minutes: session.minutes))."
+    }
+}
+
+/// The message field floating at the foot of an agent's page, over a fade of the page: Return sends, and a message that
+/// fails stays in the field.
+private struct AgentComposer: View {
+    let name: String
+    @Binding var draft: String
+    let send: () async -> Bool
+    @State private var isSending = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Message \(name)", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(TextStyle.body)
+                .lineLimit(1...6)
+                .focused($isFocused)
+                .onSubmit(submit)
+                .padding(.vertical, 6)
+                .help("\(name) reads it after its next step, usually within a minute.")
+            SendButton(help: "Send to \(name) (↩)", isEnabled: !draft.trimmed.isEmpty, size: 30, isSending: isSending, action: submit)
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .background(shape.fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 8, y: 4))
+        .overlay(shape.strokeBorder(isFocused ? Ink.strongLine : Ink.line))
+        .frame(maxWidth: 740)
+        .padding(.horizontal, 22)
+        .padding(.top, 14)
+        .padding(.bottom, 18)
+        .frame(maxWidth: .infinity)
+        .background(LinearGradient(stops: [.init(color: Ink.window.opacity(0), location: 0), .init(color: Ink.window, location: 0.26)],
+                                   startPoint: .top, endPoint: .bottom))
+        .motion(Motion.hover, value: isFocused)
+    }
+
+    private func submit() {
+        guard !draft.trimmed.isEmpty, !isSending else { return }
+        isSending = true
+        Task {
+            if await send() { draft = "" }
+            isSending = false
+        }
     }
 }

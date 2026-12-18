@@ -15,22 +15,23 @@ struct WorkView: View {
         } content: {
             content
         }
-            .onChange(of: shell.grouping, initial: true) { _, grouping in
-                model.showAgents(grouping == .finished ? .done : .active)
-            }
+        .onChange(of: shell.grouping, initial: true) { _, grouping in
+            model.showAgents(grouping == .finished ? .done : .active)
+        }
     }
 
     @ViewBuilder
     private var content: some View {
-        Group {
+        ZStack {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
             } else if shell.layout == .board {
-                WorkBoard(model: model, groups: groups.filter { $0.place != .notMoving })
+                WorkBoard(model: model, groups: groups.filter { $0.place != .notMoving }).transition(.pageEnter)
             } else {
-                WorkList(model: model, groups: groups)
+                WorkList(model: model, groups: groups).transition(.pageEnter)
             }
         }
+        .motion(Motion.page, value: "\(shell.layout)|\(shell.grouping)|\(shell.spaceKey ?? "")")
     }
 
     private var groups: [WorkGroup] { model.workGroups }
@@ -111,7 +112,9 @@ private struct GroupMenu: View {
 
     var body: some View {
         @Bindable var shell = model.shell
-        Menu {
+        BarMenu(title: shell.space?.name ?? "All repos",
+                symbol: shell.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease",
+                help: "Group by status, plan, shared items or finished; pick a repo") {
             Picker("Group", selection: $shell.grouping) {
                 ForEach(Shell.Grouping.allCases) { grouping in
                     Text(grouping.title).tag(grouping)
@@ -130,12 +133,7 @@ private struct GroupMenu: View {
                 Divider()
                 Button("Clear Filters") { shell.clearFilters() }
             }
-        } label: {
-            Label(shell.space?.name ?? "All repos", systemImage: shell.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
-                .labelStyle(.titleAndIcon)
         }
-        .menuIndicator(.hidden)
-        .help("Group by status, plan, shared items or finished; pick a repo")
     }
 }
 
@@ -175,91 +173,157 @@ private struct SharedFilters: View {
     }
 }
 
-/// The list: one line per item in groups that fold. A click opens the item beside it; a double-click or Return opens
-/// it in its own window instead. Up and down move through it.
+/// The list: one line per item in groups whose heads stay at the top while their group scrolls, and fold with a
+/// click. A click opens the item beside the list; a double-click opens it in its own window instead. Up and down move
+/// the open item, Return opens it in its own window, Esc closes the panel.
 private struct WorkList: View {
     let model: TodayModel
     let groups: [WorkGroup]
+    @FocusState private var focused: Bool
+
+    private var shown: [WorkGroup] { groups.filter { !$0.items.isEmpty || $0.lane != nil } }
 
     var body: some View {
-        List(selection: Binding(get: { model.selection }, set: { model.select($0) })) {
-            ForEach(groups.filter { !$0.items.isEmpty || $0.lane != nil }) { group in
-                // The heading is a line of its own, not a section header: the list draws a rule under headers.
-                GroupHead(group: group, isOpen: expanded(group))
-                    .frame(height: 36)
-                    .listRowSeparator(.hidden)
-                    .selectionDisabled()
-                    .dropDestination(for: String.self) { ids, _ in _ = drop(ids, on: group, before: nil) }
-                ForEach(expanded(group).wrappedValue ? group.items : []) { item in
-                    WorkRow(model: model, item: item)
-                        .tag(item.selection)
-                        .listRowSeparator(.hidden)
-                        .draggable(item.id)
-                        .dropDestination(for: String.self) { ids, _ in _ = drop(ids, on: group, before: item.id) }
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                    ForEach(shown) { group in
+                        Section {
+                            if isOpen(group) {
+                                ForEach(group.items) { item in
+                                    WorkLine(model: model, item: item, group: group).id(item.selection)
+                                }
+                                if group.items.isEmpty {
+                                    Text(model.shell.hasFilters ? "No matching items" : "Nothing planned. Drag an item here.")
+                                        .foregroundStyle(Ink.tertiary)
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 38)
+                                        .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: nil) }
+                                }
+                            }
+                        } header: {
+                            head(group)
+                        }
+                        Color.clear.frame(height: 10)
+                    }
                 }
-                if group.items.isEmpty {
-                    Text(model.shell.hasFilters ? "No matching items" : "Nothing planned. Drag an item here.")
-                        .foregroundStyle(.tertiary)
-                        .listRowSeparator(.hidden)
-                        .selectionDisabled()
-                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 60)
+                .frame(maxWidth: 1080)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 12)
             }
-        }
-        .listStyle(.inset)
-        .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 38)
-        .contextMenu(forSelectionType: TodayModel.Selection.self) { picked in
-            if let item = picked.first.flatMap(model.item) { ItemMenu(model: model, item: item) }
-        } primaryAction: { picked in
-            guard let selection = picked.first else { return }
-            model.select(nil)
-            model.openWindow(selection)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
+            .onKeyPress(.downArrow) { move(1, reader) }
+            .onKeyPress(.upArrow) { move(-1, reader) }
+            .onKeyPress(.return) {
+                guard let selection = model.selection else { return .ignored }
+                model.openWindow(selection)
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                guard model.selection != nil else { return .ignored }
+                model.select(nil)
+                return .handled
+            }
+            .onAppear { focused = true }
         }
     }
 
-    private func expanded(_ group: WorkGroup) -> Binding<Bool> {
-        let shell = model.shell
-        return Binding(
-            get: { group.place.map { !shell.folded.contains($0) } ?? true },
-            set: { open in
-                guard let place = group.place else { return }
-                withAnimation(Motion.fold) { if open { shell.folded.remove(place) } else { shell.folded.insert(place) } }
+    private func head(_ group: WorkGroup) -> some View {
+        Group {
+            if group.place != nil {
+                FoldHead(title: group.title, count: group.items.count, isOpen: isOpen(group)) {
+                    guard let place = group.place else { return }
+                    withMotion(Motion.fold) {
+                        if model.shell.folded.contains(place) { model.shell.folded.remove(place) } else { model.shell.folded.insert(place) }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text(group.title).foregroundStyle(Ink.secondary)
+                    Text("\(group.items.count)").fontWeight(.regular).foregroundStyle(Ink.tertiary).monospacedDigit()
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 13, weight: .medium))
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .accessibilityAddTraits(.isHeader)
             }
-        )
+        }
+        .background(Ink.window)
+        .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: nil) }
     }
 
-    /// A drop on a plan lane plans the item there, before the row it fell on.
-    private func drop(_ ids: [String], on group: WorkGroup, before target: String?) -> Bool {
-        guard let lane = group.lane, let id = ids.first, id != target, let item = model.boardItems.first(where: { $0.id == id }) else { return false }
-        Task { await model.move(item, to: lane, before: target) }
-        return true
+    private func isOpen(_ group: WorkGroup) -> Bool {
+        group.place.map { !model.shell.folded.contains($0) } ?? true
+    }
+
+    /// Moves the open item up or down the visible lines; with none open, opens the first.
+    private func move(_ step: Int, _ reader: ScrollViewProxy) -> KeyPress.Result {
+        let lines = shown.filter(isOpen).flatMap(\.items).map(\.selection)
+        guard !lines.isEmpty else { return .ignored }
+        let index = model.selection.flatMap(lines.firstIndex) ?? (step > 0 ? -1 : lines.count)
+        let next = lines[min(max(index + step, 0), lines.count - 1)]
+        model.select(next)
+        reader.scrollTo(next)
+        return .handled
     }
 }
 
-/// A group's title and count; a status group folds with a click on it.
-private struct GroupHead: View {
+/// A list line that opens its item, takes drags, and on the plan takes drops before it.
+private struct WorkLine: View {
+    let model: TodayModel
+    let item: BoardItem
     let group: WorkGroup
-    @Binding var isOpen: Bool
 
     var body: some View {
-        Button { isOpen.toggle() } label: {
-            HStack(spacing: 8) {
-                if group.place != nil {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .rotationEffect(.degrees(isOpen ? 90 : 0))
-                        .foregroundStyle(.tertiary)
-                }
-                Text(group.title).foregroundStyle(.secondary)
-                Text("\(group.items.count)").foregroundStyle(.tertiary).monospacedDigit()
-            }
-            .font(.system(size: 13, weight: .medium))
-            .contentShape(Rectangle())
+        Button(action: open) {
+            WorkRow(model: model, item: item)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(group.place == nil)
-        .accessibilityLabel("\(group.title), \(group.items.count)")
-        .accessibilityValue(isOpen ? "open" : "folded")
+        .buttonStyle(.row(selected: model.selection == item.selection))
+        .contextMenu { ItemMenu(model: model, item: item) }
+        .draggable(item.id) { DragCard(title: item.short) }
+        .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: item.id) }
+    }
+
+    private func open() {
+        if NSApp.currentEvent?.clickCount == 2 {
+            model.select(nil)
+            model.openWindow(item.selection)
+        } else {
+            model.select(model.selection == item.selection ? nil : item.selection)
+        }
+    }
+}
+
+/// What travels under the pointer while an item is dragged: its name on a raised card.
+private struct DragCard: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(TextStyle.body)
+            .foregroundStyle(Ink.label)
+            .lineLimit(2)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(width: 240, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.18), radius: 10, y: 5))
+    }
+}
+
+extension TodayModel {
+    /// A drop on a plan lane plans the item there, before the line it fell on. Other groups take no drops.
+    func drop(_ ids: [String], on group: WorkGroup, before target: String?) -> Bool {
+        guard let lane = group.lane, let id = ids.first, id != target, let item = boardItems.first(where: { $0.id == id }) else { return false }
+        Task { await move(item, to: lane, before: target) }
+        return true
     }
 }
 
@@ -381,8 +445,9 @@ private struct Pie: Shape {
     }
 }
 
-/// The same groups as columns of cards; Not moving stays on the list. A column shows six and folds the rest. On
-/// the plan, a card dropped on a column or before another card is planned there.
+/// The same groups as columns of cards; Not moving stays on the list. A column shows six and unfolds the rest in
+/// place. On the plan, a card dropped on a column or before another card is planned there, and the column under the
+/// pointer lights up.
 private struct WorkBoard: View {
     let model: TodayModel
     let groups: [WorkGroup]
@@ -394,19 +459,22 @@ private struct WorkBoard: View {
 
     var body: some View {
         let shown = groups.filter { !$0.items.isEmpty || $0.lane != nil }
-        let room = (width - 40 - Self.gap * CGFloat(max(shown.count - 1, 0))) / CGFloat(max(shown.count, 1))
+        let room = (width - 44 - Self.gap * CGFloat(max(shown.count - 1, 0))) / CGFloat(max(shown.count, 1))
         let column = max(Self.minimum, room)
         ScrollView(room < Self.minimum ? [.horizontal, .vertical] : .vertical) {
             // A row of stacks, not a lazy grid: a lazy grid gives each cell the height it guessed, which cut titles
             // that had room for another line.
             HStack(alignment: .top, spacing: Self.gap) {
                 ForEach(shown) { group in
-                    BoardColumn(model: model, group: group, isOpen: opened.contains(group.id)) { opened.insert(group.id) }
-                        .frame(width: column)
+                    BoardColumn(model: model, group: group, isOpen: opened.contains(group.id)) {
+                        withMotion(Motion.fold) { _ = opened.insert(group.id) }
+                    }
+                    .frame(width: column)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 22)
+            .padding(.top, 4)
+            .padding(.bottom, 40)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
@@ -425,43 +493,40 @@ private struct BoardColumn: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 if let place = group.place { StatusMark(place: place) }
-                Text(group.title).fontWeight(.medium).foregroundStyle(.secondary)
-                Text("\(group.items.count)").foregroundStyle(.tertiary).monospacedDigit()
+                Text(group.title).fontWeight(.medium).foregroundStyle(Ink.secondary)
+                Text("\(group.items.count)").foregroundStyle(Ink.tertiary).monospacedDigit()
             }
             .frame(height: 34)
             .padding(.horizontal, 4)
             .accessibilityAddTraits(.isHeader)
             ForEach(isOpen ? group.items : Array(group.items.prefix(Self.shown))) { item in
                 WorkCard(model: model, item: item)
-                    .dropDestination(for: String.self) { ids, _ in _ = drop(ids, before: item.id) }
+                    .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: item.id) }
+                    .transition(.opacity)
             }
             if !isOpen && group.items.count > Self.shown {
                 Button("Show \(group.items.count - Self.shown) more", action: open)
-                    .buttonStyle(.borderless)
-                    .padding(.horizontal, 8)
+                    .buttonStyle(.quietLink)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 4)
             }
             if group.items.isEmpty {
                 Text(model.shell.hasFilters ? "No matching items" : "Drag an item here to plan it")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Ink.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 60)
             }
         }
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(isTargeted ? Ink.accentFill : .clear))
-        .dropDestination(for: String.self) { ids, _ in drop(ids, before: nil) } isTargeted: { isTargeted = group.lane != nil && $0 }
+        .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(isTargeted ? Ink.hover : .clear))
+        .motion(Motion.hover, value: isTargeted)
+        .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: nil) } isTargeted: { isTargeted = group.lane != nil && $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(group.title), \(group.items.count)")
     }
-
-    private func drop(_ ids: [String], before target: String?) -> Bool {
-        guard let lane = group.lane, let id = ids.first, id != target, let item = model.boardItems.first(where: { $0.id == id }) else { return false }
-        Task { await model.move(item, to: lane, before: target) }
-        return true
-    }
 }
 
-/// A card: the short name on two lines, then what it waits for or its PR, and how long it has been where it is.
+/// A card: the short name on two lines, then what it waits for or its PR, and how long it has been where it is. The
+/// same parts in the same places on every card.
 private struct WorkCard: View {
     let model: TodayModel
     let item: BoardItem
@@ -470,6 +535,7 @@ private struct WorkCard: View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(item.short)
+                    .foregroundStyle(Ink.label)
                     .lineLimit(2, reservesSpace: true)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -477,17 +543,17 @@ private struct WorkCard: View {
                     if item.ask != nil || item.pr != nil {
                         ItemFact(item: item)
                     } else {
-                        Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "").foregroundStyle(.secondary).lineLimit(1)
+                        Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "").foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Text(item.since.map(age) ?? "").foregroundStyle(.secondary).monospacedDigit()
+                    Text(item.since.map(age) ?? "").foregroundStyle(Ink.tertiary).monospacedDigit()
                 }
                 .font(.system(size: 12))
             }
         }
-        .buttonStyle(CardPress(isSelected: model.selection == item.selection))
+        .buttonStyle(.card(selected: model.selection == item.selection))
         .help(item.title)
-        .draggable(item.id) { Text(item.short).padding(8).frame(width: 220, alignment: .leading).background(.background, in: .rect(cornerRadius: 9)) }
+        .draggable(item.id) { DragCard(title: item.short) }
         .contextMenu { ItemMenu(model: model, item: item) }
     }
 
@@ -503,28 +569,7 @@ private struct WorkCard: View {
     }
 }
 
-/// A card's surface: it sinks a little while pressed, lifts on hover, and is ringed while its item is open.
-private struct CardPress: ButtonStyle {
-    let isSelected: Bool
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        configuration.label
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(shape.fill(Ink.card).shadow(color: .black.opacity(isHovered ? 0.13 : 0), radius: isHovered ? 5 : 0, y: isHovered ? 3 : 0))
-            .overlay(shape.strokeBorder(isSelected ? Ink.accent : Ink.line, lineWidth: isSelected ? 1.5 : 1))
-            .contentShape(shape)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
-            .animation(Motion.press, value: configuration.isPressed)
-            .animation(Motion.hover, value: isHovered)
-            .onHover { isHovered = $0 }
-    }
-}
-
-/// What Work says when a group has nothing in it.
+/// What Work says when there is nothing to show: what goes here, and the one thing to do.
 private struct WorkEmpty: View {
     let model: TodayModel
 
@@ -533,34 +578,40 @@ private struct WorkEmpty: View {
         case .shared:
             switch model.hub {
             case .notLinked:
-                ContentUnavailableView("No hub linked", systemImage: "person.2", description: Text(
-                    "A hub holds the items you share with your team. To link this Mac, run “loom link join” with your hub’s address in Terminal."
-                ))
+                EmptyState(symbol: "person.2", title: "No hub linked",
+                           detail: "A hub holds the items you share with your team. To link this Mac, run “loom link join” with your hub’s address in Terminal.")
             case .failing(let why):
-                ContentUnavailableView {
-                    Label("Can’t reach the hub", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(why)
-                } actions: {
-                    ActionButton("Try Again") {
-                        await model.loadTeammates()
-                        await model.reloadShared()
-                    }
+                ErrorState(title: "Can’t reach the hub", reason: why) {
+                    await model.loadTeammates()
+                    await model.reloadShared()
                 }
             case .checking, .connected:
-                ContentUnavailableView("Nothing shared yet", systemImage: "person.2", description: Text(
-                    model.shell.showsArchived ? "Nothing is archived." : "Items the team plans together show here. Press + to add the first."
-                ))
+                EmptyState(symbol: "person.2", title: model.shell.showsArchived ? "Nothing archived" : "Nothing shared yet",
+                           detail: model.shell.showsArchived ? nil : "Items the team plans together show here.") {
+                    if !model.shell.showsArchived {
+                        Button("New Shared Item") { model.create = true }.buttonStyle(.secondary)
+                    }
+                }
             }
         case .finished:
-            ContentUnavailableView("Nothing finished yet", systemImage: "checkmark.circle")
+            EmptyState(symbol: "checkmark.circle", title: "Nothing finished yet",
+                       detail: "Items show here once their release reaches prod.")
         default:
             if model.snapshot == nil, model.error == nil {
                 LoadingMark()
+            } else if let error = model.error, model.snapshot == nil {
+                ErrorState(title: "Can’t read the work", reason: error) { await model.refresh() }
+            } else if model.shell.hasFilters || model.shell.space != nil {
+                EmptyState(symbol: "line.3.horizontal.decrease", title: "Nothing matches",
+                           detail: "No open item in \(model.shell.space?.name ?? "this repo") matches the filters.") {
+                    Button("Show All Repos") {
+                        model.shell.clearFilters()
+                        model.shell.spaceKey = nil
+                    }
+                    .buttonStyle(.secondary)
+                }
             } else {
-                ContentUnavailableView("No work open", systemImage: "list.bullet", description: Text(
-                    model.shell.hasFilters || model.shell.space != nil ? "Nothing matches the repo and filters picked." : "Items your agents work on show here."
-                ))
+                EmptyState(symbol: "text.alignleft", title: "No work open", detail: "Items your agents work on show here.")
             }
         }
     }
