@@ -32,7 +32,7 @@ struct ReleasesStatus: View {
                     }
                 }
                 SectionLabel("Services", top: leases.isEmpty ? 0 : 24)
-                if services.isEmpty { EmptyLine("No services are set up for releases.").padding(.horizontal, 10) }
+                if services.isEmpty { EmptyState.line("No services are set up for releases.").padding(.horizontal, 10) }
                 ForEach(services, id: \.["key"]) { service in self.service(service) }
                 let releases = view["releases"].array.filter { within($0["recorded_at"], days: days) }
                 if !releases.isEmpty {

@@ -38,7 +38,7 @@ struct ReviewFindings: View {
                 let evals = review["evals"].array
                 SectionLabel("Reviewers checked against known mistakes")
                 if evals.isEmpty {
-                    EmptyLine("No reviewer has been checked against known mistakes yet.").padding(.horizontal, 10)
+                    EmptyState.line("No reviewer has been checked against known mistakes yet.").padding(.horizontal, 10)
                 }
                 let reviewers = Dictionary(grouping: evals) { $0["reviewer"].string ?? "Reviewer" }
                 ForEach(reviewers.keys.sorted(), id: \.self) { reviewer in

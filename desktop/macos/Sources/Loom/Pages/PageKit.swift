@@ -261,16 +261,6 @@ struct PageBody<Content: View>: View {
     }
 }
 
-/// Says a list is empty in plain words, instead of guessing.
-struct EmptyLine: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View {
-        Text(text).font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.vertical, 2).fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-
 /// "3 minutes ago" from a loom timestamp, or nothing.
 struct Ago: View {
     let value: JSON
