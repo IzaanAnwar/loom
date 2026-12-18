@@ -78,6 +78,7 @@ struct RoomPage: View {
         case .person, .teammateSession: RoomConversation(model: model, target: target, title: name(of: target), work: nil)
         case .session(let id): RoomSessionChat(model: model, id: id, name: name(of: target))
         case .secrets: RoomSecrets(model: model, waiting: waiting)
+        case .sessions: RoomSessions(sessions: list.sessions, work: list.work) { pick(.session($0)) }
         }
     }
 
@@ -92,6 +93,7 @@ struct RoomPage: View {
         case .session(let id): list.session(id)?["handle"].string ?? "Session"
         case .teammateSession(let address): address
         case .secrets: "Secrets for you"
+        case .sessions: "Sessions"
         }
     }
 }
@@ -105,6 +107,8 @@ enum RoomTarget: Hashable {
     case session(String)
     case teammateSession(String)
     case secrets
+    /// Every session of this Mac, quiet ones too.
+    case sessions
 }
 
 extension TodayModel {
@@ -174,7 +178,7 @@ struct RoomDirectory {
 
     var order: [RoomTarget] {
         [.catchUp] + (secrets > 0 ? [.secrets] : []) + asks.map { .question($0.id) } + shared.map { .channel($0["id"].text) }
-            + sessions.map { .session($0["session_id"].text) } + people.map { .person($0) }
+            + (sessions.isEmpty ? [] : [.sessions]) + people.map { .person($0) }
             + teammateSessions.map { .teammateSession($0["address"].text) } + threads.map { .channel($0["id"].text) }
     }
 }
@@ -186,7 +190,6 @@ private struct RoomList: View {
     let target: RoomTarget
     let pick: (RoomTarget) -> Void
     @State private var allThreads = false
-    @State private var quietOpen = false
 
     var body: some View {
         ScrollViewReader { reader in
@@ -238,10 +241,12 @@ private struct RoomList: View {
                         .padding(.vertical, 6)
                     }
                 }
-                let awake = list.sessions.filter { $0["status"].string != "quiet" }
-                if !awake.isEmpty {
-                    label("Sessions")
-                    ForEach(awake, id: \.["session_id"]) { member in sessionRow(member) }
+                if !list.sessions.isEmpty {
+                    label("This Mac")
+                    RoomRow(title: "Sessions", detail: sessionCounts, isOn: target == .sessions || isSession(target)) {
+                        Image(systemName: "terminal").foregroundStyle(Ink.secondary)
+                    } action: { pick(.sessions) }
+                    .id(RoomTarget.sessions)
                 }
                 if !list.people.isEmpty {
                     label("People")
@@ -266,12 +271,6 @@ private struct RoomList: View {
                         .id(RoomTarget.teammateSession(address))
                     }
                 }
-                let quiet = list.sessions.filter { $0["status"].string == "quiet" }
-                if !quiet.isEmpty {
-                    fold("Quiet sessions", count: quiet.count, isOpen: $quietOpen) {
-                        ForEach(quiet, id: \.["session_id"]) { member in sessionRow(member) }
-                    }
-                }
             }
             .padding(.horizontal, 10)
             .padding(.top, 8)
@@ -285,27 +284,18 @@ private struct RoomList: View {
         }
     }
 
-    private func sessionRow(_ member: JSON) -> some View {
-        let id = member["session_id"].text
-        return RoomRow(title: member["handle"].text, detail: list.work(member) ?? state(member["status"].string),
-                       count: member["unread"].int ?? 0, isOn: target == .session(id)) {
-            SessionMark(status: member["status"].string)
-        } action: { pick(.session(id)) }
-        .id(RoomTarget.session(id))
+    /// "1 working, 4 idle, 9 quiet": only the states some session is in.
+    private var sessionCounts: String {
+        let states = list.sessions.map { $0["status"].string ?? "quiet" }
+        let working = states.filter { ["busy", "working", "running"].contains($0) }.count
+        let idle = states.filter { $0 == "idle" }.count
+        let parts = [(working, "working"), (idle, "idle"), (states.count - working - idle, "quiet")].filter { $0.0 > 0 }
+        return parts.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
     }
 
-    /// A group that folds: its head, then its rows revealed from the top.
-    private func fold<Rows: View>(_ title: String, count: Int, isOpen: Binding<Bool>, @ViewBuilder rows: () -> Rows) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            FoldHead(title: title, count: count, isOpen: isOpen.wrappedValue) {
-                withMotion(Motion.fold) { isOpen.wrappedValue.toggle() }
-            }
-            .padding(.top, 14)
-            VStack(alignment: .leading, spacing: 1) {
-                if isOpen.wrappedValue { rows().transition(.opacity) }
-            }
-            .clipped()
-        }
+    private func isSession(_ target: RoomTarget) -> Bool {
+        if case .session = target { return true }
+        return false
     }
 
     private func label(_ text: String) -> some View {
@@ -317,14 +307,6 @@ private struct RoomList: View {
         case "all": "person.2"
         case "owner": "tray"
         default: "folder"
-        }
-    }
-
-    private func state(_ status: String?) -> String {
-        switch status {
-        case "busy", "working", "running": "Working"
-        case "idle": "Idle"
-        default: "Quiet"
         }
     }
 }

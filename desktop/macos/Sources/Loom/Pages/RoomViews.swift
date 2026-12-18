@@ -149,7 +149,7 @@ struct RoomSessionChat: View {
         PageBody(data: data, title: name) { view in
             MessageList(messages: view["messages"].array) {
                 if let work = view["lane"]["now"]["work"]["id"].string {
-                    SessionNow(status: view["lane"]["status"].string, name: name, work: work, title: view["lane"]["now"]["work"]["title"].string)
+                    SessionNow(model: model, status: view["lane"]["status"].string, name: name, work: work, title: view["lane"]["now"]["work"]["title"].string)
                         .padding(.bottom, 8)
                 }
             } row: { message, continues in
@@ -166,8 +166,9 @@ struct RoomSessionChat: View {
     }
 }
 
-/// What a session is on now, over its messages.
+/// What a session is on now, over its messages: the item's short name, and its full title under it.
 private struct SessionNow: View {
+    let model: TodayModel
     let status: String?
     let name: String
     let work: String
@@ -175,12 +176,20 @@ private struct SessionNow: View {
     @Environment(\.openItem) private var openItem
 
     var body: some View {
+        let item = model.agents.first { $0.id == work }
+        let short = item?.short ?? title ?? work
         Button { openItem(work) } label: {
-            HStack(spacing: 10) {
-                SessionMark(status: status).frame(width: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title ?? work).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label).lineLimit(2)
-                    Text("\(name) is on \(work)").font(.system(size: 11.5)).foregroundStyle(Ink.tertiary)
+            HStack(alignment: .top, spacing: 10) {
+                SessionMark(status: status).frame(width: 18).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(short).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
+                        Text(work).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Ink.tertiary)
+                    }
+                    let full = item?.title ?? title
+                    if let full, full != short {
+                        Text(full).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 8)
                 Text("Open").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.accent)
@@ -190,8 +199,53 @@ private struct SessionNow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.row())
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line).allowsHitTesting(false))
         .help("Open \(work)")
+        .accessibilityLabel("\(name) is on \(short)")
+    }
+}
+
+/// Every session of this Mac, working first, then idle, then quiet: the sidebar lists only those at work, this
+/// lists them all, each opening its chat.
+struct RoomSessions: View {
+    let sessions: [JSON]
+    let work: (JSON) -> String?
+    let open: (String) -> Void
+
+    private static let groups = [("Working", ["busy", "working", "running"]), ("Idle", ["idle"]), ("Quiet", ["quiet"])]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                PageHeadline(title: "\(plural(sessions.count, "session")) on this Mac",
+                             lead: "Open one to read what it said and to message it.")
+                ForEach(Self.groups, id: \.0) { group in
+                    let members = sessions.filter { group.1.contains($0["status"].string ?? "quiet") }
+                    if !members.isEmpty {
+                        SectionLabel(group.0, top: group.0 == "Working" ? 0 : 24)
+                        ForEach(members, id: \.["session_id"]) { member in
+                            Button { open(member["session_id"].text) } label: {
+                                HStack(spacing: 12) {
+                                    SessionMark(status: member["status"].string).frame(width: 18)
+                                    Text(member["handle"].text).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                                    Text(work(member) ?? "No item").foregroundStyle(Ink.secondary).fadesOut()
+                                    if let unread = member["unread"].int, unread > 0 {
+                                        Text("\(unread) unread").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.label).fixedSize()
+                                    }
+                                    Ago(value: member["last_seen_at"])
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 38)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.row())
+                            .accessibilityLabel("Session \(member["handle"].text), \(work(member) ?? "no item")")
+                        }
+                    }
+                }
+            }
+            .pageColumn()
+        }
     }
 }
 

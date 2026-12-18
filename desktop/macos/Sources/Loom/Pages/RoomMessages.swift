@@ -173,7 +173,8 @@ struct RoomConversation: View {
     }
 }
 
-/// The item an item thread is about, over its first message.
+/// The item an item thread is about, over its first message: its short name, and the full title under it when it says
+/// more, as the item panel shows it.
 private struct ThreadSubject: View {
     let model: TodayModel
     let work: String
@@ -182,11 +183,16 @@ private struct ThreadSubject: View {
     var body: some View {
         let item = model.agents.first { $0.id == work }
         Button { openItem(work) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "number").foregroundStyle(Ink.tertiary).frame(width: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item?.title ?? work).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label).lineLimit(2)
-                    Text(work).font(.system(size: 11.5)).foregroundStyle(Ink.tertiary)
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(item?.short ?? work).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
+                        Text(work).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Ink.tertiary)
+                    }
+                    if let item, item.title != item.short {
+                        Text(item.title).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 8)
                 Text("Open").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.accent)
@@ -196,7 +202,7 @@ private struct ThreadSubject: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.row())
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line).allowsHitTesting(false))
         .help("Open \(work)")
     }
 }
@@ -406,7 +412,7 @@ struct RoomBubble: View {
                         time
                     }
                 }
-                MarkdownText(post["text"].text)
+                MarkdownText(post["text"].text.pathsAsCode)
                     .font(TextStyle.body)
                     .foregroundStyle(Ink.label)
                     .lineSpacing(3)
@@ -426,7 +432,7 @@ struct RoomBubble: View {
             HStack(alignment: .center, spacing: 6) {
                 Spacer(minLength: 96)
                 tools
-                MarkdownText(post["text"].text)
+                MarkdownText(post["text"].text.pathsAsCode)
                     .font(TextStyle.body)
                     .foregroundStyle(Ink.label)
                     .lineSpacing(3)
@@ -703,4 +709,29 @@ private struct RoomThread: View {
         let read = receipts.filter { !$0["seen_at"].isNull }.count
         return "Delivered to \(receipts.count), read by \(read)"
     }
+}
+
+extension String {
+    /// File paths ("/Users/…/report.md", "~/Work/…") drawn as code, breaking only after a "/": a hyphen inside one
+    /// never splits it. Text already in backticks stays as written.
+    var pathsAsCode: String {
+        guard contains("/") else { return self }
+        return components(separatedBy: "`").enumerated().map { index, part in
+            guard index.isMultiple(of: 2) else { return part }
+            var out = part
+            let found = Self.path.matches(in: part, range: NSRange(part.startIndex..., in: part))
+            for match in found.reversed() {
+                guard let range = Range(match.range, in: out) else { continue }
+                var path = String(out[range])
+                var end = ""
+                while let last = path.last, ".,".contains(last) { end = String(last) + end; path.removeLast() }
+                let code = path.replacingOccurrences(of: "-", with: "\u{2011}").replacingOccurrences(of: "/", with: "/\u{200B}")
+                out.replaceSubrange(range, with: "`" + code + "`" + end)
+            }
+            return out
+        }
+        .joined(separator: "`")
+    }
+
+    private static let path = try! NSRegularExpression(pattern: #"(?<![\w`/:.])~?/(?:[\w.@-]+/)+[\w.@-]+"#)
 }
