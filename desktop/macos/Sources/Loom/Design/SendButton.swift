@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A round accent send button. Faded and inert until there is something to send; while sending it turns a spinner in
+/// A round accent send button. Grey and inert until there is something to send; while sending it turns a spinner in
 /// place of the arrow and takes no press.
 struct SendButton: View {
     let help: String
@@ -17,13 +17,12 @@ struct SendButton: View {
                 } else {
                     Image(systemName: "arrow.up")
                         .font(.system(size: (size * 0.46).rounded(), weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(isEnabled ? AnyShapeStyle(.white) : AnyShapeStyle(Ink.tertiary))
                         .transition(.opacity)
                 }
             }
             .frame(width: size, height: size)
-            .background(Circle().fill(Ink.accent))
-            .opacity(isEnabled || isSending ? 1 : 0.3)
+            .background(Circle().fill(isEnabled || isSending ? AnyShapeStyle(Ink.accent) : AnyShapeStyle(Ink.selected)))
             .contentShape(Circle())
         }
         .buttonStyle(.plain(scale: 0.94))

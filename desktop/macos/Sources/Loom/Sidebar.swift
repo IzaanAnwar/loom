@@ -7,7 +7,6 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SidebarHead(model: model)
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(Destination.places) { place in PlaceRow(model: model, place: place) }
@@ -27,6 +26,9 @@ struct SidebarView: View {
                 .motion(Motion.fold, value: model.liveSessions.map(\.id))
             }
             .scrollIndicators(.never)
+            // An inset, not a row above: a scroll view reaches up under the title bar and would take the header's clicks.
+            .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 52) }
+            .overlay(alignment: .top) { SidebarHead(model: model) }
             SidebarFoot(model: model)
         }
         .background(Ink.side)
