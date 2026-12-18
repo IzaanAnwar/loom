@@ -90,10 +90,26 @@ pub struct Unreachable {
     pub since: Ts,
     /// The cause in words.
     pub why: String,
-    /// What to do, with the exact command; "nothing" when loom resumes it on its own.
+    /// What to do, in words, with the exact command when a person must act.
     pub fix: String,
+    /// Who clears it: loom on its own, or the owner. Only the owner's fixes are told to the owner.
+    #[serde(default)]
+    pub fixed_by: FixedBy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<Ts>,
+}
+
+/// Who clears an unreachable session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixedBy {
+    /// loom resumes it for certain: a usage limit resets at a known time, and its wake module takes the resume
+    /// prompt then.
+    Loom,
+    /// A person must act, or may have to: type in its terminal, update the plugin, restart it, or find out why
+    /// loom's retries after an API error keep failing (only a person can check the account).
+    #[default]
+    Owner,
 }
 
 /// The command that reopens the session in the runtime its recorded process is (Claude Code when none was).
@@ -216,14 +232,17 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
         let name = msg::handle(r, &Member::main(&s.id))?;
         let beat = last_beat(r, &s.id)?;
         let module = beat.is_some_and(|t| ctx.now.secs_since(t) < after);
-        let row = |cause: &str, since: Ts, why: String, fix: String, resets_at: Option<Ts>| Unreachable {
-            session_id: s.id.clone(),
-            name: name.clone(),
-            cause: cause.into(),
-            since,
-            why,
-            fix,
-            resets_at,
+        let row = |cause: &str, since: Ts, why: String, (fixed_by, fix): (FixedBy, String), resets_at: Option<Ts>| {
+            Unreachable {
+                session_id: s.id.clone(),
+                name: name.clone(),
+                cause: cause.into(),
+                since,
+                why,
+                fix,
+                fixed_by,
+                resets_at,
+            }
         };
         if let Some((err, kind)) = stalled(r, &s)? {
             let message = err.data.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string();
@@ -239,15 +258,23 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                 format!("its last turn ended on an API error ({message})")
             };
             let fix = match (module, kind.as_str()) {
-                (true, "usage_limit") => "nothing: loom sends it a resume prompt once the limit resets".to_string(),
-                (true, _) => "nothing: loom sends it resume prompts with backoff; if they keep failing, check the \
-                              account (`/status` in it), then type `continue` there"
-                    .to_string(),
-                (false, _) => format!(
-                    "type `continue` in its terminal{}; its wake module isn't running, so loom can't resume it \
-                     (`loom plugin update`, then `/exit` and `{}`)",
-                    if kind == "usage_limit" { " once the limit resets" } else { "" },
-                    resume_command(r, &s)?
+                (true, "usage_limit") => {
+                    (FixedBy::Loom, "nothing: loom sends it a resume prompt once the limit resets".to_string())
+                }
+                (true, _) => (
+                    FixedBy::Owner,
+                    "loom sends it resume prompts with backoff; if they keep failing, check the account (`/status` \
+                     in it), then type `continue` there"
+                        .to_string(),
+                ),
+                (false, _) => (
+                    FixedBy::Owner,
+                    format!(
+                        "type `continue` in its terminal{}; its wake module isn't running, so loom can't resume it \
+                         (`loom plugin update`, then `/exit` and `{}`)",
+                        if kind == "usage_limit" { " once the limit resets" } else { "" },
+                        resume_command(r, &s)?
+                    ),
                 ),
             };
             out.push(row(&kind, err.ts, why, fix, resets));
@@ -258,7 +285,10 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                 "no_wake_module",
                 s.started_at,
                 "it runs a loom plugin without the wake module (an old plugin), so nothing can wake it".into(),
-                format!("`loom plugin update`, then restart it: `/exit` and `{}`", resume_command(r, &s)?),
+                (
+                    FixedBy::Owner,
+                    format!("`loom plugin update`, then restart it: `/exit` and `{}`", resume_command(r, &s)?),
+                ),
                 None,
             )),
             Some(t) if !module && quiet >= after => out.push(row(
@@ -268,14 +298,17 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                     "no sign of it since {}: the laptop slept or its terminal closed",
                     super::cards::ago(ctx.now, t)
                 ),
-                format!("open its terminal; if it closed, `{}`", resume_command(r, &s)?),
+                (FixedBy::Owner, format!("open its terminal; if it closed, `{}`", resume_command(r, &s)?)),
                 None,
             )),
             Some(t) if !module => out.push(row(
                 "wake_module_stopped",
                 t,
                 format!("its hooks run, but its wake module stopped {}", super::cards::ago(ctx.now, t)),
-                format!("run `/reload-plugins` in it, or restart it: `/exit` and `{}`", resume_command(r, &s)?),
+                (
+                    FixedBy::Owner,
+                    format!("run `/reload-plugins` in it, or restart it: `/exit` and `{}`", resume_command(r, &s)?),
+                ),
                 None,
             )),
             _ => {}
@@ -342,8 +375,9 @@ pub struct Swept {
     pub reported: Vec<String>,
 }
 
-/// `loom serve`'s minute pass: chase unanswered requests, then tell the supervisor and the owner once about each
-/// session that became unreachable (one message to the owner, which reaches the supervisor too). Nothing is told
+/// `loom serve`'s minute pass: chase unanswered requests, then record each session that became unreachable, and tell
+/// the supervisor and the owner once about each one the owner must fix (one message to the owner, which reaches the
+/// supervisor too). Nothing is told
 /// while no session's wake module is beating: the machine is waking from sleep, or nobody could act on it.
 pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
     let chased = super::room::chase(tx, ctx)?;
@@ -368,18 +402,26 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
         if episode(&*tx, &u.session_id)?.is_some() {
             continue;
         }
-        tx.set_meta(&format!("{EPISODE}{}", u.session_id), &u.since.to_string())?;
+        // The owner hears only what the owner must fix. What loom resumes on its own is recorded once and opens no
+        // episode, so when the owner must act after all (its wake module stopped too), the owner is still told.
         let key = format!("unreachable:{}:{}", u.session_id, u.since);
+        let key = match u.fixed_by {
+            FixedBy::Loom => format!("{key}:loom"),
+            FixedBy::Owner => {
+                tx.set_meta(&format!("{EPISODE}{}", u.session_id), &u.since.to_string())?;
+                key
+            }
+        };
         if tx.has_dedupe(&key)? {
             continue;
         }
-        // The owner hears only what the owner can fix; "nothing" (loom resumes it) stays in the record.
-        let owner_notice = if u.fix == "nothing" {
-            None
-        } else {
-            let text = format!("{} can't be reached: {}. Fix: {}", u.name, u.why, u.fix);
-            let p = msg::Post { kind: Kind::Fyi, to: Some("owner".into()), text, ..Default::default() };
-            Some(msg::post(tx, &loom, &p)?.id)
+        let owner_notice = match u.fixed_by {
+            FixedBy::Loom => None,
+            FixedBy::Owner => {
+                let text = format!("{} can't be reached: {}. Fix: {}", u.name, u.why, u.fix);
+                let p = msg::Post { kind: Kind::Fyi, to: Some("owner".into()), text, ..Default::default() };
+                Some(msg::post(tx, &loom, &p)?.id)
+            }
         };
         let data = serde_json::json!({"cause": u.cause, "since": u.since.to_string(), "owner_notice": owner_notice});
         emit(tx, &loom, loom.event(ty::SESSION_UNREACHABLE).subject(u.session_id.clone()).data(data).dedupe(key))?;

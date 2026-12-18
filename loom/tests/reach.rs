@@ -92,6 +92,53 @@ fn a_session_stopped_on_a_usage_limit_shows_the_reset_and_that_loom_resumes_it()
     assert!(causes(&mut env).is_empty());
 }
 
+/// The owner hears only what the owner must fix: a session on a usage limit, which loom resumes when the limit
+/// resets, is recorded with no notice; once its wake module stops too, so that a person must act, the owner is told,
+/// once.
+#[test]
+fn the_owner_is_told_only_when_the_owner_must_act() {
+    let mut env = Env::new("reach-who-fixes");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    poll(&mut env, "s1");
+    poll(&mut env, "s2");
+    let resets = env.now().plus(std::time::Duration::from_secs(3600));
+    env.as_(&session("s1"), |tx, ctx| ops::usage::sample(tx, ctx, "five_hour", 100.0, Some(resets), None));
+    env.as_(&session("s1"), |tx, ctx| {
+        ops::run::error(tx, ctx, &main.id, "usage_limit", "You have hit your limit", None)
+    });
+    let messages_to_owner = |env: &mut Env| {
+        let now = env.now();
+        let owner = env.db.read(|r| ops::msg::for_owner(r, now)).unwrap();
+        owner.into_iter().filter(|m| m.text.contains("can't be reached")).map(|m| m.id).collect::<Vec<_>>()
+    };
+    let recorded_notices = |env: &mut Env| {
+        let q = EventQuery { kinds: vec![ty::SESSION_UNREACHABLE.into()], ..Default::default() };
+        let records = env.db.read(|r| r.events(&q)).unwrap();
+        records.iter().map(|e| e.data["owner_notice"].as_str().map(str::to_string)).collect::<Vec<_>>()
+    };
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Loom);
+    let swept = env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    assert_eq!(
+        (swept.reported, messages_to_owner(&mut env), recorded_notices(&mut env)),
+        (vec!["s1".to_string()], vec![], vec![None])
+    );
+    assert!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported.is_empty(), "recorded once");
+
+    for _ in 0..6 {
+        env.advance(1);
+        poll(&mut env, "s2");
+    }
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Owner, "its wake module stopped");
+    let swept = env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    let owner = messages_to_owner(&mut env);
+    assert_eq!((swept.reported, owner.len()), (vec!["s1".to_string()], 1));
+    assert_eq!(recorded_notices(&mut env), vec![None, Some(owner[0].clone())]);
+    env.advance(1);
+    poll(&mut env, "s2");
+    assert!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported.is_empty(), "told once");
+}
+
 #[test]
 fn a_silent_session_shows_as_silent_and_nothing_is_told_while_no_module_beats() {
     let mut env = Env::new("reach-silent");
