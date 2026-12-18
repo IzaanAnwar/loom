@@ -191,7 +191,9 @@ private struct WorkList: View {
                         Section {
                             if isOpen(group) {
                                 ForEach(group.items) { item in
+                                    // Rows leave quickly, so the group below never slides under them while they fade.
                                     WorkLine(model: model, item: item, group: group).id(item.selection)
+                                        .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(Motion.leave)))
                                 }
                                 if group.items.isEmpty {
                                     Text(model.shell.hasFilters ? "No matching items" : "Nothing planned. Drag an item here.")
