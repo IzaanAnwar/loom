@@ -56,7 +56,7 @@ nonisolated enum MarkdownStyle {
 }
 
 private extension Font.Weight {
-    init(_ weight: NSFont.Weight) {
+    nonisolated init(_ weight: NSFont.Weight) {
         switch weight {
         case .bold: self = .bold
         case .semibold: self = .semibold
