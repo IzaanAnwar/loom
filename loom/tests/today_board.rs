@@ -5,6 +5,7 @@ use loom::contract::{AgentItemLink, AgentPart, SharedId};
 use loom::domain::input::{DecisionAsk, WorkCreate};
 use loom::domain::model::{CiState, DecisionKind, Horizon, Pr, PrAwaiting, PrDetail, PrReview, PrState, Source, Stage, WorkState};
 use loom::domain::ops::doing::{Doing, Place, State};
+use loom::domain::ops::today_board::AgentFilter;
 use loom::domain::ops::{self, today_board};
 use loom::store::Store;
 
@@ -89,7 +90,7 @@ fn rows_carry_the_pr_its_ci_and_who_is_on_it() {
     let (board, active, done) = env.db.read(|r| {
         let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
         let doing = Doing::read(r, &ctx, true)?;
-        Ok((today_board::read(r, &ctx)?, today_board::agent_board(r, &ctx, &doing, false)?, today_board::agent_board(r, &ctx, &doing, true)?))
+        Ok((today_board::read(r, &ctx)?, today_board::agent_board(r, &ctx, &doing, AgentFilter::Open)?, today_board::agent_board(r, &ctx, &doing, AgentFilter::Done)?))
     }).unwrap();
     assert!(board.owner);
     let row = board.in_progress.iter().find(|row| row.work.id == running).expect("the running item is in progress");
@@ -147,7 +148,7 @@ fn an_item_is_worked_on_only_while_a_session_is_on_it() {
         env.db.read(|r| {
             let ctx = human().resolve(r, &env.cfg, now, Source::Ui)?;
             let doing = Doing::read(r, &ctx, owner)?;
-            let row = today_board::agent_board(r, &ctx, &doing, false)?.into_iter().find(|row| row.work.id == id).unwrap();
+            let row = today_board::agent_board(r, &ctx, &doing, AgentFilter::Open)?.into_iter().find(|row| row.work.id == id).unwrap();
             Ok((row.place, row.ask.map(|ask| ask.ask_name), doing.sessions().to_vec()))
         }).unwrap()
     };
