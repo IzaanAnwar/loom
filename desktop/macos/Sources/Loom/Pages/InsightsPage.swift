@@ -1,421 +1,315 @@
 // Adapted from loom's web board pages (routes/insights, routes/kpi, routes/hub/insights); layout after OpenBoard
 // (MIT). See THIRD_PARTY_NOTICES.md.
-import Charts
 import SwiftUI
 
-/// What loom counts from facts: the team's progress, this Mac's own record, the KPIs, the releases, and what reviews,
-/// mistakes and rules taught. One pop-up in the toolbar picks the report.
+/// What loom counts from its facts, five reports in the bar: Progress, Releases, Reviews, Learning and Agents. Each
+/// view answers one question in its headline, then shows what backs it.
 struct InsightsPage: View {
     let model: TodayModel
-    @State private var tab = Tab.team
+    @State private var report = Report.progress
+    @State private var view = Tab.progress
 
-    enum Tab: String, CaseIterable {
-        case team = "Team"
-        case mac = "This Mac"
-        case kpis = "KPIs"
-        case prs = "Pull Requests"
-        case releases = "Releases"
-        case train = "Release Train"
-        case findings = "Review Findings"
-        case profiles = "Review Profiles"
-        case mistakes = "Mistakes"
-        case rules = "Rules"
-        case learning = "Learning"
-        case sessions = "Sessions"
-        case coordination = "Coordination"
-        case capacity = "Capacity"
+    enum Report: String, CaseIterable {
+        case progress = "Progress", releases = "Releases", reviews = "Reviews", learning = "Learning", agents = "Agents"
 
-        /// The report a name people look for means.
-        init(alias: String) {
-            self = Tab(rawValue: alias) ?? (alias == "Reviews" || alias == "Quality" ? .findings : .team)
+        var views: [Tab] {
+            switch self {
+            case .progress: [.progress, .kpis, .prs]
+            case .releases: [.releases, .train]
+            case .reviews: [.findings, .profiles]
+            case .learning: [.mistakes, .rules, .learning]
+            case .agents: [.sessions, .coordination, .capacity]
+            }
         }
     }
 
-    var body: some View {
-        PageFrame(title: "Insights", subtitle: tab.rawValue) {
-            Picker("Report", selection: $tab) {
-                Section("Progress") { options([.team, .mac, .prs, .kpis]) }
-                Section("Shipping") { options([.releases, .train]) }
-                Section("Quality") { options([.findings, .profiles, .mistakes, .rules, .learning]) }
+    /// One view of a report. ⌘K finds each by the names people look for.
+    enum Tab: String, CaseIterable {
+        case progress = "Overview", kpis = "KPIs", prs = "Pull requests"
+        case releases = "Services", train = "Release train"
+        case findings = "Findings", profiles = "Profiles"
+        case mistakes = "Mistakes", rules = "Rules", learning = "What it learned"
+        case sessions = "Sessions", coordination = "Coordination", capacity = "Capacity"
+
+        /// The view a name people look for means.
+        init(alias: String) {
+            switch alias {
+            case "Releases": self = .releases
+            case "Reviews", "Quality": self = .findings
+            case "Learning": self = .learning
+            case "Rules": self = .rules
+            case "Mistakes": self = .mistakes
+            case "KPIs": self = .kpis
+            case "Sessions": self = .sessions
+            case "Coordination": self = .coordination
+            case "Capacity": self = .capacity
+            default: self = .progress
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .fixedSize()
-            .help("Pick a report")
-        } content: {
-        ItemHost(model: model) {
-            Group {
-                switch tab {
-                case .team: InsightsTeam(model: model, fallback: { tab = .mac })
-                case .mac: InsightsLocal(model: model)
-                case .kpis: InsightsKpi(model: model)
-                case .prs: InsightsPullRequests(model: model)
-                case .releases: ReleasesStatus(model: model)
-                case .train: ReleasesTrain(model: model)
-                case .findings: ReviewFindings(model: model)
-                case .profiles: ReviewProfiles(model: model)
-                case .mistakes: LearningMistakes(model: model)
-                case .rules: LearningRules(model: model)
-                case .learning: LearningLoop(model: model)
-                case .sessions: AgentTree(model: model)
-                case .coordination: AgentsCoord(model: model)
-                case .capacity: AgentsCapacity(model: model)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+
+        var report: Report { Report.allCases.first { $0.views.contains(self) } ?? .progress }
+    }
+
+    var body: some View {
+        PageFrame(title: "Insights") {
+            Segments(selection: Binding(get: { report }, set: { pick($0) }), options: Report.allCases.map { ($0, $0.rawValue) })
+        } content: {
+            ItemHost(model: model) {
+                current
+                    .id(view)
+                    .transition(.pageEnter)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
         }
         .onChange(of: model.insightsTab, initial: true) { _, wanted in
             guard let wanted else { return }
-            tab = wanted
+            report = wanted.report
+            view = wanted
             model.insightsTab = nil
         }
     }
 
-    private func options(_ tabs: [Tab]) -> some View {
-        ForEach(tabs, id: \.self) { Text($0.rawValue).tag($0) }
+    private func pick(_ next: Report) {
+        report = next
+        withMotion(Motion.page) { view = next.views[0] }
+    }
+
+    private var tabs: SubTabs<Tab> {
+        SubTabs(selection: Binding(get: { view }, set: { next in withMotion(Motion.page) { view = next } }),
+                options: report.views.map { ($0, $0.rawValue) })
+    }
+
+    @ViewBuilder
+    private var current: some View {
+        switch view {
+        case .progress:
+            if model.hub == .notLinked { InsightsLocal(model: model, tabs: tabs) } else { InsightsTeam(model: model, tabs: tabs) }
+        case .kpis: InsightsKpi(model: model, tabs: tabs)
+        case .prs: InsightsPullRequests(model: model, tabs: tabs)
+        case .releases: ReleasesStatus(model: model, tabs: tabs)
+        case .train: ReleasesTrain(model: model, tabs: tabs)
+        case .findings: ReviewFindings(model: model, tabs: tabs)
+        case .profiles: ReviewProfiles(model: model, tabs: tabs)
+        case .mistakes: LearningMistakes(model: model, tabs: tabs)
+        case .rules: LearningRules(model: model, tabs: tabs)
+        case .learning: LearningLoop(model: model, tabs: tabs)
+        case .sessions: AgentTree(model: model, tabs: tabs)
+        case .coordination: AgentsCoord(model: model, tabs: tabs)
+        case .capacity: AgentsCapacity(model: model, tabs: tabs)
+        }
     }
 }
 
-/// The time a report covers, in the bar beside the report.
-private struct WindowPicker<Value: Hashable>: View {
-    @Binding var window: Value
+/// The views of one report, as the page hands them to each view.
+typealias ReportTabs = SubTabs<InsightsPage.Tab>
+
+/// The span a report covers, as a menu in the bar.
+struct SpanMenu<Value: Hashable>: View {
+    @Binding var span: Value
     let options: [(Value, String)]
 
     var body: some View {
-        Picker("Over", selection: $window) {
-            ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .fixedSize()
-        .help("The time it covers")
-    }
-}
-
-/// One point of a weekly series.
-private struct InsightsPoint: Identifiable {
-    let week: Date
-    let series: String
-    let value: Double
-    var id: String { "\(series)|\(week.timeIntervalSince1970)" }
-}
-
-private func points(_ weeks: [Date], _ series: [JSON], value: String = "values", name: String = "person") -> [InsightsPoint] {
-    series.flatMap { row in
-        row[value].array.enumerated().compactMap { index, v in
-            guard weeks.indices.contains(index), let number = v.double else { return nil }
-            return InsightsPoint(week: weeks[index], series: row[name].text, value: number)
-        }
-    }
-}
-
-private func line(_ weeks: [Date], _ values: JSON, _ name: String) -> [InsightsPoint] {
-    values.array.enumerated().compactMap { index, v in
-        guard weeks.indices.contains(index), let number = v.double else { return nil }
-        return InsightsPoint(week: weeks[index], series: name, value: number)
-    }
-}
-
-/// A titled weekly chart that says what it counts and since when, or that it has nothing to show.
-private struct InsightsChart: View {
-    let title: String
-    let counts: String
-    let since: Date?
-    let data: [InsightsPoint]
-    var bars = true
-
-    /// The series in the order they first show, so each keeps its colour as data comes in.
-    private var series: [String] { data.reduce(into: []) { seen, point in if !seen.contains(point.series) { seen.append(point.series) } } }
-
-    /// Failures are red; the rest take calm colours in turn, never the orange that means something waits on you.
-    private static func color(_ series: String, _ index: Int) -> Color {
-        if ["runs failed", "reverts", "mistakes escaped", "red after merge"].contains(series) { return Ink.bad }
-        return [Color.blue, .teal, .purple, .green, .indigo, .brown, .cyan, .gray][index % 8]
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            Text(counts + (since.map { ", since \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "") + ".")
-                .font(.caption).foregroundStyle(.secondary)
-            if data.allSatisfy({ $0.value == 0 }) {
-                EmptyLine("Nothing recorded yet.")
-            } else {
-                Chart(data) { point in
-                    if bars {
-                        BarMark(x: .value("Week", point.week, unit: .weekOfYear), y: .value(title, point.value))
-                            .foregroundStyle(by: .value("Who", point.series))
-                    } else {
-                        LineMark(x: .value("Week", point.week, unit: .weekOfYear), y: .value(title, point.value))
-                            .foregroundStyle(by: .value("Who", point.series))
-                        PointMark(x: .value("Week", point.week, unit: .weekOfYear), y: .value(title, point.value))
-                            .foregroundStyle(by: .value("Who", point.series))
-                    }
-                }
-                .chartForegroundStyleScale(domain: series, range: series.enumerated().map { Self.color($1, $0) })
-                .chartYAxis {
-                    AxisMarks { value in
-                        AxisGridLine()
-                        AxisValueLabel { if let n = value.as(Double.self) { Text(short(n)) } }
-                    }
-                }
-                .frame(height: 170)
-                if data.count < 3 { Text("Too little yet to show a trend.").font(TextStyle.caption).foregroundStyle(Ink.tertiary) }
+        BarMenu(title: options.first { $0.0 == span }?.1 ?? "", symbol: "calendar", help: "The time it covers") {
+            Picker("Over", selection: $span) {
+                ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
             }
-        }
-        .pagePanel()
-    }
-}
-
-private struct InsightsTeam: View {
-    let model: TodayModel
-    let fallback: () -> Void
-    @State private var days = 30
-    @State private var data = PageData("insights.team", args: ["days": 30, "weeks": 12])
-
-    var body: some View {
-        Group {
-            if model.hub == .notLinked {
-                ContentUnavailableView {
-                    Label("No hub linked", systemImage: "chart.bar")
-                } description: {
-                    Text("Team numbers come from the hub you share with your team. This Mac keeps its own.")
-                } actions: {
-                    Button("Show This Mac", action: fallback)
-                }
-            } else {
-                PageBody(data: data, title: "Insights") { value in content(value) }
-            }
-        }
-        .barTools { WindowPicker(window: $days, options: [(7, "7 days"), (30, "30 days"), (90, "90 days")]) }
-        .onChange(of: days) { _, value in data.args = ["days": .number(Double(value)), "weeks": 12] }
-        .keepsFresh(data, model, every: 60, key: "\(days)")
-    }
-
-    private func content(_ value: JSON) -> some View {
-        let insights = value["insights"]
-        let charts = value["charts"]
-        let weeks = charts["weeks"].array.compactMap(\.date)
-        let since = weeks.first
-        return PageScroll {
-                Text("From the hub’s facts since \(insights["since"].date?.formatted(date: .abbreviated, time: .omitted) ?? "the start").")
-                    .foregroundStyle(.secondary)
-                let team = insights["team"]
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
-                    PageStat(label: "merged", value: team["merged"].text)
-                    PageStat(label: "released", value: team["released"].text)
-                    PageStat(label: "median to release", value: hours(team["assigned_to_released_h"].double))
-                        .help("The median time from an item getting an owner to its release")
-                    PageStat(label: "waiting on people", value: hours(team["waiting_on_people_h"].double))
-                    PageStat(label: "tokens per merge", value: short(team["tokens_per_merge"].double))
-                }
-                PageHeading(title: "Each member", count: insights["people"].count)
-                if insights["people"].object.isEmpty {
-                    EmptyLine("No member has a counted fact in this window yet.")
-                } else {
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                        GridRow {
-                            ForEach(["Member", "Merged", "Released", "To release", "Waits on them", "Reverts", "Escaped", "Caught", "Tokens/merge"], id: \.self) {
-                                Text($0).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            }
-                        }
-                        Divider().gridCellUnsizedAxes(.horizontal)
-                        ForEach(insights["people"].entries, id: \.key) { person in
-                            let n = person.value
-                            GridRow {
-                                Text(person.key)
-                                Text(n["merged"].text).monospacedDigit()
-                                Text(n["released"].text).monospacedDigit()
-                                Text(hours(n["assigned_to_released_h"].double))
-                                Text(hours(n["waiting_on_people_h"].double))
-                                Text(n["reverts"].text).monospacedDigit()
-                                Text(n["mistakes_escaped"].text).monospacedDigit()
-                                Text(n["mistakes_caught"].text).monospacedDigit()
-                                Text(short(n["tokens_per_merge"].double))
-                            }
-                        }
-                    }
-                    .pagePanel()
-                }
-                PageHeading(title: "Progress")
-                InsightsChart(title: "Verified on QA", counts: "Items each member had verified on QA, per week", since: since,
-                              data: points(weeks, charts["flow"]["verified"].array))
-                InsightsChart(title: "Shipped", counts: "Items each member shipped to prod, per week", since: since,
-                              data: points(weeks, charts["flow"]["shipped"].array))
-                InsightsChart(title: "Start to prod", counts: "Median hours from start to prod, per week", since: since,
-                              data: line(weeks, charts["flow"]["start_to_prod_h"], "start to prod") + line(weeks, charts["flow"]["start_to_verified_h"], "start to verified"),
-                              bars: false)
-                PageHeading(title: "Waits on people")
-                let queue = charts["waits"]["queue"].array
-                if queue.isEmpty { EmptyLine("Nobody has decisions or reviews waiting on them.") }
-                ForEach(Array(queue.enumerated()), id: \.offset) { _, row in
-                    FactRow(title: row["person"].text) {
-                        Text("\(plural(row["decisions"].int ?? 0, "decision")) · \(plural(row["reviews"].int ?? 0, "review"))").monospacedDigit()
-                        if let oldest = row["oldest_secs"].double { Text("oldest \(hours(oldest / 3600))").foregroundStyle(Ink.ask) }
-                    }
-                }
-                InsightsChart(title: "Agent wait", counts: "Hours agents waited on each member’s answer, per week", since: since,
-                              data: points(weeks, charts["waits"]["agent_wait_h_by_person"].array))
-                PageHeading(title: "Stability")
-                InsightsChart(title: "Stability", counts: "Merged changes, reverts, escaped mistakes, flaky tests and red builds after merge, per week",
-                              since: since,
-                              data: ["merged", "reverts", "mistakes_escaped", "flaky_tests", "red_after_merge"].flatMap { line(weeks, charts["stability"][$0], $0.words) },
-                              bars: false)
-                InsightsChart(title: "Rework", counts: "Review rounds per change, reopened items and rejected rounds, per week", since: since,
-                              data: line(weeks, charts["rework"]["review_rounds"], "review rounds") + line(weeks, charts["rework"]["reopened"], "reopened")
-                                  + line(weeks, charts["rework"]["rejected_rounds"], "rejected rounds"),
-                              bars: false)
-                PageHeading(title: "Token use and cost")
-                InsightsChart(title: "Cost", counts: "Estimated US dollars of model use by each member, per week", since: since,
-                              data: points(weeks, charts["cost"]["cost_usd_by_person"].array))
-                InsightsChart(title: "Tokens", counts: "Tokens used by each member’s agents, per week", since: since,
-                              data: points(weeks, charts["cost"]["tokens_by_person"].array))
-                let models = charts["cost"]["models"].array
-                if !models.isEmpty {
-                    ForEach(Array(models.enumerated()), id: \.offset) { _, row in
-                        FactRow(title: row["model"].text) {
-                            Text(short(row["tokens"].double)).monospacedDigit()
-                            Text(String(format: "$%.2f", row["cost_usd"].double ?? 0)).monospacedDigit()
-                        }
-                    }
-                }
-                let cards = charts["cost"]["per_card"].array
-                if !cards.isEmpty {
-                    PageHeading(title: "Most expensive cards", count: cards.count)
-                    ForEach(Array(cards.enumerated()), id: \.offset) { _, row in
-                        FactRow(title: row["title"].text) {
-                            Text("\(row["merged"].text) merged").foregroundStyle(.secondary)
-                            Text(String(format: "$%.2f", row["cost_usd"].double ?? 0)).monospacedDigit()
-                        }
-                    }
-                }
+            .pickerStyle(.inline)
         }
     }
 }
 
+/// This Mac's own record: what finished each week, how agent runs went, what they used.
 private struct InsightsLocal: View {
     let model: TodayModel
+    let tabs: ReportTabs
     @State private var window = "90d"
     @State private var data = PageData("insights.get", args: ["window": "90d"])
+
+    private static let spans = [("30d", "30 days"), ("90d", "90 days"), ("365d", "a year")]
 
     var body: some View {
         PageBody(data: data, title: "Insights") { value in
             let weeks = value["weeks"].array
-            let starts = weeks.compactMap { $0["start"].date }
-            PageScroll {
-                    InsightsChart(title: "Finished", counts: "Items done, released and PRs merged, per week", since: starts.first,
-                                  data: ["done", "released", "merged_prs"].flatMap { key in
-                                      weeks.compactMap { week in week["start"].date.map { InsightsPoint(week: $0, series: key == "merged_prs" ? "merged PRs" : key.words, value: week[key].double ?? 0) } }
-                                  })
-                    InsightsChart(title: "Agent runs", counts: "Agent runs, and those that failed, per week", since: starts.first,
-                                  data: ["runs", "runs_failed"].flatMap { key in
-                                      weeks.compactMap { week in week["start"].date.map { InsightsPoint(week: $0, series: key.words, value: week[key].double ?? 0) } }
-                                  })
-                    InsightsChart(title: "Tokens", counts: "Tokens used by agents, per week (input, output and cache)", since: starts.first,
-                                  data: weeks.compactMap { week in
-                                      week["start"].date.map { start in
-                                          InsightsPoint(week: start, series: "tokens",
-                                                        value: ["tokens_in", "tokens_out", "cache_read", "cache_write"].compactMap { week[$0].double }.reduce(0, +))
-                                      }
-                                  })
-                    PageHeading(title: "Lead times")
-                    ForEach(["idea_to_merged", "idea_to_done", "idea_to_prod", "review_wait", "qa_to_prod"], id: \.self) { key in
-                        let stat = value["lead"][key]
-                        FactRow(title: key.sentence, subtitle: (stat["n"].int ?? 0) == 0 ? "None yet" : "From \(plural(stat["n"].int ?? 0, "item"))") {
-                            if (stat["n"].int ?? 0) > 0 {
-                                Text("half within \(hours(stat["median_s"].double.map { $0 / 3600 })), nine in ten within \(hours(stat["p90_s"].double.map { $0 / 3600 }))")
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                            }
+            let total = { (key: String) in weeks.compactMap { $0[key].double }.reduce(0, +) }
+            let runs = total("runs"), failed = total("runs_failed")
+            InsightsColumn {
+                tabs
+                PageHeadline(title: "\(plural(Int(total("done")), "item")) finished in \(span)",
+                             lead: "\(plural(Int(total("merged_prs")), "pull request")) merged and \(plural(Int(total("released")), "release")) recorded on this Mac.")
+                StatLine(stats: [
+                    .init(value: lead(value["lead"]["idea_to_merged"]), label: "half of all items merge within", help: "The median time from an item's creation to its merge"),
+                    .init(value: short(runs), label: "agent runs"),
+                    .init(value: runs > 0 ? "\(Int((failed / runs * 100).rounded()))%" : "—", label: "of runs failed", isBad: runs > 0 && failed / runs > 0.1),
+                    .init(value: short(total("tokens_out")), label: "tokens written by agents"),
+                ])
+                ChartCard(title: "Finished each week", note: "Items done, and pull requests merged, per week.") {
+                    WeekBars(points: points(weeks, [("done", "Items done"), ("merged_prs", "PRs merged")]), series: ["Items done", "PRs merged"], stacked: false)
+                }
+                ChartCard(title: "Agent runs each week", note: "Runs that ended well, and those that failed or were lost.") {
+                    WeekBars(points: weeks.flatMap { week -> [WeekPoint] in
+                        guard let start = week["start"].date else { return [] }
+                        let failed = week["runs_failed"].double ?? 0
+                        return [WeekPoint(week: start, series: "Ended well", value: (week["runs"].double ?? 0) - failed),
+                                WeekPoint(week: start, series: "Failed", value: failed)]
+                    }, series: ["Ended well", "Failed"], colors: ["Failed": Series.failed])
+                }
+                SectionLabel("How long work takes")
+                ForEach([("idea_to_merged", "Created to merged"), ("idea_to_done", "Created to verified"), ("idea_to_prod", "Created to prod"),
+                         ("review_wait", "Waiting for review"), ("qa_to_prod", "QA to prod")], id: \.0) { key, name in
+                    let stat = value["lead"][key]
+                    ReportRow(title: name, detail: (stat["n"].int ?? 0) == 0 ? "None yet" : "From \(plural(stat["n"].int ?? 0, "item"))") {
+                        if (stat["n"].int ?? 0) > 0 {
+                            Text("half within \(lead(stat))")
+                            Text("nine in ten within \(hours(stat["p90_s"].double.map { $0 / 3600 }))").foregroundStyle(Ink.tertiary)
                         }
                     }
-                    PageHeading(title: "How runs ended")
-                    ForEach(Array(value["agents"]["outcomes"].array.enumerated()), id: \.offset) { _, row in
-                        FactRow(title: row["outcome"].text.sentence) { Text(row["n"].text).monospacedDigit() }
+                }
+                let failures = value["agents"]["failures"].array
+                if !failures.isEmpty {
+                    SectionLabel("Why runs failed")
+                    CountBars(rows: failures.map { ($0["reason"].text.sentence, $0["n"].double ?? 0) }, tone: Series.failed).padding(.horizontal, 10)
+                }
+                SectionLabel("Models")
+                ForEach(Array(value["models"].array.enumerated()), id: \.offset) { _, row in
+                    ReportRow(title: row["model"].text, detail: plural(row["runs"].int ?? 0, "run")) {
+                        Text("\(short(row["tokens_out"].double)) written")
+                        Text("\(short(row["cache_read"].double)) read from cache").foregroundStyle(Ink.tertiary)
                     }
-                    let failures = value["agents"]["failures"].array
-                    if !failures.isEmpty {
-                        PageHeading(title: "Why runs failed", count: failures.count)
-                        ForEach(Array(failures.enumerated()), id: \.offset) { _, row in
-                            FactRow(title: row["reason"].text) { Text(row["n"].text).monospacedDigit() }
-                        }
+                }
+                SectionLabel("Items that used the most")
+                ForEach(Array(value["items"].array.prefix(12).enumerated()), id: \.offset) { _, row in
+                    let id = row["work_id"].text
+                    ReportRow(title: model.agents.first { $0.id == id }?.short ?? row["title"].string ?? id, detail: id) {
+                        Text(plural(row["runs"].int ?? 0, "run"))
+                        Text("\(short((row["tokens_in"].double ?? 0) + (row["tokens_out"].double ?? 0))) tokens")
                     }
-                    PageHeading(title: "Models", count: value["models"].count)
-                    ForEach(Array(value["models"].array.enumerated()), id: \.offset) { _, row in
-                        FactRow(title: row["model"].text, subtitle: plural(row["runs"].int ?? 0, "run")) {
-                            Text(short(["tokens_in", "tokens_out", "cache_read", "cache_write"].compactMap { row[$0].double }.reduce(0, +))).monospacedDigit()
-                        }
-                    }
-                    PageHeading(title: "Items that used the most", count: value["items"].count)
-                    ForEach(Array(value["items"].array.prefix(20).enumerated()), id: \.offset) { _, row in
-                        HStack {
-                            ItemLink(id: row["work_id"].text, title: row["title"].string)
-                            Spacer()
-                            Text(plural(row["runs"].int ?? 0, "run")).foregroundStyle(.secondary)
-                            Text(short(["tokens_in", "tokens_out"].compactMap { row[$0].double }.reduce(0, +))).monospacedDigit()
-                        }
-                    }
+                }
             }
         }
-        .barTools { WindowPicker(window: $window, options: [("30d", "30 days"), ("90d", "90 days"), ("365d", "1 year")]) }
+        .barTools { SpanMenu(span: $window, options: Self.spans) }
         .onChange(of: window) { _, value in data.args = ["window": .string(value)] }
         .keepsFresh(data, model, every: 60, key: window)
     }
+
+    private var span: String { "the last " + (Self.spans.first { $0.0 == window }?.1 ?? "90 days") }
+
+    private func lead(_ stat: JSON) -> String { hours(stat["median_s"].double.map { $0 / 3600 }) }
+
+    private func points(_ weeks: [JSON], _ keys: [(String, String)]) -> [WeekPoint] {
+        keys.flatMap { key, name in
+            weeks.compactMap { week in week["start"].date.map { WeekPoint(week: $0, series: name, value: week[key].double ?? 0) } }
+        }
+    }
 }
 
+/// The team's numbers from the hub: merged and released, time to release, what waited on people, and each member.
+private struct InsightsTeam: View {
+    let model: TodayModel
+    let tabs: ReportTabs
+    @State private var days = 30
+    @State private var data = PageData("insights.team", args: ["days": 30, "weeks": 12])
+
+    var body: some View {
+        PageBody(data: data, title: "Insights") { value in content(value) }
+            .barTools { SpanMenu(span: $days, options: [(7, "7 days"), (30, "30 days"), (90, "90 days")]) }
+            .onChange(of: days) { _, value in data.args = ["days": .number(Double(value)), "weeks": 12] }
+            .keepsFresh(data, model, every: 60, key: "\(days)")
+    }
+
+    private func content(_ value: JSON) -> some View {
+        let insights = value["insights"], team = insights["team"], charts = value["charts"]
+        let weeks = charts["weeks"].array.compactMap(\.date)
+        let people = insights["people"].entries.map(\.key)
+        return InsightsColumn {
+            tabs
+            PageHeadline(title: "\(plural(team["merged"].int ?? 0, "item")) merged in \(days) days",
+                         lead: "\(plural(team["released"].int ?? 0, "release")); half reached prod within \(hours(team["assigned_to_released_h"].double)) of getting an owner.")
+            StatLine(stats: [
+                .init(value: hours(team["waiting_on_people_h"].double), label: "agents waited on people", help: "Hours agents waited for an answer"),
+                .init(value: short(team["tokens_per_merge"].double), label: "tokens per merge"),
+                .init(value: "\(people.count)", label: people.count == 1 ? "member" : "members"),
+            ])
+            ChartCard(title: "Verified on QA", note: "Items each member had verified on QA, per week.") {
+                WeekBars(points: charts["flow"]["verified"].array.flatMap { JSON.weekly(weeks, $0["values"], $0["person"].text) }, series: people)
+            }
+            ChartCard(title: "Shipped to prod", note: "Items each member shipped, per week.") {
+                WeekBars(points: charts["flow"]["shipped"].array.flatMap { JSON.weekly(weeks, $0["values"], $0["person"].text) }, series: people)
+            }
+            SectionLabel("Each member")
+            ForEach(insights["people"].entries, id: \.key) { person in
+                let n = person.value
+                ReportRow(title: person.key, detail: "\(n["reverts"].text) reverts, \(n["mistakes_escaped"].text) mistakes escaped, \(n["mistakes_caught"].text) caught") {
+                    Text("\(n["merged"].text) merged")
+                    Text("\(n["released"].text) released")
+                    Text(hours(n["assigned_to_released_h"].double) + " to release").foregroundStyle(Ink.tertiary)
+                }
+            }
+            let queue = charts["waits"]["queue"].array
+            if !queue.isEmpty {
+                SectionLabel("Waiting on people now")
+                ForEach(Array(queue.enumerated()), id: \.offset) { _, row in
+                    ReportRow(title: row["person"].text, detail: "\(plural(row["decisions"].int ?? 0, "decision")), \(plural(row["reviews"].int ?? 0, "review"))") {
+                        if let oldest = row["oldest_secs"].double { Text("oldest \(hours(oldest / 3600))").foregroundStyle(Ink.ask) }
+                    }
+                }
+            }
+            ChartCard(title: "Cost", note: "Estimated US dollars of model use by each member, per week.") {
+                WeekBars(points: charts["cost"]["cost_usd_by_person"].array.flatMap { JSON.weekly(weeks, $0["values"], $0["person"].text) },
+                         series: people, unit: { String(format: "$%.0f", $0) })
+            }
+        }
+    }
+}
+
+/// The KPIs loom keeps, each a median with how widely it spreads, split by repo or kind on request.
 private struct InsightsKpi: View {
     let model: TodayModel
+    let tabs: ReportTabs
     @State private var window = "30d"
     @State private var by = ""
     @State private var data = PageData("kpi.get", args: ["window": "30d"])
 
     var body: some View {
         PageBody(data: data, title: "KPIs") { report in
-            PageScroll {
-                        Text("Since \(report["since"].date?.formatted(date: .abbreviated, time: .omitted) ?? report["window"].text) · \(plural(report["releases"].int ?? 0, "release")) recorded")
-                            .foregroundStyle(.secondary)
-                    let groups = Dictionary(grouping: report["kpis"].array) { $0["class"].string ?? "" }
-                    ForEach(groups.keys.sorted(), id: \.self) { group in
-                        PageHeading(title: group.sentence, count: groups[group]?.count)
-                        ForEach(Array((groups[group] ?? []).enumerated()), id: \.offset) { _, kpi in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(kpi["label"].text)
-                                    Spacer()
-                                    if kpi["shown"].bool {
-                                        Text(format(kpi["total"]["value"].double, unit: kpi["unit"].string)).font(.headline).monospacedDigit()
-                                        if let p90 = kpi["total"]["p90"].double { Text("nine in ten within \(format(p90, unit: kpi["unit"].string))").foregroundStyle(.secondary) }
-                                        Text("from \(kpi["total"]["n"].text)").font(.caption).foregroundStyle(.secondary)
-                                    } else {
-                                        Text(kpi["reason"].string ?? "shown later").foregroundStyle(.secondary)
-                                    }
-                                }
-                                ForEach(Array(kpi["groups"].array.enumerated()), id: \.offset) { _, value in
-                                    HStack {
-                                        Text(value["key"].text).foregroundStyle(.secondary)
-                                        Spacer()
-                                        Text(format(value["value"].double, unit: kpi["unit"].string)).monospacedDigit()
-                                        Text("from \(value["n"].text)").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    .padding(.leading, 14)
-                                }
+            let kpis = report["kpis"].array
+            let merged = kpis.first { $0["id"].string == "lead_time_merged" && $0["shown"].bool }
+            let groups = Dictionary(grouping: kpis) { $0["class"].string ?? "" }
+            let order = groups.keys.sorted()
+            InsightsColumn {
+                tabs
+                PageHeadline(title: merged.map { "Half of all work merges within \(format($0["total"]["value"].double, unit: $0["unit"].string))" } ?? "Key numbers",
+                             lead: "\(plural(kpis.filter { $0["shown"].bool }.count, "measure")) since \(report["since"].date?.formatted(date: .abbreviated, time: .omitted) ?? "the start"), from \(plural(report["releases"].int ?? 0, "release")).")
+                ForEach(order, id: \.self) { group in
+                    SectionLabel(group.sentence, top: group == order.first ? 4 : 24)
+                    ForEach(Array((groups[group] ?? []).enumerated()), id: \.offset) { _, kpi in
+                        let unit = kpi["unit"].string
+                        ReportRow(title: kpi["label"].text, detail: kpi["shown"].bool ? "From \(kpi["total"]["n"].text)" : kpi["reason"].string ?? "Shown once there is enough") {
+                            if kpi["shown"].bool {
+                                Text(format(kpi["total"]["value"].double, unit: unit)).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                                if let p90 = kpi["total"]["p90"].double { Text("nine in ten within \(format(p90, unit: unit))").foregroundStyle(Ink.tertiary) }
                             }
-                            .pagePanel()
+                        }
+                        ForEach(Array(kpi["groups"].array.enumerated()), id: \.offset) { _, value in
+                            ReportRow(title: value["key"].text, detail: nil) {
+                                Text(format(value["value"].double, unit: unit))
+                                Text("from \(value["n"].text)").foregroundStyle(Ink.tertiary)
+                            }
+                            .padding(.leading, 18)
                         }
                     }
+                }
             }
         }
         .barTools {
-            WindowPicker(window: $window, options: [("7d", "7 days"), ("30d", "30 days"), ("90d", "90 days")])
-            Picker("Split by", selection: $by) {
-                Text("Not split").tag("")
-                Text("By repo").tag("repo")
-                Text("By kind").tag("kind")
+            BarMenu(title: by.isEmpty ? "Not split" : by == "repo" ? "By repo" : "By kind", symbol: "square.split.2x1", help: "Split each number by repo or kind") {
+                Picker("Split", selection: $by) {
+                    Text("Not split").tag("")
+                    Text("By repo").tag("repo")
+                    Text("By kind").tag("kind")
+                }
+                .pickerStyle(.inline)
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .fixedSize()
-            .help("Split each number by repo or kind")
+            SpanMenu(span: $window, options: [("7d", "7 days"), ("30d", "30 days"), ("90d", "90 days")])
         }
         .onChange(of: [window, by]) { data.args = JSON.args(["window": .string(window), "by": by.isEmpty ? nil : .string(by)]) }
         .keepsFresh(data, model, every: 60, key: "\(window)|\(by)")
@@ -427,8 +321,50 @@ private struct InsightsKpi: View {
         case "seconds": return hours(value / 3600)
         case "ratio": return String(format: "%.0f%%", value * 100)
         case "tokens": return short(value)
-        case "per_week": return String(format: "%.1f / week", value)
+        case "per_week": return String(format: "%.1f a week", value)
         default: return value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
         }
+    }
+}
+
+/// Each person's merged and open pull requests.
+private struct InsightsPullRequests: View {
+    let model: TodayModel
+    let tabs: ReportTabs
+    @State private var data = PageData("team.get")
+    @State private var open: String?
+
+    var body: some View {
+        PageBody(data: data, title: "Pull requests") { team in
+            let people = team["people"].array
+            InsightsColumn {
+                tabs
+                PageHeadline(title: "\(plural(people.compactMap { $0["merged_count"].int }.reduce(0, +), "pull request")) merged in \(team["days"].text) days",
+                             lead: "\(plural(people.compactMap { $0["open_count"].int }.reduce(0, +), "pull request")) still open, counted from GitHub.")
+                if people.isEmpty {
+                    EmptyState(symbol: "arrow.triangle.pull", title: "No pull requests", detail: "None merged or opened in this window.")
+                }
+                ForEach(people, id: \.["id"]) { person in
+                    let id = person["id"].text
+                    FoldHead(title: person["name"].text + (person["self"].bool ? " (you)" : ""), count: person["merged_count"].int ?? 0, isOpen: open == id) {
+                        withMotion(Motion.fold) { open = open == id ? nil : id }
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if open == id {
+                            ForEach(person["merged"].array, id: \.["url"]) { pr in
+                                ReportRow(title: pr["title"].text, detail: "\(pr["repo"].text)#\(pr["number"].text)",
+                                          action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } }) {
+                                    Ago(value: pr["merged_at"])
+                                }
+                                .padding(.leading, 22)
+                            }
+                            .transition(.opacity)
+                        }
+                    }
+                    .clipped()
+                }
+            }
+        }
+        .keepsFresh(data, model, every: 30)
     }
 }

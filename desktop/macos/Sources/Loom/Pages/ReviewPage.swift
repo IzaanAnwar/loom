@@ -2,62 +2,61 @@
 // (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
+/// How reviews went: how much passed the first time, how long it waited, what escaped, and where the owner's time
+/// went.
 struct ReviewFindings: View {
     let model: TodayModel
+    let tabs: ReportTabs
     @State private var data = PageData("progress.get", args: ["weeks": 8])
 
     var body: some View {
         PageBody(data: data, title: "Findings") { progress in
             let review = progress["review"]
-            PageScroll {
-                Text("From loom’s own review evidence, findings, defects and decisions.").foregroundStyle(.secondary)
-                PageHeading(title: "Per week")
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
-                    GridRow {
-                        ForEach(["Week", "Reviewed", "First pass", "Rounds", "Unreviewed", "Escaped", "Reverts", "Wait"], id: \.self) {
-                            Text($0).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(Array(review["weeks"].array.enumerated()), id: \.offset) { _, week in
-                        GridRow {
-                            Text(week["start"].date?.formatted(date: .abbreviated, time: .omitted) ?? "")
-                            Text(week["reviewed"].text).monospacedDigit()
-                            Text(week["first_pass"].text).monospacedDigit()
-                            Text(week["rounds_median"].text).monospacedDigit()
-                            Text(week["unreviewed"].text).monospacedDigit()
-                            Text(week["escaped"].text).monospacedDigit().foregroundStyle((week["escaped"].int ?? 0) > 0 ? Ink.bad : Ink.label)
-                            Text(week["reverts"].text).monospacedDigit()
-                            Text(hours(week["wait_median_h"].double))
-                        }
-                    }
+            let weeks = review["weeks"].array
+            let sum = { (key: String) in weeks.compactMap { $0[key].double }.reduce(0, +) }
+            let reviewed = sum("reviewed"), first = sum("first_pass"), escaped = sum("escaped")
+            let waits = weeks.compactMap { $0["wait_median_h"].double }.sorted()
+            InsightsColumn {
+                tabs
+                PageHeadline(title: reviewed > 0 ? "\(Int((first / reviewed * 100).rounded()))% of changes passed review the first time" : "No change was reviewed yet",
+                             lead: "\(plural(Int(reviewed), "change")) reviewed in \(plural(weeks.count, "week")), from loom’s own review evidence.")
+                StatLine(stats: [
+                    .init(value: waits.isEmpty ? "—" : hours(waits[waits.count / 2]), label: "typical wait for a review"),
+                    .init(value: short(sum("unreviewed")), label: "merged without a review"),
+                    .init(value: short(escaped), label: "mistakes escaped review", isBad: escaped > 0),
+                    .init(value: short(sum("reverts")), label: "reverts"),
+                ])
+                ChartCard(title: "Reviews each week", note: "Changes that passed the first review, and those that needed another round.") {
+                    WeekBars(points: weeks.flatMap { week -> [WeekPoint] in
+                        guard let start = week["start"].date else { return [] }
+                        let passed = week["first_pass"].double ?? 0
+                        return [WeekPoint(week: start, series: "Passed first time", value: passed),
+                                WeekPoint(week: start, series: "Needed another round", value: max(0, (week["reviewed"].double ?? 0) - passed))]
+                    }, series: ["Passed first time", "Needed another round"])
                 }
-                .pagePanel()
                 let evals = review["evals"].array
-                PageHeading(title: "Reviewer checks", count: evals.count)
-                Text("Each reviewer run against known defects: what it caught, and how often it blocked clean work.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if evals.isEmpty { EmptyLine("No reviewer has been checked against known defects yet.") }
-                let reviewers = Dictionary(grouping: evals) { $0["reviewer"].string ?? "reviewer" }
+                SectionLabel("Reviewers checked against known mistakes")
+                if evals.isEmpty {
+                    EmptyLine("No reviewer has been checked against known mistakes yet.").padding(.horizontal, 10)
+                }
+                let reviewers = Dictionary(grouping: evals) { $0["reviewer"].string ?? "Reviewer" }
                 ForEach(reviewers.keys.sorted(), id: \.self) { reviewer in
                     let rows = reviewers[reviewer] ?? []
-                    let caught = rows.compactMap { $0["escaped_caught"].double }.reduce(0, +)
-                    let escaped = rows.compactMap { $0["escaped"].double }.reduce(0, +)
-                    let flagged = rows.compactMap { $0["clean_flagged"].double }.reduce(0, +)
-                    let clean = rows.compactMap { $0["clean"].double }.reduce(0, +)
-                    FactRow(title: reviewer, subtitle: plural(rows.count, "check")) {
-                        Text("caught \(Int(caught)) of \(Int(escaped))").monospacedDigit()
-                        Text(clean > 0 ? String(format: "%.0f%% of clean work blocked", flagged / clean * 100) : "no clean samples")
-                            .foregroundStyle(.secondary)
+                    let total = { (key: String) in rows.compactMap { $0[key].double }.reduce(0, +) }
+                    ReportRow(title: reviewer, detail: plural(rows.count, "check")) {
+                        Text("caught \(Int(total("escaped_caught"))) of \(Int(total("escaped")))")
+                        Text(total("clean") > 0 ? String(format: "blocked %.0f%% of clean work", total("clean_flagged") / total("clean") * 100) : "no clean samples")
+                            .foregroundStyle(Ink.tertiary)
                     }
                 }
                 let owner = review["owner"].array
                 if !owner.isEmpty {
-                    PageHeading(title: "Owner time", count: owner.count)
+                    SectionLabel("Items that took your time")
                     ForEach(Array(owner.enumerated()), id: \.offset) { _, row in
-                        HStack {
-                            ItemLink(id: row["id"].text, title: row["title"].string)
-                            Spacer()
-                            Text("\(plural(row["decisions"].int ?? 0, "decision")) · waited \(hours(row["wait_h"].double))").foregroundStyle(.secondary)
+                        let id = row["id"].text
+                        ItemReportRow(model: model, id: id, title: row["title"].string) {
+                            Text(plural(row["decisions"].int ?? 0, "decision"))
+                            Text("waited \(hours(row["wait_h"].double))").foregroundStyle(Ink.tertiary)
                         }
                     }
                 }
@@ -67,81 +66,121 @@ struct ReviewFindings: View {
     }
 }
 
+/// A report line about an item: its short name and id; a click opens it.
+struct ItemReportRow<Trailing: View>: View {
+    let model: TodayModel
+    let id: String
+    var title: String?
+    @ViewBuilder var trailing: () -> Trailing
+    @Environment(\.openItem) private var openItem
+
+    var body: some View {
+        ReportRow(title: model.agents.first { $0.id == id }?.short ?? title ?? id, detail: id, action: { openItem(id) }, trailing: trailing)
+            .help("Open \(id)")
+    }
+}
+
+/// What reviewers check in each repo: its profile, line by line with where each came from, and the owner's own layer,
+/// which can be edited here.
 struct ReviewProfiles: View {
     let model: TodayModel
+    let tabs: ReportTabs
     @State private var data = PageData("review.list")
+    @State private var open: String?
     @State private var editing: String?
     @State private var draft = ""
     @State private var why = ""
 
     var body: some View {
-        PageBody(data: data, title: "Review profiles") { profiles in
-            PageScroll {
-                if profiles.array.isEmpty { EmptyLine("No repos are configured.") }
-                ForEach(profiles.array, id: \.["repo"]) { profile in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(profile["name"].text).font(.headline)
-                            if let layer = profile["layer"].string { ToneChip(layer) }
-                            if profile["no_clone"].bool { ToneChip("No local clone", tone: .neutral) }
-                            Spacer()
-                            if profile["editable"].bool {
-                                Button(editing == profile["repo"].string ? "Cancel" : "Edit your layer") {
-                                    if editing == profile["repo"].string { editing = nil } else {
-                                        editing = profile["repo"].string
-                                        draft = profile["edits"].array.last?["body_md"].string ?? ""
-                                        why = ""
-                                    }
-                                }
-                            }
-                        }
-                        if !profile["files"].array.isEmpty {
-                            Text(profile["files"].array.compactMap(\.string).joined(separator: ", ")).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        }
-                        if editing == profile["repo"].string {
-                            TextEditor(text: $draft).font(.body.monospaced()).frame(minHeight: 160).border(Color.secondary.opacity(0.2))
-                            TextField("Why it changes", text: $why)
-                            HStack {
-                                Spacer()
-                                ActionButton("Save") {
-                                    let args = JSON.args(["repo": profile["repo"], "body_md": .string(draft), "why": Optional(why).json])
-                                    if await data.act(model, "review.set", args, done: "Review profile saved") { editing = nil }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .off(draft.trimmed.isEmpty ? "Write the review profile first" : nil)
-                            }
-                        }
-                        ForEach(Array(profile["sections"].array.enumerated()), id: \.offset) { _, section in
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack {
-                                    Text(section["heading"].text).font(.callout.weight(.semibold))
-                                    Text("from \(section["source"].text)").font(.caption).foregroundStyle(.secondary)
-                                }
-                                ForEach(Array(section["lines"].array.enumerated()), id: \.offset) { _, line in
-                                    HStack(alignment: .firstTextBaseline) {
-                                        Text("•")
-                                        Text(line["text"].text).fixedSize(horizontal: false, vertical: true)
-                                        Spacer()
-                                        if let tier = line["tier"].string { ToneChip(tier) }
-                                    }
-                                    .font(.callout)
-                                }
-                            }
-                        }
-                        let edits = profile["edits"].array
-                        if !edits.isEmpty {
-                            DisclosureGroup("\(plural(edits.count, "version")) of your layer") {
-                                ForEach(Array(edits.reversed().enumerated()), id: \.offset) { _, edit in
-                                    FactRow(title: "Version \(edit["version"].text) by \(edit["by"].text)", subtitle: edit["why"].string) { Ago(value: edit["at"]) }
-                                }
-                            }
-                            .font(.callout)
-                        }
+        PageBody(data: data, title: "review profiles") { profiles in
+            let repos = profiles.array
+            InsightsColumn {
+                tabs
+                PageHeadline(title: "What reviewers check in \(plural(repos.count, "repo"))",
+                             lead: "Each line says where it comes from. Your own layer adds to a repo’s files.")
+                if repos.isEmpty {
+                    EmptyState(symbol: "checklist", title: "No repos set up", detail: "Repos you link to loom show their review profiles here.")
+                }
+                ForEach(repos, id: \.["repo"]) { profile in
+                    let repo = profile["repo"].text
+                    let lines = profile["sections"].array.reduce(0) { $0 + $1["lines"].count }
+                    FoldHead(title: profile["name"].text, count: lines, isOpen: open == repo) {
+                        withMotion(Motion.fold) { open = open == repo ? nil : repo }
                     }
-                    .pagePanel()
+                    VStack(alignment: .leading, spacing: 0) {
+                        if open == repo { detail(profile).transition(.opacity) }
+                    }
+                    .clipped()
                 }
             }
         }
         .keepsFresh(data, model, every: 120)
+    }
+
+    private func detail(_ profile: JSON) -> some View {
+        let repo = profile["repo"].string
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                if let layer = profile["layer"].string { ToneChip(layer.sentence) }
+                if profile["no_clone"].bool { ToneChip("No local copy") }
+                Text(profile["files"].array.compactMap(\.string).joined(separator: ", ")).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                Spacer()
+                if profile["editable"].bool, editing != repo {
+                    Button("Edit Your Layer") {
+                        editing = repo
+                        draft = profile["edits"].array.last?["body_md"].string ?? ""
+                        why = ""
+                    }
+                    .buttonStyle(.secondary)
+                }
+            }
+            if editing == repo {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextEditor(text: $draft)
+                        .font(.system(size: 12, design: .monospaced))
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                        .frame(minHeight: 160)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+                    TextField("Why it changes", text: $why).textFieldStyle(.roundedBorder)
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("Cancel") { editing = nil }.buttonStyle(.secondary)
+                        ActionButton("Save") {
+                            let args = JSON.args(["repo": profile["repo"], "body_md": .string(draft), "why": Optional(why).json])
+                            if await data.act(model, "review.set", args, done: "Review profile saved") { editing = nil }
+                        }
+                        .buttonStyle(.primary)
+                        .off(draft.trimmed.isEmpty ? "Write the review profile first" : nil)
+                    }
+                }
+            }
+            ForEach(Array(profile["sections"].array.enumerated()), id: \.offset) { _, section in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(section["heading"].text).font(TextStyle.headline).foregroundStyle(Ink.label)
+                        Text("from \(section["source"].text)").font(.system(size: 11.5)).foregroundStyle(Ink.tertiary)
+                    }
+                    ForEach(Array(section["lines"].array.enumerated()), id: \.offset) { _, line in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("•").foregroundStyle(Ink.tertiary)
+                            Text(line["text"].text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            if let tier = line["tier"].string { ToneChip(tier.sentence) }
+                        }
+                        .font(TextStyle.body)
+                    }
+                }
+            }
+            let edits = profile["edits"].array
+            if !edits.isEmpty {
+                Text("\(plural(edits.count, "version")) of your layer, the last by \(edits.last?["by"].text ?? "you")")
+                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+            }
+        }
+        .padding(.leading, 32)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
     }
 }
