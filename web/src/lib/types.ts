@@ -2296,6 +2296,8 @@ export interface MergeFacts {
   screenshots?: string[];
   /** The owner looks at its screenshots before it merges. */
   look: boolean;
+  /** A "Ready to merge" line whose base doesn't require branches to be up to date: what a last-second push does. */
+  base_warning?: string;
 }
 export interface Now {
   away: boolean;

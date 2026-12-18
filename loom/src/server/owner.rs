@@ -121,7 +121,7 @@ pub async fn setting_words(
     if key.len() > 64 {
         return Err(Error::usage("no such setting").into());
     }
-    let words = s.db.read(move |_, ctx| ops::settings::confirm_words(ctx.cfg, &key, req.value.as_deref())).await?;
+    let words = s.db.read(move |r, ctx| ops::settings::confirm_words(r, ctx.cfg, &key, req.value.as_deref())).await?;
     Ok(Json(serde_json::json!({ "words": words })))
 }
 

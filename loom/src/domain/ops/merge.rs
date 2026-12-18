@@ -13,7 +13,7 @@ use crate::domain::event::ty;
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
+use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, Tx};
 
 /// The repos (canonical `owner/name`, comma separated; `*` for all) whose ready PRs the agent that owns them merges.
 /// Every other repo's ready PR waits for the owner to merge it.
@@ -53,34 +53,57 @@ pub struct Readiness {
     pub council: Option<Verdict>,
 }
 
-/// `merge.agent_repos` as the owner confirms and loom stores it: each repo as its canonical `owner/name`, a key or
-/// name resolved through `[gh.repos]` now and never again, or `*`; sorted, without repeats. Changing an alias later
-/// grants nothing.
-pub fn canonical_repos(cfg: &Config, value: &str) -> Result<String> {
+/// `merge.agent_repos` as the owner confirms and loom stores it: each repo as its canonical `owner/name` and GitHub's
+/// id for it (`owner/name@id`, from the PRs loom synced), a key or name resolved through `[gh.repos]` now and never
+/// again, or `*`; sorted, without repeats. A later alias change, or another repo taking the name, grants nothing.
+pub fn canonical_repos(r: &dyn Reader, cfg: &Config, value: &str) -> Result<String> {
     let mut out: Vec<String> = Vec::new();
     for x in value.split(',').map(str::trim).filter(|x| !x.is_empty()) {
-        let full = match x {
+        let entry = match x {
             "*" => x.to_string(),
-            _ if x.contains('/') => cfg.gh.repo_full(x)?,
             _ => {
-                let (key, _) = cfg.gh.resolve(x).ok_or_else(|| {
-                    Error::usage(format!("{x} is no repo in [gh.repos]: name it as owner/name"))
+                let name = x.split('@').next().unwrap_or(x);
+                let full = match name.contains('/') {
+                    true => cfg.gh.repo_full(name)?,
+                    false => {
+                        let (key, _) = cfg.gh.resolve(name).ok_or_else(|| {
+                            Error::usage(format!("{name} is no repo in [gh.repos]: name it as owner/name"))
+                        })?;
+                        cfg.gh.repo_full(&cfg.gh.repos[&key])?
+                    }
+                };
+                let id = repo_id(r, &full)?.ok_or_else(|| {
+                    Error::usage(format!("loom hasn't read GitHub's id for {full} yet: run `loom sync gh` first"))
                 })?;
-                cfg.gh.repo_full(&cfg.gh.repos[&key])?
+                format!("{full}@{id}")
             }
         };
-        if !out.iter().any(|o| o.eq_ignore_ascii_case(&full)) {
-            out.push(full);
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(&entry)) {
+            out.push(entry);
         }
     }
     out.sort();
     Ok(out.join(","))
 }
 
-/// Who presses merge on `pr` by the owner's setting: its agent in a repo he gave agents, else the owner.
+/// GitHub's id for the repo `full`, as the newest sync of one of its PRs read it.
+fn repo_id(r: &dyn Reader, full: &str) -> Result<Option<i64>> {
+    let prs = r.prs(&PrQuery::default())?;
+    let newest = prs.iter().filter(|p| p.repo.eq_ignore_ascii_case(full) && p.detail.repo_id.is_some());
+    Ok(newest.max_by_key(|p| p.synced_at).and_then(|p| p.detail.repo_id))
+}
+
+/// Who presses merge on `pr` by the owner's setting: its agent in a repo he gave agents (the same name and the same
+/// GitHub repo), else the owner.
 pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
     let repos = super::settings::get(r, cfg, AGENT_REPOS)?;
-    let given = repos.split(',').map(str::trim).any(|x| x == "*" || x.eq_ignore_ascii_case(&pr.repo));
+    let given = repos.split(',').map(str::trim).any(|x| match x.split_once('@') {
+        _ if x == "*" => true,
+        Some((name, id)) => {
+            name.eq_ignore_ascii_case(&pr.repo) && pr.detail.repo_id.is_some_and(|p| p.to_string() == id)
+        }
+        None => false,
+    });
     Ok(if given { Merger::Agent } else { Merger::Owner })
 }
 
@@ -134,13 +157,15 @@ pub fn handover_prompt(r: &dyn Reader, ctx: &Ctx, url: &str) -> Result<(String, 
 }
 
 /// Records the owner's "merge it" for the PR at `url`, bound to that PR and the session `handover_prompt` names: that
-/// session merges it once ready, whatever new commits come, and no other. An agent's handover counts only with the
-/// owner's proof of those words (`proven`), recorded as his act; his words (`context`) go with it.
+/// session merges it once ready, whatever new commits come, and no other. It counts only for the words the owner
+/// confirmed, compared here, in the write: his own terminal's (`shown`), or his proof of an agent's command
+/// (`proven`); a session that changed meanwhile grants nothing. A handover already naming that session adds nothing.
 pub fn hand_over(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     url: &str,
     context: &str,
+    shown: Option<&str>,
     proven: Option<&Proven>,
 ) -> Result<Option<Event>> {
     let context = context.trim();
@@ -153,11 +178,19 @@ pub fn hand_over(
     }
     refuse_others(ctx.cfg, &pr)?;
     let (words, session) = handover_prompt(&*tx, ctx, &pr.url)?;
+    if ctx.is_human() && shown != Some(words.as_str()) {
+        return Err(Error::refused(format!(
+            "the session that would merge {}#{} changed while you confirmed (now: \"{words}\"): nothing was granted",
+            pr.repo, pr.number
+        )));
+    }
     let owner = owner_proved(ctx, proven, &words)?;
+    if handed_to(&*tx, &pr.url)?.as_deref() == Some(session.as_str()) {
+        return Ok(None);
+    }
     let ev = owner.event(ty::PR_HANDED_OVER).work(pr.work_id.as_deref()).subject(pr.url.clone());
     let data = json!({"context": context, "session": session, "proof": proven.map(Proven::prompt)});
-    let ev = ev.dedupe(format!("{}:{}:{session}", ty::PR_HANDED_OVER, pr.url)).data(data);
-    let recorded = emit(tx, &owner, ev)?;
+    let recorded = emit(tx, &owner, ev.data(data))?;
     settle(tx, ctx, url)?;
     Ok(recorded)
 }
@@ -199,9 +232,10 @@ fn refuse_others(cfg: &Config, pr: &Pr) -> Result<()> {
 /// his own answer (the board, a terminal, his typed prompt, or his confirmed proof), never copied or relayed.
 pub fn looked(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
     for d in lines(r, &pr.url, LOOK, &[DecisionState::Answered, DecisionState::Done])? {
-        let owners = d.answer_from.as_ref().is_some_and(|f| {
-            !f.relayed && matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt)
-        });
+        let owners = d
+            .answer_from
+            .as_ref()
+            .is_some_and(|f| !f.relayed && matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt));
         let approves = d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
         if owners && approves && look_of(r, &d)?.as_deref() == Some(pr.url.as_str()) {
             return Ok(Some(d.id));
@@ -300,7 +334,8 @@ fn lines(r: &dyn Reader, url: &str, what: &str, states: &[DecisionState]) -> Res
 
 /// Where `pr` stands for a merge by `merger`: ready once it is open and every merge check passes on its head. A
 /// check only the owner's look passes holds an agent's merge until he looked; the owner looks when he merges.
-/// `ci_waived` is the owner's own choice to merge without green CI (his `--no-ci` or early merge), never an agent's.
+/// `ci_waived` is the owner's own waiver covering the PR's CI as the latest sync read it (`ci_waiver`), never an
+/// agent's.
 pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waived: bool) -> Result<Readiness> {
     let mut missing = Vec::new();
     match pr.state {
@@ -340,7 +375,38 @@ pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waive
 pub struct Pin {
     pub head: Option<String>,
     pub base: Option<String>,
+    /// The owner merges a PR on which no checks ran.
     pub no_ci: bool,
+    /// The owner said "Merge now" before CI finished: checks still running don't hold it, and of failed checks only
+    /// those in `accepted_failed`, the ones his question named.
+    pub early: bool,
+    pub accepted_failed: Vec<String>,
+}
+
+/// A check conclusion that counts as failed.
+const FAILED: [&str; 6] = ["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure"];
+
+/// The checks that failed on the PR's head as the latest sync read them.
+fn failing(pr: &Pr) -> Vec<String> {
+    let checks = pr.checks.as_array().into_iter().flatten();
+    let failed = checks.filter(|c| c.get("conclusion").and_then(|v| v.as_str()).is_some_and(|x| FAILED.contains(&x)));
+    let mut out: Vec<String> = failed.filter_map(|c| c.get("name")?.as_str().map(str::to_string)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether the owner's waiver covers the PR's CI as the latest sync read it, just before the merge: `--no-ci` only
+/// where no checks ran; an early merge over checks still running, and over failed ones only when every check
+/// failing now is one he named. Any other failure holds the merge.
+fn ci_waiver(pr: &Pr, pin: &Pin) -> bool {
+    let named = || failing(pr).iter().all(|f| pin.accepted_failed.contains(f));
+    match pr.ci {
+        CiState::Success => false,
+        CiState::None => pin.no_ci,
+        CiState::Pending => pin.early && named(),
+        CiState::Failure => pin.early && !failing(pr).is_empty() && named(),
+    }
 }
 
 /// Before a merge of `pr` by the caller, from one read: refused for someone else's PR, for an agent on a PR the owner
@@ -369,13 +435,16 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::resul
             }
         }
     }
-    if pin.no_ci && !ctx.is_human() {
+    if (pin.no_ci || pin.early) && !ctx.is_human() {
         return Ok(Err(format!("an agent never merges {full} without green CI on its head; the owner may, himself")));
     }
     let as_merger = if ctx.is_human() { Merger::Owner } else { Merger::Agent };
-    let mut ready = readiness(r, ctx.cfg, pr, as_merger, pin.no_ci)?;
+    let waived = ctx.is_human() && ci_waiver(pr, pin);
+    let mut ready = readiness(r, ctx.cfg, pr, as_merger, waived)?;
     let short = |s: Option<&str>| s.map(super::gate::short).unwrap_or("none").to_string();
-    if let Some(h) = pin.head.as_deref().filter(|h| !pr.head_sha.as_deref().is_some_and(|x| super::gate::same_sha(x, h))) {
+    if let Some(h) =
+        pin.head.as_deref().filter(|h| !pr.head_sha.as_deref().is_some_and(|x| super::gate::same_sha(x, h)))
+    {
         ready.missing.push(format!(
             "loom checked head {} but the merge pins {}: it merges only the head it checked",
             short(pr.head_sha.as_deref()),
@@ -439,26 +508,28 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// GitHub merges a pinned head into the base as it is then: only its "Require branches to be up to date" rule refuses a
+/// base that moved after loom's last check. The warning for a base without it, from the PR as last synced.
+pub fn base_warning(pr: &Pr) -> Option<String> {
+    (pr.detail.base_strict != Some(true)).then(|| {
+        format!(
+            "{} doesn't require branches to be up to date: a push to it in the seconds before the merge lands untested \
+             beside this PR",
+            pr.base.as_deref().unwrap_or("its base")
+        )
+    })
+}
+
 fn ready_line(pr: &Pr, r: &Readiness) -> DecisionAsk {
     let title = pr.title.as_deref().unwrap_or_default();
     let how = match r.owner_look {
         true => format!("{LOOK_FIRST} on {}, then merge", pr.url),
         false => format!("Merge it ({})", pr.url),
     };
-    // GitHub merges a pinned head into the base as it is then: only its "Require branches to be up to date" rule
-    // refuses a base that moved after loom's last check.
-    let race = match (pr.detail.base_strict, pr.base.as_deref()) {
-        (Some(true), _) => String::new(),
-        (_, base) => format!(
-            ". {} doesn't require branches to be up to date: a push to it in the seconds before the merge lands \
-             untested beside this PR",
-            base.unwrap_or("its base")
-        ),
-    };
     DecisionAsk {
         kind: DecisionKind::Command,
         what: format!("{READY}{} ({title})", r.label),
-        ask: format!("{how}: `loom pr merge {}`{race}", r.label),
+        ask: format!("{how}: `loom pr merge {}`", r.label),
         unblocks: String::new(),
         options: Vec::new(),
         gate_for: None,
@@ -492,7 +563,14 @@ fn look_line(pr: &Pr, r: &Readiness) -> DecisionAsk {
 
 /// Opens one of loom's lines about `pr` on `work`, naming the PR at the end of its `unblocks` (`gate::pr_of`), with
 /// `extra` on its asked fact.
-fn ask_line(tx: &mut dyn Tx, loom: &Ctx, pr: &Pr, work: &str, ask: DecisionAsk, extra: serde_json::Value) -> Result<()> {
+fn ask_line(
+    tx: &mut dyn Tx,
+    loom: &Ctx,
+    pr: &Pr,
+    work: &str,
+    ask: DecisionAsk,
+    extra: serde_json::Value,
+) -> Result<()> {
     let ask = DecisionAsk { unblocks: format!("{work} merge ({})", pr.url), work_id: Some(work.to_string()), ..ask };
     super::decide::ask_with(tx, loom, &ask, extra).map(|_| ())
 }

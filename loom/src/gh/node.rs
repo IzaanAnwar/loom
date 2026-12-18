@@ -39,6 +39,19 @@ impl Data {
         }
         out
     }
+
+    /// GitHub's id for each repo the response names.
+    pub fn repo_ids(&self) -> std::collections::BTreeMap<String, i64> {
+        let searched = self.open.iter().chain(self.done.iter()).flat_map(|n| n.iter()).map(|s| &s.repository);
+        let mut out: std::collections::BTreeMap<String, i64> =
+            searched.filter_map(|r| Some((r.name_with_owner.clone(), r.database_id?))).collect();
+        if let Some(r) = &self.r0
+            && let Some(id) = r.database_id
+        {
+            out.insert(r.name_with_owner.clone(), id);
+        }
+        out
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +65,9 @@ pub struct SearchPr {
 #[serde(rename_all = "camelCase")]
 pub struct RepoNode {
     pub name_with_owner: String,
+    /// GitHub's id for the repo, which a rename or a new repo with the old name doesn't take over.
+    #[serde(default)]
+    pub database_id: Option<i64>,
     pub pull_request: Option<PrNode>,
 }
 
@@ -195,6 +211,8 @@ pub struct IssueNode {
 #[serde(rename_all = "camelCase")]
 pub struct RepoName {
     pub name_with_owner: String,
+    #[serde(default)]
+    pub database_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -396,6 +396,10 @@ pub struct MergeFacts {
     pub screenshots: Vec<String>,
     /// The owner looks at its screenshots before it merges.
     pub look: bool,
+    /// On a "Ready to merge" line, when the PR's base as last synced doesn't require branches to be up to date: what a
+    /// push to it in the last seconds would do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_warning: Option<String>,
 }
 
 /// A merge line's headline: what to do, on which PR.
@@ -488,6 +492,7 @@ pub fn merge_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<
         files_changed: p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32)),
         rounds: p.review_rounds,
         look,
+        base_warning: d.what.starts_with(super::merge::READY).then(|| super::merge::base_warning(&p)).flatten(),
         ..Default::default()
     };
     f.ci = match p.ci {

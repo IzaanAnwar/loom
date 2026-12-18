@@ -928,9 +928,17 @@ pub struct PrDetail {
     pub files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_files: Option<u32>,
-    /// The list has a renamed or copied file, whose old path GitHub doesn't give: a path check counts it as touched.
+    /// The old paths of the PR's renamed files, from GitHub's REST file list for this head: a path check counts them
+    /// as touched too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub previous_files: Vec<String>,
+    /// The list has a renamed file whose old path loom couldn't read for this head: a path check counts every path
+    /// as touched.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub renamed: bool,
+    /// GitHub's id for the PR's repo, so a grant by name holds only for the same repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<i64>,
     /// The base branch requires branches to be up to date before merging; None when GitHub didn't say (no rule, or
     /// the token may not read it).
     #[serde(skip_serializing_if = "Option::is_none")]

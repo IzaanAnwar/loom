@@ -408,7 +408,7 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     let (value, native) = app.read(|r, ctx| {
         require_owner(ctx)?;
-        Ok((settings::stored_form(ctx.cfg, &args.key, &args.value)?, ask_native(r)?))
+        Ok((settings::stored_form(r, ctx.cfg, &args.key, &args.value)?, ask_native(r)?))
     })?;
     let prompt = proven::setting_prompt(&args.key, &value)
         .ok_or_else(|| Error::refused("this setting value is too long to confirm in the desktop dialog"))?;

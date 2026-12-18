@@ -38,8 +38,8 @@ pub fn repos_query(cfg: &GhConfig, done_since: Ts) -> Result<String> {
     let since = done_since.to_string();
     let since = since.split('.').next().unwrap_or(&since);
     Ok(format!(
-        "query {{\n  open: search(query: \"is:pr is:open sort:updated-desc {repos}\", type: ISSUE, first: {OPEN_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner }} ...openPr }} }} }}\n  \
-         done: search(query: \"is:pr is:closed sort:updated-desc updated:>={since}Z {repos}\", type: ISSUE, first: {DONE_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner }} ...pr }} }} }}\n}}\n{}",
+        "query {{\n  open: search(query: \"is:pr is:open sort:updated-desc {repos}\", type: ISSUE, first: {OPEN_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner databaseId }} ...openPr }} }} }}\n  \
+         done: search(query: \"is:pr is:closed sort:updated-desc updated:>={since}Z {repos}\", type: ISSUE, first: {DONE_LIMIT}) {{ nodes {{ ... on PullRequest {{ repository {{ nameWithOwner databaseId }} ...pr }} }} }}\n}}\n{}",
         fragments()
     ))
 }
@@ -53,7 +53,7 @@ pub(super) fn repo_qualifiers(cfg: &GhConfig) -> Result<String> {
 
 pub fn pr_query(owner: &str, name: &str, number: i64) -> String {
     format!(
-        "query {{ r0: repository(owner: \"{owner}\", name: \"{name}\") {{ nameWithOwner pullRequest(number: {number}) {{ ...openPr }} }} }}\n{}",
+        "query {{ r0: repository(owner: \"{owner}\", name: \"{name}\") {{ nameWithOwner databaseId pullRequest(number: {number}) {{ ...openPr }} }} }}\n{}",
         fragments()
     )
 }
@@ -84,7 +84,7 @@ mod tests {
         c.repos.insert("cm".into(), "acme-cert-manager".into());
         let since: Ts = "2026-11-03T10:00:00.250Z".parse().unwrap();
         let q = repos_query(&c, since).unwrap();
-        assert!(q.contains("repository { nameWithOwner }"), "{q}");
+        assert!(q.contains("repository { nameWithOwner databaseId }"), "{q}");
         assert!(q.contains("files(first: 100) { nodes { path changeType } }"));
         assert!(q.contains("baseRef { branchProtectionRule { requiresStrictStatusChecks } }"));
         assert!(q.contains("\"is:pr is:open sort:updated-desc repo:acme/acme-app repo:acme/acme-cert-manager\""));

@@ -135,15 +135,16 @@ fn repo_key(cfg: &Config, pr: &Pr) -> Option<String> {
     cfg.gh.resolve(&pr.repo).map(|(k, _)| k)
 }
 
-/// The files a check's paths and domains select, and whether the PR's list may hide a path: cut short, or with a
-/// renamed or copied file whose old path GitHub doesn't give (then a path scope counts as matched).
+/// The files a check's paths and domains select (a rename counts by its old path too), and whether the PR's list may
+/// hide a path: cut short, or with a rename whose old path loom couldn't read (then a path scope counts as matched).
 fn scoped_files<'a>(cfg: &Config, c: &CheckConfig, pr: &'a Pr) -> (Vec<&'a String>, bool) {
     let mut globs: Vec<&String> = c.paths.iter().collect();
     for d in &c.domains {
         globs.extend(cfg.domain.get(d).map(|d| d.paths.iter()).into_iter().flatten());
     }
     let cut = pr.detail.changed_files.is_some_and(|n| n as usize > pr.detail.files.len()) || pr.detail.renamed;
-    let files = pr.detail.files.iter().filter(|f| globs.iter().any(|g| glob_match(g, f))).collect();
+    let all = pr.detail.files.iter().chain(&pr.detail.previous_files);
+    let files = all.filter(|f| globs.iter().any(|g| glob_match(g, f))).collect();
     (files, cut)
 }
 
@@ -195,26 +196,35 @@ fn identity(r: &dyn Reader, session: Option<&str>, run: Option<&str>) -> Result<
     Ok(session.map(|s| format!("session:{s}")))
 }
 
-/// Everyone who committed to or pushed the PR's branch, as `identity` names them.
+/// How far back a push or commit to the PR's branch is looked for before the PR opened.
+const BUILT_BEFORE_OPENED: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+
+/// Everyone who committed to or pushed the PR's branch in its repo, as `identity` names them: any recorded push or
+/// commit, with or without an item, whose branch (a push's every ref) is the PR's.
 fn builders(r: &dyn Reader, pr: &Pr) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     let Some(branch) = pr.branch.as_deref() else { return Ok(out) };
-    let pushed_to = |e: &Event| {
-        let named = match e.kind.as_str() {
-            ty::GIT_PUSH => e.subject.as_deref(),
-            _ => e.data.get("branch").and_then(|b| b.as_str()),
-        };
-        named.is_some_and(|n| n.rsplit(':').next().unwrap_or(n).trim_start_matches("refs/heads/") == branch)
-    };
-    for w in pr.work_id.iter().chain(&pr.also_work) {
-        let q = EventQuery {
-            work_id: Some(w.clone()),
-            kinds: vec![ty::GIT_PUSH.to_string(), ty::GIT_COMMIT.to_string()],
-            ..Default::default()
-        };
-        for e in r.events(&q)?.iter().filter(|e| pushed_to(e)) {
-            out.extend(identity(r, e.session_id.as_deref(), e.run_id.as_deref())?);
+    let names_branch = |n: &str| n.rsplit(':').next().unwrap_or(n).trim_start_matches("refs/heads/") == branch;
+    let built = |e: &Event| {
+        let repo = e.data.get("repo").and_then(|v| v.as_str());
+        if repo.is_some_and(|x| !x.eq_ignore_ascii_case(&pr.repo)) {
+            return false;
         }
+        match e.kind.as_str() {
+            ty::GIT_PUSH => {
+                let refs = e.data.get("refs").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str());
+                e.subject.as_deref().is_some_and(names_branch) || refs.into_iter().any(names_branch)
+            }
+            _ => e.data.get("branch").and_then(|b| b.as_str()).is_some_and(names_branch),
+        }
+    };
+    let q = EventQuery {
+        kinds: vec![ty::GIT_PUSH.to_string(), ty::GIT_COMMIT.to_string()],
+        since: pr.opened_at.map(|t| t.minus(BUILT_BEFORE_OPENED)),
+        ..Default::default()
+    };
+    for e in r.events(&q)?.iter().filter(|e| built(e)) {
+        out.extend(identity(r, e.session_id.as_deref(), e.run_id.as_deref())?);
     }
     Ok(out)
 }

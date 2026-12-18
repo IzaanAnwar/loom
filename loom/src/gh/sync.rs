@@ -34,6 +34,9 @@ pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response,
             continue;
         }
         crate::gh::heads::PrClone::open(gh, &snap.pr);
+        if let (true, Some(head)) = (snap.own && super::renames::has_rename(node), snap.pr.head_sha.as_deref()) {
+            super::renames::fetch(repo, &snap.pr, head);
+        }
     }
 }
 
@@ -80,7 +83,7 @@ pub fn apply(
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
-    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)? };
+    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, repo_ids: data.repo_ids() };
     for (repo, node) in data.prs() {
         if !report.repos.iter().any(|r| r == repo) {
             report.repos.push(repo.to_string());
@@ -177,6 +180,7 @@ fn sync_one(
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
     let who = Who { self_login, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
     let mut snap = snapshot(repo, node, who, fetched_at);
+    snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));
     snap.pr.also_work = works.iter().skip(1).cloned().collect();
     snap.pr.detail.named = body_named;
     tx.upsert_pr(&snap.pr)?;
@@ -328,6 +332,8 @@ pub type Manual = BTreeSet<(String, String)>;
 pub struct Known {
     pub blocked: Unlinked,
     pub manual: Manual,
+    /// GitHub's id for each repo this sync read.
+    pub repo_ids: BTreeMap<String, i64>,
 }
 
 pub fn manual_links(r: &dyn Reader) -> Result<Manual> {

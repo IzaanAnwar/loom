@@ -376,6 +376,7 @@ pub fn set_shown(
     why: Option<&str>,
     shown: Option<&str>,
 ) -> Result<Setting> {
+    spec(key)?;
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
     if key == OWNER_OWN && !ctx.is_human() {
         return Err(Error::refused(format!(
@@ -383,7 +384,7 @@ pub fn set_shown(
              agent's `loom setting set` with his system check"
         )));
     }
-    let words = confirm_words(ctx.cfg, key, value)?;
+    let words = confirm_words(&*tx, ctx.cfg, key, value)?;
     if words.is_some() && words.as_deref() != shown {
         return Err(Error::refused(format!(
             "{key} changes only once the owner was shown \"{}\": nothing was recorded",
@@ -395,21 +396,26 @@ pub fn set_shown(
 
 /// A value as it is stored: checked against its kind, and for who merges the canonical repos it names
 /// (`merge::canonical_repos`).
-pub fn stored_form(cfg: &crate::config::Config, key: &str, value: &str) -> Result<String> {
+pub fn stored_form(r: &dyn Reader, cfg: &crate::config::Config, key: &str, value: &str) -> Result<String> {
     let v = check(spec(key)?, value)?;
     match key == OWNER_OWN {
-        true => super::merge::canonical_repos(cfg, &v),
+        true => super::merge::canonical_repos(r, cfg, &v),
         false => Ok(v),
     }
 }
 
 /// What the owner must be shown before `key` takes `value` (None: back to the default): for who merges, the exact
 /// repos (`proven::setting_prompt`); None for any other setting.
-pub fn confirm_words(cfg: &crate::config::Config, key: &str, value: Option<&str>) -> Result<Option<String>> {
+pub fn confirm_words(
+    r: &dyn Reader,
+    cfg: &crate::config::Config,
+    key: &str,
+    value: Option<&str>,
+) -> Result<Option<String>> {
     if key != OWNER_OWN {
         return Ok(None);
     }
-    let v = value.map(|v| stored_form(cfg, key, v)).transpose()?.unwrap_or_default();
+    let v = value.map(|v| stored_form(r, cfg, key, v)).transpose()?.unwrap_or_default();
     super::proven::setting_prompt(key, &v)
         .map(Some)
         .ok_or_else(|| Error::usage("too many repos to show in one confirmation"))
@@ -424,7 +430,7 @@ pub fn set_proven(
     why: Option<&str>,
     proven: &super::proven::Proven,
 ) -> Result<Setting> {
-    if confirm_words(ctx.cfg, OWNER_OWN, value)?.as_deref() != Some(proven.prompt()) {
+    if confirm_words(&*tx, ctx.cfg, OWNER_OWN, value)?.as_deref() != Some(proven.prompt()) {
         return Err(Error::refused(format!(
             "the owner confirmed \"{}\", not this change: nothing was recorded",
             proven.prompt()
@@ -436,7 +442,8 @@ pub fn set_proven(
 
 fn write(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
     let mut all = stored(&*tx)?;
-    let value = value.map(|v| stored_form(ctx.cfg, key, v)).transpose()?;
+    spec(key)?;
+    let value = value.map(|v| stored_form(&*tx, ctx.cfg, key, v)).transpose()?;
     match &value {
         Some(v) => all.insert(key.to_string(), v.clone()),
         None => all.remove(key),

@@ -198,7 +198,8 @@ pub fn setting_prompt(key: &str, value: &str) -> Option<String> {
         return None;
     }
     if key == super::merge::AGENT_REPOS {
-        let repos: Vec<String> = value.split(',').map(str::trim).filter(|r| !r.is_empty()).map(shown).collect();
+        let names = value.split(',').map(|r| r.trim().split('@').next().unwrap_or_default());
+        let repos: Vec<String> = names.filter(|r| !r.is_empty()).map(shown).collect();
         return Some(match repos.as_slice() {
             [] => "Merge every ready PR yourself (agents merge none)".to_string(),
             [all] if all == "*" => "Let agents merge ready PRs in every repo".to_string(),

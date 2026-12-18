@@ -22,7 +22,8 @@ Merges PR (merge commit) only when every check passed on a head that contains th
   - GITHUB_ISSUE_URL (work still tracked in a GitHub issue): after the merge,
     closes that GitHub issue if it is still open.
   - No checks on the PR: exits 3 unless --no-ci is given (run the repo's local checks first). --no-ci, like an early
-    merge, is the owner's own: loom refuses either from an agent, which merges only on green CI.
+    merge, is the owner's own: loom refuses either from an agent, which merges only on green CI, and judges them
+    against the checks as its last sync read them (an early merge covers only the failed checks it named).
   - --ignore-check NAME: a known-unrelated check that is neither awaited nor blocking (repeatable).
   - --owner-skip-ci: the owner asked to merge before CI finishes. While checks run (or failed), asks the owner once
     per head through loom (`loom gate skip-ci`: "Merge now" / "Wait for CI") and waits on the answer. On the owner's
@@ -136,10 +137,15 @@ gate() {
     echo "$repo#$pr has no loom work item, so its checks can't be read; link one (a cer-n-... branch or a 'Work: CER-n' line in the PR body); not merging." >&2
     exit 5
   }
-  # One read: loom judges exactly the head and base this merge pins. Without CI (--no-ci, or the owner's "Merge now")
-  # only the owner's own merge may go on; loom refuses an agent's.
+  # One read: loom judges exactly the head and base this merge pins, against the checks as this sync read them. Only
+  # the owner's own merge may go without green CI: --no-ci where none ran, or his "Merge now" over checks still
+  # running and the failed ones his question named; loom refuses an agent's.
   local waived=()
-  if $no_ci || $skip_ok; then waived=(--no-ci); fi
+  if $no_ci; then waived+=(--no-ci); fi
+  if $skip_ok; then
+    waived+=(--early)
+    while IFS= read -r n; do [[ -z "$n" ]] || waived+=(--accept-failed "$n"); done <<<"$skip_named"
+  fi
   checked="$(loom --json gate check --pr "$url" --before merge --head "$head" --base "$base" ${waived[@]+"${waived[@]}"})" || code=$?
   case "$code" in
     0) gate_open=false;;

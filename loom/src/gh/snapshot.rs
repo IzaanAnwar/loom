@@ -128,6 +128,12 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     }
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     let files: Vec<String> = n.files.as_ref().map(|f| f.iter().map(|p| p.path.clone()).collect()).unwrap_or_default();
+    // The old paths of its renames, read for exactly this head before the sync's transaction (`renames::fetch`).
+    let previous = match (super::renames::has_rename(n), n.head_ref_oid.as_deref()) {
+        (false, _) => Some(Vec::new()),
+        (true, Some(head)) => super::renames::previous(&n.url, head),
+        (true, None) => None,
+    };
     let detail = PrDetail {
         reviews: latest,
         requested: requested.clone(),
@@ -142,10 +148,9 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         author_login: login.clone(),
         files,
         changed_files: n.changed_files,
-        renamed: n
-            .files
-            .as_ref()
-            .is_some_and(|f| f.iter().any(|p| matches!(p.change_type.as_deref(), Some("RENAMED" | "COPIED")))),
+        previous_files: previous.clone().unwrap_or_default(),
+        renamed: super::renames::has_rename(n) && previous.is_none(),
+        repo_id: None,
         base_strict: n.base_ref.as_ref().map(|b| b.branch_protection_rule.as_ref().is_some_and(|r| r.requires_strict_status_checks)),
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),

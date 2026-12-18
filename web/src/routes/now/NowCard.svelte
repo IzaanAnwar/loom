@@ -175,6 +175,7 @@
       <section class="gate" data-gate aria-label="What the PR holds">
         <p class="pr"><a href={g.pr_url} target="_blank" rel="noopener noreferrer">{g.pr_label}</a>{#if g.pr_title}<span>{g.pr_title}</span>{/if}</p>
         <p class="reason">{g.reason}</p>
+        {#if g.base_warning}<p class="warn-line" data-base-warning>{g.base_warning}</p>{/if}
         {#if g.summary?.length}
           <ul class="summary" aria-label="What it does">{#each g.summary as l, i (i)}<li>{l}</li>{/each}</ul>
         {/if}

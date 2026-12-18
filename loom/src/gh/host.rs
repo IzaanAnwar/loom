@@ -71,6 +71,9 @@ pub trait GitHost: Send + Sync {
     fn close_issue(&self, t: &Target, comment: &str, deadline: Duration) -> std::result::Result<(), String>;
     fn pr_body(&self, t: &Target, deadline: Duration) -> std::result::Result<String, String>;
     fn set_pr_body(&self, t: &Target, body: &str, deadline: Duration) -> std::result::Result<(), String>;
+    /// A PR's changed files as GitHub's REST list gives them (`filename`, `status`, `previous_filename`), up to its
+    /// 3000, and the PR's head as read after them.
+    fn pr_files(&self, repo: &str, number: i64, deadline: Duration) -> std::result::Result<(Vec<Value>, String), String>;
     /// Starts a `workflow_dispatch` workflow on `git_ref`.
     fn dispatch(
         &self,
@@ -247,6 +250,37 @@ impl GitHost for GitHub {
         }
     }
 
+    fn pr_files(&self, repo: &str, number: i64, deadline: Duration) -> std::result::Result<(Vec<Value>, String), String> {
+        const PAGES: usize = 30;
+        let pr = format!("repos/{repo}/pulls/{number}");
+        let files = match self {
+            GitHub::Api(a) => {
+                let mut out = Vec::new();
+                for page in 1..=PAGES {
+                    let v = a.rest(Method::GET, &format!("{pr}/files?per_page=100&page={page}"), None, deadline)?;
+                    let batch = v.as_array().cloned().unwrap_or_default();
+                    let last = batch.len() < 100;
+                    out.extend(batch);
+                    if last {
+                        break;
+                    }
+                }
+                out
+            }
+            GitHub::Cli(_) => {
+                let path = format!("{pr}/files?per_page=100");
+                let out = self.gh(&["api", "--paginate", &path, "--jq", ".[]"], None, deadline)?;
+                let lines = out.lines().filter(|l| !l.trim().is_empty());
+                lines.map(serde_json::from_str).collect::<std::result::Result<Vec<Value>, _>>().map_err(|e| e.to_string())?
+            }
+        };
+        let head = match self {
+            GitHub::Api(a) => a.rest(Method::GET, &pr, None, deadline)?.pointer("/head/sha").and_then(Value::as_str).map(str::to_string),
+            GitHub::Cli(_) => Some(self.gh(&["api", &pr, "--jq", ".head.sha"], None, deadline)?.trim().to_string()),
+        };
+        Ok((files, head.unwrap_or_default()))
+    }
+
     fn dispatch(
         &self,
         repo: &str,
@@ -290,6 +324,9 @@ struct Isolated;
 const ISOLATED: &str = "this instance runs on scratch files (--db) and never uses your GitHub sign-in";
 
 impl GitHost for Isolated {
+    fn pr_files(&self, _: &str, _: i64, _: Duration) -> std::result::Result<(Vec<Value>, String), String> {
+        Err(ISOLATED.into())
+    }
     fn graphql(&self, _: &str, _: Duration) -> std::result::Result<Vec<u8>, String> {
         Err(ISOLATED.into())
     }

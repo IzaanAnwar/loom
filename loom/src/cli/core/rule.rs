@@ -132,8 +132,8 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
             let value = if default { None } else { value };
             // Who merges changes only once the owner saw its exact repos: his proof of an agent's command, or his own
             // terminal's system check.
-            let (agent, words) = app.read(|_, ctx| {
-                Ok((ctx.actor.kind == ActorKind::Agent, settings::confirm_words(ctx.cfg, &key, value.as_deref())?))
+            let (agent, words) = app.read(|r, ctx| {
+                Ok((ctx.actor.kind == ActorKind::Agent, settings::confirm_words(r, ctx.cfg, &key, value.as_deref())?))
             })?;
             if let Some(words) = words {
                 let s = match agent {
