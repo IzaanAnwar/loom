@@ -163,20 +163,7 @@ private struct DocsBody: View {
         let path = doc["path"].text
         switch doc["kind"].string {
         case "markdown":
-            ScrollView {
-                MarkdownText(doc["text"].string ?? "")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(Ink.label)
-                    .lineSpacing(4)
-                    .environment(\.readsAsDocument, true)
-                    .environment(\.markdownFolder, URL(fileURLWithPath: doc["dir"].string ?? (doc["path"].text as NSString).deletingLastPathComponent))
-                    .padding(.horizontal, 32)
-                    .padding(.top, 26)
-                    .padding(.bottom, 60)
-                    .frame(maxWidth: Metrics.column, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-            }
-            .pageScroll()
+            MarkdownReader(source: doc["text"].string ?? "", folder: URL(fileURLWithPath: doc["dir"].string ?? (path as NSString).deletingLastPathComponent))
         case "image":
             ScrollView([.horizontal, .vertical]) {
                 if let image = NSImage(contentsOfFile: path) {
