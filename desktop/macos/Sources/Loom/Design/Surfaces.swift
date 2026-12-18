@@ -17,7 +17,7 @@ private struct Surface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content
-            .background(shape.fill(fill).shadow(color: .black.opacity(0.05), radius: 1, y: 1))
+            .background(shape.fill(fill).elevation(.edge))
             .overlay(shape.strokeBorder(contrast == .increased ? Ink.strongLine : Ink.line, lineWidth: 1))
     }
 }

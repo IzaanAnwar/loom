@@ -27,18 +27,18 @@ struct WorkRow: View {
             ItemFact(item: item, showsAsk: showsAsk)
             if !finished && !compact {
                 Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
-                    .font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
+                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
                     .frame(width: 96, alignment: .trailing)
                     .help(item.repo ?? "No repo")
             }
             if !compact {
                 Text(item.since.map(age) ?? "")
-                    .font(.system(size: 12)).foregroundStyle(Ink.tertiary).monospacedDigit()
+                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).monospacedDigit()
                     .frame(width: 38, alignment: .trailing)
                     .help(item.since.map { "In this step since \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
             }
         }
-        .font(.system(size: 13))
+        .font(TextStyle.body)
         .onGeometryChange(for: Bool.self) { $0.size.width < 640 } action: { width = $0 ? 600 : 800 }
         .help(item.title)
         .accessibilityElement(children: .combine)
@@ -60,14 +60,14 @@ struct ItemFact: View {
                     .help("Pull request #\(pr.number), \(pr.words)")
             }
         }
-        .font(.system(size: 12))
+        .font(TextStyle.callout)
         .lineLimit(1)
         .fixedSize()
     }
 }
 
 /// How long ago, in one short word: "7h", "1d", "37d".
-func age(_ date: Date) -> String {
+nonisolated func age(_ date: Date) -> String {
     let minutes = max(0, Int(Date().timeIntervalSince(date) / 60))
     switch minutes {
     case ..<60: return "\(minutes)m"
@@ -104,7 +104,7 @@ struct StatusMark: View {
                 }
             }
         }
-        .font(.system(size: 14))
+        .font(Glyph.place)
         .frame(width: 16, height: 16)
         .accessibilityLabel(place?.title ?? StageTrack.name(stage))
     }

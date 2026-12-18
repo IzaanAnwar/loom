@@ -3,12 +3,58 @@ import SwiftUI
 /// The type scale: SF Pro at the preview's sizes. Body 400, what is read first 510, headings 590. Nothing below 11 pt.
 enum TextStyle {
     static let display = Font.system(size: 22, weight: .semibold)
+    /// An item's or a pane's name over its page.
+    static let heading = Font.system(size: 17, weight: .semibold)
     static let title = Font.system(size: 15, weight: .semibold)
+    /// What is typed into search.
+    static let field = Font.system(size: 15)
+    /// A page's name in its bar.
+    static let barTitle = Font.system(size: 14, weight: .semibold)
     static let headline = Font.system(size: 13, weight: .semibold)
+    /// A row's name, a button, the picked choice: read first in a line.
+    static let rowTitle = Font.system(size: 13, weight: .medium)
     static let body = Font.system(size: 13)
     static let callout = Font.system(size: 12)
+    /// A small grey label over a group: "Description", "Repositories".
+    static let label = Font.system(size: 12, weight: .medium)
+    /// The second line under a row's name.
+    static let detail = Font.system(size: 11.5)
     static let caption = Font.system(size: 11, weight: .medium)
+    /// A hint under a field.
+    static let footnote = Font.system(size: 11)
+    /// The kind of a card above its words: "Question", "Merge".
+    static let eyebrow = Font.system(size: 11, weight: .semibold)
     static let mono = Font.system(size: 11, weight: .medium, design: .monospaced)
+    /// A command or a block of code.
+    static let code = Font.system(size: 12, design: .monospaced)
+    /// A code to type somewhere else, large enough to read across a room.
+    static let codeDisplay = Font.system(size: 22, weight: .semibold, design: .monospaced)
+}
+
+/// SF Symbols beside text, by the job they do: one size and weight per job everywhere.
+enum Glyph {
+    /// A pop-up's up-down chevron.
+    static let popUp = Font.system(size: 8, weight: .semibold)
+    /// A group's turning chevron.
+    static let fold = Font.system(size: 10, weight: .semibold)
+    /// A lock beside a name.
+    static let lock = Font.system(size: 10)
+    /// A row's trailing chevron.
+    static let disclosure = Font.system(size: 11, weight: .semibold)
+    /// A fact's tick or cross.
+    static let fact = Font.system(size: 12)
+    /// The mark that leads a row in search.
+    static let row = Font.system(size: 13)
+    /// A banner's warning.
+    static let banner = Font.system(size: 13, weight: .semibold)
+    /// A place in the sidebar, an icon button, an item's status ring.
+    static let place = Font.system(size: 14)
+    /// A pane in Settings.
+    static let pane = Font.system(size: 15)
+    /// The mark on a card that stands for something kept from you.
+    static let notice = Font.system(size: 15, weight: .semibold)
+    /// An empty page's picture.
+    static let empty = Font.system(size: 26, weight: .light)
 }
 
 /// Corner radii, continuous: chips, icon buttons, rows and buttons, cards, open groups, floating sheets.
@@ -19,6 +65,31 @@ enum Radius {
     static let card: CGFloat = 9
     static let group: CGFloat = 12
     static let sheet: CGFloat = 14
+}
+
+/// How far a surface stands off the page, as its shadow: one scale, so things at the same height cast the same shadow.
+struct Elevation: Equatable {
+    let opacity: Double
+    let radius: CGFloat
+    let y: CGFloat
+
+    static let none = Elevation(opacity: 0, radius: 0, y: 0)
+    /// A resting card's edge.
+    static let edge = Elevation(opacity: 0.05, radius: 1, y: 1)
+    /// The picked choice's thumb in a segmented control.
+    static let thumb = Elevation(opacity: 0.16, radius: 1, y: 1)
+    /// A card under the pointer, a message, a small control over the page.
+    static let raised = Elevation(opacity: 0.10, radius: 5, y: 2)
+    /// What is being typed into, or dragged.
+    static let lifted = Elevation(opacity: 0.12, radius: 12, y: 4)
+    /// What floats over the window: search, a note, a panel over the page.
+    static let floating = Elevation(opacity: 0.18, radius: 22, y: 10)
+}
+
+extension View {
+    func elevation(_ level: Elevation) -> some View {
+        shadow(color: .black.opacity(level.opacity), radius: level.radius, y: level.y)
+    }
 }
 
 /// The window's fixed measures, in points.

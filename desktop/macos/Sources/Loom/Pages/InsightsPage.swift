@@ -140,7 +140,7 @@ struct ReportTabs: View {
 }
 
 /// Whether a loom time falls within the last `days` days.
-func within(_ value: JSON, days: Int) -> Bool {
+nonisolated func within(_ value: JSON, days: Int) -> Bool {
     guard let date = value.date else { return false }
     return date >= Date().addingTimeInterval(-Double(days) * 86_400)
 }

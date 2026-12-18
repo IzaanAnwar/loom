@@ -53,7 +53,7 @@ private struct PaletteCard: View {
         VStack(spacing: 0) {
             TextField("Search work, agents and pages", text: $model.query)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15))
+                .font(TextStyle.field)
                 .foregroundStyle(Ink.label)
                 .focused($focused)
                 .padding(.horizontal, 18)
@@ -71,7 +71,7 @@ private struct PaletteCard: View {
                             let entry = results[index]
                             if index == 0 || results[index - 1].kind != entry.kind {
                                 Text(entry.kind.rawValue)
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(TextStyle.caption)
                                     .foregroundStyle(Ink.tertiary)
                                     .padding(.horizontal, 12)
                                     .padding(.top, index == 0 ? 4 : 12)
@@ -100,7 +100,7 @@ private struct PaletteCard: View {
         }
         .font(TextStyle.body)
         .frame(width: 600)
-        .background(shape.fill(Ink.card).shadow(color: .black.opacity(0.18), radius: 24, y: 12))
+        .background(shape.fill(Ink.card).elevation(.floating))
         .overlay(shape.strokeBorder(Ink.line))
         .clipShape(shape)
         .onChange(of: model.query) { highlighted = 0 }
@@ -112,10 +112,10 @@ private struct PaletteCard: View {
 
     private func row(_ entry: Entry) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: entry.symbol).font(.system(size: 13)).foregroundStyle(Ink.secondary).frame(width: 18)
+            Image(systemName: entry.symbol).font(Glyph.row).foregroundStyle(Ink.secondary).frame(width: 18)
             Text(entry.title).foregroundStyle(Ink.label).lineLimit(1)
             Spacer(minLength: 8)
-            Text(entry.detail).font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
+            Text(entry.detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
         }
         .padding(.horizontal, 10)
         .frame(height: 32)

@@ -1,9 +1,9 @@
 import Foundation
 
-struct OwnerAsk: Decodable, Identifiable, Equatable {
-    struct Context: Decodable, Equatable {
-        struct Field: Decodable, Equatable { let name: String; let value: String }
-        struct Diff: Decodable, Equatable { let before: String; let after: String }
+nonisolated struct OwnerAsk: Decodable, Identifiable, Equatable {
+    nonisolated struct Context: Decodable, Equatable {
+        nonisolated struct Field: Decodable, Equatable { let name: String; let value: String }
+        nonisolated struct Diff: Decodable, Equatable { let before: String; let after: String }
         let situation: String?
         let descriptions: [String]
         let fields: [Field]?
@@ -11,7 +11,7 @@ struct OwnerAsk: Decodable, Identifiable, Equatable {
         let verify: String?
     }
 
-    struct WorkRef: Decodable, Equatable {
+    nonisolated struct WorkRef: Decodable, Equatable {
         let id: String
         let title: String
     }
@@ -35,7 +35,7 @@ struct OwnerAsk: Decodable, Identifiable, Equatable {
     }
 }
 
-struct RoomAsk: Decodable, Identifiable, Equatable {
+nonisolated struct RoomAsk: Decodable, Identifiable, Equatable {
     let id: String
     let text: String
     /// What it asks, in a few words.
@@ -51,7 +51,7 @@ struct RoomAsk: Decodable, Identifiable, Equatable {
 }
 
 /// A PR someone asked the owner to review.
-struct ReviewLink: Decodable, Identifiable, Equatable {
+nonisolated struct ReviewLink: Decodable, Identifiable, Equatable {
     let title: String?
     let url: URL
     let number: Int?
@@ -64,15 +64,15 @@ struct ReviewLink: Decodable, Identifiable, Equatable {
     }
 }
 
-struct Teammate: Decodable, Identifiable, Hashable {
+nonisolated struct Teammate: Decodable, Identifiable, Hashable {
     let id: String
     let name: String?
     var label: String { name ?? id }
 }
 
-struct SharedCard: Decodable, Identifiable, Equatable {
-    struct Part: Decodable, Equatable {
-        struct AgentLink: Decodable, Equatable {
+nonisolated struct SharedCard: Decodable, Identifiable, Equatable {
+    nonisolated struct Part: Decodable, Equatable {
+        nonisolated struct AgentLink: Decodable, Equatable {
             let laptop: String
             let localID: String
             enum CodingKeys: String, CodingKey {
@@ -110,7 +110,7 @@ struct SharedCard: Decodable, Identifiable, Equatable {
     /// The item as people call it.
     let short: String
 
-    struct Comment: Decodable, Equatable, Identifiable {
+    nonisolated struct Comment: Decodable, Equatable, Identifiable {
         let id: String
         let author: String
         let body: String
@@ -125,7 +125,7 @@ struct SharedCard: Decodable, Identifiable, Equatable {
     }
 }
 
-struct SharedDraft: Encodable {
+nonisolated struct SharedDraft: Encodable {
     let title: String
     let body: String
     let assignee: String?
@@ -134,7 +134,7 @@ struct SharedDraft: Encodable {
     let labels: [String]
 }
 
-struct AgentQuery: Encodable {
+nonisolated struct AgentQuery: Encodable {
     let done: Bool
 }
 
@@ -166,9 +166,9 @@ private enum LoomDates {
     nonisolated(unsafe) static let whole = ISO8601DateFormatter()
 }
 
-struct AgentDetail: Decodable {
-    struct Detail: Decodable {
-        struct Item: Decodable {
+nonisolated struct AgentDetail: Decodable {
+    nonisolated struct Detail: Decodable {
+        nonisolated struct Item: Decodable {
             let id: String
             let title: String
             let stage: String
@@ -187,7 +187,7 @@ struct AgentDetail: Decodable {
                 case stageCause = "stage_cause"
             }
         }
-        struct Comment: Decodable, Identifiable {
+        nonisolated struct Comment: Decodable, Identifiable {
             let id: String
             let actorID: String
             let body: String
@@ -221,7 +221,7 @@ struct AgentDetail: Decodable {
 }
 
 /// One line of an item's Activity: a fact, an edit, a stage change with its cause, or a message.
-struct TimelineEntry: Decodable, Hashable, Identifiable {
+nonisolated struct TimelineEntry: Decodable, Hashable, Identifiable {
     let at: String
     /// fact, edit, stage or message.
     let kind: String
@@ -232,14 +232,14 @@ struct TimelineEntry: Decodable, Hashable, Identifiable {
     var id: String { "\(at)|\(kind)|\(title)" }
 }
 
-struct WorkRef: Decodable, Identifiable, Hashable {
+nonisolated struct WorkRef: Decodable, Identifiable, Hashable {
     let id: String
     let title: String
     let stage: String
 }
 
 /// A PR as the item panel shows it: its state, CI and review.
-struct PullRequestInfo: Decodable, Identifiable, Hashable {
+nonisolated struct PullRequestInfo: Decodable, Identifiable, Hashable {
     let url: URL
     let repo: String
     let number: Int
@@ -251,7 +251,7 @@ struct PullRequestInfo: Decodable, Identifiable, Hashable {
 }
 
 /// Evidence recorded for an item: a review, a QA check, a test run.
-struct EvidenceInfo: Decodable, Identifiable, Hashable {
+nonisolated struct EvidenceInfo: Decodable, Identifiable, Hashable {
     let id: String
     let kind: String
     let reference: String?
@@ -266,7 +266,7 @@ struct EvidenceInfo: Decodable, Identifiable, Hashable {
     }
 }
 
-struct HandoffNote: Decodable, Hashable {
+nonisolated struct HandoffNote: Decodable, Hashable {
     let body: String
     let updatedAt: String
     let updatedBy: String
@@ -278,7 +278,7 @@ struct HandoffNote: Decodable, Hashable {
 }
 
 /// A local item that carries out a shared item (`shared.links`).
-struct LinkedWork: Decodable, Identifiable {
+nonisolated struct LinkedWork: Decodable, Identifiable {
     let id: String
     let title: String
     let stage: String
@@ -288,7 +288,7 @@ struct LinkedWork: Decodable, Identifiable {
 }
 
 /// A space: one configured repo (`spaces.list`).
-struct Space: Decodable, Identifiable, Hashable {
+nonisolated struct Space: Decodable, Identifiable, Hashable {
     let key: String
     let repo: String
     let name: String
@@ -301,7 +301,7 @@ struct Space: Decodable, Identifiable, Hashable {
     }
 }
 
-struct FieldChange: Decodable, Equatable {
+nonisolated struct FieldChange: Decodable, Equatable {
     let field: String
     let old: HistoryValue
     let new: HistoryValue
@@ -309,7 +309,7 @@ struct FieldChange: Decodable, Equatable {
     let at: String
 }
 
-enum HistoryValue: Decodable, Equatable {
+nonisolated enum HistoryValue: Decodable, Equatable {
     case text(String)
 
     init(from decoder: Decoder) throws {

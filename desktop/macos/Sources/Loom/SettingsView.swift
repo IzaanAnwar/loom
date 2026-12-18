@@ -34,8 +34,8 @@ struct SettingsView: View {
                 ForEach(Pane.allCases) { item in
                     Button { pane = item } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: item.symbol).font(.system(size: 15)).foregroundStyle(Ink.secondary).frame(width: 20)
-                            Text(item.title).font(.system(size: 13, weight: pane == item ? .medium : .regular)).foregroundStyle(Ink.label)
+                            Image(systemName: item.symbol).font(Glyph.pane).foregroundStyle(Ink.secondary).frame(width: 20)
+                            Text(item.title).font(pane == item ? TextStyle.rowTitle : TextStyle.body).foregroundStyle(Ink.label)
                         }
                             .padding(.horizontal, 8)
                             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
@@ -94,7 +94,7 @@ struct SettingsPane<Content: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
+                    Text(title).font(TextStyle.heading).foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
                     if let lead { Text(lead).font(TextStyle.body).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
                 content()
@@ -115,7 +115,7 @@ struct SettingsGroup<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let title { Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary).padding(.leading, 12).accessibilityAddTraits(.isHeader) }
+            if let title { Text(title).font(TextStyle.label).foregroundStyle(Ink.tertiary).padding(.leading, 12).accessibilityAddTraits(.isHeader) }
             VStack(alignment: .leading, spacing: 0) {
                 Group(subviews: content()) { rows in
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -141,7 +141,7 @@ struct SettingsLine<Control: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(TextStyle.body).foregroundStyle(Ink.label)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -67,7 +67,7 @@ struct AskCard: View {
         HStack(spacing: 8) {
             Label(ask.kind, systemImage: ask.symbol)
                 .labelStyle(.titleAndIcon)
-                .font(.system(size: 11, weight: .semibold))
+                .font(TextStyle.eyebrow)
                 .foregroundStyle(Ink.ask)
             if let work = ask.workID {
                 Text(work).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
@@ -225,7 +225,7 @@ private struct CommandBlock: View {
 
     var body: some View {
         Text(command)
-            .font(.system(size: 12, design: .monospaced))
+            .font(TextStyle.code)
             .foregroundStyle(Ink.label)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, 12)

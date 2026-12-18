@@ -12,7 +12,7 @@ struct SidebarView: View {
                     ForEach(Destination.places) { place in PlaceRow(model: model, place: place) }
                     if !model.liveSessions.isEmpty {
                         Text("Agents")
-                            .font(.system(size: 12))
+                            .font(TextStyle.callout)
                             .foregroundStyle(Ink.tertiary)
                             .padding(.horizontal, 8)
                             .padding(.top, 18)
@@ -62,18 +62,18 @@ private struct PlaceRow: View {
         Button { model.go(to: place) } label: {
             HStack(spacing: 9) {
                 Image(systemName: place.symbol)
-                    .font(.system(size: 14))
+                    .font(Glyph.place)
                     .foregroundStyle(Ink.secondary)
                     .frame(width: 18)
                 Text(place.title).foregroundStyle(Ink.label)
                 Spacer(minLength: 4)
-                if let count { Text("\(count)").font(.system(size: 12)).foregroundStyle(Ink.tertiary).monospacedDigit() }
+                if let count { Text("\(count)").font(TextStyle.callout).foregroundStyle(Ink.tertiary).monospacedDigit() }
                 if place == .today, model.snapshot?.hidden != nil {
-                    Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
+                    Image(systemName: "lock.fill").font(Glyph.lock).foregroundStyle(Ink.tertiary)
                         .help("Your decisions are hidden in this window")
                 }
             }
-            .font(.system(size: 13))
+            .font(TextStyle.body)
             .padding(.horizontal, 8)
             .frame(height: 30)
             .contentShape(Rectangle())
@@ -108,8 +108,8 @@ private struct AgentRow: View {
             HStack(spacing: 9) {
                 HealthDot(word: session.state, size: 8).frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(session.name).font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(1)
-                    Text(session.line).font(.system(size: 11.5)).foregroundStyle(isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
+                    Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
+                    Text(session.line).font(TextStyle.detail).foregroundStyle(isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
                 }
             }
             .padding(.horizontal, 8)
@@ -150,7 +150,7 @@ private struct SidebarFoot: View {
     var body: some View {
         HStack(spacing: 9) {
             Avatar(name: model.me.name, size: 22)
-            Text(model.me.name).font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(1)
+            Text(model.me.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                 .help(model.hub.detail ?? model.hub.words)
             Spacer(minLength: 4)
             SettingsLink { Label("Settings", systemImage: "gearshape") }

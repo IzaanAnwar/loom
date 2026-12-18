@@ -24,7 +24,7 @@ struct Composer<Extra: View>: View {
             VStack(alignment: .leading, spacing: 6) {
                 TextField(placeholder, text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13.5))
+                    .font(TextStyle.body)
                     .lineSpacing(3)
                     .lineLimit(1...10)
                     .focused($isFocused)
@@ -42,12 +42,12 @@ struct Composer<Extra: View>: View {
             .padding(.bottom, 9)
             .background {
                 // A click on the card's empty room puts the keyboard in the field; the buttons on it keep their own.
-                shape.fill(Ink.card).shadow(color: .black.opacity(isFocused ? 0.09 : 0.05), radius: isFocused ? 12 : 6, y: 2)
+                shape.fill(Ink.card).elevation(isFocused ? .lifted : .edge)
                     .onTapGesture { isFocused = true }
             }
             .overlay(shape.strokeBorder(isFocused || contrast == .increased ? Ink.strongLine : Ink.line, lineWidth: 1).allowsHitTesting(false))
             .motion(Motion.hover, value: isFocused)
-            Text(hint).font(.system(size: 11)).foregroundStyle(Ink.tertiary).lineLimit(1)
+            Text(hint).font(TextStyle.footnote).foregroundStyle(Ink.tertiary).lineLimit(1)
         }
         .padding(.top, 6)
         .padding(.bottom, 14)

@@ -18,7 +18,7 @@ struct AskOptions: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(option.replacingOccurrences(of: " (Recommended)", with: "")).foregroundStyle(Ink.label)
-                                if index == 0 { Text("Recommended").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
+                                if index == 0 { Text("Recommended").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
                             }
                             if descriptions.indices.contains(index), !descriptions[index].isEmpty {
                                 Text(descriptions[index]).font(TextStyle.callout).foregroundStyle(Ink.tertiary)

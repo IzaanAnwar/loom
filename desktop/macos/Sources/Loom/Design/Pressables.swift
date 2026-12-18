@@ -78,13 +78,13 @@ private struct PressBody<Label: View>: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .background(shape.fill(Ink.card)
-                    .shadow(color: .black.opacity(isHovered ? 0.13 : 0), radius: isHovered ? 5 : 0, y: isHovered ? 3 : 0))
+                    .elevation(isHovered ? .raised : .none))
                 .overlay(shape.strokeBorder(selected ? Ink.accent : Ink.line, lineWidth: selected ? 1.5 : 1))
                 .contentShape(shape)
         case .push(let primary):
             let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
             label
-                .font(.system(size: 13, weight: .medium))
+                .font(TextStyle.rowTitle)
                 .foregroundStyle(primary ? AnyShapeStyle(.white) : AnyShapeStyle(Ink.label))
                 .padding(.horizontal, 13)
                 .frame(height: 30)
@@ -96,7 +96,7 @@ private struct PressBody<Label: View>: View {
             let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
             label
                 .labelStyle(.iconOnly)
-                .font(.system(size: 14))
+                .font(Glyph.place)
                 .foregroundStyle(isHovered ? Ink.label : Ink.secondary)
                 .frame(width: 28, height: 28)
                 .background(shape.fill(isPressed ? Ink.selected : isHovered ? Ink.hover : .clear))
@@ -106,7 +106,7 @@ private struct PressBody<Label: View>: View {
             label.opacity(isEnabled ? 1 : 0.5)
         case .link:
             label
-                .font(.system(size: 13, weight: .medium))
+                .font(TextStyle.rowTitle)
                 .foregroundStyle(Ink.accent)
                 .opacity(isEnabled ? (isPressed ? 0.6 : isHovered ? 0.8 : 1) : 0.4)
                 .contentShape(Rectangle())

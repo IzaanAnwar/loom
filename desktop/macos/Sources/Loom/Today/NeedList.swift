@@ -89,9 +89,9 @@ private struct NeedRow: View {
                     Circle().fill(Ink.ask).frame(width: 7, height: 7).padding(.horizontal, 4.5)
                     Text(need.short).fontWeight(.medium).foregroundStyle(Ink.label).fadesOut()
                     Text([need.from, need.at.map(age)].compactMap { $0 }.joined(separator: ", "))
-                        .font(.system(size: 12)).foregroundStyle(Ink.tertiary).fixedSize()
+                        .font(TextStyle.callout).foregroundStyle(Ink.tertiary).fixedSize()
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(Glyph.disclosure)
                         .foregroundStyle(Ink.tertiary)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                 }

@@ -18,7 +18,7 @@ struct Segments<Value: Hashable>: View {
                     afterThisFrame { selection = option.value }
                 } label: {
                     Text(option.title)
-                        .font(.system(size: 13, weight: isOn ? .medium : .regular))
+                        .font(isOn ? TextStyle.rowTitle : TextStyle.body)
                         .foregroundStyle(isOn ? Ink.label : Ink.secondary)
                         .padding(.horizontal, 12)
                         .frame(height: 26)
@@ -26,7 +26,7 @@ struct Segments<Value: Hashable>: View {
                             if isOn {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(Ink.thumb)
-                                    .shadow(color: .black.opacity(0.16), radius: 1, y: 1)
+                                    .elevation(.thumb)
                                     .matchedGeometryEffect(id: "thumb", in: thumb)
                             }
                         }

@@ -125,14 +125,14 @@ struct PageBar<Trailing: View>: View {
             // New words replace the old ones whole: letters of two titles never blend. A count that changes in the same
             // words still rolls to its new number.
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(TextStyle.barTitle)
                 .foregroundStyle(Ink.label)
                 .lineLimit(1)
                 .contentTransition(.identity)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.system(size: 13))
+                    .font(TextStyle.body)
                     .foregroundStyle(Ink.tertiary)
                     .lineLimit(1)
                     .padding(.leading, 6)

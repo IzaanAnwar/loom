@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-struct GitHubStatus: Decodable {
+nonisolated struct GitHubStatus: Decodable {
     let host: String
     let via: String
     let login: String?
@@ -15,7 +15,7 @@ struct GitHubStatus: Decodable {
     }
 }
 
-struct GitHubSignIn: Decodable {
+nonisolated struct GitHubSignIn: Decodable {
     let userCode: String
     let verificationURI: URL
     let expiresIn: Int
@@ -29,13 +29,13 @@ struct GitHubSignIn: Decodable {
     }
 }
 
-private struct GitHubPoll: Decodable {
+private nonisolated struct GitHubPoll: Decodable {
     let state: String
     let login: String?
     let interval: Int
 }
 
-struct GitHubRepo: Decodable, Identifiable {
+nonisolated struct GitHubRepo: Decodable, Identifiable {
     let fullName: String
     let `private`: Bool
     let archived: Bool
@@ -49,12 +49,12 @@ struct GitHubRepo: Decodable, Identifiable {
     }
 }
 
-private struct RepoPick: Encodable { let repos: [String] }
-private struct PickResult: Decodable {
-    struct Added: Decodable { let key: String; let repo: String }
+private nonisolated struct RepoPick: Encodable { let repos: [String] }
+private nonisolated struct PickResult: Decodable {
+    nonisolated struct Added: Decodable { let key: String; let repo: String }
     let added: [Added]
 }
-private struct Removed: Decodable { let removed: Bool }
+private nonisolated struct Removed: Decodable { let removed: Bool }
 
 @MainActor
 @Observable
@@ -213,7 +213,7 @@ struct GitHubSettingsView: View {
         SettingsGroup(title: "Sign in on GitHub", note: "Enter the code on the page that opened. Loom waits for GitHub and finishes by itself.") {
             HStack(spacing: 12) {
                 Text(code.userCode)
-                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                    .font(TextStyle.codeDisplay)
                     .tracking(2)
                     .foregroundStyle(Ink.label)
                     .textSelection(.enabled)
@@ -231,7 +231,7 @@ struct GitHubSettingsView: View {
     private var repositories: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text("Repositories").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary).padding(.leading, 12)
+                Text("Repositories").font(TextStyle.label).foregroundStyle(Ink.tertiary).padding(.leading, 12)
                 Spacer()
                 TextField("Filter", text: $github.filter, prompt: Text("Filter by owner or name")).textFieldStyle(.roundedBorder).frame(width: 220)
             }

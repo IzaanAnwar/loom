@@ -17,7 +17,7 @@ struct SectionLabel: View {
             Text(title)
             if let count { Text("\(count)").fontWeight(.regular).monospacedDigit() }
         }
-        .font(.system(size: 12, weight: .medium))
+        .font(TextStyle.label)
         .foregroundStyle(Ink.tertiary)
         .padding(.horizontal, 10)
         .padding(.top, top)
@@ -39,7 +39,7 @@ struct FoldHead: View {
         Button(action: toggle) {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(Glyph.fold)
                     .foregroundStyle(Ink.tertiary)
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
                 Text(title).foregroundStyle(Ink.secondary)
@@ -47,7 +47,7 @@ struct FoldHead: View {
                     .contentTransition(.numericText())
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 13, weight: .medium))
+            .font(TextStyle.rowTitle)
             .padding(.horizontal, 12)
             .frame(height: 36)
             .contentShape(Rectangle())
@@ -69,7 +69,7 @@ struct Banner<Actions: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.ask).padding(.top, 1)
+            Image(systemName: symbol).font(Glyph.banner).foregroundStyle(Ink.ask).padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(TextStyle.headline).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
                 if let detail { Text(detail).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true) }

@@ -2,7 +2,7 @@ import AppKit
 import Observation
 
 /// Where an open item sits, as loom reads it from what is asked, what runs and what its PR does.
-enum Place: String, Decodable, CaseIterable, Identifiable {
+nonisolated enum Place: String, Decodable, CaseIterable, Identifiable {
     case needsYou = "needs_you"
     case workedOn = "worked_on"
     case inReview = "in_review"
@@ -22,8 +22,8 @@ enum Place: String, Decodable, CaseIterable, Identifiable {
 }
 
 /// An item as Today and Work list it: its stage (from facts), its PR and that PR's CI, and who is on it.
-struct AgentCard: Decodable, Identifiable, Hashable {
-    struct PullRequest: Decodable, Hashable {
+nonisolated struct AgentCard: Decodable, Identifiable, Hashable {
+    nonisolated struct PullRequest: Decodable, Hashable {
         let number: Int
         let url: URL
         let state: String
@@ -72,13 +72,13 @@ struct AgentCard: Decodable, Identifiable, Hashable {
 }
 
 /// The fact that last moved an item's stage.
-struct StageCause: Decodable, Hashable {
+nonisolated struct StageCause: Decodable, Hashable {
     let kind: String
     let actor: String
 }
 
 /// A live session on an item: working, quiet for `minutes`, or waiting on the owner.
-struct SessionHealth: Decodable, Hashable {
+nonisolated struct SessionHealth: Decodable, Hashable {
     let session: String
     let state: String
     let minutes: Int
@@ -94,9 +94,9 @@ struct SessionHealth: Decodable, Hashable {
 }
 
 /// `agent.list`: the agent board's items, the live sessions and the builder slots in use.
-struct AgentBoard: Decodable {
-    struct LiveSession: Decodable, Identifiable, Hashable {
-        struct Work: Decodable, Hashable {
+nonisolated struct AgentBoard: Decodable {
+    nonisolated struct LiveSession: Decodable, Identifiable, Hashable {
+        nonisolated struct Work: Decodable, Hashable {
             let id: String
             let title: String
             let short: String
@@ -118,7 +118,7 @@ struct AgentBoard: Decodable {
         }
     }
 
-    struct Builders: Decodable, Hashable {
+    nonisolated struct Builders: Decodable, Hashable {
         let load: Int
         let limit: Int?
         let full: Bool
@@ -129,7 +129,7 @@ struct AgentBoard: Decodable {
     let builders: Builders?
 }
 
-struct TodaySnapshot: Decodable, Equatable {
+nonisolated struct TodaySnapshot: Decodable, Equatable {
     let date: String
     let owner: Bool
     let decisions: [OwnerAsk]
@@ -153,7 +153,7 @@ struct TodaySnapshot: Decodable, Equatable {
         case doneToday = "done_today"
     }
 
-    struct Person: Decodable, Hashable {
+    nonisolated struct Person: Decodable, Hashable {
         let id: String
         let name: String
     }

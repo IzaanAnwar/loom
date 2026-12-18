@@ -19,7 +19,7 @@ struct HiddenCard: View {
     private var agentCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Image(systemName: "lock.fill")
-                .font(.system(size: 15, weight: .semibold))
+                .font(Glyph.notice)
                 .foregroundStyle(Ink.ask)
                 .frame(width: 36, height: 36)
                 .background(Circle().fill(Ink.askFill))
@@ -56,7 +56,7 @@ struct HiddenCard: View {
     private var configCard: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "person.crop.circle.badge.questionmark")
-                .font(.system(size: 15, weight: .medium))
+                .font(Glyph.notice)
                 .foregroundStyle(Ink.ask)
                 .frame(width: 28, height: 28)
                 .accessibilityHidden(true)

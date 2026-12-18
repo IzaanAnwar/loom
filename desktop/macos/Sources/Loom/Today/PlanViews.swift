@@ -39,7 +39,7 @@ struct PlanPanel: View {
             VStack(alignment: .leading, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text(ask.short).font(.system(size: 17, weight: .semibold)).tracking(-0.17).foregroundStyle(Ink.label)
+                        Text(ask.short).font(TextStyle.heading).tracking(-0.17).foregroundStyle(Ink.label)
                             .fixedSize(horizontal: false, vertical: true)
                         Text([plural(plan.items.count, "item"), plan.forecast.nilIfEmpty].compactMap { $0 }.joined(separator: ", "))
                             .foregroundStyle(Ink.secondary)

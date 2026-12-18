@@ -37,7 +37,7 @@ struct ItemOverview: View {
     private var description: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Description").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
+                Text("Description").font(TextStyle.label).foregroundStyle(Ink.tertiary)
                 Spacer()
                 if let card {
                     if editing {

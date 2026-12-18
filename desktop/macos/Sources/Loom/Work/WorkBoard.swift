@@ -107,7 +107,7 @@ private struct WorkCard: View {
                     Spacer(minLength: 4)
                     Text(item.since.map(age) ?? "").foregroundStyle(Ink.tertiary).monospacedDigit()
                 }
-                .font(.system(size: 12))
+                .font(TextStyle.callout)
             }
         }
         .buttonStyle(.card(selected: model.selection == item.selection))

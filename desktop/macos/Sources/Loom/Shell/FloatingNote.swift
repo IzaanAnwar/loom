@@ -45,7 +45,7 @@ struct FloatingNote: View {
         .frame(minHeight: 42)
         .frame(maxWidth: 560)
         .fixedSize(horizontal: false, vertical: true)
-        .background(shape.fill(Ink.card).shadow(color: .black.opacity(0.16), radius: 18, y: 8))
+        .background(shape.fill(Ink.card).elevation(.floating))
         .overlay(shape.strokeBorder(Ink.line))
         .padding(26)
         .transition(.reducible(.asymmetric(insertion: .opacity.combined(with: .offset(y: 18)), removal: .opacity)))

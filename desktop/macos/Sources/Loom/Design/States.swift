@@ -35,11 +35,11 @@ struct EmptyState<Actions: View>: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: symbol)
-                .font(.system(size: 26, weight: .light))
+                .font(Glyph.empty)
                 .foregroundStyle(Ink.tertiary)
                 .padding(.bottom, 4)
                 .accessibilityHidden(true)
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.label)
+            Text(title).font(TextStyle.title).foregroundStyle(Ink.label)
             if let detail {
                 Text(detail)
                     .font(TextStyle.body)

@@ -78,7 +78,7 @@ struct WorkList: View {
                     Text("\(group.items.count)").fontWeight(.regular).foregroundStyle(Ink.tertiary).monospacedDigit()
                     Spacer(minLength: 0)
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(TextStyle.rowTitle)
                 .padding(.horizontal, 12)
                 .frame(height: 36)
                 .accessibilityAddTraits(.isHeader)
@@ -145,7 +145,7 @@ struct DragCard: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(width: 240, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.18), radius: 10, y: 5))
+            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Ink.card).elevation(.lifted))
     }
 }
 

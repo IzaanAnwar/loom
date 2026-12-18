@@ -152,7 +152,7 @@ struct ValueMenu<Value: Hashable>: View {
         } label: {
             HStack(spacing: 4) {
                 Text(current).lineLimit(1).foregroundStyle(Ink.label)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.up.chevron.down").font(Glyph.popUp).foregroundStyle(.tertiary)
             }
             .contentShape(Rectangle())
         }

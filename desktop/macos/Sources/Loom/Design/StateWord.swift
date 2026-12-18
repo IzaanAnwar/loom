@@ -37,6 +37,6 @@ struct StateWord: View {
     }
 
     var body: some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(isBad ? Ink.bad : Ink.tertiary).lineLimit(1).fixedSize()
+        Text(text).font(TextStyle.callout).foregroundStyle(isBad ? Ink.bad : Ink.tertiary).lineLimit(1).fixedSize()
     }
 }

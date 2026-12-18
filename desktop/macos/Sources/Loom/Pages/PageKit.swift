@@ -4,7 +4,7 @@
 import SwiftUI
 
 /// Any JSON a page operation returns. Pages read the fields they show; a field the core adds later is ignored.
-enum JSON: Codable, Hashable {
+nonisolated enum JSON: Codable, Hashable {
     case null
     case bool(Bool)
     case number(Double)
@@ -307,12 +307,12 @@ struct ItemHost<Content: View>: View {
 }
 
 /// A short count of something, "1 item" or "3 items".
-func plural(_ count: Int, _ noun: String, _ many: String? = nil) -> String {
+nonisolated func plural(_ count: Int, _ noun: String, _ many: String? = nil) -> String {
     "\(count.formatted()) \(count == 1 ? noun : many ?? noun + "s")"
 }
 
 /// A large number in a few characters, "410K" or "2.1M", the same in every region, or a dash for none.
-func short(_ value: Double?) -> String {
+nonisolated func short(_ value: Double?) -> String {
     guard let value else { return "—" }
     return value.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US")))
 }
@@ -323,14 +323,14 @@ extension TodayModel {
 }
 
 /// How long ago in minutes, as "38 min", "5 h" or "3 days".
-func span(minutes: Int) -> String {
+nonisolated func span(minutes: Int) -> String {
     if minutes < 60 { return "\(minutes) min" }
     if minutes < 48 * 60 { return "\(minutes / 60) h" }
     return plural(minutes / (24 * 60), "day")
 }
 
 /// Hours as "45 min", "3.5 h" or "2.1 d".
-func hours(_ value: Double?) -> String {
+nonisolated func hours(_ value: Double?) -> String {
     guard let value else { return "—" }
     if value < 1 { return "\(Int((value * 60).rounded())) min" }
     if value < 48 { return String(format: "%.1f h", value) }

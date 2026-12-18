@@ -67,7 +67,7 @@ struct WorkspaceView: View {
             if panelShown && !floating { panel }
         }
         .overlay(alignment: .trailing) {
-            if panelShown && floating { panel.compositingGroup().shadow(color: .black.opacity(0.18), radius: 20) }
+            if panelShown && floating { panel.compositingGroup().elevation(.floating) }
         }
         .motion(Motion.sidebar, value: shell.sidebarShown)
     }

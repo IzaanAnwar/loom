@@ -40,7 +40,7 @@ actor DesktopClient {
 
 /// `--config <path>` and `--db <path>` (or `--db=<path>`): a test run opens only these files. A flag without a path
 /// stops the app rather than fall back to the live database. `--open <loom://…>` opens a link once loaded.
-struct LaunchPaths {
+nonisolated struct LaunchPaths {
     private(set) var config: String?
     private(set) var database: String?
     private(set) var open: URL?
@@ -71,8 +71,8 @@ struct LaunchPaths {
     }
 }
 
-private struct Envelope<T: Decodable>: Decodable {
-    struct Failure: Decodable { let message: String }
+private nonisolated struct Envelope<T: Decodable>: Decodable {
+    nonisolated struct Failure: Decodable { let message: String }
     let ok: T?
     let error: Failure?
 }
@@ -87,8 +87,8 @@ enum ClientError: LocalizedError {
     }
 }
 
-struct ChangePage: Decodable {
-    private struct Event: Decodable {
+nonisolated struct ChangePage: Decodable {
+    private nonisolated struct Event: Decodable {
         let type: String?
     }
     let nextSeq: Int64

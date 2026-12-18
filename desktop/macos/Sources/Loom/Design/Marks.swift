@@ -118,7 +118,7 @@ struct FactMark: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: 12))
+            .font(Glyph.fact)
             .foregroundStyle(isFailure ? Ink.bad : Ink.tertiary)
             .frame(width: 16)
     }

@@ -22,7 +22,7 @@ struct QuestionCard: View {
 
     private var head: some View {
             HStack(spacing: 8) {
-                Label("Question", systemImage: "bubble.left").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.ask)
+                Label("Question", systemImage: "bubble.left").font(TextStyle.eyebrow).foregroundStyle(Ink.ask)
                 if let work = message.work { Text(work).font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
                 Spacer(minLength: 8)
                 if let at = message.at.loomDate {

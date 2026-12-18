@@ -23,7 +23,7 @@ struct ItemTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(short)
-                .font(.system(size: 17, weight: .semibold))
+                .font(TextStyle.heading)
                 .tracking(-0.17)
                 .foregroundStyle(Ink.label)
                 .fixedSize(horizontal: false, vertical: true)
@@ -43,7 +43,7 @@ struct TitleLine: View {
 
     var body: some View {
         if model.shell.renaming == item.selection {
-            TitleField(title: item.title, font: .system(size: 17, weight: .semibold)) { title in
+            TitleField(title: item.title, font: TextStyle.heading) { title in
                 if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
             }
         } else {
