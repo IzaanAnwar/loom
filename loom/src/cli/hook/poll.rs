@@ -10,9 +10,12 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use serde_json::Value;
 use sha2::Digest;
 
 use super::shell;
+use crate::domain::event::ty;
+use crate::domain::model::Event;
 
 /// `gh` subcommands that change state a read sees: a PR's state, head, base or review, or the runs of a repository.
 const STATE_WRITES: &[(&str, &[&str])] = &[
@@ -121,6 +124,21 @@ impl Looks {
     /// A wait the agent armed ended: what it waited on changed, so reading it again is a first look.
     pub fn waited(&mut self) {
         self.reads.clear();
+    }
+
+    /// What one recorded event tells the rule: a Bash call of the caller, read in the directory it ran in; a push by
+    /// anyone that moved a ref (one recorded before pushes said whether they did counts as moving one); the end of
+    /// one of the caller's waits. Which events are the caller's is for whoever feeds them: the pre-bash guard reads
+    /// its run's calls and waits and everyone's pushes through this, and `loom replay` the whole log.
+    pub fn see_event(&mut self, e: &Event) -> Option<Poll> {
+        let text = |k: &str| e.data.get(k).and_then(Value::as_str);
+        match e.kind.as_str() {
+            ty::TOOL_BASH => return self.see(e.subject.as_deref().unwrap_or_default(), text("cwd")),
+            ty::GIT_PUSH if e.data.get("changed").and_then(Value::as_bool).unwrap_or(true) => self.moved(text("repo")),
+            ty::WAIT_FIRE | ty::WAIT_TIMEOUT => self.waited(),
+            _ => {}
+        }
+        None
     }
 }
 
@@ -318,7 +336,10 @@ pub fn refusal(poll: Poll) -> String {
     let what = match poll {
         Poll::Sleep => "`sleep` spends a model call waiting",
         Poll::Watch => "watching CI spends a model call for as long as it runs",
-        Poll::Reread => "you read this a few minutes ago and pushed nothing since; looking again spends a model call",
+        Poll::Reread => {
+            "you read this a few minutes ago, and nothing was pushed and no wait of yours ended since; looking again \
+             spends a model call"
+        }
     };
     format!(
         "{what}. Arm a wait instead and run it in the background; you are told once when it ends. CI on a PR: \

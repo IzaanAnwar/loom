@@ -51,6 +51,27 @@ pub fn last_synced(r: &dyn Reader) -> Result<Option<Ts>> {
 
 /// `fetched_at` is when the response was asked for: a row a later fetch already wrote is never overwritten
 /// by this one (two syncs at once, the minute sync and merge-when-green's `--pr`, each write in turn).
+/// One PR as GitHub has it, fetched outside any transaction: what `apply_pr` writes.
+pub struct PrFetch {
+    pub url: String,
+    resp: Response,
+    renames: Renames,
+    at: Ts,
+}
+
+/// Fetches the one PR at `url` (a full PR URL), waiting at most `timeout` for GitHub.
+pub fn fetch_pr(cfg: &crate::config::Config, url: &str, timeout: Duration, at: Ts) -> Result<PrFetch> {
+    let (owner, name, number) = cfg.gh.own_pr(url)?;
+    let resp = super::client::run(&super::client::pr_query(&owner, &name, number), timeout)?;
+    let renames = prefetch(&cfg.gh, cfg.me.gh_login.as_deref(), &resp, at);
+    Ok(PrFetch { url: url.to_string(), resp, renames, at })
+}
+
+/// Writes a fetched PR, as the sync writes it; its row's `synced_at` is the fetch's time.
+pub fn apply_pr(tx: &mut dyn Tx, caller: &Ctx, f: &PrFetch) -> Result<SyncReport> {
+    apply(tx, caller, &f.resp, &f.renames, f.at, Some(&f.url))
+}
+
 pub fn apply(
     tx: &mut dyn Tx,
     caller: &Ctx,

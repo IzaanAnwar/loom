@@ -16,7 +16,10 @@ use crate::domain::ops::msg::Kind;
 /// The event types any measure reads; the rest of the log is skipped by the query.
 pub const KINDS: &[&str] = &[
     ty::TOOL_BASH,
+    ty::POLL_REFUSED,
     ty::GIT_PUSH,
+    ty::WAIT_FIRE,
+    ty::WAIT_TIMEOUT,
     ty::FILE_CHANGED,
     ty::TEST_RAN,
     ty::MSG_SENT,
@@ -42,7 +45,9 @@ pub fn event(e: &Event, known: &Known) -> Event {
     let (subject, data) = match e.kind.as_str() {
         ty::TOOL_BASH => {
             let cwd = text(d, "cwd").or_else(|| text(d, "dir"));
-            (e.subject.as_deref().map(|c| essence(c, cwd.as_deref())), json!({}))
+            let guarded = d.get("poll_guard").and_then(Value::as_bool) == Some(true);
+            let data = if guarded { json!({"poll_guard": true}) } else { json!({}) };
+            (e.subject.as_deref().map(|c| essence(c, cwd.as_deref())), data)
         }
         ty::GIT_PUSH => (None, pushed(d)),
         ty::SESSION_UNREACHABLE => (e.subject.clone(), unreachable(d)),

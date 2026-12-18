@@ -225,6 +225,32 @@ fn cases() -> Vec<Case> {
             &[("reread", 0)],
         ),
         case(
+            "a wait of the caller ended, then the same read: what it waited on changed",
+            |l| {
+                l.bash(0.0, "r1", CHECKS);
+                l.push(1.0, ty::WAIT_FIRE, "service:loom", |e| e.run_id = Some("r1".into()));
+                l.bash(2.0, "r1", CHECKS);
+            },
+            0,
+            &[("reread", 0)],
+        ),
+        case(
+            "another agent's wait ended, then the same read",
+            |l| {
+                l.bash(0.0, "r1", CHECKS);
+                l.push(1.0, ty::WAIT_TIMEOUT, "service:loom", |e| e.run_id = Some("r2".into()));
+                l.bash(2.0, "r1", CHECKS);
+            },
+            1,
+            &[("reread", 1)],
+        ),
+        case(
+            "a call the guard refused (S23)",
+            |l| l.push(0.0, ty::POLL_REFUSED, "agent:main", |e| e.run_id = Some("r1".into())),
+            1,
+            &[("refused", 1), ("reread", 0)],
+        ),
+        case(
             "a push to another repository, then the same read",
             |l| {
                 l.bash(0.0, "r1", CHECKS);

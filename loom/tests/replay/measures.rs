@@ -1,4 +1,4 @@
-//! M2, M9 and M10: status messages, overlaps and idle time. M1, M7 and M8 are tables of their own.
+//! What the poll guard leaves of M1, M2, M9 and M10. M1's counts, M7 and M8 are tables of their own.
 
 use std::process::Command;
 
@@ -9,6 +9,29 @@ use crate::log::{Log, part, row};
 use loom::domain::event::ty;
 use loom::domain::ops::overlap::Conflict;
 use loom::replay;
+
+/// Review S23: what the guard leaves is known only for a window it covered whole: every Bash call recorded under it.
+/// Then it is what the log shows, its refusals and any poll that got past it; one call outside it leaves it unknown.
+#[test]
+fn polling_with_rules_is_measured_only_where_the_guard_covered_every_call() {
+    let guarded = |log: &mut Log, minutes: f64, command: &str| {
+        log.push(minutes, ty::TOOL_BASH, "agent:main", |e| {
+            e.run_id = Some("r1".into());
+            e.subject = Some(command.into());
+            e.data = json!({"poll_guard": true});
+        });
+    };
+    let mut log = Log::default();
+    guarded(&mut log, 1.0, "cargo test");
+    log.push(2.0, ty::POLL_REFUSED, "agent:main", |e| e.run_id = Some("r1".into()));
+    guarded(&mut log, 3.0, "sleep 5");
+    let r = log.measured(&mut Env::new("replay-guarded"), 60.0);
+    assert_eq!((row(&r, "M1").seen, row(&r, "M1").with_rules), (2, Some(2)), "a refusal and a sleep that got past");
+
+    log.bash(4.0, "r2", "cargo build");
+    let r = log.measured(&mut Env::new("replay-half-guarded"), 60.0);
+    assert_eq!(row(&r, "M1").with_rules, None);
+}
 
 #[test]
 fn status_messages_are_fyis_agents_wrote() {

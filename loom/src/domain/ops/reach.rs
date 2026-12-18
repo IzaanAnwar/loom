@@ -294,8 +294,8 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                 }
                 (true, _) => {
                     let failed = errors.saturating_sub(1);
-                    let minutes = ctx.now.secs_since(since) / 60;
-                    if failed < RETRY_BUDGET && minutes * 60 < RESUME_WITHIN_SECS {
+                    let waited = ctx.now.secs_since(since);
+                    if failed < RETRY_BUDGET && waited < RESUME_WITHIN_SECS {
                         (
                             FixedBy::Loom,
                             "nothing yet: loom sends it resume prompts with backoff; the owner hears if they don't \
@@ -306,8 +306,9 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                         (
                             FixedBy::Owner,
                             format!(
-                                "loom's resume prompts haven't cleared it ({failed} failed in {minutes} min): check \
-                                 the account (`/status` in it), then type `continue` there"
+                                "loom's resume prompts haven't cleared it ({failed} failed in {} min): check \
+                                 the account (`/status` in it), then type `continue` there",
+                                waited / 60
                             ),
                         )
                     }

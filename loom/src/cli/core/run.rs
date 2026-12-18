@@ -8,6 +8,32 @@ use crate::domain::ops::{self, run};
 use crate::error::{Error, Result};
 use crate::store::RunQuery;
 
+/// How often a blocking command (`room wait`, `decide wait`, `loom wait`) tells loom its caller's run is alive.
+const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A blocking command's run heartbeat: a caller that waits longer than a call may take is not lost while it waits.
+pub struct Heartbeat {
+    last: std::time::Instant,
+}
+
+impl Heartbeat {
+    pub fn start() -> Heartbeat {
+        Heartbeat { last: std::time::Instant::now() }
+    }
+
+    /// Beats the caller's run when a beat is due.
+    pub fn beat(&mut self, app: &mut App) -> Result<()> {
+        if self.last.elapsed() < HEARTBEAT {
+            return Ok(());
+        }
+        self.last = std::time::Instant::now();
+        app.write(Source::Cli, |tx, ctx| match ctx.run_id.clone() {
+            Some(run_id) => run::heartbeat(tx, ctx, &run_id),
+            None => Ok(()),
+        })
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum RunCmd {
     /// Start a run on a work item; checks capacity, dependencies and the retry ceiling.

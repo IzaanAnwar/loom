@@ -2173,9 +2173,63 @@ fn polling_is_refused_and_names_the_wait_to_arm() {
     assert_eq!(refused(&bash("pre-bash", "PreToolUse", "t3", read)), None, "a first look");
     bash("post-tool", "PostToolUse", "t3", read);
     let again = refused(&bash("pre-bash", "PreToolUse", "t4", read)).expect("the same look, nothing pushed");
-    assert!(again.contains("pushed nothing since"), "{again}");
+    assert!(again.contains("nothing was pushed"), "{again}");
 
     let (_, report, _) = b.json(&["replay", "measure", "--from", "2026-11-01", "--to", "2026-11-05"], &[]);
     let m1 = report["measures"].as_array().unwrap().iter().find(|m| m["id"] == "M1").unwrap().clone();
     assert_eq!((m1["parts"]["refused"].as_u64(), m1["with_rules"].as_u64()), (Some(3), Some(3)), "{m1}");
+}
+
+/// The guard keys a read by its repository and the state it reads, as `loom replay` does: a head lookup and a first
+/// CI read are two looks, and #12 in another directory is another PR. `--watch=<v>` is read by its value, a run list
+/// read again is a poll, and only a recorded push that moved a ref, or the end of one of the run's waits, makes the
+/// next read a first look again.
+#[test]
+fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_wait_end() {
+    let b = Bin::new("poll-facets", 2);
+    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    let call = |hook: &str, event: &str, tool: &str, cwd: &str, command: &str, stdout: &str| {
+        b.hook(hook, json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+            "tool_use_id": tool, "tool_input": {"command": command}, "tool_response": {"stdout": stdout}}))
+    };
+    let refused = |tool: &str, cwd: &str, command: &str| {
+        let out = call("pre-bash", "PreToolUse", tool, cwd, command, "");
+        out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    };
+    let ran = |tool: &str, cwd: &str, command: &str, stdout: &str| {
+        assert!(!refused(tool, cwd, command), "{command} in {cwd} is a first look");
+        call("post-tool", "PostToolUse", tool, cwd, command, stdout);
+    };
+    ran("t1", "/w/app", "gh pr view 12 --json headRefOid", "");
+    ran("t2", "/w/app", "gh pr checks 12", "");
+    ran("t3", "/w/api", "gh pr checks 12", "");
+    assert!(refused("t4", "/w/app", "gh pr checks 12"), "the same checks, nothing pushed");
+    assert!(refused("t5", "/w/app", "gh pr checks 12 --watch=true"), "a watch by its value");
+    ran("t6", "/w/app", "gh run list --json status,conclusion", "");
+    assert!(refused("t7", "/w/app", "gh run list --json status,conclusion"), "workflow state read again");
+
+    ran("t8", "/w/app", "git push --dry-run origin cer-1-x", "   1a2b3c4..5d6e7f8  cer-1-x -> cer-1-x\n");
+    assert!(refused("t9", "/w/app", "gh pr checks 12"), "a dry run moved nothing");
+    ran("t10", "/w/app", "git push origin cer-1-x", "   1a2b3c4..5d6e7f8  cer-1-x -> cer-1-x\n");
+    ran("t11", "/w/app", "gh pr checks 12", "");
+
+    let s1 = [("LOOM_SESSION", "s1")];
+    let ask = ["decide", "ask", "From s1: which region?", "east or west", "the deploy", "--situation", "x"];
+    let (code, d, err) = b.json(&ask, &s1);
+    assert_eq!(code, 0, "{err}");
+    let d = d["id"].as_str().unwrap().to_string();
+    let (code, _, err) = b.json(&["wait", "ask", &d, "--detach"], &s1);
+    assert_eq!(code, 0, "{err}");
+    assert!(refused("t12", "/w/app", "gh pr checks 12"));
+    assert_eq!(b.json(&["decide", "answer", &d, "east"], &[]).0, 0);
+    assert_eq!(b.json(&["inbox", "--session", "s1"], &s1).0, 0, "the inbox read settles the wait");
+    ran("t13", "/w/app", "gh pr checks 12", "");
+    assert!(refused("t14", "/w/app", "gh pr checks 12"));
+
+    // Review S33: another session's push moves the head under s1's reads.
+    b.hook("session-start", json!({"session_id": "s2", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook("post-tool", json!({"session_id": "s2", "cwd": "/w/app", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_use_id": "u1", "tool_input": {"command": "git push origin cer-1-x"},
+        "tool_response": {"stdout": "   5d6e7f8..9a8b7c6  cer-1-x -> cer-1-x\n"}}));
+    ran("t15", "/w/app", "gh pr checks 12", "");
 }

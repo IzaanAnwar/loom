@@ -7,7 +7,7 @@ use crate::clock::parse_duration;
 use crate::domain::model::Source;
 use crate::error::Error;
 use crate::error::Result;
-use crate::gh::{self, SyncReport, client, pipeline, writeback};
+use crate::gh::{self, SyncReport, pipeline, writeback};
 
 #[derive(Debug, Subcommand)]
 pub enum SyncCmd {
@@ -112,13 +112,9 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
 
 /// Syncs the one PR at `url` (a full PR URL).
 pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
-    let (owner, name, number) = app.cfg.gh.own_pr(url)?;
-    let query = client::pr_query(&owner, &name, number);
-    let fetched_at = app.clock.now();
-    let t = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
-    let resp = client::run(&query, t)?;
-    let renames = gh::sync::prefetch(&app.cfg.gh, app.cfg.me.gh_login.as_deref(), &resp, fetched_at);
-    app.write(Source::Sync, |tx, ctx| gh::sync::apply(tx, ctx, &resp, &renames, fetched_at, Some(url)))
+    let timeout = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
+    let fetched = gh::sync::fetch_pr(&app.cfg, url, timeout, app.clock.now())?;
+    app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))
 }
 
 /// The owner's sync closes the loop to linked GitHub issues and names Jira cards in open PRs; an agent's

@@ -1,0 +1,102 @@
+//! What a wait's trigger shows now, and when it happened: the time loom recorded for it, or the time of the
+//! observation that shows it (`super` says which counts against the deadline).
+
+use serde_json::Value;
+
+use super::settle::Probes;
+use super::{Found, Trigger, Wait, short};
+use crate::clock::Ts;
+use crate::config::Config;
+use crate::domain::model::*;
+use crate::domain::ops::{desk, msg, room};
+use crate::error::Result;
+use crate::gh::snapshot::stored_state;
+use crate::store::Reader;
+
+/// A trigger that happened: what it found, and when.
+pub(super) struct Happened {
+    pub found: Found,
+    pub at: Ts,
+}
+
+impl Happened {
+    fn new(outcome: &str, detail: impl Into<String>, at: Ts) -> Option<Happened> {
+        Some(Happened { found: Found { outcome: outcome.into(), detail: detail.into() }, at })
+    }
+}
+
+/// What `w`'s trigger shows at `now`, or `None` while it has not happened (or loom has no fresh enough look).
+pub(super) fn happened(r: &dyn Reader, cfg: &Config, w: &Wait, probes: &Probes, now: Ts) -> Result<Option<Happened>> {
+    Ok(match &w.trigger {
+        Trigger::Ci { pr, head } => fresh_pr(r, w, pr)?.and_then(|p| moved(&p, head).or_else(|| ci_finished(&p))),
+        Trigger::Head { pr, head } => fresh_pr(r, w, pr)?.and_then(|p| moved(&p, head)),
+        Trigger::Ask { decision } => r.decision(decision)?.filter(|d| d.state != DecisionState::Open).and_then(|d| {
+            let detail = d.answer.clone().unwrap_or_else(|| format!("{decision} {}", d.state.as_str()));
+            Happened::new(d.state.as_str(), detail, d.answered_at.or(d.closed_at).unwrap_or(now))
+        }),
+        Trigger::Reply { message } => answer(r, cfg, w, message)?
+            .and_then(|m| Happened::new("replied", format!("{} answers {message}: `loom room show {0}`", m.id), m.at)),
+        Trigger::Process { pid } => probes
+            .running(*pid)
+            .filter(|running| !running)
+            .and_then(|_| Happened::new("exited", format!("process {pid} exited"), probes.at)),
+        Trigger::Port { port } => probes
+            .listening(*port)
+            .filter(|listening| *listening)
+            .and_then(|_| Happened::new("listening", format!("port {port} listens"), probes.at)),
+        Trigger::Timer { at } => (now >= *at).then(|| Happened::new("due", format!("{at} came"), *at)).flatten(),
+    })
+}
+
+/// The PR's row, when loom synced it at or after the wait's `fresh_from`.
+fn fresh_pr(r: &dyn Reader, w: &Wait, url: &str) -> Result<Option<Pr>> {
+    Ok(r.pr(url)?.filter(|p| w.fresh_from.is_none_or(|from| p.synced_at >= from)))
+}
+
+/// The PR left the head the wait was armed on: a new head, a merge or a close, seen at its sync.
+fn moved(p: &Pr, head: &str) -> Option<Happened> {
+    match p.state {
+        PrState::Merged => return Happened::new("merged", format!("{} merged", p.url), p.synced_at),
+        PrState::Closed => return Happened::new("closed", format!("{} closed", p.url), p.synced_at),
+        _ => {}
+    }
+    let now = p.head_sha.as_deref()?;
+    if now == head {
+        return None;
+    }
+    Happened::new("moved", format!("{} moved from {} to {}", p.url, short(head), short(now)), p.synced_at)
+}
+
+/// CI on the PR's head, once every check on it has an outcome (`gh::snapshot::check_state`, as stored) and its
+/// rollup is no longer pending: a failed check while others still run is no end. It failed when a check failed or the
+/// rollup did (it also covers checks past the first page). It happened when the last check completed, or at the sync
+/// when a check's completion time is unknown.
+fn ci_finished(p: &Pr) -> Option<Happened> {
+    let checks: &[Value] = p.checks.as_array().map_or(&[], Vec::as_slice);
+    if p.ci == CiState::Pending || checks.iter().any(|c| stored_state(c) == CiState::Pending) {
+        return None;
+    }
+    let name = |c: &Value| c.get("name").and_then(Value::as_str).unwrap_or("a check").to_string();
+    let failed: Vec<String> = checks.iter().filter(|c| stored_state(c) == CiState::Failure).map(name).collect();
+    let completed: Option<Vec<Ts>> = checks
+        .iter()
+        .map(|c| c.get("completed_at").cloned().and_then(|v| serde_json::from_value(v).ok()))
+        .collect();
+    let at = completed.and_then(|ts| ts.into_iter().max()).unwrap_or(p.synced_at);
+    match (failed.is_empty(), p.ci) {
+        (false, _) => Happened::new("failure", format!("CI failed: {}", failed.join(", ")), at),
+        (true, CiState::Failure) => Happened::new("failure", "CI failed", at),
+        (true, CiState::Success) => {
+            Happened::new("success", format!("CI passed on {}", short(p.head_sha.as_deref().unwrap_or_default())), at)
+        }
+        (true, _) => None,
+    }
+}
+
+/// The reply that answers `message`, among those the waiter may read: its session's desk, as `room wait` reads.
+fn answer(r: &dyn Reader, cfg: &Config, w: &Wait, message: &str) -> Result<Option<msg::Message>> {
+    let orig = msg::original(r, message)?;
+    let reader = room::MessageReader { agent: w.by_agent, session: w.session.as_deref() };
+    let replies = room::replies_visible_to(r, cfg, &orig, reader, &mut desk::Memo::default())?;
+    Ok(room::answer_in(&orig, replies))
+}

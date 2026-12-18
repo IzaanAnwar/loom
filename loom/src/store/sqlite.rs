@@ -738,7 +738,8 @@ impl SqliteTx<'_> {
             || (q.session_id.is_some() && kinds.is_empty())
             || q.decision_id.is_some()
             || q.inbox_for.is_some()
-            || q.to_session.is_some();
+            || q.to_session.is_some()
+            || !q.reply_to.is_empty();
         // An item's newest event of some kinds (its last fact, on every board card) is the max over the
         // (work_id, type, seq) index, read from the index alone; walking the item's events back read row after row.
         if let (Some(work), true, Some(1), true) = (&q.work_id, q.newest_first, q.limit, !kinds.is_empty())
@@ -3507,6 +3508,27 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replies to one message are found by their target (`event_reply_to`), not by walking every message since it:
+    /// the read `room wait` and `loom wait reply` repeat for as long as they wait.
+    #[test]
+    fn replies_to_a_message_are_read_by_their_target() {
+        let dir = std::env::temp_dir().join(format!("loom-reply-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("plan.db")).unwrap();
+        let sql = "EXPLAIN QUERY PLAN SELECT seq FROM event WHERE seq > ?1 AND +type IN ('msg.sent') \
+                   AND json_extract(data, '$.reply_to') IN (?2) ORDER BY seq";
+        let plan: Vec<String> = store
+            .conn
+            .prepare(sql)
+            .unwrap()
+            .query_map(rusqlite::params![1, "M-1"], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(plan.iter().any(|p| p.contains("USING INDEX event_reply_to")), "{plan:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// A meta value reads on an older schema (one awaiting migration) without migrating
     /// or writing anything, and a file that isn't a database is an error.

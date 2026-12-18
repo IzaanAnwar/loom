@@ -95,7 +95,9 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
     let Some(command) = call.input.get("command").and_then(Value::as_str) else { return Vec::new() };
     let exit = call.failure.map_or(0, exit_code);
     let masked = mask_command(command);
-    let mut out = vec![Fact::new(ty::TOOL_BASH, masked.clone(), json!({"exit": exit})).outcome(ok)];
+    // `poll_guard`: the pre-bash polling guard was in force for the call (`loom replay` judges M1's rule by it).
+    let data = json!({"exit": exit, "poll_guard": true});
+    let mut out = vec![Fact::new(ty::TOOL_BASH, masked.clone(), data).outcome(ok)];
     let text = |k: &str| call.response.get(k).and_then(Value::as_str).unwrap_or("");
     let output = format!("{}\n{}\n{}", text("stdout"), text("stderr"), call.failure.unwrap_or(""));
     let simples = shell::expand(command);

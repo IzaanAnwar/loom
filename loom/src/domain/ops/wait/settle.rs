@@ -1,0 +1,121 @@
+//! Settling waits: the machine is probed before the write transaction (a port's connect can take its whole timeout),
+//! and the transaction only reads loom's record, compares what happened with the deadline and records the end.
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::check::happened;
+use super::{Trigger, Wait, WaitState, end, get, unsettled};
+use crate::clock::Ts;
+use crate::domain::event::ty;
+use crate::domain::ops::Ctx;
+use crate::error::Result;
+use crate::store::{Reader, Tx};
+
+/// What only the machine knows: whether a process runs and whether a port listens.
+pub trait Machine {
+    fn is_running(&self, pid: u32) -> bool;
+    fn is_listening(&self, port: u16) -> bool;
+}
+
+/// The machine loom runs on.
+pub struct ThisMachine;
+
+/// A connect to a local port that has not answered by then finds nothing listening.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
+
+impl Machine for ThisMachine {
+    fn is_running(&self, pid: u32) -> bool {
+        crate::sys::alive(pid)
+    }
+
+    fn is_listening(&self, port: u16) -> bool {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        std::net::TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).is_ok()
+    }
+}
+
+/// The machine as sampled at `at` for some waits' processes and ports; a wait whose process or port was not
+/// sampled stays armed until a settle that sampled it.
+#[derive(Clone, Debug)]
+pub struct Probes {
+    pub at: Ts,
+    running: HashMap<u32, bool>,
+    listening: HashMap<u16, bool>,
+}
+
+impl Probes {
+    /// Samples the processes and ports `triggers` wait on. Run it outside any transaction.
+    pub fn take<'a>(triggers: impl IntoIterator<Item = &'a Trigger>, machine: &dyn Machine, at: Ts) -> Probes {
+        let mut probes = Probes::none(at);
+        for t in triggers {
+            match t {
+                Trigger::Process { pid } => {
+                    probes.running.entry(*pid).or_insert_with(|| machine.is_running(*pid));
+                }
+                Trigger::Port { port } => {
+                    probes.listening.entry(*port).or_insert_with(|| machine.is_listening(*port));
+                }
+                _ => {}
+            }
+        }
+        probes
+    }
+
+    /// No sample: what settles waits on loom's record alone.
+    pub fn none(at: Ts) -> Probes {
+        Probes { at, running: HashMap::new(), listening: HashMap::new() }
+    }
+
+    pub(super) fn running(&self, pid: u32) -> Option<bool> {
+        self.running.get(&pid).copied()
+    }
+
+    pub(super) fn listening(&self, port: u16) -> Option<bool> {
+        self.listening.get(&port).copied()
+    }
+}
+
+/// Settles one armed wait: it fires when its trigger happened by the deadline, times out once the deadline passed
+/// without that, and otherwise stays armed. An ended wait comes back as it is.
+pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, id: &str, probes: &Probes) -> Result<Wait> {
+    let wait = get(&*tx, id)?;
+    if wait.state != WaitState::Armed {
+        return Ok(wait);
+    }
+    let (kind, data) = match happened(&*tx, ctx.cfg, &wait, probes, ctx.now)? {
+        Some(h) if h.at <= wait.deadline => {
+            (ty::WAIT_FIRE, json!({"outcome": h.found.outcome, "detail": h.found.detail, "at": h.at}))
+        }
+        _ if ctx.now >= wait.deadline => (ty::WAIT_TIMEOUT, json!({})),
+        _ => return Ok(wait),
+    };
+    end(tx, ctx, &wait, kind, data)?;
+    get(&*tx, &wait.id)
+}
+
+/// Settles every detached wait the session armed; the inbox read that follows delivers what ended.
+pub fn settle_session(tx: &mut dyn Tx, ctx: &Ctx, session: &str, probes: &Probes) -> Result<()> {
+    for w in unsettled(&*tx, Some(session))?.into_iter().filter(|w| w.detached) {
+        settle(tx, ctx, &w.id, probes)?;
+    }
+    Ok(())
+}
+
+/// Settles every unsettled wait, whoever armed it: what `loom serve` runs each minute, so a wait whose session went
+/// away or whose `loom wait` was killed still ends by its deadline.
+pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, probes: &Probes) -> Result<()> {
+    for w in unsettled(&*tx, None)? {
+        settle(tx, ctx, &w.id, probes)?;
+    }
+    Ok(())
+}
+
+/// The PRs unsettled waits watch, each once: what `loom serve` fetches before its sweep.
+pub fn pr_targets(r: &dyn Reader) -> Result<Vec<String>> {
+    let prs: BTreeSet<String> =
+        unsettled(r, None)?.into_iter().filter_map(|w| w.trigger.pr().map(str::to_string)).collect();
+    Ok(prs.into_iter().collect())
+}

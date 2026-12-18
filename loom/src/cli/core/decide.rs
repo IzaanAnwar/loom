@@ -7,12 +7,11 @@ use crate::cli::app::{App, Out};
 use crate::clock::parse_duration;
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
-use crate::domain::ops::{artefact, cockpit, decide, merge, proven, question, run};
+use crate::domain::ops::{artefact, cockpit, decide, merge, proven, question};
 use crate::error::{Error, ErrorCode, Result};
 use crate::store::DecisionQuery;
 
 const POLL: Duration = Duration::from_millis(250);
-const HEARTBEAT: Duration = Duration::from_secs(60);
 
 /// What a decision or task shows the owner beyond its words.
 #[derive(Debug, clap::Args)]
@@ -562,7 +561,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
 /// Polls until the decision leaves `open`; the caller's run keeps its heartbeat meanwhile.
 fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Decision> {
     let started = Instant::now();
-    let mut beat = Instant::now();
+    let mut heartbeat = super::run::Heartbeat::start();
     loop {
         let d = app.read(|r, _| decide::get(r, id))?;
         if d.state != DecisionState::Open {
@@ -571,13 +570,7 @@ fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Decision> {
         if started.elapsed() >= timeout {
             return Err(Error::new(ErrorCode::Timeout, format!("{id} is still open after {}s", timeout.as_secs())));
         }
-        if beat.elapsed() >= HEARTBEAT {
-            beat = Instant::now();
-            app.write(Source::Cli, |tx, ctx| match ctx.run_id.clone() {
-                Some(run_id) => run::heartbeat(tx, ctx, &run_id),
-                None => Ok(()),
-            })?;
-        }
+        heartbeat.beat(app)?;
         std::thread::sleep(POLL);
     }
 }

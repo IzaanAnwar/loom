@@ -9,6 +9,8 @@ use crate::domain::model::Source;
 use crate::domain::ops;
 use crate::gh::{cmd, mirror, pipeline, sync::ACTOR, writeback};
 
+/// Who records a wait's end when the server settles it.
+const WAIT_SWEEPER: &str = "service:loom";
 const ESCALATE_EVERY: Duration = Duration::from_secs(60);
 /// The truth check runs after every sync and at least this often.
 const TRUTH_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -172,4 +174,39 @@ async fn jira_leased(db: &DbHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.message)?;
     report.error.map_or(Ok(()), Err)
+}
+
+/// Settles every unsettled wait: the PRs they watch are fetched from GitHub and their processes and ports probed,
+/// all off the database thread, each stamped with the time it was made, and only then are their ends recorded.
+pub async fn settle_waits(db: &DbHandle) -> Result<(), String> {
+    let read = db.read(|r, ctx| {
+        let triggers: Vec<_> = ops::wait::unsettled(r, None)?.into_iter().map(|w| w.trigger).collect();
+        Ok((ops::wait::pr_targets(r)?, triggers, ctx.cfg.clone(), cmd::timeout(r, ctx.cfg)))
+    });
+    let (prs, triggers, cfg, timeout) = read.await.map_err(|e| e.message)?;
+    for pr in prs {
+        let (cfg, at) = (cfg.clone(), now(db).await?);
+        let fetched = tokio::task::spawn_blocking(move || crate::gh::sync::fetch_pr(&cfg, &pr, timeout, at))
+            .await
+            .map_err(|e| e.to_string())?;
+        match fetched {
+            Ok(f) => {
+                let apply = move |tx: &mut dyn crate::store::Tx, ctx: &ops::Ctx| crate::gh::sync::apply_pr(tx, ctx, &f);
+                db.write_as(ACTOR, Source::Sync, apply).await.map_err(|e| e.message)?;
+            }
+            Err(e) => eprintln!("loom serve: a wait's PR: {}", e.message),
+        }
+    }
+    let at = now(db).await?;
+    let probes = tokio::task::spawn_blocking(move || ops::wait::Probes::take(&triggers, &ops::wait::ThisMachine, at))
+        .await
+        .map_err(|e| e.to_string())?;
+    db.write_as(WAIT_SWEEPER, Source::Sync, move |tx, ctx| ops::wait::sweep(tx, ctx, &probes))
+        .await
+        .map_err(|e| e.message)
+}
+
+/// The app's clock now (a test's pinned clock included).
+async fn now(db: &DbHandle) -> Result<Ts, String> {
+    db.read(|_, ctx| Ok(ctx.now)).await.map_err(|e| e.message)
 }

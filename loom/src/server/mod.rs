@@ -218,8 +218,8 @@ async fn sweep_runs_and_waits(db: worker::DbHandle) {
         if let Err(e) = db.write_as(SWEEPER, Source::Sync, ops::run::sweep).await {
             eprintln!("loom serve: lost-run sweep: {}", e.message);
         }
-        if let Err(e) = db.write_as(SWEEPER, Source::Sync, ops::wait::sweep).await {
-            eprintln!("loom serve: wait sweep: {}", e.message);
+        if let Err(e) = background::settle_waits(&db).await {
+            eprintln!("loom serve: wait sweep: {e}");
         }
     }
 }

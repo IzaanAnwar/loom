@@ -942,7 +942,7 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         return Ok(guard_block(app, input, reason));
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
-    if let Some(poll) = app.read(|r, ctx| polling(r, ctx, command))? {
+    if let Some(poll) = app.read(|r, ctx| polling(r, ctx, command, input.cwd.as_deref()))? {
         let refused = |tx: &mut dyn Tx, ctx: &Ctx| {
             let data = json!({"poll": poll.as_str()});
             ops::emit(tx, ctx, ctx.event(ty::POLL_REFUSED).subject(mask_command(command)).data(data)).map(drop)
@@ -1004,20 +1004,36 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     })))
 }
 
-/// Whether the caller's Bash call polls, given its own calls of the last few minutes.
-fn polling(r: &dyn Reader, ctx: &Ctx, command: &str) -> Result<Option<poll::Poll>> {
+/// Whether the caller's Bash call, run in `cwd`, polls, read as `loom replay` reads it (`Looks::see_event`): its
+/// run's Bash calls since its last wait ended (its `gh` writes among them), and every push since the first of them,
+/// whoever pushed. A call that names no `gh` neither reads nor moves state, so it is passed over unparsed: on a long
+/// run that keeps the hook cheap.
+fn polling(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: Option<&str>) -> Result<Option<poll::Poll>> {
     let Some(run) = &ctx.run_id else { return Ok(None) };
-    let recent = r.events(&EventQuery {
-        kinds: vec![ty::TOOL_BASH.into()],
+    let of_run = |kinds: &[&str], after_seq: Option<i64>, newest_first: bool, limit: Option<usize>| EventQuery {
+        kinds: kinds.iter().map(|k| k.to_string()).collect(),
         run_id: Some(run.clone()),
-        since: Some(ctx.now.minus(poll::REREAD_WITHIN)),
+        after_seq,
+        newest_first,
+        limit,
         ..Default::default()
-    })?;
+    };
+    let waited = r.events(&of_run(&[ty::WAIT_FIRE, ty::WAIT_TIMEOUT], None, true, Some(1)))?;
+    let calls = r.events(&of_run(&[ty::TOOL_BASH], waited.first().map(|e| e.seq), false, None))?;
     let mut looks = poll::Looks::default();
-    for e in &recent {
-        looks.see(e.subject.as_deref().unwrap_or_default(), e.ts);
+    let Some(first) = calls.iter().find(|e| e.subject.as_deref().is_some_and(|c| c.contains("gh"))) else {
+        return Ok(looks.see(command, cwd));
+    };
+    let pushes =
+        r.events(&EventQuery { kinds: vec![ty::GIT_PUSH.into()], after_seq: Some(first.seq), ..Default::default() })?;
+    let gh_calls =
+        calls.iter().filter(|e| e.seq >= first.seq && e.subject.as_deref().is_some_and(|c| c.contains("gh")));
+    let mut history: Vec<&Event> = gh_calls.chain(&pushes).collect();
+    history.sort_by_key(|e| e.seq);
+    for e in history {
+        looks.see_event(e);
     }
-    Ok(looks.see(command, ctx.now))
+    Ok(looks.see(command, cwd))
 }
 
 /// Why session `sid` may not merge the PR at `url`: another live session claims it. The same for a command that runs
