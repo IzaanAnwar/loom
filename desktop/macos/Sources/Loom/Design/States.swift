@@ -1,0 +1,69 @@
+import SwiftUI
+
+/// A placeholder for a view with nothing to show yet. Nothing shows for half a second, so a quick load flashes
+/// nothing; then it fades in.
+struct LoadingMark: View {
+    @State private var isShown = false
+
+    var body: some View {
+        ProgressView()
+            .controlSize(.small)
+            .opacity(isShown ? 1 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task {
+                try? await Task.sleep(for: .milliseconds(500))
+                withAnimation(.easeOut(duration: 0.15)) { isShown = true }
+            }
+            .accessibilityLabel("Loading")
+    }
+}
+
+/// Nothing to show here: what this place is, and the one thing to do next.
+struct EmptyState<Actions: View>: View {
+    let symbol: String
+    let title: String
+    var detail: String?
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(Ink.tertiary)
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.label)
+            if let detail {
+                Text(detail)
+                    .font(TextStyle.body)
+                    .foregroundStyle(Ink.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            actions().padding(.top, 8)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+extension EmptyState where Actions == EmptyView {
+    init(symbol: String, title: String, detail: String? = nil) {
+        self.init(symbol: symbol, title: title, detail: detail) { EmptyView() }
+    }
+}
+
+/// A read that failed: what failed, the reason loom gave, and Try Again.
+struct ErrorState: View {
+    let title: String
+    let reason: String
+    var retry: (() async -> Void)?
+
+    var body: some View {
+        EmptyState(symbol: "exclamationmark.triangle", title: title, detail: reason) {
+            if let retry { ActionButton("Try Again", action: retry).buttonStyle(.secondary) }
+        }
+    }
+}

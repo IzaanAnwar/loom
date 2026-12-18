@@ -483,7 +483,7 @@ struct MarkdownText: View {
             ScrollView(.horizontal) {
                 Text(text).font(.system(size: 12, design: .monospaced)).padding(8)
             }
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.grouped))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.fill))
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.line))
         case .text(let text) where Self.image(text) != nil:
             picture(text, width: Self.measure)
@@ -561,7 +561,7 @@ struct MarkdownText: View {
             }
         }
         .padding(.horizontal, 12)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.grouped))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
         .padding(.vertical, 2)
     }
 
