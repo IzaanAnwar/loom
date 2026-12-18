@@ -16,6 +16,7 @@ use loom::link::desktop;
 use loom::domain::model::Source;
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
+use loom::domain::ops::today_board::AgentFilter;
 use loom::domain::ops::{timeline, today_board, work};
 use loom::error::{Error, Result};
 use loom::store::{Db, EventQuery, Store};
@@ -169,11 +170,15 @@ impl Runtime {
                 .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));
         }
         match operation {
-            Operation::Today => crate::views::today(&mut self.app, arguments(args)?),
+            Operation::Today => {
+                let link_refused = self.live_link.as_ref().and_then(desktop::LiveLink::denied).is_some();
+                crate::views::today(&mut self.app, arguments(args)?, link_refused)
+            }
             Operation::WorkSince => crate::views::work_since(&mut self.app, arguments(args)?),
             Operation::AgentList => {
                 let args: AgentListArgs = arguments(args)?;
-                crate::views::agent_board(&mut self.app, args.done)
+                let filter = if args.done { AgentFilter::Done } else { AgentFilter::Open };
+                crate::views::agent_board(&mut self.app, filter)
             }
             Operation::AgentLink => crate::views::link(&mut self.app, arguments(args)?),
             Operation::TeamList => {
@@ -227,7 +232,7 @@ impl Runtime {
                 if let Some(denied) = self.live_link.as_ref().and_then(desktop::LiveLink::denied) {
                     return Err(denied);
                 }
-                self.app.read(|r, ctx| crate::views::mark_shared(r, ctx, value(desktop::cached(r)?)?))
+                self.app.read(crate::views::shared_list)
             }
             Operation::SharedCreate
             | Operation::SharedOrder

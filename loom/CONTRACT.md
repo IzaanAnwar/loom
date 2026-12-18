@@ -32,7 +32,7 @@ structured error. These are the named operations for the first desktop app.
 
 | Name | Args | Result |
 |---|---|---|
-| `today.get` | `{flight_limit?, ship_days?}` | Today sections, the owner's ask cards in full (`cards`; a proposed plan's carries its items as `plan`, approved with `plan.approve`), why decisions are hidden (`hidden`), in-flight work by what it waits on (`in_flight`), the per-person limit and ship nudge (`flight`), the day's moves (`moved_today`) and workload warnings |
+| `today.get` | `{flight_limit?, ship_days?, agents?}` | Today sections, the owner's ask cards in full (`cards`; a proposed plan's carries its items as `plan`, approved with `plan.approve`), why decisions are hidden (`hidden`), in-flight work by what it waits on (`in_flight`), the per-person limit and ship nudge (`flight`), the day's moves (`moved_today`) and workload warnings; with `agents` (`"open"` or `"done"`) the agent board as `agent.list` answers it (`agents`) and the shared cards as `shared.list` marks them (`shared`, left out while the hub link stands refused), from the same read |
 | `work.since` | `{since}` | `{since, moved, stuck}`: each open item that moved after `since` with its newest move as one line (`{id, at, tone, line}`, "PR opened · 2h"), by Moved today's rule; each stuck open item with its reason (`{id, reason, on?, line}`: `checks_failing` over 2h, `silent` while building with no commit or message for a day, `waiting_on` the stuck item `on`) |
 | `agent.list` | `{done?}` | `{items, sessions, builders}`: local agent cards still going (or with `done` the newest finished), each with its open `ask` and session `health`; the live sessions; builder slots in use |
 | `team.list` | `{}` | The hub's people `{id, name}` |

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use time::macros::format_description;
 use time::{Date, OffsetDateTime};
 
@@ -241,16 +241,25 @@ pub fn read_with(r: &dyn Reader, ctx: &Ctx, doing: &Doing) -> Result<TodayBoard>
     Ok(board)
 }
 
-/// The agent board: items still being worked on, or with `done` the newest finished ones; newest first.
-pub fn agent_board(r: &dyn Reader, ctx: &Ctx, doing: &Doing, done: bool) -> Result<Vec<Row>> {
-    let states = if done {
-        vec![WorkState::Done, WorkState::Cancelled]
-    } else {
-        vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview]
+/// Which of the agent board's items to list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentFilter {
+    /// Still being worked on.
+    Open,
+    /// The newest finished.
+    Done,
+}
+
+/// The agent board's items, newest first.
+pub fn agent_board(r: &dyn Reader, ctx: &Ctx, doing: &Doing, filter: AgentFilter) -> Result<Vec<Row>> {
+    let states = match filter {
+        AgentFilter::Done => vec![WorkState::Done, WorkState::Cancelled],
+        AgentFilter::Open => vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview],
     };
     let mut works = r.works(&WorkQuery { states, ..Default::default() })?;
     works.sort_by(|a, b| (b.state_since.unwrap_or(b.created_at), &b.id).cmp(&(a.state_since.unwrap_or(a.created_at), &a.id)));
-    if done {
+    if filter == AgentFilter::Done {
         works.truncate(DONE_SHOWN);
     }
     works.into_iter().map(|work| row(r, ctx, doing, work)).collect()
