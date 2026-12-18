@@ -190,6 +190,8 @@ nonisolated enum MarkdownStyle {
     static let listIndent: CGFloat = 16
     static let markerGap: CGFloat = 8
     static let codeSize: CGFloat = 12
+    /// A note where something can't be shown: a picture's alt text.
+    static let noteSize: CGFloat = 12
     static let codeInset: CGFloat = 8
     static let quoteIndent: CGFloat = 12
     static let quoteBar: CGFloat = 3

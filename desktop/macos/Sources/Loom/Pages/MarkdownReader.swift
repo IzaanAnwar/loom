@@ -484,7 +484,7 @@ nonisolated extension ReaderDocument {
         guard let image = Markdown.image(text) else { return styled(text, font: body, color: NSColor(Ink.label), folder: folder) }
         guard let picture = Markdown.picture(image.source, in: folder, width: pictureWidth) else {
             return NSAttributedString(string: image.alt.isEmpty ? "An image that can’t be shown" : image.alt,
-                                      attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor(Ink.tertiary)])
+                                      attributes: [.font: NSFont.systemFont(ofSize: MarkdownStyle.noteSize), .foregroundColor: NSColor(Ink.tertiary)])
         }
         let attachment = NSTextAttachment()
         attachment.image = picture

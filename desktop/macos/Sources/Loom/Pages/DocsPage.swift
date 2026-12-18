@@ -245,20 +245,25 @@ private struct DocsFileText: View {
         .task(id: url) { text = await Self.read(url) }
     }
 
-    private nonisolated static func read(_ url: URL) async -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+    @concurrent private nonisolated static func read(_ url: URL) async -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
 }
 
 /// A picture, decoded off the main thread at the size it can be drawn.
 private struct DocsImage: View {
     let url: URL
-    @State private var image: NSImage??
+    /// The picture once read: nil while it is read, .some(nil) when it can't be.
+    @State private var image: CGImage??
 
     var body: some View {
         Group {
             switch image {
             case .some(.some(let image)):
                 ScrollView([.horizontal, .vertical]) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: min(1200, image.size.width)).padding(24)
+                    Image(image, scale: 2, label: Text(url.lastPathComponent))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: min(1200, CGFloat(image.width) / 2))
+                        .padding(24)
                 }
             case .some(.none):
                 EmptyState(symbol: "photo", title: "This image can’t be shown", detail: "Loom could not read it as a picture.")
@@ -266,11 +271,7 @@ private struct DocsImage: View {
                 LoadingMark()
             }
         }
-        .task(id: url) { image = .some(await Self.decode(url)) }
-    }
-
-    private nonisolated static func decode(_ url: URL) async -> NSImage? {
-        Markdown.picture(url.path, in: nil, width: 1200)
+        .task(id: url) { image = .some(await Markdown.pixelsLater(url.path, in: nil, width: 1200)) }
     }
 }
 
@@ -303,12 +304,11 @@ private struct DocsPDF: NSViewRepresentable {
             Task { [weak view] in
                 let document = await Self.read(url)
                 guard self.shown == url else { return }
-                view?.document = document?.document
+                view?.document = document
             }
         }
 
-        private struct Read: @unchecked Sendable { let document: PDFDocument }
-        private nonisolated static func read(_ url: URL) async -> Read? { PDFDocument(url: url).map(Read.init) }
+        @concurrent private nonisolated static func read(_ url: URL) async -> sending PDFDocument? { PDFDocument(url: url) }
 
         func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
             openURL?(url)
