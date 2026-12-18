@@ -62,15 +62,15 @@ struct ReleasesStatus: View {
         FoldRow(isOpen: isOpen) {
             Button { withMotion(Motion.fold) { open = isOpen ? nil : key } } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
                         .rotationEffect(.degrees(isOpen ? 90 : 0)).opacity(prs.isEmpty ? 0 : 1)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(key).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                        Text(key).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                         Text([service["repo"].string, service["installed"]["sha"].string.map { "installed \($0.prefix(8))" }].compactMap { $0 }.joined(separator: ", "))
-                            .font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+                            .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                     }
                     Spacer(minLength: 8)
-                    Text(prs.isEmpty ? "Nothing waiting" : "\(plural(prs.count, "change")) waiting").font(.system(size: 12)).foregroundStyle(prs.isEmpty ? Ink.tertiary : Ink.label)
+                    Text(prs.isEmpty ? "Nothing waiting" : "\(plural(prs.count, "change")) waiting").font(TextStyle.callout).foregroundStyle(prs.isEmpty ? Ink.tertiary : Ink.label)
                     Text(service["tag"].string ?? "Never released").font(TextStyle.mono).foregroundStyle(Ink.secondary)
                     if !service["verified_at"].isNull { StateWord("Prod checked") } else if !service["tag"].isNull { StateWord("Prod check missing") }
                 }
@@ -143,15 +143,15 @@ struct ReleasesTrain: View {
         FoldRow(isOpen: isOpen) {
             Button { withMotion(Motion.fold) { open = isOpen ? nil : key } } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(key).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                        Text(key).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                         Text(PlainWords.reasons(service["reasons"].array.compactMap(\.string)) ?? (after.isEmpty ? plural(items.count, "item") : "After \(after.joined(separator: ", "))"))
-                            .font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
+                            .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    Text(service["tag"].string.map { "since \($0)" } ?? "Never released").font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+                    Text(service["tag"].string.map { "since \($0)" } ?? "Never released").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                 }
                 .padding(.horizontal, 10)
                 .frame(minHeight: 46)
@@ -164,7 +164,7 @@ struct ReleasesTrain: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in TrainItem(model: model, item: item) }
                 let untracked = service["untracked"].array
                 if !untracked.isEmpty {
-                    Text("\(plural(untracked.count, "pull request")) with no item").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
+                    Text("\(plural(untracked.count, "pull request")) with no item").font(TextStyle.label).foregroundStyle(Ink.tertiary)
                         .padding(.horizontal, 10).padding(.top, 8)
                     ForEach(Array(untracked.enumerated()), id: \.offset) { _, pr in
                         ReportRow(title: pr["title"].string ?? pr["label"].text, detail: pr["label"].string,
@@ -173,10 +173,10 @@ struct ReleasesTrain: View {
                 }
                 let steps = service["rollback"]["steps"].array.compactMap(\.string)
                 if !steps.isEmpty {
-                    Text("To go back to \(service["rollback"]["to"].string ?? "the last tag")").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
+                    Text("To go back to \(service["rollback"]["to"].string ?? "the last tag")").font(TextStyle.label).foregroundStyle(Ink.tertiary)
                         .padding(.horizontal, 10).padding(.top, 10)
                     Text(steps.joined(separator: "\n"))
-                        .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Ink.secondary).textSelection(.enabled)
+                        .font(TextStyle.code).foregroundStyle(Ink.secondary).textSelection(.enabled)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
@@ -200,8 +200,8 @@ private struct TrainItem: View {
         Button { openItem(id) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(model.agents.first { $0.id == id }?.short ?? item["title"].text).font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(1)
-                    Text(id).font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+                    Text(model.agents.first { $0.id == id }?.short ?? item["title"].text).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
+                    Text(id).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                     Spacer(minLength: 8)
                     StageTrack(stage: item["stage"].string ?? "")
                 }
@@ -209,14 +209,14 @@ private struct TrainItem: View {
                     ForEach(Array(item["matrix"]["cells"].array.enumerated()), id: \.offset) { _, cell in
                         let mark = cell["mark"].string
                         Label(cell["label"].text, systemImage: mark == "yes" ? "checkmark.circle.fill" : mark == "no" ? "xmark.circle.fill" : "circle.dashed")
-                            .font(.system(size: 11.5))
+                            .font(TextStyle.detail)
                             .foregroundStyle(mark == "yes" ? Ink.secondary : mark == "no" ? Ink.bad : Ink.tertiary)
                             .lineLimit(1)
                             .help(PlainWords.proof(cell["text"].text))
                     }
                 }
                 if let next = item["next"]["what"].string {
-                    Text("Next: \(next)").font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(2)
+                    Text("Next: \(next)").font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
                 }
             }
             .padding(.horizontal, 10)

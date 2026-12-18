@@ -253,7 +253,7 @@ struct PageBody<Content: View>: View {
             Label("Not up to date: \(error)", systemImage: "arrow.clockwise.circle")
                 .font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
                 .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Capsule().fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 8, y: 3))
+                .background(Capsule().fill(Ink.card).elevation(.raised))
                 .overlay(Capsule().strokeBorder(Ink.line))
                 .padding(12)
                 .allowsHitTesting(false)

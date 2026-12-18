@@ -48,7 +48,7 @@ struct RoomCatchUp: View {
                         SectionLabel("Pinned")
                         ForEach(pins, id: \.self) { pin in
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Image(systemName: "pin").font(.system(size: 11)).foregroundStyle(Ink.tertiary).frame(width: 18)
+                                Image(systemName: "pin").font(Glyph.fact).foregroundStyle(Ink.tertiary).frame(width: 18)
                                 Text(pin["text"].text.plainLine).foregroundStyle(Ink.label).lineLimit(2)
                                 Spacer(minLength: 8)
                                 Ago(value: pin["at"])
@@ -114,12 +114,12 @@ private struct ThreadLine: View {
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 2)
+                Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.tertiary).frame(width: 18).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(thread["title"].string ?? thread["work"].text).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label).fadesOut()
+                    Text(thread["title"].string ?? thread["work"].text).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fadesOut()
                     if showsLast {
                         Text("\(PlainWords.speaker(thread["last_from"].text)): \(PlainWords.Message(thread["last_text"].text).line)")
-                            .font(.system(size: 12)).foregroundStyle(Ink.secondary).lineLimit(2)
+                            .font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -148,13 +148,13 @@ private struct SharedLine: View {
         let first = threads[0]
         Button(action: action) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
                     .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 18).padding(.top, 3)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(PlainWords.speaker(first["last_from"].text)) on \(plural(threads.count, "thread"))")
-                        .font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                        .font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                     Text(PlainWords.Message(first["last_text"].text).line)
-                        .font(.system(size: 12)).foregroundStyle(Ink.secondary).lineLimit(2)
+                        .font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
@@ -271,10 +271,10 @@ struct RoomSessions: View {
                             Button { open(member.sessionId) } label: {
                                 HStack(spacing: 12) {
                                     HealthDot(word: member.status).frame(width: 18)
-                                    Text(PlainWords.session(member.handle)).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                                    Text(PlainWords.session(member.handle)).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                                     Text(work(member) ?? "No item").foregroundStyle(Ink.secondary).fadesOut()
                                     if member.unread > 0 {
-                                        Text("\(member.unread) unread").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.label).fixedSize()
+                                        Text("\(member.unread) unread").font(TextStyle.detail).foregroundStyle(Ink.label).fixedSize()
                                     }
                                     Ago(value: member.lastSeen)
                                 }
@@ -309,12 +309,12 @@ struct RoomSecrets: View {
                         HStack(spacing: 12) {
                             Image(systemName: send["kind"].string == "file" ? "doc" : "lock").foregroundStyle(Ink.secondary).frame(width: 18)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(send["label"].text).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                                Text(send["label"].text).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                                 HStack(spacing: 4) {
                                     Text("From \(model.person(send["from"].text)), expires")
                                     Ago(value: send["expires_at"])
                                 }
-                                .font(.system(size: 11.5)).foregroundStyle(Ink.tertiary)
+                                .font(TextStyle.detail).foregroundStyle(Ink.tertiary)
                             }
                             Spacer(minLength: 8)
                             ActionButton("Open") {
@@ -355,7 +355,7 @@ private struct OpenedSecret: View {
                 Label("Saved to \(saved)", systemImage: "arrow.down.doc").foregroundStyle(Ink.secondary)
             } else {
                 HStack(spacing: 8) {
-                    Text(value["value"].text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
+                    Text(value["value"].text).font(TextStyle.code).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     CopyButton(help: "Copy the secret") { value["value"].text }
                 }

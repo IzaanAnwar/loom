@@ -10,6 +10,8 @@ struct MarkdownReader: NSViewRepresentable {
     let source: String
     /// Where the document's relative pictures and links start from.
     let folder: URL?
+    /// Plain text (a log, a source file, HTML as its source), shown as written in the code face.
+    var isPlain = false
     @Environment(\.pageScrolled) private var scrolled
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -42,7 +44,7 @@ struct MarkdownReader: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.scrolled = scrolled
         context.coordinator.openURL = context.environment.openURL
-        context.coordinator.show(source, folder: folder)
+        context.coordinator.show(source, folder: folder, isPlain: isPlain)
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) { coordinator.stop() }
@@ -82,7 +84,7 @@ struct MarkdownReader: NSViewRepresentable {
 
         /// The old document goes at once; the new one shows when it is built, from its top, with the keyboard in it so
         /// Find and Select All work on it.
-        func show(_ source: String, folder: URL?) {
+        func show(_ source: String, folder: URL?, isPlain: Bool) {
             guard let text, source != shown else { return }
             shown = source
             self.folder = folder
@@ -90,7 +92,7 @@ struct MarkdownReader: NSViewRepresentable {
             text.textStorage?.setAttributedString(NSAttributedString())
             let width = text.lineWidth
             building = Task { [weak self] in
-                let built = await ReaderDocument.build(source, folder: folder, width: width)
+                let built = isPlain ? await ReaderDocument.plain(source) : await ReaderDocument.build(source, folder: folder, width: width)
                 guard !Task.isCancelled, let self, let text = self.text else { return }
                 self.tableWidth = width
                 text.textStorage?.setAttributedString(built.text)
@@ -283,6 +285,13 @@ private enum ReaderDocument {
         }
         if out.length > 0 { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
         return Built(text: out)
+    }
+
+    /// Text shown as written, in the code face.
+    static func plain(_ source: String) async -> Built {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3
+        return Built(text: NSAttributedString(string: source, attributes: [.font: mono, .foregroundColor: NSColor(Ink.label), .paragraphStyle: style]))
     }
 
     fileprivate static let body = NSFont.systemFont(ofSize: MarkdownStyle.documentSize)

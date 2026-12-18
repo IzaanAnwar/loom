@@ -254,7 +254,7 @@ private struct RoomList: View {
                             withMotion(Motion.fold) { allThreads.toggle() }
                         }
                         .buttonStyle(.quietLink)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(TextStyle.label)
                         .padding(.leading, 36)
                         .padding(.vertical, 6)
                     }
@@ -343,20 +343,20 @@ private struct RoomRow<Mark: View>: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 mark()
-                    .font(.system(size: 13))
+                    .font(TextStyle.body)
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
-                        .font(.system(size: 13, weight: count > 0 || isLoud ? .semibold : .regular))
+                        .font(count > 0 || isLoud ? TextStyle.headline : TextStyle.body)
                         .foregroundStyle(Ink.label)
                         .fadesOut()
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(.system(size: 11.5)).foregroundStyle(Ink.tertiary).fadesOut()
+                        Text(detail).font(TextStyle.detail).foregroundStyle(Ink.tertiary).fadesOut()
                     }
                 }
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(TextStyle.eyebrow)
                         .monospacedDigit()
                         .foregroundStyle(Ink.label)
                         .contentTransition(.numericText())

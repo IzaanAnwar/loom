@@ -7,26 +7,20 @@ struct MarkdownText: View {
     init(_ source: String) { self.source = source }
     @Environment(\.reportsBlockFrames) private var reportsBlockFrames
 
-    /// Texts up to this long are parsed and laid out whole where they are shown. A longer one shows its start at
-    /// once, is parsed whole off the main thread, and is laid out a block at a time as it scrolls into view: a
-    /// 15,000-character ask costs a screenful when it opens, not the whole text.
+    /// Texts up to this many bytes are parsed where they are shown. A longer one shows its start at once and is
+    /// parsed whole, inline styles too, off the main thread. Either is laid out whole, as everything in a page is: a
+    /// document long enough for that to matter opens in `MarkdownReader`, which lays out only what is on screen.
     private static let parsedAtOnce = 2000
     /// A long text once it is parsed whole.
     @State private var whole: (source: String, blocks: [Markdown.Block])?
 
     var body: some View {
         let blocks = whole?.source == source ? whole?.blocks ?? [] : Self.shownAtOnce(source)
-        Group {
-            if source.count > Self.parsedAtOnce {
-                LazyVStack(alignment: .leading, spacing: MarkdownStyle.blockSpacing) { rows(blocks) }
-            } else {
-                VStack(alignment: .leading, spacing: MarkdownStyle.blockSpacing) { rows(blocks) }
-            }
-        }
+        VStack(alignment: .leading, spacing: MarkdownStyle.blockSpacing) { rows(blocks) }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: source) {
-            guard source.count > Self.parsedAtOnce, whole?.source != source else { return }
+            guard source.utf8.count > Self.parsedAtOnce, whole?.source != source else { return }
             whole = (source, await Self.parsedApart(source))
         }
     }
@@ -44,7 +38,7 @@ struct MarkdownText: View {
     /// What shows at once: a short text, or a long one parsed before, whole; else the start of a long one, cut at a
     /// paragraph, which is what the first screen holds.
     private static func shownAtOnce(_ source: String) -> [Markdown.Block] {
-        guard source.count > parsedAtOnce, !Markdown.isParsed(source) else { return Markdown.blocks(source) }
+        guard source.utf8.count > parsedAtOnce, !Markdown.isParsed(source) else { return Markdown.blocks(source) }
         let cut = source.prefix(parsedAtOnce)
         return Markdown.blocks(cut.range(of: "\n\n", options: .backwards).map { String(cut[..<$0.lowerBound]) } ?? String(cut))
     }

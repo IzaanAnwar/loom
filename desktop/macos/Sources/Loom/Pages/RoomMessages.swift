@@ -148,7 +148,7 @@ struct RoomConversation: View {
         Composer(placeholder: placeholder, draft: $draft, hint: hint, send: send) {
             Toggle("Ask for a Reply", isOn: $asRequest)
                 .toggleStyle(.checkbox)
-                .font(.system(size: 12))
+                .font(TextStyle.callout)
                 .foregroundStyle(Ink.secondary)
                 .help("Send it as a question that waits for an answer")
         }
@@ -165,14 +165,14 @@ struct RoomConversation: View {
         if work != nil || hidden > 0 || notes {
             VStack(spacing: 10) {
                 if let work {
-                    ItemContext(model: model, work: work) { Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
+                    ItemContext(model: model, work: work) { Image(systemName: "number").font(Glyph.fact).foregroundStyle(Ink.tertiary) }
                 }
                 if hidden > 0 || notes {
                     Button(notes ? "Hide Status Notes" : "Show \(plural(hidden, "Status Note")) Between Sessions") {
                         notes.toggle()
                     }
                     .buttonStyle(.quietLink)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(TextStyle.label)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -230,15 +230,15 @@ struct ItemContext<Mark: View>: View {
                 mark().frame(width: 18).padding(.top, 1)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(short).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
-                        Text(caption ?? work).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Ink.tertiary)
+                        Text(short).font(TextStyle.headline).foregroundStyle(Ink.label)
+                        Text(caption ?? work).font(TextStyle.detail).monospacedDigit().foregroundStyle(Ink.tertiary)
                     }
                     if let full, full != short {
-                        Text(full).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(full).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)
-                Text("Open").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.accent)
+                Text("Open").font(TextStyle.label).foregroundStyle(Ink.accent)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -278,7 +278,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                         if let first { position.scrollTo(id: first, anchor: .top) }
                     }
                     .buttonStyle(.quietLink)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(TextStyle.label)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                 }
@@ -335,7 +335,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                         IconButton("arrow.down", help: "Show the newest messages") {
                             withMotion(Motion.panel) { position.scrollTo(edge: .bottom) }
                         }
-                        .background(Circle().fill(Ink.card).shadow(color: .black.opacity(0.14), radius: 6, y: 2))
+                        .background(Circle().fill(Ink.card).elevation(.raised))
                         .overlay(Circle().strokeBorder(Ink.line))
                         .offset(y: -40)
                         .transition(.reducible(.opacity.combined(with: .offset(y: 8))))
@@ -352,7 +352,7 @@ private struct DayLine: View {
     var body: some View {
         HStack(spacing: 12) {
             Rectangle().fill(Ink.line).frame(height: 1)
-            Text(name).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.tertiary).fixedSize()
+            Text(name).font(TextStyle.caption).foregroundStyle(Ink.tertiary).fixedSize()
             Rectangle().fill(Ink.line).frame(height: 1)
         }
         .accessibilityElement()
@@ -376,12 +376,12 @@ struct NoteLine: View {
     var body: some View {
         let message = note.message
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Ink.tertiary).frame(width: 28)
-            Text(message.line).font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1).truncationMode(.tail)
+            Image(systemName: "info.circle").font(Glyph.fact).foregroundStyle(Ink.tertiary).frame(width: 28)
+            Text(message.line).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1).truncationMode(.tail)
                 .help(message.text.plainLine)
             Spacer(minLength: 8)
             if let date = note.at {
-                Text(date.formatted(date: .omitted, time: .shortened)).font(.system(size: 11)).monospacedDigit().foregroundStyle(Ink.tertiary)
+                Text(date.formatted(date: .omitted, time: .shortened)).font(TextStyle.footnote).monospacedDigit().foregroundStyle(Ink.tertiary)
             }
             Menu {
                 Button("Copy Note") {
@@ -419,7 +419,7 @@ struct NoteRun: View {
                 Label(isOpen ? "Hide \(plural(notes.count, "note")) from loom" : "\(plural(notes.count, "note")) from loom", systemImage: "info.circle")
             }
             .buttonStyle(.quietLink)
-            .font(.system(size: 12))
+            .font(TextStyle.callout)
             .padding(.leading, 6)
             .padding(.top, 8)
         } content: {
@@ -459,12 +459,12 @@ private struct RoomThread: View {
                 VStack(alignment: .leading, spacing: 0) {
                     RoomBubble(post: message, me: model.me)
                     Text(reached(view["receipts"].array))
-                        .font(.system(size: 11)).foregroundStyle(Ink.tertiary)
+                        .font(TextStyle.footnote).foregroundStyle(Ink.tertiary)
                         .padding(.leading, isMine ? 0 : 40)
                         .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
                         .padding(.top, 6)
                     HStack(spacing: 8) {
-                        Text(plural(replies.count, "reply", "replies")).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.tertiary).fixedSize()
+                        Text(plural(replies.count, "reply", "replies")).font(TextStyle.caption).foregroundStyle(Ink.tertiary).fixedSize()
                         Rectangle().fill(Ink.line).frame(height: 1)
                     }
                     .padding(.top, 16)
@@ -493,12 +493,12 @@ private struct RoomThread: View {
             HStack(spacing: 6) {
                 if let back {
                     Button(action: close) {
-                        Label("Back to \(back)", systemImage: "chevron.left").font(.system(size: 13, weight: .medium))
+                        Label("Back to \(back)", systemImage: "chevron.left").font(TextStyle.rowTitle)
                     }
                     .buttonStyle(.quietLink)
                     .help("Back to the conversation (Esc)")
                 } else {
-                    Text("Thread").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
+                    Text("Thread").font(TextStyle.headline).foregroundStyle(Ink.label)
                 }
                 Spacer()
                 if back == nil { IconButton("xmark", help: "Close the thread (Esc)", action: close) }

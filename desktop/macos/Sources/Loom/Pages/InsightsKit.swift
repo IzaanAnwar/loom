@@ -48,7 +48,7 @@ struct StatLine: View {
             ForEach(Array(stats.enumerated()), id: \.element.id) { index, stat in
                 VStack(alignment: .leading, spacing: 3) {
                     Text(stat.value)
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(TextStyle.display)
                         .tracking(-0.3)
                         .monospacedDigit()
                         .foregroundStyle(stat.isBad ? Ink.bad : Ink.label)
@@ -128,13 +128,13 @@ struct WeekBars: View {
             .chartLegend(.hidden)
             .chartXAxis {
                 AxisMarks(values: .stride(by: .weekOfYear, count: 2)) { _ in
-                    AxisValueLabel(format: .dateTime.day().month(.abbreviated)).font(.system(size: 11)).foregroundStyle(Ink.tertiary)
+                    AxisValueLabel(format: .dateTime.day().month(.abbreviated)).font(TextStyle.footnote).foregroundStyle(Ink.tertiary)
                 }
             }
             .chartYAxis {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
                     AxisGridLine().foregroundStyle(Ink.line)
-                    AxisValueLabel { if let n = value.as(Double.self) { Text(unit(n)).font(.system(size: 11)).foregroundStyle(Ink.tertiary) } }
+                    AxisValueLabel { if let n = value.as(Double.self) { Text(unit(n)).font(TextStyle.footnote).foregroundStyle(Ink.tertiary) } }
                 }
             }
             .chartOverlay { proxy in
@@ -163,7 +163,7 @@ struct WeekBars: View {
             points.first { $0.series == name && Calendar.current.isDate($0.week, equalTo: week, toGranularity: .weekOfYear) }
         }
         return VStack(alignment: .leading, spacing: 3) {
-            Text("Week of \(week.formatted(.dateTime.day().month(.wide)))").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.label)
+            Text("Week of \(week.formatted(.dateTime.day().month(.wide)))").font(TextStyle.eyebrow).foregroundStyle(Ink.label)
             ForEach(rows) { row in
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 2).fill(color(row.series)).frame(width: 8, height: 8)
@@ -171,12 +171,12 @@ struct WeekBars: View {
                     Spacer(minLength: 10)
                     Text(unit(row.value)).monospacedDigit().foregroundStyle(Ink.label)
                 }
-                .font(.system(size: 11))
+                .font(TextStyle.footnote)
             }
         }
         .padding(8)
         .frame(minWidth: 150)
-        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.12), radius: 6, y: 2))
+        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.card).elevation(.raised))
         .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
     }
 
@@ -201,7 +201,7 @@ struct Legend: View {
             ForEach(names, id: \.self) { name in
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 2).fill(color(name)).frame(width: 9, height: 9)
-                    Text(name).font(.system(size: 11.5)).foregroundStyle(Ink.secondary)
+                    Text(name).font(TextStyle.detail).foregroundStyle(Ink.secondary)
                 }
             }
         }
@@ -264,14 +264,14 @@ struct ReportRow<Trailing: View>: View {
     var body: some View {
         let line = HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(2)
+                Text(title).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(2)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(2)
+                    Text(detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 10) { trailing() }
-                .font(.system(size: 12))
+                .font(TextStyle.callout)
                 .foregroundStyle(Ink.secondary)
                 .monospacedDigit()
                 .fixedSize()

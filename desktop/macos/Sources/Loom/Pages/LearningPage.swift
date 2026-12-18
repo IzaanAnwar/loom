@@ -26,7 +26,7 @@ struct LearningRules: View {
                     if proposed.count > 10 {
                         Button(allProposals ? "Show Fewer" : "Show All \(proposed.count)") { withMotion(Motion.fold) { allProposals.toggle() } }
                             .buttonStyle(.quietLink)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(TextStyle.label)
                             .padding(.horizontal, 10)
                             .padding(.top, 8)
                     }
@@ -76,25 +76,25 @@ private struct RuleRow: View {
                 if status == "proposed" {
                     ActionButton("Accept") { await data.act(model, "rule.confirm", ["id": rule["id"]], done: "Rule accepted") }
                         .buttonStyle(.quietLink)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(TextStyle.label)
                 }
                 if status != "retired" { menu(proposed: status == "proposed") }
             }
-            Text(meta).font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+            Text(meta).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
             if let evidence {
                 FoldRow(isOpen: showsQuotes) {
                     HStack(spacing: 8) {
-                        Text(evidence.summary).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(evidence.summary).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                         if !evidence.quotes.isEmpty {
                             Button(showsQuotes ? "Show Less" : "Show More") { withMotion(Motion.fold) { showsQuotes.toggle() } }
                                 .buttonStyle(.quietLink)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(TextStyle.label)
                         }
                     }
                 } content: {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(evidence.quotes, id: \.self) { quote in
-                            Text(quote).font(.system(size: 12)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(quote).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                                 .padding(.leading, MarkdownStyle.quoteIndent)
                                 .overlay(alignment: .leading) { Capsule().fill(Ink.strongLine).frame(width: MarkdownStyle.quoteBar) }
                         }
@@ -105,9 +105,9 @@ private struct RuleRow: View {
             }
             if !rule["when_words"].array.isEmpty {
                 Text("When a question says \(rule["when_words"].array.compactMap(\.string).map { "“\($0)”" }.joined(separator: ", "))")
-                    .font(.system(size: 12)).foregroundStyle(Ink.secondary)
+                    .font(TextStyle.callout).foregroundStyle(Ink.secondary)
             }
-            if let why = rule["retired_why"].string { Text("Retired: \(why)").font(.system(size: 12)).foregroundStyle(Ink.secondary) }
+            if let why = rule["retired_why"].string { Text("Retired: \(why)").font(TextStyle.callout).foregroundStyle(Ink.secondary) }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)

@@ -65,13 +65,13 @@ private struct RunRow: View {
         FoldRow(isOpen: isOpen) {
             Button(action: toggle) {
                 HStack(spacing: 10) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                    Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                     Heartbeat(at: run["last_seen_at"])
                     VStack(alignment: .leading, spacing: 2) {
                         Text(work.flatMap { id in model.agents.first { $0.id == id }?.short } ?? run["work"]["title"].string ?? work ?? run["kind"].text.sentence)
-                            .font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(1)
-                        Text(detail(work)).font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
+                            .font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
+                        Text(detail(work)).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                     Spacer(minLength: 8)
                     if let state = StateWord(state: run["exec_state"].string) { state }

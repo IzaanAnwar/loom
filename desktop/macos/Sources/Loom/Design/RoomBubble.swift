@@ -62,8 +62,8 @@ struct RoomBubble: View {
             VStack(alignment: .leading, spacing: 3) {
                 if !continues {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
-                        if let to = recipient { Text("to \(to)").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
+                        Text(name).font(TextStyle.headline).foregroundStyle(Ink.label)
+                        if let to = recipient { Text("to \(to)").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
                         time
                     }
                 }
@@ -103,7 +103,7 @@ struct RoomBubble: View {
                 if let receipt { Label(receipt, systemImage: post.readAt == nil ? "checkmark" : "checkmark.circle.fill") }
                 time
             }
-            .font(.system(size: 11))
+            .font(TextStyle.footnote)
             .foregroundStyle(Ink.tertiary)
             .padding(.trailing, 6)
         }
@@ -114,7 +114,7 @@ struct RoomBubble: View {
     private var time: some View {
         if let date = post.at {
             Text(date.formatted(date: .omitted, time: .shortened))
-                .font(.system(size: 11))
+                .font(TextStyle.footnote)
                 .monospacedDigit()
                 .foregroundStyle(Ink.tertiary)
                 .help(date.formatted(date: .complete, time: .shortened))
@@ -134,18 +134,18 @@ struct RoomBubble: View {
         let work = post.work.flatMap { $0 == threadWork ? nil : $0 }
         if replies > 0 || post.waitsForReply || post.kind == "handoff" || work != nil {
             HStack(spacing: 12) {
-                if post.waitsForReply { Text("Waits for a reply").font(.system(size: 12)).foregroundStyle(post.forOwner ? Ink.ask : Ink.tertiary) }
-                if post.kind == "handoff" { Text("Handoff").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
+                if post.waitsForReply { Text("Waits for a reply").font(TextStyle.callout).foregroundStyle(post.forOwner ? Ink.ask : Ink.tertiary) }
+                if post.kind == "handoff" { Text("Handoff").font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
                 if let work {
                     Button(work) { openItem(work) }
                         .buttonStyle(.quietLink)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(TextStyle.label)
                         .help("Open \(work)")
                 }
                 if replies > 0, let reply {
                     Button(plural(replies, "reply", "replies"), action: reply)
                         .buttonStyle(.quietLink)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(TextStyle.label)
                         .help("Show the thread")
                 }
             }
@@ -180,7 +180,7 @@ struct RoomBubble: View {
             }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 4, y: 1))
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Ink.card).elevation(.raised))
         .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Ink.line))
     }
 
@@ -201,7 +201,7 @@ struct SpeakerMark: View {
         if isAgent {
             let base = name.components(separatedBy: [" ", "/"]).first ?? name
             Text(base.first.map { String($0).uppercased() } ?? "·")
-                .font(.system(size: 12, weight: .semibold))
+                .font(TextStyle.label)
                 .foregroundStyle(Ink.secondary)
                 .frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))

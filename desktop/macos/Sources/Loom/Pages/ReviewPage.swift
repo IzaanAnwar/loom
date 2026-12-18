@@ -138,7 +138,7 @@ struct ReviewProfiles: View {
             if editing == repo {
                 VStack(alignment: .leading, spacing: 8) {
                     TextEditor(text: $draft)
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(TextStyle.code)
                         .scrollContentBackground(.hidden)
                         .padding(8)
                         .frame(minHeight: 160)
@@ -161,7 +161,7 @@ struct ReviewProfiles: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(section["heading"].text).font(TextStyle.headline).foregroundStyle(Ink.label)
-                        Text("from \(section["source"].text)").font(.system(size: 11.5)).foregroundStyle(Ink.tertiary)
+                        Text("from \(section["source"].text)").font(TextStyle.detail).foregroundStyle(Ink.tertiary)
                     }
                     ForEach(Array(section["lines"].array.enumerated()), id: \.offset) { _, line in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {

@@ -86,15 +86,15 @@ private struct DocsList: View {
                     let url = URL(fileURLWithPath: file)
                     Button { pick(file) } label: {
                         HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: Self.symbol(url.pathExtension)).font(.system(size: 13)).foregroundStyle(Ink.secondary).frame(width: 18).padding(.top, 1)
+                            Image(systemName: Self.symbol(url.pathExtension)).font(Glyph.row).foregroundStyle(Ink.secondary).frame(width: 18).padding(.top, 1)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(names[file] ?? url.lastPathComponent).font(.system(size: 13)).foregroundStyle(Ink.label).fadesOut()
+                                Text(names[file] ?? url.lastPathComponent).font(TextStyle.body).foregroundStyle(Ink.label).fadesOut()
                                 HStack(spacing: 4) {
                                     Text(doc["by"].string ?? "")
                                     if doc["by"].string != nil, doc["opened_at"].date != nil { Text("·") }
                                     if let at = doc["opened_at"].date { Text(at, format: .relative(presentation: .named)) }
                                 }
-                                .font(.system(size: 11.5)).foregroundStyle(Ink.tertiary).lineLimit(1)
+                                .font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
                             }
                         }
                         .padding(.horizontal, 8)
@@ -168,13 +168,13 @@ private struct DocsReader: View {
     private func head(_ doc: JSON) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(doc["name"].text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label).lineLimit(1)
+                Text(doc["name"].text).font(TextStyle.headline).foregroundStyle(Ink.label).lineLimit(1)
                 HStack(spacing: 6) {
                     Text(doc["dir"].text).lineLimit(1).truncationMode(.middle)
                     if let size = doc["size"].double { Text("· \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))").fixedSize() }
                     if let changed = doc["modified"].date { Text("· changed \(changed.formatted(.relative(presentation: .named)))").fixedSize() }
                 }
-                .font(.system(size: 11.5)).foregroundStyle(Ink.tertiary)
+                .font(TextStyle.detail).foregroundStyle(Ink.tertiary)
             }
             Spacer(minLength: 12)
             CopyButton(help: "Copy the path") { doc["path"].text }
@@ -197,13 +197,7 @@ private struct DocsBody: View {
         case "markdown":
             MarkdownReader(source: doc["text"].string ?? "", folder: URL(fileURLWithPath: doc["dir"].string ?? (path as NSString).deletingLastPathComponent))
         case "image":
-            ScrollView([.horizontal, .vertical]) {
-                if let image = NSImage(contentsOfFile: path) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 1200).padding(24)
-                } else {
-                    EmptyState(symbol: "photo", title: "This image can’t be shown", detail: "Loom could not read it as a picture.")
-                }
-            }
+            DocsImage(url: URL(fileURLWithPath: path))
         case "pdf":
             DocsPDF(url: URL(fileURLWithPath: path))
         case "csv", "tsv":
@@ -214,7 +208,7 @@ private struct DocsBody: View {
                         ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                             GridRow {
                                 ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                    Text(cell).font(.system(size: 12, weight: index == 0 ? .semibold : .regular))
+                                    Text(cell).font(index == 0 ? TextStyle.label : TextStyle.callout)
                                         .foregroundStyle(index == 0 ? Ink.secondary : Ink.label)
                                         .lineLimit(2).frame(maxWidth: 260, alignment: .leading).padding(.vertical, 6)
                                 }
@@ -231,23 +225,53 @@ private struct DocsBody: View {
             VStack(alignment: .leading, spacing: 0) {
                 Label("HTML shows as its source here: loom never runs a document’s page.", systemImage: "lock")
                     .font(TextStyle.callout).foregroundStyle(Ink.secondary).padding(.horizontal, 24).padding(.top, 14)
-                DocsSource(text: (try? String(contentsOfFile: path, encoding: .utf8)) ?? "")
+                DocsFileText(url: URL(fileURLWithPath: path))
             }
         default:
-            DocsSource(text: doc["text"].string ?? "")
+            MarkdownReader(source: doc["text"].string ?? "", folder: nil, isPlain: true)
         }
     }
 }
 
-private struct DocsSource: View {
-    let text: String
+/// A text file read off the main thread, then shown as plain text in the reader, which lays out only what is on
+/// screen: a multi-megabyte log opens like a short note.
+private struct DocsFileText: View {
+    let url: URL
+    @State private var text: String?
 
     var body: some View {
-        ScrollView([.horizontal, .vertical]) {
-            Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(Ink.label).lineSpacing(3).textSelection(.enabled)
-                .padding(24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if let text { MarkdownReader(source: text, folder: nil, isPlain: true) } else { LoadingMark() }
         }
+        .task(id: url) { text = await Self.read(url) }
+    }
+
+    private nonisolated static func read(_ url: URL) async -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+}
+
+/// A picture, decoded off the main thread at the size it can be drawn.
+private struct DocsImage: View {
+    let url: URL
+    @State private var image: NSImage??
+
+    var body: some View {
+        Group {
+            switch image {
+            case .some(.some(let image)):
+                ScrollView([.horizontal, .vertical]) {
+                    Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: min(1200, image.size.width)).padding(24)
+                }
+            case .some(.none):
+                EmptyState(symbol: "photo", title: "This image can’t be shown", detail: "Loom could not read it as a picture.")
+            case .none:
+                LoadingMark()
+            }
+        }
+        .task(id: url) { image = .some(await Self.decode(url)) }
+    }
+
+    private nonisolated static func decode(_ url: URL) async -> NSImage? {
+        Markdown.picture(url.path, in: nil, width: 1200)
     }
 }
 
@@ -260,18 +284,32 @@ private struct DocsPDF: NSViewRepresentable {
         let view = PDFView()
         view.delegate = context.coordinator
         view.autoScales = true
-        view.document = PDFDocument(url: url)
         return view
     }
 
     func updateNSView(_ view: PDFView, context: Context) {
         context.coordinator.openURL = context.environment.openURL
-        if view.document?.documentURL != url { view.document = PDFDocument(url: url) }
+        context.coordinator.show(url, in: view)
     }
 
     /// A PDF's links go through the window's link action, as every other link does.
     @MainActor final class Coordinator: NSObject, PDFViewDelegate {
         var openURL: OpenURLAction?
+        private var shown: URL?
+
+        /// The PDF is read off the main thread and shown once it is in.
+        func show(_ url: URL, in view: PDFView) {
+            guard url != shown else { return }
+            shown = url
+            Task { [weak view] in
+                let document = await Self.read(url)
+                guard self.shown == url else { return }
+                view?.document = document?.document
+            }
+        }
+
+        private struct Read: @unchecked Sendable { let document: PDFDocument }
+        private nonisolated static func read(_ url: URL) async -> Read? { PDFDocument(url: url).map(Read.init) }
 
         func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
             openURL?(url)

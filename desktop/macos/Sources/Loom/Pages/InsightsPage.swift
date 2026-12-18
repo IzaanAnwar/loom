@@ -309,7 +309,7 @@ private struct InsightsKpi: View {
                         let unit = kpi["unit"].string
                         ReportRow(title: kpi["label"].text, detail: kpi["shown"].bool ? "From \(kpi["total"]["n"].text)" : kpi["reason"].string ?? "Shown once there is enough") {
                             if kpi["shown"].bool {
-                                Text(format(kpi["total"]["value"].double, unit: unit)).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                                Text(format(kpi["total"]["value"].double, unit: unit)).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                                 if let p90 = kpi["total"]["p90"].double { Text("nine in ten within \(format(p90, unit: unit))").foregroundStyle(Ink.tertiary) }
                             }
                         }
