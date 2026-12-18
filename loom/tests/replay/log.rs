@@ -129,8 +129,8 @@ impl Log {
         });
     }
 
-    /// An inbox copy of message `msg` for session `to` (subagent `to_agent`), from session `s-sender`'s subagent
-    /// `from_agent`, worded `words`, delivered at `delivered` if ever.
+    /// An inbox copy of message `msg` for session `to`, from session `s-sender`, worded `words`, delivered at
+    /// `delivered` if ever.
     pub fn copy(&mut self, minutes: f64, to: &str, msg: &str, words: &str, delivered: Option<f64>) {
         self.copy_between(minutes, ("", to, ""), msg, words, delivered);
     }

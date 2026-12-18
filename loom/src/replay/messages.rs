@@ -2,7 +2,6 @@
 //! nobody told (M7), and a message delivered again (M8) or its words sent again (M8.resend).
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use serde_json::Value;
 
@@ -36,7 +35,7 @@ pub const M7: Measure = Measure {
                  none; a notice posted in the same instant may be theirs or another session's, so those copies \
                  (owner_told_by_time) make the count a range: at least the copies nobody was told about by record, \
                  at most those and the time-linked ones. A copy waiting on a session that is there at the window's \
-                 end is shown as still_waiting.",
+                 end, or that loom will resume on its own (its record says fixed_by loom), is shown as still_waiting.",
 };
 
 /// M8, a message delivered again.
@@ -57,12 +56,11 @@ pub const M8_RESEND: Measure = Measure {
     goal: Goal::Zero,
     basis: Basis::Estimate,
     definition: "A copy delivered within the window whose words equal those of another message id the same sender \
-                 (session and subagent, or loom's service) sent the same recipient (session and subagent) within \
-                 the hour before. Another copy of the same message id is M8's, not a resend. Words are compared by \
-                 key; the log has no op id that marks a resend.",
+                 (session and subagent, or loom's service) sent the same recipient (session and subagent) before, \
+                 however long before: on loom's log no gap sets resends apart (two thirds come within a minute, \
+                 the longest after eight hours). Another copy of the same message id is M8's, not a resend. Words \
+                 are compared by key; the log has no op id that marks a resend.",
 };
-
-const RESEND_WITHIN: Duration = Duration::from_secs(3600);
 
 /// Whether the owner was told when a session went away.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,8 +90,8 @@ pub struct Messages {
     /// Every copy so far: message id, session, subagent.
     seen_copies: HashSet<(String, String, String)>,
     duplicates: u64,
-    /// The last message id and time each sender sent each recipient each words in.
-    last_words: HashMap<(String, String, String), (Ts, String)>,
+    /// The last message id each sender sent each recipient each words in.
+    last_words: HashMap<(String, String, String), String>,
     resends: u64,
 }
 
@@ -113,14 +111,20 @@ impl Messages {
         }
     }
 
-    pub fn see(&mut self, e: &Event) {
+    /// Reads `e`; a message or a copy is counted only when `counts` (it is in the window).
+    pub fn see(&mut self, e: &Event, counts: bool) {
         match e.kind.as_str() {
-            ty::MSG_SENT => self.sent(e),
-            ty::MSG_RECEIVED => self.received(e),
+            ty::MSG_SENT => self.sent(e, counts),
+            ty::MSG_RECEIVED => self.received(e, counts),
             ty::MSG_ESCALATED => {
                 self.escalated.extend(e.subject.clone());
             }
             ty::SESSION_ENDED => self.went(e.session_id.as_deref(), Told::No),
+            ty::SESSION_UNREACHABLE if e.data.get("fixed_by").and_then(Value::as_str) == Some("loom") => {
+                if let Some(s) = &e.subject {
+                    self.gone.remove(s);
+                }
+            }
             ty::SESSION_UNREACHABLE => {
                 let told = match e.data.get("owner_told").and_then(Value::as_bool) {
                     Some(true) => Told::Recorded,
@@ -138,13 +142,13 @@ impl Messages {
         }
     }
 
-    fn sent(&mut self, e: &Event) {
+    fn sent(&mut self, e: &Event, counts: bool) {
         let flag = |k: &str| e.data.get(k).and_then(Value::as_bool).unwrap_or(false);
         let service = e.actor_id.starts_with("service:");
         if service && flag("to_owner") {
             self.last_owner_notice = Some(e.ts);
         }
-        if e.data.get("kind").and_then(Value::as_str) != Some("fyi") {
+        if !counts || e.data.get("kind").and_then(Value::as_str) != Some("fyi") {
             return;
         }
         let by = match (service, e.actor_id.starts_with("agent:"), flag("subagent")) {
@@ -156,12 +160,12 @@ impl Messages {
         *self.fyi.entry(by).or_default() += 1;
     }
 
-    fn received(&mut self, e: &Event) {
+    fn received(&mut self, e: &Event, counts: bool) {
         let Some(session) = &e.to_session else { return };
         let s = |k: &str| e.data.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         let msg = s("msg");
         if !self.seen_copies.insert((msg.clone(), session.clone(), s("to_agent"))) {
-            self.duplicates += 1;
+            self.duplicates += u64::from(counts);
             return;
         }
         let delivered = e.delivered_at.is_some_and(|at| at < self.w.to);
@@ -170,14 +174,11 @@ impl Messages {
             from => format!("{from}/{}", s("from_agent")),
         };
         let words = (sender, format!("{session}/{}", s("to_agent")), s("text_key"));
-        if let Some((prev, prev_msg)) = self.last_words.insert(words, (e.ts, msg.clone()))
-            && delivered
-            && prev_msg != msg
-            && e.ts.unix_ms() - prev.unix_ms() < RESEND_WITHIN.as_millis() as i64
-        {
+        let earlier = self.last_words.insert(words, msg.clone());
+        if counts && delivered && earlier.is_some_and(|prev| prev != msg) {
             self.resends += 1;
         }
-        if !delivered {
+        if counts && !delivered {
             let told = self.gone.get(session).copied().unwrap_or(Told::No);
             self.copies.push(Copy { msg, session: session.clone(), told });
         }

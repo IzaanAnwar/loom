@@ -1,8 +1,8 @@
-//! `loom replay measure`. `fixtures/replay/synthetic.jsonl` is made-up events in the shape `replay::sanitize` gives,
-//! covering each measure's rules and edge cases: they are loaded into a scratch store and measured through the
-//! production reader, against hand-worked numbers and the pinned report. `fixtures/replay/report.json` holds the
-//! measures of loom's own log (checked against a local snapshot, never committed); here it must be whole and carry
-//! the definitions the code has. `asks` and `measures` pin each measure's definition on one shape each.
+//! `loom replay measure`. Each measure's definition is pinned case by case in its table (`m1`, `m4`, `m5`, `m7`,
+//! `m8`) and on one shape each (`asks`, `measures`). `fixtures/replay/synthetic.jsonl` is made-up events in the
+//! shape `replay::sanitize` gives, run end to end through the production reader against its pinned report.
+//! `fixtures/replay/report.json` holds the measures of loom's own log (checked against a local snapshot, never
+//! committed); here it must be whole and carry the definitions the code has.
 
 mod asks;
 mod cases;
@@ -20,15 +20,15 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use common::Env;
-use log::{fixture, load, part, report_at, row};
+use log::{fixture, load, report_at};
 use loom::domain::model::Event;
 use loom::replay::{self, Goal, Report, Window};
 use loom::store::{Db, Store};
 
-/// The synthetic log's measures, worked out by hand from the comments in the fixture's generator (each event says
-/// which rule it exercises), and the whole report pinned in `synthetic-report.json` (`LOOM_BLESS=1` rewrites it).
+/// End to end: the synthetic log is in the sanitized shape, loads into a store, and measures to the report pinned
+/// in `synthetic-report.json` (`LOOM_BLESS=1` rewrites it; the tables, not this report, say what each count means).
 #[test]
-fn the_synthetic_log_gives_the_hand_worked_report() {
+fn the_synthetic_log_measures_to_its_pinned_report() {
     let events: Vec<Event> = std::fs::read_to_string(fixture("synthetic.jsonl"))
         .unwrap()
         .lines()
@@ -52,24 +52,6 @@ fn the_synthetic_log_gives_the_hand_worked_report() {
     }
 
     let r = env.db.read(|r| replay::measure(r, w)).unwrap();
-    let seen = |id: &str| row(&r, id).seen;
-    assert_eq!((seen("M1"), part(&r, "M1", "watch"), part(&r, "M1", "reread")), (8, 2, 5));
-    assert_eq!(
-        (seen("M2"), part(&r, "M2", "loom_notices_not_counted"), part(&r, "M2", "people_not_counted")),
-        (2, 3, 1)
-    );
-    let m4 = (part(&r, "M4", "while_waiting"), part(&r, "M4", "after_answer"));
-    let m4_apart = (part(&r, "M4", "unknown_delivery_not_counted"), part(&r, "M4", "refused_copies_not_counted"));
-    assert_eq!((seen("M4"), m4, m4_apart), (3, (1, 2), (1, 1)));
-    assert_eq!((seen("M5"), part(&r, "M5", "without_an_end")), (1, 10));
-    assert_eq!((seen("M5.age"), part(&r, "M5.age", "open_at_end")), (5, 5));
-    assert_eq!((seen("M6"), part(&r, "M6", "unmarked_not_counted")), (3, 1));
-    let m7 = (part(&r, "M7", "owner_told"), part(&r, "M7", "owner_told_by_time"), part(&r, "M7", "escalated"));
-    let m7_range = (row(&r, "M7").seen_low, seen("M7"));
-    assert_eq!((m7_range, m7, part(&r, "M7", "still_waiting")), ((Some(3), 4), (1, 1, 1), 2));
-    assert_eq!((seen("M8"), seen("M8.resend")), (1, 3));
-    assert_eq!((seen("M9"), seen("M10")), (2, 25 + 780 + 1480 + 30 + 20));
-
     if std::env::var_os("LOOM_BLESS").is_some() {
         std::fs::write(fixture("synthetic-report.json"), serde_json::to_string_pretty(&r).unwrap() + "\n").unwrap();
     }

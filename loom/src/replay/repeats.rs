@@ -34,6 +34,10 @@ pub const M4: Measure = Measure {
 /// One pop-up call's questions, held until every event of its instant is read.
 struct Call {
     at: Ts,
+    /// Its place among the calls held, so calls of one instant are shown in the order they came.
+    order: u64,
+    /// Whether it is in the window, so its showing counts.
+    counts: bool,
     questions: Vec<(String, String)>,
 }
 
@@ -42,6 +46,7 @@ pub struct Repeats {
     /// Decisions answered, done or dropped.
     settled: HashSet<String>,
     calls: HashMap<String, Call>,
+    calls_held: u64,
     /// By words: the decision the box last showed them in, and the last one asked in them on the command line.
     last_shown: HashMap<String, String>,
     last_unknown: HashMap<String, String>,
@@ -52,32 +57,38 @@ pub struct Repeats {
 }
 
 impl Repeats {
-    pub fn see(&mut self, e: &Event) {
+    /// Reads `e`; a showing is counted only when `counts` (it is in the window), but every showing is remembered.
+    pub fn see(&mut self, e: &Event, counts: bool) {
         self.close_calls(Some(e.ts));
         let decision = e.decision_id.clone();
         match e.kind.as_str() {
             ty::DECISION_ASKED => {
                 let (Some(d), Some(key)) = (decision, text(e, "question_key")) else { return };
                 match text(e, "call") {
-                    Some(call) => self.hold(call, e.ts, d, key),
-                    None => self.show(key, d, false),
+                    Some(call) => self.hold(call, e.ts, counts, d, key),
+                    None => self.show(key, d, false, counts),
                 }
             }
             ty::DECISION_JOINED => {
                 if let (Some(d), Some(key), Some(call)) = (decision, text(e, "question_key"), text(e, "call")) {
-                    self.hold(call, e.ts, d, key);
+                    self.hold(call, e.ts, counts, d, key);
                 }
             }
             ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED | ty::DECISION_DONE | ty::DECISION_DROPPED => {
                 self.settled.extend(decision);
             }
-            ty::DECISION_WAITING => self.refused_copies += 1,
+            ty::DECISION_WAITING => self.refused_copies += u64::from(counts),
             _ => {}
         }
     }
 
-    fn hold(&mut self, call: String, at: Ts, decision: String, key: String) {
-        self.calls.entry(call).or_insert_with(|| Call { at, questions: Vec::new() }).questions.push((decision, key));
+    fn hold(&mut self, call: String, at: Ts, counts: bool, decision: String, key: String) {
+        let calls_held = &mut self.calls_held;
+        let held = self.calls.entry(call).or_insert_with(|| {
+            *calls_held += 1;
+            Call { at, order: *calls_held, counts, questions: Vec::new() }
+        });
+        held.questions.push((decision, key));
     }
 
     /// Settles the calls of instants before `now` (all of them with `None`): every answer given in their instant has
@@ -86,22 +97,23 @@ impl Repeats {
         let before = |c: &Call| now.is_none_or(|t| c.at < t);
         let done: Vec<String> = self.calls.iter().filter(|(_, c)| before(c)).map(|(id, _)| id.clone()).collect();
         let mut closed: Vec<Call> = done.iter().filter_map(|id| self.calls.remove(id)).collect();
-        closed.sort_by_key(|c| c.at);
+        closed.sort_by_key(|c| (c.at, c.order));
         for call in closed {
             if call.questions.iter().all(|(d, _)| self.settled.contains(d)) {
                 continue;
             }
             for (decision, key) in call.questions {
-                self.show(key, decision, true);
+                self.show(key, decision, true, call.counts);
             }
         }
     }
 
     /// Records `decision` worded `key`, shown by the box or (`by_box` false) asked where nobody sees it shown, and
     /// counts it when those words were shown before.
-    fn show(&mut self, key: String, decision: String, by_box: bool) {
+    fn show(&mut self, key: String, decision: String, by_box: bool, counts: bool) {
         let asked_unseen = self.last_unknown.contains_key(&key);
         match (by_box, self.last_shown.get(&key)) {
+            _ if !counts => {}
             (true, Some(prev)) if self.settled.contains(prev) => self.after_answer += 1,
             (true, Some(_)) => self.while_waiting += 1,
             (_, shown) if shown.is_some() || asked_unseen => self.unknown_delivery += 1,

@@ -165,8 +165,8 @@ fn a_session_name_is_one_plain_line() {
     assert!(named(&mut env, "Sora builder.1"));
 }
 
-/// Failed automatic retries during one outage tell the owner once; a new outage after recovery
-/// tells again.
+/// An API error is loom's to clear while its resumes last; once three in a row have failed the owner is told, once
+/// for the outage however many more fail, and a new outage after recovery is told again once its resumes fail too.
 #[test]
 fn one_outage_is_told_once_through_failed_retries() {
     let mut env = Env::new("reach-episode");
@@ -190,7 +190,7 @@ fn one_outage_is_told_once_through_failed_retries() {
         env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
     };
     fail(&mut env, 1);
-    assert_eq!(told(&mut env), 1);
+    assert_eq!(told(&mut env), 0, "loom resumes it");
     for n in 2..5 {
         env.advance(2);
         // The resume prompt's turn revives the run, a sweep runs while it is up, then it fails again.
@@ -200,7 +200,7 @@ fn one_outage_is_told_once_through_failed_retries() {
         env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
         fail(&mut env, n);
     }
-    assert_eq!(told(&mut env), 1, "one outage, one message");
+    assert_eq!(told(&mut env), 1, "three resumes failed: one outage, one message");
     let since = unreachable(&mut env)[0].since;
     assert!(env.now().secs_since(since) >= 6 * 60, "the board shows when the outage began");
 
@@ -229,7 +229,44 @@ fn one_outage_is_told_once_through_failed_retries() {
         env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
     }
     fail(&mut env, 9);
+    assert_eq!(told(&mut env), 1, "a new outage loom still resumes");
+    for n in 10..13 {
+        env.advance(2);
+        fail(&mut env, n);
+    }
     assert_eq!(told(&mut env), 2);
+}
+
+/// Review S44: an API error that clears on loom's first resume is recorded and tells nobody.
+#[test]
+fn an_api_error_that_clears_on_its_first_resume_tells_nobody() {
+    let mut env = Env::new("reach-transient");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    poll(&mut env, "s1");
+    poll(&mut env, "s2");
+    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Loom);
+    assert_eq!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported, vec!["s1".to_string()]);
+    env.advance(1);
+    env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+    let id = main.id.clone();
+    minutes(&mut env, 2, &mut |env| tool_call(env, "s1", &id));
+    assert!(causes(&mut env).is_empty(), "its first resume worked");
+    assert_eq!(told(&mut env), 0);
+}
+
+/// `n` API errors of `main` in a row, a minute apart, each followed by a sweep.
+fn errors_in_a_row(env: &mut Env, main: &str, n: u32) {
+    for i in 0..n {
+        env.advance(1);
+        poll(env, "s1");
+        poll(env, "s2");
+        env.as_(&session("s1"), |tx, ctx| {
+            ops::run::error(tx, ctx, main, "api_error", &format!("overloaded {i}"), None)
+        });
+        env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    }
 }
 
 fn told(env: &mut Env) -> usize {
@@ -265,9 +302,8 @@ fn a_subagents_call_during_the_outage_is_not_recovery() {
     let child = env.builder("s1", &w).unwrap();
     poll(&mut env, "s1");
     poll(&mut env, "s2");
-    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
-    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
-    assert_eq!(told(&mut env), 1);
+    errors_in_a_row(&mut env, &main.id, 3);
+    assert_eq!(told(&mut env), 0, "two resumes failed: within the budget");
     minutes(&mut env, 1, &mut |env| tool_call(env, "s1", &child.id));
     minutes(&mut env, 9, &mut |_| {});
     // The resume prompt's turn starts; a sweep runs before it fails.
@@ -276,7 +312,7 @@ fn a_subagents_call_during_the_outage_is_not_recovery() {
     env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
     env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded again", None));
     env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
-    assert_eq!(told(&mut env), 1, "the child's call didn't end the outage");
+    assert_eq!(told(&mut env), 1, "the child's call didn't end the outage: its third resume failed");
 }
 
 /// A busy main loop that succeeds every minute recovers once `unreachable_after` has passed
@@ -288,15 +324,13 @@ fn a_busy_recovered_session_ends_its_outage() {
     env.start_session("s2");
     poll(&mut env, "s1");
     poll(&mut env, "s2");
-    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
-    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    errors_in_a_row(&mut env, &main.id, 4);
     assert_eq!(told(&mut env), 1);
     env.advance(1);
     env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
     env.as_(&session("s1"), |tx, ctx| ops::room::set_presence(tx, "s1", "busy", ctx.now));
     let id = main.id.clone();
     minutes(&mut env, 7, &mut |env| tool_call(env, "s1", &id));
-    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded later", None));
-    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    errors_in_a_row(&mut env, &main.id, 4);
     assert_eq!(told(&mut env), 2, "a new outage after a sustained recovery is told");
 }

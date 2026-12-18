@@ -18,7 +18,8 @@ pub const M10: Measure = Measure {
     definition: "Minutes an agent (a run: a session's main agent or a subagent) made no tool call, edit, test run \
                  or message while a question it asked the owner was open: from the question to the first of its \
                  next act, the question's answer or close, its run's or session's end, or the window's end. Waits \
-                 that overlap count once per agent; a stretch under 15 minutes is a long turn and not counted. \
+                 that overlap count once per agent; a stretch under 15 minutes is a long turn and not counted. A \
+                 stretch that began before the window counts its minutes inside it. \
                  Idleness is read from gaps in the recorded activity.",
 };
 
@@ -105,11 +106,8 @@ impl Idle {
                     _ => merged.push((from, to)),
                 }
             }
-            idle_ms += merged
-                .iter()
-                .map(|(from, to)| to.unix_ms() - from.unix_ms())
-                .filter(|ms| *ms >= IDLE_FROM.as_millis() as i64)
-                .sum::<i64>();
+            let idle = merged.iter().filter(|(from, to)| to.unix_ms() - from.unix_ms() >= IDLE_FROM.as_millis() as i64);
+            idle_ms += idle.map(|(from, to)| (to.unix_ms() - from.max(&w.from).unix_ms()).max(0)).sum::<i64>();
         }
         Row::of(M10, (idle_ms / 60_000) as u64)
     }

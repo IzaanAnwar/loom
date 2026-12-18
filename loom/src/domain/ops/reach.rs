@@ -21,6 +21,9 @@ const EPISODE: &str = "reach.episode.";
 /// When the session began doing well again during an episode: the first success after its last error, kept so
 /// later successes don't push it on; dropped when it errs again.
 const RECOVERED: &str = "reach.recovered.";
+/// Resume prompts after an API error that may fail in a row before the owner must look: loom's backoff clears a
+/// passing overload, and only a person can find out why retries keep failing (the account, its sign-in).
+const RETRY_BUDGET: usize = 3;
 /// The heartbeat is written at most this often, though the module polls every few seconds.
 const BEAT_EVERY_SECS: i64 = 30;
 
@@ -77,6 +80,28 @@ fn first_success_after(r: &dyn Reader, session: &str, main: &Run, err: Option<&E
     Ok(tool.into_iter().chain(idle).min())
 }
 
+/// The main loop's errors since it last did well (the error that stalled it and the resumes that failed after it),
+/// counting at most `RETRY_BUDGET + 1`, and when the first of those came.
+fn failing_streak(r: &dyn Reader, session: &str, main: &Run) -> Result<(usize, Option<Ts>)> {
+    let q = EventQuery {
+        run_id: Some(main.id.clone()),
+        kinds: vec![ty::RUN_ERROR.into()],
+        newest_first: true,
+        limit: Some(RETRY_BUDGET + 1),
+        ..Default::default()
+    };
+    let errors = r.events(&q)?;
+    let mut streak = 0;
+    for (newer, older) in errors.iter().zip(errors.iter().skip(1).map(Some).chain([None])) {
+        streak += 1;
+        let Some(older) = older else { break };
+        if first_success_after(r, session, main, Some(older))?.is_some_and(|t| t < newer.ts) {
+            break;
+        }
+    }
+    Ok((streak, errors.get(streak.saturating_sub(1)).map(|e| e.ts)))
+}
+
 pub fn last_beat(r: &dyn Reader, session: &str) -> Result<Option<Ts>> {
     Ok(r.meta(&format!("{WAKE}{session}"))?.and_then(|v| v.parse().ok()))
 }
@@ -103,11 +128,11 @@ pub struct Unreachable {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FixedBy {
-    /// loom resumes it for certain: a usage limit resets at a known time, and its wake module takes the resume
-    /// prompt then.
+    /// loom resumes it while its wake module beats: after a usage limit, once the limit resets; after an API error,
+    /// with backoff, until `RETRY_BUDGET` resumes have failed in a row.
     Loom,
-    /// A person must act, or may have to: type in its terminal, update the plugin, restart it, or find out why
-    /// loom's retries after an API error keep failing (only a person can check the account).
+    /// A person must act: type in its terminal, update the plugin, restart it, or find out why loom's resumes after
+    /// an API error keep failing (only a person can check the account).
     #[default]
     Owner,
 }
@@ -193,8 +218,8 @@ fn resets_at(r: &dyn Reader, now: Ts) -> Result<Option<Ts>> {
     Ok(samples.first().and_then(|s| s.resets_at))
 }
 
-/// The error that stalled the session's main run, when that is how its last turn ended.
-fn stalled(r: &dyn Reader, s: &Session) -> Result<Option<(Event, String)>> {
+/// The session's main run and the error that stalled it, when that is how its last turn ended.
+fn stalled(r: &dyn Reader, s: &Session) -> Result<Option<(Run, Event, String)>> {
     let q = RunQuery {
         session_id: Some(s.id.clone()),
         kind: Some(RunKind::Session),
@@ -215,7 +240,7 @@ fn stalled(r: &dyn Reader, s: &Session) -> Result<Option<(Event, String)>> {
     };
     Ok(r.events(&q)?.pop().map(|e| {
         let kind = e.data.get("kind").and_then(|k| k.as_str()).unwrap_or("api_error").to_string();
-        (e, kind)
+        (main, e, kind)
     }))
 }
 
@@ -244,9 +269,10 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                 resets_at,
             }
         };
-        if let Some((err, kind)) = stalled(r, &s)? {
+        if let Some((main, err, kind)) = stalled(r, &s)? {
             let message = err.data.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string();
             let resets = if kind == "usage_limit" { resets_at(r, ctx.now)? } else { None };
+            let streak = failing_streak(r, &s.id, &main)?;
             let why = if kind == "usage_limit" {
                 match resets {
                     Some(t) => format!("its last turn hit the usage limit, which resets at {t}"),
@@ -261,12 +287,20 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                 (true, "usage_limit") => {
                     (FixedBy::Loom, "nothing: loom sends it a resume prompt once the limit resets".to_string())
                 }
-                (true, _) => (
-                    FixedBy::Owner,
-                    "loom sends it resume prompts with backoff; if they keep failing, check the account (`/status` \
-                     in it), then type `continue` there"
-                        .to_string(),
-                ),
+                (true, _) => match streak.0.saturating_sub(1) {
+                    failed if failed < RETRY_BUDGET => (
+                        FixedBy::Loom,
+                        "nothing yet: loom sends it resume prompts with backoff; the owner hears if they keep failing"
+                            .to_string(),
+                    ),
+                    failed => (
+                        FixedBy::Owner,
+                        format!(
+                            "loom's resume prompts failed {failed} times in a row: check the account (`/status` in \
+                             it), then type `continue` there"
+                        ),
+                    ),
+                },
                 (false, _) => (
                     FixedBy::Owner,
                     format!(
@@ -277,7 +311,7 @@ pub fn unreachable(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Unreachable>> {
                     ),
                 ),
             };
-            out.push(row(&kind, err.ts, why, fix, resets));
+            out.push(row(&kind, streak.1.unwrap_or(err.ts), why, fix, resets));
             continue;
         }
         match beat {
@@ -375,10 +409,10 @@ pub struct Swept {
     pub reported: Vec<String>,
 }
 
-/// `loom serve`'s minute pass: chase unanswered requests, then record each session that became unreachable, and tell
-/// the supervisor and the owner once about each one the owner must fix (one message to the owner, which reaches the
-/// supervisor too). Nothing is told
-/// while no session's wake module is beating: the machine is waking from sleep, or nobody could act on it.
+/// `loom serve`'s minute pass: chase unanswered requests, then record each session that became unreachable, and
+/// tell the supervisor and the owner once about each one the owner must fix (one message to the owner, which reaches
+/// the supervisor too). Nothing is told while no session's wake module is beating: the machine is waking from
+/// sleep, or nobody could act on it.
 pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
     let chased = super::room::chase(tx, ctx)?;
     let mut reported = Vec::new();
@@ -423,7 +457,8 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
                 Some(msg::post(tx, &loom, &p)?.id)
             }
         };
-        let data = serde_json::json!({"cause": u.cause, "since": u.since.to_string(), "owner_notice": owner_notice});
+        let data = serde_json::json!({"cause": u.cause, "since": u.since.to_string(), "owner_notice": owner_notice,
+                                      "fixed_by": u.fixed_by});
         emit(tx, &loom, loom.event(ty::SESSION_UNREACHABLE).subject(u.session_id.clone()).data(data).dedupe(key))?;
         reported.push(u.session_id);
     }

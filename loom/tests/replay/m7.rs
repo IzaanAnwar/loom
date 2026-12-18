@@ -128,6 +128,34 @@ fn cases() -> Vec<Case> {
             &[("still_waiting", 1)],
         ),
         case(
+            "a session loom will resume on its own is not gone (S43)",
+            |l| {
+                l.copy(0.0, "s-a", "M-1", "w1", None);
+                unreachable(l, 5.0, "s-a", json!({"owner_notice": null, "fixed_by": "loom"}));
+            },
+            0,
+            &[("still_waiting", 1)],
+        ),
+        case(
+            "loom stopped resuming it and told the owner: gone, the owner told (S43, S44)",
+            |l| {
+                l.copy(0.0, "s-a", "M-1", "w1", None);
+                unreachable(l, 5.0, "s-a", json!({"owner_notice": null, "fixed_by": "loom"}));
+                unreachable(l, 9.0, "s-a", json!({"owner_notice": "M-90", "fixed_by": "owner"}));
+            },
+            0,
+            &[("still_waiting", 0), ("owner_told", 1)],
+        ),
+        case(
+            "a copy left before the window is not counted in it (S45)",
+            |l| {
+                l.copy(-60.0, "s-a", "M-1", "w1", None);
+                ended(l, -50.0, "s-a");
+            },
+            0,
+            &[],
+        ),
+        case(
             "a copy delivered only after the window's end, its session gone",
             |l| {
                 l.copy(0.0, "s-a", "M-1", "w1", Some(WINDOW_END + 5.0));

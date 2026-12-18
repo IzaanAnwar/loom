@@ -49,7 +49,7 @@ fn m8_cases() -> Vec<Case> {
 fn resend_cases() -> Vec<Case> {
     vec![
         case(
-            "the same words as a new message, delivered within the hour",
+            "the same words as a new message",
             |l| {
                 l.copy(0.0, "s-a", "M-1", "w1", Some(1.0));
                 l.copy(30.0, "s-a", "M-2", "w1", Some(31.0));
@@ -58,7 +58,7 @@ fn resend_cases() -> Vec<Case> {
             &[],
         ),
         case(
-            "the same words three times within the hour",
+            "the same words three times",
             |l| {
                 for n in 0..3 {
                     l.copy(f64::from(n) * 10.0, "s-a", &format!("M-{n}"), "w1", Some(50.0));
@@ -86,10 +86,28 @@ fn resend_cases() -> Vec<Case> {
             &[],
         ),
         case(
-            "the same words more than an hour later",
+            "the same words eight hours later: no gap sets a resend apart (S46)",
             |l| {
                 l.copy(0.0, "s-a", "M-1", "w1", Some(1.0));
-                l.copy(61.0, "s-a", "M-2", "w1", Some(62.0));
+                l.copy(480.0, "s-a", "M-2", "w1", Some(481.0));
+            },
+            1,
+            &[],
+        ),
+        case(
+            "the first words sent before the window, sent again in it (S45)",
+            |l| {
+                l.copy(-60.0, "s-a", "M-1", "w1", Some(-59.0));
+                l.copy(30.0, "s-a", "M-2", "w1", Some(31.0));
+            },
+            1,
+            &[],
+        ),
+        case(
+            "a resend before the window is not counted in it (S45)",
+            |l| {
+                l.copy(-60.0, "s-a", "M-1", "w1", Some(-59.0));
+                l.copy(-30.0, "s-a", "M-2", "w1", Some(-29.0));
             },
             0,
             &[],
@@ -130,6 +148,6 @@ fn m8_counts_a_second_copy_of_one_message_for_one_reader() {
 }
 
 #[test]
-fn m8_resend_counts_the_same_words_delivered_again_as_a_new_message_within_the_hour() {
+fn m8_resend_counts_the_same_words_delivered_again_as_a_new_message() {
     check("M8.resend", resend_cases());
 }

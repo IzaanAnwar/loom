@@ -134,6 +134,87 @@ fn cases() -> Vec<Case> {
             &[("reread", 0)],
         ),
         case(
+            "a read before the window, the same read in it: the window cuts no history (S45)",
+            |l| {
+                l.bash(-60.0, "r1", CHECKS);
+                l.bash(1.0, "r1", CHECKS);
+            },
+            1,
+            &[("reread", 1)],
+        ),
+        case(
+            "polls before the window are not counted in it (S45)",
+            |l| {
+                l.bash(-60.0, "r1", CHECKS);
+                l.bash(-59.0, "r1", CHECKS);
+            },
+            0,
+            &[("reread", 0)],
+        ),
+        case(
+            "a PR merged by the agent, then its state confirmed: its own write (S47)",
+            |l| {
+                l.bash(0.0, "r1", "gh pr view 12 -R o/r --json state,mergeable");
+                l.bash(1.0, "r1", "gh pr merge 12 -R o/r --squash");
+                l.bash(2.0, "r1", "gh pr view 12 -R o/r --json state");
+            },
+            0,
+            &[("reread", 0)],
+        ),
+        case(
+            "a run the agent reran, then read: its own write, though a wait would tell when it ends (S47)",
+            |l| {
+                l.bash(0.0, "r1", "gh run view 991 -R o/r");
+                l.bash(1.0, "r1", "gh run rerun 991 -R o/r --failed");
+                l.bash(2.0, "r1", "gh run view 991 -R o/r");
+            },
+            0,
+            &[("reread", 0)],
+        ),
+        case(
+            "an api write, then the same read (S47)",
+            |l| {
+                l.bash(0.0, "r1", CHECKS);
+                l.bash(1.0, "r1", "gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash");
+                l.bash(2.0, "r1", CHECKS);
+            },
+            0,
+            &[("reread", 0)],
+        ),
+        case(
+            "a comment on the PR, then the same read: a comment moves nothing a read sees",
+            |l| {
+                l.bash(0.0, "r1", CHECKS);
+                l.bash(1.0, "r1", "gh pr comment 12 -R o/r --body done");
+                l.bash(2.0, "r1", CHECKS);
+            },
+            1,
+            &[("reread", 1)],
+        ),
+        case(
+            "another agent's merge, then the same read: only a push or the agent's own write resets",
+            |l| {
+                l.bash(0.0, "r1", CHECKS);
+                l.bash(1.0, "r2", "gh pr merge 12 -R o/r --squash");
+                l.bash(2.0, "r1", CHECKS);
+            },
+            1,
+            &[("reread", 1)],
+        ),
+        case(
+            "a push loom could not name a repository for resets every read (S50)",
+            |l| {
+                l.bash(0.0, "r1", CHECKS);
+                l.push(1.0, ty::GIT_PUSH, "agent:main", |e| {
+                    e.run_id = Some("r2".into());
+                    e.data = json!({"changed": true});
+                });
+                l.bash(2.0, "r1", CHECKS);
+            },
+            0,
+            &[("reread", 0)],
+        ),
+        case(
             "a push to another repository, then the same read",
             |l| {
                 l.bash(0.0, "r1", CHECKS);

@@ -37,8 +37,8 @@ pub struct Overlaps {
 }
 
 impl Overlaps {
-    pub fn see(&mut self, e: &Event) {
-        if e.kind != ty::OVERLAP_FOUND {
+    pub fn see(&mut self, e: &Event, counts: bool) {
+        if e.kind != ty::OVERLAP_FOUND || !counts {
             return;
         }
         match e.data.get("held").and_then(Value::as_u64) {

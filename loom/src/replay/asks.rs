@@ -1,8 +1,7 @@
-//! Asks to the owner: asks past their end (M5), the age of asks that set none (M5.age), and answers an agent recorded
-//! in the owner's name (M6). The same question presented again (M4) is `repeats`.
+//! Asks to the owner: asks past their end (M5), asks that set none and how long they stayed open (M5.age), and
+//! answers an agent recorded in the owner's name (M6). The same question presented again (M4) is `repeats`.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use serde_json::Value;
 
@@ -18,20 +17,22 @@ pub const M5: Measure = Measure {
     unit: Unit::Asks,
     goal: Goal::Zero,
     basis: Basis::Recorded,
-    definition: "Asks still waiting for an answer after the end their asker set. Asks that recorded no end cannot \
-                 be judged and are shown as without_an_end; M5.age gives their ages.",
+    definition: "Asks opened in the window still waiting for an answer after the end their asker set: neither \
+                 answered nor closed by it. Asks that set no end cannot be judged; M5.age counts them.",
 };
 
-/// M5.age, how long asks waited when they had no end.
+/// M5.age, asks that set no end, and how long they stayed open.
 pub const M5_AGE: Measure = Measure {
     id: "M5.age",
-    name: "Asks that waited more than a day",
+    name: "Asks that set no end",
     unit: Unit::Asks,
     goal: Goal::Zero,
     basis: Basis::Recorded,
-    definition: "Asks that recorded no end and waited more than 24 hours from opening to the first answer by \
-                 anyone, their close, or the window's end. An age, not a missed deadline; an ask with an end is \
-                 judged by M5 alone.",
+    definition: "Asks opened in the window that recorded no end, so that nobody can tell when they became late. \
+                 How long they stayed open (to the first answer by anyone, their close, or the window's end) is \
+                 shown as the median, p90 and longest minutes, and those still open at the window's end apart. No \
+                 age makes such an ask late: on loom's log their ages fall off smoothly (median 4 minutes, p90 2.5 \
+                 hours, p95 8.5 hours, 98% within a day), with nothing that sets one age apart.",
 };
 
 /// M6, answers an agent recorded in the owner's name.
@@ -46,9 +47,6 @@ pub const M6: Measure = Measure {
                  on the owner's behalf. Agent answers with neither mark are shown apart, not counted: one may be an \
                  agent answering its own question.",
 };
-
-/// The age past which an ask with no end counts in M5.age.
-const AGE_LIMIT: Duration = Duration::from_secs(24 * 3600);
 
 /// The words that make a question this question: what it asks, its options and its item, normalized.
 pub fn question_key(d: &Decision) -> String {
@@ -88,10 +86,11 @@ pub struct Asks {
 }
 
 impl Asks {
-    pub fn see(&mut self, e: &Event) {
+    /// Reads `e`; an ask or an answer is counted only when `counts` (it is in the window).
+    pub fn see(&mut self, e: &Event, counts: bool) {
         match e.kind.as_str() {
-            ty::DECISION_ASKED => self.asked(e),
-            ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED => self.answered(e),
+            ty::DECISION_ASKED if counts => self.asked(e),
+            ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED => self.answered(e, counts),
             ty::DECISION_DONE | ty::DECISION_DROPPED => {
                 if let Some(ask) = e.decision_id.as_ref().and_then(|id| self.asks.get_mut(id)) {
                     ask.closed.get_or_insert(e.ts);
@@ -107,9 +106,9 @@ impl Asks {
         self.asks.insert(id.clone(), Ask { opened: e.ts, ends, answered: None, closed: None });
     }
 
-    fn answered(&mut self, e: &Event) {
+    fn answered(&mut self, e: &Event, counts: bool) {
         let flag = |k: &str| e.data.get(k).and_then(Value::as_bool).unwrap_or(false);
-        if e.actor_id.starts_with("agent:") {
+        if counts && e.actor_id.starts_with("agent:") {
             let how = match (flag("relayed"), flag("grant")) {
                 (true, _) => "relayed",
                 (false, true) => "under_full_access",
@@ -123,29 +122,26 @@ impl Asks {
     }
 
     pub fn rows(&self, w: Window) -> Vec<Row> {
-        let (mut past_end, mut without_end) = (0, 0);
-        let (mut answered_after, mut closed_after, mut open_at_end) = (0, 0, 0);
+        let (mut past_end, mut open_at_end) = (0, 0);
+        let mut ages: Vec<u64> = Vec::new();
         for ask in self.asks.values() {
             let settled = [ask.answered, ask.closed].into_iter().flatten().min();
             if let Some(end) = ask.ends {
                 past_end += u64::from(settled.unwrap_or(w.to) > end && end < w.to);
                 continue;
             }
-            without_end += 1;
-            if settled.unwrap_or(w.to).unix_ms() - ask.opened.unix_ms() > AGE_LIMIT.as_millis() as i64 {
-                match (ask.answered, ask.closed) {
-                    (Some(_), _) => answered_after += 1,
-                    (None, Some(_)) => closed_after += 1,
-                    (None, None) => open_at_end += 1,
-                }
-            }
+            open_at_end += u64::from(settled.is_none());
+            ages.push(((settled.unwrap_or(w.to).unix_ms() - ask.opened.unix_ms()).max(0) / 60_000) as u64);
         }
+        ages.sort_unstable();
+        let at = |q: f64| ages.get(((ages.len() as f64 * q).ceil() as usize).saturating_sub(1)).copied().unwrap_or(0);
         let n = |k: &str| self.answers.get(k).copied().unwrap_or(0);
         vec![
-            Row::of(M5, past_end).part("without_an_end", without_end),
-            Row::of(M5_AGE, answered_after + closed_after + open_at_end)
-                .part("answered_after", answered_after)
-                .part("closed_unanswered_after", closed_after)
+            Row::of(M5, past_end),
+            Row::of(M5_AGE, ages.len() as u64)
+                .part("median_open_minutes", at(0.5))
+                .part("p90_open_minutes", at(0.9))
+                .part("longest_open_minutes", ages.last().copied().unwrap_or(0))
                 .part("open_at_end", open_at_end),
             Row::of(M6, n("relayed") + n("under_full_access"))
                 .part("relayed", n("relayed"))

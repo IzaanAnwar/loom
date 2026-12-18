@@ -232,9 +232,11 @@ pub fn sanitized(r: &dyn Reader, w: Window, mut each: impl FnMut(Event) -> Resul
 }
 
 /// Every measure over `w`, from the log `r` reads.
+/// Each measure reads the log from its start, so what happened before the window (a question shown, a state read,
+/// a session gone) is known in it, and counts only what happened in the window.
 pub fn measure(r: &dyn Reader, w: Window) -> Result<Report> {
     let mut tally = Tally::new(w);
-    sanitized(r, w, |e| {
+    sanitized(r, Window { from: Ts::from_unix_ms(0), to: w.to }, |e| {
         tally.see(&e);
         Ok(())
     })?;
@@ -266,12 +268,13 @@ impl Tally {
     }
 
     fn see(&mut self, e: &Event) {
-        self.polls.see(e);
-        self.messages.see(e);
-        self.asks.see(e);
-        self.repeats.see(e);
+        let counts = e.ts >= self.w.from;
+        self.polls.see(e, counts);
+        self.messages.see(e, counts);
+        self.asks.see(e, counts);
+        self.repeats.see(e, counts);
         self.idle.see(e);
-        self.overlaps.see(e);
+        self.overlaps.see(e, counts);
     }
 
     fn report(self) -> Report {

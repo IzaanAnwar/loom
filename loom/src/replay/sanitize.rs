@@ -110,12 +110,17 @@ fn sent(e: &Event, known: &Known) -> Value {
 
 /// Whether the owner was told, when the event records it (`owner_notice`, since 19 Dec 2026); older events say
 /// nothing, and the measure links them to a notice by time.
+/// Whether the owner was told (when the record says), and who clears it (when it says).
 fn unreachable(d: &Value) -> Value {
+    let mut out = Map::new();
     let told = d.get("owner_told").and_then(Value::as_bool).or_else(|| d.get("owner_notice").map(Value::is_string));
-    match told {
-        Some(told) => json!({"owner_told": told}),
-        None => json!({}),
+    if let Some(told) = told {
+        out.insert("owner_told".into(), told.into());
     }
+    if let Some(by) = text(d, "fixed_by") {
+        out.insert("fixed_by".into(), by.into());
+    }
+    out.into()
 }
 
 fn received(d: &Value) -> Value {

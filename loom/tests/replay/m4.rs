@@ -124,13 +124,33 @@ fn cases() -> Vec<Case> {
             &[("while_waiting", 1)],
         ),
         case(
-            "a question asked before the window, joined twice in it (S35)",
+            "a question the box showed before the window, joined twice in it (S35, S45)",
             |l| {
+                l.asked(-60.0, "D-1", "k1", Some("c0"));
+                l.joined(10.0, "D-1", "k1", "c1");
+                l.joined(70.0, "D-1", "k1", "c2");
+            },
+            2,
+            &[("while_waiting", 2)],
+        ),
+        case(
+            "a question asked on the command line before the window, joined twice in it (S45)",
+            |l| {
+                l.asked(-60.0, "D-1", "k1", None);
                 l.joined(10.0, "D-1", "k1", "c1");
                 l.joined(70.0, "D-1", "k1", "c2");
             },
             1,
-            &[("while_waiting", 1)],
+            &[("while_waiting", 1), ("unknown_delivery_not_counted", 1)],
+        ),
+        case(
+            "repeats before the window are not counted in it (S45)",
+            |l| {
+                l.asked(-60.0, "D-1", "k1", Some("c0"));
+                l.asked(-50.0, "D-2", "k1", Some("c1"));
+            },
+            0,
+            &[("while_waiting", 0)],
         ),
         case(
             "a join after a reword shows the new words: another question (S35)",

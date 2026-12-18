@@ -1,7 +1,8 @@
 //! Polling: a Bash call whose purpose is to wait for something mechanical (design M1). It sleeps; it watches CI
-//! until it ends; or it reads only state the same agent already read, with no head of that repo pushed and none of
-//! its waits ended since, to see whether it changed. No gap makes such a read new: until a push or a wait's end, the
-//! state can only have moved in a way a wait would have told the agent. State is read per facet (a PR's checks,
+//! until it ends; or it reads only state the same agent already read, with no head of that repo pushed, no `gh`
+//! write of its own to that repo (a merge, a review, a rerun...) and none of its waits ended since, to see whether
+//! it changed. No gap makes such a read new: until then, the state can only have moved in a way a wait would have
+//! told the agent. State is read per facet (a PR's checks,
 //! head, state, mergeability, review; a run; a run list; a commit's checks) of one repository, named by `-R` or by
 //! the directory the call runs in, so a head lookup and a first CI read are two looks. A first read is a look, not a
 //! wait, and a read of a PR's words (title, body, files, comments) or a run's logs is neither. The pre-bash guard and
@@ -12,6 +13,13 @@ use std::collections::{BTreeSet, HashSet};
 use sha2::Digest;
 
 use super::shell;
+
+/// `gh` subcommands that change state a read sees: a PR's state, head, base or review, or the runs of a repository.
+const STATE_WRITES: &[(&str, &[&str])] = &[
+    ("pr", &["merge", "ready", "close", "reopen", "edit", "review", "create"]),
+    ("run", &["rerun", "cancel"]),
+    ("workflow", &["run"]),
+];
 
 /// Words a shell puts before a command inside a loop or a branch (`until x; do sleep 5; done`).
 const KEYWORDS: &[&str] = &["do", "then", "else", "elif", "while", "until", "if", "!", "time", "{"];
@@ -72,7 +80,8 @@ struct Target {
     what: String,
 }
 
-/// The state one agent has read since its last push or wait's end: what tells a second look from a first.
+/// The state one agent has read since it last moved (a push, a `gh` write) or a wait of its ended: what tells a
+/// second look from a first.
 #[derive(Default)]
 pub struct Looks {
     reads: HashSet<Target>,
@@ -88,15 +97,18 @@ impl Looks {
         if programs.iter().any(|(p, _)| watches_ci(p)) {
             return Some(Poll::Watch);
         }
+        for (_, repo) in programs.iter().filter(|(p, _)| state_write(p).is_some()) {
+            self.moved(Some(repo));
+        }
         let targets: BTreeSet<Target> = programs.iter().flat_map(|(p, repo)| state_targets(p, repo)).collect();
         let again = !targets.is_empty() && targets.iter().all(|t| self.reads.contains(t));
         self.reads.extend(targets);
         again.then_some(Poll::Reread)
     }
 
-    /// A recorded push that changed a head of `repo` (`None`: a repository loom could not name): its state reads,
-    /// and those of calls that named no repository, start over.
-    pub fn pushed(&mut self, repo: Option<&str>) {
+    /// State of `repo` moved (`None`: a repository loom could not name): a push that changed a head, or the agent's
+    /// own `gh` write. Its state reads, and those of calls that named no repository, start over.
+    pub fn moved(&mut self, repo: Option<&str>) {
         let repo = repo.map(str::to_lowercase);
         self.reads.retain(|t| match &repo {
             Some(r) => *r != t.repo && !t.repo.starts_with(DIR_REPO),
@@ -110,8 +122,9 @@ impl Looks {
     }
 }
 
-/// Each program the shell runs for `command`, without its loop keywords, and the repository a `gh` read in it
-/// names: its `-R`, else the directory it runs in (`cwd` walked through the `cd`s before it).
+/// Each program the shell runs for `command`, without its loop keywords, and the repository a `gh` call in it
+/// names: its `-R` or its api path's `repos/<owner>/<name>`, else the directory it runs in (`cwd` walked through
+/// the `cd`s before it).
 fn programs(command: &str, cwd: Option<&str>) -> Vec<(Vec<String>, String)> {
     let simples = shell::expand(command);
     let dirs: Vec<Option<String>> = match cwd {
@@ -122,7 +135,8 @@ fn programs(command: &str, cwd: Option<&str>) -> Vec<(Vec<String>, String)> {
     words
         .zip(dirs)
         .map(|(p, dir)| {
-            let repo = named_repo(&p).unwrap_or_else(|| format!("{DIR_REPO}{}", dir_key(dir.as_deref())));
+            let named = named_repo(&p).or_else(|| api_repo(&p));
+            let repo = named.unwrap_or_else(|| format!("{DIR_REPO}{}", dir_key(dir.as_deref())));
             (p, repo)
         })
         .collect()
@@ -145,6 +159,19 @@ fn named_repo(cmd: &[String]) -> Option<String> {
     Some(if bare.starts_with(DIR_REPO) { bare.to_string() } else { bare.to_lowercase() })
 }
 
+/// The repository a `gh api` path names literally (`repos/o/r/...`; not `{owner}/{repo}`, which `gh` fills from
+/// the directory), lowercased.
+fn api_repo(cmd: &[String]) -> Option<String> {
+    let api = shell::gh_api(cmd)?;
+    let mut parts = api.path.trim_start_matches('/').splitn(4, '/');
+    let (owner, name) = match (parts.next(), parts.next(), parts.next()) {
+        (Some("repos"), Some(owner), Some(name)) => (owner, name.split('?').next().unwrap_or_default()),
+        _ => return None,
+    };
+    let literal = |s: &str| !s.is_empty() && !s.contains(['{', ':']);
+    (literal(owner) && literal(name)).then(|| format!("{owner}/{name}").to_lowercase())
+}
+
 /// A key for a directory that names it without spelling it.
 fn dir_key(dir: Option<&str>) -> String {
     let digest = sha2::Sha256::digest(dir.unwrap_or_default().as_bytes());
@@ -157,16 +184,35 @@ fn dir_key(dir: Option<&str>) -> String {
 pub fn essence(command: &str, cwd: Option<&str>) -> String {
     let kept: Vec<String> = programs(command, cwd)
         .into_iter()
-        .filter(|(p, repo)| is_sleep(p) || watches_ci(p) || !state_targets(p, repo).is_empty())
+        .filter(|(p, repo)| {
+            is_sleep(p) || watches_ci(p) || !state_targets(p, repo).is_empty() || state_write(p).is_some()
+        })
         .map(|(p, repo)| {
-            let mut words: Vec<String> = shell::program(&p).to_vec();
-            if cwd.is_some() && words.first().is_some_and(|w| w == "gh") && named_repo(&p).is_none() {
+            let named = named_repo(&p).is_some();
+            let (mut words, has_repo) = match state_write(&p) {
+                Some(write) => (write, false),
+                None => (shell::program(&p).to_vec(), named),
+            };
+            if (cwd.is_some() || named) && !has_repo && words.first().is_some_and(|w| w == "gh") {
                 words.splice(1..1, ["-R".to_string(), repo]);
             }
             words.iter().map(|w| shell::quote(w)).collect::<Vec<_>>().join(" ")
         })
         .collect();
     kept.join("; ")
+}
+
+/// A `gh` call that changes state a read sees, as the essence keeps it: its command and subcommand (`gh pr merge`),
+/// or an api write as a POST to its path, never its arguments or body.
+fn state_write(cmd: &[String]) -> Option<Vec<String>> {
+    for (group, subs) in STATE_WRITES {
+        if let Some((sub, _)) = shell::gh_sub(cmd, group).filter(|(sub, _)| subs.contains(sub)) {
+            return Some(["gh", *group, sub].map(str::to_string).to_vec());
+        }
+    }
+    let api = shell::gh_api(cmd).filter(|a| a.writes)?;
+    let path = api.path.split('?').next().unwrap_or_default().to_string();
+    Some(vec!["gh".into(), "api".into(), "-X".into(), "POST".into(), path])
 }
 
 fn without_keywords(words: &[String]) -> &[String] {
@@ -328,9 +374,9 @@ mod tests {
         assert_eq!(see(&mut l, "gh run list -R o/r --json databaseId,headBranch"), None, "no state field");
         assert_eq!(see(&mut l, "git push --dry-run origin cer-1"), None);
         assert_eq!(see(&mut l, list), Some(Poll::Reread), "a dry run pushed nothing");
-        l.pushed(Some("other/repo"));
+        l.moved(Some("other/repo"));
         assert_eq!(see(&mut l, list), Some(Poll::Reread), "a push elsewhere changes nothing here");
-        l.pushed(Some("O/R"));
+        l.moved(Some("O/R"));
         assert_eq!(see(&mut l, list), None, "a push to its repo starts over");
         l.waited();
         assert_eq!(see(&mut l, list), None, "a wait that ended starts over");
@@ -367,15 +413,21 @@ mod tests {
             "cd /w/two && gh pr checks 12",
             "gh run list --branch b",
             "gh api repos/o/r/commits/abc/check-runs",
+            "gh pr merge 12 -R o/r --squash --body 'ship it'",
+            "gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash",
             "SECRET=x npm test",
         ];
         let (mut whole, mut kept) = (Looks::default(), Looks::default());
-        for line in lines.iter().cycle().take(12) {
+        for line in lines.iter().cycle().take(16) {
             let essence = essence(line, Some("/w/one"));
             assert_eq!(whole.see(line, Some("/w/one")), kept.see(&essence, None), "{line}");
             assert!(!essence.contains("/w/"), "a directory is kept only as a key: {essence}");
         }
         assert_eq!(essence("SECRET=x npm test", Some("/w")), "");
+        let merge = lines.iter().find(|l| l.starts_with("gh pr merge")).unwrap();
+        assert_eq!(essence(merge, Some("/w")), "'gh' '-R' 'o/r' 'pr' 'merge'", "a write keeps no argument or body");
+        let api = lines.iter().find(|l| l.contains("-X PUT")).unwrap();
+        assert_eq!(essence(api, Some("/w")), "'gh' '-R' 'o/r' 'api' '-X' 'POST' 'repos/o/r/pulls/12/merge'");
         for line in lines {
             let once = essence(line, Some("/w/one"));
             assert_eq!(essence(&once, None), once, "a kept command keeps itself: {line}");
