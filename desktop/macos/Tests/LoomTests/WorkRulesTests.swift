@@ -16,8 +16,14 @@ import Testing
 
     private static func date(_ text: String) -> Date { try! Date(text, strategy: .iso8601) }
 
-    private func item(_ fields: String) throws -> BoardItem {
-        let json = "{\"id\": \"CER-1\", \"title\": \"A long title\", \"short\": \"Short\", \(fields)}"
+    /// One of loom's contract answers, which its own tests check the core against.
+    private static func fixture(_ name: String) -> URL {
+        URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "loom/fixtures/contract/\(name)")
+    }
+
+    private func item(_ fields: String, id: String = "CER-1") throws -> BoardItem {
+        let json = "{\"id\": \"\(id)\", \"title\": \"A long title\", \"short\": \"Short\", \(fields)}"
         return BoardItem(try JSONDecoder().decode(AgentCard.self, from: Data(json.utf8)))
     }
 
@@ -40,31 +46,39 @@ import Testing
         #expect(FinishedDay.name(nil, now: Self.now, calendar: Self.calendar) == FinishedDay.earlier)
     }
 
-    @Test func itFinishedWhenItTurnedDoneOrReachedProd() throws {
-        let done = try item(#""stage": "in_pr", "state": "done", "state_since": "2026-12-18T08:00:00Z", "stage_since": "2026-12-10T08:00:00Z""#)
-        let shipped = try item(#""stage": "in_prod", "state": "in_review", "state_since": "2026-12-01T08:00:00Z", "stage_since": "2026-12-17T08:00:00Z""#)
-        let open = try item(#""stage": "in_pr", "state": "in_review", "state_since": "2026-12-01T08:00:00Z""#)
-        #expect(done.finishedAt == Self.date("2026-12-18T08:00:00Z"))
-        #expect(shipped.finishedAt == Self.date("2026-12-17T08:00:00Z"))
+    /// loom's own agent card: the app reads when it finished from loom rather than working it out again.
+    @Test func anAgentCardSaysWhenItFinished() throws {
+        let card = try JSONDecoder().decode(AgentCard.self, from: Data(contentsOf: Self.fixture("agent-card.json")))
+        #expect(card.finishedAt == Self.date("2026-12-10T09:00:00Z") && card.isDone)
+        let open = try item(#""stage": "in_prod", "state": "in_review", "finished_at": null"#)
         #expect(open.finishedAt == nil && !open.isDone)
     }
 
     // MARK: Since you looked
 
+    /// loom's answer: CER-12 merged, CER-14's CI failed and is failing, CER-15 is silent, CER-16 waits on CER-15.
     @Test func eachOpenItemGoesToTheFirstGroupThatHolds() throws {
-        let looked = Self.date("2026-12-18T00:00:00Z")
-        let asks = try item(#""stage": "in_pr", "place": "needs_you", "stage_since": "2026-12-18T05:00:00Z""#)
-        let moved = try item(#""stage": "in_pr", "place": "in_review", "stage_since": "2026-12-18T06:00:00Z""#)
-        let stuckButMoved = try item(#""stage": "building", "place": "not_moving", "stage_since": "2026-12-18T07:00:00Z""#)
-        let stuck = try item(#""stage": "building", "place": "not_moving", "stage_since": "2026-12-10T07:00:00Z""#)
-        let atTheLook = try item(#""stage": "in_pr", "place": "in_review", "stage_since": "2026-12-18T00:00:00Z""#)
-        let never = try item(#""stage": "planned""#)
-        let done = try item(#""stage": "in_prod", "state": "done", "stage_since": "2026-12-18T09:00:00Z""#)
-        let split = SinceYouLooked([asks, moved, stuckButMoved, stuck, atTheLook, never, done], lookedAt: looked)
-        #expect(split.needs.map(\.stageSince) == [asks.stageSince])
-        #expect(split.moved.map(\.stageSince) == [stuckButMoved.stageSince, moved.stageSince])
-        #expect(split.stuck.map(\.stageSince) == [stuck.stageSince])
-        #expect(split.rest.map(\.stageSince) == [atTheLook.stageSince, never.stageSince])
+        let report = try JSONDecoder().decode(WorkSince.self, from: Data(contentsOf: Self.fixture("work-since.json")))
+        let open = #""stage": "building", "place": "worked_on", "stage_since": "2026-12-18T05:00:00Z""#
+        let items = try [
+            item(#""stage": "in_pr", "place": "needs_you", "stage_since": "2026-12-18T05:00:00Z""#, id: "CER-12"),
+            item(open, id: "CER-14"), item(open, id: "CER-15"), item(open, id: "CER-16"), item(open, id: "CER-17"),
+            item(#""stage": "in_prod", "state": "done", "finished_at": "2026-12-19T09:00:00Z""#, id: "CER-18"),
+        ]
+        let split = SinceYouLooked(items, report: report)
+        #expect(split.needs.map(\.id) == ["CER-12"])
+        #expect(split.moved.map(\.id) == ["CER-14"])
+        #expect(split.stuck.map(\.id) == ["CER-15", "CER-16"])
+        #expect(split.rest.map(\.id) == ["CER-17"])
+        #expect(report.notes["CER-14"]?.line == "CI failed · 2h")
+        #expect(report.notes["CER-16"]?.line == "Waiting on CER-15, which is stuck")
+    }
+
+    @Test func movesAreNewestFirst() throws {
+        let report = try JSONDecoder().decode(WorkSince.self, from: Data(#"{"moved": [{"id": "CER-2", "at": "2026-12-19T08:00:00Z", "line": "a"}, {"id": "CER-3", "at": "2026-12-19T09:00:00Z", "line": "b"}, {"id": "CER-2", "at": "2026-12-19T10:00:00Z", "line": "c"}], "stuck": []}"#.utf8))
+        let split = SinceYouLooked(try ["CER-2", "CER-3"].map { try item(#""stage": "building""#, id: $0) }, report: report)
+        #expect(split.moved.map(\.id) == ["CER-2", "CER-3"])
+        #expect(report.notes["CER-2"]?.line == "c")
     }
 
     // MARK: Marks and words
@@ -87,7 +101,7 @@ import Testing
         #expect(lines[1] == "Pull request #7, checks passed")
         #expect(lines[2] == "Repo: loom")
         #expect(lines[3].hasPrefix("In this step since "))
-        let finished = try item(#""stage": "in_prod", "state": "done", "state_since": "2026-12-18T04:30:00Z""#)
+        let finished = try item(#""stage": "in_prod", "state": "done", "finished_at": "2026-12-18T04:30:00Z""#)
         #expect(finished.tooltip.split(separator: "\n").last?.hasPrefix("Finished ") == true)
     }
 

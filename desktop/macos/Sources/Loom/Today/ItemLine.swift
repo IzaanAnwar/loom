@@ -41,16 +41,18 @@ struct ItemLine: View {
     var showsAsk = true
     var showsAgent = true
     var narrow = false
+    var note: WorkSince.Line?
 
     var body: some View {
         Button { model.click(item.selection) } label: {
-            WorkRow(model: model, item: item, renaming: renaming, finished: finished, showsAsk: showsAsk, showsAgent: showsAgent, narrow: narrow)
+            WorkRow(model: model, item: item, renaming: renaming, finished: finished, showsAsk: showsAsk, showsAgent: showsAgent,
+                    narrow: narrow, note: note)
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.row(selected: selected))
-        .accessibilityLabel(item.spoken(finished: finished, showsAgent: showsAgent, now: .now))
+        .accessibilityLabel([item.spoken(finished: finished, showsAgent: showsAgent, now: .now), note?.line].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
         .contextMenu { ItemMenu(model: model, item: item) }

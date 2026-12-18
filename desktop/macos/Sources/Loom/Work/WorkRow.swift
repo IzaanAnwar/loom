@@ -12,16 +12,19 @@ struct WorkRow: View {
     var showsAsk = true
     /// False where every line is the same agent's.
     var showsAgent = true
+    /// What loom says moved on it, or why it is stuck: said in place of how long it has been where it is.
+    var note: WorkSince.Line?
     @State private var compact: Bool
 
     init(model: TodayModel, item: BoardItem, renaming: Bool = false, finished: Bool = false, showsAsk: Bool = true,
-         showsAgent: Bool = true, narrow: Bool = false) {
+         showsAgent: Bool = true, narrow: Bool = false, note: WorkSince.Line? = nil) {
         self.model = model
         self.item = item
         self.renaming = renaming
         self.finished = finished
         self.showsAsk = showsAsk
         self.showsAgent = showsAgent
+        self.note = note
         _compact = State(initialValue: narrow)
     }
 
@@ -46,9 +49,14 @@ struct WorkRow: View {
                     .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
                     .frame(width: 96, alignment: .trailing)
             }
-            Text(finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } ?? "" : item.since.map(age) ?? "")
-                .font(TextStyle.callout).foregroundStyle(Ink.tertiary).monospacedDigit().lineLimit(1).fixedSize()
-                .frame(minWidth: 38, alignment: .trailing)
+            if let note {
+                Text(note.line)
+                    .font(TextStyle.callout).foregroundStyle(note.tone == "bad" ? Ink.bad : Ink.secondary).lineLimit(1).fixedSize()
+            } else {
+                Text(finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } ?? "" : item.since.map(age) ?? "")
+                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).monospacedDigit().lineLimit(1).fixedSize()
+                    .frame(minWidth: 38, alignment: .trailing)
+            }
         }
         .font(TextStyle.body)
         .onGeometryChange(for: Bool.self) { $0.size.width < 640 } action: { compact = $0 }

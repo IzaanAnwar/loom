@@ -135,21 +135,52 @@ nonisolated struct SharedDraft: Encodable, Sendable {
     let labels: [String]
 }
 
-/// `today.get`'s arguments: the agent board too, open items or (true) finished ones.
+/// `today.get`'s arguments: the agent board too, its open items or its finished ones.
 nonisolated struct TodayQuery: Encodable, Sendable {
-    let agents: Bool
+    let agents: TodayModel.AgentFilter
+}
+
+/// `work.since`: the open items that moved after a time, each with what moved, and the stuck ones with why. loom
+/// decides both, so Work, Today and Windows say the same.
+nonisolated struct WorkSince: Decodable, Equatable, Sendable {
+    let moved: [Line]
+    let stuck: [Line]
+
+    nonisolated struct Line: Decodable, Equatable, Sendable {
+        let id: String
+        /// "Merged · 2h", "CI failing for 2h".
+        let line: String
+        /// What kind of move it was; only a failure takes colour.
+        let tone: String?
+        let at: String?
+    }
+
+    /// Each item's one line: its newest move, else why it is stuck.
+    var notes: [String: Line] {
+        var notes: [String: Line] = [:]
+        for line in stuck + moved.sorted(by: { ($0.at ?? "") < ($1.at ?? "") }) { notes[line.id] = line }
+        return notes
+    }
+}
+
+nonisolated struct WorkSinceQuery: Encodable, Sendable {
+    let since: String
 }
 
 /// `today.get` with the agent board: Today's fields, and the board under `agents`.
 nonisolated struct TodayAnswer: Decodable, Sendable {
     let today: TodaySnapshot
     let agents: AgentBoard
+    /// The shared cards, marked from the same read; none while the hub link stands refused, which `shared.list` says.
+    let shared: [SharedCard]?
 
-    private enum CodingKeys: String, CodingKey { case agents }
+    private enum CodingKeys: String, CodingKey { case agents, shared }
 
     init(from decoder: Decoder) throws {
         today = try TodaySnapshot(from: decoder)
-        agents = try decoder.container(keyedBy: CodingKeys.self).decode(AgentBoard.self, forKey: .agents)
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        agents = try fields.decode(AgentBoard.self, forKey: .agents)
+        shared = try fields.decodeIfPresent([SharedCard].self, forKey: .shared)
     }
 }
 

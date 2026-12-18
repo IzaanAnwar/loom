@@ -18,7 +18,7 @@ struct WorkView: View {
         .onChange(of: shell.grouping, initial: true) { _, grouping in
             model.showAgents(grouping == .finished ? .done : .active)
         }
-        .onDisappear { shell.leftWork() }
+        .onDisappear { model.markWorkSeen() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in shell.leftWork() }
     }
 
@@ -65,7 +65,7 @@ private struct WorkTools: View {
         HStack(spacing: 8) {
             // Since You Looked is a list to work down, so it has no board.
             if shell.grouping == .changes {
-                Button("Mark All Seen") { shell.leftWork() }
+                Button("Mark All Seen") { model.markWorkSeen() }
                     .buttonStyle(.secondary)
                     .help("Everything moved so far counts as seen")
             } else {
@@ -94,6 +94,8 @@ struct WorkGroup: Identifiable {
     var lane: Lane?
     /// A status group folds shut with a click; a plan lane stays open to take drops.
     var folds = false
+    /// What loom says moved on each item, or why it is stuck, by item.
+    var notes: [String: WorkSince.Line] = [:]
 
     /// The open items no one has started: on the Status grouping they close the list, so it counts what Plan counts.
     static let notStarted = "not_started"
@@ -104,25 +106,33 @@ struct WorkGroup: Identifiable {
 }
 
 /// What he looks for when he comes back to Work: what needs him, what moved after he last looked, what is stuck, and
-/// the rest out of the way. Each open item goes to the first that holds, newest first in each; a finished one to none.
+/// the rest out of the way. loom says what moved and what is stuck (`work.since`); each open item goes to the first
+/// group that holds, a finished one to none. Moves are newest first, the rest by how long they have been where they are.
 struct SinceYouLooked {
     private(set) var needs: [BoardItem] = [], moved: [BoardItem] = [], stuck: [BoardItem] = [], rest: [BoardItem] = []
 
-    init(_ items: [BoardItem], lookedAt: Date) {
+    init(_ items: [BoardItem], report: WorkSince?) {
+        let moves = Dictionary(report?.moved.map { ($0.id, $0.at ?? "") } ?? [], uniquingKeysWith: max)
+        let stuckIDs = Set(report?.stuck.map(\.id) ?? [])
         for item in items where !item.isDone {
-            switch item.place {
-            case .needsYou?: needs.append(item)
-            case _ where (item.since ?? .distantPast) > lookedAt: moved.append(item)
-            case .notMoving?: stuck.append(item)
-            default: rest.append(item)
-            }
+            if item.place == .needsYou { needs.append(item) }
+            else if moves[item.id] != nil { moved.append(item) }
+            else if stuckIDs.contains(item.id) { stuck.append(item) }
+            else { rest.append(item) }
         }
         let newest: (BoardItem, BoardItem) -> Bool = { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
-        needs.sort(by: newest); moved.sort(by: newest); stuck.sort(by: newest); rest.sort(by: newest)
+        needs.sort(by: newest); stuck.sort(by: newest); rest.sort(by: newest)
+        moved.sort { (moves[$0.id] ?? "", $0.id) > (moves[$1.id] ?? "", $1.id) }
     }
 }
 
 extension TodayModel {
+    /// Everything moved so far counts as seen; loom is asked again what moved after now.
+    func markWorkSeen() {
+        shell.leftWork()
+        readAgain()
+    }
+
     /// Work's groups for its grouping, in the repo and filters picked.
     var workGroups: [WorkGroup] {
         let items = boardItems.filter(shell.matches)
@@ -136,11 +146,12 @@ extension TodayModel {
             let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
         case .changes:
-            let split = SinceYouLooked(items, lookedAt: shell.lookedAt)
+            let split = SinceYouLooked(items, report: workSince)
+            let notes = workSince?.notes ?? [:]
             return [
                 WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: split.needs, place: .needsYou, folds: true),
-                WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true),
-                WorkGroup(id: WorkGroup.stuck, title: "Stuck", items: split.stuck, place: .notMoving, folds: true),
+                WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true, notes: notes),
+                WorkGroup(id: WorkGroup.stuck, title: "Stuck", items: split.stuck, place: .notMoving, folds: true, notes: notes),
                 WorkGroup(id: WorkGroup.unchanged, title: "No change", items: split.rest, folds: true),
             ]
         case .plan, .shared:

@@ -162,7 +162,7 @@ extension BoardItem {
             id: work.id, title: work.title, short: detail.short, stage: work.stage, place: nil, pr: nil, on: nil, state: nil,
             horizon: work.horizon, planRank: nil, repo: work.repo, parentID: work.parentID, areas: work.areas, accountable: nil,
             stateSince: nil, stageSince: work.stageSince, stageCause: work.stageCause, ask: nil, askID: nil, askName: nil, health: nil,
-            sharedID: detail.sharedID
+            sharedID: detail.sharedID, finished: nil
         ))
     }
 }

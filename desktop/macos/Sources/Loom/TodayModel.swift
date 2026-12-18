@@ -62,6 +62,8 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
     let health: SessionHealth?
     /// The shared item it carries out, on the hub this laptop is linked to.
     let sharedID: String?
+    /// When it finished, by loom's one rule: when it turned done, else when it shipped.
+    let finished: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, short, stage, place, pr, on, state, horizon, repo, areas, ask, health
@@ -74,17 +76,13 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
         case stageSince = "stage_since"
         case stageCause = "stage_cause"
         case sharedID = "shared_id"
+        case finished = "finished_at"
     }
 
     /// Finished: done, or shipped to prod while its state still says review.
-    var isDone: Bool { state == "done" || stage == "in_prod" }
-
-    /// When it finished: a done item when its state turned done, a shipped one when it reached prod.
-    var finishedAt: Date? {
-        if state == "done" { return stateSince?.loomDate }
-        if stage == "in_prod" { return stageSince?.loomDate }
-        return nil
-    }
+    /// Done, or shipped as loom counts it (verified on QA or in prod): it has a finish time.
+    var isDone: Bool { state == "done" || finishedAt != nil }
+    var finishedAt: Date? { finished?.loomDate }
 }
 
 /// The fact that last moved an item's stage.
@@ -241,6 +239,8 @@ final class TodayModel {
         let on: String?
         let text: String
     }
+    /// What moved on Work since the owner last looked, and what is stuck.
+    private(set) var workSince: WorkSince?
     private(set) var agentFilter = AgentFilter.active
     /// Which of them `agents` holds: the last answer stays on the page until the new one comes.
     private(set) var agentsShown = AgentFilter.active
@@ -292,8 +292,9 @@ final class TodayModel {
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var readWanted = false
 
-    enum AgentFilter: Hashable {
-        case active
+    /// The agent board's open items, or its finished ones, as loom names them.
+    nonisolated enum AgentFilter: String, Hashable, Encodable, Sendable {
+        case active = "open"
         case done
     }
 
@@ -373,8 +374,12 @@ final class TodayModel {
         do {
             // One answer for Today and the agent board, from one read of what each session is doing.
             let filter = agentFilter
-            let answer: TodayAnswer = try await client.call("today.get", arguments: TodayQuery(agents: filter == .done))
+            let looked = WorkSinceQuery(since: shell.lookedAt.ISO8601Format())
+            async let read: TodayAnswer = client.call("today.get", arguments: TodayQuery(agents: filter))
+            async let moved: WorkSince = client.call("work.since", arguments: looked)
+            let answer = try await read, since = try await moved
             let today = answer.today, board = answer.agents
+            if workSince != since { workSince = since }
             Avatar.owner = (today.me.id, today.me.name)
             if snapshot != today { snapshot = today }
             if agents != board.items { agents = board.items }
@@ -388,7 +393,12 @@ final class TodayModel {
             if builders != board.builders { builders = board.builders }
             error = nil
             if facts { refreshCount += 1 }
-            await reloadShared()
+            if let cards = answer.shared {
+                if shared != cards { shared = cards }
+                sharedError = nil
+            } else {
+                await reloadShared()
+            }
         } catch {
             self.error = error.localizedDescription
         }

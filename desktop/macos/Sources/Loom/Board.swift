@@ -153,8 +153,8 @@ final class Shell {
     /// The status groups folded shut on Work, by id: what moves stays open.
     var folded: Set<String> = [Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged]
     /// When the owner last left Work: Since You Looked shows what moved after it. It stays put while Work is open, so
-    /// nothing changes group under his eyes, and moves on when he leaves.
-    private(set) var lookedAt = UserDefaults.standard.object(forKey: SettingKey.workLookedAt) as? Date ?? .distantPast
+    /// nothing changes group under his eyes, and moves on when he leaves. On the first launch his first look is now.
+    private(set) var lookedAt: Date
 
     /// Marks everything up to now as seen.
     func leftWork() {
@@ -174,6 +174,12 @@ final class Shell {
 
     init() {
         let defaults = UserDefaults.standard
+        if let looked = defaults.object(forKey: SettingKey.workLookedAt) as? Date {
+            lookedAt = looked
+        } else {
+            lookedAt = .now
+            defaults.set(lookedAt, forKey: SettingKey.workLookedAt)
+        }
         spaceKey = defaults.string(forKey: SettingKey.lastSpace)
         grouping = defaults.choice(SettingKey.workGrouping, default: Grouping.changes)
         layout = defaults.choice(SettingKey.workLayout, default: WorkLayout.list)
