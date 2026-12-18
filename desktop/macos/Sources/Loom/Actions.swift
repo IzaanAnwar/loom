@@ -131,7 +131,10 @@ struct LoomCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) { items(.file) }
         CommandGroup(replacing: .sidebar) { items(.view) }
-        CommandMenu("Navigate") { items(.navigate) }
+        CommandMenu("Navigate") {
+            items(.navigate)
+            RoomStepCommands()
+        }
         CommandMenu("Repo") { items(.space) }
         CommandMenu("Item") { items(.item) }
     }
