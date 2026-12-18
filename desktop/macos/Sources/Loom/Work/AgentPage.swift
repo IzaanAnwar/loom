@@ -36,9 +36,13 @@ struct AgentPage: View {
                 }
                 // An inset, not an overlay: the scroll view would sit above an overlay and take its clicks.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    AgentComposer(name: session.name, draft: $draft) {
+                    Composer(placeholder: "Message \(session.name)", draft: $draft,
+                             hint: "\(session.name) reads it after its next step, usually within a minute.") {
                         await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(session.name)")
+                    } extra: {
+                        EmptyView()
                     }
+                    .background(Ink.window)
                 }
             } else {
                 EmptyState(symbol: "person", title: "This agent has stopped",
@@ -102,51 +106,5 @@ struct AgentPage: View {
         if session.askID != nil { return "It waits on your answer." }
         if session.work == nil { return "It hasn’t told loom which item it is on." }
         return session.state == "working" ? "Working on it now." : "It has been quiet for \(span(minutes: session.minutes))."
-    }
-}
-
-/// The message field floating at the foot of an agent's page, over a fade of the page: Return sends, and a message that
-/// fails stays in the field.
-private struct AgentComposer: View {
-    let name: String
-    @Binding var draft: String
-    let send: () async -> Bool
-    @State private var isSending = false
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message \(name)", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(TextStyle.body)
-                .lineLimit(1...6)
-                .focused($isFocused)
-                .onSubmit(submit)
-                .padding(.vertical, 6)
-                .help("\(name) reads it after its next step, usually within a minute.")
-            SendButton(help: "Send to \(name) (↩)", isEnabled: !draft.trimmed.isEmpty, size: 30, isSending: isSending, action: submit)
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .background(shape.fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 8, y: 4))
-        .overlay(shape.strokeBorder(isFocused ? Ink.strongLine : Ink.line))
-        .frame(maxWidth: 740)
-        .padding(.horizontal, 22)
-        .padding(.top, 16)
-        .padding(.bottom, 18)
-        .frame(maxWidth: .infinity)
-        .background(Ink.window)
-        .motion(Motion.hover, value: isFocused)
-    }
-
-    private func submit() {
-        guard !draft.trimmed.isEmpty, !isSending else { return }
-        isSending = true
-        Task {
-            if await send() { draft = "" }
-            isSending = false
-        }
     }
 }
