@@ -3,9 +3,9 @@ import SwiftUI
 
 /// A markdown document as a reader shows it: one text, selectable from any block to any other and copied as plain
 /// markdown, searchable with the Find menu (⌘F) once it opens, its links live, its pictures in place and its tables
-/// as text. TextKit 2 lays out only what is on screen and the text is built off the main thread, so a
-/// 25,000-character document opens as fast as a short one. It looks as `MarkdownText` does: both take their styles
-/// from `MarkdownStyle`.
+/// as text. The text is built off the main thread and goes in a screenful at a time, and TextKit 2 lays out only
+/// what is on screen, so a 25,000-character document opens as fast as a short one. It looks as `MarkdownText`
+/// does: both take their styles from `MarkdownStyle`.
 struct MarkdownReader: NSViewRepresentable {
     let source: String
     /// Where the document's relative pictures and links start from.
@@ -55,12 +55,20 @@ struct MarkdownReader: NSViewRepresentable {
         var openURL: OpenURLAction?
         private weak var text: ReaderTextView?
         private weak var scroll: NSScrollView?
-        private var shown: String?
-        private var folder: URL?
-        /// The line width the tables were set for.
-        private var tableWidth: CGFloat = 0
-        private var building: Task<Void, Never>?
+        private var document: Document?
+        /// The line width the text is set, or being set, for.
+        private var width: CGFloat = 0
+        /// The text being built or its tables set again, off the main thread; a newer one cancels it.
+        private var work: Task<Void, Never>?
+        /// The whole document is in the text, not only its first parts.
+        private var isWhole = false
         private var observer: NSObjectProtocol?
+
+        private struct Document: Equatable {
+            let source: String
+            let folder: URL?
+            let isPlain: Bool
+        }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
@@ -73,7 +81,7 @@ struct MarkdownReader: NSViewRepresentable {
             self.scroll = scroll
             text.delegate = self
             text.textLayoutManager?.delegate = self
-            text.widthChanged = { [weak self] in self?.resetTables() }
+            text.widthChanged = { [weak self] in self?.widthChanged() }
             scroll.contentView.postsBoundsChangedNotifications = true
             observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -87,44 +95,72 @@ struct MarkdownReader: NSViewRepresentable {
         /// The old document goes at once; the new one shows when it is built, from its top, with the keyboard in it so
         /// Find and Select All work on it.
         func show(_ source: String, folder: URL?, isPlain: Bool) {
-            guard let text, source != shown else { return }
-            shown = source
-            self.folder = folder
-            building?.cancel()
+            let next = Document(source: source, folder: folder, isPlain: isPlain)
+            guard let text, next != document else { return }
+            document = next
+            work?.cancel()
             text.textStorage?.setAttributedString(NSAttributedString())
-            let width = text.lineWidth
-            building = Task { [weak self] in
-                let built = isPlain ? await ReaderDocument.plain(source) : await ReaderDocument.build(source, folder: folder, width: width)
-                guard !Task.isCancelled, let self, let text = self.text else { return }
-                self.tableWidth = width
-                text.textStorage?.setAttributedString(built)
-                text.scroll(.zero)
-                text.window?.makeFirstResponder(text)
+            isWhole = false
+            width = 0
+            widthChanged()
+        }
+
+        /// The column has a width, or a new one once a resize ends. A document not wholly shown yet is built again for
+        /// it; a shown one sets only its tables again, in place, so the selection and the place in the text stay.
+        func widthChanged() {
+            guard let text, let document, text.lineWidth > 0, text.lineWidth != width else { return }
+            width = text.lineWidth
+            work?.cancel()
+            if isWhole {
+                work = setTables(width: width)
+            } else {
+                text.textStorage?.setAttributedString(NSAttributedString())
+                work = build(document, width: width)
             }
         }
 
-        /// The column has a new width once a resize ends: only the tables are set again, in place; the rest of the
-        /// text lays itself out again, and the selection and the place in the text stay.
-        func resetTables() {
-            guard let text, let storage = text.textStorage, text.lineWidth != tableWidth else { return }
+        func stop() {
+            work?.cancel()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+
+        /// The document goes in part by part, a frame apart: the first part fills the screen at once, and no frame lays
+        /// out more than one part.
+        private func build(_ document: Document, width: CGFloat) -> Task<Void, Never> {
+            Task { [weak self] in
+                let parts = document.isPlain ? await ReaderDocument.plain(document.source)
+                    : await ReaderDocument.build(document.source, folder: document.folder, width: width)
+                for (index, part) in parts.enumerated() {
+                    if index > 0 { try? await Task.sleep(for: .milliseconds(8)) }
+                    guard !Task.isCancelled, let text = self?.text, let storage = text.textStorage else { return }
+                    storage.append(part)
+                    if index == 0 {
+                        text.scroll(.zero)
+                        text.window?.makeFirstResponder(text)
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                self?.isWhole = true
+            }
+        }
+
+        private func setTables(width: CGFloat) -> Task<Void, Never>? {
+            guard let storage = text?.textStorage else { return nil }
             var tables: [(range: NSRange, table: ReaderTable)] = []
             storage.enumerateAttribute(.markdownTable, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
                 if let table = value as? ReaderTable { tables.append((range, table)) }
             }
-            tableWidth = text.lineWidth
-            guard !tables.isEmpty else { return }
-            let selection = text.selectedRanges
-            storage.beginEditing()
-            for (range, table) in tables.reversed() {
-                storage.replaceCharacters(in: range, with: ReaderDocument.rows(table, width: tableWidth))
+            guard !tables.isEmpty else { return nil }
+            let cells = tables.map(\.table)
+            return Task { [weak self] in
+                let rows = await ReaderDocument.rows(cells, width: width)
+                guard !Task.isCancelled, let text = self?.text, let storage = text.textStorage else { return }
+                let selection = text.selectedRanges
+                storage.beginEditing()
+                for (table, rows) in zip(tables, rows).reversed() { storage.replaceCharacters(in: table.range, with: rows) }
+                storage.endEditing()
+                text.selectedRanges = selection.filter { NSMaxRange($0.rangeValue) <= storage.length }.nonEmpty ?? [NSValue(range: NSRange(location: 0, length: 0))]
             }
-            storage.endEditing()
-            text.selectedRanges = selection.filter { NSMaxRange($0.rangeValue) <= storage.length }.nonEmpty ?? [NSValue(range: NSRange(location: 0, length: 0))]
-        }
-
-        func stop() {
-            building?.cancel()
-            if let observer { NotificationCenter.default.removeObserver(observer) }
         }
 
         nonisolated func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation,
@@ -276,8 +312,8 @@ private nonisolated final class BlockFragment: NSTextLayoutFragment {
 
 /// A document's blocks as one styled text, built off the main thread.
 private nonisolated enum ReaderDocument {
-    /// Runs off the main actor; the text it hands back is the caller's alone.
-    @concurrent static func build(_ source: String, folder: URL?, width: CGFloat) async -> sending NSAttributedString {
+    /// Runs off the main actor; the parts it hands back are the caller's alone.
+    @concurrent static func build(_ source: String, folder: URL?, width: CGFloat) async -> sending [NSAttributedString] {
         let out = NSMutableAttributedString()
         for block in Markdown.blocks(source) {
             if Task.isCancelled { break }
@@ -285,15 +321,34 @@ private nonisolated enum ReaderDocument {
             out.append(NSAttributedString(string: "\n", attributes: [.font: body]))
         }
         if out.length > 0 { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
-        return out
+        return parts(out)
     }
 
     /// Text shown as written, in the code face; a long log is made into text off the main actor too.
-    @concurrent static func plain(_ source: String) async -> sending NSAttributedString {
+    @concurrent static func plain(_ source: String) async -> sending [NSAttributedString] {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 3
-        return NSAttributedString(string: source, attributes: [.font: mono, .foregroundColor: NSColor(Ink.label), .paragraphStyle: style])
+        return parts(NSAttributedString(string: source, attributes: [.font: mono, .foregroundColor: NSColor(Ink.label), .paragraphStyle: style]))
     }
+
+    /// A text cut into parts of about a screenful, each ending with its last paragraph: laying out one part fits in a
+    /// frame, the whole of a long document does not.
+    private static func parts(_ text: NSAttributedString) -> [NSAttributedString] {
+        let string = text.string as NSString
+        var parts: [NSAttributedString] = []
+        var start = 0
+        while start < string.length {
+            let reach = start + partLength
+            let breakAt = reach >= string.length ? NSNotFound
+                : string.range(of: "\n", range: NSRange(location: reach, length: string.length - reach)).location
+            let end = breakAt == NSNotFound ? string.length : breakAt + 1
+            parts.append(text.attributedSubstring(from: NSRange(location: start, length: end - start)))
+            start = end
+        }
+        return parts
+    }
+
+    private static let partLength = 4000
 
     fileprivate static var body: NSFont { NSFont.systemFont(ofSize: MarkdownStyle.documentSize) }
     private static var mono: NSFont { NSFont.monospacedSystemFont(ofSize: MarkdownStyle.codeSize, weight: .regular) }
@@ -417,22 +472,28 @@ private nonisolated enum ReaderDocument {
     }
 }
 
-/// A table's cells, kept with its rows so they can be set again for a new line width.
-nonisolated final class ReaderTable: NSObject, @unchecked Sendable {
+/// A table's cells, kept with its rows so they can be set again for a new line width, and the width its ground is
+/// drawn at.
+nonisolated final class ReaderTable: NSObject, Sendable {
     let head: [String]
     let rows: [[String]]
     let folder: URL?
-    /// The width the rows were last set to, which the rows' ground is drawn at.
-    var drawnWidth: CGFloat = 0
+    let drawnWidth: CGFloat
 
-    init(head: [String], rows: [[String]], folder: URL?) {
+    init(head: [String], rows: [[String]], folder: URL?, drawnWidth: CGFloat = 0) {
         self.head = head
         self.rows = rows
         self.folder = folder
+        self.drawnWidth = drawnWidth
     }
 }
 
 nonisolated extension ReaderDocument {
+    /// Tables set again for a new line width, off the main actor.
+    @concurrent static func rows(_ tables: [ReaderTable], width: CGFloat) async -> sending [NSAttributedString] {
+        tables.map { rows($0, width: width) }
+    }
+
     /// A table as text: one paragraph a row, its columns set at tab stops, each cell broken into lines that fit its
     /// column, so VoiceOver reads the cells and Find finds them. A cell's picture sits in it at most 240 points wide.
     /// It looks as `MarkdownTable` does in a page: the same type, lines and ground. Copied, a row is its markdown row.
@@ -445,7 +506,8 @@ nonisolated extension ReaderDocument {
         let room = max(0, width - 2 * T.inset - CGFloat(columns - 1) * T.columnGap)
         let natural = (0..<columns).map { column in cells.map { ceil($0[column].size().width) }.max() ?? 0 }
         let widths = fit(natural, into: room)
-        table.drawnWidth = min(width, widths.reduce(0, +) + CGFloat(columns - 1) * T.columnGap + 2 * T.inset)
+        let table = ReaderTable(head: table.head, rows: table.rows, folder: table.folder,
+                                drawnWidth: min(width, widths.reduce(0, +) + CGFloat(columns - 1) * T.columnGap + 2 * T.inset))
         var stops: [NSTextTab] = []
         var x = T.inset
         for column in 0..<columns {

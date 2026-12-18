@@ -206,12 +206,13 @@ private struct RoomList: View {
     /// Counts the picks made away from the list (the keyboard, a link): each brings the picked row to the middle.
     let follow: Int
     let pick: (RoomTarget) -> Void
+    /// Written here when a pick lands on a hidden thread; only `ThreadRows` reads it.
     @State private var allThreads = false
 
     var body: some View {
         ScrollViewReader { reader in
         ScrollView {
-            VStack(alignment: .leading, spacing: 1) {
+            LazyVStack(alignment: .leading, spacing: 1) {
                 RoomRow(title: "Catch up", detail: "What happened while you were away", isOn: target == .catchUp) {
                     Image(systemName: "clock.arrow.circlepath").foregroundStyle(Ink.secondary)
                 } action: { pick(.catchUp) }
@@ -240,23 +241,7 @@ private struct RoomList: View {
                 }
                 if !list.threads.isEmpty {
                     label("Item threads")
-                    let shown = allThreads ? list.threads : Array(list.threads.prefix(5))
-                    ForEach(shown) { channel in
-                        let id = channel.id
-                        RoomRow(title: channel.label, detail: id, count: channel.unread, isOn: target == .channel(id)) {
-                            Image(systemName: "number").foregroundStyle(Ink.tertiary)
-                        } action: { pick(.channel(id)) }
-                        .id(RoomTarget.channel(id))
-                    }
-                    if list.threads.count > 5 {
-                        Button(allThreads ? "Show Fewer" : "Show All \(list.threads.count)") {
-                            withMotion(Motion.fold) { allThreads.toggle() }
-                        }
-                        .buttonStyle(.quietLink)
-                        .font(TextStyle.label)
-                        .padding(.leading, 36)
-                        .padding(.vertical, 6)
-                    }
+                    ThreadRows(threads: list.threads, target: target, showsAll: $allThreads, pick: pick)
                 }
                 if !list.sessions.isEmpty {
                     label("This Mac")
@@ -324,6 +309,53 @@ private struct RoomList: View {
         case "all": "person.2"
         case "owner": "tray"
         default: "folder"
+        }
+    }
+}
+
+/// The item threads: the first five, or all of them once asked for. Each is a row of the list itself, and only this
+/// view reads `showsAll`. The rest come a batch a frame: building all of them in one frame takes 22 to 26 ms.
+private struct ThreadRows: View {
+    let threads: [RoomChannel]
+    let target: RoomTarget
+    @Binding var showsAll: Bool
+    let pick: (RoomTarget) -> Void
+    /// How many rows are built: it follows `showsAll` a batch a frame.
+    @State private var drawn = Self.first
+    private static let first = 5
+    private static let batch = 8
+
+    var body: some View {
+        ForEach(threads.prefix(built)) { channel in
+            let id = channel.id
+            RoomRow(title: channel.label, detail: id, count: channel.unread, isOn: target == .channel(id)) {
+                Image(systemName: "number").foregroundStyle(Ink.tertiary)
+            } action: { pick(.channel(id)) }
+            .id(RoomTarget.channel(id))
+        }
+        if threads.count > Self.first {
+            Button(showsAll ? "Show Fewer" : "Show All \(threads.count)") {
+                withMotion(Motion.fold) { showsAll.toggle() }
+            }
+            .buttonStyle(.quietLink)
+            .font(TextStyle.label)
+            .padding(.leading, 36)
+            .padding(.vertical, 6)
+            .task(id: showsAll) { await follow() }
+        }
+    }
+
+    /// The rows built now: a picked thread past them is built at once, with those before it, so the list can scroll
+    /// to it.
+    private var built: Int {
+        max(drawn, (threads.firstIndex { target == .channel($0.id) } ?? -1) + 1)
+    }
+
+    private func follow() async {
+        let goal = showsAll ? threads.count : Self.first
+        while drawn != goal, !Task.isCancelled {
+            withMotion(Motion.fold) { drawn = drawn > goal ? goal : min(goal, drawn + Self.batch) }
+            try? await Task.sleep(for: .milliseconds(16))
         }
     }
 }

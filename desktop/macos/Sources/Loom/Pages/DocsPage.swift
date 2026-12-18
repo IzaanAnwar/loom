@@ -8,6 +8,7 @@ import SwiftUI
 struct DocsPage: View {
     let model: TodayModel
     @State private var recent = PageData("docs.recent")
+    @State private var docs: [OpenedDoc] = []
     /// The document the reader shows, and the one the list marks: the mark moves on the click, the reader once the
     /// document is read (at most half a second), so the old one stays until the new one can draw.
     @State private var path: String?
@@ -17,8 +18,7 @@ struct DocsPage: View {
         PageFrame(title: "Docs", subtitle: path.map { URL(fileURLWithPath: $0).lastPathComponent }) {
             Button("Open File", systemImage: "folder", action: choose).buttonStyle(.secondary).help(folders)
         } content: {
-            PageBody(data: recent, title: "the documents") { value in
-                let docs = value["docs"].array
+            PageBody(data: recent, title: "the documents") { _ in
                 if docs.isEmpty {
                     EmptyState(symbol: "doc.text", title: "No documents yet",
                                detail: "Plans and reports an agent opens for you with loom doc open show here, newest first.") {
@@ -33,10 +33,11 @@ struct DocsPage: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .onAppear { if path == nil { path = docs.first?["path"].string; picked = path } }
+                    .onAppear { if path == nil { path = docs.first?.path; picked = path } }
                 }
             }
         }
+        .onChange(of: recent.revision, initial: true) { docs = OpenedDoc.list(recent.value?["docs"].array ?? []) }
         .keepsFresh(recent, model, every: 30)
         .onChange(of: model.documentRequest, initial: true) { _, requested in
             guard let requested else { return }
@@ -68,9 +69,45 @@ struct DocsPage: View {
     }
 }
 
+/// A document an agent opened, as its row shows it: made once per answer, not on every draw.
+struct OpenedDoc: Identifiable, Hashable {
+    let path: String
+    /// The file's name, with its folder when that says more ("cer-870 / proof.md") or when another document has the
+    /// same name.
+    let name: String
+    let by: String
+    let openedAt: Date?
+    var id: String { path }
+
+    /// Each document once, at its latest opening, newest first.
+    static func list(_ docs: [JSON]) -> [OpenedDoc] {
+        var seen = Set<String>()
+        let newest = docs.filter { seen.insert($0["path"].text).inserted }
+        let counts = Dictionary(grouping: newest) { URL(fileURLWithPath: $0["path"].text).lastPathComponent }.mapValues(\.count)
+        return newest.map { doc in
+            let url = URL(fileURLWithPath: doc["path"].text)
+            let file = url.lastPathComponent
+            let generic = ["README.md", "proof.md", "index.md", "plan.md"].contains(file)
+            return OpenedDoc(path: doc["path"].text, name: generic || (counts[file] ?? 0) > 1 ? "\(url.deletingLastPathComponent().lastPathComponent) / \(file)" : file,
+                             by: doc["by"].string ?? "", openedAt: doc["opened_at"].date)
+        }
+    }
+
+    var symbol: String {
+        switch URL(fileURLWithPath: path).pathExtension.lowercased() {
+        case "md", "markdown", "txt": "doc.text"
+        case "csv", "tsv": "tablecells"
+        case "png", "jpg", "jpeg", "gif", "heic", "webp": "photo"
+        case "pdf": "doc.richtext"
+        case "html", "htm": "chevron.left.forwardslash.chevron.right"
+        default: "doc"
+        }
+    }
+}
+
 /// The documents agents opened, newest first: the file's name, who opened it and when.
 private struct DocsList: View {
-    let docs: [JSON]
+    let docs: [OpenedDoc]
     let path: String?
     let pick: (String) -> Void
 
@@ -78,32 +115,8 @@ private struct DocsList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
                 SectionLabel("Opened for you", top: 4)
-                let shown = Self.newestOnce(docs)
-                let names = Self.names(shown)
-                ForEach(shown, id: \.["path"]) { doc in
-                    let file = doc["path"].text
-                    let url = URL(fileURLWithPath: file)
-                    Button { pick(file) } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: Self.symbol(url.pathExtension)).font(Glyph.row).foregroundStyle(Ink.secondary).frame(width: 18).padding(.top, 1)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(names[file] ?? url.lastPathComponent).font(TextStyle.body).foregroundStyle(Ink.label).fadesOut()
-                                HStack(spacing: 4) {
-                                    Text(doc["by"].string ?? "")
-                                    if doc["by"].string != nil, doc["opened_at"].date != nil { Text("·") }
-                                    if let at = doc["opened_at"].date { Text(at, format: .relative(presentation: .named)) }
-                                }
-                                .font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 7)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.row(selected: path == file, scale: 0.985))
-                    .help(file)
-                    .accessibilityLabel("\(names[file] ?? url.lastPathComponent), opened by \(doc["by"].text)")
-                    .accessibilityAddTraits(path == file ? .isSelected : [])
+                ForEach(docs) { doc in
+                    DocRow(doc: doc, isOn: path == doc.path, pick: pick).equatable()
                 }
             }
             .padding(.horizontal, 10)
@@ -112,35 +125,38 @@ private struct DocsList: View {
         }
         .scrollIndicators(.never)
     }
+}
 
-    /// Each document once, at its latest opening: a file opened twice is one row.
-    static func newestOnce(_ docs: [JSON]) -> [JSON] {
-        var seen = Set<String>()
-        return docs.filter { seen.insert($0["path"].text).inserted }
-    }
+/// One document in the list. Equal while its document and its mark are, so moving the mark redraws two rows.
+private struct DocRow: View, Equatable {
+    let doc: OpenedDoc
+    let isOn: Bool
+    let pick: (String) -> Void
 
-    /// Each document's name in the list: the file's name, with its folder when that says more ("cer-870 / proof.md")
-    /// or when another document has the same name.
-    static func names(_ docs: [JSON]) -> [String: String] {
-        let paths = docs.map(\.["path"].text)
-        let counts = Dictionary(grouping: paths) { URL(fileURLWithPath: $0).lastPathComponent }.mapValues(\.count)
-        return Dictionary(uniqueKeysWithValues: paths.map { path in
-            let url = URL(fileURLWithPath: path)
-            let name = url.lastPathComponent
-            let generic = ["README.md", "proof.md", "index.md", "plan.md"].contains(name)
-            return (path, generic || (counts[name] ?? 0) > 1 ? "\(url.deletingLastPathComponent().lastPathComponent) / \(name)" : name)
-        })
-    }
+    static func == (a: Self, b: Self) -> Bool { a.doc == b.doc && a.isOn == b.isOn }
 
-    static func symbol(_ ext: String) -> String {
-        switch ext.lowercased() {
-        case "md", "markdown", "txt": "doc.text"
-        case "csv", "tsv": "tablecells"
-        case "png", "jpg", "jpeg", "gif", "heic", "webp": "photo"
-        case "pdf": "doc.richtext"
-        case "html", "htm": "chevron.left.forwardslash.chevron.right"
-        default: "doc"
+    var body: some View {
+        Button { pick(doc.path) } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: doc.symbol).font(Glyph.row).foregroundStyle(Ink.secondary).frame(width: 18).padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(doc.name).font(TextStyle.body).foregroundStyle(Ink.label).fadesOut()
+                    HStack(spacing: 4) {
+                        Text(doc.by)
+                        if !doc.by.isEmpty, doc.openedAt != nil { Text("·") }
+                        if let at = doc.openedAt { Text(at, format: .relative(presentation: .named)) }
+                    }
+                    .font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.row(selected: isOn, scale: 0.985))
+        .help(doc.path)
+        .accessibilityLabel("\(doc.name), opened by \(doc.by)")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
