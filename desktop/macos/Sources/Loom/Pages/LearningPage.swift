@@ -32,7 +32,7 @@ struct LearningRules: View {
                     }
                 }
                 SectionLabel("In force", top: proposed.isEmpty ? 0 : 24)
-                if active.isEmpty { EmptyLine("No rule is in force yet.").padding(.horizontal, 10) }
+                if active.isEmpty { EmptyState.line("No rule is in force yet.").padding(.horizontal, 10) }
                 ForEach(active, id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) { retiring = rule } }
                 if !retired.isEmpty {
                     FoldRow(isOpen: retiredOpen) {
@@ -199,7 +199,7 @@ struct LearningMistakes: View {
                     CountBars(rows: stats["by_detected_by"].array.prefix(8).map { ($0["key"].text.sentence, $0["n"].double ?? 0) })
                 }
                 SectionLabel("Latest records")
-                if records.isEmpty { EmptyLine("No mistakes recorded.").padding(.horizontal, 10) }
+                if records.isEmpty { EmptyState.line("No mistakes recorded.").padding(.horizontal, 10) }
                 ForEach(Array(records.prefix(40).enumerated()), id: \.offset) { _, mistake in
                     ReportRow(title: (mistake["error_text"].string ?? mistake["signal"].string ?? mistake["kind"].text).plainLine,
                               detail: [mistake["kind"].string?.sentence, mistake["repo"].string, mistake["work_id"].string, mistake["detected_by"].string.map { "found by \($0)" }]
@@ -291,7 +291,7 @@ struct LearningLoop: View {
                 }
                 let reviewers = learning["reviews"]["by_reviewer"].array
                 SectionLabel("Reviewers")
-                if reviewers.isEmpty { EmptyLine("No review findings recorded.").padding(.horizontal, 10) }
+                if reviewers.isEmpty { EmptyState.line("No review findings recorded.").padding(.horizontal, 10) }
                 ForEach(Array(reviewers.enumerated()), id: \.offset) { _, row in
                     ReportRow(title: row["reviewer"].text, detail: "\(plural(row["blockers"].int ?? 0, "blocker")), \(row["unproven"].text) without a repro") {
                         Text(row["false_blocker_rate"].double.map { String(format: "blocked %.0f%% of clean work", $0 * 100) } ?? "too few to rate")
