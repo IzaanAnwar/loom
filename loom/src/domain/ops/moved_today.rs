@@ -38,11 +38,9 @@ pub fn read(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Moved>> {
     Ok(moves)
 }
 
-/// The newest stage and CI lines at or after `since`, read once.
+/// Every stage and CI line at or after `since`.
 pub(super) fn lines_since(r: &dyn Reader, ctx: &Ctx, since: Ts) -> Result<Vec<FeedLine>> {
-    let filter =
-        FeedFilter { kind: Some(KINDS.into()), since: Some(since), limit: Some(feed::PAGE_MAX), ..Default::default() };
-    feed::lines(r, ctx, &filter)
+    feed::lines_back_to(r, ctx, &FeedFilter { kind: Some(KINDS.into()), ..Default::default() }, since)
 }
 
 /// The newest move of each item at or after `start`, newest first. A passing CI run is no move.

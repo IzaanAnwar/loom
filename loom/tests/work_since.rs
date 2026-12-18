@@ -5,9 +5,10 @@ mod common;
 
 use common::*;
 use loom::clock::Ts;
-use loom::domain::event::ty;
+use loom::domain::event::{NewEvent, ty};
 use loom::domain::input::WorkCreate;
 use loom::domain::model::*;
+use loom::domain::ops::feed::PAGE_MAX;
 use loom::domain::ops::moved_since::{self, Reason, SinceLooked};
 use loom::store::Store;
 use serde_json::json;
@@ -99,4 +100,27 @@ fn each_stuck_item_says_why_and_each_move_reads_as_one_line() {
     ];
     want.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(stuck, want);
+}
+
+/// More moves than one feed page holds are all read, newest first: the read pages back to the time, it does not stop
+/// at a page.
+#[test]
+fn every_move_since_the_time_is_read_past_one_page() {
+    let mut env = Env::new("work-since-pages");
+    let ids: Vec<String> = (0..=2 * PAGE_MAX).map(|i| env.work(&format!("Item {i}"))).collect();
+    let since = env.now();
+    for id in &ids {
+        env.advance(1);
+        let id = id.clone();
+        env.emit(&human(), Source::Sync, move |ctx| {
+            NewEvent::new(ty::WORK_STAGE_CHANGED, &ctx.actor.id, Source::Sync)
+                .work(Some(&id))
+                .data(json!({"from": "planned", "to": "in_pr", "cause_seq": 0}))
+        });
+    }
+
+    let view = read(&mut env, since);
+    let moved: Vec<&str> = view.moved.iter().map(|change| change.id.as_str()).collect();
+    let newest_first: Vec<&str> = ids.iter().rev().map(String::as_str).collect();
+    assert_eq!(moved, newest_first);
 }

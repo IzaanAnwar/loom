@@ -180,6 +180,26 @@ pub fn lines(r: &dyn Reader, ctx: &Ctx, f: &FeedFilter) -> Result<Vec<FeedLine>>
     rows.iter().map(|row| names.line(row)).collect()
 }
 
+/// Every line of one query back to `since`, newest first, read a page at a time with the page cursor so none is
+/// left out however many there are.
+pub fn lines_back_to(r: &dyn Reader, ctx: &Ctx, f: &FeedFilter, since: Ts) -> Result<Vec<FeedLine>> {
+    let mut q = query(ctx, &FeedFilter { since: Some(since), before: None, limit: Some(PAGE_MAX), ..f.clone() })?;
+    let mut names = Names { r, ctx, who: BTreeMap::new(), works: BTreeMap::new() };
+    let mut lines = Vec::new();
+    loop {
+        let mut rows = r.feed(&q)?;
+        let more = rows.len() > PAGE_MAX;
+        rows.truncate(PAGE_MAX);
+        for row in &rows {
+            lines.push(names.line(row)?);
+        }
+        match rows.last().filter(|_| more) {
+            Some(last) => q.before = Some((last.at, last.id.clone())),
+            None => return Ok(lines),
+        }
+    }
+}
+
 struct Names<'a, 'c> {
     r: &'a dyn Reader,
     ctx: &'a Ctx<'c>,
