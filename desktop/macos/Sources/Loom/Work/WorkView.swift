@@ -9,10 +9,11 @@ struct WorkView: View {
     private var shell: Shell { model.shell }
 
     var body: some View {
-        PageFrame(title: "Work", subtitle: subtitle) {
+        let groups = model.workGroups
+        PageFrame(title: "Work", subtitle: subtitle(groups)) {
             WorkTools(model: model)
         } content: {
-            content
+            content(groups)
         }
         .onChange(of: shell.grouping, initial: true) { _, grouping in
             model.showAgents(grouping == .finished ? .done : .active)
@@ -20,7 +21,7 @@ struct WorkView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(_ groups: [WorkGroup]) -> some View {
         ZStack {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
@@ -33,9 +34,7 @@ struct WorkView: View {
         .motion(Motion.page, value: "\(shell.layout)|\(shell.grouping)|\(shell.spaceKey ?? "")")
     }
 
-    private var groups: [WorkGroup] { model.workGroups }
-
-    private var subtitle: String {
+    private func subtitle(_ groups: [WorkGroup]) -> String {
         let count = groups.reduce(0) { $0 + $1.items.count }
         switch shell.grouping {
         case .finished: return plural(count, "finished item")

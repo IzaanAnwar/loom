@@ -23,8 +23,8 @@ struct ItemDetail: View {
 
     private var item: BoardItem? {
         switch selection {
-        case .shared(let id): model.shared.first { $0.id == id }.map(BoardItem.init)
-        case .agent(let id): model.agents.first { $0.id == id }.map(BoardItem.init) ?? detail.map { BoardItem(detail: $0) }
+        case .shared(let id): model.sharedItems.first { $0.id == id }
+        case .agent(let id): model.agentItems.first { $0.id == id } ?? detail.map { BoardItem(detail: $0) }
         }
     }
 
@@ -80,7 +80,7 @@ struct ItemDetail: View {
     }
 
     private var since: Date? {
-        if case .agent = selection { return detail?.detail.work.stageSince?.loomDate }
+        if case .agent = selection { return detail?.detail.work.stageSince?.loomDate ?? item?.stageSince }
         return nil
     }
 

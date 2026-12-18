@@ -229,9 +229,6 @@ enum JSONArg: Encodable {
 extension TodayModel {
     // MARK: Board items
 
-    var sharedItems: [BoardItem] { shared.map(BoardItem.init) }
-    var agentItems: [BoardItem] { agents.map(BoardItem.init) }
-
     /// What Work shows: the team's shared items, or this Mac's.
     var boardItems: [BoardItem] {
         shell.grouping == .shared ? sharedItems.filter { $0.isArchived == shell.showsArchived } : agentItems
@@ -246,15 +243,15 @@ extension TodayModel {
 
     func item(_ selection: Selection) -> BoardItem? {
         switch selection {
-        case .shared(let id): shared.first { $0.id == id }.map(BoardItem.init)
-        case .agent(let id): agents.first { $0.id == id }.map(BoardItem.init)
+        case .shared(let id): sharedItems.first { $0.id == id }
+        case .agent(let id): agentItems.first { $0.id == id }
         }
     }
 
     /// Repos by the names Work shows: without the start most of them share ("acme-web-app" is "app" beside
     /// "acme-web-api").
-    var repoNames: [String: String] {
-        let repos = Set(agents.compactMap(\.repo) + shared.compactMap(\.repo))
+    static func shortNames(of repoList: [String]) -> [String: String] {
+        let repos = Set(repoList)
         var names: [String: String] = [:]
         for repo in repos {
             let starts = repo.indices.filter { repo[$0] == "-" }.map { repo[...$0] }

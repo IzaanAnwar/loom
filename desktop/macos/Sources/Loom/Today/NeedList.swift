@@ -74,6 +74,9 @@ private struct NeedRow: View {
     let need: Need
     let isFirst: Bool
 
+    @State private var isClosing = false
+    @State private var closing: Task<Void, Never>?
+
     private var isOpen: Bool { model.openNeed == need.id }
 
     var body: some View {
@@ -101,14 +104,30 @@ private struct NeedRow: View {
             .accessibilityLabel("\(need.short), from \(need.from ?? "loom")")
             .accessibilityValue(isOpen ? "open" : "closed")
             .accessibilityHint(isOpen ? "Closes it" : "Opens it to answer")
-            if isOpen {
+            // Closing, the content stays inside the card, so it moves with it, fades in 100 ms and folds to nothing as
+            // the card closes round it; it leaves the hierarchy once the card has closed.
+            if isOpen || isClosing {
                 content
                     .padding(.leading, 35)
                     .padding(.trailing, 14)
                     .padding(.top, 2)
                     .padding(.bottom, 14)
-                    // Closing content is gone in 100 ms, well before the card has closed round it.
-                    .transition(.asymmetric(insertion: .reducible(.opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
+                    .opacity(isOpen ? 1 : 0)
+                    .animation(.easeOut(duration: 0.1), value: isOpen)
+                    .frame(height: isOpen ? nil : 0, alignment: .top)
+                    .transition(.reducible(.opacity))
+            }
+        }
+        // The card moves while an ask above it closes; its frame is resolved first, so content that arrives mid-move is
+        // laid out inside the moving card instead of at the place the card is going to.
+        .geometryGroup()
+        .onChange(of: isOpen) { _, open in
+            closing?.cancel()
+            guard !open else { return isClosing = false }
+            isClosing = true
+            closing = Task {
+                try? await Task.sleep(for: .milliseconds(320))
+                if !Task.isCancelled { isClosing = false }
             }
         }
         // The fill and the outline belong to the card that clips: as it grows or closes, they follow its edge.

@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The item panel. Its frame slides in once; another item swaps only the content: the old one fades out in 80 ms,
+/// The item panel. The page makes room for it at once and the panel slides into that room, so the two never overlap;
+/// it fades out when it closes. Another item swaps only the content: the old one fades out in 80 ms,
 /// then the new one is built and fades in over 120 ms, so two items' text never shows at once and the click that
 /// asked for it is answered before the new item is laid out.
 struct ItemPanelColumn: View {
@@ -9,6 +10,8 @@ struct ItemPanelColumn: View {
     @State private var shown: Shown?
     @State private var visible = true
     @State private var swapping: Task<Void, Never>?
+    @State private var arrived = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var wanted: Shown? {
         if let selection = model.selection { return .item(selection) }
@@ -27,6 +30,10 @@ struct ItemPanelColumn: View {
         .opacity(visible ? 1 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Ink.window)
+        .offset(x: arrived || reduceMotion ? 0 : Metrics.panel)
+        .opacity(arrived || !reduceMotion ? 1 : 0)
+        // From where it was first drawn, off the window's edge, once that frame is on screen.
+        .onAppear { afterThisFrame { withAnimation(reduceMotion ? Motion.fade : Motion.panel) { arrived = true } } }
         .onChange(of: wanted, initial: true) { old, new in swap(from: old, to: new) }
     }
 

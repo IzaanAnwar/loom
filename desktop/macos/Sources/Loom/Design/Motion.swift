@@ -36,9 +36,10 @@ enum Motion {
 }
 
 /// Runs `body` once the change in hand has been drawn: the click's own feedback shows in its frame, and a heavy view
-/// it asks for is built on the pass after.
+/// it asks for is built on the pass after. A block queued for now would run before the run loop draws; one a
+/// millisecond out runs after the frame is committed.
 @MainActor func afterThisFrame(_ body: @escaping @MainActor () -> Void) {
-    DispatchQueue.main.async { MainActor.assumeIsolated(body) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1)) { MainActor.assumeIsolated(body) }
 }
 
 /// Runs a state change with `animation`; under Reduce Motion the change is immediate, and only transitions marked
@@ -54,7 +55,8 @@ extension AnyTransition {
     }
 
     /// A new page, tab or result list in the same place: the old one is hidden at once under the new one's opaque
-    /// ground, so two are never readable together, and the new content rises from 40%, so the place is never blank.
+    /// ground, so two are never readable together, and the new content rises 5 pt into place at full strength, so the
+    /// place is never blank and never half-faded.
     static var pageEnter: AnyTransition {
         .asymmetric(insertion: .modifier(active: Arriving(progress: 0), identity: Arriving(progress: 1)),
                     removal: .modifier(active: Leaving(gone: true), identity: Leaving(gone: false)).animation(.linear(duration: 0.05)))

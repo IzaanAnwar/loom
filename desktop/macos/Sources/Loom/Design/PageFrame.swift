@@ -18,7 +18,7 @@ struct BarLead: Equatable {
 
 /// Every page's frame: its bar (title, a quiet subtitle, the page's own controls on the right), then the page. Empty
 /// room in the bar drags the window. A view deep in the page adds its own controls to the bar with `.barTools`.
-/// The page comes up under a bar that stays put: the old page is gone at once and the new one rises from 40%. Content
+/// The page comes up under a bar that stays put: the old page is gone at once and the new one rises 5 pt. Content
 /// fades out over 12 pt where it meets the bar, and once a scroll view marked `.pageScroll()` has moved, the bar shows a
 /// hairline.
 struct PageFrame<Trailing: View, Content: View>: View {
@@ -84,15 +84,14 @@ private struct PageScroll: ViewModifier {
     }
 }
 
-/// A page's content coming up: from 40% and 5 pt low to full and in place. Reduce Motion: no rise.
+/// A page's content coming up: 5 pt low to in place. It is always fully drawn: an animation that never runs to its
+/// end, in a window that is not being drawn, can leave it 5 pt low but never faded. Reduce Motion: no rise.
 struct Rising: ViewModifier {
     let progress: Double
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     func body(content: Content) -> some View {
-        content
-            .opacity(0.4 + 0.6 * progress)
-            .offset(y: reduce ? 0 : 5 * (1 - progress))
+        content.offset(y: reduce ? 0 : 5 * (1 - progress))
     }
 }
 

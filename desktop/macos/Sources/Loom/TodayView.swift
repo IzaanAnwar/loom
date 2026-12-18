@@ -21,7 +21,7 @@ struct TodayView: View {
                         } else if let hidden = board.hidden {
                             HiddenCard(hidden: hidden)
                         }
-                        ItemSection(model: model, title: "Being worked on", items: model.agents.filter { $0.place == .workedOn }.map(BoardItem.init),
+                        ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
                                     none: "No agent is on an item right now.")
                         ItemSection(model: model, title: "Finished today", items: board.doneToday.map(BoardItem.init),
                                     none: "Nothing has finished yet today.", finished: true)

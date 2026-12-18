@@ -28,7 +28,7 @@ struct WorkList: View {
                                         .foregroundStyle(Ink.tertiary)
                                         .padding(.horizontal, 12)
                                         .frame(height: 38)
-                                        .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: nil) }
+                                        .plansDrop(model, on: group, before: nil)
                                 }
                             }
                         } header: {
@@ -86,7 +86,7 @@ struct WorkList: View {
             }
         }
         .background(Ink.window)
-        .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: nil) }
+        .plansDrop(model, on: group, before: nil)
     }
 
     private func isOpen(_ group: WorkGroup) -> Bool {
@@ -121,7 +121,7 @@ private struct WorkLine: View {
         .buttonStyle(.row(selected: model.selection == item.selection))
         .contextMenu { ItemMenu(model: model, item: item) }
         .draggable(item.id) { DragCard(title: item.short) }
-        .dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: item.id) }
+        .plansDrop(model, on: group, before: item.id)
     }
 
     private func open() {
@@ -150,8 +150,21 @@ struct DragCard: View {
     }
 }
 
+extension View {
+    /// Takes a dragged item on a plan lane and plans it there, before `target`. Other groups take no drops, so they
+    /// register no drop target at all.
+    @ViewBuilder
+    func plansDrop(_ model: TodayModel, on group: WorkGroup, before target: String?, isTargeted: @escaping (Bool) -> Void = { _ in }) -> some View {
+        if group.lane == nil {
+            self
+        } else {
+            dropDestination(for: String.self) { ids, _ in model.drop(ids, on: group, before: target) } isTargeted: { isTargeted($0) }
+        }
+    }
+}
+
 extension TodayModel {
-    /// A drop on a plan lane plans the item there, before the line it fell on. Other groups take no drops.
+    /// A drop on a plan lane plans the item there, before the line it fell on.
     func drop(_ ids: [String], on group: WorkGroup, before target: String?) -> Bool {
         guard let lane = group.lane, let id = ids.first, id != target, let item = boardItems.first(where: { $0.id == id }) else { return false }
         Task { await move(item, to: lane, before: target) }

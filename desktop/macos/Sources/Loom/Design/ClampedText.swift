@@ -28,34 +28,41 @@ struct ClampedText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            switch depth {
-            case .folded:
-                Text(Self.inline(first))
-                    .lineLimit(lines)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background {
-                        // The paragraph unclamped, measured against the clamped one: is anything hidden?
-                        Text(Self.inline(first)).fixedSize(horizontal: false, vertical: true).hidden()
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full in truncated = full > lineHeight * CGFloat(lines) + 2 }
-                    }
-                    .mask {
-                        VStack(spacing: 0) {
-                            Rectangle()
-                            if isLong { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 18) }
-                        }
-                    }
-                    .textSelection(.enabled)
-            case .opening: MarkdownText(opening).transition(.reducible(.opacity))
-            case .all: MarkdownText(text)
-            }
+            // The text has its own clip: what opens is revealed by the growing frame, and the link stays under it.
+            VStack(alignment: .leading, spacing: 0) { shownText }
+                .clipped()
             if isLong {
                 Button(depth == .folded ? "Show More" : "Show Less", action: toggle)
                     .buttonStyle(.quietLink)
                     .font(.system(size: 12, weight: .medium))
+                    .contentTransition(.identity)
                     .accessibilityHint(depth == .folded ? "Shows the whole text" : "Shows the first lines only")
             }
         }
-        .clipped()
+    }
+
+    @ViewBuilder
+    private var shownText: some View {
+        switch depth {
+        case .folded:
+            Text(Self.inline(first))
+                .lineLimit(lines)
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    // The paragraph unclamped, measured against the clamped one: is anything hidden?
+                    Text(Self.inline(first)).fixedSize(horizontal: false, vertical: true).hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full in truncated = full > lineHeight * CGFloat(lines) + 2 }
+                }
+                .mask {
+                    VStack(spacing: 0) {
+                        Rectangle()
+                        if isLong { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 18) }
+                    }
+                }
+                .textSelection(.enabled)
+        case .opening: MarkdownText(opening).transition(.reducible(.opacity))
+        case .all: MarkdownText(text)
+        }
     }
 
     private var lineHeight: CGFloat { 16 }
