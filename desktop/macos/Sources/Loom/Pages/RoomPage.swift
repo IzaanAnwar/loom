@@ -288,7 +288,7 @@ private struct RoomList: View {
                         let parts = address.components(separatedBy: "/")
                         RoomRow(title: parts.dropFirst().joined(separator: "/"), detail: model.person(parts[0]),
                                 isOn: target == .teammateSession(address)) {
-                            SessionMark(status: session.status)
+                            HealthDot(word: session.status)
                         } action: { pick(.teammateSession(address)) }
                         .id(RoomTarget.teammateSession(address))
                     }
@@ -329,20 +329,6 @@ private struct RoomList: View {
         case "all": "person.2"
         case "owner": "tray"
         default: "folder"
-        }
-    }
-}
-
-/// A session's state at a glance: a turning ring while it works, a grey dot while idle, an empty ring once quiet.
-struct SessionMark: View {
-    let status: String?
-
-    var body: some View {
-        switch status {
-        case "busy", "working", "running": Spinner(size: 11, color: Ink.secondary)
-        case "waits": HealthDot(.waits)
-        case "idle": HealthDot(.quiet)
-        default: HealthDot(.off)
         }
     }
 }

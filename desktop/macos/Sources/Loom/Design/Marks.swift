@@ -1,64 +1,5 @@
 import SwiftUI
 
-/// What a chip says with its colour; every colour also comes with a word.
-enum Tone {
-    case neutral, ok, bad, ask, merged, accent
-
-    var foreground: Color {
-        switch self {
-        case .neutral: Ink.secondary
-        case .ok: Ink.ok
-        case .bad: Ink.bad
-        case .ask: Ink.ask
-        case .merged: Ink.merged
-        case .accent: Ink.accent
-        }
-    }
-
-    var fill: Color {
-        switch self {
-        case .neutral: Ink.fill
-        case .ok: Ink.okFill
-        case .bad: Ink.badFill
-        case .ask: Ink.askFill
-        case .merged: Ink.mergedFill
-        case .accent: Ink.accentFill
-        }
-    }
-}
-
-/// A small label: a fact (CI passed), a state (Waits on you) or a neutral tag.
-struct ToneChip: View {
-    let text: String
-    var tone: Tone = .neutral
-    var symbol: String?
-
-    init(_ text: String, tone: Tone = .neutral, symbol: String? = nil) {
-        self.text = text
-        self.tone = tone
-        self.symbol = symbol
-    }
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-        HStack(spacing: 4) {
-            if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
-            Text(text).lineLimit(1)
-        }
-        .font(TextStyle.caption)
-        .foregroundStyle(tone.foreground)
-        .padding(.horizontal, 6)
-        .frame(height: 20)
-        .background(shape.fill(tone.fill))
-        .overlay {
-            if tone == .neutral || tone == .ask {
-                shape.strokeBorder(tone == .ask ? Ink.askLine : Ink.line, lineWidth: 1)
-            }
-        }
-        .fixedSize()
-    }
-}
-
 /// The seven stages work goes through, filled from facts. Done steps are grey, the current one is the accent, a
 /// shipped item is all green. It never takes a drag.
 struct StageTrack: View {
@@ -97,9 +38,10 @@ struct StageTrack: View {
     }
 }
 
-/// A session's health: working (green), quiet for a while (grey), waiting on you (orange), or gone (a ring).
+/// A session at a glance, the same everywhere: a turning ring while it works, an orange dot while it waits on you, a
+/// grey dot while idle, an empty ring once quiet or gone.
 struct HealthDot: View {
-    enum Health { case working, quiet, waits, off }
+    enum Health { case turning, quiet, waits, off }
     let state: Health
     var size: CGFloat = 7
 
@@ -108,26 +50,26 @@ struct HealthDot: View {
         self.size = size
     }
 
-    init(word: String?) {
+    /// A session's state as loom words it: at work, waiting on the owner, quiet, or gone.
+    init(word: String?, size: CGFloat = 7) {
         switch word {
-        case "working", "busy", "running", "live": state = .working
-        case "quiet", "idle": state = .quiet
+        case "working", "busy", "running", "live": state = .turning
         case "waits": state = .waits
+        case "quiet", "idle": state = .quiet
         default: state = .off
         }
+        self.size = size
     }
 
     var body: some View {
         Group {
             switch state {
-            case .working:
-                Circle().fill(Ink.ok).overlay(Circle().stroke(Ink.ok.opacity(0.18), lineWidth: 3).padding(-1.5))
-            case .quiet: Circle().fill(Ink.tertiary)
-            case .waits: Circle().fill(Ink.ask)
-            case .off: Circle().strokeBorder(Ink.tertiary, lineWidth: 1.5)
+            case .turning: Spinner(size: size + 4, color: Ink.secondary)
+            case .quiet: Circle().fill(Ink.tertiary).frame(width: size, height: size)
+            case .waits: Circle().fill(Ink.ask).frame(width: size, height: size)
+            case .off: Circle().strokeBorder(Ink.tertiary, lineWidth: 1.5).frame(width: size, height: size)
             }
         }
-        .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 }

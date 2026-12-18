@@ -14,7 +14,10 @@ struct LoomApp: App {
         }
         .defaultSize(width: 1280, height: 800)
         .windowStyle(.hiddenTitleBar)
-        .commands { LoomCommands(model: model) }
+        .commands {
+            LoomCommands(model: model)
+            TextEditingCommands()
+        }
 
         WindowGroup("Item", id: "item", for: String.self) { $id in
             if let id {

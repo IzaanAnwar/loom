@@ -88,7 +88,7 @@ struct Properties: View {
                 row("Labels") {
                     FlowLayout(spacing: 4) {
                         ForEach(card.labels, id: \.self) { label in
-                            ToneChip(label).contextMenu { Button("Remove \(label)") { Task { await model.toggleLabel(label, on: item) } } }
+                            StateWord(label).contextMenu { Button("Remove \(label)") { Task { await model.toggleLabel(label, on: item) } } }
                         }
                         TextField("Add", text: $newLabel)
                             .textFieldStyle(.roundedBorder)

@@ -19,6 +19,13 @@ struct LoadingMark: View {
 }
 
 /// Nothing to show here: what this place is, and the one thing to do next.
+extension EmptyState where Actions == EmptyView {
+    /// Nothing to show, said in one quiet line inside a section rather than as a whole page's state.
+    static func line(_ text: String) -> some View {
+        Text(text).font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.vertical, 2).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct EmptyState<Actions: View>: View {
     let symbol: String
     let title: String

@@ -62,7 +62,7 @@ struct ItemActivity: View {
                 if let detail = entry.detail {
                     Text(detail).font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if entry.kind == "stage" { ToneChip("From a fact", tone: .accent) }
+                if entry.kind == "stage" { StateWord("From a fact") }
             }
             Spacer(minLength: 0)
         }

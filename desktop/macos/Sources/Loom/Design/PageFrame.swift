@@ -122,10 +122,13 @@ struct PageBar<Trailing: View>: View {
                     .padding(.leading, -8)
                     .padding(.trailing, 4)
             }
+            // New words replace the old ones whole: letters of two titles never blend. A count that changes in the same
+            // words still rolls to its new number.
             Text(title)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Ink.label)
                 .lineLimit(1)
+                .contentTransition(.identity)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
@@ -134,6 +137,8 @@ struct PageBar<Trailing: View>: View {
                     .lineLimit(1)
                     .padding(.leading, 6)
                     .contentTransition(.numericText())
+                    .id(subtitle.filter { !$0.isNumber })
+                    .transition(.identity)
             }
             Spacer(minLength: 12)
             trailing()

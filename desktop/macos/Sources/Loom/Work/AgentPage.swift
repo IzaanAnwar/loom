@@ -7,6 +7,8 @@ struct AgentPage: View {
     let id: String
     @State private var data: PageData
     @State private var draft = ""
+    /// The last messages between the owner and this agent, made once per answer from loom.
+    @State private var messages: [RoomPost] = []
 
     init(model: TodayModel, id: String) {
         self.model = model
@@ -18,6 +20,10 @@ struct AgentPage: View {
 
     var body: some View {
         PageFrame(title: session?.name ?? "Agent", subtitle: session.map(state)) { page }
+            .onChange(of: data.revision, initial: true) {
+                guard let session else { return messages = [] }
+                messages = (data.value?["messages"].array ?? []).filter { isBetween($0, session) }.suffix(20).map(RoomPost.init)
+            }
     }
 
     private var page: some View {
@@ -70,10 +76,9 @@ struct AgentPage: View {
             if !items.isEmpty {
                 ItemSection(model: model, title: "Its work", items: items, none: "")
             }
-            let messages = (data.value?["messages"].array ?? []).filter { isBetween($0, session) }
             if !messages.isEmpty {
                 SectionLabel("Messages")
-                ForEach(messages.suffix(20).map(RoomPost.init)) { message in RoomBubble(post: message, me: model.me) }
+                ForEach(messages) { message in RoomBubble(post: message, me: model.me) }
             }
         }
     }
