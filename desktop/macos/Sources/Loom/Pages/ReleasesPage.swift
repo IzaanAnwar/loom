@@ -59,38 +59,35 @@ struct ReleasesStatus: View {
         let key = service["key"].text
         let prs = waitingPRs(service)
         let isOpen = open == key
-        Button { withMotion(Motion.fold) { open = isOpen ? nil : key } } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
-                    .rotationEffect(.degrees(isOpen ? 90 : 0)).opacity(prs.isEmpty ? 0 : 1)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(key).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
-                    Text([service["repo"].string, service["installed"]["sha"].string.map { "installed \($0.prefix(8))" }].compactMap { $0 }.joined(separator: ", "))
-                        .font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+        FoldRow(isOpen: isOpen) {
+            Button { withMotion(Motion.fold) { open = isOpen ? nil : key } } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0)).opacity(prs.isEmpty ? 0 : 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(key).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                        Text([service["repo"].string, service["installed"]["sha"].string.map { "installed \($0.prefix(8))" }].compactMap { $0 }.joined(separator: ", "))
+                            .font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+                    }
+                    Spacer(minLength: 8)
+                    Text(prs.isEmpty ? "Nothing waiting" : "\(plural(prs.count, "change")) waiting").font(.system(size: 12)).foregroundStyle(prs.isEmpty ? Ink.tertiary : Ink.label)
+                    Text(service["tag"].string ?? "Never released").font(TextStyle.mono).foregroundStyle(Ink.secondary)
+                    if !service["verified_at"].isNull { StateWord("Prod checked") } else if !service["tag"].isNull { StateWord("Prod check missing") }
                 }
-                Spacer(minLength: 8)
-                Text(prs.isEmpty ? "Nothing waiting" : "\(plural(prs.count, "change")) waiting").font(.system(size: 12)).foregroundStyle(prs.isEmpty ? Ink.tertiary : Ink.label)
-                Text(service["tag"].string ?? "Never released").font(TextStyle.mono).foregroundStyle(Ink.secondary)
-                if !service["verified_at"].isNull { StateWord("Prod checked") } else if !service["tag"].isNull { StateWord("Prod check missing") }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 46)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 46)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.row())
-        .disabled(prs.isEmpty)
-        .accessibilityValue(prs.isEmpty ? "" : isOpen ? "open" : "folded")
-        VStack(alignment: .leading, spacing: 0) {
-            if isOpen {
-                ForEach(Array(prs.enumerated()), id: \.offset) { _, pr in
-                    ReportRow(title: pr["title"].text, detail: "#\(pr["number"].text)" + (pr["work_id"].string.map { ", \($0)" } ?? ""),
-                              action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } })
-                        .padding(.leading, 26)
-                }
-                .transition(.opacity)
+            .buttonStyle(.row())
+            .disabled(prs.isEmpty)
+            .accessibilityValue(prs.isEmpty ? "" : isOpen ? "open" : "folded")
+        } content: {
+            ForEach(Array(prs.enumerated()), id: \.offset) { _, pr in
+                ReportRow(title: pr["title"].text, detail: "#\(pr["number"].text)" + (pr["work_id"].string.map { ", \($0)" } ?? ""),
+                          action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } })
+                    .padding(.leading, 26)
             }
         }
-        .clipped()
     }
 }
 
@@ -143,55 +140,52 @@ struct ReleasesTrain: View {
         let isOpen = open == key
         let items = service["items"].array
         let after = service["after"].array.compactMap(\.string)
-        Button { withMotion(Motion.fold) { open = isOpen ? nil : key } } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
-                    .rotationEffect(.degrees(isOpen ? 90 : 0))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(key).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
-                    Text(PlainWords.reasons(service["reasons"].array.compactMap(\.string)) ?? (after.isEmpty ? plural(items.count, "item") : "After \(after.joined(separator: ", "))"))
-                        .font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Text(service["tag"].string.map { "since \($0)" } ?? "Never released").font(.system(size: 12)).foregroundStyle(Ink.tertiary)
-            }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 46)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.row())
-        .accessibilityValue(isOpen ? "open" : "folded")
-        VStack(alignment: .leading, spacing: 2) {
-            if isOpen {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in TrainItem(model: model, item: item) }
-                    let untracked = service["untracked"].array
-                    if !untracked.isEmpty {
-                        Text("\(plural(untracked.count, "pull request")) with no item").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
-                            .padding(.horizontal, 10).padding(.top, 8)
-                        ForEach(Array(untracked.enumerated()), id: \.offset) { _, pr in
-                            ReportRow(title: pr["title"].string ?? pr["label"].text, detail: pr["label"].string,
-                                      action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } })
-                        }
+        FoldRow(isOpen: isOpen) {
+            Button { withMotion(Motion.fold) { open = isOpen ? nil : key } } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(key).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                        Text(PlainWords.reasons(service["reasons"].array.compactMap(\.string)) ?? (after.isEmpty ? plural(items.count, "item") : "After \(after.joined(separator: ", "))"))
+                            .font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
-                    let steps = service["rollback"]["steps"].array.compactMap(\.string)
-                    if !steps.isEmpty {
-                        Text("To go back to \(service["rollback"]["to"].string ?? "the last tag")").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
-                            .padding(.horizontal, 10).padding(.top, 10)
-                        Text(steps.joined(separator: "\n"))
-                            .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Ink.secondary).textSelection(.enabled)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
-                            .padding(.horizontal, 10)
+                    Spacer(minLength: 8)
+                    Text(service["tag"].string.map { "since \($0)" } ?? "Never released").font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+                }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 46)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.row())
+            .accessibilityValue(isOpen ? "open" : "folded")
+        } content: {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in TrainItem(model: model, item: item) }
+                let untracked = service["untracked"].array
+                if !untracked.isEmpty {
+                    Text("\(plural(untracked.count, "pull request")) with no item").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
+                        .padding(.horizontal, 10).padding(.top, 8)
+                    ForEach(Array(untracked.enumerated()), id: \.offset) { _, pr in
+                        ReportRow(title: pr["title"].string ?? pr["label"].text, detail: pr["label"].string,
+                                  action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } })
                     }
                 }
-                .padding(.leading, 26)
-                .padding(.bottom, 10)
-                .transition(.opacity)
+                let steps = service["rollback"]["steps"].array.compactMap(\.string)
+                if !steps.isEmpty {
+                    Text("To go back to \(service["rollback"]["to"].string ?? "the last tag")").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary)
+                        .padding(.horizontal, 10).padding(.top, 10)
+                    Text(steps.joined(separator: "\n"))
+                        .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Ink.secondary).textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
+                        .padding(.horizontal, 10)
+                }
             }
+            .padding(.leading, 26)
+            .padding(.bottom, 10)
         }
-        .clipped()
     }
 }
 

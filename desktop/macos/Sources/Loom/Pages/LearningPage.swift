@@ -27,14 +27,12 @@ struct LearningRules: View {
                 if active.isEmpty { EmptyLine("No rule is in force yet.").padding(.horizontal, 10) }
                 ForEach(active, id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) { retiring = rule } }
                 if !retired.isEmpty {
-                    FoldHead(title: "Retired", count: retired.count, isOpen: retiredOpen) { withMotion(Motion.fold) { retiredOpen.toggle() } }
-                        .padding(.top, 18)
-                    VStack(alignment: .leading, spacing: 0) {
-                        if retiredOpen {
-                            ForEach(retired, id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) {} }.transition(.opacity)
-                        }
+                    FoldRow(isOpen: retiredOpen) {
+                        FoldHead(title: "Retired", count: retired.count, isOpen: retiredOpen) { withMotion(Motion.fold) { retiredOpen.toggle() } }
+                            .padding(.top, 18)
+                    } content: {
+                        ForEach(retired, id: \.["id"]) { rule in RuleRow(rule: rule, data: data, model: model) {} }
                     }
-                    .clipped()
                 }
             }
         }

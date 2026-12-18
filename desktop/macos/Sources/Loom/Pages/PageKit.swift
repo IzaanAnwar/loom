@@ -315,19 +315,37 @@ struct MarkdownText: View {
 
     private static let measure: CGFloat = 720
 
+    /// Texts up to this long are parsed and laid out whole where they are shown. A longer one shows its start at
+    /// once, is parsed whole off the main thread, and is laid out a block at a time as it scrolls into view: a
+    /// 15,000-character text costs a screenful when it opens, not the whole text.
+    private nonisolated static let parsedAtOnce = 2000
+    /// A long text once it is parsed whole.
+    @State private var whole: (source: String, blocks: [Block])?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(Self.parsed(source).enumerated()), id: \.offset) { entry in
-                block(entry.element)
+        let blocks = whole?.source == source ? whole?.blocks ?? [] : Self.shownAtOnce(source)
+        Group {
+            if source.count > Self.parsedAtOnce {
+                LazyVStack(alignment: .leading, spacing: 6) { rows(blocks) }
+            } else {
+                VStack(alignment: .leading, spacing: 6) { rows(blocks) }
             }
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: source) {
+            guard source.count > Self.parsedAtOnce, whole?.source != source else { return }
+            whole = (source, await Self.parsedApart(source))
+        }
     }
 
-    private enum Marker { case bullet, number(String), box(Bool) }
+    private func rows(_ blocks: [Block]) -> some View {
+        ForEach(blocks.indices, id: \.self) { block(blocks[$0]) }
+    }
 
-    private enum Block {
+    private enum Marker: Sendable { case bullet, number(String), box(Bool) }
+
+    private enum Block: Sendable {
         case heading(Int, String), code(String), text(String), quote(String), rule
         case item(String, Marker, level: Int)
         case table(head: [String], rows: [[String]])
@@ -338,14 +356,35 @@ struct MarkdownText: View {
     private nonisolated(unsafe) static let parsedCache = NSCache<NSString, Box<[Block]>>()
     private nonisolated(unsafe) static let inlineCache = NSCache<NSString, Box<AttributedString>>()
 
-    private static func parsed(_ source: String) -> [Block] {
+    private nonisolated static func parsed(_ source: String) -> [Block] {
         if let hit = parsedCache.object(forKey: source as NSString) { return hit.value }
         let blocks = parse(source)
         parsedCache.setObject(Box(blocks), forKey: source as NSString)
         return blocks
     }
 
-    private static func parse(_ source: String) -> [Block] {
+    /// What shows at once: a short text, or a long one parsed before, whole; else the start of a long one, cut at a
+    /// paragraph, which is what the first screen holds.
+    private static func shownAtOnce(_ source: String) -> [Block] {
+        guard source.count > parsedAtOnce, parsedCache.object(forKey: source as NSString) == nil else { return parsed(source) }
+        let cut = source.prefix(parsedAtOnce)
+        return parsed(cut.range(of: "\n\n", options: .backwards).map { String(cut[..<$0.lowerBound]) } ?? String(cut))
+    }
+
+    /// A long text parsed whole off the main thread, its inline styles too, so laying it out only measures.
+    private nonisolated static func parsedApart(_ source: String) async -> [Block] {
+        let blocks = parsed(source)
+        for block in blocks {
+            switch block {
+            case .heading(_, let text), .text(let text), .quote(let text), .item(let text, _, _): _ = styled(text)
+            case .table(let head, let rows): (head + rows.joined()).forEach { _ = styled($0) }
+            case .code, .rule: break
+            }
+        }
+        return blocks
+    }
+
+    private nonisolated static func parse(_ source: String) -> [Block] {
         var out: [Block] = []
         var paragraph: [String] = []
         var quote: [String] = []
@@ -413,7 +452,7 @@ struct MarkdownText: View {
     }
 
     /// A paragraph's lines: a line someone broke short stays broken, one wrapped at a file's margin flows on.
-    private static func joined(_ lines: [String]) -> String {
+    private nonisolated static func joined(_ lines: [String]) -> String {
         lines.dropFirst().reduce(lines.first ?? "") { text, line in
             let last = text.split(separator: "\n", omittingEmptySubsequences: false).last?.count ?? 0
             return text + (last > 70 ? " " : "\n") + line
@@ -421,7 +460,7 @@ struct MarkdownText: View {
     }
 
     /// A table row's cells: "| a | b |", where "\\|" is a bar inside a cell. Nil when the line is no row.
-    private static func cells(_ line: String) -> [String]? {
+    private nonisolated static func cells(_ line: String) -> [String]? {
         let bare = line.trimmingCharacters(in: .whitespaces)
         guard bare.count > 1, bare.hasPrefix("|"), bare.hasSuffix("|") else { return nil }
         let bar = "\u{0}"
@@ -430,13 +469,13 @@ struct MarkdownText: View {
     }
 
     /// The line under a table's head: "|---|:--:|".
-    private static func isRule(_ line: String, columns: Int) -> Bool {
+    private nonisolated static func isRule(_ line: String, columns: Int) -> Bool {
         guard let cells = cells(line), cells.count == columns else { return false }
         return cells.allSatisfy { $0.contains("-") && $0.allSatisfy { "-: ".contains($0) } }
     }
 
     /// "- [ ] x", "- [x] x", "- x", "* x" or "1. x" as a list item's text and its marker.
-    private static func listItem(_ line: String) -> (String, Marker)? {
+    private nonisolated static func listItem(_ line: String) -> (String, Marker)? {
         for marker in ["- ", "* ", "+ "] where line.hasPrefix(marker) {
             let rest = String(line.dropFirst(2))
             if rest.hasPrefix("[ ] ") { return (String(rest.dropFirst(4)), .box(false)) }
@@ -505,7 +544,7 @@ struct MarkdownText: View {
     }
 
     /// "![alt](path)" alone: its alt text and where the image is.
-    private static func image(_ text: String) -> (alt: String, source: String)? {
+    private nonisolated static func image(_ text: String) -> (alt: String, source: String)? {
         let bare = text.trimmingCharacters(in: .whitespaces)
         guard bare.hasPrefix("!["), bare.hasSuffix(")"), let middle = bare.range(of: "](") else { return nil }
         return (String(bare[bare.index(bare.startIndex, offsetBy: 2)..<middle.lowerBound]), String(bare[middle.upperBound..<bare.index(before: bare.endIndex)]))
@@ -516,7 +555,7 @@ struct MarkdownText: View {
     private func picture(_ text: String, width: CGFloat) -> some View {
         let parts = Self.image(text)
         let path = parts.map { $0.source.hasPrefix("/") ? URL(fileURLWithPath: $0.source) : folder?.appendingPathComponent($0.source) } ?? nil
-        if let path, let image = NSImage(contentsOf: path) {
+        if let path, let image = Self.picture(at: path) {
             Image(nsImage: image)
                 .resizable()
                 .scaledToFit()
@@ -528,6 +567,16 @@ struct MarkdownText: View {
             Label(parts?.alt.isEmpty == false ? parts!.alt : "An image that can’t be shown", systemImage: "photo")
                 .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
         }
+    }
+
+    private nonisolated(unsafe) static let pictures = NSCache<NSURL, NSImage>()
+
+    /// An image read from disk once, not on every redraw of the text around it.
+    private static func picture(at url: URL) -> NSImage? {
+        if let hit = pictures.object(forKey: url as NSURL) { return hit }
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        pictures.setObject(image, forKey: url as NSURL)
+        return image
     }
 
     private func table(head: [String], rows: [[String]]) -> some View {
@@ -558,17 +607,20 @@ struct MarkdownText: View {
         .padding(.vertical, 2)
     }
 
-    private func inline(_ text: String) -> AttributedString {
-        if let hit = Self.inlineCache.object(forKey: text as NSString) { return hit.value }
+    private func inline(_ text: String) -> AttributedString { Self.styled(text) }
+
+    /// A block's inline markdown (bold, code, links) as styled text, parsed once.
+    private nonisolated static func styled(_ text: String) -> AttributedString {
+        if let hit = inlineCache.object(forKey: text as NSString) { return hit.value }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let parsed = Self.breakablePaths((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
-        Self.inlineCache.setObject(Box(parsed), forKey: text as NSString)
+        let parsed = breakablePaths((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
+        inlineCache.setObject(Box(parsed), forKey: text as NSString)
         return parsed
     }
 
     /// A long path or URL breaks at any slash rather than only after its first: a line break may fall after each
     /// slash of a word over 30 characters. Links keep their text as written.
-    static func breakablePaths(_ text: AttributedString) -> AttributedString {
+    nonisolated static func breakablePaths(_ text: AttributedString) -> AttributedString {
         guard text.characters.contains("/") else { return text }
         var out = AttributedString()
         for run in text.runs {
@@ -586,6 +638,26 @@ struct MarkdownText: View {
             out += piece
         }
         return out
+    }
+}
+
+/// A row that opens in place: its head, then what it holds under it. The two move as one piece, so what opens while
+/// the row is still moving (another row closing above it) is laid out inside the row, not drawn at the place the row
+/// is going to.
+struct FoldRow<Head: View, Content: View>: View {
+    let isOpen: Bool
+    @ViewBuilder var head: () -> Head
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            head()
+            VStack(alignment: .leading, spacing: 0) {
+                if isOpen { content().transition(.opacity) }
+            }
+            .clipped()
+        }
+        .geometryGroup()
     }
 }
 

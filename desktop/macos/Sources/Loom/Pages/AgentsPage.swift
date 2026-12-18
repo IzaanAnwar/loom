@@ -62,7 +62,7 @@ private struct RunRow: View {
 
     var body: some View {
         let work = run["work"]["id"].string ?? run["work_id"].string
-        VStack(alignment: .leading, spacing: 0) {
+        FoldRow(isOpen: isOpen) {
             Button(action: toggle) {
                 HStack(spacing: 10) {
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.tertiary)
@@ -83,10 +83,8 @@ private struct RunRow: View {
             }
             .buttonStyle(.row())
             .accessibilityValue(isOpen ? "open" : "folded")
-            VStack(alignment: .leading, spacing: 0) {
-                if isOpen { RunFacts(model: model, id: run["id"].text).padding(.leading, 46 + CGFloat(depth) * 18).transition(.opacity) }
-            }
-            .clipped()
+        } content: {
+            RunFacts(model: model, id: run["id"].text).padding(.leading, 46 + CGFloat(depth) * 18)
         }
     }
 }
