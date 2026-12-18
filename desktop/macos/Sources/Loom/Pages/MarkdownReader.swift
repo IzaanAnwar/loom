@@ -2,46 +2,14 @@ import AppKit
 import SwiftUI
 
 /// A markdown document as a reader shows it: one text, selectable from any block to any other and copied as plain
-/// markdown, searchable with ⌘F, its links live and its pictures and tables in place. TextKit 2 lays out only what is
-/// on screen and the text is built off the main thread, so a 25,000-character document opens as fast as a short one.
-/// It looks as `MarkdownText` does: both take their styles from `MarkdownStyle`.
-struct MarkdownReader: View {
+/// markdown, searchable with the Find menu (⌘F) once it opens, its links live, its pictures in place and its tables
+/// as text. TextKit 2 lays out only what is on screen and the text is built off the main thread, so a
+/// 25,000-character document opens as fast as a short one. It looks as `MarkdownText` does: both take their styles
+/// from `MarkdownStyle`.
+struct MarkdownReader: NSViewRepresentable {
     let source: String
     /// Where the document's relative pictures and links start from.
     let folder: URL?
-    @State private var finder = ReaderFinder()
-
-    var body: some View {
-        ReaderHost(source: source, folder: folder, finder: finder)
-            .background {
-                // Find answers wherever focus is in the window, as in any reader.
-                Group {
-                    Button("Find") { finder.run(.showFindInterface) }.keyboardShortcut("f")
-                    Button("Find Next") { finder.run(.nextMatch) }.keyboardShortcut("g")
-                    Button("Find Previous") { finder.run(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
-                    Button("Use Selection for Find") { finder.run(.setSearchString) }.keyboardShortcut("e")
-                }
-                .opacity(0)
-                .accessibilityHidden(true)
-            }
-    }
-}
-
-/// Runs the find bar's actions on the reader's text.
-@MainActor final class ReaderFinder {
-    weak var text: NSTextView?
-
-    func run(_ action: NSTextFinder.Action) {
-        let item = NSMenuItem()
-        item.tag = action.rawValue
-        text?.performTextFinderAction(item)
-    }
-}
-
-private struct ReaderHost: NSViewRepresentable {
-    let source: String
-    let folder: URL?
-    let finder: ReaderFinder
     @Environment(\.pageScrolled) private var scrolled
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -68,7 +36,6 @@ private struct ReaderHost: NSViewRepresentable {
         scroll.findBarPosition = .aboveContent
         scroll.documentView = text
         context.coordinator.attach(scroll, text)
-        finder.text = text
         return scroll
     }
 
@@ -82,16 +49,17 @@ private struct ReaderHost: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSTextLayoutManagerDelegate {
         var scrolled: Binding<Bool> = .constant(false)
         private weak var text: ReaderTextView?
-        /// What is shown: the text, and the line width its tables were drawn for.
-        private var shown: (source: String, width: CGFloat)?
+        private var shown: String?
         private var folder: URL?
+        /// The line width the tables were set for.
+        private var tableWidth: CGFloat = 0
         private var building: Task<Void, Never>?
         private var observer: NSObjectProtocol?
 
         func attach(_ scroll: NSScrollView, _ text: ReaderTextView) {
             self.text = text
             text.textLayoutManager?.delegate = self
-            text.widthChanged = { [weak self] in self?.widthChanged() }
+            text.widthChanged = { [weak self] in self?.resetTables() }
             scroll.contentView.postsBoundsChangedNotifications = true
             observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] note in
                 MainActor.assumeIsolated {
@@ -102,30 +70,42 @@ private struct ReaderHost: NSViewRepresentable {
             }
         }
 
-        /// The old document goes at once; the new one shows when it is built, from its top. A new line width only
-        /// redraws the tables to fit it, keeping the place in the text.
+        /// The old document goes at once; the new one shows when it is built, from its top, with the keyboard in it so
+        /// Find and Select All work on it.
         func show(_ source: String, folder: URL?) {
-            guard let text else { return }
-            let width = text.lineWidth
-            guard shown?.source != source || shown?.width != width else { return }
-            let isNew = shown?.source != source
-            shown = (source, width)
+            guard let text, source != shown else { return }
+            shown = source
             self.folder = folder
             building?.cancel()
-            if isNew { text.textStorage?.setAttributedString(NSAttributedString()) }
+            text.textStorage?.setAttributedString(NSAttributedString())
+            let width = text.lineWidth
             building = Task { [weak self] in
                 let built = await ReaderDocument.build(source, folder: folder, width: width)
-                guard !Task.isCancelled, let text = self?.text else { return }
-                let place = text.enclosingScrollView?.contentView.bounds.origin ?? .zero
+                guard !Task.isCancelled, let self, let text = self.text else { return }
+                self.tableWidth = width
                 text.textStorage?.setAttributedString(built.text)
-                text.scroll(isNew ? .zero : place)
+                text.scroll(.zero)
+                text.window?.makeFirstResponder(text)
             }
         }
 
-        /// The column changed width: tables are drawn again for it.
-        func widthChanged() {
-            guard let shown else { return }
-            show(shown.source, folder: folder)
+        /// The column has a new width once a resize ends: only the tables are set again, in place; the rest of the
+        /// text lays itself out again, and the selection and the place in the text stay.
+        func resetTables() {
+            guard let text, let storage = text.textStorage, text.lineWidth != tableWidth else { return }
+            var tables: [(range: NSRange, table: ReaderTable)] = []
+            storage.enumerateAttribute(.markdownTable, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+                if let table = value as? ReaderTable { tables.append((range, table)) }
+            }
+            tableWidth = text.lineWidth
+            guard !tables.isEmpty else { return }
+            let selection = text.selectedRanges
+            storage.beginEditing()
+            for (range, table) in tables.reversed() {
+                storage.replaceCharacters(in: range, with: ReaderDocument.rows(table, width: tableWidth))
+            }
+            storage.endEditing()
+            text.selectedRanges = selection.filter { NSMaxRange($0.rangeValue) <= storage.length }.nonEmpty ?? [NSValue(range: NSRange(location: 0, length: 0))]
         }
 
         func stop() {
@@ -136,10 +116,16 @@ private struct ReaderHost: NSViewRepresentable {
         nonisolated func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation,
                                            in textElement: NSTextElement) -> NSTextLayoutFragment {
             let paragraph = (textElement as? NSTextParagraph)?.attributedString
-            let kind = paragraph.flatMap { $0.length > 0 ? $0.attribute(.markdownBlock, at: 0, effectiveRange: nil) as? String : nil }
-            return BlockFragment(textElement: textElement, range: textElement.elementRange, kind: kind.flatMap(BlockFragment.Kind.init))
+            let first = paragraph.flatMap { $0.length > 0 ? $0.attributes(at: 0, effectiveRange: nil) : nil } ?? [:]
+            return BlockFragment(textElement: textElement, range: textElement.elementRange,
+                                 kind: (first[.markdownBlock] as? String).flatMap(BlockFragment.Kind.init),
+                                 tableWidth: (first[.markdownTable] as? ReaderTable)?.drawnWidth ?? 0)
         }
     }
+}
+
+private extension Array {
+    var nonEmpty: Self? { isEmpty ? nil : self }
 }
 
 /// The reader's text: its column centred in the view, and its selection copied as plain markdown (a table as its rows,
@@ -148,14 +134,20 @@ final class ReaderTextView: NSTextView {
     var widthChanged: () -> Void = {}
 
     /// The width a line of the document runs to.
-    var lineWidth: CGFloat { min(MarkdownStyle.measure, max(0, frame.width - 64)) - 2 * (textContainer?.lineFragmentPadding ?? 0) }
+    var lineWidth: CGFloat {
+        min(MarkdownStyle.measure, max(0, frame.width - 2 * MarkdownStyle.readerMargin)) - 2 * (textContainer?.lineFragmentPadding ?? 0)
+    }
 
     override func setFrameSize(_ size: NSSize) {
-        let before = lineWidth
         super.setFrameSize(size)
-        let side = max(32, (size.width - MarkdownStyle.measure) / 2)
-        if textContainerInset.width != side { textContainerInset = NSSize(width: side, height: 26) }
-        if lineWidth != before { widthChanged() }
+        let side = max(MarkdownStyle.readerMargin, (size.width - MarkdownStyle.measure) / 2)
+        if textContainerInset.width != side { textContainerInset = NSSize(width: side, height: MarkdownStyle.readerTop) }
+        if !inLiveResize { widthChanged() }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        widthChanged()
     }
 
     override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
@@ -173,29 +165,35 @@ final class ReaderTextView: NSTextView {
         text.enumerateAttribute(.markdownSource, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             out += (value as? String) ?? text.attributedSubstring(from: range).string
         }
-        return out.replacingOccurrences(of: "\u{2028}", with: "\n")
+        return out.replacingOccurrences(of: "\u{2028}", with: "\n").replacingOccurrences(of: "\t", with: " ")
     }
 }
 
 extension NSAttributedString.Key {
-    /// Which drawn block a paragraph is: "code", "quote" or "rule".
+    /// Which drawn block a paragraph is: "code", "quote", "rule", or a table's "tableHead", "tableRow" or "tableEnd".
     static let markdownBlock = NSAttributedString.Key("loom.markdownBlock")
+    /// The table a stretch of rows was set from, to set it again for a new width.
+    static let markdownTable = NSAttributedString.Key("loom.markdownTable")
     /// The markdown a stretch stands for when copied, where it is drawn as something else.
     static let markdownSource = NSAttributedString.Key("loom.markdownSource")
 }
 
-/// A paragraph with something drawn under it: a code block's ground, a quote's bar, a rule's line.
+/// A paragraph with something drawn under it: a code block's ground, a quote's bar, a rule's line, a table row's
+/// ground and the line above it.
 private final class BlockFragment: NSTextLayoutFragment {
-    enum Kind: String { case code, quote, rule }
+    enum Kind: String { case code, quote, rule, tableHead, tableRow, tableEnd }
     let kind: Kind?
+    let tableWidth: CGFloat
 
-    init(textElement: NSTextElement, range: NSTextRange?, kind: Kind?) {
+    init(textElement: NSTextElement, range: NSTextRange?, kind: Kind?, tableWidth: CGFloat) {
         self.kind = kind
+        self.tableWidth = tableWidth
         super.init(textElement: textElement, range: range)
     }
 
     required init?(coder: NSCoder) {
         kind = nil
+        tableWidth = 0
         super.init(coder: coder)
     }
 
@@ -208,6 +206,8 @@ private final class BlockFragment: NSTextLayoutFragment {
                            height: lines.height + 2 * MarkdownStyle.codeInset)
         case .quote: CGRect(x: 0, y: lines.minY, width: MarkdownStyle.quoteBar, height: lines.height)
         case .rule: CGRect(x: 0, y: lines.midY.rounded(), width: layoutFragmentFrame.width, height: 1)
+        case .tableHead, .tableRow, .tableEnd:
+            CGRect(x: 0, y: lines.minY - MarkdownStyle.Table.cellPadding, width: tableWidth, height: lines.height + 2 * MarkdownStyle.Table.cellPadding)
         case nil: .null
         }
     }
@@ -237,6 +237,22 @@ private final class BlockFragment: NSTextLayoutFragment {
             case .rule:
                 context.setFillColor(NSColor(Ink.line).cgColor)
                 context.fill(shape)
+            case .tableHead, .tableRow, .tableEnd:
+                // One ground for the table: rows meet edge to edge, the first rounds its top, the last its foot.
+                let radius = Radius.row
+                let reach = kind == .tableHead ? CGRect(x: shape.minX, y: shape.minY, width: shape.width, height: shape.height + radius)
+                    : kind == .tableEnd ? CGRect(x: shape.minX, y: shape.minY - radius, width: shape.width, height: shape.height + radius)
+                    : shape
+                context.saveGState()
+                context.clip(to: shape)
+                context.addPath(CGPath(roundedRect: reach, cornerWidth: kind == .tableRow ? 0 : radius, cornerHeight: kind == .tableRow ? 0 : radius, transform: nil))
+                context.setFillColor(NSColor(Ink.fill).cgColor)
+                context.fillPath()
+                context.restoreGState()
+                if kind != .tableHead {
+                    context.setFillColor(NSColor(Ink.line).cgColor)
+                    context.fill(CGRect(x: shape.minX + MarkdownStyle.Table.inset, y: shape.minY, width: shape.width - 2 * MarkdownStyle.Table.inset, height: 1))
+                }
             }
             context.restoreGState()
         }
@@ -259,11 +275,11 @@ private enum ReaderDocument {
         return Built(text: out)
     }
 
-    private static let body = NSFont.systemFont(ofSize: MarkdownStyle.documentSize)
+    fileprivate static let body = NSFont.systemFont(ofSize: MarkdownStyle.documentSize)
     private static let mono = NSFont.monospacedSystemFont(ofSize: MarkdownStyle.codeSize, weight: .regular)
     private static let gap: CGFloat = 10
 
-    private static func style(_ change: (NSMutableParagraphStyle) -> Void = { _ in }) -> NSParagraphStyle {
+    fileprivate static func style(_ change: (NSMutableParagraphStyle) -> Void = { _ in }) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = MarkdownStyle.documentLineSpacing
         style.paragraphSpacing = gap
@@ -319,18 +335,12 @@ private enum ReaderDocument {
             return NSAttributedString(string: "\u{00A0}", attributes: [.font: body, .markdownBlock: "rule", .markdownSource: "---",
                                                                     .paragraphStyle: style { $0.paragraphSpacingBefore = 4 }])
         case .table(let head, let rows):
-            let attachment = NSTextAttachment()
-            attachment.image = table(head: head, rows: rows, folder: folder, width: width)
-            attachment.bounds = CGRect(origin: .zero, size: attachment.image?.size ?? .zero)
-            let source = ([head] + [head.map { _ in "---" }] + rows).map { "| " + $0.joined(separator: " | ") + " |" }.joined(separator: "\n")
-            let out = NSMutableAttributedString(attributedString: NSAttributedString(attachment: attachment))
-            out.addAttributes([.markdownSource: source, .paragraphStyle: style()], range: NSRange(location: 0, length: out.length))
-            return out
+            return Self.rows(ReaderTable(head: head, rows: rows, folder: folder), width: width)
         }
     }
 
     /// A paragraph's inline markdown in the document's type: bold, italics, code and links as runs of their own.
-    private static func styled(_ text: String, font: NSFont, color: NSColor, folder: URL?) -> NSMutableAttributedString {
+    fileprivate static func styled(_ text: String, font: NSFont, color: NSColor, folder: URL?) -> NSMutableAttributedString {
         let inline = Markdown.inline(text)
         let out = NSMutableAttributedString()
         for run in inline.runs {
@@ -380,52 +390,108 @@ private enum ReaderDocument {
         attachment.image = image
         let scale = min(1, MarkdownStyle.measure / max(image.size.width, 1))
         attachment.bounds = CGRect(x: 0, y: 0, width: image.size.width * scale, height: image.size.height * scale)
+        attachment.image?.accessibilityDescription = alt
         let out = NSMutableAttributedString(attributedString: NSAttributedString(attachment: attachment))
         out.addAttributes([.markdownSource: "![\(alt)]", .paragraphStyle: style()], range: NSRange(location: 0, length: out.length))
         return out
     }
 }
 
+/// A table's cells, kept with its rows so they can be set again for a new line width.
+final class ReaderTable: NSObject, @unchecked Sendable {
+    let head: [String]
+    let rows: [[String]]
+    let folder: URL?
+    /// The width the rows were last set to, which the rows' ground is drawn at.
+    var drawnWidth: CGFloat = 0
+
+    init(head: [String], rows: [[String]], folder: URL?) {
+        self.head = head
+        self.rows = rows
+        self.folder = folder
+    }
+}
+
 extension ReaderDocument {
-    /// A table as one picture: its cells measured here, off the main thread, and drawn only when it is on screen, in
-    /// the appearance of the moment. It looks as `MarkdownTable` does in a page: the same type, lines and ground.
-    fileprivate static func table(head: [String], rows: [[String]], folder: URL?, width: CGFloat) -> NSImage {
+    /// A table as text: one paragraph a row, its columns set at tab stops, each cell broken into lines that fit its
+    /// column, so VoiceOver reads the cells and Find finds them. A cell's picture sits in it at most 240 points wide.
+    /// It looks as `MarkdownTable` does in a page: the same type, lines and ground. Copied, a row is its markdown row.
+    static func rows(_ table: ReaderTable, width: CGFloat) -> NSAttributedString {
         typealias T = MarkdownStyle.Table
         let headFont = NSFont.systemFont(ofSize: T.headSize, weight: .medium)
-        let cells: [[TableCell]] = [head.map { .text(styled($0, font: headFont, color: NSColor(Ink.tertiary), folder: folder)) }]
-            + rows.map { row in row.map { text in
-                if let image = Markdown.image(text) { return .picture(Markdown.picture(image.source, in: folder, width: TableCell.pictureWidth), alt: image.alt) }
-                return .text(styled(text, font: body, color: NSColor(Ink.label), folder: folder))
-            } }
-        let columns = head.count
+        let cells: [[NSAttributedString]] = [table.head.map { styled($0, font: headFont, color: NSColor(Ink.tertiary), folder: table.folder) }]
+            + table.rows.map { row in row.map { cell($0, folder: table.folder) } }
+        let columns = table.head.count
         let room = max(0, width - 2 * T.inset - CGFloat(columns - 1) * T.columnGap)
-        let natural = (0..<columns).map { column in cells.map { $0[column].width(within: .greatestFiniteMagnitude) }.max() ?? 0 }
+        let natural = (0..<columns).map { column in cells.map { ceil($0[column].size().width) }.max() ?? 0 }
         let widths = fit(natural, into: room)
-        let heights = cells.map { row in (0..<columns).map { row[$0].height(within: widths[$0]) }.max()! + 2 * T.cellPadding }
-        let size = CGSize(width: min(width, widths.reduce(0, +) + CGFloat(columns - 1) * T.columnGap + 2 * T.inset),
-                          height: heights.reduce(0, +) + CGFloat(rows.count))
-        let image = NSImage(size: size, flipped: true) { bounds in
-            NSColor(Ink.fill).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: Radius.row, yRadius: Radius.row).fill()
-            var y: CGFloat = 0
-            for (index, row) in cells.enumerated() {
-                if index > 0 {
-                    NSColor(Ink.line).setFill()
-                    NSRect(x: T.inset, y: y, width: bounds.width - 2 * T.inset, height: 1).fill()
-                    y += 1
-                }
-                var x = T.inset
-                for column in 0..<columns {
-                    row[column].draw(in: CGRect(x: x, y: y + T.cellPadding, width: widths[column], height: heights[index] - 2 * T.cellPadding))
-                    x += widths[column] + T.columnGap
-                }
-                y += heights[index]
-            }
-            return true
+        table.drawnWidth = min(width, widths.reduce(0, +) + CGFloat(columns - 1) * T.columnGap + 2 * T.inset)
+        var stops: [NSTextTab] = []
+        var x = T.inset
+        for column in 0..<columns {
+            if column > 0 { stops.append(NSTextTab(textAlignment: .left, location: x)) }
+            x += widths[column] + T.columnGap
         }
-        image.cacheMode = .never
-        image.accessibilityDescription = "Table: " + head.joined(separator: ", ")
-        return image
+        let out = NSMutableAttributedString()
+        let sources = ([table.head] + table.rows).map { "| " + $0.joined(separator: " | ") + " |" }
+        for (index, row) in cells.enumerated() {
+            let lines = (0..<columns).map { lines(of: row[$0], width: widths[$0]) }
+            let paragraph = NSMutableAttributedString()
+            for line in 0..<(lines.map(\.count).max() ?? 1) {
+                if line > 0 { paragraph.append(NSAttributedString(string: "\u{2028}", attributes: [.font: body])) }
+                for column in 0..<columns {
+                    if column > 0 { paragraph.append(NSAttributedString(string: "\t", attributes: [.font: body])) }
+                    if line < lines[column].count { paragraph.append(lines[column][line]) }
+                }
+            }
+            let kind = index == 0 ? "tableHead" : index == cells.count - 1 ? "tableEnd" : "tableRow"
+            let source = index == 0 ? sources[0] + "\n" + "| " + table.head.map { _ in "---" }.joined(separator: " | ") + " |" : sources[index]
+            paragraph.addAttributes([.paragraphStyle: style {
+                $0.firstLineHeadIndent = T.inset
+                $0.headIndent = T.inset
+                $0.tabStops = stops
+                $0.lineSpacing = 2
+                $0.paragraphSpacingBefore = T.cellPadding
+                $0.paragraphSpacing = T.cellPadding + (kind == "tableEnd" ? 10 : 0)
+            }, .markdownBlock: kind, .markdownTable: table, .markdownSource: source], range: NSRange(location: 0, length: paragraph.length))
+            if index > 0 { out.append(NSAttributedString(string: "\n", attributes: [.font: body, .markdownTable: table])) }
+            out.append(paragraph)
+        }
+        return out
+    }
+
+    private static func cell(_ text: String, folder: URL?) -> NSAttributedString {
+        guard let image = Markdown.image(text) else { return styled(text, font: body, color: NSColor(Ink.label), folder: folder) }
+        guard let picture = Markdown.picture(image.source, in: folder, width: pictureWidth) else {
+            return NSAttributedString(string: image.alt.isEmpty ? "An image that can’t be shown" : image.alt,
+                                      attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor(Ink.tertiary)])
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = picture
+        picture.accessibilityDescription = image.alt
+        let scale = min(1, pictureWidth / max(picture.size.width, 1))
+        attachment.bounds = CGRect(x: 0, y: 0, width: picture.size.width * scale, height: picture.size.height * scale)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    private static let pictureWidth: CGFloat = 240
+
+    /// A cell's text broken into the lines its column holds.
+    private static func lines(of text: NSAttributedString, width: CGFloat) -> [NSAttributedString] {
+        guard text.length > 0 else { return [] }
+        let typesetter = CTTypesetterCreateWithAttributedString(text as CFAttributedString)
+        var out: [NSAttributedString] = []
+        var start = 0
+        while start < text.length {
+            let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, Double(max(width, 1))))
+            let line = NSMutableAttributedString(attributedString: text.attributedSubstring(from: NSRange(location: start, length: count)))
+            while line.length > 0, let last = line.string.unicodeScalars.last, CharacterSet.whitespacesAndNewlines.contains(last) {
+                line.deleteCharacters(in: NSRange(location: line.length - 1, length: 1))
+            }
+            out.append(line)
+            start += count
+        }
+        return out
     }
 
     /// Column widths that fit `room`: columns narrower than an even share keep their width, the rest share what is left
@@ -443,49 +509,6 @@ extension ReaderDocument {
                 return natural.indices.map { fixed.contains($0) ? natural[$0] : max(40, left * natural[$0] / max(wanted, 1)) }
             }
             fixed.formUnion(narrow)
-        }
-    }
-}
-
-/// One table cell in the reader: styled text, or a picture at most 240 points wide.
-private enum TableCell: @unchecked Sendable {
-    case text(NSAttributedString)
-    case picture(NSImage?, alt: String)
-
-    static let pictureWidth: CGFloat = 240
-    private var alt: NSAttributedString {
-        guard case .picture(_, let alt) = self else { return NSAttributedString() }
-        return NSAttributedString(string: alt.isEmpty ? "An image that can’t be shown" : alt,
-                                  attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor(Ink.tertiary)])
-    }
-
-    func width(within room: CGFloat) -> CGFloat {
-        switch self {
-        case .text(let text): ceil(text.boundingRect(with: CGSize(width: room, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).width)
-        case .picture(let image?, _): min(Self.pictureWidth, image.size.width)
-        case .picture(nil, _): ceil(alt.size().width)
-        }
-    }
-
-    func height(within width: CGFloat) -> CGFloat {
-        switch self {
-        case .text(let text): ceil(text.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height)
-        case .picture(let image?, _): image.size.height * min(1, min(width, Self.pictureWidth) / max(image.size.width, 1))
-        case .picture(nil, _): ceil(alt.size().height)
-        }
-    }
-
-    func draw(in rect: CGRect) {
-        switch self {
-        case .text(let text): text.draw(with: rect, options: [.usesLineFragmentOrigin])
-        case .picture(let image?, _):
-            let scale = min(1, min(rect.width, Self.pictureWidth) / max(image.size.width, 1))
-            let frame = CGRect(x: rect.minX, y: rect.minY, width: image.size.width * scale, height: image.size.height * scale)
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(roundedRect: frame, xRadius: Radius.chip + 1, yRadius: Radius.chip + 1).addClip()
-            image.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            NSGraphicsContext.restoreGraphicsState()
-        case .picture(nil, _): alt.draw(in: rect)
         }
     }
 }

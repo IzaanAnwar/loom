@@ -101,7 +101,7 @@ struct RoomConversation: View {
                         .id(thread)
                         .transition(.asymmetric(insertion: .opacity.animation(Motion.swap.delay(0.08)), removal: .opacity.animation(.easeOut(duration: 0.08))))
                 }
-                .frame(width: isNarrow ? nil : 372)
+                .frame(width: isNarrow ? nil : Metrics.panel)
                 .frame(maxWidth: isNarrow ? .infinity : nil)
                 .overlay(alignment: .leading) { if !isNarrow { Rectangle().fill(Ink.line).frame(width: 1) } }
                 .transition(isNarrow ? .pageEnter : .reducible(.move(edge: .trailing).combined(with: .opacity)))
@@ -297,11 +297,9 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                     .transition(settled ? .reducible(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity)) : .identity)
                 }
             }
-            .padding(.horizontal, 24)
             .padding(.top, 14)
             .padding(.bottom, 12)
-            .frame(maxWidth: 768)
-            .frame(maxWidth: .infinity)
+            .pageColumnWidth()
             .motion(Motion.fold, value: lines.last?.id)
         }
         .scrollPosition($position)

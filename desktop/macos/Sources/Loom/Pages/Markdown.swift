@@ -188,6 +188,9 @@ enum MarkdownStyle {
     static let quoteBar: CGFloat = 3
     static let documentSize: CGFloat = 13.5
     static let documentLineSpacing: CGFloat = 4
+    /// The reader's least room either side of its column, and above its first line.
+    static let readerMargin: CGFloat = 32
+    static let readerTop: CGFloat = 26
 
     /// A table: its head's type, the room in and around its cells.
     enum Table {
