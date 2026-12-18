@@ -83,7 +83,7 @@ fn asked(r: &Report, o: &mut String) {
         for a in asks.iter().rev().take(CASES_SHOWN) {
             let before = if a.loaded_before { ", loaded earlier in the session" } else { "" };
             let how = format!("{:?}", a.how).to_lowercase();
-            let _ = writeln!(o, "    {} {} \"{}\" ({how}{before})", day(&a.at), a.project, a.quote);
+            let _ = writeln!(o, "    {} {}: a {}-word prompt ({how}{before})", day(&a.at), a.project, a.words);
         }
     }
     o.push('\n');

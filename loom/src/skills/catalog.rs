@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use super::history::{Use, UseHow, plain_name};
+use super::history::{Use, UseHow};
 use super::installed::Skill;
 
 /// A skill an audit archived and nothing restored since: its id and the folders it was installed in.
@@ -24,11 +24,15 @@ pub struct Catalog<'a> {
     home: PathBuf,
 }
 
+/// The one row every invoked name that is neither installed nor archived through loom counts in: such a name comes
+/// from a log (an agent's argument) and is never printed.
+pub const NOT_INSTALLED: &str = "(not installed)";
+
 /// What an invocation or an ask names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Target {
     Installed(usize),
-    /// Not installed now (archived, renamed, removed, another machine's), by its id or `(withheld)`.
+    /// Not installed now: archived through loom, by its recorded id, or any other name as `NOT_INSTALLED`.
     Gone(String),
 }
 
@@ -52,7 +56,9 @@ impl<'a> Catalog<'a> {
 
     pub fn resolve(&self, u: &Use) -> Option<Target> {
         match u.how {
-            UseHow::Tool => Some(self.by_skill_name(&u.skill).unwrap_or_else(|| Target::Gone(plain_name(&u.skill)))),
+            UseHow::Tool => {
+                Some(self.by_skill_name(&u.skill).unwrap_or_else(|| Target::Gone(NOT_INSTALLED.to_string())))
+            }
             UseHow::Slash => self.by_skill_name(&u.skill),
             UseHow::Path => self.by_file(&u.skill),
         }

@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 pub const SECRET_PROMPT: &str = "use the alpha-review skill, then gh auth login --with-token ghp_abc123XYZ";
 /// A token where a skill's name or a project's folder name should be.
 pub const TOKEN: &str = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+/// An ordinary password, which no masking recognises, in a prompt and as a skill's name.
+pub const PASSWORD: &str = "orchidgarden";
 
 pub struct World {
     pub home: PathBuf,
@@ -93,7 +95,17 @@ impl World {
     }
 
     pub fn project(&self) -> String {
-        self.home.join("work/acme-app").display().to_string()
+        self.project_dir().display().to_string()
+    }
+
+    /// The owner's one configured project.
+    pub fn project_dir(&self) -> PathBuf {
+        self.home.join("work/acme-app")
+    }
+
+    /// A folder outside the home, which a session's log names as its cwd through `..`.
+    pub fn outside(&self) -> PathBuf {
+        self.home.parent().unwrap().join("outside")
     }
 
     fn skills(&self) {
@@ -116,6 +128,8 @@ impl World {
             "Seed the local fixtures database.",
             "x\n",
         );
+        // Skills where no configured folder is: a log naming the folder must not make the audit read them.
+        skill(&self.outside().join(".claude/skills"), "leak", "Never to be read.", "x\n");
         // A second Claude account with its own copy of one skill, and no transcripts.
         std::fs::create_dir_all(self.second_account().join("projects")).unwrap();
         skill(&self.second_account().join("skills"), "quiet-tool", QUIET, "Steps.\n");
@@ -180,6 +194,19 @@ impl World {
                 prompt("2026-11-07T10:00:00Z", &odd, "check the build"),
                 invoke_failed("2026-11-07T10:00:10Z", "quiet-tool"),
                 invoke("2026-11-07T10:00:20Z", TOKEN),
+            ],
+        );
+        // An ask with a password in it, a password as a skill's name, and a cwd that climbs out of the home.
+        let climbing = self.home.join("work/../../outside").display().to_string();
+        lines(
+            &dir.join("sess-i.jsonl"),
+            &[
+                prompt(
+                    "2026-11-07T11:00:00Z",
+                    &climbing,
+                    &format!("use the epsilon-ship skill. The password is {PASSWORD}"),
+                ),
+                invoke("2026-11-07T11:00:10Z", PASSWORD),
             ],
         );
     }

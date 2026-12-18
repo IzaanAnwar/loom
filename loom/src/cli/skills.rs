@@ -54,6 +54,10 @@ pub struct AuditArgs {
     /// Your Codex dir (its sessions and skills). Default: `[skills] codex`; none when unset.
     #[arg(long)]
     pub codex_dir: Option<PathBuf>,
+    /// One of your project folders, whose `.claude/skills` and `.agents/skills` are read; repeatable. Default:
+    /// `[skills] projects`.
+    #[arg(long = "project-dir")]
+    pub project_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -107,6 +111,8 @@ pub fn audit(args: AuditArgs) -> Result<Out> {
         codex_dir: codex_dir(args.codex_dir, cfg.as_ref()),
         home,
         me: cfg.as_ref().map(|c| c.me.id.clone()),
+        projects: project_dirs(&args.project_dirs, cfg.as_ref()),
+        project_names: cfg.as_ref().map(repo_names).unwrap_or_default(),
     };
     let private = cfg.as_ref().map(private_words).unwrap_or_default();
     let inputs = if args.no_loom {
@@ -118,6 +124,7 @@ pub fn audit(args: AuditArgs) -> Result<Out> {
                 cfg.as_ref().ok_or_else(|| Error::usage("no loom config; pass --db or --no-loom"))?.store.db_path()?
             }
         };
+        let path = readonly::real_file(&path)?;
         let was_live = readonly::live(&path);
         let mut db = Db::open_untouched(&path)?;
         let search = SearchDb::open_untouched(&path).ok();
@@ -153,6 +160,20 @@ fn claude_dirs(given: &[PathBuf], cfg: Option<&Config>) -> Vec<PathBuf> {
     out
 }
 
+/// The project folders the owner chose: the flags, else `[skills] projects`.
+fn project_dirs(given: &[PathBuf], cfg: Option<&Config>) -> Vec<PathBuf> {
+    if !given.is_empty() {
+        return given.to_vec();
+    }
+    let chosen = cfg.map(|c| c.skills.projects.as_slice()).unwrap_or_default();
+    chosen.iter().map(|p| expand_home(p)).filter(|d| d.is_dir()).collect()
+}
+
+/// The folder names of the owner's `[gh]` repos, which the report may name a project by.
+fn repo_names(cfg: &Config) -> Vec<String> {
+    cfg.gh.repos.values().map(|full| full.rsplit('/').next().unwrap_or(full).to_string()).collect()
+}
+
 /// The Codex folder the owner chose: the flag, else `[skills] codex`.
 fn codex_dir(given: Option<PathBuf>, cfg: Option<&Config>) -> Option<PathBuf> {
     given.or_else(|| cfg.and_then(|c| c.skills.codex.as_deref()).map(expand_home)).filter(|d| d.is_dir())
@@ -167,9 +188,7 @@ fn private_words(cfg: &Config) -> Vec<String> {
         out.extend(person.logins());
     }
     out.push(cfg.gh.owner.clone());
-    for full in cfg.gh.repos.values() {
-        out.push(full.rsplit('/').next().unwrap_or(full).to_string());
-    }
+    out.extend(repo_names(cfg));
     // loom's own name, and its item ids' placeholders (`CER-123`), say nothing private.
     out.retain(|w| w.len() >= 3 && w != crate::skills::ship::LOOM_PLUGIN);
     out.sort();
@@ -200,7 +219,7 @@ pub fn run(app: &mut App, cmd: SkillsCmd) -> Result<Out> {
     }
 }
 
-/// The skill folders of the owner's chosen accounts, Codex, and the current project.
+/// The skill folders of the owner's chosen accounts, Codex and projects.
 fn roots(app: &App) -> Vec<installed::Root> {
     let home = home();
     let mut roots: Vec<installed::Root> =
@@ -208,9 +227,7 @@ fn roots(app: &App) -> Vec<installed::Root> {
     if let Some(dir) = codex_dir(None, Some(&app.cfg)) {
         roots.extend(installed::codex_roots(&dir, &home));
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.extend(installed::project_roots(&[cwd].into_iter().collect(), &home));
-    }
+    roots.extend(installed::project_roots(&project_dirs(&[], Some(&app.cfg))));
     roots
 }
 

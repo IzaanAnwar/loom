@@ -88,26 +88,15 @@ pub fn add_loom_records(
         matched.insert((session, at));
     }
     let (Some(search), Some(me)) = (search, owner.id.as_deref()) else { return Ok(()) };
-    for doc in search.newest(PROMPT_KIND, usize::MAX)? {
-        let (Some(session), Ok(at)) = (doc.session_id.clone(), doc.at.parse::<Ts>()) else { continue };
-        if prompted.contains(&session) || at < first || since.is_some_and(|s| at < s) {
+    let from = since.map_or(first, |s| s.max(first));
+    for p in search.owner_prompts(me, &owner.accounts, &from.to_string())? {
+        let Ok(at) = p.at.parse::<Ts>() else { continue };
+        if prompted.contains(&p.session_id) || at < from {
             continue;
         }
-        if doc.actor_id.as_deref() != Some(me) || !chosen_account(r, owner, &session)? {
-            continue;
-        }
-        let text = doc_text(search, doc.id)?;
-        loom_session(r, sessions, &session)?.prompts.push(Prompt { at, text });
+        loom_session(r, sessions, &p.session_id)?.prompts.push(Prompt { at, text: p.text });
     }
     Ok(())
-}
-
-const PROMPT_KIND: &str = "prompt";
-
-/// The session ran in one of the accounts the owner chose; one whose account loom never learned is not his to quote.
-fn chosen_account(r: &dyn Reader, owner: &Owner, session: &str) -> Result<bool> {
-    let account = r.session(session)?.and_then(|s| s.account);
-    Ok(account.is_some_and(|a| owner.accounts.contains(&a)))
 }
 
 fn loom_session<'a>(r: &dyn Reader, sessions: &'a mut Sessions, id: &str) -> Result<&'a mut Session> {
@@ -117,19 +106,6 @@ fn loom_session<'a>(r: &dyn Reader, sessions: &'a mut Sessions, id: &str) -> Res
         sessions.insert(id.to_string(), s);
     }
     Ok(sessions.get_mut(id).expect("inserted above"))
-}
-
-/// A doc's text from its chunks, which may overlap: each adds what lies past the text so far.
-fn doc_text(search: &SearchDb, doc: i64) -> Result<String> {
-    let mut out = String::new();
-    for c in search.chunks_of(doc)? {
-        let (Some(text), Some(from)) = (c.text, c.src_from) else { continue };
-        let skip = out.len().saturating_sub(from as usize);
-        if let Some(rest) = text.get(skip..) {
-            out.push_str(rest);
-        }
-    }
-    Ok(out)
 }
 
 /// Observed and owner-recorded mistakes (an agent's own claims left out, as loom's default reads do), without guard

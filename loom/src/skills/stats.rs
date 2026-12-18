@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::catalog::{Catalog, Target};
-use super::history::{Sessions, quote};
+use super::history::{Sessions, words};
 use super::record::MistakeFact;
 use super::turns::{Turn, resolved};
 use crate::clock::Ts;
@@ -178,7 +178,7 @@ pub fn effects(
             at: t.at,
             project: t.project.clone(),
             what: "correction",
-            detail: quote(t.next.as_deref().unwrap_or("")),
+            detail: format!("his next prompt corrected it ({} words)", words(t.next.as_deref().unwrap_or(""))),
         }));
         cases.extend(reverted.iter().map(|t| Case {
             at: t.at,

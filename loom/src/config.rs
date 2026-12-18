@@ -303,6 +303,9 @@ pub struct SkillsConfig {
     /// His Codex folder (`~/.codex`).
     #[serde(default)]
     pub codex: Option<String>,
+    /// His project folders, whose `.claude/skills` and `.agents/skills` are read and whose names the report may use.
+    #[serde(default)]
+    pub projects: Vec<String>,
 }
 
 impl Default for MistakesConfig {

@@ -30,7 +30,7 @@ impl Bin {
     fn new(name: &str) -> Bin {
         let dir = temp_dir(name);
         let mut cfg = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]");
-        cfg.push_str("\n[skills]\nclaude = [\"~/.claude*\"]\ncodex = \"~/.codex\"\n");
+        cfg.push_str("\n[skills]\nclaude = [\"~/.claude*\"]\ncodex = \"~/.codex\"\nprojects = [\"~/work/acme-app\"]\n");
         std::fs::write(dir.join("loom.toml"), cfg).unwrap();
         drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());
         let world = World::new(&dir);
@@ -109,6 +109,23 @@ fn the_audit_changes_no_file_beside_a_live_database() {
     let db = bin.db().display().to_string();
     bin.ok(&["skills", "audit", "--db", &db]);
     assert_eq!(files(&data), before, "the audit wrote into the live database's files");
+    drop(live);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_live_database_is_read_through_its_log() {
+    use loom::store::Store;
+    let bin = Bin::new("skills-cli-link");
+    let mut live = loom::store::Db::open(&bin.db()).unwrap();
+    live.write(|tx| tx.set_meta("audit.live", "x")).unwrap();
+    // A change recorded while the loom holds the database open sits in its log, not yet in the file.
+    bin.ok(&["skills", "record", "quiet-tool", "--change", "keep", "--why", "still wanted"]);
+    let link = bin.dir.join("link.db");
+    std::os::unix::fs::symlink(bin.db(), &link).unwrap();
+    let report = bin.ok(&["skills", "audit", "--db", &link.display().to_string()]);
+    let changes = report["changes"].as_array().map(Vec::len);
+    assert_eq!(changes, Some(1), "the audit read the file as unchanging and missed its log: {}", report["changes"]);
     drop(live);
 }
 

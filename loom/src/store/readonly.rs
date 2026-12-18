@@ -35,16 +35,15 @@ fn sidecar(path: &Path, suffix: &str) -> std::path::PathBuf {
 /// database no loom has open is read as unchanging (`immutable=1`), so SQLite creates no `-wal` or `-shm`; one a live
 /// loom has open is read through its log with the shared-memory index opened read-only (`readonly_shm=1`), so this
 /// reader writes no lock marks into it either. A live database without its index is refused: SQLite would create one.
+/// A link is followed once, first: the sidecars checked and the file opened are the real database's.
 pub fn untouched(path: &Path) -> Result<Connection> {
+    let path = &real_file(path)?;
     let live = live(path);
     if live && !sidecar(path, "-shm").exists() {
         return Err(Error::usage(format!(
             "{} is open in a loom without its shared-memory file; read a copy (`loom db backup <file>`)",
             path.display()
         )));
-    }
-    if !path.is_file() {
-        return Err(Error::usage(format!("{} is no file", path.display())));
     }
     let mode = if live { "mode=ro&readonly_shm=1" } else { "mode=ro&immutable=1" };
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -54,9 +53,19 @@ pub fn untouched(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// `path` as a `file:` URI's path: `/` separators, every byte but letters, digits and `/-._~` percent-encoded.
+/// The database file `path` names, links resolved: what both the sidecar checks and the open use.
+pub fn real_file(path: &Path) -> Result<std::path::PathBuf> {
+    match std::fs::canonicalize(path) {
+        Ok(p) if p.is_file() => Ok(p),
+        _ => Err(Error::usage(format!("{} is no file", path.display()))),
+    }
+}
+
+/// `path` as a `file:` URI's path: `/` separators (on Windows, its backslashes and verbatim prefix too), every byte
+/// but letters, digits and `/-._~` percent-encoded. A Unix name's backslash is a character and stays one.
 fn uri_path(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
+    let s = path.to_string_lossy();
+    let s = if cfg!(windows) { s.trim_start_matches(r"\\?\").replace('\\', "/") } else { s.into_owned() };
     let s = if !s.starts_with('/') && path.is_absolute() { format!("/{s}") } else { s };
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -288,6 +297,12 @@ pub fn backup(path: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_backslash_stays_part_of_the_name() {
+        assert_eq!(uri_path(Path::new("/d/a\\b c.db")), "/d/a%5Cb%20c.db");
+    }
 
     #[test]
     fn a_query_reads_and_never_writes() {

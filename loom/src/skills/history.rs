@@ -1,12 +1,11 @@
 //! A session as the audit sees it, whichever log it came from: the owner's prompts (his words, masked), the skills
-//! invoked and when, the tool calls, and the commands that threw work away.
+//! invoked and when, the tool calls, and the commands that threw work away. A prompt's text is read to find asks and
+//! corrections and never leaves the audit: the report says how many words it had, nothing of what they were.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::clock::Ts;
-use crate::domain::mask::{credential_in, mask_command, withhold_lines};
-use crate::search::text::clip;
 
 /// Where a session's facts were read from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -47,7 +46,10 @@ pub enum UseHow {
 pub struct Session {
     pub id: String,
     pub log: Log,
+    /// The folder it ran in, as the log says: read only to name its project, never as a place to read.
     pub cwd: Option<PathBuf>,
+    /// Its project, when the folder is one of the owner's (`label`).
+    pub label: Option<String>,
     pub prompts: Vec<Prompt>,
     pub uses: Vec<Use>,
     /// When each tool call was made.
@@ -62,6 +64,7 @@ impl Session {
             id: id.to_string(),
             log,
             cwd: None,
+            label: None,
             prompts: Vec::new(),
             uses: Vec::new(),
             calls: Vec::new(),
@@ -69,13 +72,16 @@ impl Session {
         }
     }
 
-    /// The folder name the session ran in, which is how the owner names a project; `(withheld)` when it is no
-    /// plain name.
+    /// The project the session ran in, as the report names it: one of the owner's own project names, else
+    /// `other`. A folder name from a log is never printed as it is.
     pub fn project(&self) -> String {
-        match self.cwd.as_ref().and_then(|c| c.file_name()) {
-            Some(n) => plain_name(&n.to_string_lossy()),
-            None => "(unknown)".into(),
-        }
+        self.label.clone().unwrap_or_else(|| OTHER_PROJECT.to_string())
+    }
+
+    /// Names the session's project when its folder is one of `known` (the owner's configured projects and repos).
+    pub fn label(&mut self, known: &BTreeSet<String>) {
+        let folder = self.cwd.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().to_string());
+        self.label = folder.filter(|f| known.contains(f));
     }
 
     pub fn sort(&mut self) {
@@ -95,56 +101,31 @@ pub fn reverts_work(command: &str) -> bool {
     ["git revert", "git reset --hard", "git checkout -- ", "git restore "].iter().any(|p| c.contains(p))
 }
 
-/// What the report prints for a name it read from a log that is not a plain name.
-pub const WITHHELD: &str = "(withheld)";
-const NAME_CHARS: usize = 80;
-/// Longer runs without a separator are ids or keys, not words.
-const WORD_CHARS: usize = 32;
+/// What the report calls a project that is none of the owner's configured ones.
+pub const OTHER_PROJECT: &str = "other";
 
-/// A name read from a log (a project's folder, a skill an agent invoked) as the report may print it: itself when it
-/// is a short plain name (letters, digits, ` -_.:`) that looks like no credential, else `(withheld)`.
-pub fn plain_name(name: &str) -> String {
-    let plain = !name.is_empty()
-        && name.chars().count() <= NAME_CHARS
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || " -_.:".contains(c))
-        && name.split(|c: char| " -_.:".contains(c)).all(|w| w.len() <= WORD_CHARS)
-        && credential_in(name).is_none();
-    if plain { name.to_string() } else { WITHHELD.to_string() }
-}
-
-/// How long a quoted prompt may be in the report.
-pub const QUOTE_CHARS: usize = 140;
-
-/// A prompt as the report may print it: its first line, secrets masked, cut short.
-pub fn quote(text: &str) -> String {
-    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    let safe = withhold_lines(&mask_command(first));
-    let cut = clip(&safe, QUOTE_CHARS * 4);
-    let mut out: String = cut.chars().take(QUOTE_CHARS).collect();
-    if safe.chars().count() > QUOTE_CHARS || text.lines().filter(|l| !l.trim().is_empty()).count() > 1 {
-        out.push('…');
-    }
-    out
+/// How many words a prompt had: all the report says of it.
+pub fn words(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{WITHHELD, plain_name, quote, reverts_work};
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    use super::{Log, Session, reverts_work};
 
     #[test]
-    fn only_plain_names_are_printed() {
-        assert_eq!(plain_name("acme-app"), "acme-app");
-        assert_eq!(plain_name("acme:beta-polish"), "acme:beta-polish");
-        for bad in ["ghp_0123456789abcdefghijABCDEFGHIJ012345", "a/b", "x\nRestore", "", &"word-".repeat(20)] {
-            assert_eq!(plain_name(bad), WITHHELD, "{bad}");
-        }
-    }
-
-    #[test]
-    fn quotes_one_line_masked_and_short() {
-        assert_eq!(quote("use the x skill\nmore"), "use the x skill…");
-        assert!(quote(&"a".repeat(300)).chars().count() <= super::QUOTE_CHARS + 1);
-        assert!(!quote("export GITHUB_TOKEN=ghp_0123456789abcdefghijABCDEFGHIJ012345").contains("ghp_0123"));
+    fn a_project_is_named_only_when_it_is_one_of_the_owners() {
+        let known = BTreeSet::from(["acme-app".to_string()]);
+        let mut s = Session::new("s", Log::Claude);
+        s.cwd = Some(PathBuf::from("/h/work/acme-app"));
+        s.label(&known);
+        assert_eq!(s.project(), "acme-app");
+        s.cwd = Some(PathBuf::from("/h/work/orchidgarden"));
+        s.label(&known);
+        assert_eq!(s.project(), "other", "a folder name from a log is not printed");
     }
 
     #[test]

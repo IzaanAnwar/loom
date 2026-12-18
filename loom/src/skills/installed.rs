@@ -114,18 +114,11 @@ pub fn codex_roots(codex_dir: &Path, home: &Path) -> Vec<Root> {
     ]
 }
 
-/// A project's skill folders, in the dir a session ran in and each parent up to (not including) `home`.
-pub fn project_roots(cwds: &BTreeSet<PathBuf>, home: &Path) -> Vec<Root> {
-    let mut dirs = BTreeSet::new();
-    for cwd in cwds {
-        let mut at = Some(cwd.as_path());
-        while let Some(d) = at.filter(|d| d.starts_with(home) && *d != home) {
-            dirs.insert(d.to_path_buf());
-            at = d.parent();
-        }
-    }
+/// The skill folders of the owner's configured projects: each one's `.claude/skills` and `.agents/skills`. A folder
+/// a session's log names is never read: a log says where an agent was, not where the owner keeps skills.
+pub fn project_roots(projects: &[PathBuf]) -> Vec<Root> {
     let root = |dir: PathBuf| Root { dir, origin: Origin::Project, plugin: None, plugin_author: None };
-    dirs.into_iter().flat_map(|d| [root(d.join(".claude/skills")), root(d.join(".agents/skills"))]).collect()
+    projects.iter().flat_map(|d| [root(d.join(".claude/skills")), root(d.join(".agents/skills"))]).collect()
 }
 
 /// Every skill under `roots`, once per id: the first root's copy is the skill, and every other place the same id is

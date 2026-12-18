@@ -60,7 +60,7 @@ pub struct Report {
     /// Every time the owner asked for a skill that did not come in within the ask window.
     pub asked_not_used: Vec<Ask>,
     pub overlaps: Vec<overlap::Overlap>,
-    /// Invoked by name but not installed now.
+    /// Invoked but not installed now: each skill archived through loom, and one row counting every other name.
     pub gone: Vec<GoneRow>,
     pub ship: Vec<ship::Candidate>,
     pub changes: Vec<changes::ChangeEffect>,
@@ -190,7 +190,7 @@ fn archived(changes: &[Change]) -> Vec<ArchivedSkill> {
     let mut ordered: Vec<&Change> = changes.iter().collect();
     ordered.sort_by_key(|c| c.at);
     for c in ordered {
-        let id = history::plain_name(&c.skill);
+        let id = c.skill.clone();
         match c.change.as_str() {
             "archive" => {
                 let folders = c.files.iter().step_by(2).map(PathBuf::from).collect();

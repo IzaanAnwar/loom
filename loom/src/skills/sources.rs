@@ -19,6 +19,10 @@ pub struct Places {
     pub home: PathBuf,
     /// His id, which loom's search index labels his prompts with.
     pub me: Option<String>,
+    /// His projects, whose skill folders are read.
+    pub projects: Vec<PathBuf>,
+    /// The names the report may give a session's project: his projects' and repos' folder names.
+    pub project_names: Vec<String>,
 }
 
 /// What loom recorded, for `gather`: its store, and the search index of the owner's prompts.
@@ -45,13 +49,17 @@ pub fn gather(places: &Places, loom: Option<Loom>, since: Option<Ts>, private_wo
         }
         None => (Vec::new(), Vec::new()),
     };
-    sessions.values_mut().for_each(|s| s.sort());
-    let cwds: BTreeSet<PathBuf> = sessions.values().filter_map(|s| s.cwd.clone()).collect();
+    let mut known: BTreeSet<String> = places.project_names.iter().cloned().collect();
+    known.extend(places.projects.iter().filter_map(|d| d.file_name()).map(|n| n.to_string_lossy().to_string()));
+    for s in sessions.values_mut() {
+        s.sort();
+        s.label(&known);
+    }
     let mut roots: Vec<Root> = places.claude_dirs.iter().flat_map(|d| installed::claude_roots(d)).collect();
     if let Some(dir) = &places.codex_dir {
         roots.extend(installed::codex_roots(dir, &places.home));
     }
-    roots.extend(installed::project_roots(&cwds, &places.home));
+    roots.extend(installed::project_roots(&places.projects));
     Ok(Inputs {
         skills: installed::discover(&roots),
         sessions,

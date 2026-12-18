@@ -14,7 +14,7 @@ use loom::skills::{Report, Row, audit, record};
 use loom::store::search::SearchDb;
 use serde_json::json;
 
-use common::skill_world::{TOKEN, World};
+use common::skill_world::{PASSWORD, TOKEN, World};
 use common::{Env, human, session};
 
 fn mistake(env: &mut Env, at: &str, sid: &str, loaded: &[&str]) {
@@ -69,6 +69,8 @@ fn report(name: &str) -> Report {
         codex_dir: Some(world.codex_dir()),
         home: world.home.clone(),
         me: Some(me.clone()),
+        projects: vec![world.project_dir()],
+        project_names: Vec::new(),
     };
     // Before the first recorded invocation an ask can't be judged from loom's record; after it, it can. Only the
     // owner's prompts from an account he chose are read.
@@ -119,11 +121,11 @@ fn a_skill_asked_for_and_not_used_is_a_case_with_its_date_and_project() {
     assert!(alpha.flags.contains(&"asked_not_used"));
     let from_loom =
         r.asked_not_used.iter().find(|a| a.skill == "alpha-review" && a.at.to_string().as_str() > "2026-11-08");
-    assert_eq!(from_loom.map(|a| a.quote.as_str()), Some("now use the alpha-review skill please"));
+    assert_eq!(from_loom.map(|a| a.words), Some(6), "how long his prompt was, not what it said");
     let case = r.asked_not_used.iter().find(|a| a.skill == "alpha-review" && a.project == "acme-app").unwrap();
     assert_eq!(case.at.to_string()[..10], *"2026-11-02");
     assert_eq!(case.project, "acme-app");
-    assert!(case.quote.starts_with("use the alpha-review skill"), "{}", case.quote);
+    assert!(case.words > 0);
     let gamma = row(&r, "gamma-motion");
     assert_eq!((gamma.asked, gamma.asked_not_used), (1, 0));
 }
@@ -142,7 +144,7 @@ fn a_skill_followed_by_corrections_and_mistakes_looks_harmful_with_its_cases() {
         what.contains(&"correction") && what.contains(&"mistake") && what.contains(&"work thrown away"),
         "{what:?}"
     );
-    assert!(beta.effects.cases.iter().any(|c| c.detail.starts_with("no, that's wrong")));
+    assert!(beta.effects.cases.iter().any(|c| c.detail == "his next prompt corrected it (7 words)"));
     assert!(!row(&r, "epsilon-ship").effects.looks_harmful);
 }
 
@@ -220,12 +222,20 @@ fn the_report_holds_no_secret_and_no_home_path() {
     assert!(!text.contains("ghp_abc123XYZ"), "a token from a prompt reached the report");
     assert!(!text.contains(TOKEN), "a token named as a skill or a project folder reached the report");
     assert!(!loom::skills::text::render(&r).contains(TOKEN));
-    assert!(
-        r.gone.iter().any(|g| g.skill == "(withheld)"),
-        "{:?}",
-        r.gone.iter().map(|g| &g.skill).collect::<Vec<_>>()
-    );
     let home = json!(std::env::temp_dir().display().to_string()).to_string();
     assert!(!text.contains(home.trim_matches('"')), "a full home path reached the report");
     assert!(!loom::skills::text::render(&r).contains("ghp_abc123XYZ"));
+    let gone: Vec<&str> = r.gone.iter().map(|g| g.skill.as_str()).collect();
+    assert!(gone.contains(&"(not installed)"), "{gone:?}");
+    for word in [PASSWORD, "orchid", "outside"] {
+        assert!(!text.contains(word), "{word} reached the JSON");
+        assert!(!loom::skills::text::render(&r).contains(word), "{word} reached the text");
+    }
+}
+
+#[test]
+fn skills_are_read_only_from_configured_folders_never_from_a_logged_cwd() {
+    let r = report("skills-roots");
+    assert!(r.skills.iter().all(|s| s.id != "leak"), "a session's cwd became a place to read skills");
+    assert!(r.skills.iter().any(|s| s.id == "zeta-local"), "the configured project's skills are read");
 }

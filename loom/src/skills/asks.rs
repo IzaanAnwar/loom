@@ -26,8 +26,6 @@ const NEGATIONS: &[&str] = &["don't", "dont", "not", "never", "without", "skip",
 #[derive(Debug, PartialEq, Eq)]
 pub struct Asked {
     pub how: AskHow,
-    /// The byte offset in the prompt where it names the skill.
-    pub at: usize,
     /// The plugin he named (`/plugin:name`), which only that plugin's skill answers.
     pub plugin: Option<String>,
 }
@@ -56,7 +54,7 @@ pub fn asked(prompt: &str, name: &str) -> Option<Asked> {
                 _ => continue,
             };
             if !negated(before) {
-                return Some(Asked { how, at, plugin: plugin.map(str::to_string) });
+                return Some(Asked { how, plugin: plugin.map(str::to_string) });
             }
         }
     }
@@ -95,16 +93,9 @@ fn negated(before: &str) -> bool {
     words.any(|w| NEGATIONS.contains(&w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')))
 }
 
-/// The line of `prompt` that holds byte `at`.
-pub fn line_at(prompt: &str, at: usize) -> &str {
-    let start = prompt[..at].rfind('\n').map_or(0, |i| i + 1);
-    let end = prompt[at..].find('\n').map_or(prompt.len(), |i| at + i);
-    &prompt[start..end]
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{AskHow, asked, line_at};
+    use super::{AskHow, asked};
 
     fn how(prompt: &str, name: &str) -> Option<AskHow> {
         asked(prompt, name).map(|a| a.how)
@@ -132,12 +123,5 @@ mod tests {
         let plugin = |p: &str| asked(p, "alpha-review").and_then(|a| a.plugin);
         assert_eq!(plugin("load /Acme:alpha-review now"), Some("acme".to_string()));
         assert_eq!(plugin("load /alpha-review now"), None);
-    }
-
-    #[test]
-    fn points_at_the_line_that_asks() {
-        let p = "Ünïcode first line\nthen use the alpha-review skill\nlast";
-        let a = asked(p, "alpha-review").unwrap();
-        assert_eq!(line_at(p, a.at), "then use the alpha-review skill");
     }
 }

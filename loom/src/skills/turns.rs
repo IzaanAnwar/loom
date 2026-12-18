@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::asks::{AskHow, asked, line_at};
+use super::asks::{AskHow, asked};
 use super::catalog::{Catalog, Target};
-use super::history::{Log, Session, Sessions, quote};
+use super::history::{Log, Session, Sessions, words};
 use crate::clock::Ts;
 use crate::domain::ops::correction::correction;
 
@@ -138,8 +138,8 @@ pub struct Ask {
     pub project: String,
     pub log: Log,
     pub how: AskHow,
-    /// The line of his prompt that asks, masked and cut short.
-    pub quote: String,
+    /// How many words his prompt had; what they were stays out of the report.
+    pub words: usize,
     pub used: bool,
     /// It had come into the session earlier, so it may still have been in context.
     pub loaded_before: bool,
@@ -165,7 +165,7 @@ pub fn asks(cat: &Catalog, sessions: &Sessions) -> Vec<Ask> {
                     project: s.project(),
                     log: s.log,
                     how: a.how,
-                    quote: quote(line_at(&p.text, a.at)),
+                    words: words(&p.text),
                     used: uses.iter().any(|(t, x)| answers(x) && *t >= from && end.is_none_or(|e| *t < e)),
                     loaded_before: uses.iter().any(|(t, x)| answers(x) && *t < from),
                 });

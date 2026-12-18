@@ -189,6 +189,14 @@ fn texts<'a>(v: impl IntoIterator<Item = &'a String>) -> Vec<SqlValue> {
     v.into_iter().map(|s| SqlValue::Text(s.clone())).collect()
 }
 
+/// One of the owner's indexed prompts (`SearchDb::owner_prompts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerPrompt {
+    pub session_id: String,
+    pub at: String,
+    pub text: String,
+}
+
 const DOC_COLS: &str = "id, key, kind, target, title, work_id, session_id, repo, actor_id, at";
 
 fn doc_row(r: &rusqlite::Row) -> rusqlite::Result<DocRow> {
@@ -496,6 +504,45 @@ impl SearchDb {
         )?;
         let rows = st.query_map([doc_id], chunk_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The owner's prompts indexed at or after `from` (RFC 3339) in sessions run under one of `accounts`: each
+    /// prompt's session, time and stored (masked) text. One statement reads the documents, their chunks and their
+    /// sessions, so the owner, account and date checks hold for exactly the text it returns.
+    pub fn owner_prompts(&self, actor: &str, accounts: &[String], from: &str) -> Result<Vec<OwnerPrompt>> {
+        let mut st = self.conn.prepare(
+            "SELECT d.id, d.session_id, d.at, c.src_from, c.text FROM search_doc d \
+             JOIN session s ON s.id = d.session_id \
+             JOIN search_chunk c ON c.doc_id = d.id \
+             WHERE d.kind = 'prompt' AND d.actor_id = ?1 AND d.at >= ?2 \
+               AND s.account IN (SELECT value FROM json_each(?3)) \
+             ORDER BY d.id, c.n",
+        )?;
+        let accounts = serde_json::to_string(accounts).unwrap_or_else(|_| "[]".into());
+        let rows = st.query_map(params![actor, from, accounts], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        let mut out: Vec<OwnerPrompt> = Vec::new();
+        let mut last = None;
+        for row in rows {
+            let (doc, session_id, at, from, text) = row?;
+            if last != Some(doc) {
+                out.push(OwnerPrompt { session_id, at, text: String::new() });
+                last = Some(doc);
+            }
+            let (Some(text), Some(from), Some(p)) = (text, from, out.last_mut()) else { continue };
+            // Chunks may overlap: each adds what lies past the text so far.
+            if let Some(rest) = text.get(p.text.len().saturating_sub(from as usize)..) {
+                p.text.push_str(rest);
+            }
+        }
+        Ok(out)
     }
 
     pub fn refs(&self, doc_ids: &[i64]) -> Result<HashMap<i64, Vec<String>>> {
