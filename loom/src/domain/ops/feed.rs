@@ -29,6 +29,8 @@ pub struct FeedFilter {
     pub kind: Option<String>,
     /// The `next` of the previous page.
     pub before: Option<String>,
+    /// Only lines at or after this, so a read stops there instead of filtering a page after it.
+    pub since: Option<Ts>,
     /// Only lines changed by an event after this seq (a live client's refresh).
     pub changed_after: Option<i64>,
     pub limit: Option<usize>,
@@ -77,6 +79,9 @@ fn filters(r: &dyn Reader, ctx: &Ctx) -> Result<Filters> {
 pub struct FeedLine {
     pub id: String,
     pub at: Ts,
+    /// The event that made the line.
+    pub seq: i64,
+    /// The newest event that changed it: for a stage line, the change that moved the item to where the line ends.
     pub upd_seq: i64,
     pub kind: String,
     pub verb: String,
@@ -144,6 +149,7 @@ pub fn query(ctx: &Ctx, f: &FeedFilter) -> Result<FeedQuery> {
         .collect::<Result<_>>()?;
     Ok(FeedQuery {
         before: f.before.as_deref().map(parse_cursor).transpose()?,
+        since: f.since,
         changed_after: f.changed_after,
         kinds,
         work_id: f.work.clone().filter(|s| !s.is_empty()),
@@ -428,6 +434,7 @@ impl Names<'_, '_> {
         Ok(FeedLine {
             id: row.id.clone(),
             at: row.at,
+            seq: row.seq,
             upd_seq: row.upd_seq,
             kind: row.kind.clone(),
             verb: row.verb.clone(),

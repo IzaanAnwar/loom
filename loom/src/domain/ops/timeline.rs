@@ -2,6 +2,8 @@
 //! with the fact that moved it, and every edit a person or an agent made. Local and shared items read the same words,
 //! so every app shows the same Activity.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,7 +14,7 @@ use crate::contract::HistoryEntry;
 use crate::domain::event::ty;
 use crate::domain::model::{Event, Stage};
 use crate::error::Result;
-use crate::store::{EventQuery, Reader};
+use crate::store::Reader;
 
 /// An item's timeline reads this many of its newest feed lines.
 const LINES: usize = 200;
@@ -37,7 +39,8 @@ pub enum Kind {
     Message,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// The mark beside a line of Activity or of what moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tone {
     Ok,
@@ -93,6 +96,7 @@ pub fn history(events: &[Event]) -> Vec<HistoryEntry> {
 }
 
 /// A local item's Activity, newest first: its feed lines, each stage change saying which fact moved it, and its edits.
+/// `events` are the item's own, oldest first, as the store reads them.
 pub fn of_work(
     r: &dyn Reader,
     ctx: &Ctx,
@@ -200,19 +204,21 @@ fn by(actor: &str, me: &str) -> String {
     }
 }
 
+/// A stage line with the fact that moved it. The line's first change says where the item came from; its last
+/// change, where it went and why.
 fn stage_entry(r: &dyn Reader, line: &FeedLine, events: &[Event]) -> Result<Entry> {
-    let stage = |key: &str| line_data(events, line.at).and_then(|d| d.get(key).and_then(Value::as_str).map(stage_name));
-    let to = stage("to").unwrap_or_else(|| stage_name(&line.verb));
-    let title = match stage("from") {
+    let first = event_at(r, events, line.seq)?.filter(|e| e.kind == ty::WORK_STAGE_CHANGED);
+    let last = event_at(r, events, line.upd_seq)?.filter(|e| e.kind == ty::WORK_STAGE_CHANGED);
+    let from = first.as_ref().and_then(|e| e.data.get("from")).and_then(Value::as_str).map(stage_name);
+    let to = stage_name(&line.verb);
+    let title = match from {
         Some(from) => format!("Stage: {from} → {to}"),
         None => format!("Stage: {to}"),
     };
-    let cause = line_data(events, line.at)
-        .and_then(|d| d.get("cause_seq").and_then(Value::as_i64))
-        .map(|seq| r.events(&EventQuery { after_seq: Some(seq - 1), limit: Some(1), ..Default::default() }))
-        .transpose()?
-        .and_then(|found| found.into_iter().next())
-        .map(|event| cause_words(&event.kind));
+    let cause = match last.as_ref().and_then(|e| e.data.get("cause_seq")).and_then(Value::as_i64) {
+        Some(seq) => event_at(r, events, seq)?.map(|cause| cause_words(&cause.kind)),
+        None => None,
+    };
     let detail = match cause {
         Some(cause) => format!("Because {cause}, by {}", line.who),
         None => format!("By {}", line.who),
@@ -220,9 +226,12 @@ fn stage_entry(r: &dyn Reader, line: &FeedLine, events: &[Event]) -> Result<Entr
     Ok(Entry { at: line.at, kind: Kind::Stage, tone: Tone::Stage, title, detail: Some(detail) })
 }
 
-/// The data of the stage change recorded at `at`.
-fn line_data(events: &[Event], at: Ts) -> Option<&Value> {
-    events.iter().rev().find(|e| e.kind == ty::WORK_STAGE_CHANGED && e.ts == at).map(|e| &e.data)
+/// The event `seq` names: from the item's own events (oldest first) when it is among them, else read from the store.
+fn event_at<'e>(r: &dyn Reader, events: &'e [Event], seq: i64) -> Result<Option<Cow<'e, Event>>> {
+    if let Ok(at) = events.binary_search_by_key(&seq, |event| event.seq) {
+        return Ok(Some(Cow::Borrowed(&events[at])));
+    }
+    Ok(r.event(seq)?.filter(|event| event.seq == seq).map(Cow::Owned))
 }
 
 fn fact_tone(line: &FeedLine) -> Tone {
@@ -311,6 +320,83 @@ mod tests {
 
     fn change(field: &str, old: Value, new: Value, actor: &str) -> HistoryEntry {
         HistoryEntry { field: field.into(), old, new, actor: actor.into(), at: "2026-12-16T12:00:00Z".parse().unwrap() }
+    }
+
+    fn event(seq: i64, kind: &str, data: Value) -> Event {
+        Event {
+            seq,
+            id: format!("E{seq}"),
+            ts: Ts::from_unix_ms(1_800_000_000_000 + seq * 60_000),
+            kind: kind.into(),
+            actor_id: "sam".into(),
+            session_id: None,
+            run_id: None,
+            work_id: Some("A-1".into()),
+            decision_id: None,
+            subject: None,
+            outcome: None,
+            data,
+            source: crate::domain::model::Source::Cli,
+            notify: false,
+            to_session: None,
+            delivered_at: None,
+            dedupe: None,
+        }
+    }
+
+    /// An edit's old value is the one it recorded, else what the item had: its value at creation or its last edit,
+    /// else none. A plan change that changes nothing is no change. Newest first.
+    #[test]
+    fn history_reads_each_change_against_what_came_before() {
+        let created = || event(1, ty::WORK_CREATED, json!({"title": "Export", "areas": ["api"]}));
+        let cases = [
+            (
+                "a created field is the baseline",
+                vec![created(), event(2, ty::WORK_EDITED, json!({"fields": ["title"], "title": "Export CSV"}))],
+                vec![("title", json!("Export"), json!("Export CSV"))],
+            ),
+            (
+                "a recorded old value wins",
+                vec![
+                    created(),
+                    event(
+                        2,
+                        ty::WORK_EDITED,
+                        json!({"fields": ["title"], "changes": {"title": {"old": "Exports", "new": "Export CSV"}}}),
+                    ),
+                ],
+                vec![("title", json!("Exports"), json!("Export CSV"))],
+            ),
+            (
+                "the last edit is the next one's baseline",
+                vec![
+                    created(),
+                    event(2, ty::WORK_EDITED, json!({"fields": ["title"], "changes": {"title": {"new": "B"}}})),
+                    event(3, ty::WORK_EDITED, json!({"fields": ["title"], "title": "C"})),
+                ],
+                vec![("title", json!("B"), json!("C")), ("title", json!("Export"), json!("B"))],
+            ),
+            (
+                "a field never set before was none",
+                vec![event(2, ty::WORK_EDITED, json!({"fields": ["risk"], "risk": "high"}))],
+                vec![("risk", Value::Null, json!("high"))],
+            ),
+            (
+                "a plan change from a lane to itself is skipped",
+                vec![
+                    event(2, ty::WORK_PLANNED, json!({"from": "now", "to": "now"})),
+                    event(3, ty::WORK_PLANNED, json!({"from": "now", "to": "later"})),
+                ],
+                vec![("plan", json!("now"), json!("later"))],
+            ),
+        ];
+        for (case, events, want) in cases {
+            let got: Vec<(String, Value, Value)> =
+                history(&events).into_iter().map(|change| (change.field, change.old, change.new)).collect();
+            let want: Vec<(String, Value, Value)> =
+                want.into_iter().map(|(field, old, new)| (field.to_owned(), old, new)).collect();
+            assert_eq!(got, want, "{case}");
+        }
     }
 
     /// An edited description is named, never printed in full, and an edit says whether an agent or a person made it.

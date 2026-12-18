@@ -242,6 +242,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
                 session: a.session,
                 kind: a.kind,
                 before: a.before,
+                since: None,
                 changed_after: None,
                 limit: a.limit,
             };

@@ -32,16 +32,6 @@ pub struct FeedArgs {
 }
 
 pub fn feed(app: &mut App, a: FeedArgs) -> Result<Out> {
-    let f = feed::FeedFilter {
-        work: a.work,
-        repo: a.repo,
-        person: a.person,
-        session: a.session,
-        kind: a.kind,
-        before: a.before,
-        changed_after: None,
-        limit: Some(a.limit),
-    };
     let now = app.clock.now();
     let since = a
         .since
@@ -53,14 +43,18 @@ pub fn feed(app: &mut App, a: FeedArgs) -> Result<Out> {
                 .map_err(|_| Error::usage(format!("--since {s:?}: a duration (2h) or an RFC 3339 time"))),
         })
         .transpose()?;
-    let mut page = app.read(|r, ctx| feed::page(r, ctx, &f))?;
-    if let Some(t) = since {
-        let before = page.rows.len();
-        page.rows.retain(|l| l.at >= t);
-        if page.rows.len() < before {
-            page.next = None;
-        }
-    }
+    let f = feed::FeedFilter {
+        work: a.work,
+        repo: a.repo,
+        person: a.person,
+        session: a.session,
+        kind: a.kind,
+        before: a.before,
+        since,
+        changed_after: None,
+        limit: Some(a.limit),
+    };
+    let page = app.read(|r, ctx| feed::page(r, ctx, &f))?;
     let mut lines: Vec<String> = page
         .rows
         .iter()
