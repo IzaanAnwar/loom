@@ -1,6 +1,7 @@
-//! An agent's command passes a gate only with a fresh owner proof.
-//! The system's dialog shows loom's own words for the act, built from the decision's facts (the gate, its PR and head,
-//! its item and risk), never from text an agent wrote. One proof is one answer, for that decision.
+//! What the owner confirms with his system check, and the proof an agent's command gets from it. The dialog shows
+//! loom's own words for the act, built from loom's facts, never from text an agent wrote: a gate (its PR, head, item
+//! and risk), an owner config change, or a `Confirmation` (a setting, a handover, a look, an early merge) whose
+//! identity the write checks again. One proof is one act.
 
 use serde::{Deserialize, Serialize};
 
@@ -245,19 +246,13 @@ pub fn config_prompt(changes: &[(String, String)]) -> Option<String> {
 }
 
 /// loom's words for one setting as it will be stored (`settings::normalized`): `key = value`, or for who merges what
-/// it does ("Let agents merge ready PRs in app"). None when the value is too long to show whole in one dialog.
+/// it does (`merge::grant_words`). None when the value is too long to show whole in one dialog.
 pub fn setting_prompt(key: &str, value: &str) -> Option<String> {
     if value.chars().count() > CONFIG_VALUE_CHARS || value.contains('\n') {
         return None;
     }
     if key == super::merge::AGENT_REPOS {
-        let names = value.split(',').map(|r| r.trim().split('@').next().unwrap_or_default());
-        let repos: Vec<String> = names.filter(|r| !r.is_empty()).map(shown).collect();
-        return Some(match repos.as_slice() {
-            [] => "Merge every ready PR yourself (agents merge none)".to_string(),
-            [all] if all == "*" => "Let agents merge ready PRs in every repo".to_string(),
-            r => format!("Let agents merge ready PRs in {} (you merge the rest)", r.join(", ")),
-        });
+        return Some(super::merge::grant_words(value));
     }
     Some(format!("change the loom setting {} = {}", shown(key), shown(value)))
 }

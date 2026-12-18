@@ -130,8 +130,12 @@ pub mod ty {
     pub const PR_LINK_DISMISSED: &str = "pr.link_dismissed";
     /// A merge gate closed here, closed on the team hub too (merges ask nobody); local history is unchanged.
     pub const HUB_GATE_CLOSED: &str = "hub.gate_closed";
-    /// The owner handed one PR to its agent to merge once ready (subject the PR url; data `context`, `relayed`).
+    /// The owner handed one PR to its agent to merge once ready (subject the PR url; data `context`, `session`,
+    /// `pr_id`, `proof`).
     pub const PR_HANDED_OVER: &str = "pr.handed_over";
+    /// A merge before CI finishes, allowed at one head over the checks it names (subject the PR url; data `pr_id`,
+    /// `head`, `session`, `checks`, `proof`): the owner's own, or an agent's with his confirmation.
+    pub const PR_EARLY_MERGE: &str = "pr.early_merge";
     /// The finished checks on a PR head (v11): one per head and result, so a PR keeps its CI history.
     pub const PR_CI: &str = "pr.ci";
     /// A commit GitHub has on a PR head (v11), whoever pushed it.

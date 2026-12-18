@@ -540,7 +540,7 @@ pub fn list(r: &dyn Reader, q: &WorkQuery) -> Result<Vec<WorkCard>> {
             proofs_total: proofs.len() as u32,
             decisions_open: open.len() as u32,
             gates_open: open.iter().filter(|d| d.gate_for.is_some()).count() as u32,
-            gates_waiting: open.iter().filter(|d| d.waits_on_review()).count() as u32,
+            gates_waiting: 0,
             prs,
             conflicts,
             owner: None,
@@ -940,14 +940,13 @@ pub fn board_with(
         .map(Pr::listed)
         .collect();
     let open = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
-    let waiting_on_review = open.iter().filter(|d| d.waits_on_review()).count() as u32;
     Ok(Board {
         seq: r.last_seq()?,
         columns,
         team_prs,
         gh_synced_at: r.prs_synced_at()?,
-        needs_you: open.into_iter().filter(|d| !d.waits_on_review()).collect(),
-        waiting_on_review,
+        needs_you: open,
+        waiting_on_review: 0,
         capacity: capacity::compute(r, ctx)?,
         sync: Some(crate::gh::pipeline::SyncHealth::read(r)?),
     })

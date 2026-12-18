@@ -36,7 +36,7 @@ pub enum CheckKind {
     MigrationUnique,
     /// A passing `deploy_audit` (templates/deploy-audit.md) on the head, or for a release after the last merge.
     DeployAudit,
-    /// The owner's look: passes once the owner looked at this PR (`merge::LOOK`), once per PR.
+    /// The owner's look: passes once the owner looked at this PR (`merge::looked`), once per PR.
     Owner,
 }
 

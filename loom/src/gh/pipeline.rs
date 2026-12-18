@@ -505,6 +505,8 @@ fn followed(r: &dyn Reader, now: Ts) -> Result<Vec<Pr>> {
 pub struct Fetched {
     pub at: Ts,
     pub prs: std::result::Result<super::node::Response, String>,
+    /// The old paths of the renames in `prs`, read before the write (`sync::prefetch`).
+    pub renames: super::renames::Renames,
     pub lineage: Option<std::result::Result<lineage::Response, String>>,
     pub tags: Vec<(String, String, std::result::Result<Vec<String>, String>)>,
     pub threads: Vec<(thread::RepoAsk, std::result::Result<thread::Response, String>)>,
@@ -517,9 +519,10 @@ pub struct Fetched {
 pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     let t = plan.gh_timeout;
     let prs = client::run(&plan.prs_query, t).map_err(|e| e.message);
-    if let Ok(resp) = &prs {
-        sync::prefetch(&plan.clones, plan.self_login.as_deref(), resp, at);
-    }
+    let renames = match &prs {
+        Ok(resp) => sync::prefetch(&plan.clones, plan.self_login.as_deref(), resp, at),
+        Err(_) => Default::default(),
+    };
     let lineage = plan.lineage_query.as_deref().map(|q| lineage::run(q, t).map_err(|e| e.message));
     let tags = plan
         .tags
@@ -536,7 +539,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         Some(Ok(resp)) => (contained(plan, resp, at), prod_releases(plan, resp, at, &more)),
         _ => (Vec::new(), Vec::new()),
     };
-    Fetched { at, prs, lineage, tags, threads, contained, releases }
+    Fetched { at, prs, renames, lineage, tags, threads, contained, releases }
 }
 
 /// Pages read past the first for one prod tag ask, at most.
@@ -716,7 +719,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     ops::people::reconcile(tx, caller.cfg)?;
     match &f.prs {
         Ok(resp) => {
-            let report = sync::apply(tx, caller, resp, f.at, None)?;
+            let report = sync::apply(tx, caller, resp, &f.renames, f.at, None)?;
             health.warnings.extend(report.errors.iter().map(|e| format!("GitHub: {e}")));
             out.prs = Some(report);
         }

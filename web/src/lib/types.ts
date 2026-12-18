@@ -671,7 +671,8 @@ export interface Decision {
   answered_at: string | null;
   closed_at: string | null;
   /** Gates the sync opened: they reach the owner once ready (green checks and a review on the PR's head). */
-  stage?: 'awaiting_review' | 'ready';
+  /** Replayed history of a merge gate from before merges stopped asking; nothing reads it. */
+  stage?: string;
   reviewed_head?: string;
   /** Where the standing answer came from. */
   answer_from?: AnswerFrom;
@@ -1235,7 +1236,7 @@ export interface Brief {
   outcome: string;
   proofs: { n: number; text: string; met: boolean }[];
   blockers: string[];
-  decisions: { id: string; what: string; gate: GateFor | null; waits_on_review?: boolean }[];
+  decisions: { id: string; what: string; gate: GateFor | null }[];
   prs: { url: string; state: PrState; ci: CiState; review: PrReview }[];
   recent: string[];
   next: string;
@@ -2343,13 +2344,13 @@ export interface Rule {
   retired_why?: string;
 }
 
-/** v3 runtime settings with where each value came from. */
 /** What the owner confirms: the words he is shown, and the exact repos, PR or session they stand for. */
 export interface Confirmation {
   words: string;
   identity: string;
 }
 
+/** v3 runtime settings with where each value came from. */
 export interface RuntimeSetting {
   key: string;
   kind: 'duration' | 'count' | 'text' | 'flag';

@@ -27,41 +27,27 @@ pub enum GateCmd {
         /// Before a merge: the owner merges a PR on which no checks ran (refused for an agent).
         #[arg(long, requires = "pr")]
         no_ci: bool,
-        /// Before a merge: the owner said "Merge now" before CI finished (refused for an agent); checks still
-        /// running don't hold it, failed ones only unless named with --accept-failed.
+        /// Before a merge: before CI finishes, over the checks the caller's `gate early` at this head names.
         #[arg(long, requires = "pr")]
         early: bool,
-        /// A failed check the owner's early-merge question named (repeatable).
-        #[arg(long, requires = "early")]
-        accept_failed: Vec<String>,
     },
-    /// Ask the owner once per PR head whether to merge before CI finishes ("Merge now" / "Wait for CI").
-    /// Exits 0 on the owner's own "Merge now", 3 when they chose to wait, 5 while it is open. With --merged, records
-    /// the early merge as evidence on the item.
-    SkipCi {
+    /// Allow a merge of the PR at exactly HEAD before CI finishes, over each check not green on it as loom synced it.
+    /// The owner's own is recorded as he runs it; an agent's only once the owner confirms loom's words, naming the
+    /// session, the PR, the head and each check, with his system check. Exits 0 when allowed, 3 when refused.
+    Early {
         #[arg(long)]
         pr: String,
         #[arg(long)]
         head: String,
-        /// A check still running (repeatable).
-        #[arg(long)]
-        pending: Vec<String>,
-        /// A check that already failed (repeatable): only named ones may be merged over.
-        #[arg(long)]
-        failed: Vec<String>,
-        #[arg(long)]
-        merged: bool,
     },
 }
 
 pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
     let (work, pr, before, pin) = match cmd {
-        GateCmd::Check { work, pr, before, head, base, no_ci, early, accept_failed } => {
-            (work, pr, before, ops::merge::Pin { head, base, no_ci, early, accepted_failed: accept_failed })
+        GateCmd::Check { work, pr, before, head, base, no_ci, early } => {
+            (work, pr, before, ops::merge::Pin { head, base, no_ci, early })
         }
-        GateCmd::SkipCi { pr, head, pending, failed, merged } => {
-            return skip_ci(app, &pr, &head, &pending, &failed, merged);
-        }
+        GateCmd::Early { pr, head } => return early(app, &pr, &head),
     };
     let g = app.read(|r, ctx| match (before, pr.as_deref()) {
         (GateFor::Merge, Some(url)) => gate::check_merge(r, ctx, url, &pin),
@@ -105,20 +91,18 @@ pub fn closed_by(g: &GateCheck) -> String {
     t.join("\n")
 }
 
-fn skip_ci(app: &mut App, pr: &str, head: &str, pending: &[String], failed: &[String], merged: bool) -> Result<Out> {
-    if merged {
-        let e = app.write(Source::Cli, |tx, ctx| ops::skip_ci::record_merged(tx, ctx, pr, head))?;
-        let text = match &e {
-            Some(e) => format!("recorded the early merge of {pr} on {}", e.work_id),
-            None => "already recorded".to_string(),
-        };
-        return Out::new(&e, text);
-    }
-    let s = app.write(Source::Cli, |tx, ctx| ops::skip_ci::ask(tx, ctx, pr, head, pending, failed))?;
-    let (text, exit) = match (s.approved, s.wait) {
-        (true, _) => (format!("{}: the owner said {}", s.decision, ops::skip_ci::MERGE_NOW), 0),
-        (false, true) => (format!("{}: the owner chose \"{}\"", s.decision, s.answer.clone().unwrap_or_default()), 3),
-        _ => (format!("{} waits on the owner: {} or {}", s.decision, ops::skip_ci::MERGE_NOW, ops::skip_ci::WAIT), 5),
+/// `gate early`: the caller's early merge, confirmed by the owner with his system check when an agent asks.
+fn early(app: &mut App, pr: &str, head: &str) -> Result<Out> {
+    let url = app.cfg.gh.pr_url(pr)?;
+    let (asked, agent) = app.read(|r, ctx| Ok((ops::merge::early_merge(r, ctx, &url, head)?, !ctx.is_human())))?;
+    let Some(asked) = asked else {
+        return Out::new(&serde_json::json!({"allowed": true}), format!("{url} may already merge early at {head}."));
     };
-    Ok(Out::new(&s, text)?.exit(exit))
+    let proven = match agent {
+        true => Some(ops::proven::Proven::by(asked.confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
+        false => None,
+    };
+    let c = &asked.confirmation;
+    app.write(Source::Cli, |tx, ctx| ops::merge::allow_early(tx, ctx, &url, head, Some(c), proven.as_ref()))?;
+    Out::new(&serde_json::json!({"allowed": true, "words": c.words}), format!("Allowed: {}.", c.words))
 }

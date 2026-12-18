@@ -299,7 +299,7 @@ pub fn plan_report(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<PlanRepor
     let mut asks = Vec::new();
     for c in children.iter().copied().chain([work_id]) {
         let q = DecisionQuery { states: vec![DecisionState::Open], work_id: Some(c.to_string()), ..Default::default() };
-        asks.extend(r.decisions(&q)?.into_iter().filter(|d| !d.waits_on_review()).map(|d| {
+        asks.extend(r.decisions(&q)?.into_iter().map(|d| {
             let first = d.what.lines().find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('|')).unwrap_or("");
             format!("- {}", t(first.trim()))
         }));

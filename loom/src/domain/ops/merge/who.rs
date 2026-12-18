@@ -68,7 +68,7 @@ pub fn synced_repo_ids(r: &dyn Reader) -> Result<RepoIds> {
 }
 
 /// The ids a stored or confirmed grant (`owner/name@id,...`) names.
-pub fn ids_in(grant: &str) -> RepoIds {
+fn ids_in(grant: &str) -> RepoIds {
     let pairs = grant.split(',').filter_map(|x| x.trim().split_once('@'));
     pairs.filter_map(|(name, id)| Some((name.to_ascii_lowercase(), id.parse().ok()?))).collect()
 }
@@ -91,9 +91,12 @@ fn canonical_name(cfg: &Config, name: &str) -> Result<String> {
     cfg.gh.repo_full(&cfg.gh.repos[&key])
 }
 
-/// `value` as loom stores the grant: each repo as `owner/name@id` with GitHub's id from `ids`, or `*`; sorted,
-/// without repeats.
+/// `value` as loom stores the grant: `*` when it names `*` anywhere, else each repo as `owner/name@id` with GitHub's
+/// id from `ids`, sorted, without repeats.
 pub fn canonical_repos(cfg: &Config, value: &str, ids: &RepoIds) -> Result<String> {
+    if value.contains('*') {
+        return Ok("*".to_string());
+    }
     let mut out: Vec<String> = granted_repos(cfg, value)?
         .into_iter()
         .map(|full| match ids.get(&full.to_ascii_lowercase()) {
@@ -103,25 +106,33 @@ pub fn canonical_repos(cfg: &Config, value: &str, ids: &RepoIds) -> Result<Strin
             ))),
         })
         .collect::<Result<_>>()?;
-    if value.split(',').any(|x| x.trim() == "*") {
-        out.push("*".to_string());
-    }
     out.sort();
     out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     Ok(out.join(","))
+}
+
+/// loom's words for the grant `stored` (`canonical_repos`) as the owner confirms it: what it does, naming each repo.
+pub fn grant_words(stored: &str) -> String {
+    let names = stored.split(',').map(|r| r.trim().split('@').next().unwrap_or_default());
+    let repos: Vec<String> = names.filter(|r| !r.is_empty()).map(proven::shown).collect();
+    match repos.as_slice() {
+        [] => "Merge every ready PR yourself (agents merge none)".to_string(),
+        [all] if all == "*" => "Let agents merge ready PRs in every repo".to_string(),
+        r => format!("Let agents merge ready PRs in {} (you merge the rest)", r.join(", ")),
+    }
 }
 
 /// Who presses merge on `pr` by the owner's setting: its agent in a repo he gave agents (the same GitHub repo, by
 /// id), else the owner.
 pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
     let grant = super::super::settings::get(r, cfg, AGENT_REPOS)?;
-    let all = grant.split(',').any(|x| x.trim() == "*");
+    let all = grant.trim() == "*";
     let given = pr.detail.repo_id.is_some_and(|id| ids_in(&grant).get(&pr.repo.to_ascii_lowercase()) == Some(&id));
     Ok(if all || given { Merger::Agent } else { Merger::Owner })
 }
 
 /// GitHub's node id for `pr`, which binds the owner's word to it: another PR that later takes its URL never has it.
-fn node_id(pr: &Pr) -> Result<&str> {
+pub(super) fn node_id(pr: &Pr) -> Result<&str> {
     pr.detail.node_id.as_deref().ok_or_else(|| {
         Error::refused(format!(
             "loom hasn't read GitHub's id for {} yet, so nothing can be bound to it: run `loom sync gh`, then this again",
@@ -181,18 +192,24 @@ pub fn handover(r: &dyn Reader, ctx: &Ctx, url: &str) -> Result<Handover> {
              over from that session (`loom room who`)"
         )));
     };
-    let msg = super::super::msg::Member { session: session.clone(), agent: None };
-    let member = match ctx.is_human() {
-        true => msg,
-        false => super::super::msg::me(r, ctx)?.unwrap_or(msg),
-    };
-    let who = super::super::msg::handle(r, &member)?;
-    let short: String = session.chars().take(8).collect();
+    let who = session_handle(r, ctx, &session)?;
     let confirmation = Confirmation {
-        words: format!("Let {who} (session {short}) merge {full} when its checks pass"),
+        words: format!("Let {who} merge {full} when its checks pass"),
         identity: format!("PR {} to session {session}", node_id(&pr)?),
     };
     Ok(Handover { session, confirmation })
+}
+
+/// How the owner's words name `session`: its room handle (the caller's subagent with it, when it is the caller's) and
+/// the start of its id, as in "Kaze/builder-2 (session 5f0c8a2e)".
+pub(super) fn session_handle(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<String> {
+    let member = super::super::msg::Member { session: session.to_string(), agent: None };
+    let member = match ctx.session_id.as_deref() == Some(session) {
+        true => super::super::msg::me(r, ctx)?.unwrap_or(member),
+        false => member,
+    };
+    let short: String = session.chars().take(8).collect();
+    Ok(format!("{} (session {short})", super::super::msg::handle(r, &member)?))
 }
 
 /// Records the owner's "merge it" for the PR at `url`, as he confirmed it (`handover`): that session merges that PR

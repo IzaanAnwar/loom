@@ -877,10 +877,9 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         descriptions = d
             .options
             .iter()
-            .map(|o| match o.as_str() {
-                "Looks good" => ac::LOOK_GOOD.to_string(),
-                "Not yet" => ac::LOOK_NOT_YET.to_string(),
-                _ => String::new(),
+            .map(|o| {
+                let does = super::merge::LOOK_OPTIONS.iter().find(|(label, _)| label == o);
+                does.map(|(_, does)| does.to_string()).unwrap_or_default()
             })
             .collect();
     }

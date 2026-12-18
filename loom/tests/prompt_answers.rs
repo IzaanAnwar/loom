@@ -6,8 +6,8 @@ mod common;
 use common::*;
 use loom::domain::input::{DecisionAsk, PlanFile};
 use loom::domain::model::*;
+use loom::domain::ops;
 use loom::domain::ops::prompt_answer::{self, Answered};
-use loom::domain::ops::{self, skip_ci};
 
 fn ask(env: &mut Env, what: &str, options: &[&str]) -> String {
     let work = env.work(what);
@@ -138,78 +138,6 @@ fn options_no_words_and_refusals() {
     assert_eq!(decision(&mut env, &done).answer.as_deref(), Some("Hold"), "a standing answer stays");
     let note = prompt_answer::note(&got);
     assert!(note.contains("Which CA") && note.contains("not recorded"), "the note names what each is: {note}");
-}
-
-const PR: &str = "https://github.com/acme/acme-app/pull/77";
-
-fn pr(work: &str, head: &str, ci: CiState) -> Pr {
-    let mut p: Pr = serde_json::from_value(serde_json::json!({
-        "url": PR, "repo": "acme/acme-app", "number": 77, "author_id": null, "branch": "x", "base": "release",
-        "work_id": work, "title": "feat: reminders", "state": "open", "review": "none", "awaiting": "none",
-        "review_rounds": 0, "ci": "none", "checks": [], "head_sha": head, "merge_sha": null, "opened_at": null,
-        "merged_at": null, "synced_at": T0
-    }))
-    .unwrap();
-    p.ci = ci;
-    p
-}
-
-fn skip_env(name: &str) -> (Env, String, String) {
-    let mut env = Env::new(name);
-    env.start_session("s1");
-    let w = env.work("Reminders");
-    env.as_(&human(), |tx, _| tx.upsert_pr(&pr(&w, "abc1234def", CiState::Pending)));
-    let pending = vec!["build".to_string()];
-    let failed = vec!["lint".to_string()];
-    let s = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &failed));
-    (env, w, s.decision)
-}
-
-#[test]
-fn merge_before_ci_needs_the_owners_own_merge_now_for_that_head() {
-    let (mut env, w, id) = skip_env("prompt-skip-ci");
-    let pending = vec!["build".to_string()];
-    let again = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
-    assert_eq!(again.decision, id, "one question per head");
-    let d = decision(&mut env, &id);
-    assert!(d.what.contains("acme-app#77 (feat: reminders)") && d.what.contains("still running: build"), "{}", d.what);
-
-    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Merge now"));
-    let now = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &pending, &[]));
-    assert!(now.approved && now.decision == id);
-    let moved = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "fff9999aaa", &pending, &[]));
-    assert!(!moved.approved && moved.decision != id, "only for that head");
-
-    // The early merge never makes the PR ready: the council's CI check still waits for green CI.
-    let p = pr(&w, "abc1234def", CiState::Pending);
-    let cfg = env.cfg.clone();
-    let work = env.state(&w);
-    let v = env.db_read(|r| ops::council::evaluate(r, &cfg, &p, &work, ops::council::When::Merge));
-    let ci = v.checks.iter().find(|c| c.kind == ops::council::CheckKind::CiOnHead).expect("CI is always checked");
-    assert_eq!(ci.mark, ops::council::Mark::Fail, "{}", ci.why);
-
-    let e = env.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
-    let e = e.expect("recorded");
-    assert!(e.flags.iter().any(|f| f == skip_ci::FLAG) && !e.ok && e.body_md.contains(&id));
-    let twice = env.as_(&session("s1"), |tx, ctx| skip_ci::record_merged(tx, ctx, PR, "abc1234def"));
-    assert!(twice.is_none(), "recorded once");
-}
-
-/// Only the owner answers the question, on the board or in a terminal; an agent's answer and the
-/// owner's typing are refused, and "Wait for CI" refuses the early merge.
-#[test]
-fn an_agent_or_a_typed_answer_never_answers_the_merge_before_ci_question() {
-    let (mut env, _, id) = skip_env("prompt-skip-ci-agent");
-    let how = ops::decide::How { relayed: true, context: Some("the owner said wait".into()), head: None };
-    let r =
-        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::answer_with(tx, ctx, &id, "Wait for CI", &how));
-    assert!(r.is_err(), "an agent's answer is refused: {r:?}");
-    let got = typed(&mut env, &format!("{id} merge now"));
-    assert!(matches!(got.first(), Some(Answered::Refused { why, .. }) if why.contains("board")), "{got:?}");
-    assert_eq!(decision(&mut env, &id).state, DecisionState::Open);
-    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &id, "Wait for CI"));
-    let s = env.as_(&session("s1"), |tx, ctx| skip_ci::ask(tx, ctx, PR, "abc1234def", &[], &[]));
-    assert!(s.wait && !s.approved);
 }
 
 /// A gate is never passed by typing.

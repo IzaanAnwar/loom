@@ -19,7 +19,6 @@
   let confirmDrop = $state(false);
 
   const open = $derived(d.state === 'open');
-  const waiting = $derived(open && d.stage === 'awaiting_review');
   const here = $derived(route.path === decisionPath(d.id));
   const task = $derived(d.kind === 'task');
   /** CER-645: an open question or approval shows as the one ask card Needs you shows; a task keeps its body view. */
@@ -63,10 +62,9 @@
 </script>
 
 <article class="decision" class:gate={!!d.gate_for} data-decision={d.id} aria-label="{d.id} {d.what}">
-  {#if !shown || waiting}<header>
+  {#if !shown}<header>
     {#if here}<span class="mono">{d.id}</span>{:else}<a class="mono" href={decisionPath(d.id)} onclick={link}>{d.id}</a>{/if}
     {#if d.gate_for}<span class="chip warning">gate: {d.gate_for}</span>{/if}
-    {#if waiting}<span class="chip" title="The PR needs a passing review on its head and green checks before this reaches Needs me">Waiting on review</span>{/if}
     {#if d.gate_for}{:else if d.kind !== 'decision'}<span class="tag">{human(d.kind)}</span>{/if}
     {#if showWork && d.work_id}<a class="mono work" href={workPath(d.work_id)} onclick={link}>{d.work_id}</a>{/if}
     <span class="spacer"></span>
@@ -83,7 +81,6 @@
   {#if asCard}{:else if task}
     <TaskBody id={d.id} ask={d.ask} />
   {:else if d.ask && d.ask !== d.what}<div class="ask muted"><Markdown text={d.ask} cut={here ? 900 : 300} copy="the question" /></div>{/if}
-  {#if waiting}<p class="muted waiting">Agents are still reviewing this PR. You can answer now, or wait until it shows in Needs me.</p>{/if}
 
   {#if open}
     {#if asCard}{:else if task}

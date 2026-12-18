@@ -100,10 +100,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
     let failed_checks = contexts
         .iter()
-        .filter(|c| {
-            matches!(c.conclusion.as_deref(), Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE"))
-                || matches!(c.state.as_deref(), Some("FAILURE" | "ERROR"))
-        })
+        .filter(|c| check_state(c) == CiState::Failure)
         .filter_map(|c| c.name.clone().or_else(|| c.context.clone()))
         .collect();
     let stale = matches!((n.updated_at, who.stale_before), (Some(u), Some(b)) if u < b);
@@ -128,13 +125,6 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     }
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     let files: Vec<String> = n.files.as_ref().map(|f| f.iter().map(|p| p.path.clone()).collect()).unwrap_or_default();
-    // The old paths of its renames, read for exactly this head and base before the sync's transaction
-    // (`renames::fetch`).
-    let previous = match (super::renames::has_rename(n), n.head_ref_oid.as_deref(), n.base_ref_oid.as_deref()) {
-        (false, _, _) => Some(Vec::new()),
-        (true, Some(head), Some(base)) => super::renames::previous(&n.url, head, base),
-        _ => None,
-    };
     let detail = PrDetail {
         reviews: latest,
         requested: requested.clone(),
@@ -149,8 +139,8 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         author_login: login.clone(),
         files,
         changed_files: n.changed_files,
-        previous_files: previous.clone().unwrap_or_default(),
-        renamed: super::renames::has_rename(n) && previous.is_none(),
+        previous_files: Vec::new(),
+        renamed: super::renames::has_rename(n),
         repo_id: None,
         node_id: n.id.clone(),
         checks_complete: rollup.is_none_or(|r| !r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)),
@@ -260,6 +250,8 @@ fn unrelated_push(check: &CheckContext, head_ref: &str) -> bool {
     })
 }
 
+/// The one verdict on a check: green (success, neutral, skipped), failed (any other conclusion, a failed or errored
+/// status), or still running.
 fn check_state(check: &CheckContext) -> CiState {
     match (check.state.as_deref(), check.status.as_deref(), check.conclusion.as_deref()) {
         (Some("SUCCESS"), _, _) | (_, Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED")) => CiState::Success,
@@ -323,6 +315,7 @@ fn check_json(c: &CheckContext) -> Value {
             "started_at": c.started_at,
             "completed_at": c.completed_at,
             "url": c.details_url,
+            "state": check_state(c),
         }),
         (None, ctx) => {
             let state = c.state.as_deref().unwrap_or("PENDING");
@@ -334,6 +327,7 @@ fn check_json(c: &CheckContext) -> Value {
                 "started_at": c.created_at,
                 "completed_at": Value::Null,
                 "url": c.target_url,
+                "state": check_state(c),
             })
         }
     }
@@ -342,6 +336,22 @@ fn check_json(c: &CheckContext) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One verdict per check: every conclusion but success, neutral and skipped is a failure, in the PR's failed
+    /// checks and in the stored check alike.
+    #[test]
+    fn every_non_success_conclusion_is_a_failure_everywhere() {
+        let check = |conclusion: &str| -> CheckContext {
+            serde_json::from_value(json!({"name": "e2e", "status": "COMPLETED", "conclusion": conclusion})).unwrap()
+        };
+        for c in ["FAILURE", "CANCELLED", "STALE", "ACTION_REQUIRED", "TIMED_OUT"] {
+            assert_eq!(check_state(&check(c)), CiState::Failure, "{c}");
+            assert_eq!(check_json(&check(c))["state"], "failure", "{c}");
+        }
+        assert_eq!(check_json(&check("SKIPPED"))["state"], "success");
+        let running: CheckContext = serde_json::from_value(json!({"name": "e2e", "status": "IN_PROGRESS"})).unwrap();
+        assert_eq!(check_json(&running)["state"], "pending");
+    }
 
     #[test]
     fn open_and_merged_prs_keep_their_changed_files() {

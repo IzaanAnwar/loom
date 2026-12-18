@@ -59,9 +59,6 @@ pub struct BriefDecision {
     pub id: String,
     pub what: String,
     pub gate: Option<GateFor>,
-    /// A gate the owner doesn't see yet: its PR needs a passing review on its head and green checks.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub waits_on_review: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -108,12 +105,7 @@ pub fn packet(r: &dyn Reader, cfg: &Config, id: &str, now: Ts) -> Result<Brief> 
             ..Default::default()
         })?
         .into_iter()
-        .map(|d| BriefDecision {
-            waits_on_review: d.waits_on_review(),
-            id: d.id,
-            what: clip(&d.what, LINE_CHARS),
-            gate: d.gate_for,
-        })
+        .map(|d| BriefDecision { id: d.id, what: clip(&d.what, LINE_CHARS), gate: d.gate_for })
         .collect();
     let mut prs = r.prs(&PrQuery { work_id: Some(id.to_string()), ..Default::default() })?;
     prs.sort_by_key(|p| std::cmp::Reverse(p.opened_at));

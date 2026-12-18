@@ -95,7 +95,7 @@ pub fn ask_with(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: serde_js
         answered_grant: None,
         answered_at: None,
         closed_at: None,
-        stage: crate::domain::project::initial_stage(&ctx.actor.id, input.gate_for),
+        stage: None,
         reviewed_head: None,
         answer_from: None,
     };
@@ -691,6 +691,14 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
     }
     if d.state != DecisionState::Open {
         let standing = d.answer.clone().unwrap_or_default();
+        // The owner's later yes to his own look, after a "Not yet", replaces it: he looked again.
+        let looks_again = d.state == DecisionState::Answered
+            && ctx.is_human()
+            && gate_approves(d.kind, &d.options, answer)
+            && !gate_approves(d.kind, &d.options, &standing);
+        if looks_again && super::merge::is_look(&*tx, &d)? {
+            return supersede(tx, ctx, id, answer, "the owner looked again", how).map(Ok);
+        }
         if d.state == DecisionState::Dropped || d.answer.is_none() {
             return Ok(Err(Error::refused(format!("{id} is already {}", d.state))));
         }
@@ -725,9 +733,8 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         ))));
     }
     let ctx = &guard_gate(ctx, &d, "answer")?;
-    super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
-    super::merge::guard_look(ctx, &d, answer, how.relayed, how.context.as_deref())?;
+    super::merge::guard_look(&*tx, ctx, &d)?;
     guard_agent_gate(ctx, &d, how, gate_approves(d.kind, &d.options, answer))?;
     if asks_more_on_gate(&d, answer) {
         let text = format!(
@@ -897,7 +904,7 @@ fn guard_relay(r: &dyn Reader, ctx: &Ctx, d: &Decision, how: &How) -> Result<()>
 pub fn answer_from_twin(tx: &mut dyn Tx, ctx: &Ctx, id: &str, twin: &str, how: &How) -> Result<Decision> {
     let d = need_decision(&*tx, id)?;
     let t = need_decision(&*tx, twin)?;
-    super::merge::refuse_copy(&d)?;
+    super::merge::refuse_copy(&*tx, &d)?;
     let ctx = &guard_gate(ctx, &d, "answer")?;
     guard_relay(&*tx, ctx, &d, how)?;
     // The same gate bar as a direct answer; the twin's own answer is the owner's word, so it is the reason shown.
@@ -980,9 +987,8 @@ pub fn describe(f: &AnswerFrom) -> String {
 pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &str, how: &How) -> Result<Decision> {
     let d = need_decision(tx, id)?;
     let ctx = &guard_gate(ctx, &d, "supersede")?;
-    super::skip_ci::guard_answer(&*tx, ctx, &d)?;
     guard_relay(&*tx, ctx, &d, how)?;
-    super::merge::guard_look(ctx, &d, answer, how.relayed, how.context.as_deref())?;
+    super::merge::guard_look(&*tx, ctx, &d)?;
     guard_agent_gate(ctx, &d, how, gate_approves(d.kind, &d.options, answer))?;
     match d.state {
         DecisionState::Open => return Err(Error::usage(format!("{id} is open: answer it with `loom decide answer`"))),
@@ -992,10 +998,7 @@ pub fn supersede(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, reason: &st
     if answer.trim().is_empty() || reason.trim().is_empty() {
         return Err(Error::usage("supersede needs --answer and --reason"));
     }
-    let owners = d
-        .answer_from
-        .as_ref()
-        .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt))
+    let owners = d.answer_from.as_ref().is_some_and(AnswerFrom::is_owners_own)
         || d.answered_by.as_deref().is_some_and(|a| a == ctx.cfg.me.id);
     if owners && !ctx.is_human() && ctx.on_behalf_of.is_none() && !(how.relayed && how.context.is_some()) {
         return Err(Error::refused(format!(

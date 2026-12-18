@@ -340,7 +340,7 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
 
         ty::DECISION_ASKED => {
             let mut d = decision(tx, ev)?;
-            let stage = initial_stage(&ev.actor_id, d.gate_for);
+            let stage = replayed_stage(&ev.actor_id, d.gate_for);
             if d.stage != stage {
                 d.stage = stage;
                 tx.update_decision(&d)?;
@@ -365,7 +365,7 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
         }
         ty::DECISION_STAGED => {
             let mut d = decision(tx, ev)?;
-            d.stage = data_str(ev, "to").and_then(|s| s.parse().ok());
+            d.stage = data_str(ev, "to").map(str::to_string);
             tx.update_decision(&d)?;
         }
         ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED | ty::DECISION_DONE | ty::DECISION_DROPPED => {
@@ -444,10 +444,10 @@ pub fn answer_from(tx: &dyn Tx, ev: &Event) -> Result<AnswerFrom> {
     })
 }
 
-/// A merge gate the sync opened (before merges stopped asking) started out waiting on review, so its history
-/// replays the same; every other decision is the owner's as soon as it is asked.
-pub fn initial_stage(asked_by: &str, gate_for: Option<GateFor>) -> Option<GateStage> {
-    (gate_for == Some(GateFor::Merge) && asked_by == crate::gh::sync::ACTOR).then_some(GateStage::AwaitingReview)
+/// The stage an old merge gate's history replays to: one the sync opened, before merges stopped asking, started out
+/// waiting on review. No decision is asked that way any more.
+fn replayed_stage(asked_by: &str, gate_for: Option<GateFor>) -> Option<String> {
+    (gate_for == Some(GateFor::Merge) && asked_by == crate::gh::sync::ACTOR).then(|| "awaiting_review".to_string())
 }
 
 fn work_id(ev: &Event) -> Result<&str> {

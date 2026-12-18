@@ -122,11 +122,7 @@ pub async fn setting_confirmation(
     if key.len() > 64 || !ops::settings::needs_confirmation(&key) {
         return Ok(Json(None));
     }
-    let (k, v) = (key.clone(), req.value.clone());
-    let ids = s.db.read(move |r, ctx| ops::settings::grant_ids(r, ctx.cfg, &k, v.as_deref())).await?;
-    let ids = tokio::task::spawn_blocking(move || ids.complete(crate::gh::repo_id))
-        .await
-        .map_err(|e| Error::internal(e.to_string()))??;
+    let ids = repo_ids(&s, &key, req.value.clone()).await?;
     let confirmation =
         s.db.read(move |_, ctx| ops::settings::confirmation(ctx.cfg, &key, req.value.as_deref(), &ids)).await?;
     Ok(Json(Some(confirmation)))
@@ -140,13 +136,29 @@ pub async fn set_setting(
     if key.len() > 64 {
         return Err(Error::usage("no such setting").into());
     }
+    let ids_after = match req.confirmed {
+        Some(_) => repo_ids(&s, &key, req.value.clone()).await?,
+        None => ops::merge::RepoIds::new(),
+    };
     Ok(Json(
         s.db.write(move |tx, ctx| match &req.confirmed {
-            Some(c) => ops::settings::set_confirmed(tx, ctx, &key, req.value.as_deref(), req.why.as_deref(), c, None),
+            Some(c) => {
+                let confirmed = ops::settings::Confirmed { confirmation: c, proven: None, ids_after: &ids_after };
+                ops::settings::set_confirmed(tx, ctx, &key, req.value.as_deref(), req.why.as_deref(), &confirmed)
+            }
             None => ops::settings::set(tx, ctx, &key, req.value.as_deref(), req.why.as_deref()),
         })
         .await?,
     ))
+}
+
+/// GitHub's ids for the repos `value` gives agents: the synced PRs', else GitHub's own, read off the async thread.
+async fn repo_ids(s: &Shared, key: &str, value: Option<String>) -> ApiResult<ops::merge::RepoIds> {
+    let key = key.to_string();
+    let ids = s.db.read(move |r, ctx| ops::settings::grant_ids(r, ctx.cfg, &key, value.as_deref())).await?;
+    Ok(tokio::task::spawn_blocking(move || ids.complete(crate::gh::repo_id))
+        .await
+        .map_err(|e| Error::internal(e.to_string()))??)
 }
 
 pub async fn cards(State(s): State<Shared>) -> ApiResult<Json<Vec<ops::cards::Card>>> {

@@ -430,7 +430,7 @@ fn ships(r: &dyn Reader, ctx: &Ctx) -> Result<Ships> {
         &WorkQuery { states: vec![WorkState::InReview], horizons: vec![Horizon::Now], ..Default::default() },
     )?;
     let mut ready_to_merge = Vec::new();
-    for c in in_review.iter().filter(|c| c.gates_waiting == 0) {
+    for c in &in_review {
         let ready = c
             .prs
             .iter()

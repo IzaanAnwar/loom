@@ -54,8 +54,9 @@ pub struct Home {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NeedsMe {
-    /// Open decisions and gates from every session, oldest first; gates still waiting on review are only counted.
+    /// Open decisions and gates from every session, oldest first.
     pub decisions: Vec<DecisionRow>,
+    /// Always 0 since merges stopped asking; kept until the apps stop reading it.
     #[serde(default)]
     pub waiting_on_review: u32,
     /// Other people's open PRs that asked the owner to review.
@@ -350,13 +351,8 @@ fn work_ref(r: &dyn Reader, id: Option<&str>) -> Result<Option<WorkRef>> {
 pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let mut names = BTreeMap::new();
     let mut decisions = Vec::new();
-    let mut waiting_on_review = 0;
     let asks = r.decisions(&DecisionQuery { states: vec![DecisionState::Open], ..Default::default() })?;
     for d in asks {
-        if d.waits_on_review() {
-            waiting_on_review += 1;
-            continue;
-        }
         // A shipped or cancelled item's gates are moot.
         if d.gate_for.is_some() && super::gate::item_shipped(r, d.work_id.as_deref())? {
             continue;
@@ -396,7 +392,7 @@ pub fn needs_me(r: &dyn Reader, ctx: &Ctx) -> Result<NeedsMe> {
     let messages = super::msg::for_owner(r, ctx.now)?;
     let count = (decisions.len() + reviews.len() + conflicts.len() + messages.len()) as u32;
     let system = super::msg::system_for_owner(r, ctx.now)?;
-    Ok(NeedsMe { decisions, waiting_on_review, reviews, conflicts, messages, system, count })
+    Ok(NeedsMe { decisions, waiting_on_review: 0, reviews, conflicts, messages, system, count })
 }
 
 /// What `agent` reads about many runs at once: their background jobs of the last `CLAIM_TTL`, their newest
@@ -774,21 +770,12 @@ fn up_next(r: &dyn Reader, ctx: &Ctx) -> Result<UpNext> {
             why,
         });
     }
-    let waiting: Vec<Decision> = r
-        .decisions(&DecisionQuery { states: vec![DecisionState::Open], gates_only: true, ..Default::default() })?
-        .into_iter()
-        .filter(Decision::waits_on_review)
-        .collect();
-    let waits = |id: &str| waiting.iter().any(|d| d.id == id);
     for w in open.into_iter().filter(|w| w.blocked) {
         let why: Vec<String> = w
             .blocked_reasons
             .iter()
             .map(|b| match b {
                 BlockReason::Dep { .. } | BlockReason::Note { .. } | BlockReason::After { .. } => b.text(),
-                BlockReason::Gate { decision_id, gate_for } if waits(decision_id) => {
-                    format!("{} gate {decision_id} is waiting on review", gate_for.as_str())
-                }
                 BlockReason::Gate { decision_id, gate_for } => {
                     format!("{} gate {decision_id} is open", gate_for.as_str())
                 }
@@ -801,24 +788,6 @@ fn up_next(r: &dyn Reader, ctx: &Ctx) -> Result<UpNext> {
             priority: w.priority,
             status: "blocked".into(),
             why: why.join("; "),
-        });
-    }
-    let mut in_review: Vec<&str> = waiting.iter().filter_map(|d| d.work_id.as_deref()).collect();
-    in_review.sort_unstable();
-    in_review.dedup();
-    for id in in_review {
-        let Some(w) = r.work(id)?.filter(|w| w.state == WorkState::InReview && w.horizon == Horizon::Now) else {
-            continue;
-        };
-        let ids: Vec<&str> =
-            waiting.iter().filter(|d| d.work_id.as_deref() == Some(id)).map(|d| d.id.as_str()).collect();
-        items.push(UpNextRow {
-            work_id: w.id,
-            title: w.title,
-            state: w.state,
-            priority: w.priority,
-            status: "review".into(),
-            why: format!("waiting on review: {}", ids.join(", ")),
         });
     }
     Ok(UpNext { items, free_slots: n.free_slots, held_by: n.held_by })

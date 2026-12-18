@@ -389,12 +389,13 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
             }
             (Some(answer), None) => {
-                // An agent's yes to the owner's look takes his proof, showing loom's words for the PR.
+                // An agent's yes to the owner's look takes his proof, showing loom's words for the PR; a relayed one
+                // is refused before any dialog.
                 let look = app.read(|r, ctx| {
                     let d = crate::domain::ops::need_decision(r, &id)?;
-                    match merge::look_needs_proof(ctx, &d, &answer) {
-                        true => merge::look_confirmation(r, ctx, &d).map(Some),
-                        false => Ok(None),
+                    match merge::look_needs_proof(r, ctx, &d, &answer, relayed)? {
+                        true => merge::look_confirmation(r, &d).map(Some),
+                        false => merge::guard_look(r, ctx, &d).map(|_| None),
                     }
                 })?;
                 if let Some(c) = look {

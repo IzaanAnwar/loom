@@ -36,10 +36,6 @@ pub struct Spec {
     pub about: &'static str,
 }
 
-/// Who merges ready PRs is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an
-/// agent can write one, and an agent changes it only with the owner's proof (`set_confirmed`).
-const OWNER_OWN: &str = super::merge::AGENT_REPOS;
-
 pub const SPECS: &[Spec] = &[
     Spec {
         key: "cards.fresh_for",
@@ -102,7 +98,7 @@ pub const SPECS: &[Spec] = &[
         about: "While you are away, a session's question waits this long for your answer on the Now page",
     },
     Spec {
-        key: OWNER_OWN,
+        key: merge::AGENT_REPOS,
         kind: Kind::Text,
         fallback: "",
         about: "Repos (keys or names, comma separated, * for all) whose ready PRs the agent that owns them merges; every other repo's ready PR waits on Needs you for you to merge",
@@ -289,7 +285,9 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 }
 
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
-    if s.key == OWNER_OWN {
+    // Who merges is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an agent can
+    // write one.
+    if needs_confirmation(s.key) {
         return s.fallback.to_string();
     }
     cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
@@ -379,7 +377,7 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Opti
 
 /// Settings the owner confirms before they change: who merges, whose words name its exact repos.
 pub fn needs_confirmation(key: &str) -> bool {
-    key == OWNER_OWN
+    key == merge::AGENT_REPOS
 }
 
 /// What the owner confirms before `key` takes `value` (None: back to its default): loom's words for it
@@ -403,26 +401,34 @@ pub fn grant_ids(r: &dyn Reader, cfg: &Config, key: &str, value: Option<&str>) -
     }
 }
 
-/// `key` takes `value` as the owner confirmed it (`confirmation`), checked again here, in the write: his own act, or an
-/// agent's command with his proof of its words. A repo whose GitHub id loom now reads otherwise grants nothing.
+/// A setting change the owner confirmed: what he was shown (`confirmation`), his proof when an agent's command asked
+/// it, and GitHub's ids for the repos it names read again once he confirmed (`grant_ids`, completed from GitHub).
+pub struct Confirmed<'a> {
+    pub confirmation: &'a Confirmation,
+    pub proven: Option<&'a Proven>,
+    pub ids_after: &'a merge::RepoIds,
+}
+
+/// `key` takes `value` as the owner confirmed it, checked again here, in the write, against the ids synced PRs give
+/// now (GitHub's own read after he confirmed for a repo with none): his own act, or an agent's command with his
+/// proof of its words. A repo whose id changed while he confirmed grants nothing.
 pub fn set_confirmed(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     key: &str,
     value: Option<&str>,
     why: Option<&str>,
-    confirmed: &Confirmation,
-    proven: Option<&Proven>,
+    confirmed: &Confirmed,
 ) -> Result<Setting> {
     spec(key)?;
-    let mut ids = merge::ids_in(&confirmed.identity);
+    let mut ids = confirmed.ids_after.clone();
     ids.extend(merge::synced_repo_ids(&*tx)?);
     let now = confirmation(ctx.cfg, key, value, &ids)?;
     let ctx = match ctx.is_human() {
         true => owners_setting(ctx, key)?,
         false => ctx.clone(),
     };
-    let owner = super::proven::owner_confirmed(&ctx, confirmed, &now, proven)?;
+    let owner = super::proven::owner_confirmed(&ctx, confirmed.confirmation, &now, confirmed.proven)?;
     let stored = value.map(|_| now.identity);
     write(tx, &owner, key, stored, why)
 }

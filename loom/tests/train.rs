@@ -48,7 +48,7 @@ fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollu
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let at = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &Default::default(), at, None));
 }
 
 /// A merged PR row and its lifecycle events, as the sync records them.
@@ -1300,7 +1300,7 @@ fn a_tag_deploy_failure_never_counts_as_the_prs_ci() {
     }]);
     let response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let now = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &response, now, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &response, &Default::default(), now, None));
     // The tag deploy's failure is no CI of the PR's: it ran none, which only the owner's own --no-ci merges over.
     review(&mut env, &work, "3f9a2c1d0e");
 

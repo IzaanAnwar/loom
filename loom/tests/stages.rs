@@ -140,7 +140,7 @@ fn syncing_second_owner_pr_into_non_default_base_moves_item_to_merged() {
     });
     let open = serde_json::from_value(json!({"data": {"open": {"nodes": [node.clone()]}}})).unwrap();
     let at = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &open, at, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &open, &Default::default(), at, None));
     assert_eq!(stage(&mut env, &work).0, Stage::InPr);
     let pr = env.db.read(|r| r.pr(&pr_url)).unwrap().unwrap();
     assert_eq!(ops::proof::label(&env.cfg, &pr), "desktop#7");
@@ -153,7 +153,7 @@ fn syncing_second_owner_pr_into_non_default_base_moves_item_to_merged() {
     node["mergedAt"] = json!(at.to_string());
     node["mergeCommit"] = json!({"oid": sha(7)});
     let merged = serde_json::from_value(json!({"data": {"done": {"nodes": [node]}}})).unwrap();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &merged, at, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &merged, &Default::default(), at, None));
     assert_eq!(stage(&mut env, &work), (Stage::Merged, WorkState::InReview));
 }
 

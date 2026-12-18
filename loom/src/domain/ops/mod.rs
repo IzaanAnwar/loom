@@ -82,7 +82,6 @@ pub mod rule;
 pub mod run;
 pub mod session;
 pub mod settings;
-pub mod skip_ci;
 pub mod standing;
 pub mod status;
 pub mod supervise;

@@ -117,8 +117,8 @@ pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
     let fetched_at = app.clock.now();
     let t = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
     let resp = client::run(&query, t)?;
-    gh::sync::prefetch(&app.cfg.gh, app.cfg.me.gh_login.as_deref(), &resp, fetched_at);
-    app.write(Source::Sync, |tx, ctx| gh::sync::apply(tx, ctx, &resp, fetched_at, Some(url)))
+    let renames = gh::sync::prefetch(&app.cfg.gh, app.cfg.me.gh_login.as_deref(), &resp, fetched_at);
+    app.write(Source::Sync, |tx, ctx| gh::sync::apply(tx, ctx, &resp, &renames, fetched_at, Some(url)))
 }
 
 /// The owner's sync closes the loop to linked GitHub issues and names Jira cards in open PRs; an agent's

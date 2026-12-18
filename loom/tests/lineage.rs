@@ -52,6 +52,7 @@ fn plan(env: &mut Env) -> pipeline::Plan {
 
 fn fetched(env: &Env, prs: Result<&str, &str>) -> pipeline::Fetched {
     pipeline::Fetched {
+        renames: Default::default(),
         at: env.now(),
         prs: prs.map(|t| serde_json::from_str::<node::Response>(t).unwrap()).map_err(str::to_string),
         lineage: Some(Ok(serde_json::from_str::<lineage::Response>(LINEAGE).unwrap())),
@@ -166,6 +167,7 @@ fn sync_head(env: &mut Env, head: &str) -> pipeline::SyncAll {
     let resp: lineage::Response = serde_json::from_str(LINEAGE).unwrap();
     let contained = pipeline::contained(&p, &resp, env.now());
     let f = pipeline::Fetched {
+        renames: Default::default(),
         at: env.now(),
         prs: Err("not asked in this test".into()),
         lineage: Some(Ok(resp)),
@@ -404,7 +406,7 @@ fn a_pr_synced_before_its_item_existed_is_linked_once_the_item_does() {
     let sync_empty = |env: &mut Env| {
         env.advance(1);
         let at = env.now();
-        env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &empty, at, None))
+        env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &empty, &Default::default(), at, None))
     };
     assert_eq!(sync_empty(&mut env).events, 0, "nothing to link to yet");
 
@@ -450,6 +452,7 @@ fn sync_answer(env: &mut Env, p: &pipeline::Plan, resp: &str) -> pipeline::SyncA
     let resp: lineage::Response = serde_json::from_str(resp).unwrap();
     let contained = pipeline::contained(p, &resp, env.now());
     let f = pipeline::Fetched {
+        renames: Default::default(),
         at: env.now(),
         prs: Err("not asked in this test".into()),
         lineage: Some(Ok(resp)),
@@ -693,6 +696,7 @@ fn sync_pages(
     let resp: lineage::Response = serde_json::from_str(resp).unwrap();
     let releases = pipeline::prod_releases(p, &resp, env.now(), more);
     let f = pipeline::Fetched {
+        renames: Default::default(),
         at: env.now(),
         prs: Err("not asked in this test".into()),
         lineage: Some(Ok(resp)),

@@ -406,20 +406,28 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
-    let (ids, native) = app.read(|r, ctx| {
+    let repo_ids = |app: &mut App| {
+        app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, Some(&args.value)))?.complete(loom::gh::repo_id)
+    };
+    let native = app.read(|r, ctx| {
         require_owner(ctx)?;
-        Ok((settings::grant_ids(r, ctx.cfg, &args.key, Some(&args.value))?, ask_native(r)?))
+        ask_native(r)
     })?;
-    let confirmation =
-        settings::confirmation(&app.cfg, &args.key, Some(&args.value), &ids.complete(loom::gh::repo_id)?)?;
+    let ids = repo_ids(app)?;
+    let confirmation = settings::confirmation(&app.cfg, &args.key, Some(&args.value), &ids)?;
     if native {
         loom::owner::confirm_action(&confirmation.words)?;
     }
+    let ids_after = repo_ids(app)?;
     // Only a dialog the owner saw counts as his confirmation: who merges never changes without one.
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
         match native {
-            true => settings::set_confirmed(tx, ctx, &args.key, Some(&args.value), None, &confirmation, None),
+            true => {
+                let confirmed =
+                    settings::Confirmed { confirmation: &confirmation, proven: None, ids_after: &ids_after };
+                settings::set_confirmed(tx, ctx, &args.key, Some(&args.value), None, &confirmed)
+            }
             false => settings::set(tx, ctx, &args.key, Some(&args.value), None),
         }
     })

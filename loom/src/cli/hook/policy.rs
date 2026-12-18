@@ -494,7 +494,7 @@ fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
     if api_merge || graphql_merge(cmd) || shell::gh_pr_sub(cmd).is_some_and(|(sub, _)| sub == "merge") {
         return Some(
             "Raw `gh pr merge` is not allowed: merge with `loom pr merge <owner/repo>#<number>` (loom's \
-             merge-when-green.sh, from any folder), which waits for green CI on the current base and checks the gates."
+             merge-when-green.sh, from any folder), which merges only once loom's merge checks pass on the head it pins."
                 .to_string(),
         );
     }

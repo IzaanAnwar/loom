@@ -98,7 +98,7 @@ pub fn derive(
         }
     }
     open = live;
-    if let Some(d) = open.iter().find(|d| !d.waits_on_review()) {
+    if let Some(d) = open.first() {
         // The question as the owner sees it, not its "From X, CER-n" lead.
         let what = format!("waits on {}: {}", d.id, clip(&super::ask_card::headline(&d.what, &d.ask).0, 80));
         return Ok(NextStep::new(what, Owes::Owner).run(format!("loom decide wait {}", d.id)));

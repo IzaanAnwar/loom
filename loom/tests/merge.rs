@@ -18,6 +18,8 @@ use serde_json::json;
 const PR: &str = "https://github.com/acme/acme-app/pull/560";
 const OTHER: &str = "https://github.com/acme/acme-app/pull/561";
 const HEAD: &str = "1234567abcd";
+/// The tip of `main` every sync reads.
+const BASE_OID: &str = "ba5e0000";
 /// GitHub's ids for the repos the tests' PRs live in.
 const APP_ID: i64 = 101;
 const DOMAINS_ID: i64 = 102;
@@ -52,8 +54,12 @@ struct Pull<'a> {
     files: &'a [&'a str],
     /// Of `files`, those GitHub lists as COPIED.
     copied: &'a [&'a str],
-    /// Checks that failed on the head, by name, each with its own link (`failed_check`).
+    /// Of `files`, those GitHub lists as RENAMED, each with the old path its REST list gives.
+    renamed: &'a [(&'a str, &'a str)],
+    /// Checks that failed on the head, by name, each with its own link (`check_link`).
     failed: &'a [&'a str],
+    /// Checks still running on the head, by name, each with its own link.
+    running: &'a [&'a str],
     /// GitHub lists more checks than the sync read.
     more_checks: bool,
     /// GitHub's node id for the PR; empty: `PR_<number>`.
@@ -73,7 +79,9 @@ impl Default for Pull<'_> {
             rollup: "SUCCESS",
             files: &["src/lib/payments/invoice.ts"],
             copied: &[],
+            renamed: &[],
             failed: &[],
+            running: &[],
             more_checks: false,
             pr_id: "",
             opened_at: "2026-11-03T09:00:00Z",
@@ -92,24 +100,32 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
     let rollup = match p.rollup {
         "" => json!(null),
         state => {
-            let failed: Vec<_> = (0..p.failed.len())
-                .map(|i| {
-                    let (name, link) = failed_check(p.failed, i);
-                    json!({"name": name, "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": link})
-                })
-                .collect();
-            json!({"state": state, "contexts": {"nodes": failed, "pageInfo": {"hasNextPage": p.more_checks}}})
+            let failed = p.failed.iter().enumerate().map(|(i, name)| {
+                json!({"name": name, "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": check_link("run", i)})
+            });
+            let running = p.running.iter().enumerate().map(|(i, name)| {
+                json!({"name": name, "status": "IN_PROGRESS", "conclusion": null, "detailsUrl": check_link("live", i)})
+            });
+            let nodes: Vec<_> = failed.chain(running).collect();
+            json!({"state": state, "contexts": {"nodes": nodes, "pageInfo": {"hasNextPage": p.more_checks}}})
         }
     };
     let files: Vec<_> = p
         .files
         .iter()
-        .map(|f| json!({"path": f, "changeType": if p.copied.contains(f) { "COPIED" } else { "MODIFIED" }}))
+        .map(|f| {
+            let change = match (p.copied.contains(f), p.renamed.iter().any(|(new, _)| new == f)) {
+                (true, _) => "COPIED",
+                (_, true) => "RENAMED",
+                _ => "MODIFIED",
+            };
+            json!({"path": f, "changeType": change})
+        })
         .collect();
     let pr_id = if p.pr_id.is_empty() { format!("PR_{number}") } else { p.pr_id.to_string() };
     let node = json!({
         "repository": {"nameWithOwner": "acme/acme-app", "databaseId": APP_ID},
-        "id": pr_id, "baseRefOid": "ba5e0000",
+        "id": pr_id, "baseRefOid": BASE_OID,
         "number": number, "title": "feat: invoices", "url": p.url, "state": p.state, "isDraft": false,
         "createdAt": p.opened_at, "mergedAt": if merged { json!(at) } else { json!(null) },
         "closedAt": if p.state == "OPEN" { json!(null) } else { json!(at) }, "body": "",
@@ -125,19 +141,36 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let at = env.now();
-    loom::gh::sync::prefetch(&env.cfg.gh, env.cfg.me.gh_login.as_deref(), &resp, at);
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, at, None));
+    let mut renames = loom::gh::sync::prefetch(&env.cfg.gh, env.cfg.me.gh_login.as_deref(), &resp, at);
+    if !p.renamed.is_empty() {
+        renames.remember(p.url, p.head, BASE_OID, p.renamed.iter().map(|(_, old)| old.to_string()).collect());
+    }
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &renames, at, None));
 }
 
-/// The name and link of the `i`th of `failed`: each check its own run, as GitHub links them.
-fn failed_check(failed: &[&str], i: usize) -> (String, String) {
-    (failed[i].to_string(), format!("https://ci.example/run/{i}"))
+/// The link of the `i`th failed (`run`) or running (`live`) check: each check its own run, as GitHub links them.
+fn check_link(kind: &str, i: usize) -> String {
+    format!("https://ci.example/{kind}/{i}")
 }
 
-/// The `i`th failed check as the owner's early-merge question names it.
-fn named_check(failed: &[&str], i: usize) -> String {
-    let (name, link) = failed_check(failed, i);
-    format!("{name} ({link})")
+/// What `who` would ask the owner to confirm to merge the PR at `HEAD` before CI finishes; None while allowed.
+fn early_merge(env: &mut Env, who: &Caller) -> Option<ops::merge::EarlyMerge> {
+    let (cfg, now, who) = (env.cfg.clone(), env.now(), who.clone());
+    env.db.read(|r| ops::merge::early_merge(r, &who.resolve(r, &cfg, now, Source::Cli)?, PR, HEAD)).unwrap()
+}
+
+/// `who` allows the merge of the PR at `HEAD` before CI finishes, with the owner's proof `proven` of its words.
+fn allow_early(
+    env: &mut Env,
+    who: &Caller,
+    c: Option<&Confirmation>,
+    proven: Option<&ops::proven::Proven>,
+) -> loom::error::Result<Option<Event>> {
+    env.try_as(who, Source::Cli, |tx, ctx| ops::merge::allow_early(tx, ctx, PR, HEAD, c, proven))
+}
+
+fn early() -> Pin {
+    Pin { head: Some(HEAD.into()), early: true, ..Pin::default() }
 }
 
 fn evidence(env: &mut Env, work: &str, head: &str, flags: &[&str]) {
@@ -187,9 +220,23 @@ fn lines(env: &mut Env, what: &str, state: DecisionState) -> Vec<Decision> {
 fn agents_merge(env: &mut Env, repos: &str) {
     seen_repos(env);
     let c = grant_confirmation(env, repos, no_github);
-    env.as_(&human(), |tx, ctx| {
-        ops::settings::set_confirmed(tx, ctx, ops::merge::AGENT_REPOS, Some(repos), None, &c, None)
-    });
+    set_grant(env, &human(), repos, &c, None, no_github).unwrap();
+}
+
+/// `who` sets who merges to `repos` with the owner's confirmation `c` (and his proof `proven` of an agent's
+/// command), GitHub's ids read again after it: the synced PRs', else `ask_github`'s.
+fn set_grant(
+    env: &mut Env,
+    who: &Caller,
+    repos: &str,
+    c: &Confirmation,
+    proven: Option<&ops::proven::Proven>,
+    ask_github: impl Fn(&str) -> loom::error::Result<i64>,
+) -> loom::error::Result<ops::settings::Setting> {
+    let (cfg, key) = (env.cfg.clone(), ops::merge::AGENT_REPOS);
+    let ids_after = env.db_read(|r| ops::settings::grant_ids(r, &cfg, key, Some(repos))).complete(ask_github)?;
+    let confirmed = ops::settings::Confirmed { confirmation: c, proven, ids_after: &ids_after };
+    env.try_as(who, Source::Ui, |tx, ctx| ops::settings::set_confirmed(tx, ctx, key, Some(repos), None, &confirmed))
 }
 
 /// What the owner confirms to give agents `repos`, with `ask_github` for a repo loom synced no PR of.
@@ -482,7 +529,7 @@ fn an_old_open_gate_is_dropped_by_loom_at_sync() {
                 answered_grant: None,
                 answered_at: None,
                 closed_at: None,
-                stage: Some(GateStage::AwaitingReview),
+                stage: Some("awaiting_review".into()),
                 reviewed_head: None,
                 answer_from: None,
             };
@@ -533,8 +580,8 @@ fn customer_ui_waits_for_the_owners_look_only_when_an_agent_merges() {
 }
 
 fn look_confirmation(env: &mut Env, id: &str) -> Confirmation {
-    let (cfg, now, d) = (env.cfg.clone(), env.now(), env.db_decision(id));
-    env.db.read(|r| ops::merge::look_confirmation(r, &session("s1").resolve(r, &cfg, now, Source::Cli)?, &d)).unwrap()
+    let d = env.db_decision(id);
+    env.db_read(|r| ops::merge::look_confirmation(r, &d))
 }
 
 #[test]
@@ -563,11 +610,7 @@ fn an_agent_changes_who_merges_only_with_the_owners_proof_of_those_words() {
     let app = grant_confirmation(&mut env, "app", no_github);
     assert_eq!(app.words, "Let agents merge ready PRs in acme/acme-app (you merge the rest)", "the exact repos");
     let other = confirmed(grant_confirmation(&mut env, "*", no_github).words);
-    let set = |env: &mut Env, p: &ops::proven::Proven| {
-        env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
-            ops::settings::set_confirmed(tx, ctx, key, Some("app"), None, &app, Some(p))
-        })
-    };
+    let set = |env: &mut Env, p: &ops::proven::Proven| set_grant(env, &session("s1"), "app", &app, Some(p), no_github);
     assert_eq!(set(&mut env, &other).unwrap_err().code, ErrorCode::Refused, "the proof was for other words");
     let s = set(&mut env, &confirmed(app.words.clone())).unwrap();
     assert_eq!((s.value.as_str(), s.set_by.as_deref()), ("acme/acme-app@101", Some("owner")), "name and GitHub id");
@@ -589,9 +632,7 @@ fn the_owner_changes_who_merges_only_after_seeing_the_exact_repos() {
         words: "Let agents merge ready PRs in app (you merge the rest)".into(),
         identity: "acme/acme-app@101".into(),
     };
-    let other = env.try_as(&human(), Source::Ui, |tx, ctx| {
-        ops::settings::set_confirmed(tx, ctx, key, Some("app"), None, &stale, None)
-    });
+    let other = set_grant(&mut env, &human(), "app", &stale, None, no_github);
     assert_eq!(
         other.unwrap_err().code,
         ErrorCode::Refused,
@@ -895,27 +936,55 @@ fn the_owners_handover_grants_only_the_session_he_confirmed() {
     assert_eq!(handed_to(&mut env, PR), None, "nothing was granted");
 }
 
-/// The owner's early merge covers only the failed checks his question named, as the last sync read them; any other
-/// failure holds it. --no-ci covers only a PR where no checks ran.
+/// F1: an agent merges before CI finishes only under the owner's confirmation of loom's words naming the PR, the
+/// exact head and each check not green by its link; that session, that PR and that head only, and a check that turns
+/// up later needs allowing again. The owner's own asks nothing. --no-ci covers only a PR where no checks ran.
 #[test]
-fn the_owners_waiver_covers_only_the_failures_he_named() {
-    let mut env = Env::new("merge-ci-waiver");
+fn an_early_merge_names_the_pr_head_and_each_check_it_goes_over() {
+    let mut env = Env::new("merge-early");
+    env.start_session("s1");
+    env.start_session("s2");
     let w = env.work("Invoices");
-    let failed = &["lint", "e2e"];
-    sync(&mut env, &w, Pull { rollup: "FAILURE", failed, ..Pull::default() });
+    let pull = || Pull { rollup: "FAILURE", failed: &["lint"], running: &["build"], ..Pull::default() };
+    sync(&mut env, &w, pull());
     evidence(&mut env, &w, HEAD, &[]);
-    let early = |named: &[usize]| Pin {
-        early: true,
-        accepted_failed: named.iter().map(|i| named_check(failed, *i)).collect(),
-        ..Pin::default()
-    };
-    let c = check_pinned(&mut env, &human(), PR, &early(&[0]));
-    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("didn't name: e2e")), "e2e was never named");
-    assert!(check_pinned(&mut env, &human(), PR, &early(&[0, 1])).ok);
-    let by_name = Pin { early: true, accepted_failed: vec!["lint".into(), "e2e".into()], ..Pin::default() };
-    assert!(!check_pinned(&mut env, &human(), PR, &by_name).ok, "a name alone names no check");
+    let agent = check_pinned(&mut env, &session("s1"), PR, &early());
+    assert!(!agent.ok && agent.refused.is_some(), "nothing allowed it yet: the owner merges this PR");
+
+    let asked = early_merge(&mut env, &session("s1")).expect("an early merge to confirm");
+    let (build, lint) = (format!("build ({})", check_link("live", 0)), format!("lint ({})", check_link("run", 0)));
+    assert_eq!(
+        asked.confirmation.words,
+        format!(
+            "Let s1 (session s1) merge acme/acme-app#560 now at 1234567, before '{build}' finishes and over failed '{lint}'"
+        )
+    );
+    let c = &asked.confirmation;
+    let relayed = allow_early(&mut env, &session("s1"), Some(c), None);
+    assert_eq!(relayed.unwrap_err().code, ErrorCode::Refused, "relayed words never allow it");
+    let other = confirmed(format!("{} and more", c.words));
+    assert_eq!(allow_early(&mut env, &session("s1"), Some(c), Some(&other)).unwrap_err().code, ErrorCode::Refused);
+    let fact = allow_early(&mut env, &session("s1"), Some(c), Some(&confirmed(c.words.clone()))).unwrap().unwrap();
+    assert_eq!(fact.actor_id, "owner", "his confirmed act");
+    assert!(early_merge(&mut env, &session("s1")).is_none(), "allowed: nothing more to confirm");
+    assert!(check_pinned(&mut env, &session("s1"), PR, &early()).ok, "its session merges it early at that head");
+    assert!(check_pinned(&mut env, &session("s2"), PR, &early()).refused.is_some(), "no other session");
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "not without --early: CI is not green");
+
+    sync(&mut env, &w, Pull { failed: &["lint", "e2e"], ..pull() });
+    let c = check_pinned(&mut env, &session("s1"), PR, &early());
+    let named = format!("e2e ({})", check_link("run", 1));
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains(&named)), "a check it didn't name holds it");
+    sync(&mut env, &w, Pull { head: "89abcdef0123", ..pull() });
+    let moved = Pin { head: Some("89abcdef0123".into()), early: true, ..Pin::default() };
+    assert!(check_pinned(&mut env, &session("s1"), PR, &moved).refused.is_some(), "another head needs his word again");
+
+    sync(&mut env, &w, pull());
+    assert!(!check_pinned(&mut env, &human(), PR, &early()).ok, "the owner's own early merge is recorded first");
+    allow_early(&mut env, &human(), None, None).unwrap();
+    assert!(check_pinned(&mut env, &human(), PR, &early()).ok, "the owner's own asks him nothing");
     let no_ci = Pin { no_ci: true, ..Pin::default() };
-    assert!(!check_pinned(&mut env, &human(), PR, &no_ci).ok, "--no-ci never covers failed checks");
+    assert!(!check_pinned(&mut env, &human(), PR, &no_ci).ok, "--no-ci never covers checks that ran");
 }
 
 /// An unknown setting is refused before anything else, a reset too: no panic.
@@ -960,10 +1029,7 @@ fn a_repo_id_that_changed_while_the_owner_confirmed_grants_nothing() {
     env.advance(1);
     env.as_(&human(), |tx, _| tx.upsert_pr(&replaced));
     let key = ops::merge::AGENT_REPOS;
-    let set = env.try_as(&human(), Source::Ui, |tx, ctx| {
-        ops::settings::set_confirmed(tx, ctx, key, Some("app"), None, &c, None)
-    });
-    let err = set.unwrap_err();
+    let err = set_grant(&mut env, &human(), "app", &c, None, no_github).unwrap_err();
     assert_eq!(err.code, ErrorCode::Refused, "{}", err.message);
     let cfg = env.cfg.clone();
     assert_eq!(env.db_read(|r| ops::settings::get(r, &cfg, key)), "", "nothing was granted");
@@ -978,9 +1044,10 @@ fn a_repo_with_no_synced_pr_gets_its_id_from_github() {
         Ok(555)
     });
     assert_eq!(c.identity, "acme/acme-app@555");
-    let key = ops::merge::AGENT_REPOS;
-    let s = env.as_(&human(), |tx, ctx| ops::settings::set_confirmed(tx, ctx, key, Some("app"), None, &c, None));
+    let s = set_grant(&mut env, &human(), "app", &c, None, |_| Ok(555)).unwrap();
     assert_eq!(s.value, "acme/acme-app@555");
+    let moved = set_grant(&mut env, &human(), "app", &c, None, |_| Ok(556));
+    assert_eq!(moved.unwrap_err().code, ErrorCode::Refused, "the write reads GitHub's id again, not the one confirmed");
     let pr = Pr { state: PrState::Open, ..pr_row(PR, "acme/acme-app", 555) };
     let cfg = env.cfg.clone();
     assert_eq!(env.db_read(|r| ops::merge::merger(r, &cfg, &pr)), ops::merge::Merger::Agent);
@@ -1062,23 +1129,143 @@ fn a_push_long_before_the_pr_opened_still_makes_a_builder() {
     assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("recorded by its builder")));
 }
 
-/// S14: an early merge judges only a whole check list, and names each failed check by its own link: a second failed
-/// check of the same name, or one on a page loom didn't read, holds it.
+/// S14: an early merge names only a whole check list, each check by its own link: two failed checks of one name are
+/// two checks, and a list GitHub cut short allows nothing.
 #[test]
 fn an_early_merge_needs_every_check_and_names_each_by_its_link() {
     let mut env = Env::new("merge-ci-identities");
     let w = env.work("Invoices");
-    let failed = &["lint", "lint"];
-    sync(&mut env, &w, Pull { rollup: "FAILURE", failed, ..Pull::default() });
+    sync(&mut env, &w, Pull { rollup: "FAILURE", failed: &["lint", "lint"], ..Pull::default() });
     evidence(&mut env, &w, HEAD, &[]);
-    let early = |named: &[usize]| Pin {
-        early: true,
-        accepted_failed: named.iter().map(|i| named_check(failed, *i)).collect(),
-        ..Pin::default()
+    let words = early_merge(&mut env, &human()).unwrap().confirmation.words;
+    let both = format!("'lint ({})', 'lint ({})'", check_link("run", 0), check_link("run", 1));
+    assert!(words.ends_with(&format!("over failed {both}")), "{words}");
+    sync(&mut env, &w, Pull { rollup: "FAILURE", failed: &["lint"], more_checks: true, ..Pull::default() });
+    let cut = env.try_as(&human(), Source::Cli, |tx, ctx| ops::merge::allow_early(tx, ctx, PR, HEAD, None, None));
+    assert!(cut.unwrap_err().message.contains("more checks on this head"), "a cut list");
+}
+
+/// A ready UI PR its agent merges, synced at `head` with a review and the UI rubric there.
+fn ui_pr_at(env: &mut Env, work: &str, head: &str) {
+    sync(env, work, Pull { head, files: &["web/src/Pricing.svelte"], ..Pull::default() });
+    evidence(env, work, head, &[]);
+    evidence(env, work, head, &["ui_rubric"]);
+}
+
+/// F2: a look without the owner's yes counts as not asked once its head moved or it closed: "Not yet", a push, the
+/// look again on the new head, then "Looks good" makes the PR ready. A look an agent dropped strands nothing, and the
+/// owner's later yes to a "Not yet" replaces it.
+#[test]
+fn a_look_not_approved_is_asked_again_on_the_next_head() {
+    let mut env = Env::new("merge-look-again");
+    env.start_session("s1");
+    let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    agents_merge(&mut env, "app");
+    ui_pr_at(&mut env, &w, HEAD);
+    let first = lines(&mut env, LOOK, DecisionState::Open).remove(0);
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &first.id, "Not yet"));
+    sync(&mut env, &w, Pull { files: &["web/src/Pricing.svelte"], ..Pull::default() });
+    assert!(lines(&mut env, LOOK, DecisionState::Open).is_empty(), "his \"Not yet\" holds on this head");
+
+    let next = "89abcdef0123";
+    ui_pr_at(&mut env, &w, next);
+    assert_eq!(env.db_decision(&first.id).state, DecisionState::Done, "the old look closed with the head");
+    let second = lines(&mut env, LOOK, DecisionState::Open).remove(0);
+    assert_ne!(second.id, first.id, "asked again on the new head");
+    let done = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::done(tx, ctx, &second.id));
+    assert!(done.is_err(), "an agent never closes his look as done without an answer");
+    env.as_(&session("s1"), |tx, ctx| ops::decide::drop(tx, ctx, &second.id, Some("asked twice")));
+    sync(&mut env, &w, Pull { head: next, files: &["web/src/Pricing.svelte"], ..Pull::default() });
+    let third = lines(&mut env, LOOK, DecisionState::Open).remove(0);
+    assert_ne!(third.id, second.id, "a look dropped without his yes is asked again: the PR is never stranded");
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &third.id, "Not yet"));
+    env.as_(&human(), |tx, ctx| ops::decide::answer(tx, ctx, &third.id, "Looks good"));
+    let q = EventQuery {
+        decision_id: Some(third.id.clone()),
+        kinds: vec!["decision.conflict".into()],
+        ..Default::default()
     };
-    assert!(!check_pinned(&mut env, &human(), PR, &early(&[0])).ok, "the second lint was never named");
-    assert!(check_pinned(&mut env, &human(), PR, &early(&[0, 1])).ok);
-    sync(&mut env, &w, Pull { rollup: "FAILURE", failed, more_checks: true, ..Pull::default() });
-    let c = check_pinned(&mut env, &human(), PR, &early(&[0, 1]));
-    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("more checks on this head")), "a cut list");
+    assert!(env.db.read(|r| r.events(&q)).unwrap().is_empty(), "his later yes is no conflict");
+    let pin = Pin { head: Some(next.into()), ..Pin::default() };
+    assert!(check_pinned(&mut env, &session("s1"), PR, &pin).ok, "ready on the new head");
+}
+
+/// F3: the owner's proof of a look names the PR and what his yes does, and binds the look and the PR.
+#[test]
+fn a_look_confirmation_names_the_pr_not_a_session() {
+    let mut env = Env::new("merge-look-words");
+    env.start_session("s1");
+    let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    agents_merge(&mut env, "app");
+    ui_pr_at(&mut env, &w, HEAD);
+    let look = lines(&mut env, LOOK, DecisionState::Open).remove(0);
+    let c = look_confirmation(&mut env, &look.id);
+    assert_eq!(c.words, "It looks good: acme/acme-app#560 (feat: invoices) may merge once its checks pass");
+    assert_eq!(c.identity, format!("look {} of PR PR_560", look.id));
+}
+
+/// F4: any grant naming `*` is every repo, in what is stored and in the owner's words.
+#[test]
+fn a_grant_with_a_star_is_every_repo() {
+    let mut env = Env::new("merge-grant-star");
+    seen_repos(&mut env);
+    let c = grant_confirmation(&mut env, "app, *", no_github);
+    assert_eq!((c.words.as_str(), c.identity.as_str()), ("Let agents merge ready PRs in every repo", "*"));
+}
+
+/// F6: a sync carries the old path of a RENAMED file it read before its transaction into the PR's files.
+#[test]
+fn a_sync_records_the_old_path_of_a_rename() {
+    let mut env = Env::new("merge-sync-rename");
+    let w = env.work("Pricing");
+    let renamed = &[("docs/plans.md", "src/routes/pricing/plans.svelte")];
+    sync(&mut env, &w, Pull { files: &["docs/plans.md"], renamed, ..Pull::default() });
+    let pr = env.db.read(|r| r.pr(PR)).unwrap().unwrap();
+    assert_eq!(pr.detail.previous_files, vec!["src/routes/pricing/plans.svelte".to_string()]);
+    assert!(!pr.detail.renamed, "its old path was read");
+}
+
+/// F9: loom knows its lines by the mark on their asked fact: an agent's own "Ready to merge" decision is left alone.
+#[test]
+fn an_agents_own_ready_line_is_not_looms() {
+    let mut env = Env::new("merge-line-mark");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    let ask = DecisionAsk {
+        kind: DecisionKind::Command,
+        what: format!("{READY}app#560 (feat: invoices)"),
+        ask: "Merge it".into(),
+        unblocks: format!("{w} merge ({PR})"),
+        options: Vec::new(),
+        gate_for: None,
+        work_id: Some(w.clone()),
+    };
+    let own = env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &ask));
+    sync(&mut env, &w, Pull { rollup: "FAILURE", failed: &["lint"], ..Pull::default() });
+    sync(&mut env, &w, Pull { state: "CLOSED", ..Pull::default() });
+    assert_eq!(env.db_decision(&own.id).state, DecisionState::Open, "not dropped as loom's");
+    let (cfg, d) = (env.cfg.clone(), env.db_decision(&own.id));
+    assert!(env.db_read(|r| ops::ask_card::merge_facts(r, &cfg, &d)).is_none(), "no merge card for it");
+}
+
+/// F10: a relayed answer to the owner's look is refused before any dialog.
+#[test]
+fn a_relayed_look_answer_never_reaches_a_dialog() {
+    let mut env = Env::new("merge-look-relayed");
+    env.start_session("s1");
+    let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    agents_merge(&mut env, "app");
+    ui_pr_at(&mut env, &w, HEAD);
+    let look = lines(&mut env, LOOK, DecisionState::Open).remove(0);
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    let (proof, guard) = env
+        .db
+        .read(|r| {
+            let ctx = session("s1").resolve(r, &cfg, now, Source::Cli)?;
+            let proof = ops::merge::look_needs_proof(r, &ctx, &look, "Looks good", true)?;
+            Ok((proof, ops::merge::guard_look(r, &ctx, &look)))
+        })
+        .unwrap();
+    assert!(!proof, "no proof dialog for a relayed yes");
+    assert_eq!(guard.unwrap_err().code, ErrorCode::Refused);
 }

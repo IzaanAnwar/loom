@@ -34,10 +34,7 @@ pub fn run_line(r: &Run) -> String {
 }
 
 pub fn decision_line(d: &Decision) -> String {
-    let mut gate = d.gate_for.map(|g| format!(" [gate {g}]")).unwrap_or_default();
-    if d.waits_on_review() {
-        gate.push_str(" [waiting on review]");
-    }
+    let gate = d.gate_for.map(|g| format!(" [gate {g}]")).unwrap_or_default();
     let answer = d.answer.as_deref().map(|a| format!(" → {a}")).unwrap_or_default();
     let from =
         d.answer_from.as_ref().map(|f| format!(" ({})", crate::domain::ops::decide::describe(f))).unwrap_or_default();

@@ -21,14 +21,14 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     merge, `loom sync gh --pr` records it (`pr.merged`, once: the minute sync reuses its dedupe key).
   - GITHUB_ISSUE_URL (work still tracked in a GitHub issue): after the merge,
     closes that GitHub issue if it is still open.
-  - No checks on the PR: exits 3 unless --no-ci is given (run the repo's local checks first). --no-ci, like an early
-    merge, is the owner's own: loom refuses either from an agent, which merges only on green CI, and judges them
-    against the checks as its last sync read them (an early merge covers only the failed checks it named).
+  - No checks on the PR: exits 3 unless --no-ci is given (run the repo's local checks first). --no-ci is the owner's
+    own: loom refuses it from an agent.
   - --ignore-check NAME: a known-unrelated check that is neither awaited nor blocking (repeatable).
-  - --owner-skip-ci: the owner asked to merge before CI finishes. While checks run (or failed), asks the owner once
-    per head through loom (`loom gate skip-ci`: "Merge now" / "Wait for CI") and waits on the answer. On the owner's
-    own "Merge now" it merges without waiting for checks still running; a failed check still blocks unless the
-    question named it. "Wait for CI" waits for the checks as usual. The early merge is recorded on the item.
+  - --owner-skip-ci: merge before CI finishes. While checks run (or failed), allows the early merge of this head
+    through loom (`loom gate early`), naming each check not green by its name and link, and merges over exactly
+    those. Run by the owner it asks nothing; run by an agent the owner confirms loom's words for it ("Let Kaze merge
+    acme/app#41 now at a1b2c3d, before 'e2e (link)' finishes") with his system check. A check that turns up later
+    needs allowing again; without his confirmation it waits for CI as usual. The early merge is recorded on the item.
   - After the merge, deletes the PR's branch, unless --keep-branch is given or the branch is long-lived: main,
     master, release, patch-release, develop, release/*, hotfix/*, the default branch, a protected branch, a
     fork's branch, or the base of another open PR. The reason a branch is kept is printed.
@@ -142,10 +142,7 @@ gate() {
   # running and the failed ones his question named; loom refuses an agent's.
   local waived=()
   if $no_ci; then waived+=(--no-ci); fi
-  if $skip_ok; then
-    waived+=(--early)
-    while IFS= read -r n; do [[ -z "$n" ]] || waived+=(--accept-failed "$n"); done <<<"$skip_named"
-  fi
+  if $early_ok; then waived+=(--early); fi
   checked="$(loom --json gate check --pr "$url" --before merge --head "$head" --base "$base" ${waived[@]+"${waived[@]}"})" || code=$?
   case "$code" in
     0) gate_open=false;;
@@ -194,8 +191,7 @@ scope_checks() {
 }
 
 # The checks as gh reports them (a JSON array; [] for none).
-# A failed check as the owner's early-merge question names it, and loom's gate matches it: its name and its own link
-# (GitHub lets two checks share a name, never a link).
+# A check as loom's early merge names it: its name and its own link (GitHub lets two checks share a name, never a link).
 check_id='def id: if (.link // "") == "" then .name else "\(.name) (\(.link))" end;'
 
 read_checks() {
@@ -210,29 +206,20 @@ read_checks() {
   fi
 }
 
-# CER-728: while checks run or failed, the owner's answer to merging this head early. Sets skip_ok on their
-# "Merge now"; turns the skip off on "Wait for CI"; asked_open while they haven't answered.
-ask_skip() {
-  local blocking pending failed args=() out code=0 id
-  asked_open=false
+# While checks run or failed: allows the early merge of this head through loom, which names each check not green
+# (`loom gate early`). Sets early_ok when allowed; on a refusal (the owner didn't confirm) it waits for CI instead.
+allow_early() {
+  local out code=0
   read_checks
-  blocking="$(jq -c --argjson ig "$ignored_json" 'map(select(.name as $n | $ig | index($n) | not))' <<<"$checks")"
-  pending="$(jq -r '.[] | select(.bucket == "pending") | .name' <<<"$blocking" | sort -u)"
-  failed="$(jq -r "$check_id"' .[] | select(.bucket == "fail" or .bucket == "cancel") | id' <<<"$blocking" | sort -u)"
-  [[ -n "$pending$failed" ]] || return 0
-  while IFS= read -r n; do [[ -z "$n" ]] || args+=(--pending "$n"); done <<<"$pending"
-  while IFS= read -r n; do [[ -z "$n" ]] || args+=(--failed "$n"); done <<<"$failed"
-  out="$(loom --json gate skip-ci --pr "$url" --head "$head" "${args[@]}")" || code=$?
-  id="$(jq -r '.decision // empty' <<<"$out" 2>/dev/null || true)"
+  jq -e --argjson ig "$ignored_json" 'any(.[]; (.name as $n | $ig | index($n) | not) and .bucket != "pass" and .bucket != "skipping")' \
+    <<<"$checks" >/dev/null || return 0
+  out="$(loom --json gate early --pr "$url" --head "$head")" || code=$?
   case "$code" in
-    0) skip_ok=true skip_head="$head"
-       skip_named="$(jq -r '.asked.failed[]?' <<<"$out")"
-       echo "The owner chose to merge $repo#$pr before CI finishes ($id).";;
+    0) early_ok=true early_head="$head"
+       echo "$(jq -r '.words // "The early merge of this head is allowed."' <<<"$out")";;
     3) owner_skip=false
-       echo "The owner chose to wait for CI ($id); waiting for the checks.";;
-    5) asked_open=true
-       [[ "$shown_ask" == "$id" ]] || { echo "Asked the owner whether to merge $repo#$pr before CI finishes ($id); waiting for the answer." >&2; shown_ask="$id"; };;
-    *) echo "loom gate skip-ci failed ($code); not merging." >&2; exit 1;;
+       echo "No early merge of $repo#$pr: $(jq -r '.error.message // "refused"' <<<"$out" 2>/dev/null || true); waiting for CI." >&2;;
+    *) echo "loom gate early failed ($code); not merging." >&2; exit 1;;
   esac
 }
 
@@ -242,7 +229,7 @@ check_behind() {
 }
 
 gated=false gate_open=false stale_head=false shown_gate='' shown_notice=''
-skip_ok=false skip_head='' skip_named='' asked_open=false shown_ask=''
+early_ok=false early_head=''
 scoped_head='' unrelated_check_urls='[]'
 poll="${MWG_POLL_SEC:-30}"
 deadline=$(( $(date +%s) + ${MWG_TIMEOUT_SEC:-$(( ${MWG_TIMEOUT_MIN:-90} * 60 ))} ))
@@ -255,13 +242,12 @@ while (( $(date +%s) < deadline )); do
     CLOSED) echo "$repo#$pr is closed without merging." >&2; exit 1;;
   esac
   [[ "$draft" == false ]] || { echo "$repo#$pr is a draft; not merging." >&2; exit 1; }
-  [[ "$skip_head" == "$head" ]] || skip_ok=false
-  if $owner_skip && ! $skip_ok; then
+  [[ "$early_head" == "$head" ]] || early_ok=false
+  if $owner_skip; then
     synced_for_ci="$(loom --json sync gh --pr "$url")" || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
     scope_checks "$synced_for_ci"
-    ask_skip
-    if $asked_open; then sleep "$poll"; continue; fi
-    $skip_ok && gated=false
+    allow_early
+    $early_ok && gated=false
   fi
   if ! $gated || $gate_open; then
     gate
@@ -292,13 +278,10 @@ while (( $(date +%s) < deadline )); do
     [[ -z "$notice" || "$notice" == "$shown_notice" ]] || { echo "$notice"; shown_notice="$notice"; }
     blocking="$(jq -c --argjson ig "$ignored_json" 'map(select(.name as $n | $ig | index($n) | not))' <<<"$checks")"
     failed="$(jq -r "$check_id"' .[] | select(.bucket == "fail" or .bucket == "cancel") | id' <<<"$blocking" | sort -u)"
-    if $skip_ok; then
-      failed="$(comm -23 <(printf '%s\n' "$failed" | sed '/^$/d') <(printf '%s\n' "$skip_named" | sed '/^$/d' | sort -u))"
-    fi
-    if [[ -n "$failed" ]]; then
+    if [[ -n "$failed" ]] && ! $early_ok; then
       printf 'Failing checks, not merging:\n%s\n' "$failed" >&2; exit 1
     fi
-    if ! $skip_ok && jq -e 'any(.[]; .bucket == "pending")' <<<"$blocking" >/dev/null; then sleep 30; continue; fi
+    if ! $early_ok && jq -e 'any(.[]; .bucket == "pending")' <<<"$blocking" >/dev/null; then sleep 30; continue; fi
   fi
 
   case "$ms" in
@@ -315,10 +298,6 @@ while (( $(date +%s) < deadline )); do
   # Only branch protection's "Require branches to be up to date before merging" closes that window (GitHub refuses
   # the merge while the PR is behind); without it a base push in these few seconds lands untested beside this PR.
   gh pr merge "$pr" -R "$repo" "$(merge_method)" --match-head-commit "$head" >/dev/null
-  if $skip_ok; then
-    loom gate skip-ci --pr "$url" --head "$head" --merged >/dev/null \
-      || echo "Could not record the early merge on the item; record it: loom gate skip-ci --pr $url --head $head --merged" >&2
-  fi
   finish; exit 0
 done
 if $gate_open; then

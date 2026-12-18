@@ -310,9 +310,6 @@
               </ul>
             </section>
           {/if}
-          {#if now.needs.waiting_on_review}
-            <p class="muted quiet">{now.needs.waiting_on_review} approval{now.needs.waiting_on_review === 1 ? '' : 's'} still being reviewed by agents; they come here when ready.</p>
-          {/if}
         </div>
         {#if selected}
           <aside class="detail" aria-label="{selected.id} in full">

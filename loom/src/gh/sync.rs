@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::node::{PrNode, Response};
+use super::renames::Renames;
 use super::snapshot::{Snapshot, Who, snapshot};
 use super::{SyncReport, SyncedPr, link};
 use crate::clock::Ts;
@@ -25,8 +26,9 @@ pub const PR_CHECK_FAILED: &str = "pr.check_failed";
 /// What the sync's write transaction reads from the clones, fetched before it: every open PR's head (the
 /// council's checks and review carrying read it). Inside the transaction the clones are only read
 /// (`heads::local_only`), so a slow or hanging `git fetch` never holds the database write lock that hooks wait on.
-pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response, at: Ts) {
-    let Some(data) = resp.data.as_ref() else { return };
+pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response, at: Ts) -> Renames {
+    let mut renames = Renames::default();
+    let Some(data) = resp.data.as_ref() else { return renames };
     for (repo, node) in data.prs() {
         let who = Who { self_login, author_id: None, work_id: None, stale_before: None };
         let snap = snapshot(repo, node, who, at);
@@ -36,9 +38,10 @@ pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response,
         crate::gh::heads::PrClone::open(gh, &snap.pr);
         let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
         if let (true, (Some(head), Some(base))) = (snap.own && super::renames::has_rename(node), revisions) {
-            super::renames::fetch(repo, &snap.pr, head, base);
+            renames.fetch(repo, &snap.pr, head, base);
         }
     }
+    renames
 }
 
 /// The newest `synced_at` over every PR, which `--if-stale` compares with.
@@ -52,6 +55,7 @@ pub fn apply(
     tx: &mut dyn Tx,
     caller: &Ctx,
     resp: &Response,
+    renames: &Renames,
     fetched_at: Ts,
     only_pr: Option<&str>,
 ) -> Result<SyncReport> {
@@ -84,7 +88,7 @@ pub fn apply(
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
-    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, repo_ids: data.repo_ids() };
+    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, repo_ids: data.repo_ids(), renames };
     for (repo, node) in data.prs() {
         if !report.repos.iter().any(|r| r == repo) {
             report.repos.push(repo.to_string());
@@ -182,6 +186,12 @@ fn sync_one(
     let who = Who { self_login, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
     let mut snap = snapshot(repo, node, who, fetched_at);
     snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));
+    let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
+    if let (true, (Some(head), Some(base))) = (snap.pr.detail.renamed, revisions)
+        && let Some(paths) = known.renames.previous(&snap.pr.url, head, base)
+    {
+        (snap.pr.detail.previous_files, snap.pr.detail.renamed) = (paths.to_vec(), false);
+    }
     snap.pr.also_work = works.iter().skip(1).cloned().collect();
     snap.pr.detail.named = body_named;
     tx.upsert_pr(&snap.pr)?;
@@ -329,12 +339,13 @@ fn names_login(text: &str, login: &str) -> bool {
 /// The (PR URL, item) pairs `work link` made and no later `work unlink` undid: they stay whoever wrote the PR.
 pub type Manual = BTreeSet<(String, String)>;
 
-/// What a sync knows of the links people made by hand: the pairs unlinked and the pairs linked.
-pub struct Known {
+/// What a sync knows beside its response: the links people unlinked and made by hand, GitHub's id for each repo it
+/// read, and the old paths of renames read before its transaction (`prefetch`).
+pub struct Known<'a> {
     pub blocked: Unlinked,
     pub manual: Manual,
-    /// GitHub's id for each repo this sync read.
     pub repo_ids: BTreeMap<String, i64>,
+    pub renames: &'a Renames,
 }
 
 pub fn manual_links(r: &dyn Reader) -> Result<Manual> {

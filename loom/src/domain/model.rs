@@ -205,8 +205,6 @@ str_enum!(DecisionState { Open = "open", Answered = "answered", Done = "done", D
 
 str_enum!(GateFor { Merge = "merge", Release = "release", Prod = "prod", Done = "done" });
 
-str_enum!(GateStage { AwaitingReview = "awaiting_review", Ready = "ready" });
-
 str_enum!(EvidenceKind {
     Test = "test",
     Ci = "ci",
@@ -553,7 +551,7 @@ pub struct WorkCard {
     pub proofs_total: u32,
     pub decisions_open: u32,
     pub gates_open: u32,
-    /// Of `gates_open`, those still waiting on review.
+    /// Always 0 since merges stopped asking; kept until the apps stop reading it.
     #[serde(default)]
     pub gates_waiting: u32,
     pub prs: Vec<PrChip>,
@@ -782,9 +780,10 @@ pub struct Decision {
     pub answered_grant: Option<String>,
     pub answered_at: Option<Ts>,
     pub closed_at: Option<Ts>,
-    /// Only on gates sync opens: they reach the owner once `ready` (green checks and a review on the PR's head).
+    /// Replayed history only: the stage (`awaiting_review`, `ready`) a merge gate the sync opened stood at before
+    /// merges stopped asking. Nothing reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage: Option<GateStage>,
+    pub stage: Option<String>,
     /// The PR head the latest review was for (merge gates the sync opened before merges stopped asking).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_head: Option<String>,
@@ -831,15 +830,10 @@ pub struct AnswerFrom {
     pub reason: Option<String>,
 }
 
-impl Decision {
-    /// An open gate the owner can't act on yet: its PR still needs review or green checks.
-    pub fn waits_on_review(&self) -> bool {
-        self.state == DecisionState::Open && self.stage == Some(GateStage::AwaitingReview)
-    }
-
-    /// The PR a sync-opened gate is for.
-    pub fn gate_pr(&self) -> Option<String> {
-        self.stage.and(crate::domain::ops::gate::pr_of(&self.unblocks)).map(str::to_string)
+impl AnswerFrom {
+    /// The owner's own answer: given on the board, in a terminal or by his typed prompt, never relayed by an agent.
+    pub fn is_owners_own(&self) -> bool {
+        !self.relayed && matches!(self.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt)
     }
 }
 
@@ -1606,9 +1600,10 @@ pub struct Status {
     pub builders_live: u32,
     pub builders_limit: u32,
     pub queued: u32,
-    /// Open decisions the owner can act on: not counting gates still waiting on review.
+    /// Open decisions the owner can act on.
     pub decisions_open: u32,
     pub gates_open: u32,
+    /// Always 0 since merges stopped asking; kept until the apps stop reading it.
     #[serde(default)]
     pub gates_waiting: u32,
     pub runs_lost: u32,
@@ -1705,8 +1700,9 @@ pub struct Board {
     pub team_prs: Vec<Pr>,
     /// The newest `synced_at` over all PRs: when GitHub data was last synced, if ever.
     pub gh_synced_at: Option<Ts>,
-    /// Open decisions the owner can act on, oldest first; gates still waiting on review are only counted.
+    /// Open decisions the owner can act on, oldest first.
     pub needs_you: Vec<Decision>,
+    /// Always 0 since merges stopped asking; kept until the apps stop reading it.
     #[serde(default)]
     pub waiting_on_review: u32,
     pub capacity: Capacity,

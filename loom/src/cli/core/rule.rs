@@ -136,12 +136,11 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
                 return Out::new(&s, setting_line(&s));
             }
             // Who merges changes only once the owner saw its exact repos: his proof of an agent's command, or his own
-            // terminal's system check. GitHub gives the id of a repo loom synced no PR of, before he is asked.
-            let (agent, ids) = app.read(|r, ctx| {
-                Ok((ctx.actor.kind == ActorKind::Agent, settings::grant_ids(r, ctx.cfg, &key, value.as_deref())?))
-            })?;
-            let confirmation =
-                settings::confirmation(&app.cfg, &key, value.as_deref(), &ids.complete(crate::gh::repo_id)?)?;
+            // terminal's system check. GitHub gives the id of a repo loom synced no PR of, before he is asked and
+            // again for the write.
+            let agent = app.read(|_, ctx| Ok(ctx.actor.kind == ActorKind::Agent))?;
+            let ids = repo_ids(app, &key, value.as_deref())?;
+            let confirmation = settings::confirmation(&app.cfg, &key, value.as_deref(), &ids)?;
             let proven = match agent {
                 true => Some(proven::Proven::by(confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
                 false => {
@@ -149,12 +148,20 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
                     None
                 }
             };
+            let ids_after = repo_ids(app, &key, value.as_deref())?;
+            let confirmed =
+                settings::Confirmed { confirmation: &confirmation, proven: proven.as_ref(), ids_after: &ids_after };
             let s = app.write(Source::Cli, |tx, ctx| {
-                settings::set_confirmed(tx, ctx, &key, value.as_deref(), why.as_deref(), &confirmation, proven.as_ref())
+                settings::set_confirmed(tx, ctx, &key, value.as_deref(), why.as_deref(), &confirmed)
             })?;
             Out::new(&s, setting_line(&s))
         }
     }
+}
+
+/// GitHub's ids for the repos `value` gives agents: the synced PRs', else GitHub's own, read outside any transaction.
+fn repo_ids(app: &mut App, key: &str, value: Option<&str>) -> Result<crate::domain::ops::merge::RepoIds> {
+    app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, key, value))?.complete(crate::gh::repo_id)
 }
 
 fn setting_line(s: &settings::Setting) -> String {
@@ -200,7 +207,7 @@ pub fn now(app: &mut App, a: NowArgs) -> Result<Out> {
         None => {
             let (away, open) = app.read(|r, ctx| {
                 let q = DecisionQuery { states: vec![DecisionState::Open], ..Default::default() };
-                let open: Vec<Decision> = r.decisions(&q)?.into_iter().filter(|d| !d.waits_on_review()).collect();
+                let open: Vec<Decision> = r.decisions(&q)?;
                 Ok((cockpit::owner_away(r, ctx)?, open))
             })?;
             let mut lines = vec![format!(

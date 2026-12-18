@@ -326,10 +326,7 @@ pub fn earlier(r: &dyn Reader, d: &Decision) -> Result<Vec<Earlier>> {
     }
     let mut out: Vec<Earlier> = Vec::new();
     for x in found {
-        let owners = x
-            .answer_from
-            .as_ref()
-            .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt));
+        let owners = x.answer_from.as_ref().is_some_and(AnswerFrom::is_owners_own);
         let Some(answer) = x.answer.clone().filter(|_| owners && x.id != d.id) else { continue };
         if out.iter().any(|e| e.id == x.id) {
             continue;
@@ -414,10 +411,6 @@ pub fn merge_headline(m: &MergeFacts) -> String {
     }
 }
 
-/// What each answer to the owner's look does, in plain words.
-pub const LOOK_GOOD: &str = "Its agent merges it once its checks pass on its head";
-pub const LOOK_NOT_YET: &str = "It stays unmerged; tell its agent what to change";
-
 fn is_image(s: &str) -> bool {
     let l = s.to_lowercase();
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"].iter().any(|e| l.ends_with(e))
@@ -475,14 +468,15 @@ pub fn summary_of(body: &str) -> Vec<String> {
 
 /// The facts the card of a merge line shows; None for any other decision.
 pub fn merge_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<MergeFacts>> {
-    let is_line =
-        d.gate_for.is_none() && (d.what.starts_with(super::merge::READY) || d.what.starts_with(super::merge::LOOK));
-    let Some(url) = super::gate::pr_of(&d.unblocks).filter(|_| is_line).map(str::to_string) else { return Ok(None) };
+    let Some(mark) = super::merge::line_mark(r, d)? else { return Ok(None) };
+    let url = mark.pr.clone();
     let Some(p) = r.pr(&url)? else { return Ok(None) };
-    let look = d.what.starts_with(super::merge::LOOK) || d.ask.starts_with(super::merge::LOOK_FIRST);
-    let reason = match d.what.starts_with(super::merge::LOOK) {
-        true => "It changes what customers see: its agent merges it once you say it looks good".to_string(),
-        false => "Its checks pass on its head: you merge it".to_string(),
+    let look = mark.screenshots;
+    let reason = match mark.line {
+        super::merge::Line::Look => {
+            "It changes what customers see: its agent merges it once you say it looks good".to_string()
+        }
+        super::merge::Line::Ready => "Its checks pass on its head: you merge it".to_string(),
     };
     let mut f = MergeFacts {
         pr_url: url.clone(),
@@ -492,7 +486,7 @@ pub fn merge_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<
         files_changed: p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32)),
         rounds: p.review_rounds,
         look,
-        base_warning: d.what.starts_with(super::merge::READY).then(|| super::merge::base_warning(&p)).flatten(),
+        base_warning: (mark.line == super::merge::Line::Ready).then(|| super::merge::base_warning(&p)).flatten(),
         ..Default::default()
     };
     f.ci = match p.ci {
