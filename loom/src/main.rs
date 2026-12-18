@@ -35,6 +35,8 @@ fn main() -> ExitCode {
         cli::Command::Hub(c) if !c.on_laptop() => loom::hub::run(c),
         // Opens its database read-only, never through `App::open` (which may create, migrate or write it).
         cli::Command::Replay(c) => cli::replay::run(c),
+        // Reads loom's database read-only, never through `App::open` (which may create, migrate or write it).
+        cli::Command::Skills(cli::skills::SkillsCmd::Audit(a)) => cli::skills::audit(a),
         cli::Command::Hook(_) if !App::db_exists() || legacy_hook() => Ok(cli::app::Out::silent()),
         cmd => App::open(json).and_then(|mut app| cli::dispatch(&mut app, cmd)),
     };

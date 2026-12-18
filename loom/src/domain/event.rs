@@ -234,6 +234,9 @@ pub mod ty {
     pub const JOB_STARTED: &str = "job.started";
     pub const JOB_ENDED: &str = "job.ended";
     pub const SKILL_INVOKED: &str = "skill.invoked";
+    /// A skill changed after an audit (subject its id; data `change`: update, merge, archive, restore, always_on or
+    /// keep, `why`, `files`), so the next audit compares before and after it.
+    pub const SKILL_CHANGED: &str = "skill.changed";
     pub const INSTRUCTIONS_LOADED: &str = "instructions.loaded";
     pub const INSTRUCTIONS_READ: &str = "instructions.read";
 
