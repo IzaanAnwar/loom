@@ -55,7 +55,8 @@ extension AnyTransition {
     }
 
     /// A new page, tab or result list in the same place: the old one is hidden at once under the new one's opaque
-    /// ground, so two are never readable together, and the new content rises from 40%, so the place is never blank.
+    /// ground, so two are never readable together, and the new content rises 5 pt into place at full strength, so the
+    /// place is never blank and never half-faded.
     static var pageEnter: AnyTransition {
         .asymmetric(insertion: .modifier(active: Arriving(progress: 0), identity: Arriving(progress: 1)),
                     removal: .modifier(active: Leaving(gone: true), identity: Leaving(gone: false)).animation(.linear(duration: 0.05)))
