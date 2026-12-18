@@ -18,6 +18,7 @@ struct WorkView: View {
         .onChange(of: shell.grouping, initial: true) { _, grouping in
             model.showAgents(grouping == .finished ? .done : .active)
         }
+        .onDisappear { shell.leftWork() }
     }
 
     @ViewBuilder
@@ -26,7 +27,7 @@ struct WorkView: View {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
             } else if shell.layout == .board {
-                WorkBoard(model: model, groups: groups.filter { $0.id != Place.notMoving.rawValue && $0.id != WorkGroup.notStarted })
+                WorkBoard(model: model, groups: groups.filter { ![Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged].contains($0.id) })
                     .transition(.pageEnter)
             } else {
                 WorkList(model: model, groups: groups).transition(.pageEnter)
@@ -81,6 +82,8 @@ struct WorkGroup: Identifiable {
 
     /// The open items no one has started: on the Status grouping they close the list, so it counts what Plan counts.
     static let notStarted = "not_started"
+    /// On Since You Looked, the open items that did not move: folded at the end, so it counts what Plan counts.
+    static let unchanged = "unchanged"
 }
 
 extension TodayModel {
@@ -96,6 +99,20 @@ extension TodayModel {
             }
             let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
+        case .changes:
+            // What he looks for when he comes back: what needs him, what moved, what is stuck; the rest out of the way.
+            let open = items.filter { !$0.isDone }
+            let newest: (BoardItem, BoardItem) -> Bool = { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
+            let needs = open.filter { $0.place == .needsYou }
+            let moved = open.filter { $0.place != .needsYou && ($0.since ?? .distantPast) > shell.lookedAt }
+            let stuck = open.filter { $0.place == .notMoving && ($0.since ?? .distantPast) <= shell.lookedAt }
+            let rest = open.filter { item in ![needs, moved, stuck].contains { $0.contains { $0.id == item.id } } }
+            return [
+                WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: needs.sorted(by: newest), place: .needsYou, folds: true),
+                WorkGroup(id: "moved", title: "Moved since you looked", items: moved.sorted(by: newest), folds: true),
+                WorkGroup(id: "stuck", title: "Stuck", items: stuck.sorted(by: newest), place: .notMoving, folds: true),
+                WorkGroup(id: WorkGroup.unchanged, title: "No change", items: rest.sorted(by: newest), folds: true),
+            ]
         case .plan, .shared:
             return Lane.allCases.map { lane in
                 WorkGroup(id: lane.rawValue, title: lane.title, items: self.items(in: lane).filter { !$0.isDone || shell.grouping == .shared }, lane: lane)

@@ -25,11 +25,15 @@ struct WorkRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ItemFact(item: item, showsAsk: showsAsk)
+            if let health = item.health { AgentMark(name: health.session, state: health.state, size: 16) }
             if !finished && !compact {
-                Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
-                    .frame(width: 96, alignment: .trailing)
-                    .help(item.repo ?? "No repo")
+                HStack(spacing: 5) {
+                    if let repo = item.repo { RepoMark(repo: repo) }
+                    Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "").foregroundStyle(Ink.tertiary).lineLimit(1)
+                }
+                .font(TextStyle.callout)
+                .frame(width: 96, alignment: .trailing)
+                .help(item.repo ?? "No repo")
             }
             if !compact {
                 Text(item.since.map(age) ?? "")
@@ -55,9 +59,7 @@ struct ItemFact: View {
             if item.ask != nil && showsAsk {
                 Text("Waits on you").foregroundStyle(Ink.ask).help(item.askName ?? "It waits on your answer")
             } else if let pr = item.pr {
-                Text(pr.ci == "failure" && pr.state == "open" ? "#\(String(pr.number)) checks failed" : "#\(String(pr.number))")
-                    .foregroundStyle(pr.ci == "failure" && pr.state == "open" ? Ink.bad : Ink.tertiary)
-                    .help("Pull request #\(pr.number), \(pr.words)")
+                PullRequestMark(pr: pr)
             }
         }
         .font(TextStyle.callout)
@@ -89,11 +91,13 @@ struct StatusMark: View {
             case .needsYou?:
                 Image(systemName: "exclamationmark.circle").foregroundStyle(Ink.ask)
             case .workedOn?:
-                ring(Ink.working).overlay(Pie(start: -90, end: 90).fill(Ink.working).padding(3.5))
+                let hue = Place.workedOn.hue ?? Ink.tertiary
+                ring(hue).overlay(Pie(start: -90, end: 90).fill(hue).padding(3.5))
             case .inReview?:
-                ring(Ink.merged).overlay(Pie(start: 0, end: 270).fill(Ink.merged).padding(3.5))
+                let hue = Place.inReview.hue ?? Ink.tertiary
+                ring(hue).overlay(Pie(start: 0, end: 270).fill(hue).padding(3.5))
             case .readyToShip?:
-                Image(systemName: "checkmark.circle").foregroundStyle(Ink.ok)
+                Image(systemName: "checkmark.circle").foregroundStyle(Place.readyToShip.hue ?? Ink.tertiary)
             case .notMoving?:
                 Circle().strokeBorder(Ink.tertiary, style: StrokeStyle(lineWidth: 1.3, dash: [2.2, 2.2])).padding(1.5)
             case nil:

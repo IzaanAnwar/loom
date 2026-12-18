@@ -142,7 +142,16 @@ final class Shell {
         didSet { UserDefaults.standard.set(layout.rawValue, forKey: SettingKey.workLayout) }
     }
     /// The status groups folded shut on Work, by id: what moves stays open.
-    var folded: Set<String> = [Place.notMoving.rawValue, WorkGroup.notStarted]
+    var folded: Set<String> = [Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged]
+    /// When the owner last left Work: Since You Looked shows what moved after it. It stays put while Work is open, so
+    /// nothing changes group under his eyes, and moves on when he leaves.
+    private(set) var lookedAt = UserDefaults.standard.object(forKey: SettingKey.workLookedAt) as? Date ?? .distantPast
+
+    /// Work was looked at until now.
+    func leftWork() {
+        lookedAt = .now
+        UserDefaults.standard.set(lookedAt, forKey: SettingKey.workLookedAt)
+    }
     /// The item whose title is being edited in place.
     var renaming: TodayModel.Selection?
 
@@ -162,11 +171,12 @@ final class Shell {
 
     /// Work's groups: where each item sits, its plan, the team's shared items, or what finished.
     enum Grouping: String, CaseIterable, Identifiable {
-        case status, plan, shared, finished
+        case changes, status, plan, shared, finished
 
         var id: Self { self }
         var title: String {
             switch self {
+            case .changes: "Since You Looked"
             case .status: "Status"
             case .plan: "Now, Next, Later"
             case .shared: "Shared with the Team"

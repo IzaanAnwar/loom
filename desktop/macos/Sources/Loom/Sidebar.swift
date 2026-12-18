@@ -79,7 +79,6 @@ private struct PlaceRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.row(selected: isCurrent, scale: 0.985))
-        .help("\(place.title) (⌘\(String(place.shortcut.character)))")
         .accessibilityLabel(count.map { "\(place.title), \($0) \(place == .today ? "need you" : "questions to you")" } ?? place.title)
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
     }
@@ -106,7 +105,7 @@ private struct AgentRow: View {
     var body: some View {
         Button { model.go(toAgent: session.id) } label: {
             HStack(spacing: 9) {
-                HealthDot(word: session.state, size: 8).frame(width: 18)
+                AgentMark(name: session.name, state: session.state).frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                     Text(session.line).font(TextStyle.detail).foregroundStyle(isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()

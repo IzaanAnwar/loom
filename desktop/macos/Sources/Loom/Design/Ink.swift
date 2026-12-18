@@ -29,10 +29,10 @@ nonisolated enum Ink {
     static let card = Color(light: 0xFFFFFF, dark: 0x29292C)
     /// Quiet fills: a secondary button, a code block, a segmented track.
     static let fill = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.05, darkAlpha: 0.065)
-    /// Under the pointer.
-    static let hover = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.045, darkAlpha: 0.055)
+    /// Under the pointer: a third of the picked fill, so a hovered row never reads as a second pick.
+    static let hover = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.03, darkAlpha: 0.04)
     /// Picked, open or pressed.
-    static let selected = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.08, darkAlpha: 0.1)
+    static let selected = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.11)
     static let label = Color(light: 0x1B1B1D, dark: 0xEDEDF0)
     static let secondary = Color(light: 0x5C5C63, dark: 0xADADB5)
     static let tertiary = Color(light: 0x6B6B72, dark: 0x8C8C95)
