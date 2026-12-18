@@ -140,13 +140,4 @@ extension AgentCard.PullRequest {
         default: return "#\(number)"
         }
     }
-
-    var tone: Tone {
-        if state == "merged" { return .merged }
-        switch ci {
-        case "success": return .ok
-        case "failure": return .bad
-        default: return .neutral
-        }
-    }
 }

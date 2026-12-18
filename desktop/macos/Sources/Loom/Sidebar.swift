@@ -106,14 +106,7 @@ private struct AgentRow: View {
     var body: some View {
         Button { model.go(toAgent: session.id) } label: {
             HStack(spacing: 9) {
-                ZStack {
-                    switch session.state {
-                    case "waits": Circle().fill(Ink.ask).frame(width: 7, height: 7)
-                    case "working": Spinner(size: 12)
-                    default: Circle().strokeBorder(Ink.tertiary, lineWidth: 1.4).frame(width: 8, height: 8)
-                    }
-                }
-                .frame(width: 18)
+                HealthDot(word: session.state, size: 8).frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(1)
                     Text(session.line).font(.system(size: 11.5)).foregroundStyle(isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
