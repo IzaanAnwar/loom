@@ -7,19 +7,20 @@ import SwiftUI
 struct ReviewFindings: View {
     let model: TodayModel
     let tabs: ReportTabs
-    @State private var data = PageData("progress.get", args: ["weeks": 8])
+    let days: Int
+    @State private var data = PageData("progress.get", args: ["weeks": 13])
 
     var body: some View {
         PageBody(data: data, title: "Findings") { progress in
             let review = progress["review"]
-            let weeks = review["weeks"].array
+            let weeks = review["weeks"].array.filter { within($0["start"], days: days + 6) }
             let sum = { (key: String) in weeks.compactMap { $0[key].double }.reduce(0, +) }
             let reviewed = sum("reviewed"), first = sum("first_pass"), escaped = sum("escaped")
             let waits = weeks.compactMap { $0["wait_median_h"].double }.sorted()
             InsightsColumn {
                 tabs
                 PageHeadline(title: reviewed > 0 ? "\(Int((first / reviewed * 100).rounded()))% of changes passed review the first time" : "No change was reviewed yet",
-                             lead: "\(plural(Int(reviewed), "change")) reviewed in \(plural(weeks.count, "week")), from loom’s own review evidence.")
+                             lead: "\(plural(Int(reviewed), "change")) reviewed in the last \(days) days, from loom’s own review evidence.")
                 StatLine(stats: [
                     .init(value: waits.isEmpty ? "—" : hours(waits[waits.count / 2]), label: "typical wait for a review"),
                     .init(value: short(sum("unreviewed")), label: "merged without a review"),
@@ -121,8 +122,8 @@ struct ReviewProfiles: View {
         let repo = profile["repo"].string
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                if let layer = profile["layer"].string { ToneChip(layer.sentence) }
-                if profile["no_clone"].bool { ToneChip("No local copy") }
+                if let layer = profile["layer"].string { StateWord(layer == "team" ? "Your team’s layer" : layer.sentence) }
+                if profile["no_clone"].bool { StateWord("No local copy") }
                 Text(profile["files"].array.compactMap(\.string).joined(separator: ", ")).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
                 Spacer()
                 if profile["editable"].bool, editing != repo {
@@ -167,7 +168,7 @@ struct ReviewProfiles: View {
                             Text("•").foregroundStyle(Ink.tertiary)
                             Text(line["text"].text).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
-                            if let tier = line["tier"].string { ToneChip(tier.sentence) }
+                            if let tier = line["tier"].string { StateWord(tier.sentence) }
                         }
                         .font(TextStyle.body)
                     }

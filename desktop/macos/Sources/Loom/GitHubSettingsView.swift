@@ -251,7 +251,7 @@ struct GitHubSettingsView: View {
                 ActionButton(github.picked.isEmpty ? "Add Repositories" : "Add \(plural(github.picked.count, "Repository", "Repositories"))") {
                     await github.addPicked(model.client)
                 }
-                .buttonStyle(.primary)
+                .buttonStyle(.secondary)
                 .off(github.picked.isEmpty ? "Tick the repositories to add" : nil)
             }
         }

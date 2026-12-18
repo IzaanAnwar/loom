@@ -13,6 +13,7 @@ struct RoomPage: View {
     /// The conversation the list shows as picked. It moves on the click itself; the conversation follows a frame
     /// later, so the list answers at once even when a long conversation takes a moment to draw.
     @State private var picked: RoomTarget = .channel("all")
+    @State private var follow = 0
     @State private var sendingSecret = false
 
     var body: some View {
@@ -27,7 +28,7 @@ struct RoomPage: View {
     private var page: some View {
         ItemHost(model: model) {
             HStack(spacing: 0) {
-                RoomList(model: model, list: list, target: picked, pick: pick)
+                RoomList(model: model, list: list, target: picked, follow: follow, pick: pick)
                     .frame(width: 264)
                     .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1) }
                 conversation
@@ -66,6 +67,7 @@ struct RoomPage: View {
     private func show(_ next: RoomTarget) {
         picked = next
         target = next
+        follow += 1
     }
 
     /// ⌥↑ and ⌥↓ step through the conversations, as in Mail and Messages.
@@ -104,7 +106,7 @@ struct RoomPage: View {
             if let work = list.work(of: id) { model.agents.first { $0.id == work }?.short ?? work }
             else { list.channel(id)?.channelName ?? (id == "all" ? "Everyone" : id) }
         case .person(let id): model.person(id)
-        case .session(let id): list.session(id)?["handle"].string ?? "Session"
+        case .session(let id): list.session(id)?["handle"].string.map(PlainWords.session) ?? "Session"
         case .teammateSession(let address): address
         case .secrets: "Secrets for you"
         case .sessions: "Sessions"
@@ -202,6 +204,8 @@ private struct RoomList: View {
     let model: TodayModel
     let list: RoomDirectory
     let target: RoomTarget
+    /// Counts the picks made away from the list (the keyboard, a link): each brings the picked row to the middle.
+    let follow: Int
     let pick: (RoomTarget) -> Void
     @State private var allThreads = false
 
@@ -246,7 +250,7 @@ private struct RoomList: View {
                         .id(RoomTarget.channel(id))
                     }
                     if list.threads.count > 5 {
-                        Button(allThreads ? "Show fewer" : "Show all \(list.threads.count)") {
+                        Button(allThreads ? "Show Fewer" : "Show All \(list.threads.count)") {
                             withMotion(Motion.fold) { allThreads.toggle() }
                         }
                         .buttonStyle(.quietLink)
@@ -291,9 +295,9 @@ private struct RoomList: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.never)
-        .onChange(of: target, initial: true) { _, picked in
-            if case .channel(let id) = picked, let at = list.threads.firstIndex(where: { $0["id"].string == id }), at >= 5 { allThreads = true }
-            reader.scrollTo(picked)
+        .onChange(of: follow, initial: true) {
+            if case .channel(let id) = target, let at = list.threads.firstIndex(where: { $0["id"].string == id }), at >= 5 { allThreads = true }
+            reader.scrollTo(target, anchor: .center)
         }
         }
     }

@@ -63,12 +63,13 @@ private struct RuleRow: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(rule["text"].text).font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             HStack(spacing: 6) {
-                Text([rule["id"].string, rule["scope"].string, rule["added_by"].string.map { "by \($0)" }].compactMap { $0 }.joined(separator: " · "))
+                Text([rule["scope"].string.flatMap { $0 == "all" ? nil : $0 }, rule["added_by"].string.map { "added by \(PlainWords.actor($0))" }]
+                    .compactMap { $0 }.joined(separator: " · "))
                 Ago(value: rule["added_at"])
             }
             .font(.system(size: 12)).foregroundStyle(Ink.tertiary)
             if let source = rule["source"].string {
-                Text("From \(source)").font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(2).help(source)
+                ClampedText(Self.evidence(source), lines: 1).font(.system(size: 12)).foregroundStyle(Ink.tertiary)
             }
             if !rule["when_words"].array.isEmpty {
                 Text("When a question says \(rule["when_words"].array.compactMap(\.string).map { "“\($0)”" }.joined(separator: ", "))")
@@ -90,6 +91,15 @@ private struct RuleRow: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1).padding(.horizontal, 10) }
+    }
+}
+
+extension RuleRow {
+    /// Where a rule came from, as prose: list marks and doubled quotes gone, the rest left as Markdown to render.
+    static func evidence(_ source: String) -> String {
+        source.trimmingCharacters(in: CharacterSet(charactersIn: "-•* "))
+            .replacingOccurrences(of: "\"\"", with: "\"")
+            .replacingOccurrences(of: " agent:main", with: "")
     }
 }
 
@@ -130,6 +140,7 @@ private struct RetireSheet: View {
 struct LearningMistakes: View {
     let model: TodayModel
     let tabs: ReportTabs
+    let days: Int
     @State private var data = PageData("mistakes.list")
     @State private var noting: JSON?
 
@@ -139,7 +150,7 @@ struct LearningMistakes: View {
             let records = page["mistakes"].array
             InsightsColumn {
                 tabs
-                PageHeadline(title: "\(plural(stats["escaped"].int ?? 0, "mistake")) escaped; \(stats["caught_before_merge"].text) caught before a merge",
+                PageHeadline(title: "\(plural(stats["escaped"].int ?? 0, "mistake")) escaped in \(days) days; \(stats["caught_before_merge"].text) caught before a merge",
                              lead: "Guards stopped \(stats["prevented"].text) more. Only mistakes loom saw or you recorded count\((stats["claims_left_out"].int ?? 0) > 0 ? "; \(plural(stats["claims_left_out"].int ?? 0, "agent claim")) left out" : "").")
                 StatLine(stats: [
                     .init(value: stats["escaped"].text, label: "escaped", isBad: (stats["escaped"].int ?? 0) > 0),
@@ -160,7 +171,7 @@ struct LearningMistakes: View {
                               detail: [mistake["kind"].string?.sentence, mistake["repo"].string, mistake["work_id"].string, mistake["detected_by"].string.map { "found by \($0)" }]
                                 .compactMap { $0 }.joined(separator: " · "),
                               action: { noting = mistake }) {
-                        if let outcome = ToneChip(state: mistake["outcome"].string) { outcome }
+                        if let outcome = StateWord(state: mistake["outcome"].string) { outcome }
                         Ago(value: mistake["at"])
                     }
                     .help("Add a note to \(mistake["id"].text)")
@@ -170,7 +181,10 @@ struct LearningMistakes: View {
         .sheet(item: Binding(get: { noting.map(Picked.init) }, set: { if $0 == nil { noting = nil } })) { pick in
             MistakeNote(mistake: pick.value, data: data, model: model) { noting = nil }
         }
-        .keepsFresh(data, model, every: 30)
+        .onChange(of: days, initial: true) { _, value in
+            data.args = ["since": .string(Date().addingTimeInterval(-Double(value) * 86_400).formatted(.iso8601))]
+        }
+        .keepsFresh(data, model, every: 30, key: "\(days)")
     }
 }
 
@@ -221,18 +235,19 @@ private struct MistakeNote: View {
 struct LearningLoop: View {
     let model: TodayModel
     let tabs: ReportTabs
+    let days: Int
     @State private var data = PageData("learning.get")
 
     var body: some View {
         PageBody(data: data, title: "Learning") { learning in
-            let weeks = learning["weeks"].array
+            let weeks = learning["weeks"].array.filter { within($0["start"], days: days + 6) }
             let escaped = weeks.compactMap { $0["escaped"].double }.reduce(0, +)
             let caught = weeks.compactMap { $0["caught"].double }.reduce(0, +)
             InsightsColumn {
                 tabs
-                PageHeadline(title: escaped + caught == 0 ? "No mistake in \(plural(weeks.count, "week"))"
+                PageHeadline(title: escaped + caught == 0 ? "No mistake in the last \(days) days"
                                  : "\(Int((caught / (escaped + caught) * 100).rounded()))% of mistakes were caught before a merge",
-                             lead: "\(plural(Int(caught), "mistake")) caught and \(Int(escaped)) escaped in \(plural(weeks.count, "week")); \(plural(learning["classes"].count, "kind")) became a check.")
+                             lead: "\(plural(Int(caught), "mistake")) caught and \(Int(escaped)) escaped in the last \(days) days. \(plural(learning["classes"].array.filter { $0["status"].string == "enforced" }.count, "kind")) became a check.")
                 ChartCard(title: "Caught and escaped each week", note: "Mistakes caught before a merge, and those that reached a merge or prod.") {
                     WeekBars(points: weeks.flatMap { week -> [WeekPoint] in
                         guard let start = week["start"].date else { return [] }
@@ -251,19 +266,19 @@ struct LearningLoop: View {
                 section("Mistakes that became checks", learning["classes"]) { row in
                     ReportRow(title: row["title"].text, detail: [row["rule"].string, row["repo"].string, row["level"].string?.sentence].compactMap { $0 }.joined(separator: " · ")) {
                         Text("\(row["count"].text) seen, \(row["escaped"].text) escaped")
-                        if let state = ToneChip(state: row["status"].string == "enforced" ? "done" : row["status"].string) { state }
+                        if let state = StateWord(state: row["status"].string) { state }
                     }
                 }
                 section("Guards", learning["guards"]) { row in
                     ReportRow(title: row["signal"].text, detail: row["example"].string) {
                         Text("\(row["hits"].text) hits, \(row["recent"].text) lately")
-                        if row["missing_lever"].bool { ToneChip("No supported way round") }
+                        if row["missing_lever"].bool { StateWord("No supported way round") }
                     }
                 }
                 section("Flaky tests", learning["flakes"]) { flake in
                     ReportRow(title: flake["test"].text, detail: flake["repo"].string) {
                         Text(plural(flake["hits"].count, "hit"))
-                        if let state = ToneChip(state: flake["status"].string == "fixed" ? "done" : flake["status"].string) { state }
+                        if let state = StateWord(state: flake["status"].string) { state }
                     }
                 }
                 section("Missed in review", learning["reviews"]["missed"]) { row in

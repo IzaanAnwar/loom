@@ -8,6 +8,8 @@ struct InsightsPage: View {
     let model: TodayModel
     @State private var report = Report.progress
     @State private var view = Tab.progress
+    /// The days every view that counts over time covers, so their numbers agree.
+    @AppStorage("insightsDays") private var days = 30
 
     enum Report: String, CaseIterable {
         case progress = "Progress", releases = "Releases", reviews = "Reviews", learning = "Learning", agents = "Agents"
@@ -21,14 +23,24 @@ struct InsightsPage: View {
             case .agents: [.sessions, .coordination, .capacity]
             }
         }
+
+        var symbol: String {
+            switch self {
+            case .progress: "chart.bar"
+            case .releases: "shippingbox"
+            case .reviews: "checkmark.bubble"
+            case .learning: "lightbulb"
+            case .agents: "person.2"
+            }
+        }
     }
 
     /// One view of a report. ⌘K finds each by the names people look for.
     enum Tab: String, CaseIterable {
-        case progress = "Overview", kpis = "KPIs", prs = "Pull requests"
-        case releases = "Services", train = "Release train"
+        case progress = "Overview", kpis = "KPIs", prs = "Pull Requests"
+        case releases = "Services", train = "Release Train"
         case findings = "Findings", profiles = "Profiles"
-        case mistakes = "Mistakes", rules = "Rules", learning = "What it learned"
+        case mistakes = "Mistakes", rules = "Rules", learning = "What It Learned"
         case sessions = "Sessions", coordination = "Coordination", capacity = "Capacity"
 
         /// The view a name people look for means.
@@ -48,11 +60,29 @@ struct InsightsPage: View {
         }
 
         var report: Report { Report.allCases.first { $0.views.contains(self) } ?? .progress }
+
+        /// Whether it counts over a span of days; the rest show how things stand now.
+        var countsOverTime: Bool { [.progress, .kpis, .prs, .releases, .findings, .mistakes, .learning].contains(self) }
     }
 
     var body: some View {
-        PageFrame(title: "Insights") {
-            Segments(selection: Binding(get: { report }, set: { pick($0) }), options: Report.allCases.map { ($0, $0.rawValue) })
+        PageFrame(title: "Insights", subtitle: view.countsOverTime ? "Last \(days) days" : "As it stands now") {
+            if view.countsOverTime {
+                BarMenu(title: "\(days) Days", symbol: "calendar", help: "The days every report counts") {
+                    Picker("Over", selection: $days) {
+                        Text("7 Days").tag(7)
+                        Text("30 Days").tag(30)
+                        Text("90 Days").tag(90)
+                    }
+                    .pickerStyle(.inline)
+                }
+            }
+            BarMenu(title: report.rawValue, symbol: report.symbol, help: "Pick a report") {
+                Picker("Report", selection: Binding(get: { report }, set: { pick($0) })) {
+                    ForEach(Report.allCases, id: \.self) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
+                }
+                .pickerStyle(.inline)
+            }
         } content: {
             ItemHost(model: model) {
                 current
@@ -74,25 +104,24 @@ struct InsightsPage: View {
         withMotion(Motion.page) { view = next.views[0] }
     }
 
-    private var tabs: SubTabs<Tab> {
-        SubTabs(selection: Binding(get: { view }, set: { next in withMotion(Motion.page) { view = next } }),
-                options: report.views.map { ($0, $0.rawValue) })
+    private var tabs: ReportTabs {
+        ReportTabs(selection: Binding(get: { view }, set: { next in withMotion(Motion.page) { view = next } }), views: report.views)
     }
 
     @ViewBuilder
     private var current: some View {
         switch view {
         case .progress:
-            if model.hub == .notLinked { InsightsLocal(model: model, tabs: tabs) } else { InsightsTeam(model: model, tabs: tabs) }
-        case .kpis: InsightsKpi(model: model, tabs: tabs)
-        case .prs: InsightsPullRequests(model: model, tabs: tabs)
-        case .releases: ReleasesStatus(model: model, tabs: tabs)
+            if model.hub == .connected { InsightsTeam(model: model, tabs: tabs, days: days) } else { InsightsLocal(model: model, tabs: tabs, days: days) }
+        case .kpis: InsightsKpi(model: model, tabs: tabs, days: days)
+        case .prs: InsightsPullRequests(model: model, tabs: tabs, days: days)
+        case .releases: ReleasesStatus(model: model, tabs: tabs, days: days)
         case .train: ReleasesTrain(model: model, tabs: tabs)
-        case .findings: ReviewFindings(model: model, tabs: tabs)
+        case .findings: ReviewFindings(model: model, tabs: tabs, days: days)
         case .profiles: ReviewProfiles(model: model, tabs: tabs)
-        case .mistakes: LearningMistakes(model: model, tabs: tabs)
+        case .mistakes: LearningMistakes(model: model, tabs: tabs, days: days)
         case .rules: LearningRules(model: model, tabs: tabs)
-        case .learning: LearningLoop(model: model, tabs: tabs)
+        case .learning: LearningLoop(model: model, tabs: tabs, days: days)
         case .sessions: AgentTree(model: model, tabs: tabs)
         case .coordination: AgentsCoord(model: model, tabs: tabs)
         case .capacity: AgentsCapacity(model: model, tabs: tabs)
@@ -100,32 +129,29 @@ struct InsightsPage: View {
     }
 }
 
-/// The views of one report, as the page hands them to each view.
-typealias ReportTabs = SubTabs<InsightsPage.Tab>
-
-/// The span a report covers, as a menu in the bar.
-struct SpanMenu<Value: Hashable>: View {
-    @Binding var span: Value
-    let options: [(Value, String)]
+/// A report's views, as the segmented control over its column.
+struct ReportTabs: View {
+    @Binding var selection: InsightsPage.Tab
+    let views: [InsightsPage.Tab]
 
     var body: some View {
-        BarMenu(title: options.first { $0.0 == span }?.1 ?? "", symbol: "calendar", help: "The time it covers") {
-            Picker("Over", selection: $span) {
-                ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
-            }
-            .pickerStyle(.inline)
-        }
+        Segments(selection: $selection, options: views.map { ($0, $0.rawValue) })
+            .padding(.bottom, 20)
     }
+}
+
+/// Whether a loom time falls within the last `days` days.
+func within(_ value: JSON, days: Int) -> Bool {
+    guard let date = value.date else { return false }
+    return date >= Date().addingTimeInterval(-Double(days) * 86_400)
 }
 
 /// This Mac's own record: what finished each week, how agent runs went, what they used.
 private struct InsightsLocal: View {
     let model: TodayModel
     let tabs: ReportTabs
-    @State private var window = "90d"
-    @State private var data = PageData("insights.get", args: ["window": "90d"])
-
-    private static let spans = [("30d", "30 days"), ("90d", "90 days"), ("365d", "a year")]
+    let days: Int
+    @State private var data = PageData("insights.get", args: ["window": "30d"])
 
     var body: some View {
         PageBody(data: data, title: "Insights") { value in
@@ -186,12 +212,11 @@ private struct InsightsLocal: View {
                 }
             }
         }
-        .barTools { SpanMenu(span: $window, options: Self.spans) }
-        .onChange(of: window) { _, value in data.args = ["window": .string(value)] }
-        .keepsFresh(data, model, every: 60, key: window)
+        .onChange(of: days, initial: true) { _, value in data.args = ["window": .string("\(value)d")] }
+        .keepsFresh(data, model, every: 60, key: "\(days)")
     }
 
-    private var span: String { "the last " + (Self.spans.first { $0.0 == window }?.1 ?? "90 days") }
+    private var span: String { "the last \(days) days" }
 
     private func lead(_ stat: JSON) -> String { hours(stat["median_s"].double.map { $0 / 3600 }) }
 
@@ -206,13 +231,12 @@ private struct InsightsLocal: View {
 private struct InsightsTeam: View {
     let model: TodayModel
     let tabs: ReportTabs
-    @State private var days = 30
+    let days: Int
     @State private var data = PageData("insights.team", args: ["days": 30, "weeks": 12])
 
     var body: some View {
         PageBody(data: data, title: "Insights") { value in content(value) }
-            .barTools { SpanMenu(span: $days, options: [(7, "7 days"), (30, "30 days"), (90, "90 days")]) }
-            .onChange(of: days) { _, value in data.args = ["days": .number(Double(value)), "weeks": 12] }
+            .onChange(of: days, initial: true) { _, value in data.args = ["days": .number(Double(value)), "weeks": 12] }
             .keepsFresh(data, model, every: 60, key: "\(days)")
     }
 
@@ -265,7 +289,7 @@ private struct InsightsTeam: View {
 private struct InsightsKpi: View {
     let model: TodayModel
     let tabs: ReportTabs
-    @State private var window = "30d"
+    let days: Int
     @State private var by = ""
     @State private var data = PageData("kpi.get", args: ["window": "30d"])
 
@@ -301,18 +325,17 @@ private struct InsightsKpi: View {
             }
         }
         .barTools {
-            BarMenu(title: by.isEmpty ? "Not split" : by == "repo" ? "By repo" : "By kind", symbol: "square.split.2x1", help: "Split each number by repo or kind") {
+            BarMenu(title: by.isEmpty ? "Not Split" : by == "repo" ? "By Repo" : "By Kind", symbol: "square.split.2x1", help: "Split each number by repo or kind") {
                 Picker("Split", selection: $by) {
-                    Text("Not split").tag("")
-                    Text("By repo").tag("repo")
-                    Text("By kind").tag("kind")
+                    Text("Not Split").tag("")
+                    Text("By Repo").tag("repo")
+                    Text("By Kind").tag("kind")
                 }
                 .pickerStyle(.inline)
             }
-            SpanMenu(span: $window, options: [("7d", "7 days"), ("30d", "30 days"), ("90d", "90 days")])
         }
-        .onChange(of: [window, by]) { data.args = JSON.args(["window": .string(window), "by": by.isEmpty ? nil : .string(by)]) }
-        .keepsFresh(data, model, every: 60, key: "\(window)|\(by)")
+        .onChange(of: "\(days)|\(by)", initial: true) { data.args = JSON.args(["window": .string("\(days)d"), "by": by.isEmpty ? nil : .string(by)]) }
+        .keepsFresh(data, model, every: 60, key: "\(days)|\(by)")
     }
 
     private func format(_ value: Double?, unit: String?) -> String {
@@ -331,27 +354,30 @@ private struct InsightsKpi: View {
 private struct InsightsPullRequests: View {
     let model: TodayModel
     let tabs: ReportTabs
+    let days: Int
     @State private var data = PageData("team.get")
     @State private var open: String?
 
     var body: some View {
         PageBody(data: data, title: "Pull requests") { team in
-            let people = team["people"].array
+            let people = team["people"].array.map { person in (person: person, merged: person["merged"].array.filter { within($0["merged_at"], days: days) }) }
+                .filter { !$0.merged.isEmpty }
+                .sorted { $0.merged.count > $1.merged.count }
             InsightsColumn {
                 tabs
-                PageHeadline(title: "\(plural(people.compactMap { $0["merged_count"].int }.reduce(0, +), "pull request")) merged in \(team["days"].text) days",
-                             lead: "\(plural(people.compactMap { $0["open_count"].int }.reduce(0, +), "pull request")) still open, counted from GitHub.")
+                PageHeadline(title: "\(plural(people.map(\.merged.count).reduce(0, +), "pull request")) merged in \(days) days",
+                             lead: "\(plural(team["people"].array.compactMap { $0["open_count"].int }.reduce(0, +), "pull request")) still open, counted from GitHub.")
                 if people.isEmpty {
                     EmptyState(symbol: "arrow.triangle.pull", title: "No pull requests", detail: "None merged or opened in this window.")
                 }
-                ForEach(people, id: \.["id"]) { person in
+                ForEach(people, id: \.person["id"]) { person, merged in
                     let id = person["id"].text
-                    FoldHead(title: person["name"].text + (person["self"].bool ? " (you)" : ""), count: person["merged_count"].int ?? 0, isOpen: open == id) {
+                    FoldHead(title: person["name"].text + (person["self"].bool ? " (you)" : ""), count: merged.count, isOpen: open == id) {
                         withMotion(Motion.fold) { open = open == id ? nil : id }
                     }
                     VStack(alignment: .leading, spacing: 0) {
                         if open == id {
-                            ForEach(person["merged"].array, id: \.["url"]) { pr in
+                            ForEach(merged, id: \.["url"]) { pr in
                                 ReportRow(title: pr["title"].text, detail: "\(pr["repo"].text)#\(pr["number"].text)",
                                           action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } }) {
                                     Ago(value: pr["merged_at"])

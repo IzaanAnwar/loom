@@ -169,10 +169,11 @@ private struct DocsBody: View {
                     .foregroundStyle(Ink.label)
                     .lineSpacing(4)
                     .environment(\.readsAsDocument, true)
+                    .environment(\.markdownFolder, URL(fileURLWithPath: doc["dir"].string ?? (doc["path"].text as NSString).deletingLastPathComponent))
                     .padding(.horizontal, 32)
                     .padding(.top, 26)
                     .padding(.bottom, 60)
-                    .frame(maxWidth: 780, alignment: .leading)
+                    .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
             }
         case "image":

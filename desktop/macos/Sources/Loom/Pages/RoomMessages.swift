@@ -15,6 +15,9 @@ struct RoomConversation: View {
     @State private var thread: String?
     @State private var draft = ""
     @State private var asRequest = false
+    /// Too narrow for the feed and a thread side by side: the thread takes the feed's place, with a way back.
+    @State private var isNarrow = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: TodayModel, target: RoomTarget, title: String, work: String?) {
         self.model = model
@@ -63,27 +66,22 @@ struct RoomConversation: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            PageBody(data: data, title: title) { page in
-                MessageList(messages: mine(older + page["posts"].array), earlier: more(page) == nil ? nil : { await loadEarlier(page) }) {
-                    head(page)
-                } row: { post, continues in
-                    RoomBubble(post: post, me: model.me, continues: continues, isOpen: thread == post["id"].string) {
-                        open(post["id"].string)
-                    }
-                } footer: {
-                    composer
-                }
-            }
-            .frame(maxWidth: .infinity)
+            if !(isNarrow && thread != nil) { feed.transition(.opacity) }
             if let thread {
-                RoomThread(model: model, id: thread) { open(nil) }
-                    .id(thread)
-                    .frame(width: 372)
-                    .overlay(alignment: .leading) { Rectangle().fill(Ink.line).frame(width: 1) }
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                // The panel slides in and out; another message's thread only swaps what it holds.
+                ZStack {
+                    RoomThread(model: model, id: thread, back: isNarrow ? title : nil) { open(nil) }
+                        .id(thread)
+                        .transition(.asymmetric(insertion: .opacity.animation(Motion.swap.delay(0.08)), removal: .opacity.animation(.easeOut(duration: 0.08))))
+                }
+                .frame(width: isNarrow ? nil : 372)
+                .frame(maxWidth: isNarrow ? .infinity : nil)
+                .overlay(alignment: .leading) { if !isNarrow { Rectangle().fill(Ink.line).frame(width: 1) } }
+                .transition(reduceMotion || isNarrow ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
         }
         .clipped()
+        .onGeometryChange(for: Bool.self) { $0.size.width < 1100 } action: { isNarrow = $0 }
         .environment(\.roomThreadWork, work)
         .onExitCommand { if thread != nil { open(nil) } }
         .onChange(of: notes) { _, show in
@@ -98,9 +96,29 @@ struct RoomConversation: View {
         .keepsFresh(data, model, every: 4, key: "\(notes)")
     }
 
+    /// The messages and the box under them.
+    private var feed: some View {
+            PageBody(data: data, title: title) { page in
+                MessageList(messages: mine(older + page["posts"].array), earlier: more(page) == nil ? nil : { await loadEarlier(page) }) {
+                    head(page)
+                } row: { post, continues in
+                    RoomBubble(post: post, me: model.me, continues: continues, isOpen: thread == post["id"].string) {
+                        open(post["id"].string)
+                    }
+                } footer: {
+                    composer
+                }
+            }
+            .frame(maxWidth: .infinity)
+    }
+
     private var composer: some View {
         Composer(placeholder: placeholder, draft: $draft, hint: hint, send: send) {
-            AskToggle(isOn: $asRequest)
+            Toggle("Ask for a Reply", isOn: $asRequest)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 12))
+                .foregroundStyle(Ink.secondary)
+                .help("Send it as a question that waits for an answer")
         }
     }
 
@@ -116,7 +134,7 @@ struct RoomConversation: View {
             VStack(spacing: 10) {
                 if let work { ThreadSubject(model: model, work: work) }
                 if hidden > 0 || notes {
-                    Button(notes ? "Hide the status notes" : "\(plural(hidden, "status note")) between sessions left out. Show them") {
+                    Button(notes ? "Hide Status Notes" : "Show \(plural(hidden, "Status Note")) Between Sessions") {
                         notes.toggle()
                     }
                     .buttonStyle(.quietLink)
@@ -221,13 +239,14 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
     @State private var atEnd = true
     /// Messages that arrive while shown rise in; the first page simply shows.
     @State private var settled = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 head()
                 if let earlier {
-                    ActionButton("Show earlier messages") {
+                    ActionButton("Show Earlier Messages") {
                         let first = messages.first?["id"].string
                         await earlier()
                         if let first { position.scrollTo(id: first, anchor: .top) }
@@ -249,7 +268,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                         row(line.message, line.continues)
                     }
                     .id(line.id)
-                    .transition(settled ? .asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity) : .identity)
+                    .transition(!settled ? .identity : reduceMotion ? .opacity : .asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity))
                 }
             }
             .padding(.horizontal, 24)
@@ -268,6 +287,10 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
         }
         .onChange(of: messages.last?["id"]) { _, _ in
             if atEnd { withMotion(Motion.fold) { position.scrollTo(edge: .bottom) } }
+        }
+        .onAppear {
+            // Open on the newest message's first line, so a long last message reads from its start.
+            if let last = messages.last?["id"].string { position.scrollTo(id: last, anchor: .top) }
         }
         .task {
             try? await Task.sleep(for: .milliseconds(400))
@@ -290,7 +313,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                         .background(Circle().fill(Ink.card).shadow(color: .black.opacity(0.14), radius: 6, y: 2))
                         .overlay(Circle().strokeBorder(Ink.line))
                         .offset(y: -40)
-                        .transition(.opacity.combined(with: .offset(y: 8)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                     }
                 }
         }
@@ -373,7 +396,7 @@ struct RoomBubble: View {
     /// Written by the owner here. One an agent sent for the owner comes from their account too, so it says so.
     private var isMine: Bool { post["via"].string == "board" }
     private var isSentForMe: Bool { !isMine && post["from_session"].isNull && post["from_actor"].string == me.id }
-    private var isAgent: Bool { !post["from_session"].isNull || isSentForMe }
+    private var isAgent: Bool { !post["from_session"].isNull || isSentForMe || post["from_actor"].text.hasPrefix("service:") }
 
     /// Whose run of messages this belongs to.
     static func speaker(_ post: JSON) -> String {
@@ -396,8 +419,8 @@ struct RoomBubble: View {
         .motion(Motion.hover, value: isHovered)
         .accessibilityElement(children: .contain)
         .accessibilityActions {
-            if let reply { Button("Reply in a thread", action: reply) }
-            Button("Copy the message") {
+            if let reply { Button("Reply in Thread", action: reply) }
+            Button("Copy Message") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(post["text"].text, forType: .string)
             }
@@ -487,8 +510,8 @@ struct RoomBubble: View {
         let work = post["work"].string.flatMap { $0 == threadWork ? nil : $0 }
         if replies > 0 || isOpenRequest || post["kind"].string == "handoff" || work != nil {
             HStack(spacing: 12) {
-                if isOpenRequest { ToneChip("Waiting for a reply", tone: post["for_owner"].bool ? .ask : .neutral) }
-                if post["kind"].string == "handoff" { ToneChip("Handoff", symbol: "arrow.right") }
+                if isOpenRequest { Text("Waits for a reply").font(.system(size: 12)).foregroundStyle(post["for_owner"].bool ? Ink.ask : Ink.tertiary) }
+                if post["kind"].string == "handoff" { Text("Handoff").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
                 if let work {
                     Button(work) { openItem(work) }
                         .buttonStyle(.quietLink)
@@ -540,34 +563,14 @@ struct SpeakerMark: View {
             let base = name.components(separatedBy: [" ", "/"]).first ?? name
             Text(base.first.map { String($0).uppercased() } ?? "·")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Ink.secondary)
                 .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Avatar.color(for: base)))
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
                 .accessibilityHidden(true)
         } else {
             Avatar(name: name, size: 28).accessibilityHidden(true)
         }
-    }
-}
-
-/// "Ask for a reply": sends the message as a question that waits on an answer.
-struct AskToggle: View {
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Button {
-            withMotion(Motion.hover) { isOn.toggle() }
-        } label: {
-            Label("Ask for a reply", systemImage: isOn ? "checkmark.circle.fill" : "questionmark.circle")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isOn ? Ink.accent : Ink.secondary)
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .contentTransition(.symbolEffect(.replace))
-        }
-        .buttonStyle(.row(selected: isOn, scale: 0.97))
-        .help("Send it as a question that waits for an answer")
-        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
@@ -647,13 +650,16 @@ struct Composer<Extra: View>: View {
 private struct RoomThread: View {
     let model: TodayModel
     let id: String
+    /// The conversation it covers when the window is too narrow for both, for the way back.
+    var back: String?
     let close: () -> Void
     @State private var data: PageData
     @State private var reply = ""
 
-    init(model: TodayModel, id: String, close: @escaping () -> Void) {
+    init(model: TodayModel, id: String, back: String? = nil, close: @escaping () -> Void) {
         self.model = model
         self.id = id
+        self.back = back
         self.close = close
         _data = State(initialValue: PageData("room.message", args: ["id": .string(id)]))
     }
@@ -700,9 +706,17 @@ private struct RoomThread: View {
         .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 44) }
         .overlay(alignment: .top) {
             HStack(spacing: 6) {
-                Text("Thread").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
+                if let back {
+                    Button(action: close) {
+                        Label("Back to \(back)", systemImage: "chevron.left").font(.system(size: 13, weight: .medium))
+                    }
+                    .buttonStyle(.quietLink)
+                    .help("Back to the conversation (Esc)")
+                } else {
+                    Text("Thread").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
+                }
                 Spacer()
-                IconButton("xmark", help: "Close the thread (Esc)", action: close)
+                if back == nil { IconButton("xmark", help: "Close the thread (Esc)", action: close) }
             }
             .padding(.leading, 18)
             .padding(.trailing, 10)
@@ -734,7 +748,9 @@ extension String {
                 var path = String(out[range])
                 var end = ""
                 while let last = path.last, ".,".contains(last) { end = String(last) + end; path.removeLast() }
-                let code = path.replacingOccurrences(of: "-", with: "\u{2011}").replacingOccurrences(of: "/", with: "/\u{200B}")
+                let code = path.replacingOccurrences(of: "-", with: "\u{2011}").enumerated().map { index, char in
+                    char == "/" && index > 1 ? "\u{200B}/" : String(char)
+                }.joined()
                 out.replaceSubrange(range, with: "`" + code + "`" + end)
             }
             return out

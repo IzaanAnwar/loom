@@ -27,11 +27,9 @@ struct AgentTree: View {
                     HStack {
                         SectionLabel(name(inSession), top: session == order.first ? 0 : 24)
                         if !session.isEmpty {
-                            Button("Open Its Chat") { model.showSession(session) }
-                                .buttonStyle(.quietLink)
-                                .font(.system(size: 12, weight: .medium))
+                            IconButton("bubble.left", help: "Open its chat in Room") { model.showSession(session) }
                                 .padding(.top, session == order.first ? 0 : 24)
-                                .padding(.trailing, 10)
+                                .padding(.trailing, 4)
                         }
                     }
                     ForEach(flatten(roots, all: inSession), id: \.run["id"]) { entry in
@@ -45,7 +43,7 @@ struct AgentTree: View {
         .keepsFresh(data, model, every: 5)
     }
 
-    private func name(_ runs: [JSON]) -> String { runs.lazy.compactMap { $0["session_name"].string }.first ?? "No session" }
+    private func name(_ runs: [JSON]) -> String { runs.lazy.compactMap { $0["session_name"].string }.first.map(PlainWords.session) ?? "No session" }
 
     private func flatten(_ runs: [JSON], all: [JSON], depth: Int = 0) -> [(run: JSON, depth: Int)] {
         runs.flatMap { run in
@@ -76,7 +74,7 @@ private struct RunRow: View {
                         Text([run["kind"].string?.sentence, work].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 12)).foregroundStyle(Ink.tertiary)
                     }
                     Spacer(minLength: 8)
-                    if let state = ToneChip(state: run["exec_state"].string) { state }
+                    if let state = StateWord(state: run["exec_state"].string) { state }
                 }
                 .padding(.leading, 10 + CGFloat(depth) * 18)
                 .padding(.trailing, 10)
@@ -192,8 +190,8 @@ struct AgentsCoord: View {
                 if !holds.isEmpty {
                     SectionLabel("Held")
                     ForEach(Array(holds.enumerated()), id: \.offset) { _, hold in
-                        ReportRow(title: (hold["value"].string ?? hold["topic"].string ?? hold["domain"].string ?? hold["name"].text).plainLine,
-                                  detail: [hold["holder"].string ?? hold["session_name"].string, hold["work_id"].string].compactMap { $0 }.joined(separator: " · ")) {
+                        ReportRow(title: PlainWords.clipped((hold["value"].string ?? hold["topic"].string ?? hold["domain"].string ?? hold["name"].text).plainLine),
+                                  detail: [(hold["holder"].string ?? hold["session_name"].string).map(PlainWords.session), hold["work_id"].string].compactMap { $0 }.joined(separator: " · ")) {
                             Ago(value: hold["held_at"].isNull ? hold["since"] : hold["held_at"])
                         }
                     }
@@ -210,10 +208,10 @@ struct AgentsCoord: View {
                 if !processes.isEmpty {
                     SectionLabel("Long-lived processes")
                     ForEach(Array(processes.enumerated()), id: \.offset) { _, process in
-                        ReportRow(title: "\(process["name"].text), process \(process["pid"].text)",
-                                  detail: [process["holder"].string.map { "Started by \($0)" }, process["stop_hint"].string].compactMap { $0 }.joined(separator: " · ")) {
-                            if !process["ports"].array.isEmpty { Text("ports \(process["ports"].array.compactMap(\.string).joined(separator: ", "))") }
-                            if let rss = process["rss_bytes"].double { Text(String(format: "%.0f MB", rss / 1_048_576)) }
+                        ReportRow(title: process["name"].text,
+                                  detail: process["holder"].string.map { "Started by \(PlainWords.session($0))" + (process["stop_hint"].isNull ? "" : ", which has gone quiet") }
+                                      ?? "No session started it") {
+                            if let rss = process["rss_bytes"].double { Text(String(format: "%.0f MB of memory", rss / 1_048_576)) }
                         }
                     }
                 }
@@ -236,19 +234,21 @@ struct AgentsCapacity: View {
             InsightsColumn {
                 tabs
                 PageHeadline(title: full.isEmpty ? "There is room for more work"
-                                 : "The \(full.map { $0["name"].text.lowercased() }.joined(separator: " and ")) \(full.count == 1 ? "limit is" : "limits are") full",
+                                 : "No room left: \(full.map { PlainWords.limit($0["name"].text).lowercased() }.joined(separator: " and "))",
                              lead: "New builders wait while a limit is full; heavy runs go one at a time.")
                 SectionLabel("Limits", top: 0)
                 ForEach(limits, id: \.["name"]) { limit in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(limit["name"].text.sentence).foregroundStyle(Ink.label)
+                            Text(PlainWords.limit(limit["name"].text)).foregroundStyle(Ink.label)
                             Spacer()
                             Text(limit["limit"].isNull ? "\(limit["load"].text), no limit" : "\(limit["load"].text) of \(limit["limit"].text)")
                                 .monospacedDigit().foregroundStyle(limit["status"].string == "full" ? Ink.label : Ink.secondary)
                         }
                         if let total = limit["limit"].double, total > 0 { Meter(load: limit["load"].double ?? 0, limit: total) }
-                        if let detail = limit["detail"].string { Text(detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
+                        if let note = PlainWords.limitNote(limit["name"].text, limit["detail"].string, load: limit["load"].double, limit: limit["limit"].double) {
+                            Text(note).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                        }
                     }
                     .font(TextStyle.body)
                     .padding(.horizontal, 10)
@@ -261,11 +261,13 @@ struct AgentsCapacity: View {
                     ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(account["account"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "Default").foregroundStyle(Ink.label)
+                                Text(PlainWords.account(account["account"].text == "—" ? "" : account["account"].text)).foregroundStyle(Ink.label)
                                 Spacer()
                                 Text("\(Int(account["pct"].double ?? 0))% used").monospacedDigit().foregroundStyle(Ink.secondary)
-                                if let resets = account["resets_at"].date {
-                                    Text("resets \(resets.formatted(.relative(presentation: .named)))").foregroundStyle(Ink.tertiary)
+                                if let resets = account["resets_at"].date, resets > Date() {
+                                    Text("starts again \(resets.formatted(.relative(presentation: .named)))").foregroundStyle(Ink.tertiary)
+                                } else if let read = account["at"].date, !account["fresh"].bool {
+                                    Text("last read \(read.formatted(.relative(presentation: .named)))").foregroundStyle(Ink.tertiary)
                                 }
                             }
                             Meter(load: account["pct"].double ?? 0, limit: 100)
@@ -278,10 +280,10 @@ struct AgentsCapacity: View {
                 }
                 SectionLabel("Locks")
                 ForEach(capacity["domains"].array, id: \.["name"]) { domain in
-                    ReportRow(title: domain["name"].text.sentence,
-                              detail: domain["lock"].isNull ? "Free" : "Held by process \(domain["lock"]["pid"].text) on \(domain["lock"]["host"].text)") {
-                        Text(domain["mode"].text.sentence)
-                        if domain["conflict"].bool { ToneChip("Conflict", tone: .bad) }
+                    ReportRow(title: PlainWords.lock(domain["name"].text),
+                              detail: domain["lock"].isNull ? "Free" : "Held since \(domain["lock"]["acquired_at"].date?.formatted(.relative(presentation: .named)) ?? "a moment ago")") {
+                        Text(PlainWords.lockMode(domain["mode"].string))
+                        if domain["conflict"].bool { StateWord("Conflict", isBad: true) }
                     }
                 }
                 let queued = capacity["queued"].array

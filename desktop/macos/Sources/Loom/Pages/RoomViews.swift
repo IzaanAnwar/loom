@@ -91,7 +91,7 @@ private struct ThreadLine: View {
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 4) {
                     Ago(value: thread["last_at"])
-                    if let open = thread["open_requests"].int, open > 0 { ToneChip("\(open) unanswered") }
+                    if let open = thread["open_requests"].int, open > 0 { StateWord("\(open) unanswered") }
                 }
             }
             .padding(.horizontal, 10)
@@ -229,7 +229,7 @@ struct RoomSessions: View {
                             Button { open(member["session_id"].text) } label: {
                                 HStack(spacing: 12) {
                                     SessionMark(status: member["status"].string).frame(width: 18)
-                                    Text(member["handle"].text).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
+                                    Text(PlainWords.session(member["handle"].text)).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.label)
                                     Text(work(member) ?? "No item").foregroundStyle(Ink.secondary).fadesOut()
                                     if let unread = member["unread"].int, unread > 0 {
                                         Text("\(unread) unread").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.label).fixedSize()
@@ -241,7 +241,7 @@ struct RoomSessions: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.row())
-                            .accessibilityLabel("Session \(member["handle"].text), \(work(member) ?? "no item")")
+                            .accessibilityLabel("Session \(PlainWords.session(member["handle"].text)), \(work(member) ?? "no item")")
                         }
                     }
                 }

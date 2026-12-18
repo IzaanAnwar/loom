@@ -25,7 +25,7 @@ struct InsightsColumn<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) { content() }
-                .pageColumn(880)
+                .pageColumn()
         }
     }
 }
