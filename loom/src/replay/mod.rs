@@ -8,18 +8,21 @@
 mod asks;
 mod idle;
 mod messages;
-mod overlaps;
+pub mod overlaps;
 mod polls;
+mod repeats;
 pub mod sanitize;
 
-pub use asks::question_key;
+pub use asks::{question_key, words_key};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::clock::Ts;
-use crate::domain::model::{Event, RunKind};
+use crate::domain::event::ty;
+use crate::domain::model::{Decision, Event, RunKind};
 use crate::error::Result;
 use crate::store::{DecisionQuery, EventQuery, Reader, RunQuery};
 
@@ -142,21 +145,44 @@ impl Row {
     }
 }
 
-/// What the measures look up besides the events, read once: which runs are subagents, and each ask's question as
-/// the decision record words it.
+/// What the measures look up besides the events, read once: which runs are subagents, and each question's words as
+/// shown at a time: as it was opened (before any reword), and after each reword (by the reword event's id).
 #[derive(Default)]
 pub struct Known {
     pub subagent_runs: HashSet<String>,
-    pub questions: HashMap<String, String>,
+    pub opened_words: HashMap<String, String>,
+    pub reworded_words: HashMap<String, String>,
 }
 
 impl Known {
     pub fn read(r: &dyn Reader) -> Result<Known> {
         let runs = r.runs(&RunQuery::default())?;
         let subagent_runs = runs.into_iter().filter(|run| run.kind != RunKind::Session).map(|run| run.id).collect();
-        let decisions = r.decisions(&DecisionQuery::default())?;
-        let questions = decisions.iter().map(|d| (d.id.clone(), asks::question_key(d))).collect();
-        Ok(Known { subagent_runs, questions })
+        let decisions: HashMap<String, Decision> =
+            r.decisions(&DecisionQuery::default())?.into_iter().map(|d| (d.id.clone(), d)).collect();
+        let mut known = Known {
+            subagent_runs,
+            opened_words: decisions.iter().map(|(id, d)| (id.clone(), asks::question_key(d))).collect(),
+            reworded_words: HashMap::new(),
+        };
+        let rewords = r.events(&EventQuery { kinds: vec![ty::DECISION_REWORDED.into()], ..Default::default() })?;
+        // Newest first, so the oldest reword's `before`, the words the question was opened in, is written last.
+        for e in rewords.iter().rev() {
+            if let Some(d) = e.decision_id.as_ref().and_then(|id| decisions.get(id)) {
+                known.reworded(d, e);
+            }
+        }
+        Ok(known)
+    }
+
+    /// `e` reworded `d`: its words after, and before it (the opening words when it is the first reword).
+    fn reworded(&mut self, d: &Decision, e: &Event) {
+        let words = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let key = |v: &Value| asks::words_key(&words(v, "what"), &words(v, "ask"), &d.options, d.work_id.as_deref());
+        if let Some(before) = e.data.get("before") {
+            self.opened_words.insert(d.id.clone(), key(before));
+        }
+        self.reworded_words.insert(e.id.clone(), key(&e.data));
     }
 }
 
@@ -202,6 +228,7 @@ struct Tally {
     polls: polls::Polls,
     messages: messages::Messages,
     asks: asks::Asks,
+    repeats: repeats::Repeats,
     idle: idle::Idle,
     overlaps: overlaps::Overlaps,
 }
@@ -213,6 +240,7 @@ impl Tally {
             polls: Default::default(),
             messages: messages::Messages::new(w),
             asks: Default::default(),
+            repeats: Default::default(),
             idle: Default::default(),
             overlaps: Default::default(),
         }
@@ -222,12 +250,13 @@ impl Tally {
         self.polls.see(e);
         self.messages.see(e);
         self.asks.see(e);
+        self.repeats.see(e);
         self.idle.see(e);
         self.overlaps.see(e);
     }
 
     fn report(self) -> Report {
-        let mut measures = vec![self.polls.row(), self.idle.row(self.w), self.overlaps.row()];
+        let mut measures = vec![self.polls.row(), self.idle.row(self.w), self.overlaps.row(), self.repeats.row()];
         measures.extend(self.messages.rows());
         measures.extend(self.asks.rows(self.w));
         measures.sort_by_key(|m| order(&m.id));

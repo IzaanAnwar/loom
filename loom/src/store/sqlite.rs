@@ -377,10 +377,42 @@ impl SqliteStore {
     }
 
     /// A database file opened so that nothing can write it: SQLite's read-only open (no create, no write lock, no
-    /// journal of its own) and `query_only`. What `loom replay` measures, so a measure never changes a record.
+    /// journal of its own) and `query_only`. A reader of a live WAL database still shares its `-shm` index, as every
+    /// reader does; `open_snapshot` is for a file that must stay byte for byte.
     pub fn open_read_only(path: &Path) -> Result<SqliteStore> {
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(path, flags)?;
+        SqliteStore::read_only_store(path, Connection::open_with_flags(path, flags)?)
+    }
+
+    /// A finalized snapshot (a rollback-journal file with no `-wal` or `-shm` beside it, as `VACUUM INTO` writes),
+    /// opened immutable: SQLite reads the one file and never opens, creates or locks anything beside it. A WAL file,
+    /// or one with sidecars, is refused: its last writes may sit in a sidecar, and opening it may touch them.
+    pub fn open_snapshot(path: &Path) -> Result<SqliteStore> {
+        for sidecar in ["-wal", "-shm", "-journal"] {
+            let mut side = path.as_os_str().to_owned();
+            side.push(sidecar);
+            if Path::new(&side).exists() {
+                return Err(Error::usage(format!(
+                    "{} has a {sidecar} file beside it, so it is no finalized snapshot: make one with `loom db \
+                     backup <file>`",
+                    path.display()
+                )));
+            }
+        }
+        if is_wal_file(path)? {
+            return Err(Error::usage(format!(
+                "{} is in WAL mode, so it is no finalized snapshot: make one with `loom db backup <file>`",
+                path.display()
+            )));
+        }
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(format!("file:{}?immutable=1", uri_path(path)), flags)?;
+        SqliteStore::read_only_store(path, conn)
+    }
+
+    fn read_only_store(path: &Path, conn: Connection) -> Result<SqliteStore> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "query_only", true)?;
         plan_once(&conn)?;
@@ -472,6 +504,28 @@ fn backfill_outcomes(conn: &Connection) -> Result<()> {
 /// `col = ?` filter as "re-plan when rebound", and rusqlite clears a statement's bindings when it goes back to the
 /// cache, so every read was parsed and planned again (a fifth of the board's time at 870k events). Loom keeps no
 /// ANALYZE statistics, so a bound value never changes a plan anyway. The cache holds the board's distinct reads.
+/// Whether the file's header says WAL: bytes 18 and 19 (write and read format) are 2 in WAL mode, 1 otherwise.
+fn is_wal_file(path: &Path) -> Result<bool> {
+    use std::io::Read as _;
+    let mut header = [0u8; 20];
+    let mut file = std::fs::File::open(path).map_err(|e| Error::usage(format!("{}: {e}", path.display())))?;
+    file.read_exact(&mut header).map_err(|e| Error::usage(format!("{}: no SQLite database ({e})", path.display())))?;
+    Ok(header[18] == 2 || header[19] == 2)
+}
+
+/// `path` for a `file:` URI: every byte but unreserved ones and `/` percent-encoded, so `?`, `#` and `%` in a name
+/// stay part of it.
+fn uri_path(path: &Path) -> String {
+    let mut out = String::new();
+    for b in path.as_os_str().as_encoded_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(*b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 fn plan_once(conn: &Connection) -> Result<()> {
     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);

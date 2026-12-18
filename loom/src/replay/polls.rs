@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use serde_json::Value;
+
 use super::{Basis, Goal, Measure, Row, Unit};
 use crate::cli::hook::poll::{Looks, Poll};
 use crate::domain::event::ty;
@@ -15,11 +17,14 @@ pub const M1: Measure = Measure {
     goal: Goal::Thousandfold,
     basis: Basis::Proxy,
     definition: "Bash calls that wait for something mechanical, as `cli/hook/poll.rs` reads them: a `sleep`; a CI \
-                 watch (`gh pr checks --watch`, `gh run watch`); or a read of a PR's, a CI run's or a commit's state \
-                 (`gh pr checks`, `gh pr view --json` with state fields only, `gh run view` without logs, `gh api` \
-                 check and status paths) that the same agent already made in the last 10 minutes with nothing \
-                 pushed since. A first read, and a read of a PR's words or a run's logs, is not a poll. Each Bash \
-                 call stands for the model call that issued it: the log has no model-turn ids.",
+                 watch (`gh pr checks --watch`, `gh run watch`); or a call that only reads state the same agent \
+                 already read in the last 10 minutes, with no recorded push that moved a head of that repository \
+                 since. State is read per facet of one repository (named by -R, else the directory the call ran \
+                 in): a PR's checks, head, state, mergeability or review (`gh pr checks`, `gh pr view --json` with \
+                 state fields only), a run (`gh run view` without logs), a run list with its filters, a commit's \
+                 checks (`gh api` check and status paths). A first read of any facet, and a read of a PR's words or a \
+                 run's logs, is not a poll. Each Bash call stands for the model call that issued it: the log has no \
+                 model-turn ids.",
 };
 
 #[derive(Default)]
@@ -31,12 +36,18 @@ pub struct Polls {
 
 impl Polls {
     pub fn see(&mut self, e: &Event) {
-        if e.kind != ty::TOOL_BASH {
-            return;
-        }
-        let (Some(caller), Some(command)) = (e.run_id.as_ref().or(e.session_id.as_ref()), &e.subject) else { return };
-        if let Some(poll) = self.looks.entry(caller.clone()).or_default().see(command, e.ts) {
-            *self.ran.entry(poll.as_str()).or_default() += 1;
+        let Some(caller) = e.run_id.as_ref().or(e.session_id.as_ref()) else { return };
+        let looks = self.looks.entry(caller.clone()).or_default();
+        match e.kind.as_str() {
+            ty::GIT_PUSH if e.data.get("changed").and_then(Value::as_bool) == Some(true) => {
+                looks.pushed(e.data.get("repo").and_then(Value::as_str));
+            }
+            ty::TOOL_BASH => {
+                if let Some(poll) = e.subject.as_deref().and_then(|c| looks.see(c, None, e.ts)) {
+                    *self.ran.entry(poll.as_str()).or_default() += 1;
+                }
+            }
+            _ => {}
         }
     }
 

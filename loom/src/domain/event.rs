@@ -190,7 +190,8 @@ pub mod ty {
     /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its
     /// M-n), which wakes it.
     pub const MSG_CHASED: &str = "msg.chased";
-    /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause).
+    /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause,
+    /// since, and `owner_notice`: the M-n of the owner's notice about it, null when the owner was not told).
     pub const SESSION_UNREACHABLE: &str = "session.unreachable";
     pub const CLAIM_SET: &str = "claim.set";
     pub const CLAIM_RELEASED: &str = "claim.released";

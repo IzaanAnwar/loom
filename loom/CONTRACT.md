@@ -104,10 +104,13 @@ prompts) from the event log over a window; each row carries its definition (the 
 `src/replay/`), its basis (recorded, a proxy, or an estimate) and its parts. `seen` is what the log shows, `with_rules`
 what loom's rules would have left, filled in as each rule lands. It runs before any `App` opens and reads its
 database (`--db`, default this laptop's) with SQLite's read-only open, so it never creates, migrates or writes one.
-`tests/replay.rs` replays `fixtures/replay/synthetic.jsonl`, made-up events in the shape `replay::sanitize` gives that cover each
-measure's rules and edge cases, and pins its report. `fixtures/replay/report.json` holds the measures of loom's own log
-of 4 Nov to 17 Dec 2026, numbers and definitions only; it is checked against a local snapshot with `loom replay
-measure --db <snapshot> --check fixtures/replay/report.json`, and no snapshot or log data is ever committed.
+`tests/replay/` replays `fixtures/replay/synthetic.jsonl`, made-up events in the shape `replay::sanitize` gives that
+cover each measure's rules and edge cases, and pins its report. `fixtures/replay/report.json` holds the measures of
+loom's own log of 4 Nov to 17 Dec 2026, numbers and definitions only; it is checked against a finalized snapshot (no
+WAL, no sidecars; `loom db backup` writes one) opened immutable, never the live database, with `loom replay
+measure --db <snapshot> --check fixtures/replay/report.json`, and no snapshot or log data is ever committed. A
+controlled run's arms are compared on M9 by `loom replay conflicts --clone <dir> [--base main] <branch>...`: loom's
+overlap detector (`ops::overlap::pairs`) over the branches an arm left, whoever held them.
 
 ## Files and ownership
 
@@ -549,7 +552,7 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `pr.ci` | work; subject PR URL; outcome ok\|fail; `{repo, number, head_sha, branch, state: success\|failure, total, passed, failed (names, at most 10), e2e {passed, total}?, at}` (v11); dedupe `pr.ci:<url>:<head>:<state>` | none: the head's checks once they all finished, one per head and result, so a PR keeps its CI history (a rerun that passes is a second record); `e2e` counts the checks `[kpi] e2e_checks` names |
 | `commit.seen` | work; subject `owner/name@sha`; `{repo, sha, branch, pr, number, message, login, name, person, at}` (v11); dedupe `commit.seen:<repo>:<sha>` | none: a commit GitHub has on a PR head (the last 10 of each PR whose head moved), or one pushed straight to a branch PRs merged into in the last 14 days (no associated PR, `pr` null; the lineage call's branch histories since the last sync), whoever pushed it; `person` is the configured person of its login |
 | `tool.bash`, `file.changed`, `test.ran` | run; subject command (masked), path | none (heartbeat only) |
-| `git.commit`, `git.push`, `worktree.added` | run, work?; subject sha or branch; `{branch, message?, refs?, repo?}` (`repo` as `owner/name` from the directory the command ran in, v11; a push's `refs` only from git's own ref lines) | `emit` binds one with no item to the item its `cer-n-…` branch names, or (a commit) its subject line's leading or parenthesised list or `Work:` line (`ops::bind`), so session work counts; with an item: activity (planned → building) |
+| `git.commit`, `git.push`, `worktree.added` | run, work?; subject sha or branch; `{branch, message?, refs?, repo?}` (`repo` as `owner/name` from the directory the command ran in, v11; a push's `refs` only from git's own ref lines, and `changed` whether a ref moved: false for a dry run, a rejected or an up-to-date push) | `emit` binds one with no item to the item its `cer-n-…` branch names, or (a commit) its subject line's leading or parenthesised list or `Work:` line (`ops::bind`), so session work counts; with an item: activity (planned → building) |
 | `job.started` / `job.ended` | run; subject background task id; `{command}` / `{how}` | none (`Agent.jobs_open`: a quiet live run with open jobs or live subagents is waiting on them) |
 | `deploy.finished` | work?; subject run URL; outcome ok\|fail; `{repo, sha, workflow, branch, conclusion, pr}` | none |
 | `sync.failed` / `sync.recovered` | `{error}` | none (health is in `meta`) |

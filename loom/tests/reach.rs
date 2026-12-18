@@ -6,7 +6,7 @@ use common::*;
 use loom::domain::event::ty;
 use loom::domain::model::*;
 use loom::domain::ops::{self, reach};
-use loom::store::Store;
+use loom::store::{EventQuery, Store};
 
 fn poll(env: &mut Env, sid: &str) {
     env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid));
@@ -52,7 +52,14 @@ fn an_old_plugin_session_is_unreachable_and_told_once() {
     assert!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported.is_empty(), "told once");
     let now = env.now();
     let owner = env.db.read(|r| ops::msg::for_owner(r, now)).unwrap();
-    assert_eq!(owner.iter().filter(|m| m.text.contains("can't be reached")).count(), 1, "{owner:?}");
+    let told: Vec<_> = owner.iter().filter(|m| m.text.contains("can't be reached")).collect();
+    assert_eq!(told.len(), 1, "{owner:?}");
+    let records = env
+        .db
+        .read(|r| r.events(&EventQuery { kinds: vec![ty::SESSION_UNREACHABLE.into()], ..Default::default() }))
+        .unwrap();
+    let notices: Vec<_> = records.iter().map(|e| e.data["owner_notice"].as_str()).collect();
+    assert_eq!(notices, vec![Some(told[0].id.as_str())], "the record names the notice the owner got");
     let home = {
         let cfg = env.cfg.clone();
         env.db.read(|r| ops::home::home(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap()

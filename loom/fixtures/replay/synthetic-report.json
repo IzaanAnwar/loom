@@ -7,15 +7,15 @@
       "measure": "Model calls spent polling",
       "unit": "calls",
       "basis": "proxy",
-      "definition": "Bash calls that wait for something mechanical, as `cli/hook/poll.rs` reads them: a `sleep`; a CI watch (`gh pr checks --watch`, `gh run watch`); or a read of a PR's, a CI run's or a commit's state (`gh pr checks`, `gh pr view --json` with state fields only, `gh run view` without logs, `gh api` check and status paths) that the same agent already made in the last 10 minutes with nothing pushed since. A first read, and a read of a PR's words or a run's logs, is not a poll. Each Bash call stands for the model call that issued it: the log has no model-turn ids.",
-      "seen": 4,
+      "definition": "Bash calls that wait for something mechanical, as `cli/hook/poll.rs` reads them: a `sleep`; a CI watch (`gh pr checks --watch`, `gh run watch`); or a call that only reads state the same agent already read in the last 10 minutes, with no recorded push that moved a head of that repository since. State is read per facet of one repository (named by -R, else the directory the call ran in): a PR's checks, head, state, mergeability or review (`gh pr checks`, `gh pr view --json` with state fields only), a run (`gh run view` without logs), a run list with its filters, a commit's checks (`gh api` check and status paths). A first read of any facet, and a read of a PR's words or a run's logs, is not a poll. Each Bash call stands for the model call that issued it: the log has no model-turn ids.",
+      "seen": 7,
       "with_rules": null,
       "goal": "thousandfold",
       "target": 0,
       "parts": {
-        "reread": 2,
+        "reread": 4,
         "sleep": 1,
-        "watch": 1
+        "watch": 2
       }
     },
     {
@@ -30,7 +30,7 @@
       "target": 0,
       "parts": {
         "agents": 1,
-        "loom_notices_not_counted": 2,
+        "loom_notices_not_counted": 3,
         "people_not_counted": 1,
         "subagents": 1
       }
@@ -40,7 +40,7 @@
       "measure": "The same question presented again",
       "unit": "asks",
       "basis": "estimate",
-      "definition": "An ask opened for the owner (refused copies are not opened) whose question matches one opened in the 24 hours before, while that one still waited or after its answer. Questions match when their words (what, ask, options) and item are equal after lowercasing and dropping punctuation and D-n ids; a question reworded in place is compared in its last words. Copies loom refused (decision.joined) are shown apart.",
+      "definition": "A question shown to the owner whose words match one shown in the 24 hours before, while that one still waited or after its answer. Shown means the question box opened on it: a pop-up call is shown unless every question in it was answered before it opened (by an owner rule, or an answer loom reused). Words are those the question had when shown (what, ask, options and item, lowercased, without punctuation or D-n ids). A question asked on the command line reaches the board, whose reading the log does not record: repeats involving one are shown as unknown_delivery, not counted. Copies loom refused (decision.waiting) are shown apart.",
       "seen": 2,
       "with_rules": null,
       "goal": "zero",
@@ -48,6 +48,7 @@
       "parts": {
         "after_answer": 1,
         "refused_copies_not_counted": 1,
+        "unknown_delivery_not_counted": 1,
         "while_waiting": 1
       }
     },
@@ -62,7 +63,7 @@
       "goal": "zero",
       "target": 0,
       "parts": {
-        "without_an_end": 9
+        "without_an_end": 10
       }
     },
     {
@@ -70,15 +71,15 @@
       "measure": "Asks that waited more than a day",
       "unit": "asks",
       "basis": "recorded",
-      "definition": "Asks that waited more than 24 hours from opening to the first answer by anyone, their close, or the window's end. An age, not a missed deadline: these asks recorded no end.",
+      "definition": "Asks that recorded no end and waited more than 24 hours from opening to the first answer by anyone, their close, or the window's end. An age, not a missed deadline; an ask with an end is judged by M5 alone.",
       "seen": 5,
       "with_rules": null,
       "goal": "zero",
       "target": 0,
       "parts": {
         "answered_after": 0,
-        "closed_unanswered_after": 1,
-        "open_at_end": 4
+        "closed_unanswered_after": 0,
+        "open_at_end": 5
       }
     },
     {
@@ -102,15 +103,16 @@
       "measure": "Messages lost without anyone knowing",
       "unit": "messages",
       "basis": "recorded",
-      "definition": "Inbox copies of a message (one per recipient session) not delivered by the window's end, whose session ended or became unreachable while the copy waited, and about which nobody was told: the message was not escalated, and loom posted the owner no notice when it marked that session unreachable. A send held for a name tells its sender at once and is not counted; a copy still waiting on a live session is shown as still_waiting.",
-      "seen": 2,
+      "definition": "Inbox copies of a message (one per recipient session) not delivered by the window's end whose session is gone then (it ended, or loom marked it unreachable and it did nothing since), and about which nobody was told: the message was not escalated, and the owner got no notice when its session last went away. The notice is the one the unreachable record names; older records name none, so a notice posted in the same instant stands in, shown as owner_told_by_time (an estimate). A copy waiting on a session that is there at the window's end is shown as still_waiting.",
+      "seen": 3,
       "with_rules": null,
       "goal": "zero",
       "target": 0,
       "parts": {
         "escalated": 1,
         "owner_told": 1,
-        "still_waiting": 1
+        "owner_told_by_time": 1,
+        "still_waiting": 2
       }
     },
     {
@@ -129,8 +131,8 @@
       "measure": "The same words sent again as a new message",
       "unit": "messages",
       "basis": "estimate",
-      "definition": "A delivered copy whose words equal one the same sender (session and subagent, or loom's service) sent the same recipient (session and subagent) within the hour before, under a new message id. Words are compared by key; the log has no op id that marks a resend.",
-      "seen": 4,
+      "definition": "A copy delivered within the window whose words equal those of another message id the same sender (session and subagent, or loom's service) sent the same recipient (session and subagent) within the hour before. Another copy of the same message id is M8's, not a resend. Words are compared by key; the log has no op id that marks a resend.",
+      "seen": 3,
       "with_rules": null,
       "goal": "zero",
       "target": 0
@@ -140,7 +142,7 @@
       "measure": "Overlapping edits found after they were made",
       "unit": "warnings",
       "basis": "proxy",
-      "definition": "loom's warnings that two open branches change the same files in a way git cannot merge or that both add one migration number (overlap.found), one per pair. A stand-in for the overlaps: edits the detector never saw (no commits read, or no session on either branch) are not in it.",
+      "definition": "loom's warnings that two open branches change the same files in a way git cannot merge or that both add one migration number (overlap.found), one per pair. A stand-in for the overlaps on loom's own log: edits the detector never saw (no commits read, or no session on either branch) are not in it. A controlled run's arms are compared by `loom replay conflicts`, the same detector over the branches each arm left, whoever held them.",
       "seen": 2,
       "with_rules": null,
       "goal": "zero",

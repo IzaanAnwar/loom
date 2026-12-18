@@ -1,6 +1,7 @@
 //! What the measures read of an event, and nothing more: times and links stay (the event's own id and seq go); a
-//! command keeps only the parts the polling rule reads (sleeps, CI watches and state reads with their targets,
-//! pushes); message words and questions become keys that are equal when the words are; every other field goes.
+//! command keeps only the parts the polling rule reads (sleeps, CI watches and state reads with their targets, a
+//! directory only as a key); message words and questions become keys that are equal when the words are; every
+//! other field goes.
 //! `event` gives the same result on its own output, so a fixture in this shape replays as the log it stands for.
 
 use serde_json::{Map, Value, json};
@@ -15,6 +16,7 @@ use crate::domain::ops::msg::Kind;
 /// The event types any measure reads; the rest of the log is skipped by the query.
 pub const KINDS: &[&str] = &[
     ty::TOOL_BASH,
+    ty::GIT_PUSH,
     ty::FILE_CHANGED,
     ty::TEST_RAN,
     ty::MSG_SENT,
@@ -30,6 +32,8 @@ pub const KINDS: &[&str] = &[
     ty::DECISION_DONE,
     ty::DECISION_DROPPED,
     ty::DECISION_JOINED,
+    ty::DECISION_WAITING,
+    ty::DECISION_REWORDED,
     ty::OVERLAP_FOUND,
 ];
 
@@ -37,14 +41,25 @@ pub const KINDS: &[&str] = &[
 pub fn event(e: &Event, known: &Known) -> Event {
     let d = &e.data;
     let (subject, data) = match e.kind.as_str() {
-        ty::TOOL_BASH => (e.subject.as_deref().map(essence), json!({})),
-        ty::SESSION_UNREACHABLE | ty::MSG_ESCALATED => (e.subject.clone(), json!({})),
+        ty::TOOL_BASH => {
+            let cwd = text(d, "cwd").or_else(|| text(d, "dir"));
+            (e.subject.as_deref().map(|c| essence(c, cwd.as_deref())), json!({}))
+        }
+        ty::GIT_PUSH => (None, pushed(d)),
+        ty::SESSION_UNREACHABLE => (e.subject.clone(), unreachable(d)),
+        ty::MSG_ESCALATED => (e.subject.clone(), json!({})),
         ty::MSG_SENT => (None, sent(e, known)),
         ty::MSG_RECEIVED => (None, received(d)),
         ty::DECISION_ASKED => {
-            let key = e.decision_id.as_ref().and_then(|id| known.questions.get(id)).cloned();
+            let key = e.decision_id.as_ref().and_then(|id| known.opened_words.get(id)).cloned();
             let ends = d.get("ends").cloned().unwrap_or(Value::Null);
-            (None, json!({"question_key": key.or_else(|| text(d, "question_key")), "ends": ends}))
+            let key = key.or_else(|| text(d, "question_key"));
+            (None, json!({"question_key": key, "ends": ends, "call": call(e)}))
+        }
+        ty::DECISION_JOINED => (None, json!({"call": call(e)})),
+        ty::DECISION_REWORDED => {
+            let key = known.reworded_words.get(&e.id).cloned().or_else(|| text(d, "question_key"));
+            (None, json!({"question_key": key}))
         }
         ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED => (None, answer(d)),
         ty::OVERLAP_FOUND => (None, overlap(d)),
@@ -71,6 +86,17 @@ pub fn event(e: &Event, known: &Known) -> Event {
     }
 }
 
+/// The question-box call an ask or a join was shown in, as a key; `None` for one asked on the command line. A call
+/// without its tool use id is the decision's own.
+fn call(e: &Event) -> Option<String> {
+    if let Some(call) = text(&e.data, "call") {
+        return Some(call);
+    }
+    e.data.get("ask_key")?;
+    let id = text(&e.data, "tool_use_id").or_else(|| e.decision_id.clone()).unwrap_or_default();
+    Some(key(&id))
+}
+
 fn sent(e: &Event, known: &Known) -> Value {
     let d = &e.data;
     let msg = text(d, "msg").unwrap_or_else(|| format!("M-{}", e.seq));
@@ -80,6 +106,16 @@ fn sent(e: &Event, known: &Known) -> Value {
     };
     let to_owner = d.get("to_owner").and_then(Value::as_bool).unwrap_or(false);
     json!({"kind": Kind::of(d.get("kind")).as_str(), "msg": msg, "subagent": subagent, "to_owner": to_owner})
+}
+
+/// Whether the owner was told, when the event records it (`owner_notice`, since 19 Dec 2026); older events say
+/// nothing, and the measure links them to a notice by time.
+fn unreachable(d: &Value) -> Value {
+    let told = d.get("owner_told").and_then(Value::as_bool).or_else(|| d.get("owner_notice").map(Value::is_string));
+    match told {
+        Some(told) => json!({"owner_told": told}),
+        None => json!({}),
+    }
 }
 
 fn received(d: &Value) -> Value {
@@ -102,6 +138,12 @@ fn answer(d: &Value) -> Value {
     };
     let grant = d.get("grant").and_then(Value::as_bool).unwrap_or_else(|| d.get("on_behalf_of").is_some());
     json!({"relayed": flag("relayed", "relayed"), "grant": grant})
+}
+
+/// Which repository a push moved a head of; a push recorded before `changed` is taken to have moved one.
+fn pushed(d: &Value) -> Value {
+    let changed = d.get("changed").and_then(Value::as_bool).unwrap_or(true);
+    json!({"repo": text(d, "repo"), "changed": changed})
 }
 
 /// How many of the two branches a session held.

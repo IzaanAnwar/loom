@@ -9,6 +9,7 @@
 //! that holds now with what git says.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -291,20 +292,19 @@ fn same_holder(a: &Side, b: &Side) -> bool {
 
 /// One branch already holds the other's head (a combined branch and a branch it merged in): by design, not a
 /// collision. Read from the repo's clone; without it, or without both heads, no.
-fn contains(cfg: &crate::config::Config, repo: &str, a: &Side, b: &Side) -> bool {
-    let (Some(ha), Some(hb)) = (a.head.as_deref(), b.head.as_deref()) else { return false };
-    let Ok(dir) = cfg.gh.clone_dir(repo) else { return false };
-    let ancestor = |x: &str, y: &str| crate::gh::release::git(&dir, &["merge-base", "--is-ancestor", x, y]).is_ok();
+fn contains(clone: Option<&Path>, a: &Side, b: &Side) -> bool {
+    let (Some(ha), Some(hb), Some(dir)) = (a.head.as_deref(), b.head.as_deref(), clone) else { return false };
+    let ancestor = |x: &str, y: &str| crate::gh::release::git(dir, &["merge-base", "--is-ancestor", x, y]).is_ok();
     ancestor(hb, ha) || ancestor(ha, hb)
 }
 
 /// Whether git merges the two heads cleanly: `merge-tree --write-tree` prints the merged tree and exits 0 on a clean
 /// merge, 1 on a conflict. It also exits 1 on a head it can't read, so both heads must be commits in the clone and a
 /// conflict must print its tree; anything else (no clone, a head the clone lacks) is unknown.
-fn merges(cfg: &crate::config::Config, repo: &str, a: &Side, b: &Side) -> Option<bool> {
+fn merges(clone: Option<&Path>, a: &Side, b: &Side) -> Option<bool> {
     let (ha, hb) = (a.head.as_deref()?, b.head.as_deref()?);
-    let dir = cfg.gh.clone_dir(repo).ok().filter(|d| d.join(".git").exists())?;
-    let git = |args: &[&str]| crate::gh::cmd::git(&dir, args, crate::gh::cmd::GIT_DEADLINE).ok();
+    let dir = clone.filter(|d| d.join(".git").exists())?;
+    let git = |args: &[&str]| crate::gh::cmd::git(dir, args, crate::gh::cmd::GIT_DEADLINE).ok();
     for h in [ha, hb] {
         git(&["cat-file", "-e", &format!("{h}^{{commit}}")]).filter(|o| o.status.success())?;
     }
@@ -348,30 +348,42 @@ fn migration_clash(cfg: &crate::config::Config, a: &Side, b: &Side) -> Vec<u64> 
 pub fn find(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Overlap>> {
     let mut out = Vec::new();
     for (repo, sides) in sides(r, ctx)? {
-        for (i, a) in sides.iter().enumerate() {
-            for b in &sides[i + 1..] {
-                if stacked(a, b) || same_holder(a, b) {
-                    continue;
-                }
-                let files: Vec<String> = a.files.intersection(&b.files).cloned().collect();
-                let migrations = migration_clash(ctx.cfg, a, b);
-                if (files.is_empty() && migrations.is_empty()) || contains(ctx.cfg, &repo, a, b) {
-                    continue;
-                }
-                let conflict = match (migrations.is_empty(), merges(ctx.cfg, &repo, a, b)) {
-                    (false, _) => Conflict::Migration,
-                    (true, Some(false)) => Conflict::Merge,
-                    (true, Some(true)) => Conflict::Clean,
-                    (true, None) => Conflict::Unchecked,
-                };
-                let mut o =
-                    Overlap { repo: repo.clone(), a: a.clone(), b: b.clone(), files, conflict, migrations, acked: false };
-                o.acked = r.has_dedupe(&ack_key(&o.repo, &o.a.branch, &o.b.branch))?;
-                out.push(o);
-            }
+        let clone = ctx.cfg.gh.clone_dir(&repo).ok();
+        for mut o in pairs(ctx.cfg, &repo, clone.as_deref(), &sides) {
+            o.acked = r.has_dedupe(&ack_key(&o.repo, &o.a.branch, &o.b.branch))?;
+            out.push(o);
         }
     }
     Ok(out)
+}
+
+/// The detector itself, on any branches of one repo: the pairs that change a file in common or add one migration
+/// number, unless stacked, one holder's own series or one inside the other, each with what git says landing both
+/// would do. Who holds a branch decides only `same_holder`, so branches nobody holds (a controlled run's arm,
+/// `loom replay conflicts`) are judged as any others.
+pub fn pairs(cfg: &crate::config::Config, repo: &str, clone: Option<&Path>, sides: &[Side]) -> Vec<Overlap> {
+    let mut out = Vec::new();
+    for (i, a) in sides.iter().enumerate() {
+        for b in &sides[i + 1..] {
+            if stacked(a, b) || same_holder(a, b) {
+                continue;
+            }
+            let files: Vec<String> = a.files.intersection(&b.files).cloned().collect();
+            let migrations = migration_clash(cfg, a, b);
+            if (files.is_empty() && migrations.is_empty()) || contains(clone, a, b) {
+                continue;
+            }
+            let conflict = match (migrations.is_empty(), merges(clone, a, b)) {
+                (false, _) => Conflict::Migration,
+                (true, Some(false)) => Conflict::Merge,
+                (true, Some(true)) => Conflict::Clean,
+                (true, None) => Conflict::Unchecked,
+            };
+            let (a, b) = (a.clone(), b.clone());
+            out.push(Overlap { repo: repo.into(), a, b, files, conflict, migrations, acked: false });
+        }
+    }
+    out
 }
 
 /// Overlaps touching `session`'s branches.

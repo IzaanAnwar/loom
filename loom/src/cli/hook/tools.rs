@@ -105,6 +105,8 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
             // Where the command ended up: the session card reads its worktree, so its item, from this.
             let last = walked.last().map_or(cwd, |(_, d)| d.as_str());
             out[0].data["dir"] = json!(last);
+            // Where it started: the directory a `gh` read without `-R` names its repository by (`poll`).
+            out[0].data["cwd"] = json!(cwd);
             for (simple, dir) in &walked {
                 command_facts(cfg, &simple.words, ok, &output, Some(dir), &masked, &mut out);
             }
@@ -212,8 +214,11 @@ fn command_facts(
                 let refs = pushed_refs(output);
                 let branch =
                     refs.first().cloned().or_else(|| positional(args, &["-o", "--push-option"]).get(1).cloned());
+                let dry_run = args.iter().any(|a| a == "--dry-run" || a == "-n");
+                let changed = !dry_run && changed_a_ref(output);
                 if let Some(b) = branch {
-                    out.push(Fact::new(ty::GIT_PUSH, b, json!({"refs": refs, "repo": repo, "dir": dir})).outcome(true));
+                    let data = json!({"refs": refs, "repo": repo, "dir": dir, "changed": changed});
+                    out.push(Fact::new(ty::GIT_PUSH, b, data).outcome(true));
                 }
             }
             "worktree" if args.first().map(String::as_str) == Some("add") => {
@@ -270,14 +275,22 @@ fn commit_line(output: &str) -> Option<(String, String, String)> {
 
 /// The remote refs a push updated: the name after `->` on each of git's ref lines (`  a1..b2  x -> x`,
 /// ` * [new branch]  x -> x`, ` + a1...b2 x -> x (forced update)`), not any text with an arrow in it.
+/// A ref line of `git push`'s report: its flag (`*` new, `+` forced, `-` deleted, `!` rejected, `=` up to date) or
+/// the `a..b` of a fast-forward, the first word.
+fn ref_flag(line: &str) -> Option<&str> {
+    let first = line.split_whitespace().next().unwrap_or("");
+    (line.starts_with(' ') && (first.contains("..") || matches!(first, "*" | "+" | "-" | "!" | "="))).then_some(first)
+}
+
+/// Whether the push moved a ref on the remote: a ref line neither rejected nor already up to date.
+fn changed_a_ref(output: &str) -> bool {
+    output.lines().filter_map(ref_flag).any(|flag| !matches!(flag, "!" | "="))
+}
+
 fn pushed_refs(output: &str) -> Vec<String> {
-    let ref_line = |l: &str| {
-        let first = l.split_whitespace().next().unwrap_or("");
-        l.starts_with(' ') && (first.contains("..") || matches!(first, "*" | "+" | "-" | "!" | "="))
-    };
     output
         .lines()
-        .filter(|l| ref_line(l))
+        .filter(|l| ref_flag(l).is_some())
         .filter_map(|l| l.split_once(" -> ").map(|(_, to)| to.split_whitespace().next().unwrap_or("").to_string()))
         .filter(|r| !r.is_empty())
         .collect()
@@ -418,5 +431,17 @@ mod tests {
         let out = "To github.com:o/r.git\n   1a2b3c4..5d6e7f8  cer-1-x -> cer-1-x\n * [new branch]      cer-2 -> cer-2\n \
                    + 1a2b...3c4d main -> main (forced update)\nuser -> password\n";
         assert_eq!(pushed_refs(out), ["cer-1-x", "cer-2", "main"]);
+    }
+
+    /// A push changed a head only when a ref line says it moved: rejected and up-to-date ones did not (review S22).
+    #[test]
+    fn a_push_changed_a_ref_only_when_git_says_it_moved_one() {
+        let up_to_date = "To github.com:o/r.git\n = [up to date]      cer-1 -> cer-1\n";
+        let rejected = "To github.com:o/r.git\n ! [rejected]        cer-1 -> cer-1 (fetch first)\n";
+        assert!(!changed_a_ref(up_to_date) && !changed_a_ref(rejected) && !changed_a_ref("Everything up-to-date\n"));
+        assert!(changed_a_ref("To github.com:o/r.git\n   1a2b3c4..5d6e7f8  cer-1 -> cer-1\n"));
+        let dry = bash("git push --dry-run origin cer-1", " * [new branch]      cer-1 -> cer-1\n", None);
+        let push = dry.into_iter().find(|f| f.kind == ty::GIT_PUSH).expect("a push fact");
+        assert_eq!(push.data["changed"], json!(false), "a dry run moves nothing");
     }
 }
