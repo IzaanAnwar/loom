@@ -9,6 +9,8 @@ struct WorkspaceView: View {
     @Environment(\.openSettings) private var openSettings
     @AppStorage(SettingKey.sidebarWidth) private var sidebarWidth = 236.0
     @AppStorage(SettingKey.panelWidth) private var panelWidth = 372.0
+    /// Set a moment after the window opens: from then on a new page rises into place.
+    @State private var settled = false
 
     private var shell: Shell { model.shell }
     private var panelShown: Bool { model.selection != nil || model.shownPlan != nil }
@@ -55,7 +57,7 @@ struct WorkspaceView: View {
                         Rectangle().fill(Ink.line).frame(width: 1)
                             .overlay { ResizeHandle(width: $sidebarWidth, range: 200...320, growsRight: true) }
                     }
-                    .transition(.move(edge: .leading))
+                    .transition(.reducible(.move(edge: .leading)))
             }
             page
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
@@ -78,17 +80,21 @@ struct WorkspaceView: View {
                 Rectangle().fill(Ink.line).frame(width: 1)
                     .overlay { ResizeHandle(width: $panelWidth, range: 320...560, growsRight: false) }
             }
-            .transition(.move(edge: .trailing))
+            .transition(.reducible(.move(edge: .trailing)))
     }
 
-    /// The page showing. A new one rises into place as the old one fades out.
+    /// The page showing. The old one is gone at once; the new one's content rises under a bar that stays put
+    /// (`PageFrame`), except for the first page the window shows.
     private var page: some View {
         ZStack {
             model.page.view(model: model)
                 .id(model.page == .agent ? "agent:\(model.shownAgent ?? "")" : model.page.rawValue)
-                .transition(.pageEnter)
         }
-        .motion(Motion.page, value: model.page == .agent ? "agent:\(model.shownAgent ?? "")" : model.page.rawValue)
+        .environment(\.animatesPageEntrance, settled)
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            settled = true
+        }
         .overlay(alignment: .topTrailing) {
             if let hidden = model.snapshot?.hidden, hidden["reason"].string == "agent_session" {
                 OpenedByAgent(session: hidden["session"].string ?? "an agent").padding(.top, 14).padding(.trailing, 16)
@@ -98,25 +104,52 @@ struct WorkspaceView: View {
     }
 }
 
-/// The item panel: the open item; another item cross-fades in while the panel stays where it is.
+/// The item panel. Its frame slides in once; another item swaps only the content: the old one fades out in 80 ms,
+/// then the new one is built and fades in over 120 ms, so two items' text never shows at once and the click that
+/// asked for it is answered before the new item is laid out.
 private struct ItemPanelColumn: View {
     let model: TodayModel
+    private enum Shown: Hashable { case item(TodayModel.Selection), plan(String) }
+    @State private var shown: Shown?
+    @State private var visible = true
+    @State private var swapping: Task<Void, Never>?
+
+    private var wanted: Shown? {
+        if let selection = model.selection { return .item(selection) }
+        return model.shownPlan.map(Shown.plan)
+    }
 
     var body: some View {
         ZStack {
-            if let selection = model.selection {
-                ItemDetail(model: model, selection: selection, isPanel: true)
-                    .id(selection)
-                    .transition(.opacity)
-            } else if let plan = model.shownPlan {
-                PlanPanel(model: model, ask: model.snapshot?.cards.first { $0["id"].string == plan }.map(Ask.init) ?? Ask(card: .null))
-                    .id(plan)
-                    .transition(.opacity)
+            switch shown {
+            case .item(let selection)?: ItemDetail(model: model, selection: selection, isPanel: true).id(selection)
+            case .plan(let id)?:
+                PlanPanel(model: model, ask: model.snapshot?.cards.first { $0["id"].string == id }.map(Ask.init) ?? Ask(card: .null)).id(id)
+            case nil: Color.clear
             }
         }
-        .animation(Motion.swap, value: "\(String(describing: model.selection))|\(model.shownPlan ?? "")")
+        .opacity(visible ? 1 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Ink.window)
+        .onChange(of: wanted, initial: true) { old, new in swap(from: old, to: new) }
+    }
+
+    private func swap(from old: Shown?, to new: Shown?) {
+        swapping?.cancel()
+        guard let new else { return }
+        // The panel itself is sliding in: its first content follows on the next pass, so the click is answered first.
+        guard old != nil, shown != nil else {
+            visible = true
+            afterThisFrame { shown = new }
+            return
+        }
+        withAnimation(.easeOut(duration: 0.08)) { visible = false }
+        swapping = Task {
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            shown = new
+            withAnimation(Motion.swap) { visible = true }
+        }
     }
 }
 
@@ -195,7 +228,7 @@ struct FloatingNote: View {
         .background(shape.fill(Ink.card).shadow(color: .black.opacity(0.16), radius: 18, y: 8))
         .overlay(shape.strokeBorder(Ink.line))
         .padding(26)
-        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 18)), removal: .opacity))
+        .transition(.reducible(.asymmetric(insertion: .opacity.combined(with: .offset(y: 18)), removal: .opacity)))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.updatesFrequently)
     }

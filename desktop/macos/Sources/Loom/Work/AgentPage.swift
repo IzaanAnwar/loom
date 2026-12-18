@@ -26,6 +26,14 @@ struct AgentPage: View {
                 ScrollView {
                     content(session).pageColumn()
                 }
+                .pageScroll()
+                // The page fades out over its last 24 pt above the message field.
+                .mask {
+                    VStack(spacing: 0) {
+                        Rectangle()
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                    }
+                }
                 // An inset, not an overlay: the scroll view would sit above an overlay and take its clicks.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     AgentComposer(name: session.name, draft: $draft) {
@@ -58,7 +66,7 @@ struct AgentPage: View {
             if !items.isEmpty {
                 ItemSection(model: model, title: "Its work", items: items, none: "")
             }
-            let messages = data.value?["messages"].array ?? []
+            let messages = (data.value?["messages"].array ?? []).filter { isBetween($0, session) }
             if !messages.isEmpty {
                 SectionLabel("Messages")
                 ForEach(messages.suffix(20), id: \.self) { message in RoomBubble(post: message, me: model.me) }
@@ -74,9 +82,23 @@ struct AgentPage: View {
         }
     }
 
-    /// One line under what it is on: the full title of its item when that says more, else what it is doing.
+    /// Only what this agent said and what was said to it; the room's broadcasts stay in Room.
+    private func isBetween(_ message: JSON, _ session: AgentBoard.LiveSession) -> Bool {
+        let names = [session.id, session.name]
+        return names.contains(message["from_session"].string ?? "") || message["from_name"].string == session.name
+            || names.contains(message["to"].string ?? "")
+    }
+
+    /// One line under what it is on: the full title of its item when that says more, without the name the headline
+    /// already gives; else what it is doing.
     private func detail(_ session: AgentBoard.LiveSession) -> String {
-        if let work = session.work, work.title != session.line { return work.title }
+        if let work = session.work, work.title != session.line {
+            for name in [session.line, work.short] where work.title.hasPrefix(name + ":") {
+                let rest = String(work.title.dropFirst(name.count + 1)).trimmed
+                return rest.prefix(1).uppercased() + rest.dropFirst()
+            }
+            return work.title
+        }
         if session.askID != nil { return "It waits on your answer." }
         if session.work == nil { return "It hasn’t told loom which item it is on." }
         return session.state == "working" ? "Working on it now." : "It has been quiet for \(span(minutes: session.minutes))."
@@ -112,11 +134,10 @@ private struct AgentComposer: View {
         .overlay(shape.strokeBorder(isFocused ? Ink.strongLine : Ink.line))
         .frame(maxWidth: 740)
         .padding(.horizontal, 22)
-        .padding(.top, 14)
+        .padding(.top, 16)
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity)
-        .background(LinearGradient(stops: [.init(color: Ink.window.opacity(0), location: 0), .init(color: Ink.window, location: 0.26)],
-                                   startPoint: .top, endPoint: .bottom))
+        .background(Ink.window)
         .motion(Motion.hover, value: isFocused)
     }
 

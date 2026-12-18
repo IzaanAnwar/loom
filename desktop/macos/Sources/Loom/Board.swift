@@ -132,6 +132,8 @@ final class Shell {
     }
     /// The window fills the screen: the traffic lights are gone, so nothing makes room for them.
     var fullScreen = false
+    /// The sidebar row just clicked, lit at once while its page is built on the next pass.
+    var heading: String?
     /// How Work groups its items, and whether as a list or as columns.
     var grouping: Grouping = .status {
         didSet { UserDefaults.standard.set(grouping.rawValue, forKey: SettingKey.workGrouping) }

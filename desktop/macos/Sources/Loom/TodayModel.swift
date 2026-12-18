@@ -12,7 +12,7 @@ enum Place: String, Decodable, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .needsYou: "Needs you"
+        case .needsYou: "Waits on you"
         case .workedOn: "Being worked on"
         case .inReview: "In review"
         case .readyToShip: "Ready to ship"
@@ -308,6 +308,7 @@ final class TodayModel {
         guard let client else { return }
         do {
             let today: TodaySnapshot = try await client.call("today.get")
+            Avatar.owner = (today.me.id, today.me.name)
             if snapshot != today { snapshot = today }
             let filter = agentFilter
             let board: AgentBoard = try await client.call("agent.list", arguments: AgentQuery(done: filter == .done))

@@ -517,9 +517,31 @@ struct MarkdownText: View {
     private func inline(_ text: String) -> AttributedString {
         if let hit = Self.inlineCache.object(forKey: text as NSString) { return hit.value }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        let parsed = Self.breakablePaths((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
         Self.inlineCache.setObject(Box(parsed), forKey: text as NSString)
         return parsed
+    }
+
+    /// A long path or URL breaks at any slash rather than only after its first: a line break may fall after each
+    /// slash of a word over 30 characters. Links keep their text as written.
+    static func breakablePaths(_ text: AttributedString) -> AttributedString {
+        guard text.characters.contains("/") else { return text }
+        var out = AttributedString()
+        for run in text.runs {
+            var piece = AttributedString(text[run.range])
+            if run.link == nil {
+                let words = String(piece.characters).split(separator: " ", omittingEmptySubsequences: false).map { word in
+                    word.count > 30 && word.contains("/") ? word.replacingOccurrences(of: "/", with: "/\u{200B}") : String(word)
+                }
+                let joined = words.joined(separator: " ")
+                if joined != String(piece.characters) {
+                    piece = AttributedString(joined)
+                    piece.setAttributes(run.attributes)
+                }
+            }
+            out += piece
+        }
+        return out
     }
 }
 

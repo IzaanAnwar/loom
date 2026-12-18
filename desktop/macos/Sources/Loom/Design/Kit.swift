@@ -18,24 +18,73 @@ struct BarLead: Equatable {
 
 /// Every page's frame: its bar (title, a quiet subtitle, the page's own controls on the right), then the page. Empty
 /// room in the bar drags the window. A view deep in the page adds its own controls to the bar with `.barTools`.
+/// The page comes up under a bar that stays put: the old page is gone at once and the new one rises from 40%. Content
+/// fades out over 12 pt where it meets the bar, and once a scroll view marked `.pageScroll()` has moved, the bar shows a
+/// hairline.
 struct PageFrame<Trailing: View, Content: View>: View {
     let title: String
     var subtitle: String?
     @ViewBuilder var trailing: () -> Trailing
     @ViewBuilder var content: () -> Content
+    @State private var scrolled = false
+    @State private var shown = false
+    @Environment(\.animatesPageEntrance) private var animates
 
     var body: some View {
         content()
+            .environment(\.pageScrolled, $scrolled)
+            .modifier(Rising(progress: shown || !animates ? 1 : 0))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .mask(alignment: .top) {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 12)
+                    Rectangle()
+                }
+            }
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 52) }
             .overlayPreferenceValue(BarToolsKey.self, alignment: .top) { tools in
-                PageBar(title: title, subtitle: subtitle) {
+                PageBar(title: title, subtitle: subtitle, scrolled: scrolled) {
                     HStack(spacing: 8) {
                         ForEach(tools) { tool in tool.view }
                         trailing()
                     }
                 }
             }
+            .onAppear { if animates { withMotion(Motion.page) { shown = true } } }
+    }
+}
+
+extension EnvironmentValues {
+    /// Whether a page that appears now rises into place: not the first page the window shows.
+    @Entry var animatesPageEntrance = false
+    /// Set by a page's scroll view: whether it has moved from the top.
+    @Entry var pageScrolled: Binding<Bool> = .constant(false)
+}
+
+extension View {
+    /// Marks a page's main scroll view: once it moves from the top, the page's bar shows a hairline.
+    func pageScroll() -> some View { modifier(PageScroll()) }
+}
+
+private struct PageScroll: ViewModifier {
+    @Environment(\.pageScrolled) private var scrolled
+
+    func body(content: Content) -> some View {
+        content.onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0.5 } action: { _, moved in
+            if scrolled.wrappedValue != moved { scrolled.wrappedValue = moved }
+        }
+    }
+}
+
+/// A page's content coming up: from 40% and 5 pt low to full and in place. Reduce Motion: no rise.
+struct Rising: ViewModifier {
+    let progress: Double
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(0.4 + 0.6 * progress)
+            .offset(y: reduce ? 0 : 5 * (1 - progress))
     }
 }
 
@@ -65,6 +114,7 @@ extension View {
 struct PageBar<Trailing: View>: View {
     let title: String
     var subtitle: String?
+    var scrolled = false
     @ViewBuilder var trailing: () -> Trailing
     @Environment(\.barLead) private var lead
 
@@ -97,6 +147,9 @@ struct PageBar<Trailing: View>: View {
         .frame(height: 52)
         .background(WindowDragArea())
         .background(Ink.window)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Ink.line).frame(height: 1).opacity(scrolled ? 1 : 0).motion(Motion.hover, value: scrolled)
+        }
     }
 }
 
@@ -236,65 +289,103 @@ struct ErrorState: View {
     }
 }
 
-/// Long text shown to `lines` lines with a soft fade, then "Show more"; the rest unfolds in place. Only the opening
-/// is laid out while it is folded, so a 15,000-character ask costs no more than a short one.
+/// Long text folded to its first paragraph, at most `lines` lines tall with the last line fading out, then "Show
+/// More". Opening it runs in two steps: the next stretch unfolds with motion, then the rest of a very long text is laid
+/// out without any, so a 15,000-character ask costs no more than a short one and the motion never waits for it.
 struct ClampedText: View {
     let text: String
-    var lines: CGFloat = 4
-    @State private var shown: CGFloat = 0
-    @State private var isOpen = false
+    var lines: Int = 4
+    private enum Depth { case folded, opening, all }
+    @State private var depth = Depth.folded
+    @State private var truncated = false
+    @State private var unfolding: Task<Void, Never>?
 
-    init(_ text: String, lines: CGFloat = 4) {
+    init(_ text: String, lines: Int = 4) {
         self.text = text
         self.lines = lines
     }
 
-    private var limit: CGFloat { lines * 18.5 }
-    /// Enough of the text to fill the folded lines several times over, cut at a line's end.
+    private var paragraphs: [String] { text.components(separatedBy: "\n\n").map(\.trimmed).filter { !$0.isEmpty } }
+    private var first: String { paragraphs.first ?? text }
+    /// Enough of the text to fill a screen, cut at a line's end.
     private var opening: String {
         guard text.count > 900 else { return text }
         let cut = text.prefix(900)
         return String(cut.range(of: "\n", options: .backwards).map { cut[..<$0.lowerBound] } ?? cut)
     }
-    private var isLong: Bool { opening.count < text.count || shown > limit + 4 }
+    private var isLong: Bool { paragraphs.count > 1 || truncated }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MarkdownText(isOpen ? text : opening)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !isOpen { shown = $0 } }
-                .frame(maxHeight: isLong && !isOpen ? limit : nil, alignment: .top)
-                .clipped()
-                .mask {
-                    VStack(spacing: 0) {
-                        Rectangle()
-                        if isLong && !isOpen {
-                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 18)
+            switch depth {
+            case .folded:
+                Text(Self.inline(first))
+                    .lineLimit(lines)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background {
+                        // The paragraph unclamped, measured against the clamped one: is anything hidden?
+                        Text(Self.inline(first)).fixedSize(horizontal: false, vertical: true).hidden()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full in truncated = full > lineHeight * CGFloat(lines) + 2 }
+                    }
+                    .mask {
+                        VStack(spacing: 0) {
+                            Rectangle()
+                            if isLong { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 18) }
                         }
                     }
-                }
+                    .textSelection(.enabled)
+            case .opening: MarkdownText(opening).transition(.reducible(.opacity))
+            case .all: MarkdownText(text)
+            }
             if isLong {
-                Button(isOpen ? "Show less" : "Show more") { withMotion(Motion.fold) { isOpen.toggle() } }
+                Button(depth == .folded ? "Show More" : "Show Less", action: toggle)
                     .buttonStyle(.quietLink)
                     .font(.system(size: 12, weight: .medium))
-                    .accessibilityHint(isOpen ? "Shows the first lines only" : "Shows the whole text")
+                    .accessibilityHint(depth == .folded ? "Shows the whole text" : "Shows the first lines only")
             }
         }
+        .clipped()
+    }
+
+    private var lineHeight: CGFloat { 16 }
+
+    private func toggle() {
+        unfolding?.cancel()
+        guard depth == .folded else {
+            withMotion(Motion.fold) { depth = .folded }
+            return
+        }
+        withMotion(Motion.fold) { depth = .opening }
+        guard opening.count < text.count else { return }
+        unfolding = Task {
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled else { return }
+            depth = .all
+        }
+    }
+
+    /// A paragraph's inline markdown (bold, code, links) as styled text.
+    static func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     }
 }
 
-/// A row of choices with a thumb that slides to the picked one.
+/// A row of choices with a thumb that slides to the picked one. The thumb moves in the click's own frame; what the
+/// choice shows is built on the next pass, so a heavy view never holds the thumb back.
 struct Segments<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
     @Namespace private var thumb
+    @State private var picked: Value?
 
     var body: some View {
+        let current = picked ?? selection
         HStack(spacing: 0) {
             ForEach(options, id: \.value) { option in
-                let isOn = option.value == selection
+                let isOn = option.value == current
                 Button {
-                    withMotion(Motion.thumb) { selection = option.value }
+                    withMotion(Motion.thumb) { picked = option.value }
+                    afterThisFrame { selection = option.value }
                 } label: {
                     Text(option.title)
                         .font(.system(size: 13, weight: isOn ? .medium : .regular))
@@ -319,6 +410,7 @@ struct Segments<Value: Hashable>: View {
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
         .fixedSize()
         .accessibilityElement(children: .contain)
+        .onChange(of: selection) { _, value in if picked != value { picked = nil } }
     }
 }
 

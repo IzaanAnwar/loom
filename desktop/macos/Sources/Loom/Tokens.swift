@@ -254,6 +254,15 @@ struct HealthDot: View {
 struct Avatar: View {
     let name: String
     var size: CGFloat = 20
+    /// The owner of this Mac, by id and name: "You", their id and their name all draw the same avatar.
+    nonisolated(unsafe) static var owner = (id: "", name: "")
+
+    /// The name the avatar is drawn for: the owner's own name for any of the ways a page names them.
+    private var drawn: String {
+        let owner = Self.owner
+        guard !owner.name.isEmpty else { return name }
+        return [owner.id.lowercased(), owner.name.lowercased(), "you"].contains(name.lowercased()) ? owner.name : name
+    }
 
     private static let colors: [Color] = [
         Color(light: 0x8A6BD1, dark: 0x8A6BD1), Color(light: 0x2F8F83, dark: 0x2F8F83), Color(light: 0xC0673A, dark: 0xC0673A),
@@ -261,12 +270,12 @@ struct Avatar: View {
     ]
 
     var body: some View {
-        let letter = name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "–"
+        let letter = drawn.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "–"
         Text(letter)
             .font(.system(size: size * 0.5, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(Circle().fill(Self.color(for: name)))
+            .background(Circle().fill(Self.color(for: drawn)))
             .help(name)
             .accessibilityLabel(name)
     }

@@ -32,7 +32,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .today: "sun.max"
         case .work: "text.alignleft"
         case .room: "bubble.left"
-        case .insights: "chart.bar"
+        case .insights: "chart.bar.xaxis"
         case .docs: "doc"
         case .agent: "person"
         }

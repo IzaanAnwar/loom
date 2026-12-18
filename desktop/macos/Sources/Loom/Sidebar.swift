@@ -58,10 +58,10 @@ private struct PlaceRow: View {
     let model: TodayModel
     let place: Destination
 
-    private var isCurrent: Bool { model.page == place }
+    private var isCurrent: Bool { model.shell.heading.map { $0 == "page:\(place.rawValue)" } ?? (model.page == place) }
 
     var body: some View {
-        Button { model.page = place } label: {
+        Button { model.go(to: place) } label: {
             HStack(spacing: 9) {
                 Image(systemName: place.symbol)
                     .font(.system(size: 14))
@@ -101,10 +101,12 @@ private struct AgentRow: View {
     let model: TodayModel
     let session: AgentBoard.LiveSession
 
-    private var isCurrent: Bool { model.page == .agent && model.shownAgent == session.id }
+    private var isCurrent: Bool {
+        model.shell.heading.map { $0 == "agent:\(session.id)" } ?? (model.page == .agent && model.shownAgent == session.id)
+    }
 
     var body: some View {
-        Button { model.showAgent(session.id) } label: {
+        Button { model.go(toAgent: session.id) } label: {
             HStack(spacing: 9) {
                 ZStack {
                     switch session.state {
@@ -167,6 +169,27 @@ private struct SidebarFoot: View {
         .padding(.leading, 18)
         .padding(.trailing, 12)
         .frame(height: 52)
+    }
+}
+
+extension TodayModel {
+    /// A place from the sidebar: its row lights in the click's frame, the page follows on the next pass.
+    func go(to place: Destination) {
+        guard page != place else { return }
+        shell.heading = "page:\(place.rawValue)"
+        afterThisFrame { [self] in
+            page = place
+            shell.heading = nil
+        }
+    }
+
+    func go(toAgent id: String) {
+        guard page != .agent || shownAgent != id else { return }
+        shell.heading = "agent:\(id)"
+        afterThisFrame { [self] in
+            showAgent(id)
+            shell.heading = nil
+        }
     }
 }
 

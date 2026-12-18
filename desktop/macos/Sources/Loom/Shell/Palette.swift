@@ -13,16 +13,17 @@ struct SearchPalette: View {
                 Color.black.opacity(0.22)
                     .ignoresSafeArea()
                     .onTapGesture { close() }
-                    .transition(.opacity)
+                    .transition(.opacity.animation(.easeOut(duration: 0.15)))
                     .accessibilityHidden(true)
                 PaletteCard(model: model, close: close)
                     .padding(.top, 110)
-                    .transition(.asymmetric(insertion: .scale(scale: 0.975, anchor: .top).combined(with: .opacity),
-                                            removal: .opacity))
+                    // Opaque from its first frame; it only grows into place, and leaves quicker than it came.
+                    .transition(.asymmetric(insertion: .reducible(.scale(scale: 0.975, anchor: .top)),
+                                            removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(model.search ? Motion.page : Motion.leave, value: model.search)
+        .motion(model.search ? Motion.page : Motion.leave, value: model.search)
     }
 
     private func close() {

@@ -29,6 +29,7 @@ struct TodayView: View {
                     }
                     .pageColumn()
                 }
+                .pageScroll()
                 .onChange(of: model.wantedAsk, initial: true) { _, wanted in
                     guard let wanted else { return }
                     let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
@@ -122,33 +123,35 @@ struct Need: Identifiable {
     }
 }
 
-/// The asks, one open at a time. One loom accepted fades out and folds shut where it was, the rest close up, and the
-/// next one opens; the page under them moves with them.
+/// The asks, one open at a time. One loom accepted leaves in two steps: its content fades in 120 ms, then the gap
+/// closes over 240 ms and the page under it moves up with it; the next ask opens as it does. A newer change cancels
+/// the steps still to come, and the list then shows what is open now.
 struct NeedList: View {
     let model: TodayModel
     let needs: [Need]
-    /// What the list draws: the open asks, plus those just answered while they fold away.
+    /// What the list draws: the open asks, plus those just answered while they leave.
     @State private var shown: [Need] = []
-    @State private var leaving: Set<String> = []
+    @State private var fading: Set<String> = []
+    @State private var closing: Set<String> = []
+    @State private var leaving: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(shown) { need in
-                let isLeaving = leaving.contains(need.id)
                 NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id)
-                    .opacity(isLeaving ? 0 : 1)
-                    .animation(Motion.of(Motion.leave), value: isLeaving)
-                    .frame(height: isLeaving ? 0 : nil, alignment: .top)
+                    .opacity(fading.contains(need.id) ? 0 : 1)
+                    .frame(height: closing.contains(need.id) ? 0 : nil, alignment: .top)
                     .clipped()
-                    .allowsHitTesting(!isLeaving)
+                    .allowsHitTesting(!fading.contains(need.id))
                     .id(need.id)
-                    .transition(.opacity)
+                    .transition(.reducible(.opacity))
             }
         }
         .onChange(of: needs.map(\.id), initial: true) { _, ids in update(ids) }
     }
 
     private func update(_ ids: [String]) {
+        leaving?.cancel()
         let gone = shown.map(\.id).filter { !ids.contains($0) }
         let next = model.openNeed.map(ids.contains) == true ? model.openNeed : ids.first
         guard !shown.isEmpty else {
@@ -160,22 +163,29 @@ struct NeedList: View {
         guard !gone.isEmpty else {
             withMotion(Motion.fold) {
                 shown = needs
+                fading = []
+                closing = []
                 model.openNeed = next
             }
             return
         }
-        // Keep each answered ask where it was while it folds away.
+        // Keep each answered ask where it was while it leaves.
         var merged = needs
         for (index, need) in shown.enumerated() where gone.contains(need.id) { merged.insert(need, at: min(index, merged.count)) }
         shown = merged
-        withMotion(Motion.fold) {
-            leaving.formUnion(gone)
-            model.openNeed = next
-        }
-        Task {
-            try? await Task.sleep(for: .milliseconds(320))
+        withAnimation(Motion.reduced ? Motion.fade : .easeOut(duration: 0.12)) { fading.formUnion(gone) }
+        leaving = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            withMotion(Motion.close) {
+                closing.formUnion(gone)
+                model.openNeed = next
+            }
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
             shown = needs
-            leaving.subtract(gone)
+            fading.subtract(gone)
+            closing.subtract(gone)
         }
     }
 }
@@ -220,11 +230,13 @@ private struct NeedRow: View {
                     .padding(.trailing, 14)
                     .padding(.top, 2)
                     .padding(.bottom, 14)
-                    .transition(.opacity)
+                    // Closing content is gone in 100 ms, well before the card has closed round it.
+                    .transition(.asymmetric(insertion: .reducible(.opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
         }
-        .background { if isOpen { shape.fill(Ink.card).transition(.opacity) } }
-        .overlay { if isOpen { shape.strokeBorder(Ink.line).transition(.opacity) } }
+        // The fill and the outline belong to the card that clips: as it grows or closes, they follow its edge.
+        .background(shape.fill(Ink.card).opacity(isOpen ? 1 : 0))
+        .overlay(shape.strokeBorder(Ink.line).opacity(isOpen ? 1 : 0))
         .clipShape(shape)
     }
 

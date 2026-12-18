@@ -226,27 +226,52 @@ private struct TitleLine: View {
                 if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
             }
         } else {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(item.short)
-                    .font(.system(size: 17, weight: .semibold))
-                    .tracking(-0.17)
-                    .foregroundStyle(Ink.label)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onTapGesture(count: 2) { model.shell.renaming = item.selection }
-                    .accessibilityAddTraits(.isHeader)
-                if item.title != item.short {
-                    Text(item.title).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .textSelection(.enabled)
-            .help("Double-click to rename (⇧⌘R)")
+            ItemTitle(short: item.short, title: item.title)
+                .onTapGesture(count: 2) { model.shell.renaming = item.selection }
+                .help("Double-click to rename (⇧⌘R)")
         }
+    }
+}
+
+/// An item's head, the same in the panel, its own window and its full page: the short name, the full title under it
+/// when that says more, and where it is in five steps.
+struct ItemHeader: View {
+    let short: String
+    let title: String
+    let stage: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ItemTitle(short: short, title: title)
+            Steps(stage: stage).padding(.top, 2)
+        }
+    }
+}
+
+/// The short name in 17 pt, and the full title under it when it says more.
+struct ItemTitle: View {
+    let short: String
+    let title: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(short)
+                .font(.system(size: 17, weight: .semibold))
+                .tracking(-0.17)
+                .foregroundStyle(Ink.label)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            if title != short {
+                Text(title).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .textSelection(.enabled)
     }
 }
 
 /// Where the item is in five steps: started, in review, merged and on its way, then live. Done steps are grey, the
 /// current one the accent.
-private struct Steps: View {
+struct Steps: View {
     let stage: String
 
     static func step(_ stage: String) -> Int {

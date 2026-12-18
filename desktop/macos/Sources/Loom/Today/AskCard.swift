@@ -60,9 +60,9 @@ struct Ask: Identifiable {
     /// A gate's approve button names what it lets through.
     var approveTitle: String {
         switch gate {
-        case "merge": "Approve merge"
-        case "release": "Approve release"
-        case "prod": "Approve prod deploy"
+        case "merge": "Approve Merge"
+        case "release": "Approve Release"
+        case "prod": "Approve Prod Deploy"
         default: "Approve"
         }
     }
@@ -169,11 +169,11 @@ struct AskCard: View {
         }
     }
 
-    /// The options as plain radio rows, the recommended one first and picked.
+    /// The options as plain radio rows, the recommended one first and marked; none is picked until he picks one.
     private var options: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(ask.options.enumerated()), id: \.offset) { index, option in
-                let isOn = (picked ?? 0) == index
+                let isOn = picked == index
                 Button {
                     withMotion(Motion.hover) { picked = index }
                 } label: {
@@ -239,26 +239,23 @@ struct AskCard: View {
                 let approve = ask.gate != nil ? ask.approveTitle : (ask.options.first ?? "Approve")
                 primary(approve, symbol: ask.gate != nil ? "touchid" : nil) { await answer(ask.gate != nil ? "Approve" : approve) }
                     .help(ask.gate != nil ? "Asks for Touch ID" : "Sends this answer to the session")
-                Button("Reject…") { rejecting = true }
-                    .buttonStyle(.secondary)
-                    .help("Turn it down, with a reason the session reads")
-                    .popover(isPresented: $rejecting, arrowEdge: .bottom) { rejectForm }
             } else {
-                primary("Send answer", symbol: nil) { await answer(ask.options[picked ?? 0]) }
-                    .help("Sends the picked option to the session")
+                primary("Send Answer", symbol: nil) { if let picked { await answer(ask.options[picked]) } }
+                    .off(picked == nil ? "Pick an answer first" : nil)
+                    .help(picked == nil ? "Pick an answer first" : "Sends the picked option to the session")
             }
-            Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for changes") {
+            Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
                 withMotion(Motion.fold) { replying.toggle() }
             }
             .buttonStyle(.secondary)
             .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")
-            if let url = ask.prURL {
-                Link(destination: url) { Text("Open PR") }
-                    .buttonStyle(.secondary)
-                    .help(url.absoluteString)
-            }
             Spacer(minLength: 8)
             Menu {
+                if ask.gate != nil {
+                    Button("Reject…") { rejecting = true }
+                    if let url = ask.prURL { Link("Open the Pull Request", destination: url) }
+                    Divider()
+                }
                 if ask.card["explain_asked"].isNull {
                     Button("Explain in Plainer Words") {
                         Task { await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation") }
@@ -282,7 +279,8 @@ struct AskCard: View {
             .buttonStyle(.icon)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Explain, drop and copy")
+            .help(ask.gate != nil ? "Reject, open the pull request, explain, drop and copy" : "Explain, drop and copy")
+            .popover(isPresented: $rejecting, arrowEdge: .bottom) { rejectForm }
         }
     }
 
@@ -393,7 +391,7 @@ private struct PlanLine: View {
                     Text(plural(plan.notes.count, "note") + " on this plan").foregroundStyle(Ink.tertiary)
                 }
                 Spacer(minLength: 8)
-                Button("Open the plan") { model.showPlan(ask.id) }
+                Button("Open the Plan") { model.showPlan(ask.id) }
                     .buttonStyle(.quietLink)
                     .help("Shows every item, what it comes after, and the notes, beside the page")
             }
@@ -523,11 +521,26 @@ struct AskFacts: View {
                 if let verify = card["verify"].string { fact("checklist", tone: Ink.tertiary, "Checked by: \(verify)") }
             }
             .font(TextStyle.callout)
-            .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.fill))
+            .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
+            .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
         }
+    }
+
+    /// The summary as written: soft-wrapped lines joined into sentences; a bullet only where the text has one.
+    private var summary: [(bullet: Bool, text: String)] {
+        var out: [(bullet: Bool, text: String)] = []
+        for line in gate["summary"].array.compactMap(\.string).map(\.trimmed) where !line.isEmpty {
+            if line.hasPrefix("- ") || line.hasPrefix("• ") {
+                out.append((true, String(line.dropFirst(2))))
+            } else if let last = out.last, !last.bullet || !last.text.hasSuffix(".") {
+                out[out.count - 1].text += " " + line
+            } else {
+                out.append((false, line))
+            }
+        }
+        return out
     }
 
     @ViewBuilder
@@ -550,7 +563,13 @@ struct AskFacts: View {
         if let files = gate["files_changed"].int {
             fact("doc.text", tone: Ink.tertiary, plural(files, "file") + " changed" + (gate["domain"].string.map { " · \($0)" } ?? ""))
         }
-        ForEach(gate["summary"].array.compactMap(\.string), id: \.self) { line in fact("smallcircle.filled.circle", tone: Ink.tertiary, line) }
+        ForEach(Array(summary.enumerated()), id: \.offset) { _, part in
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if part.bullet { Text("•").foregroundStyle(Ink.tertiary).frame(width: 14) }
+                Text(part.text).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 2)
+        }
     }
 
     private func fact(_ symbol: String, tone: Color, _ text: String) -> some View {
@@ -655,9 +674,9 @@ struct HiddenCard: View {
             Text("To see them, quit this window and open Loom from the Dock or Spotlight.")
                 .font(TextStyle.body).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Button("Quit this window") { NSApp.terminate(nil) }.buttonStyle(.bordered)
-                Button("Why this rule") { explaining = true }
-                    .buttonStyle(.link)
+                Button("Quit This Window") { NSApp.terminate(nil) }.buttonStyle(.secondary)
+                Button("Why This Rule") { explaining = true }
+                    .buttonStyle(.quietLink)
                     .popover(isPresented: $explaining, arrowEdge: .bottom) {
                         Text("An agent that could see your decisions could also answer them, and approve its own merge. Loom tells the windows apart by who started them: a window an agent session started reads the board, the room and insights, but never your asks.")
                             .font(TextStyle.body)

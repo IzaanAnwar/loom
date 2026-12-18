@@ -210,11 +210,13 @@ private struct WorkList: View {
                     }
                 }
                 .padding(.horizontal, 10)
+                .padding(.top, 12)
                 .padding(.bottom, 60)
                 .frame(maxWidth: 1080)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 12)
             }
+            .pageScroll()
             .focusable()
             .focusEffectDisabled()
             .focused($focused)
@@ -335,6 +337,10 @@ struct WorkRow: View {
     let model: TodayModel
     let item: BoardItem
     var finished = false
+    @State private var width: CGFloat = 800
+
+    /// Below 640 pt a line keeps its mark, name and fact; the repo and the age give their room to the name.
+    private var compact: Bool { width < 640 }
 
     var body: some View {
         HStack(spacing: 11) {
@@ -344,21 +350,25 @@ struct WorkRow: View {
                     if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
                 }
             } else {
-                Text(item.short).foregroundStyle(Ink.label).fadesOut()
+                Text(item.short).foregroundStyle(Ink.label).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ItemFact(item: item)
-            if !finished {
+            if !finished && !compact {
                 Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
                     .font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
                     .frame(width: 96, alignment: .trailing)
                     .help(item.repo ?? "No repo")
             }
-            Text(item.since.map(age) ?? "")
-                .font(.system(size: 12)).foregroundStyle(Ink.tertiary).monospacedDigit()
-                .frame(width: 38, alignment: .trailing)
-                .help(item.since.map { "In this step since \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
+            if !compact {
+                Text(item.since.map(age) ?? "")
+                    .font(.system(size: 12)).foregroundStyle(Ink.tertiary).monospacedDigit()
+                    .frame(width: 38, alignment: .trailing)
+                    .help(item.since.map { "In this step since \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
+            }
         }
         .font(.system(size: 13))
+        .onGeometryChange(for: Bool.self) { $0.size.width < 640 } action: { width = $0 ? 600 : 800 }
         .help(item.title)
         .accessibilityElement(children: .combine)
     }
@@ -475,9 +485,10 @@ private struct WorkBoard: View {
                 }
             }
             .padding(.horizontal, 22)
-            .padding(.top, 4)
+            .padding(.top, 12)
             .padding(.bottom, 40)
         }
+        .pageScroll()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
@@ -507,7 +518,7 @@ private struct BoardColumn: View {
                     .transition(.opacity)
             }
             if !isOpen && group.items.count > Self.shown {
-                Button("Show \(group.items.count - Self.shown) more", action: open)
+                Button("Show \(group.items.count - Self.shown) More", action: open)
                     .buttonStyle(.quietLink)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
