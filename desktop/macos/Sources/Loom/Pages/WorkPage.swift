@@ -2,9 +2,9 @@
 // THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
-/// An item's full page, deeper than the board's panel: where it stands and why, its proof matrix, PRs with CI and
-/// review, evidence, runs, the thread with comments, the handoff note, the plan with its checkpoints, and its facts.
-/// The stage comes from facts only; this page changes the plan (now, next, later), never the stage.
+/// An item's full page, opened over Insights and Room: where it stands and why, its proof, pull requests, evidence,
+/// runs, the thread, the handoff note, the plan and its facts. The stage comes from facts only; this page changes the
+/// plan (now, next, later), never the stage.
 struct WorkPage: View {
     let model: TodayModel
     let id: String
@@ -15,7 +15,7 @@ struct WorkPage: View {
 
     enum Tab: String, CaseIterable {
         case overview = "Overview"
-        case prs = "PRs"
+        case prs = "Pull requests"
         case evidence = "Evidence"
         case runs = "Runs"
         case thread = "Thread"
@@ -33,38 +33,48 @@ struct WorkPage: View {
 
     var body: some View {
         PageBody(data: data, title: id) { view in
-            VStack(alignment: .leading, spacing: 0) {
-                WorkHeader(view: view, data: data, model: model, close: { dismiss() })
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                Segments(selection: $tab, options: Tab.allCases.map { ($0, $0.rawValue) })
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch tab {
-                        case .overview: WorkOverview(view: view)
-                        case .prs: WorkPrs(view: view, data: data, model: model)
-                        case .evidence: WorkEvidence(view: view)
-                        case .runs: WorkRuns(view: view)
-                        case .thread: WorkThread(view: view, data: data, model: model, id: id)
-                        case .handoff: WorkHandoff(view: view, data: data, model: model, id: id)
-                        case .plan: WorkPlan(plan: plan, model: model, id: id)
-                        case .facts: WorkFacts(view: view)
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    switch tab {
+                    case .overview: WorkOverview(view: view, model: model)
+                    case .prs: WorkPrs(view: view, data: data, model: model)
+                    case .evidence: WorkEvidence(view: view)
+                    case .runs: WorkRuns(view: view)
+                    case .thread: WorkThread(view: view, data: data, model: model, id: id)
+                    case .handoff: WorkHandoff(view: view, data: data, model: model, id: id)
+                    case .plan: WorkPlan(plan: plan, model: model, id: id)
+                    case .facts: WorkFacts(view: view, model: model)
                     }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .id(tab)
+                .transition(.pageEnter)
+                .padding(.horizontal, 28)
+                .padding(.top, 18)
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    WorkHeader(view: view, data: data, model: model) { dismiss() }
+                    SubTabs(selection: Binding(get: { tab }, set: { next in withMotion(Motion.page) { tab = next } }),
+                            options: Tab.allCases.map { ($0, $0.rawValue) })
+                        .padding(.bottom, -8)
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 18)
+                .padding(.bottom, 10)
+                .background(Ink.window)
+                .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
             }
         }
+        .background(Ink.window)
         .keepsFresh(data, model, every: 10, key: id)
         .task(id: tab) { if tab == .plan { await plan.load(model) } }
         .onExitCommand { dismiss() }
     }
 }
 
+/// The item's id, stage and plan; its short name and full title; where it stands and what comes next.
 private struct WorkHeader: View {
     let view: JSON
     let data: PageData
@@ -80,117 +90,102 @@ private struct WorkHeader: View {
     }
 
     var body: some View {
+        let stage = view["standing"]["stage"].string ?? work["stage"].string ?? ""
+        let short = model.agents.first { $0.id == work["id"].string }?.short
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(work["id"].text).font(.callout.monospaced()).foregroundStyle(.secondary)
-                ToneChip(state: view["standing"]["stage"].string ?? work["stage"].string)
+            HStack(alignment: .center, spacing: 10) {
+                Text(work["id"].text).font(TextStyle.mono).foregroundStyle(Ink.tertiary)
+                StageTrack(stage: stage)
+                Text(StageTrack.name(stage)).font(.system(size: 12)).foregroundStyle(Ink.secondary)
                 if work["blocked"].bool { ToneChip("Blocked") }
                 if let repo = work["repo"].string { ToneChip(repo) }
                 Spacer()
-                Picker("Plan", selection: horizon) {
-                    Text("Now").tag("now")
-                    Text("Next").tag("next")
-                    Text("Later").tag("later")
+                Segments(selection: horizon, options: [("now", "Now"), ("next", "Next"), ("later", "Later")])
+                    .help("When this item is worked on. The stage only moves from facts.")
+                IconButton("xmark", help: "Close (Esc)", action: close).keyboardShortcut(.cancelAction)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(short ?? work["title"].text).font(.system(size: 17, weight: .semibold)).foregroundStyle(Ink.label).textSelection(.enabled)
+                if let short, short != work["title"].text {
+                    Text(work["title"].text).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .help("The plan: when this item is worked on. The stage only moves from facts.")
-                Button("Close", systemImage: "xmark", action: close).labelStyle(.iconOnly).buttonStyle(.borderless)
-                    .help("Close (Esc)").keyboardShortcut(.cancelAction)
             }
-            Text(work["title"].text).font(.title2.weight(.semibold)).textSelection(.enabled)
-            if let words = view["standing"]["parts"]["headline"].string {
-                Text(words).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                if let words = view["standing"]["parts"]["headline"].string { Text(words).foregroundStyle(Ink.secondary) }
+                if !view["next"].isNull {
+                    Label("Next: \(view["next"]["what"].text)\(owner)", systemImage: "arrow.right").foregroundStyle(Ink.label)
+                }
+                if let note = work["block_note"].string { Label(note, systemImage: "hand.raised").foregroundStyle(Ink.secondary) }
+                ForEach(view["standing"]["waits"].array.compactMap(\.string), id: \.self) { wait in
+                    Label(wait, systemImage: "hourglass").foregroundStyle(Ink.secondary)
+                }
+                ForEach(view["standing"]["failing"].array.compactMap(\.string), id: \.self) { failing in
+                    Label(failing, systemImage: "xmark.octagon").foregroundStyle(Ink.bad)
+                }
             }
-            if !view["next"].isNull {
-                Label {
-                    Text("Next: \(view["next"]["what"].text)\(Text(owner).foregroundStyle(.secondary))")
-                } icon: { Image(systemName: "arrow.right.circle") }
-            }
-            if let note = work["block_note"].string { Label(note, systemImage: "hand.raised").foregroundStyle(.secondary) }
-            ForEach(view["standing"]["waits"].array.compactMap(\.string), id: \.self) { wait in
-                Label(wait, systemImage: "hourglass").foregroundStyle(.secondary)
-            }
-            ForEach(view["standing"]["failing"].array.compactMap(\.string), id: \.self) { failing in
-                Label(failing, systemImage: "xmark.octagon").foregroundStyle(Ink.bad)
-            }
+            .font(TextStyle.body)
+            .padding(.bottom, 6)
         }
     }
 
     private var owner: String {
         let next = view["next"]
-        if let who = next["who"].string { return " · \(who)" }
-        if let owes = next["owes"].string, owes != "nobody" { return " · \(owes)" }
+        if let who = next["who"].string { return " (\(who))" }
+        if let owes = next["owes"].string, owes != "nobody" { return " (\(owes))" }
         return ""
     }
 }
 
+/// What the item says, its proof, the council's verdicts, its proofs, its relations and its decisions.
 private struct WorkOverview: View {
     let view: JSON
+    let model: TodayModel
 
     var body: some View {
         if let body = view["work"]["body_md"].string, !body.isEmpty {
-            MarkdownText(body).pagePanel()
+            MarkdownText(body).font(TextStyle.body).foregroundStyle(Ink.label).lineSpacing(3).padding(.horizontal, 10).padding(.bottom, 8)
         }
-        PageHeading(title: "Proof", detail: view["matrix"]["ready"].bool ? "Ready" : "Not ready yet")
         let cells = view["matrix"]["cells"].array
-        if cells.isEmpty { EmptyLine("It appears once the item has a PR.") }
+        SectionLabel(view["matrix"]["ready"].bool ? "Proof: ready" : "Proof: not ready yet")
+        if cells.isEmpty { EmptyLine("Proof shows once the item has a pull request.").padding(.horizontal, 10) }
         ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: mark(cell["mark"].string))
-                    .foregroundStyle(cell["mark"].string == "yes" ? Ink.ok : cell["mark"].string == "no" ? Ink.bad : Ink.secondary)
-                    .frame(width: 16)
-                Text(cell["label"].text).frame(width: 190, alignment: .leading)
-                Text(cell["text"].text).foregroundStyle(.secondary).textSelection(.enabled)
-                Spacer()
-                ForEach(Array(cell["links"].array.enumerated()), id: \.offset) { _, link in
-                    if let url = URL(string: link["url"].string ?? "") { Link(link["label"].text, destination: url) }
-                }
+            let mark = cell["mark"].string
+            ReportRow(title: cell["label"].text, detail: cell["text"].string,
+                      action: cell["links"].array.first.flatMap { URL(string: $0["url"].string ?? "") }.map { url in { NSWorkspace.shared.open(url) } }) {
+                Image(systemName: mark == "yes" ? "checkmark.circle.fill" : mark == "no" ? "xmark.circle.fill" : "circle.dashed")
+                    .foregroundStyle(mark == "yes" ? Ink.secondary : mark == "no" ? Ink.bad : Ink.tertiary)
+                    .accessibilityLabel(mark == "yes" ? "Has it" : mark == "no" ? "Missing" : "Not needed yet")
             }
         }
         ForEach(Array(view["matrix"]["council"].array.enumerated()), id: \.offset) { _, verdict in
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Council (\(verdict["when"].text)) \(verdict["label"].text)").font(.headline)
-                    Spacer()
-                    ToneChip(verdict["passed"].bool ? "Passed" : verdict["needs_owner"].bool ? "Needs you" : "Not yet",
-                         tone: verdict["passed"].bool ? .ok : verdict["needs_owner"].bool ? .ask : .neutral)
-                }
-                ForEach(Array(verdict["checks"].array.enumerated()), id: \.offset) { _, check in
-                    HStack(alignment: .firstTextBaseline) {
-                        Image(systemName: check["mark"].string == "pass" ? "checkmark" : check["mark"].string == "owner" ? "person" : "xmark")
-                            .frame(width: 16)
-                        Text(check["name"].text)
-                        Text(check["why"].text).foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
+            SectionLabel("Council, \(verdict["when"].text): \(verdict["label"].text)")
+            ForEach(Array(verdict["checks"].array.enumerated()), id: \.offset) { _, check in
+                ReportRow(title: check["name"].text, detail: check["why"].string) {
+                    let mark = check["mark"].string
+                    Image(systemName: mark == "pass" ? "checkmark" : mark == "owner" ? "person" : "xmark")
+                        .foregroundStyle(mark == "pass" ? Ink.secondary : mark == "owner" ? Ink.ask : Ink.bad)
                 }
             }
-            .pagePanel()
         }
-        PageHeading(title: "Proofs", count: view["proofs"].count)
-        ForEach(Array(view["proofs"].array.enumerated()), id: \.offset) { _, proof in
-            Label {
-                Text("\(proof["n"].text). \(proof["text"].text)")
-            } icon: {
-                Image(systemName: proof["evidence_id"].isNull ? "circle" : "checkmark.circle.fill")
-                    .foregroundStyle(proof["evidence_id"].isNull ? Ink.secondary : Ink.ok)
+        let proofs = view["proofs"].array
+        if !proofs.isEmpty {
+            SectionLabel("Proofs it needs")
+            ForEach(Array(proofs.enumerated()), id: \.offset) { _, proof in
+                ReportRow(title: "\(proof["n"].text). \(proof["text"].text)") {
+                    Image(systemName: proof["evidence_id"].isNull ? "circle" : "checkmark.circle.fill")
+                        .foregroundStyle(proof["evidence_id"].isNull ? Ink.tertiary : Ink.secondary)
+                }
             }
         }
         relations("Parts", view["children"])
         relations("Blocked by", view["blocked_by"])
         relations("Blocks", view["blocks"])
-        if !view["progress"].isNull {
-            PageHeading(title: "Progress")
-            Text("\(view["progress"]["released"].text) of \(view["progress"]["children"].text) parts released")
-                .foregroundStyle(.secondary)
-        }
         let decisions = view["decisions"].array
         if !decisions.isEmpty {
-            PageHeading(title: "Decisions", count: decisions.count)
+            SectionLabel("Decisions")
             ForEach(Array(decisions.enumerated()), id: \.offset) { _, decision in
-                FactRow(title: decision["what"].text, subtitle: decision["answer"].string.map { "Answer: \($0)" }) {
-                    ToneChip(state: decision["state"].string)
+                ReportRow(title: decision["what"].text, detail: decision["answer"].string.map { "Answer: \($0)" }) {
+                    if let state = ToneChip(state: decision["state"].string) { state }
                 }
             }
         }
@@ -199,26 +194,17 @@ private struct WorkOverview: View {
     @ViewBuilder
     private func relations(_ title: String, _ refs: JSON) -> some View {
         if !refs.array.isEmpty {
-            PageHeading(title: title, count: refs.count)
+            SectionLabel(title)
             ForEach(Array(refs.array.enumerated()), id: \.offset) { _, ref in
-                HStack {
-                    ItemLink(id: ref["id"].text, title: ref["title"].string)
-                    Spacer()
-                    ToneChip(state: ref["stage"].string ?? ref["state"].string)
+                ItemReportRow(model: model, id: ref["id"].text, title: ref["title"].string) {
+                    StageTrack(stage: ref["stage"].string ?? "")
                 }
             }
         }
     }
-
-    private func mark(_ mark: String?) -> String {
-        switch mark {
-        case "yes": "checkmark.circle.fill"
-        case "no": "xmark.circle"
-        default: "minus.circle"
-        }
-    }
 }
 
+/// The item's pull requests with CI, review and where they reached; and PRs that name it, to link or dismiss.
 private struct WorkPrs: View {
     let view: JSON
     let data: PageData
@@ -226,131 +212,99 @@ private struct WorkPrs: View {
 
     var body: some View {
         let lineage = view["lineage"]["prs"].array
-        PageHeading(title: "Pull requests", count: lineage.count, detail: syncLine)
-        if lineage.isEmpty { EmptyLine("No PR is linked to this item yet.") }
+        SectionLabel(syncLine, top: 0)
+        if lineage.isEmpty { EmptyLine("No pull request is linked to this item yet.").padding(.horizontal, 10) }
         ForEach(Array(lineage.enumerated()), id: \.offset) { _, row in
             let pr = row["pr"]
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    if let url = URL(string: pr["url"].string ?? "") {
-                        Link("\(pr["repo"].text)#\(pr["number"].text)", destination: url).font(.headline)
-                    }
-                    Text(pr["title"].string ?? "").lineLimit(1)
-                    Spacer()
-                    ToneChip(state: pr["state"].string)
-                    ToneChip(ci: pr["ci"].string)
-                    ToneChip(review: pr["review"].string)
-                }
-                HStack(spacing: 14) {
-                    Text(plural(pr["review_rounds"].int ?? 0, "review round"))
-                    if let base = pr["base"].string { Text("into \(base)") }
-                    if let awaiting = pr["awaiting"].string, awaiting != "none" { Text("waits on \(awaiting)") }
-                    if !row["prod"].isNull {
-                        Text(row["prod"]["in_prod"].bool ? "in prod" : "not in prod yet")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                ForEach(Array(row["deploys"].array.enumerated()), id: \.offset) { _, deploy in
-                    Text("Deploy \(deploy["environment"].string ?? deploy["env"].string ?? "") \(deploy["state"].string ?? (deploy["ok"].bool ? "ok" : ""))")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            ReportRow(title: pr["title"].string ?? "\(pr["repo"].text)#\(pr["number"].text)",
+                      detail: ["\(pr["repo"].text)#\(pr["number"].text)", plural(pr["review_rounds"].int ?? 0, "review round"),
+                               pr["base"].string.map { "into \($0)" }, pr["awaiting"].string.flatMap { $0 == "none" ? nil : "waits on \($0)" },
+                               row["prod"].isNull ? nil : row["prod"]["in_prod"].bool ? "in prod" : "not in prod yet"]
+                        .compactMap { $0 }.joined(separator: " · "),
+                      action: URL(string: pr["url"].string ?? "").map { url in { NSWorkspace.shared.open(url) } }) {
+                if let state = ToneChip(state: pr["state"].string) { state }
+                if let ci = ToneChip(ci: pr["ci"].string) { ci }
+                if let review = ToneChip(review: pr["review"].string) { review }
             }
-            .pagePanel()
         }
         let proposed = view["proposed_prs"].array
         if !proposed.isEmpty {
-            PageHeading(title: "Proposed links", count: proposed.count)
-            Text("PRs that name this item, by someone not on it. Link them, or dismiss them.").foregroundStyle(.secondary)
+            SectionLabel("Pull requests that name this item")
             ForEach(Array(proposed.enumerated()), id: \.offset) { _, link in
-                HStack {
-                    if let url = URL(string: link["url"].string ?? "") {
-                        Link("\(link["repo"].text)#\(link["number"].text)", destination: url)
-                    }
-                    if let author = link["author"].string { Text(author).foregroundStyle(.secondary) }
-                    Spacer()
+                ReportRow(title: "\(link["repo"].text)#\(link["number"].text)", detail: link["author"].string.map { "By \($0), who is not on this item" }) {
                     ActionButton("Link") {
-                        await data.act(model, "work.pr.link", ["id": view["work"]["id"], "pr": link["url"]], done: "PR linked")
+                        await data.act(model, "work.pr.link", ["id": view["work"]["id"], "pr": link["url"]], done: "Pull request linked")
                     }
+                    .buttonStyle(.secondary)
                     ActionButton("Dismiss") {
                         await data.act(model, "work.pr.dismiss", ["id": view["work"]["id"], "pr": link["url"]], done: "Dismissed")
                     }
+                    .buttonStyle(.secondary)
                 }
             }
         }
     }
 
-    private var syncLine: String? {
-        if view["lineage"]["sync_failing"].bool { return "GitHub sync failing" }
-        return view["lineage"]["synced_at"].date.map { "synced \($0.formatted(.relative(presentation: .named)))" }
+    private var syncLine: String {
+        if view["lineage"]["sync_failing"].bool { return "GitHub sync is failing" }
+        return view["lineage"]["synced_at"].date.map { "From GitHub, synced \($0.formatted(.relative(presentation: .named)))" } ?? "From GitHub"
     }
 }
 
+/// What proves the item: each piece of evidence, whether it passed, and its note.
 private struct WorkEvidence: View {
     let view: JSON
 
     var body: some View {
         let evidence = view["evidence"].array
-        PageHeading(title: "Evidence", count: evidence.count)
-        if evidence.isEmpty { EmptyLine("No evidence recorded yet.") }
+        if evidence.isEmpty { EmptyLine("No evidence recorded yet.").padding(.horizontal, 10) }
         ForEach(Array(evidence.enumerated()), id: \.offset) { _, row in
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
-                    Image(systemName: row["ok"].bool ? "checkmark.seal" : "xmark.seal")
-                        .foregroundStyle(row["ok"].bool ? Ink.ok : Ink.bad)
-                    Text(row["kind"].text.sentence).font(.headline)
-                    if let proof = row["proof_n"].int { Text("proof \(proof)").foregroundStyle(.secondary) }
-                    if let revision = row["revision"].string { Text(String(revision.prefix(8))).monospaced().foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: row["ok"].bool ? "checkmark.seal" : "xmark.seal").foregroundStyle(row["ok"].bool ? Ink.secondary : Ink.bad)
+                    Text(row["kind"].text.sentence).font(TextStyle.headline).foregroundStyle(Ink.label)
+                    if let proof = row["proof_n"].int { Text("proof \(proof)").foregroundStyle(Ink.tertiary) }
+                    if let revision = row["revision"].string { Text(String(revision.prefix(8))).font(TextStyle.mono).foregroundStyle(Ink.tertiary) }
                     Spacer()
-                    Text(row["created_by"].text).font(.caption).foregroundStyle(.secondary)
+                    Text(row["created_by"].text).foregroundStyle(Ink.tertiary)
                     Ago(value: row["created_at"])
                 }
-                if let ref = row["ref"].string { Text(ref).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                if let body = row["body_md"].string, !body.isEmpty { MarkdownText(body) }
+                .font(.system(size: 12))
+                if let ref = row["ref"].string { Text(ref).font(.system(size: 12)).foregroundStyle(Ink.tertiary).textSelection(.enabled) }
+                if let body = row["body_md"].string, !body.isEmpty { MarkdownText(body).font(TextStyle.body).lineSpacing(3) }
             }
-            .pagePanel()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
+            .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1).padding(.horizontal, 10) }
         }
     }
 }
 
+/// The agent runs that worked on the item, as a tree.
 private struct WorkRuns: View {
     let view: JSON
 
     var body: some View {
         let runs = view["runs"].array
-        PageHeading(title: "Runs", count: runs.count)
-        if runs.isEmpty { EmptyLine("No agent run has worked on this item.") }
-        ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
-            RunTreeRow(run: run, depth: 0)
-        }
-    }
-}
-
-private struct RunTreeRow: View {
-    let run: JSON
-    let depth: Int
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: depth == 0 ? "cpu" : "arrow.turn.down.right").foregroundStyle(.secondary)
-                Text(run["kind"].text.sentence)
-                ToneChip(state: run["exec_state"].string)
-                if let model = run["model"].string { Text(model).font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                Text("\(short((run["tokens_in"].double ?? 0) + (run["tokens_out"].double ?? 0))) tokens").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                Text("seen").font(.caption).foregroundStyle(.secondary)
+        if runs.isEmpty { EmptyLine("No agent run has worked on this item.").padding(.horizontal, 10) }
+        ForEach(Array(flatten(runs).enumerated()), id: \.offset) { _, entry in
+            let run = entry.run
+            ReportRow(title: run["summary"].string?.plainLine ?? run["kind"].text.sentence,
+                      detail: [run["kind"].string?.sentence, run["model"].string, "\(short((run["tokens_in"].double ?? 0) + (run["tokens_out"].double ?? 0))) tokens"]
+                        .compactMap { $0 }.joined(separator: " · ")) {
+                if let state = ToneChip(state: run["exec_state"].string) { state }
                 Ago(value: run["last_seen_at"])
             }
-            if let summary = run["summary"].string { Text(summary).font(.callout).foregroundStyle(.secondary) }
-            ForEach(Array(run["children"].array.enumerated()), id: \.offset) { _, child in
-                RunTreeRow(run: child, depth: depth + 1)
-            }
+            .padding(.leading, CGFloat(entry.depth) * 18)
         }
-        .padding(.leading, CGFloat(depth) * 18)
+    }
+
+    private func flatten(_ runs: [JSON], depth: Int = 0) -> [(run: JSON, depth: Int)] {
+        runs.flatMap { [($0, depth)] + flatten($0["children"].array, depth: depth + 1) }
     }
 }
 
+/// The item's conversation: comments, GitHub talk and events, and a box to comment.
 private struct WorkThread: View {
     let view: JSON
     let data: PageData
@@ -361,50 +315,36 @@ private struct WorkThread: View {
 
     var body: some View {
         let thread = view["thread"].array
-        PageHeading(title: "Thread", count: thread.count)
-        if thread.isEmpty { EmptyLine("No comments, GitHub conversation or events yet.") }
+        if thread.isEmpty { EmptyLine("No comments, GitHub conversation or events yet.").padding(.horizontal, 10) }
         ForEach(Array(thread.enumerated()), id: \.offset) { _, entry in
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    Image(systemName: icon(entry["actor_kind"].string)).foregroundStyle(.secondary)
-                    Text(entry["actor"].string ?? entry["source"].text).font(.headline)
-                    Text(entry["title"].text).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    if let url = URL(string: entry["url"].string ?? "") { Link("Open", destination: url).font(.caption) }
-                    Ago(value: entry["at"])
-                }
-                if let body = entry["body_md"].string, !body.isEmpty { MarkdownText(body) }
-            }
-            .padding(.vertical, 4)
-            Divider()
-        }
-        VStack(alignment: .leading, spacing: 6) {
-            TextField("Comment (Markdown)", text: $draft, axis: .vertical).lineLimit(3...10)
-            HStack {
-                Toggle("Also post on the linked issue", isOn: $mirror)
-                Spacer()
-                ActionButton("Comment") {
-                    if await data.act(model, "work.comment", ["id": .string(id), "body_md": .string(draft), "mirror": .bool(mirror)], done: "Comment added") {
-                        draft = ""
+            HStack(alignment: .top, spacing: 12) {
+                SpeakerMark(name: entry["actor"].string ?? entry["source"].text, isAgent: entry["actor_kind"].string != "human")
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(entry["actor"].string ?? entry["source"].text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
+                        Text(entry["title"].text).font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
+                        Spacer(minLength: 8)
+                        if let url = URL(string: entry["url"].string ?? "") {
+                            Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.quietLink).font(.system(size: 12, weight: .medium))
+                        }
+                        Ago(value: entry["at"])
                     }
+                    if let body = entry["body_md"].string, !body.isEmpty { MarkdownText(body.pathsAsCode).font(TextStyle.body).lineSpacing(3) }
                 }
-                .keyboardShortcut(.return, modifiers: .command)
-                .off(draft.trimmed.isEmpty ? "Write something first" : nil)
             }
+            .padding(.vertical, 10)
         }
-        .pagePanel()
-    }
-
-    private func icon(_ kind: String?) -> String {
-        switch kind {
-        case "human": "person"
-        case "agent": "cpu"
-        case "github": "chevron.left.forwardslash.chevron.right"
-        default: "gearshape"
+        Composer(placeholder: "Comment in Markdown", draft: $draft, hint: "⌘↩ or Return sends it to the item’s thread.") {
+            await data.act(model, "work.comment", ["id": .string(id), "body_md": .string(draft), "mirror": .bool(mirror)], done: "Comment added")
+        } extra: {
+            Toggle("Also post on the linked issue", isOn: $mirror).toggleStyle(.checkbox).font(.system(size: 12))
         }
+        .padding(.horizontal, -24)
+        .padding(.top, 8)
     }
 }
 
+/// The handoff note: what the next person needs, with an editor.
 private struct WorkHandoff: View {
     let view: JSON
     let data: PageData
@@ -415,30 +355,45 @@ private struct WorkHandoff: View {
 
     var body: some View {
         let handoff = view["handoff"]
-        PageHeading(title: "Handoff", detail: handoff.isNull ? nil : "version \(handoff["version"].text) by \(handoff["updated_by"].text)")
-        if editing {
-            TextEditor(text: $draft).font(.body.monospaced()).frame(minHeight: 220).border(Color.secondary.opacity(0.2))
-            HStack {
-                Spacer()
-                Button("Cancel") { editing = false }
-                ActionButton("Save Handoff") {
-                    if await data.act(model, "work.handoff.set", ["id": .string(id), "body_md": .string(draft)], done: "Handoff saved") {
-                        editing = false
-                    }
+        HStack {
+            SectionLabel(handoff.isNull ? "No handoff note yet" : "Version \(handoff["version"].text), by \(handoff["updated_by"].text)", top: 0)
+            if !editing {
+                Button(handoff.isNull ? "Write a Handoff" : "Edit") {
+                    draft = handoff["body_md"].string ?? ""
+                    withMotion(Motion.fold) { editing = true }
                 }
-                .buttonStyle(.borderedProminent)
-                .off(draft.trimmed.isEmpty ? "Write something first" : nil)
+                .buttonStyle(.secondary)
             }
-        } else {
-            if let body = handoff["body_md"].string { MarkdownText(body).pagePanel() } else { EmptyLine("No handoff note yet.") }
-            Button(handoff.isNull ? "Write a Handoff" : "Edit Handoff") {
-                draft = handoff["body_md"].string ?? ""
-                editing = true
+        }
+        if editing {
+            VStack(alignment: .leading, spacing: 8) {
+                TextEditor(text: $draft)
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(minHeight: 240)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") { withMotion(Motion.fold) { editing = false } }.buttonStyle(.secondary)
+                    ActionButton("Save Handoff") {
+                        if await data.act(model, "work.handoff.set", ["id": .string(id), "body_md": .string(draft)], done: "Handoff saved") {
+                            editing = false
+                        }
+                    }
+                    .buttonStyle(.primary)
+                    .off(draft.trimmed.isEmpty ? "Write something first" : nil)
+                }
             }
+            .transition(.opacity)
+        } else if let body = handoff["body_md"].string {
+            MarkdownText(body.pathsAsCode).font(TextStyle.body).lineSpacing(3).padding(.horizontal, 10)
         }
     }
 }
 
+/// The approved plan: its phases with their exit and checkpoints, its items, and the management report.
 private struct WorkPlan: View {
     let plan: PageData
     let model: TodayModel
@@ -448,88 +403,94 @@ private struct WorkPlan: View {
     var body: some View {
         if let live = plan.value {
             if live.isNull {
-                EmptyLine("This item has no approved plan.")
+                EmptyLine("This item has no approved plan.").padding(.horizontal, 10)
             } else {
-                PageHeading(title: "Plan", detail: live["decision_id"].string.map { "Approved in \($0)" })
-                if let slip = live["slip"].double { Text("Forecast slip: \(hours(slip * 24))").foregroundStyle(.secondary) }
+                Text([live["decision_id"].string.map { "Approved in \($0)" }, live["slip"].double.map { "forecast slip \(hours($0 * 24))" }]
+                    .compactMap { $0 }.joined(separator: ", ")).foregroundStyle(Ink.secondary).padding(.horizontal, 10)
                 ForEach(Array(live["phases"].array.enumerated()), id: \.offset) { _, phase in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(phase["title"].text).font(.headline)
-                        Text("Exit: \(phase["exit"].text)").foregroundStyle(.secondary)
-                        ForEach(Array(phase["checkpoints"].array.enumerated()), id: \.offset) { _, checkpoint in
-                            Label(checkpoint[0].text, systemImage: checkpoint[1].bool ? "checkmark.square" : "square")
-                        }
+                    SectionLabel(phase["title"].text)
+                    Text("Done when: \(phase["exit"].text)").font(TextStyle.callout).foregroundStyle(Ink.secondary).padding(.horizontal, 10).padding(.bottom, 4)
+                    ForEach(Array(phase["checkpoints"].array.enumerated()), id: \.offset) { _, checkpoint in
+                        Label(checkpoint[0].text, systemImage: checkpoint[1].bool ? "checkmark.square.fill" : "square")
+                            .foregroundStyle(checkpoint[1].bool ? Ink.secondary : Ink.label)
+                            .padding(.horizontal, 10).padding(.vertical, 3)
                     }
-                    .pagePanel()
                 }
-                PageHeading(title: "Items", count: live["items"].count)
+                SectionLabel("Items")
                 ForEach(Array(live["items"].array.enumerated()), id: \.offset) { _, item in
-                    HStack {
-                        Text(item["key"].text).monospaced().foregroundStyle(.secondary)
-                        if let child = item["child"].string { ItemLink(id: child, title: item["title"].string) } else { Text(item["title"].text) }
-                        Spacer()
-                        if let who = item["accountable"].string { Text(who).foregroundStyle(.secondary) }
-                        ToneChip(state: item["stage"].string ?? "planned")
+                    if let child = item["child"].string {
+                        ItemReportRow(model: model, id: child, title: item["title"].string) {
+                            if let who = item["accountable"].string { Text(who) }
+                            StageTrack(stage: item["stage"].string ?? "planned")
+                        }
+                    } else {
+                        ReportRow(title: item["title"].text, detail: item["key"].string) { StageTrack(stage: item["stage"].string ?? "planned") }
                     }
                 }
                 HStack {
                     Spacer()
-                    ActionButton("Management Report") { report = await plan.fetch(model, "work.plan.report", ["id": .string(id)]) }
+                    ActionButton("Management Report") { report = await plan.fetch(model, "work.plan.report", ["id": .string(id)]) }.buttonStyle(.secondary)
                 }
-                if let report, let markdown = report["markdown"].string { MarkdownText(markdown).pagePanel() }
+                .padding(.top, 12)
+                if let report, let markdown = report["markdown"].string {
+                    MarkdownText(markdown).font(TextStyle.body).lineSpacing(3).padding(16).surface(Radius.group).padding(.top, 10)
+                }
             }
         } else if let error = plan.loadError {
-            Text(error).foregroundStyle(.secondary)
+            ErrorState(title: "Can’t load the plan", reason: error)
         } else {
-            LoadingMark()
+            LoadingMark().frame(height: 120)
         }
     }
 }
 
+/// The facts behind the item: CI on its head, commits, deploys, releases, mistakes, what it waits on, its files.
 private struct WorkFacts: View {
     let view: JSON
+    let model: TodayModel
 
     var body: some View {
         let facts = view["facts"]
         if let jira = facts["jira"]["key"].string, let url = URL(string: facts["jira"]["url"].string ?? "") {
-            Link("Jira \(jira)", destination: url)
+            ReportRow(title: "Jira \(jira)", detail: facts["stale_hours"].double.map { "Last fact \(hours($0)) ago" }, action: { NSWorkspace.shared.open(url) })
         }
-        if let stale = facts["stale_hours"].double { Text("Last fact \(hours(stale)) ago").foregroundStyle(.secondary) }
-        list("CI on head", facts["ci"]) { row in
-            FactRow(title: row["pr"].text, subtitle: row["failed"].array.compactMap(\.string).joined(separator: ", ")) {
-                Text("\(row["passed"].text)/\(row["total"].text)").monospacedDigit()
-                ToneChip(state: row["state"].string)
+        list("CI on the head", facts["ci"]) { row in
+            ReportRow(title: row["pr"].text, detail: row["failed"].array.compactMap(\.string).joined(separator: ", ")) {
+                Text("\(row["passed"].text) of \(row["total"].text) passed")
+                if let state = ToneChip(state: row["state"].string) { state }
             }
         }
         list("Commits", facts["commits"]) { row in
-            FactRow(title: row["message"].text, subtitle: "\(row["repo"].text) \(String((row["sha"].string ?? "").prefix(8)))") {
+            ReportRow(title: row["message"].text.plainLine, detail: "\(row["repo"].text) \(String((row["sha"].string ?? "").prefix(8)))") { Ago(value: row["at"]) }
+        }
+        list("Deploys", facts["deploys"]) { row in
+            ReportRow(title: row["reference"].string ?? row["revision"].text) {
+                ToneChip(row["ok"].bool ? "Done" : "Failed", tone: row["ok"].bool ? .ok : .bad)
                 Ago(value: row["at"])
             }
         }
-        list("Deploys", facts["deploys"]) { row in
-            FactRow(title: row["reference"].string ?? row["revision"].text) { ToneChip(row["ok"].bool ? "Done" : "Failed", tone: row["ok"].bool ? .ok : .bad); Ago(value: row["at"]) }
-        }
         list("Releases", facts["releases"]) { row in
-            FactRow(title: row["id"].text, subtitle: row["tags"].entries.map { "\($0.key) \($0.value.text)" }.joined(separator: ", ")) {
-                ToneChip(row["checked"].bool ? "Checked" : "Not checked", tone: row["checked"].bool ? .ok : .neutral)
+            ReportRow(title: row["tags"].entries.map { "\($0.key) \($0.value.text)" }.joined(separator: ", "), detail: row["id"].string) {
+                ToneChip(row["checked"].bool ? "Checked in prod" : "Not checked", tone: row["checked"].bool ? .ok : .neutral)
             }
         }
         list("Mistakes", facts["mistakes"]) { row in
-            FactRow(title: row["kind"].text, subtitle: row["outcome"].string) { Ago(value: row["at"]) }
+            ReportRow(title: row["kind"].text.sentence, detail: row["outcome"].string?.sentence) { Ago(value: row["at"]) }
         }
         list("Waits on", facts["prereqs"]) { row in
-            HStack { ItemLink(id: row["work"]["id"].text, title: row["work"]["title"].string); Spacer(); ToneChip(state: row["stage"].string) }
+            ItemReportRow(model: model, id: row["work"]["id"].text, title: row["work"]["title"].string) { StageTrack(stage: row["stage"].string ?? "") }
         }
         if !facts["files"].array.isEmpty {
-            PageHeading(title: "Files", count: facts["files"].count)
-            Text(facts["files"].array.compactMap(\.string).joined(separator: "\n")).font(.caption.monospaced()).textSelection(.enabled)
+            SectionLabel("Files")
+            Text(facts["files"].array.compactMap(\.string).joined(separator: "\n"))
+                .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Ink.secondary).textSelection(.enabled).padding(.horizontal, 10)
         }
     }
 
     @ViewBuilder
     private func list<Row: View>(_ title: String, _ rows: JSON, @ViewBuilder row: @escaping (JSON) -> Row) -> some View {
         if !rows.array.isEmpty {
-            PageHeading(title: title, count: rows.count)
+            SectionLabel(title)
             ForEach(Array(rows.array.enumerated()), id: \.offset) { _, value in row(value) }
         }
     }

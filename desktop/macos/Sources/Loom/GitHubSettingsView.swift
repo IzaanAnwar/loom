@@ -173,19 +173,11 @@ struct GitHubSettingsView: View {
     @State private var github = GitHubModel()
 
     var body: some View {
-        Form {
-            Section("Account") { account }
-            if let code = github.signIn {
-                Section("Sign in on GitHub") { signIn(code) }
-            }
-            if github.connected {
-                Section("Repositories") { repositories }
-            }
-            if let message = github.message {
-                Text(message).foregroundStyle(.secondary).textSelection(.enabled)
-            }
+        SettingsPane(title: "GitHub", lead: "Loom reads pull requests, checks and releases from GitHub for the repos you add.") {
+            SettingsGroup(title: "Account", note: github.message) { account }
+            if let code = github.signIn { signIn(code) }
+            if github.connected { repositories }
         }
-        .formStyle(.grouped)
         .task { await github.load(model.client) }
         .onDisappear { github.cancelSignIn() }
     }
@@ -194,74 +186,75 @@ struct GitHubSettingsView: View {
         if let status = github.status {
             switch status.via {
             case "api":
-                LabeledContent("Signed in", value: "\(status.login ?? "") on \(status.host)")
-                if let error = status.error { Text(error).foregroundStyle(Ink.bad) }
-                ActionButton("Disconnect GitHub") { await github.disconnect(model.client) }
+                SettingsLine(title: "Signed in as \(status.login ?? "you")", detail: status.error ?? "On \(status.host). Loom syncs by itself.") {
+                    ActionButton("Disconnect") { await github.disconnect(model.client) }.buttonStyle(.secondary)
+                }
             case "gh":
-                LabeledContent("Using the gh CLI", value: status.login ?? "")
-                Text("Connect GitHub so Loom syncs on its own, without the gh CLI.")
-                    .foregroundStyle(.secondary)
-                connectButton(status)
+                SettingsLine(title: "Using the gh command as \(status.login ?? "you")",
+                             detail: "Connect GitHub so Loom syncs on its own, without the gh command.") { connectButton(status) }
             default:
-                Text("Loom is not connected to \(status.host).")
-                if let error = status.error { Text(error).font(.caption).foregroundStyle(.secondary) }
-                connectButton(status)
+                SettingsLine(title: "Not connected to \(status.host)", detail: status.error) { connectButton(status) }
+            }
+            if !status.clientIDSet, status.via != "api" {
+                SettingsLine(title: "Set your GitHub app’s client id first", detail: "Run loom config set gh.client_id <id> in a terminal.") { EmptyView() }
             }
         } else {
-            ProgressView().controlSize(.small)
+            SettingsLine(title: "Checking GitHub") { LoadingMark().frame(width: 20, height: 20) }
         }
     }
 
-    @ViewBuilder private func connectButton(_ status: GitHubStatus) -> some View {
+    private func connectButton(_ status: GitHubStatus) -> some View {
         ActionButton("Connect GitHub…") { await github.connect(model.client) }
-            .disabled(github.signIn != nil || !status.clientIDSet)
-        if !status.clientIDSet {
-            Text("Set your GitHub OAuth app's client id first: run loom config set gh.client_id <id>.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
+            .buttonStyle(.primary)
+            .off(github.signIn != nil ? "Finish signing in on GitHub first" : !status.clientIDSet ? "Set the client id first" : nil)
     }
 
     private func signIn(_ code: GitHubSignIn) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Enter this code on the page that opened:")
-            Text(code.userCode)
-                .font(.system(.title, design: .monospaced).weight(.semibold))
-                .textSelection(.enabled)
-            HStack {
-                Button("Copy Code") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(code.userCode, forType: .string)
-                }
-                Link("Open GitHub", destination: code.verificationURI)
+        SettingsGroup(title: "Sign in on GitHub", note: "Enter the code on the page that opened. Loom waits for GitHub and finishes by itself.") {
+            HStack(spacing: 12) {
+                Text(code.userCode)
+                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                    .tracking(2)
+                    .foregroundStyle(Ink.label)
+                    .textSelection(.enabled)
                 Spacer()
-                ProgressView().controlSize(.small)
-                Button("Cancel") { github.cancelSignIn() }
+                Spinner(size: 12)
+                CopyButton(help: "Copy the code") { code.userCode }
+                Button("Open GitHub") { NSWorkspace.shared.open(code.verificationURI) }.buttonStyle(.secondary)
+                Button("Cancel") { github.cancelSignIn() }.buttonStyle(.secondary)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
         }
     }
 
-    @ViewBuilder private var repositories: some View {
-        TextField("Filter", text: $github.filter, prompt: Text("owner/name"))
-        if github.repos.isEmpty {
-            Text("No repositories yet.").foregroundStyle(.secondary)
-        }
-        ForEach(github.shownRepos) { repo in
-            Toggle(isOn: binding(for: repo)) {
-                HStack {
-                    Text(repo.fullName)
-                    if repo.private { Image(systemName: "lock").foregroundStyle(.secondary).help("Private") }
-                    if repo.archived { Text("Archived").font(.caption).foregroundStyle(.secondary) }
-                    Spacer()
-                    if let key = repo.key { Text(key).font(.caption.monospaced()).foregroundStyle(.secondary) }
+    private var repositories: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Repositories").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.tertiary).padding(.leading, 12)
+                Spacer()
+                TextField("Filter", text: $github.filter, prompt: Text("Filter by owner or name")).textFieldStyle(.roundedBorder).frame(width: 220)
+            }
+            SettingsGroup {
+                if github.repos.isEmpty {
+                    SettingsLine(title: "No repositories yet", detail: "Repositories your GitHub account can read show here.") { EmptyView() }
+                }
+                ForEach(github.shownRepos) { repo in
+                    SettingsLine(title: repo.fullName, detail: [repo.private ? "Private" : nil, repo.archived ? "Archived" : nil, repo.key.map { "Added as \($0)" }]
+                        .compactMap { $0 }.joined(separator: " · ")) {
+                        Toggle(repo.fullName, isOn: binding(for: repo)).labelsHidden().toggleStyle(.checkbox).disabled(repo.key != nil)
+                    }
                 }
             }
-            .disabled(repo.key != nil)
+            HStack {
+                Spacer()
+                ActionButton(github.picked.isEmpty ? "Add Repositories" : "Add \(plural(github.picked.count, "Repository", "Repositories"))") {
+                    await github.addPicked(model.client)
+                }
+                .buttonStyle(.primary)
+                .off(github.picked.isEmpty ? "Tick the repositories to add" : nil)
+            }
         }
-        ActionButton(github.picked.isEmpty ? "Add Repositories" : "Add \(plural(github.picked.count, "Repository", "Repositories"))") {
-            await github.addPicked(model.client)
-        }
-        .disabled(github.picked.isEmpty)
     }
 
     private func binding(for repo: GitHubRepo) -> Binding<Bool> {

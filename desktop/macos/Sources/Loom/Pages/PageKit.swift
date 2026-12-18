@@ -191,13 +191,6 @@ extension View {
             }
         }
     }
-
-    /// A quiet panel, in light and dark.
-    func pagePanel() -> some View {
-        padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .surface()
-    }
 }
 
 /// A page's content once loaded, why it can't load, or a spinner. What an action did, or why it failed, shows at the
@@ -238,34 +231,8 @@ struct PageBody<Content: View>: View {
 
 /// A scrolling page: its sections from the top, at a width that is comfortable to read, with the same margins on
 /// every page.
-struct PageScroll<Content: View>: View {
-    var width: CGFloat = 1080
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) { content() }
-                .padding(.horizontal, Gap.xl)
-                .padding(.vertical, Gap.l)
-                .frame(maxWidth: width, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
 
 /// A heading with an optional count and a quiet note on the right.
-struct PageHeading: View {
-    let title: String
-    var count: Int? = nil
-    var detail: String? = nil
-
-    var body: some View {
-        SectionHead(title: title, count: count.flatMap { $0 > 0 ? $0 : nil }) {
-            if let detail { Text(detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary) }
-        }
-        .padding(.top, 4)
-    }
-}
 
 /// Says a list is empty in plain words, instead of guessing.
 struct EmptyLine: View {
@@ -324,24 +291,17 @@ struct Ago: View {
 }
 
 /// A number with what it counts, for a row of tiles.
-struct PageStat: View {
-    let label: String
-    let value: String
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(TextStyle.display).monospacedDigit().foregroundStyle(Ink.label)
-            Text(label).font(TextStyle.callout).foregroundStyle(Ink.secondary)
-        }
-        .lineLimit(1)
-        .pagePanel()
-    }
+extension EnvironmentValues {
+    /// Markdown shown as a document of its own (the Docs reader), not inside a message.
+    @Entry var readsAsDocument = false
 }
 
 /// Markdown as the reader sees it: headings, lists, quotes, tables, links and code, selectable, its lines no wider
 /// than is comfortable to read.
 struct MarkdownText: View {
     let source: String
+    @Environment(\.readsAsDocument) private var isDocument
     init(_ source: String) { self.source = source }
 
     private static let measure: CGFloat = 720
@@ -487,9 +447,9 @@ struct MarkdownText: View {
             .padding(.leading, CGFloat(level) * 16)
             .frame(maxWidth: Self.measure, alignment: .leading)
         case .heading(let level, let text):
-            Text(inline(text)).font(level <= 2 ? TextStyle.title : TextStyle.headline)
+            Text(inline(text)).font(headingFont(level)).tracking(isDocument && level == 1 ? -0.3 : 0)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
+                .padding(.top, isDocument ? (level == 1 ? 4 : 14) : 6)
                 .accessibilityAddTraits(.isHeader)
         case .code(let text):
             ScrollView(.horizontal) {
@@ -508,6 +468,16 @@ struct MarkdownText: View {
             Rectangle().fill(Ink.line).frame(height: 1).padding(.vertical, 4)
         case .table(let head, let rows):
             table(head: head, rows: rows)
+        }
+    }
+
+    /// A document reads with a larger title and section heads; a message keeps them close to its text.
+    private func headingFont(_ level: Int) -> Font {
+        guard isDocument else { return level <= 2 ? TextStyle.title : TextStyle.headline }
+        switch level {
+        case 1: return TextStyle.display
+        case 2: return .system(size: 17, weight: .semibold)
+        default: return TextStyle.title
         }
     }
 
@@ -539,27 +509,6 @@ struct MarkdownText: View {
 }
 
 /// A row with a title and the facts beside it, as the board's lists.
-struct FactRow<Trailing: View>: View {
-    let title: String
-    var subtitle: String? = nil
-    @ViewBuilder var trailing: () -> Trailing
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(3)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(2)
-                }
-            }
-            .help(title)
-            Spacer(minLength: 8)
-            trailing()
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-    }
-}
 
 /// Opens an item's full page from any page: the id, as a link.
 struct ItemLink: View {
