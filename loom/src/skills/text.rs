@@ -111,7 +111,7 @@ fn unused(r: &Report, o: &mut String) {
     let tokens: u64 = rows.iter().map(|s| (s.description_chars as u64).div_ceil(super::BYTES_PER_TOKEN)).sum();
     let _ = writeln!(
         o,
-        "Never invoked ({} skills; their descriptions take ~{tokens} tokens of every session's context)",
+        "Never invoked ({} skills; their descriptions add ~{tokens} tokens to the skill lists sessions load)",
         rows.len()
     );
     for s in rows.iter().take(UNUSED_SHOWN) {
