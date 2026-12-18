@@ -1,7 +1,7 @@
 //! Sessions cut into the owner's turns, from one of his prompts to the next, each knowing which skills came in
 //! during it; and his asks: a prompt asking for a skill that does not come in within `ASK_WINDOW` prompts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -22,17 +22,27 @@ pub struct Turn {
     pub skills: BTreeSet<Target>,
 }
 
-/// A session's uses that brought a skill in, resolved and in time order.
-pub fn resolved(cat: &Catalog, s: &Session) -> Vec<(Ts, Target)> {
-    let mut v: Vec<(Ts, Target)> = s.uses.iter().filter_map(|u| cat.resolve(u, s).map(|t| (u.at, t))).collect();
-    v.sort();
-    v
+/// Per session id, its uses that brought a skill in, resolved once and in time order.
+pub type Resolved = BTreeMap<String, Vec<(Ts, Target)>>;
+
+pub fn resolve_all(cat: &Catalog, sessions: &Sessions) -> Resolved {
+    let resolve = |s: &Session| {
+        let mut v: Vec<(Ts, Target)> = s.uses.iter().filter_map(|u| cat.resolve(u, s).map(|t| (u.at, t))).collect();
+        v.sort();
+        v
+    };
+    sessions.values().map(|s| (s.id.clone(), resolve(s))).collect()
 }
 
-pub fn turns(cat: &Catalog, sessions: &Sessions) -> Vec<Turn> {
+/// Session `s`'s resolved uses.
+pub fn of<'a>(resolved: &'a Resolved, s: &Session) -> &'a [(Ts, Target)] {
+    resolved.get(&s.id).map(Vec::as_slice).unwrap_or_default()
+}
+
+pub fn turns(sessions: &Sessions, resolved: &Resolved) -> Vec<Turn> {
     let mut out = Vec::new();
     for s in sessions.values().filter(|s| !s.prompts.is_empty()) {
-        let uses = resolved(cat, s);
+        let uses = of(resolved, s);
         for (i, p) in s.prompts.iter().enumerate() {
             let end = s.prompts.get(i + 1).map(|n| n.at);
             let inside = |t: &Ts| *t >= p.at && end.is_none_or(|e| *t < e);
@@ -60,11 +70,11 @@ pub struct Ask {
 }
 
 /// Every ask in the owner's prompts, each skill a prompt asks for once.
-pub fn asks(cat: &Catalog, sessions: &Sessions) -> Vec<Ask> {
+pub fn asks(cat: &Catalog, sessions: &Sessions, resolved: &Resolved) -> Vec<Ask> {
     let names = cat.short_names();
     let mut out = Vec::new();
     for s in sessions.values().filter(|s| !s.prompts.is_empty()) {
-        let uses = resolved(cat, s);
+        let uses = of(resolved, s);
         for (i, p) in s.prompts.iter().enumerate() {
             let end = s.prompts.get(i + ASK_WINDOW).map(|n| n.at);
             let from = Ts::from_unix_ms(p.at.unix_ms() - SAME_MOMENT_MS);
@@ -115,6 +125,10 @@ pub(crate) mod tests {
         }
     }
 
+    fn run(cat: &Catalog, sessions: &Sessions) -> Vec<crate::skills::turns::Ask> {
+        asks(cat, sessions, &super::resolve_all(cat, sessions))
+    }
+
     fn session(account: &str, prompt: &str, invoked: &str) -> Sessions {
         let mut s = Session::new("s", Log::Claude, Path::new(account));
         s.prompts.push(Prompt { at: "2026-11-01T09:00:00Z".parse().unwrap(), text: prompt.into() });
@@ -127,10 +141,10 @@ pub(crate) mod tests {
     fn an_ask_naming_a_plugin_is_answered_only_by_that_plugins_skill() {
         let skills = [skill("demo", None, "/h/.claude"), skill("demo", Some("acme"), "/h/.claude")];
         let cat = Catalog::new(&skills, Path::new("/h"), &History::default());
-        let a = asks(&cat, &session("/h/.claude", "load /acme:demo please", "demo"));
+        let a = run(&cat, &session("/h/.claude", "load /acme:demo please", "demo"));
         assert_eq!(a.len(), 1, "one ask, counted on one row");
         assert_eq!((a[0].skill.as_str(), a[0].used), ("acme:demo", false), "the owner's own demo is not acme's");
-        let a = asks(&cat, &session("/h/.claude", "use the demo skill", "acme:demo"));
+        let a = run(&cat, &session("/h/.claude", "use the demo skill", "acme:demo"));
         assert_eq!((a.len(), a[0].skill.as_str(), a[0].used), (1, "demo", true), "a bare name: any demo answers");
     }
 
@@ -138,7 +152,7 @@ pub(crate) mod tests {
     fn a_bare_ask_means_the_skill_its_session_could_see() {
         let skills = [skill("demo", None, "/h/.claude-work"), skill("demo", Some("acme"), "/h/.claude")];
         let cat = Catalog::new(&skills, Path::new("/h"), &History::default());
-        let a = asks(&cat, &session("/h/.claude", "use the demo skill", "nothing"));
+        let a = run(&cat, &session("/h/.claude", "use the demo skill", "nothing"));
         assert_eq!(a[0].skill, "acme:demo", "the other account's own demo was not this session's to load");
     }
 }

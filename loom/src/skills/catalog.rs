@@ -1,8 +1,9 @@
-//! Which skill an invocation or an ask was. An installed one is found by its id (`plugin:name` or `name`), by its
-//! short name among the skills the session could see (its account's, the projects', and for Codex the shared
-//! `~/.agents/skills`), or (Codex) by the SKILL.md path, resolved at the date it was read: loom's record of archives
-//! and restores says which skill a folder held when. A skill archived through loom keeps its id, so its history stays
-//! its own after it is gone. A Codex command that named a SKILL.md counts only when its output holds that skill's text.
+//! Which skill an invocation or an ask was. An installed one is found among the skills the session could see (its
+//! account's, the projects', and for Codex the shared `~/.agents/skills`) by its id (`plugin:name` or `name`) or its
+//! short name, or (Codex) by the SKILL.md path, resolved at the date it was read: loom's record of archives and
+//! restores says which skill a folder held when, else the skill installed there now; a folder that is neither is no
+//! skill. A skill archived through loom keeps its id, so its history stays its own after it is gone. A Codex command
+//! that named a SKILL.md counts only when its output holds a line of that skill's text that no other skill has.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -41,13 +42,15 @@ pub struct Catalog<'a> {
     by_path: HashMap<PathBuf, usize>,
     archived: HashMap<String, ArchivedSkill>,
     spans: Vec<PathSpan>,
+    /// How many skills' texts (installed and archived) hold each line long enough to show a read.
+    line_owners: HashMap<String, usize>,
     home: PathBuf,
 }
 
 /// The one row every invoked name that is neither installed nor archived through loom counts in: such a name comes
 /// from a log (an agent's argument) and is never printed.
 pub const NOT_INSTALLED: &str = "(not installed)";
-/// A line of a skill this long, found in a command's output, shows the skill's text reached the agent.
+/// A line of a skill this long, its own and found in a command's output, shows the skill's text reached the agent.
 const SHOWN_LINE: usize = 20;
 
 /// What an invocation or an ask names.
@@ -74,7 +77,14 @@ impl<'a> Catalog<'a> {
         let archived =
             history.archived.iter().filter(|a| !by_id.contains_key(&a.id)).map(|a| (a.id.clone(), a.clone())).collect();
         let spans = history.spans.iter().map(|s| PathSpan { dir: real(&s.dir), ..s.clone() }).collect();
-        Catalog { skills, by_id, by_name, by_path, archived, spans, home: home.to_path_buf() }
+        let mut line_owners: HashMap<String, usize> = HashMap::new();
+        let archived_texts = history.archived.iter().filter(|a| !by_id.contains_key(&a.id)).map(|a| a.text.as_str());
+        for text in skills.iter().map(|s| s.text.as_str()).chain(archived_texts) {
+            for line in long_lines(text).collect::<BTreeSet<_>>() {
+                *line_owners.entry(line.to_string()).or_default() += 1;
+            }
+        }
+        Catalog { skills, by_id, by_name, by_path, archived, spans, line_owners, home: home.to_path_buf() }
     }
 
     /// The skill a use in session `s` brought in; `None` for one that brought nothing (a typed `/login`, a Codex
@@ -86,14 +96,16 @@ impl<'a> Catalog<'a> {
             }
             UseHow::Slash => self.by_skill_name(&u.skill, Some(s)),
             UseHow::Attached => self.by_file(&u.skill, u.at),
-            UseHow::Read { shown } => self.by_file(&u.skill, u.at).filter(|t| shown_in(self.text_of(t), shown)),
+            UseHow::Read { shown } => self.by_file(&u.skill, u.at).filter(|t| self.shown(t, shown)),
         }
     }
 
-    /// The skill an invoked name means: its id, else the skill with that short name the session could see (its own
-    /// before a plugin's), else an archived one.
+    /// The skill an invoked name means among those session `s` could see (any, without a session): its id, else the
+    /// skill with that short name (its own before a plugin's), else an archived one.
     pub fn by_skill_name(&self, name: &str, s: Option<&Session>) -> Option<Target> {
-        if let Some(&i) = self.by_id.get(name) {
+        if let Some(&i) = self.by_id.get(name)
+            && s.is_none_or(|s| self.visible(i, s))
+        {
             return Some(Target::Installed(i));
         }
         if name.contains(':') {
@@ -143,7 +155,7 @@ impl<'a> Catalog<'a> {
     }
 
     /// Skill `i` is one session `s` could load: installed under its account, in a project, or (Codex) shared.
-    fn visible(&self, i: usize, s: &Session) -> bool {
+    pub fn visible(&self, i: usize, s: &Session) -> bool {
         let skill = &self.skills[i];
         let installs = std::iter::once((skill.account.as_deref(), skill.origin))
             .chain(skill.copies.iter().map(|c| (c.account.as_deref(), c.origin)));
@@ -166,7 +178,7 @@ impl<'a> Catalog<'a> {
     }
 
     /// The skill whose SKILL.md `path` was at `at`: the folder's skill then, by loom's record, else the one
-    /// installed there now, else the skill named like the folder.
+    /// installed there now; none for any other folder.
     fn by_file(&self, path: &str, at: Ts) -> Option<Target> {
         let expanded = match path.strip_prefix("~/") {
             Some(rest) => self.home.join(rest),
@@ -181,14 +193,7 @@ impl<'a> Catalog<'a> {
         if let Some(span) = then {
             return Some(self.target_of(&span.id));
         }
-        if let Some(&i) = self.by_path.get(&dir) {
-            return Some(Target::Installed(i));
-        }
-        let folder = dir.file_name()?.to_string_lossy().to_string();
-        match self.by_name.get(&folder).and_then(|v| v.first()) {
-            Some(&i) => Some(Target::Installed(i)),
-            None => self.archived_named(&folder),
-        }
+        self.by_path.get(&dir).map(|&i| Target::Installed(i))
     }
 
     fn target_of(&self, id: &str) -> Target {
@@ -196,6 +201,11 @@ impl<'a> Catalog<'a> {
             Some(&i) => Target::Installed(i),
             None => Target::Gone(id.to_string()),
         }
+    }
+
+    /// `shown` (a command's output) holds a line of `t`'s text that no other skill's text has.
+    fn shown(&self, t: &Target, shown: &str) -> bool {
+        long_lines(self.text_of(t)).any(|l| self.line_owners.get(l) == Some(&1) && shown.contains(l))
     }
 
     fn text_of(&self, t: &Target) -> &str {
@@ -222,9 +232,9 @@ impl<'a> Catalog<'a> {
     }
 }
 
-/// A line of `skill`'s text long enough to be its own appears in `shown`.
-pub fn shown_in(skill: &str, shown: &str) -> bool {
-    skill.lines().map(str::trim).filter(|l| l.chars().count() >= SHOWN_LINE).any(|l| shown.contains(l))
+/// The trimmed lines of `text` long enough to show a read.
+fn long_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|l| l.chars().count() >= SHOWN_LINE)
 }
 
 pub fn short_name(id: &str) -> &str {
@@ -237,17 +247,61 @@ fn real(p: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::shown_in;
+    use std::path::{Path, PathBuf};
+
+    use super::{Catalog, History, Target};
+    use crate::clock::Ts;
+    use crate::skills::history::{Log, Session, Use, UseHow};
+    use crate::skills::installed::Origin;
+    use crate::skills::turns::tests::skill;
+
+    const SHARED: &str = "## When to use this skill and why it matters";
+
+    fn at() -> Ts {
+        "2026-11-01T09:00:00Z".parse().unwrap()
+    }
+
+    fn read(path: &str, shown: &str) -> Use {
+        Use { at: at(), skill: path.into(), how: UseHow::Read { shown: shown.into() } }
+    }
+
+    fn codex_skill(name: &str, own: &str) -> crate::skills::installed::Skill {
+        let mut s = skill(name, None, "/h/.codex");
+        s.origin = Origin::Codex;
+        s.path = PathBuf::from(format!("/h/.codex/skills/{name}/SKILL.md"));
+        s.text = format!("---\nname: {name}\ndescription: {own}\n---\n\n{SHARED}\n");
+        s
+    }
 
     #[test]
-    fn a_read_counts_only_when_the_skills_own_text_came_back() {
-        let skill = "---\nname: alpha\ndescription: Review a pull request with a second model.\n---\n\nSteps.\n";
-        assert!(shown_in(
-            skill,
-            "Exit code: 0\nOutput:\n---\nname: alpha\ndescription: Review a pull request with a second model.\n"
-        ));
-        assert!(!shown_in(skill, "Exit code: 0\nOutput:\n"), "thrown away (`> /dev/null`) or empty");
-        assert!(!shown_in(skill, "cat: SKILL.md: No such file or directory"));
-        assert!(!shown_in(skill, "---\nname: alpha\n"), "short lines prove nothing");
+    fn a_read_counts_only_on_a_line_no_other_skill_has() {
+        let skills =
+            [codex_skill("ca", "Draft the weekly status digest."), codex_skill("cb", "Rename symbols safely.")];
+        let cat = Catalog::new(&skills, Path::new("/h"), &History::default());
+        let s = Session::new("s", Log::Codex, Path::new("/h/.codex"));
+        let cb_text = skills[1].text.clone();
+        let ca = cat.resolve(&read("/h/.codex/skills/ca/SKILL.md", &cb_text), &s);
+        assert_eq!(ca, None, "the line both skills share proves nothing about ca");
+        let cb = cat.resolve(&read("/h/.codex/skills/cb/SKILL.md", &cb_text), &s);
+        assert_eq!(cb, Some(Target::Installed(1)));
+        assert_eq!(cat.resolve(&read("/h/.codex/skills/cb/SKILL.md", "Exit code: 0\nOutput:\n"), &s), None);
+    }
+
+    #[test]
+    fn a_folder_no_skill_was_in_is_no_skill() {
+        let skills = [codex_skill("ca", "Draft the weekly status digest.")];
+        let cat = Catalog::new(&skills, Path::new("/h"), &History::default());
+        let s = Session::new("s", Log::Codex, Path::new("/h/.codex"));
+        let elsewhere = cat.resolve(&read("/h/notes/ca/SKILL.md", &skills[0].text), &s);
+        assert_eq!(elsewhere, None, "a folder named like a skill is not that skill");
+    }
+
+    #[test]
+    fn a_use_is_the_skill_its_session_could_see() {
+        let skills = [skill("vis", Some("acme"), "/h/.claude"), skill("vis", None, "/h/.claude-work")];
+        let cat = Catalog::new(&skills, Path::new("/h"), &History::default());
+        let s = Session::new("s", Log::Claude, Path::new("/h/.claude"));
+        let called = Use { at: at(), skill: "vis".into(), how: UseHow::Tool { call: None } };
+        assert_eq!(cat.resolve(&called, &s), Some(Target::Installed(0)), "the other account's vis was not loadable");
     }
 }

@@ -1,6 +1,7 @@
 //! The owner asking for a skill, only in the ways that name it unmistakably: `/name` or `/plugin:name`, `$name`
 //! (Codex's mention), or "use the name skill". A name said in passing, or a verb near it ("run x", "do an x"), is no
-//! ask; neither is "don't use the x skill". Every ask in a prompt counts, each skill once.
+//! ask; neither is one negated within the two words before it in its clause ("don't use the x skill", "never run
+//! /x"). Every ask in a prompt counts, each skill once.
 
 use std::collections::BTreeSet;
 
@@ -28,6 +29,8 @@ pub struct Asked {
 }
 
 const NEGATIONS: &[&str] = &["don't", "dont", "not", "never", "no"];
+/// How many words before an ask a negation still negates it.
+const NEGATION_REACH: usize = 2;
 
 /// Every ask in `prompt` for one of `names` (short names, as installed).
 pub fn asks_in(prompt: &str, names: &BTreeSet<String>) -> Vec<Asked> {
@@ -56,6 +59,9 @@ pub fn asks_in(prompt: &str, names: &BTreeSet<String>) -> Vec<Asked> {
             None => (None, token),
         };
         let how = if mark == "/" { AskHow::Slash } else { AskHow::Dollar };
+        if negated(&text[..at]) {
+            continue;
+        }
         if let Some(name) = installed(short) {
             push(Asked { name, plugin, how });
         }
@@ -80,9 +86,21 @@ fn phrase_at(text: &str, phrase: &str) -> bool {
         let after = &text[at + phrase.len()..];
         let whole = before.chars().next_back().is_none_or(|c| !c.is_alphanumeric())
             && after.chars().next().is_none_or(|c| !c.is_alphanumeric());
-        let last = before.split_whitespace().next_back().unwrap_or("");
-        whole && !NEGATIONS.contains(&last.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
+        whole && !negated(before)
     })
+}
+
+/// A negation stands within `NEGATION_REACH` words at the end of `before`, in the same clause.
+fn negated(before: &str) -> bool {
+    for word in before.split_whitespace().rev().take(NEGATION_REACH) {
+        if word.ends_with([',', '.', ';', ':', '!', '?']) {
+            return false;
+        }
+        if NEGATIONS.contains(&word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -106,6 +124,7 @@ mod tests {
         assert_eq!(how("Use the Alpha Review skill"), alpha(AskHow::Phrase));
         assert_eq!(how("run /alpha-review on it"), alpha(AskHow::Slash));
         assert_eq!(how("try $alpha-review."), alpha(AskHow::Dollar));
+        assert_eq!(how("no, run /alpha-review instead"), alpha(AskHow::Slash), "the negation ends with its clause");
         for none in [
             "do an alpha review of the PR",
             "run alpha-review",
@@ -115,6 +134,9 @@ mod tests {
             "don't use the alpha-review skill",
             "use the alpha-reviewer skill",
             "/alpha-review/notes",
+            "don't run /alpha-review",
+            "never $alpha-review here",
+            "please don't ever use the alpha-review skill",
         ] {
             assert!(how(none).is_empty(), "{none}");
         }

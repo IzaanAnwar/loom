@@ -516,33 +516,6 @@ impl Drop for Quiet {
     }
 }
 
-/// Renames `from` to `to` only when nothing is at `to`, so it never replaces a file or folder (`AlreadyExists`
-/// otherwise). On macOS and Linux the system checks and renames in one step; elsewhere a check comes first.
-pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
-        let (f, t) = (c(from)?, c(to)?);
-        // SAFETY: both are NUL-terminated paths that outlive the call.
-        #[cfg(target_os = "macos")]
-        let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
-        // SAFETY: as above; AT_FDCWD resolves them as plain paths.
-        #[cfg(target_os = "linux")]
-        let r =
-            unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
-        if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        if std::fs::symlink_metadata(to).is_ok() {
-            return Err(std::io::ErrorKind::AlreadyExists.into());
-        }
-        std::fs::rename(from, to)
-    }
-}
-
 /// `buf` filled with random bytes from the system.
 pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
     getrandom::fill(buf).map_err(|e| std::io::Error::other(e.to_string()))
@@ -653,9 +626,7 @@ pub fn local_offset_minutes(unix_secs: i64) -> i16 {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-        use windows::Win32::System::Time::{
-            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
-        };
+        use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
         // FILETIME counts 100-nanosecond ticks since 1601-01-01.
         const TICKS_PER_SEC: i64 = 10_000_000;
         const UNIX_EPOCH_SECS: i64 = 11_644_473_600;

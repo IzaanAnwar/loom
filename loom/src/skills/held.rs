@@ -231,12 +231,17 @@ mod imp {
 
 #[cfg(not(unix))]
 mod imp {
-    use std::io::{self, Write};
+    use std::io;
     use std::path::Path;
 
     use super::{HeldDir, Kind, component, refused_link};
 
-    /// Without directory handles, each step checks the path it acts on is no link first.
+    /// Without directory handles a check and the change after it can be raced, so nothing here changes a folder:
+    /// listing and reading work, archive and restore are refused.
+    fn no_handles() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, "no directory handles on this system: move the folder by hand")
+    }
+
     impl HeldDir {
         pub fn open(path: &Path) -> io::Result<HeldDir> {
             let real = std::fs::canonicalize(path)?;
@@ -255,16 +260,12 @@ mod imp {
             }
         }
 
-        pub fn new_child(&self, name: &str) -> io::Result<HeldDir> {
-            std::fs::create_dir(self.join(component(name)?))?;
-            self.child(name)
+        pub fn new_child(&self, _name: &str) -> io::Result<HeldDir> {
+            Err(no_handles())
         }
 
-        pub fn child_or_new(&self, name: &str) -> io::Result<HeldDir> {
-            match self.new_child(name) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => self.child(name),
-                other => other,
-            }
+        pub fn child_or_new(&self, _name: &str) -> io::Result<HeldDir> {
+            Err(no_handles())
         }
 
         pub fn kind(&self, name: &str) -> io::Result<Option<Kind>> {
@@ -278,10 +279,8 @@ mod imp {
             }
         }
 
-        pub fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(self.join(component(name)?))?;
-            f.write_all(bytes)?;
-            f.sync_all()
+        pub fn write_new(&self, _name: &str, _bytes: &[u8]) -> io::Result<()> {
+            Err(no_handles())
         }
 
         pub fn read(&self, name: &str, limit: u64) -> io::Result<String> {
@@ -297,19 +296,16 @@ mod imp {
             }
         }
 
-        pub fn rename_new(&self, name: &str, to: &HeldDir, to_name: &str) -> io::Result<()> {
-            if to.kind(to_name)?.is_some() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            std::fs::rename(self.join(component(name)?), to.join(component(to_name)?))
+        pub fn rename_new(&self, _name: &str, _to: &HeldDir, _to_name: &str) -> io::Result<()> {
+            Err(no_handles())
         }
 
-        pub fn remove_file(&self, name: &str) -> io::Result<()> {
-            std::fs::remove_file(self.join(component(name)?))
+        pub fn remove_file(&self, _name: &str) -> io::Result<()> {
+            Err(no_handles())
         }
 
-        pub fn remove_empty_dir(&self, name: &str) -> io::Result<()> {
-            std::fs::remove_dir(self.join(component(name)?))
+        pub fn remove_empty_dir(&self, _name: &str) -> io::Result<()> {
+            Err(no_handles())
         }
 
         pub fn names(&self) -> io::Result<Vec<String>> {

@@ -86,16 +86,16 @@ fn harmful(r: &Report, o: &mut String) {
     let rows: Vec<&Row> = r.skills.iter().filter(|s| s.effects.looks_harmful).collect();
     let _ = writeln!(
         o,
-        "Looks harmful: more mistakes recorded with it loaded than in the sessions without it ({}; correlation, not \
-         cause)",
+        "Looks harmful: more mistakes recorded with it loaded than in the sessions that could have loaded it and did \
+         not ({}; correlation, not cause)",
         rows.len()
     );
     for s in rows {
         let e = &s.effects;
         let _ = writeln!(
             o,
-            "  {}: {} mistakes in the {} sessions it was in ({} a session), against {} in the other {} sessions ({} a \
-             session)",
+            "  {}: {} mistakes in the {} sessions it was in ({} a session), against {} in {} other sessions that could \
+             load it ({} a session)",
             s.id,
             e.mistakes,
             e.sessions_with,
@@ -121,8 +121,7 @@ fn unused(r: &Report, o: &mut String) {
         rows.len()
     );
     for s in rows.iter().take(UNUSED_SHOWN) {
-        let never = if s.flags.contains(&"never_triggered") { ", no prompt matches its description" } else { "" };
-        let _ = writeln!(o, "  {} ({:?}, ~{} tokens{never})", s.id, s.origin, s.tokens);
+        let _ = writeln!(o, "  {} ({:?}, ~{} tokens)", s.id, s.origin, s.tokens);
     }
     if rows.len() > UNUSED_SHOWN {
         let _ = writeln!(o, "  … {} more (--json)", rows.len() - UNUSED_SHOWN);
@@ -183,7 +182,7 @@ fn ship(r: &Report, o: &mut String) {
         let ok = match (c.licence_allows, c.license.as_str()) {
             (true, _) => "",
             (false, "none found") => " (no licence: confirm who wrote it before shipping)",
-            (false, _) => " (not a licence loom can check: review it before shipping)",
+            (false, _) => " (a person reads and confirms it before shipping)",
         };
         let _ = writeln!(
             o,

@@ -3,9 +3,9 @@
 use serde::Serialize;
 
 use super::catalog::{Catalog, Target};
-use super::history::Sessions;
+
 use super::record::{Change, MistakeFact};
-use super::turns::{Ask, resolved};
+use super::turns::{Ask, Resolved};
 use crate::clock::Ts;
 
 /// A recorded change and the skill's numbers before and after it.
@@ -26,13 +26,13 @@ pub struct Period {
     pub mistakes: usize,
 }
 
-pub fn effect(c: &Change, cat: &Catalog, sessions: &Sessions, asks: &[Ask], mistakes: &[MistakeFact]) -> ChangeEffect {
+pub fn effect(c: &Change, cat: &Catalog, resolved: &Resolved, asks: &[Ask], mistakes: &[MistakeFact]) -> ChangeEffect {
     // An archived skill is no longer installed: the catalog keeps its id for this.
     let target = cat.by_skill_name(&c.skill, None).unwrap_or_else(|| Target::Gone(c.skill.clone()));
     let id = cat.id_of(&target);
     let period = |after: bool| {
         let side = |t: Ts| (t >= c.at) == after;
-        let uses = sessions.values().flat_map(|s| resolved(cat, s)).filter(|(t, x)| side(*t) && *x == target).count();
+        let uses = resolved.values().flatten().filter(|(t, x)| side(*t) && *x == target).count();
         let mine: Vec<&Ask> = asks.iter().filter(|a| a.skill == id && side(a.at)).collect();
         Period {
             uses,

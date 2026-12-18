@@ -384,8 +384,8 @@ pub enum Command {
     /// The Room and Brief measures counted from loom's own log: `loom replay measure --from 2026-11-04`.
     #[command(subcommand)]
     Replay(replay::ReplayCmd),
-    /// Skills: `loom skills audit` (what is used, asked for and not used, what followed each, overlaps, cost,
-    /// candidates to ship), and `archive`, `restore`, `record` for the changes an audit led to.
+    /// Skills: `loom skills audit` (what is used, asked for and not used, mistakes recorded with each loaded,
+    /// overlaps, cost, candidates to ship), and `archive`, `restore`, `record` for the changes an audit led to.
     #[command(subcommand)]
     Skills(skills::SkillsCmd),
     /// Search items, sessions, PRs, commits, the room and docs: `loom search "words" [--json] [--explain]`.

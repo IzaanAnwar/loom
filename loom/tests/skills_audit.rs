@@ -1,7 +1,7 @@
 //! CER-851 proofs: `loom skills audit` over a made-up machine (`common::skill_world`) and a scratch store gives the
 //! answers worked out by hand: a skill asked for and not used, one with more mistakes recorded than the sessions
-//! without it, one no prompt reaches, two that overlap, one worth shipping, and recorded changes compared before and
-//! after.
+//! that could have loaded it and did not, one never used, two that overlap, one worth shipping, and recorded changes
+//! compared before and after.
 
 mod common;
 
@@ -59,8 +59,8 @@ fn report(name: &str) -> Report {
     // A different call of the same skill, 30 seconds after one the transcript holds: two uses.
     at(&env, "2026-11-06T09:00:40Z");
     invoked(&mut env, "sess-d", "epsilon-ship", Some("toolu-hook-only-d"));
-    archived(&mut env, "omega-old", world.omega_old());
     at(&env, "2026-11-09T09:00:00Z");
+    archived(&mut env, "omega-old", world.omega_old());
     archived(&mut env, "renamed-tool", world.renamed_folder());
     let places = Places {
         claude_dirs: vec![world.claude_dir()],
@@ -116,8 +116,9 @@ fn a_skill_with_more_mistakes_loaded_than_the_sessions_without_it_looks_harmful(
     let beta = &row(&r, "beta-polish").effects;
     assert_eq!(
         (beta.sessions_with, beta.mistakes, beta.sessions_without, beta.mistakes_without),
-        (2, 3, 7, 1),
-        "its two sessions' three mistakes against the other seven sessions' one; a session not read counts for neither"
+        (2, 3, 5, 1),
+        "its two sessions' three mistakes against the one in its account's five other sessions; the Codex sessions \
+         could not load it, and a session not read counts for neither"
     );
     assert!(beta.looks_harmful && row(&r, "beta-polish").flags.contains(&"looks_harmful"));
     assert_eq!((r.baseline.sessions, r.baseline.mistakes), (9, 4));
@@ -127,17 +128,16 @@ fn a_skill_with_more_mistakes_loaded_than_the_sessions_without_it_looks_harmful(
 }
 
 #[test]
-fn a_skill_no_prompt_reaches_is_never_triggered() {
-    let r = report("skills-never");
+fn a_skill_that_never_came_in_is_unused_and_nothing_is_guessed_about_why() {
+    let r = report("skills-unused");
     let quiet = row(&r, "quiet-tool");
     assert_eq!(
-        (quiet.usage.uses, quiet.reachable_prompts),
-        (0, 0),
+        quiet.usage.uses, 0,
         "a failed Skill call brought nothing in, and a transcript behind a link is not read"
     );
-    assert!(quiet.flags.contains(&"unused") && quiet.flags.contains(&"never_triggered"));
-    assert!(row(&r, "alpha-review").reachable_prompts >= 1, "asked by name");
-    assert!(!row(&r, "alpha-review").flags.contains(&"never_triggered"));
+    assert_eq!(quiet.flags, ["unused"]);
+    let json = serde_json::to_string(&r).unwrap();
+    assert!(!json.contains("reachable_prompts") && !json.contains("never_triggered"), "no word-match guess");
 }
 
 #[test]
@@ -199,7 +199,9 @@ fn a_recorded_change_is_compared_before_and_after() {
 fn an_archived_skill_keeps_its_asks_and_uses_in_its_before_and_after() {
     let r = report("skills-archived");
     let c = r.changes.iter().find(|c| c.change.skill == "omega-old").unwrap();
-    assert_eq!((c.after.uses, c.after.asked, c.after.asked_not_used), (1, 1, 0), "Codex read it after the ask");
+    let (before, after) = (&c.before, &c.after);
+    assert_eq!((before.uses, before.asked, before.asked_not_used), (1, 1, 0), "Codex read it after the ask");
+    assert_eq!((after.uses, after.asked), (0, 0), "gone from its folder since");
     assert!(r.gone.iter().any(|g| g.skill == "omega-old"));
 }
 

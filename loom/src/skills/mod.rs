@@ -1,7 +1,7 @@
 //! `loom skills audit`: facts about every installed skill, from the agents' transcripts in the folders the owner chose
 //! and loom's own records of those sessions. Which skills are used, where and when; which the owner asked for and did
-//! not get; the mistakes recorded with each loaded against the sessions without it; which overlap; which no prompt
-//! reaches; what each costs in context; and which are worth shipping in loom. Numbers come from here, never from a
+//! not get; the mistakes recorded with each loaded against the sessions that could have loaded it and did not; which
+//! overlap; what each costs in context; and which are worth shipping in loom. Numbers come from here, never from a
 //! model's impression; the `audit-skills` skill reads them.
 
 pub mod archive;
@@ -101,8 +101,6 @@ pub struct Row {
     pub effects: Effects,
     pub tokens: u64,
     pub description_chars: usize,
-    /// The owner's prompts its description (or its name) could be picked for.
-    pub reachable_prompts: usize,
     pub flags: Vec<&'static str>,
 }
 
@@ -115,12 +113,11 @@ pub struct GoneRow {
 
 pub fn audit(inp: &Inputs) -> Report {
     let cat = Catalog::new(&inp.skills, &inp.home, &history(&inp.changes));
-    let all_turns = turns::turns(&cat, &inp.sessions);
-    let asks = turns::asks(&cat, &inp.sessions);
-    let (usage, came_in, gone) = stats::usage(&cat, &inp.sessions);
+    let resolved = turns::resolve_all(&cat, &inp.sessions);
+    let all_turns = turns::turns(&inp.sessions, &resolved);
+    let asks = turns::asks(&cat, &inp.sessions, &resolved);
+    let (usage, came_in, gone) = stats::usage(&cat, &inp.sessions, &resolved);
     let baseline = stats::baseline(&inp.sessions, &inp.mistakes);
-    let prompts: Vec<&str> = inp.sessions.values().flat_map(|s| s.prompts.iter().map(|p| p.text.as_str())).collect();
-    let reachable = overlap::reachable(&inp.skills, &prompts);
     let overlaps = overlap::overlaps(&inp.skills, &stats::together(&all_turns));
     let overlapping: BTreeSet<&str> = overlaps.iter().flat_map(|o| [o.a.as_str(), o.b.as_str()]).collect();
     let shipped: BTreeSet<String> =
@@ -133,7 +130,7 @@ pub fn audit(inp: &Inputs) -> Report {
         let mine: Vec<&Ask> = asks.iter().filter(|a| a.skill == skill.id).collect();
         let missed = mine.iter().filter(|a| !a.used).count();
         ship.extend(ship::candidate(skill, &u, &effects, &inp.private_words, &shipped));
-        let flags = flags(&u, &effects, missed, reachable[i], overlapping.contains(skill.id.as_str()));
+        let flags = flags(&u, &effects, missed, overlapping.contains(skill.id.as_str()));
         rows.push(Row {
             id: skill.id.clone(),
             origin: skill.origin,
@@ -149,7 +146,6 @@ pub fn audit(inp: &Inputs) -> Report {
             effects,
             tokens: skill.bytes.div_ceil(BYTES_PER_TOKEN),
             description_chars: skill.description.chars().count(),
-            reachable_prompts: reachable[i],
             flags,
         });
     }
@@ -159,7 +155,7 @@ pub fn audit(inp: &Inputs) -> Report {
         .changes
         .iter()
         .map(|c| {
-            let mut e = changes::effect(c, &cat, &inp.sessions, &asks, &inp.mistakes);
+            let mut e = changes::effect(c, &cat, &resolved, &asks, &inp.mistakes);
             e.change.files = e.change.files.iter().map(|f| tilde(Path::new(f), &inp.home)).collect();
             e
         })
@@ -213,13 +209,10 @@ fn history(changes: &[Change]) -> History {
     History { archived: archived.into_values().collect(), spans }
 }
 
-fn flags(u: &Usage, e: &Effects, missed: usize, reachable: usize, overlapping: bool) -> Vec<&'static str> {
+fn flags(u: &Usage, e: &Effects, missed: usize, overlapping: bool) -> Vec<&'static str> {
     let mut f = Vec::new();
     if u.uses == 0 {
         f.push("unused");
-    }
-    if u.uses == 0 && reachable == 0 {
-        f.push("never_triggered");
     }
     if missed > 0 {
         f.push("asked_not_used");

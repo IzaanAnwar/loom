@@ -185,8 +185,7 @@ fn read_skill(root: &Root, path: &Path) -> Option<Skill> {
         None => name.clone(),
     };
     let declared = front.get("license").or_else(|| root.plugin_license.clone());
-    let file = licence_file(path.parent()?, &root.dir);
-    let licence = licence::of(declared.as_deref(), file.as_deref());
+    let licence = licence::of(declared.as_deref(), has_licence_file(path.parent()?, &root.dir));
     Some(Skill {
         id,
         name,
@@ -203,27 +202,22 @@ fn read_skill(root: &Root, path: &Path) -> Option<Skill> {
     })
 }
 
-/// The whole text of a LICENSE file in the skill's folder or a parent of it up to its root's parent (a plugin's).
-fn licence_file(skill_dir: &Path, root: &Path) -> Option<String> {
+/// A LICENSE file in the skill's folder or a parent of it up to its root's parent (a plugin's).
+fn has_licence_file(skill_dir: &Path, root: &Path) -> bool {
     let stop = root.parent().unwrap_or(root);
     let mut at = Some(skill_dir);
     while let Some(dir) = at {
-        for name in ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE"] {
-            let path = dir.join(name);
-            if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= LICENCE_MAX_BYTES) {
-                return std::fs::read_to_string(path).ok();
-            }
+        let names = ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE"];
+        if names.iter().any(|n| std::fs::symlink_metadata(dir.join(n)).is_ok_and(|m| m.is_file())) {
+            return true;
         }
         if dir == stop {
             break;
         }
         at = dir.parent();
     }
-    None
+    false
 }
-
-/// Longer than any standard licence text: such a file is not one.
-const LICENCE_MAX_BYTES: u64 = 64 * 1024;
 
 fn read_json(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()

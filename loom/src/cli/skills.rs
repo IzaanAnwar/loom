@@ -211,8 +211,11 @@ pub fn run(app: &mut App, cmd: SkillsCmd) -> Result<Out> {
             let mut text = format!("Archived skills ({})", entries.len());
             for e in &entries {
                 let account = crate::skills::tilde(&e.account, &home);
-                let what =
-                    if e.legacy { "archived by hand; restore with --legacy".to_string() } else { e.skill.clone() };
+                let what = match (e.legacy, e.incomplete) {
+                    (true, _) => "archived by hand; restore with --legacy".to_string(),
+                    (false, true) => format!("{}, incomplete: restore finishes it", e.skill),
+                    (false, false) => e.skill.clone(),
+                };
                 text.push_str(&format!("\n  {} ({what}) in {account}: {}", e.key, e.why));
             }
             Out::new(&serde_json::json!({"archived": entries}), text)
@@ -245,7 +248,8 @@ fn archive(app: &mut App, a: ArchiveArgs) -> Result<Out> {
         .iter()
         .find(|s| s.id == a.skill)
         .ok_or_else(|| Error::usage(format!("no installed skill {} in your chosen folders", a.skill)))?;
-    let plan = archive::plan(skill, &roots)?;
+    let used = app.read(|r, _| record::changes(r)).map(|c| archive::recorded_keys(&c))?;
+    let plan = archive::plan(skill, &roots, &used)?;
     let moves = plan.moves();
     if let Some(expected) = &a.expect {
         if *expected != plan.hash {
@@ -277,21 +281,24 @@ fn archive(app: &mut App, a: ArchiveArgs) -> Result<Out> {
 
 fn restore(app: &mut App, a: RestoreArgs) -> Result<Out> {
     let roots = roots(app);
-    let (skill, moved) = if a.legacy {
+    let (skill, moved, kept) = if a.legacy {
         let moved = archive::restore_legacy(&a.key, &roots)?;
         let skill =
             moved.iter().find_map(|m| installed::own_id(&m.to.join("SKILL.md"))).unwrap_or_else(|| a.key.clone());
-        (skill, moved)
+        (skill, moved, Vec::new())
     } else {
         let r = archive::restore(&a.key, &roots)?;
-        (r.skill, r.moved)
+        (r.skill, r.moved, r.kept)
     };
-    record_moves(app, &skill, "restore", &a.why, &moved)?;
+    if !moved.is_empty() {
+        record_moves(app, &skill, "restore", &a.why, &moved)?;
+    }
     let to: Vec<String> = moved.iter().map(|m| m.to.display().to_string()).collect();
-    Out::new(
-        &serde_json::json!({"skill": skill, "key": a.key, "moved": moved}),
-        format!("restored {skill} to {}", to.join(", ")),
-    )
+    let mut text = format!("restored {skill} to {}", to.join(", "));
+    for k in &kept {
+        text.push_str(&format!("\nkept {} with its record: other files are still in it", k.display()));
+    }
+    Out::new(&serde_json::json!({"skill": skill, "key": a.key, "moved": moved, "kept": kept}), text)
 }
 
 /// The change, with each move's (from, to) as its files.

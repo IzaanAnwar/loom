@@ -10,7 +10,7 @@ use serde::Serialize;
 use super::catalog::{Catalog, Target};
 use super::history::Sessions;
 use super::record::MistakeFact;
-use super::turns::{Turn, resolved};
+use super::turns::{Resolved, Turn, of};
 use crate::clock::Ts;
 
 /// Mistakes with the skill loaded, and sessions without it to compare with, before its rate is read as a signal.
@@ -40,7 +40,7 @@ pub struct Effects {
     /// Mistakes recorded with it loaded, and per session it was in.
     pub mistakes: usize,
     pub mistakes_per_session: f64,
-    /// The sessions read that it was not in, their mistakes, and per session.
+    /// The sessions read that could have loaded it and it was not in, their mistakes, and per session.
     pub sessions_without: usize,
     pub mistakes_without: usize,
     pub mistakes_per_other_session: f64,
@@ -67,14 +67,18 @@ pub struct Baseline {
 }
 
 /// Each installed skill's usage and the sessions it came in, and the usage of each skill not installed now.
-pub fn usage(cat: &Catalog, sessions: &Sessions) -> (Vec<Usage>, Vec<BTreeSet<String>>, BTreeMap<String, Usage>) {
+pub fn usage(
+    cat: &Catalog,
+    sessions: &Sessions,
+    resolved: &Resolved,
+) -> (Vec<Usage>, Vec<BTreeSet<String>>, BTreeMap<String, Usage>) {
     let mut per: Vec<Usage> = vec![Usage::default(); cat.skills.len()];
     let mut seen: Vec<BTreeSet<String>> = vec![BTreeSet::new(); cat.skills.len()];
     let mut gone: BTreeMap<String, Usage> = BTreeMap::new();
     let mut projects: BTreeMap<Target, BTreeMap<String, usize>> = BTreeMap::new();
     for s in sessions.values() {
         let mut here = BTreeSet::new();
-        for (at, t) in resolved(cat, s) {
+        for (at, t) in of(resolved, s).iter().cloned() {
             let u = match &t {
                 Target::Installed(i) => {
                     seen[*i].insert(s.id.clone());
@@ -135,8 +139,14 @@ pub fn effects(
     let mut with: BTreeSet<&str> = came_in.iter().map(String::as_str).collect();
     with.extend(mistakes.iter().filter(|m| loaded(m)).map(|m| m.session.as_str()));
     let theirs: Vec<&MistakeFact> = mistakes.iter().filter(|m| loaded(m)).collect();
-    let without = sessions.keys().filter(|s| !with.contains(s.as_str())).count();
-    let others = mistakes.iter().filter(|m| !with.contains(m.session.as_str())).count();
+    // Compared only with sessions that could have loaded it: the same accounts', not another tool's.
+    let compared: BTreeSet<&str> = sessions
+        .values()
+        .filter(|s| !with.contains(s.id.as_str()) && cat.visible(i, s))
+        .map(|s| s.id.as_str())
+        .collect();
+    let without = compared.len();
+    let others = mistakes.iter().filter(|m| compared.contains(m.session.as_str())).count();
     let per_session = rate(theirs.len(), with.len());
     let per_other = rate(others, without);
     let looks_harmful = theirs.len() >= MIN_MISTAKES
@@ -228,5 +238,22 @@ mod tests {
         let e = effects(&cat, 0, &came_in, &all, &m);
         assert_eq!((e.mistakes_without, e.mistakes_per_other_session), (8, 2.0));
         assert!(!e.looks_harmful, "1.5 a session with it against 2 without");
+    }
+
+    #[test]
+    fn a_skill_is_compared_only_with_sessions_that_could_load_it() {
+        let skills = [skill("demo", None, "/h/.codex")];
+        let cat = Catalog::new(&skills, Path::new("/h"), &History::default());
+        let mut all = sessions(6);
+        for i in 6..10 {
+            let id = format!("x{i}");
+            all.insert(id.clone(), Session::new(&id, Log::Codex, Path::new("/h/.codex")));
+        }
+        let came_in = BTreeSet::from(["x6".to_string()]);
+        let mut m: Vec<MistakeFact> = (0..3).map(|_| mistake("x6", &["demo"])).collect();
+        m.extend((0..6).flat_map(|i| [mistake(&format!("s{i}"), &[]), mistake(&format!("s{i}"), &[])]));
+        let e = effects(&cat, 0, &came_in, &all, &m);
+        assert_eq!((e.sessions_without, e.mistakes_without), (3, 0), "the Claude sessions could never load it");
+        assert!(e.looks_harmful);
     }
 }

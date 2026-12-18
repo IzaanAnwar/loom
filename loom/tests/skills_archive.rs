@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use loom::clock::Ts;
@@ -56,7 +57,11 @@ impl Home {
     }
 
     fn roots(&self) -> Vec<Root> {
-        [".claude", ".claude-second"].iter().flat_map(|a| claude_roots(&self.account(a))).collect()
+        self.roots_of(&[".claude", ".claude-second"])
+    }
+
+    fn roots_of(&self, accounts: &[&str]) -> Vec<Root> {
+        accounts.iter().flat_map(|a| claude_roots(&self.account(a))).collect()
     }
 
     fn skill(&self, id: &str) -> Skill {
@@ -64,7 +69,7 @@ impl Home {
     }
 
     fn plan(&self, id: &str) -> Plan {
-        plan(&self.skill(id), &self.roots()).unwrap()
+        plan(&self.skill(id), &self.roots(), &BTreeSet::new()).unwrap()
     }
 
     /// Plans and applies an archive of `id`.
@@ -280,4 +285,68 @@ fn the_owners_hand_made_archive_restores_only_as_legacy_into_its_skills_folder()
     assert!(home.skills().join("blog/SKILL.md").is_file() && !archived.exists());
     assert!(!home.dir.join("elsewhere/blog").exists(), "the note's prose names no destination");
     assert_eq!(std::fs::read_to_string(home.archive().join("blog.ARCHIVED.md")).unwrap(), note, "his note stays");
+}
+
+#[test]
+fn a_restore_keeps_the_record_while_anything_else_is_in_the_entry() {
+    let home = Home::new("archive-kept");
+    let dir = home.install("quiet", "quiet", "x\n");
+    home.archive_skill("quiet");
+    let entry = home.archive().join("quiet");
+    std::fs::write(entry.join("skills/notes.txt"), "his own file\n").unwrap();
+    let r = restore("quiet", &home.roots()).unwrap();
+    assert!(dir.join("SKILL.md").is_file(), "the skill came back");
+    assert_eq!(r.kept.len(), 1);
+    assert!(entry.join("record.json").is_file() && entry.join("skills/notes.txt").is_file(), "nothing was deleted");
+    let found = list(&home.roots());
+    assert_eq!((found.len(), found[0].incomplete), (1, true), "listed until it is finished");
+    std::fs::remove_file(entry.join("skills/notes.txt")).unwrap();
+    let r = restore("quiet", &home.roots()).unwrap();
+    assert!(r.moved.is_empty() && r.kept.is_empty() && !entry.exists(), "the second restore finishes it");
+}
+
+#[test]
+fn archives_of_two_operations_under_one_key_are_not_restored_as_one() {
+    let home = Home::new("archive-two-ops");
+    let first = home.install_in(".claude", "demo", "demo", "first\n");
+    let one = plan(&home.skill("demo"), &home.roots_of(&[".claude"]), &BTreeSet::new()).unwrap();
+    apply(&one, "why", now()).unwrap();
+    home.install_in(".claude-second", "demo", "demo", "second\n");
+    let roots = home.roots_of(&[".claude-second"]);
+    let skill = discover(&roots).into_iter().find(|s| s.id == "demo").unwrap();
+    let two = plan(&skill, &roots, &BTreeSet::new()).unwrap();
+    assert_eq!(two.key, "demo", "chosen apart, the first archive was out of sight");
+    apply(&two, "why", "2026-12-19T09:00:00Z".parse().unwrap()).unwrap();
+    assert!(restore("demo", &home.roots()).is_err(), "two operations' installs are not one restore");
+    assert!(!first.exists(), "nothing moved");
+    home.install_in(".claude-third", "demo", "demo", "third\n");
+    let roots = home.roots_of(&[".claude-third"]);
+    let skill = discover(&roots).into_iter().find(|s| s.id == "demo").unwrap();
+    let used = BTreeSet::from(["demo".to_string()]);
+    assert_eq!(plan(&skill, &roots, &used).unwrap().key, "demo-2", "a key loom recorded is not given again");
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_and_restore_name_the_same_resolved_paths() {
+    let home = Home::new("archive-resolved");
+    let real = home.account("dotfiles-claude");
+    std::fs::create_dir_all(real.join("skills/quiet")).unwrap();
+    std::fs::write(real.join("skills/quiet/SKILL.md"), "---\nname: quiet\n---\n").unwrap();
+    link(&real, &home.account(".claude"));
+    let p = home.plan("quiet");
+    let moves = p.moves();
+    apply(&p, "why", now()).unwrap();
+    let r = restore(&p.key, &home.roots()).unwrap();
+    assert_eq!((moves[0].from.clone(), moves[0].to.clone()), (r.moved[0].to.clone(), r.moved[0].from.clone()));
+    assert!(moves[0].from.starts_with(std::fs::canonicalize(&real).unwrap()));
+}
+
+#[cfg(not(unix))]
+#[test]
+fn archive_and_restore_are_refused_without_directory_handles() {
+    let home = Home::new("archive-no-handles");
+    let dir = home.install("quiet", "quiet", "x\n");
+    assert!(apply(&home.plan("quiet"), "why", now()).is_err());
+    assert!(restore("quiet", &home.roots()).is_err() && dir.join("SKILL.md").is_file());
 }

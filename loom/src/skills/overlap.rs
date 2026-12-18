@@ -1,12 +1,11 @@
-//! Skills that compete for the same requests, and skills no request reaches. Both are read from the descriptions,
-//! which are all a model sees when it picks a skill: two descriptions built from the same words trigger on the same
-//! prompts; a description whose own words appear in none of the owner's prompts is never picked.
+//! Skills that compete for the same requests: two copies of one file, two skills invoked by one name, or two
+//! descriptions (all a model sees when it picks a skill) built from the same distinctive words, with the words they
+//! share shown.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::asks::asks_in;
 use super::installed::Skill;
 
 /// Words too common in skill descriptions to say what one is for.
@@ -21,10 +20,6 @@ const STOP: &[&str] = &[
 /// The fewest shared words, and the share of the smaller description they make, for two skills to overlap.
 const MIN_SHARED: usize = 5;
 const MIN_SHARE: f64 = 0.4;
-/// A word in more descriptions than this says nothing about any one skill.
-const DISTINCT_MAX: usize = 3;
-/// Distinct description words a prompt must hold to be one the skill could be picked for.
-const MIN_PROMPT_HITS: usize = 2;
 const SHOWN_WORDS: usize = 10;
 
 pub fn terms(text: &str) -> BTreeSet<String> {
@@ -78,36 +73,4 @@ pub fn overlaps(skills: &[Skill], together: &BTreeMap<(usize, usize), usize>) ->
     }
     out.sort_by(|x, y| y.share.total_cmp(&x.share).then(y.together.cmp(&x.together)));
     out
-}
-
-/// Per skill, how many of the owner's prompts it could be picked for: ones that ask for it by name, or that hold
-/// at least `MIN_PROMPT_HITS` of the words only its description (and at most two others) uses.
-pub fn reachable(skills: &[Skill], prompts: &[&str]) -> Vec<usize> {
-    let words: Vec<BTreeSet<String>> = skills.iter().map(|s| terms(&s.description)).collect();
-    let mut seen_in: BTreeMap<&str, usize> = BTreeMap::new();
-    for w in &words {
-        for t in w {
-            *seen_in.entry(t.as_str()).or_default() += 1;
-        }
-    }
-    let distinct: Vec<BTreeSet<&str>> =
-        words.iter().map(|w| w.iter().map(String::as_str).filter(|t| seen_in[t] <= DISTINCT_MAX).collect()).collect();
-    let prompt_terms: Vec<BTreeSet<String>> = prompts.iter().map(|p| terms(p)).collect();
-    let names: BTreeSet<String> = skills.iter().map(|s| s.name.clone()).collect();
-    let asked: Vec<BTreeSet<String>> =
-        prompts.iter().map(|p| asks_in(p, &names).into_iter().map(|a| a.name).collect()).collect();
-    skills
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            prompt_terms
-                .iter()
-                .zip(&asked)
-                .filter(|(pt, named)| {
-                    named.contains(&s.name)
-                        || distinct[i].iter().filter(|t| pt.contains(**t)).count() >= MIN_PROMPT_HITS
-                })
-                .count()
-        })
-        .collect()
 }

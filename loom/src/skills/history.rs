@@ -106,8 +106,12 @@ pub fn words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
-/// What is in `dir`, sorted, links left out: a transcript tree is read only where it really is.
+/// What is in `dir`, sorted, links left out, and nothing when `dir` itself is a link: a transcript tree is read only
+/// where it really is.
 pub fn entries(dir: &Path) -> Vec<(PathBuf, std::fs::FileType)> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
     let mut v: Vec<(PathBuf, std::fs::FileType)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -136,5 +140,18 @@ mod tests {
         s.cwd = Some(PathBuf::from("/h/work/orchidgarden"));
         s.label(&known);
         assert_eq!(s.project(), "other", "a folder name from a log is not printed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_is_not_walked_even_at_the_top() {
+        let dir = std::env::temp_dir().join(format!("loom-entries-{}", std::process::id()));
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.jsonl"), "{}\n").unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("projects")).unwrap();
+        let (linked, direct) = (super::entries(&dir.join("projects")).len(), super::entries(&real).len());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((linked, direct), (0, 1));
     }
 }
