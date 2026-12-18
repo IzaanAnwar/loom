@@ -112,8 +112,6 @@ final class PageData {
     /// The actions under way, so a second Return or click sends nothing twice. Different actions never wait for each
     /// other.
     private var running: Set<JSON> = []
-    /// What the last action did, shown for a few seconds.
-    private(set) var notice: String?
 
     init(_ operation: String, args: JSON = [:]) {
         self.operation = operation
@@ -146,40 +144,34 @@ final class PageData {
         let call: JSON = ["operation": .string(operation), "args": args]
         guard let client = model.client else { return false }
         guard running.insert(call).inserted else {
-            show("Still saving your last change")
+            model.notice = "Still saving your last change"
             return false
         }
         defer { running.remove(call) }
         do {
             let _: JSON = try await client.call(operation, arguments: args)
             error = nil
-            show(done)
+            if let done { model.notice = done }
             Task { await load(model) }
             model.readAgain()
             return true
         } catch {
             self.error = error.localizedDescription
+            model.failure = TodayModel.Failure(on: nil, text: error.localizedDescription)
             return false
         }
     }
 
-    /// Calls an operation and hands back its answer without reloading.
+    /// Calls an operation and hands back its answer without reloading. A failure is kept in `error` for a sheet to
+    /// show in place, and goes to the window's foot.
     func fetch(_ model: TodayModel, _ operation: String, _ args: JSON) async -> JSON? {
         guard let client = model.client else { return nil }
         do {
             return try await client.call(operation, arguments: args)
         } catch {
             self.error = error.localizedDescription
+            model.failure = TodayModel.Failure(on: nil, text: error.localizedDescription)
             return nil
-        }
-    }
-
-    func show(_ text: String?) {
-        notice = text
-        guard let text else { return }
-        Task {
-            try? await Task.sleep(for: .seconds(4))
-            if notice == text { notice = nil }
         }
     }
 }
@@ -208,8 +200,9 @@ extension View {
     }
 }
 
-/// A page's content once loaded, why it can't load, or a spinner; with what an action did or why it failed floating
-/// over its foot, so nothing on the page moves. Content stays while it reloads.
+/// A page's content once loaded, why it can't load, or a spinner. What an action did, or why it failed, shows at the
+/// window's foot (`PageData.act` hands it to the window); a reload that fails says so here, over the content, which
+/// stays.
 struct PageBody<Content: View>: View {
     let data: PageData
     let title: String
@@ -231,16 +224,14 @@ struct PageBody<Content: View>: View {
 
     @ViewBuilder
     private var note: some View {
-        if let error = data.error {
-            FloatingNote(text: error, isError: true) { data.error = nil }
-        } else if let notice = data.notice {
-            FloatingNote(text: notice, isError: false) { data.show(nil) }
-        } else if data.value != nil, let error = data.loadError {
+        if data.value != nil, let error = data.loadError {
             Label("Not up to date: \(error)", systemImage: "arrow.clockwise.circle")
                 .font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(2)
                 .padding(.horizontal, 12).padding(.vertical, 7)
-                .glassEffect(.regular, in: .capsule)
+                .background(Capsule().fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 8, y: 3))
+                .overlay(Capsule().strokeBorder(Ink.line))
                 .padding(12)
+                .allowsHitTesting(false)
         }
     }
 }

@@ -63,18 +63,15 @@ struct RoomConversation: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                PageBody(data: data, title: title) { page in
-                    MessageList(messages: mine(older + page["posts"].array), earlier: more(page) == nil ? nil : { await loadEarlier(page) }) {
-                        head(page)
-                    } row: { post, continues in
-                        RoomBubble(post: post, me: model.me, continues: continues, isOpen: thread == post["id"].string) {
-                            open(post["id"].string)
-                        }
+            PageBody(data: data, title: title) { page in
+                MessageList(messages: mine(older + page["posts"].array), earlier: more(page) == nil ? nil : { await loadEarlier(page) }) {
+                    head(page)
+                } row: { post, continues in
+                    RoomBubble(post: post, me: model.me, continues: continues, isOpen: thread == post["id"].string) {
+                        open(post["id"].string)
                     }
-                }
-                Composer(placeholder: placeholder, draft: $draft, hint: hint, send: send) {
-                    AskToggle(isOn: $asRequest)
+                } footer: {
+                    composer
                 }
             }
             .frame(maxWidth: .infinity)
@@ -99,6 +96,12 @@ struct RoomConversation: View {
             _ = await data.fetch(model, "room.read", ["channel": .string(id)])
         }
         .keepsFresh(data, model, every: 4, key: "\(notes)")
+    }
+
+    private var composer: some View {
+        Composer(placeholder: placeholder, draft: $draft, hint: hint, send: send) {
+            AskToggle(isOn: $asRequest)
+        }
     }
 
     private func open(_ id: String?) {
@@ -200,11 +203,14 @@ private struct ThreadSubject: View {
 
 /// Messages oldest first, a line for each day, and runs of one speaker kept together. It opens on the newest and
 /// follows new ones while the reader is at the end; scrolled up, a button brings them back down.
-struct MessageList<Head: View, Row: View>: View {
+struct MessageList<Head: View, Row: View, Footer: View>: View {
     let messages: [JSON]
     var earlier: (() async -> Void)?
     @ViewBuilder var head: () -> Head
     @ViewBuilder var row: (JSON, Bool) -> Row
+    /// The message box: it sits in the scroll view's bottom inset, so the messages pass under it and it takes every
+    /// click.
+    @ViewBuilder var footer: () -> Footer
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atEnd = true
     /// Messages that arrive while shown rise in; the first page simply shows.
@@ -229,15 +235,14 @@ struct MessageList<Head: View, Row: View>: View {
                     EmptyState(symbol: "bubble.left.and.bubble.right", title: "No messages yet", detail: "Write the first one below.")
                         .frame(minHeight: 320)
                 }
-                ForEach(Array(messages.enumerated()), id: \.element["id"]) { index, message in
-                    let previous = index > 0 ? messages[index - 1] : nil
+                ForEach(Self.lines(messages)) { line in
                     VStack(alignment: .leading, spacing: 0) {
-                        if let day = Self.day(of: message), previous.flatMap(Self.day) != day {
-                            DayLine(day: day).padding(.top, index == 0 ? 4 : 20).padding(.bottom, 2)
+                        if let day = line.newDay {
+                            DayLine(day: day).padding(.top, line.isFirst ? 4 : 20).padding(.bottom, 2)
                         }
-                        row(message, Self.continues(message, after: previous))
+                        row(line.message, line.continues)
                     }
-                    .id(message["id"].text)
+                    .id(line.id)
                     .transition(settled ? .asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity) : .identity)
                 }
             }
@@ -262,26 +267,57 @@ struct MessageList<Head: View, Row: View>: View {
             try? await Task.sleep(for: .milliseconds(400))
             settled = true
         }
-        .overlay(alignment: .bottom) {
-            if !atEnd {
-                IconButton("arrow.down", help: "Show the newest messages") {
-                    withMotion(Motion.panel) { position.scrollTo(edge: .bottom) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            footer()
+                .background(alignment: .top) {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [Ink.window.opacity(0), Ink.window], startPoint: .top, endPoint: .bottom).frame(height: 14)
+                        Ink.window
+                    }
+                    .padding(.top, -14)
                 }
-                .background(Circle().fill(Ink.card).shadow(color: .black.opacity(0.14), radius: 6, y: 2))
-                .overlay(Circle().strokeBorder(Ink.line))
-                .padding(.bottom, 12)
-                .transition(.opacity.combined(with: .offset(y: 8)))
-            }
+                .overlay(alignment: .top) {
+                    if !atEnd {
+                        IconButton("arrow.down", help: "Show the newest messages") {
+                            withMotion(Motion.panel) { position.scrollTo(edge: .bottom) }
+                        }
+                        .background(Circle().fill(Ink.card).shadow(color: .black.opacity(0.14), radius: 6, y: 2))
+                        .overlay(Circle().strokeBorder(Ink.line))
+                        .offset(y: -40)
+                        .transition(.opacity.combined(with: .offset(y: 8)))
+                    }
+                }
         }
     }
 
-    private static func day(of message: JSON) -> Date? { message["at"].date.map(Calendar.current.startOfDay) }
+    /// One message as the list shows it: under a new day's line or not, and whether it carries on its speaker's run.
+    private struct Line: Identifiable {
+        let id: String
+        let message: JSON
+        let isFirst: Bool
+        let newDay: Date?
+        let continues: Bool
+    }
 
-    /// A message that follows one from the same speaker within a few minutes leaves out its name and picture.
-    private static func continues(_ message: JSON, after previous: JSON?) -> Bool {
-        guard let previous, let at = message["at"].date, let then = previous["at"].date else { return false }
-        return RoomBubble.speaker(message) == RoomBubble.speaker(previous) && at.timeIntervalSince(then) < 8 * 60
-            && Calendar.current.isDate(at, inSameDayAs: then) && message["kind"].string != "handoff"
+    /// Each message's date read once: a message that follows one from the same speaker within a few minutes, on the
+    /// same day, leaves out its name and picture.
+    private static func lines(_ messages: [JSON]) -> [Line] {
+        var out: [Line] = []
+        var last: (at: Date?, day: Date?, speaker: String)?
+        for message in messages {
+            let at = message["at"].date
+            let day = at.map(Calendar.current.startOfDay)
+            let speaker = RoomBubble.speaker(message)
+            var continues = false
+            if let last, let at, let then = last.at {
+                continues = last.speaker == speaker && at.timeIntervalSince(then) < 8 * 60 && last.day == day
+                    && message["kind"].string != "handoff"
+            }
+            out.append(Line(id: message["id"].text, message: message, isFirst: last == nil,
+                            newDay: day != nil && day != last?.day ? day : nil, continues: continues))
+            last = (at, day, speaker)
+        }
+        return out
     }
 }
 
@@ -561,10 +597,12 @@ struct Composer<Extra: View>: View {
             .padding(.trailing, 10)
             .padding(.top, 11)
             .padding(.bottom, 9)
-            .background(shape.fill(Ink.card).shadow(color: .black.opacity(isFocused ? 0.09 : 0.05), radius: isFocused ? 12 : 6, y: 2))
-            .overlay(shape.strokeBorder(isFocused || contrast == .increased ? Ink.strongLine : Ink.line, lineWidth: 1))
-            .contentShape(shape)
-            .onTapGesture { isFocused = true }
+            .background {
+                // A click on the card's empty room puts the keyboard in the field; the buttons on it keep their own.
+                shape.fill(Ink.card).shadow(color: .black.opacity(isFocused ? 0.09 : 0.05), radius: isFocused ? 12 : 6, y: 2)
+                    .onTapGesture { isFocused = true }
+            }
+            .overlay(shape.strokeBorder(isFocused || contrast == .increased ? Ink.strongLine : Ink.line, lineWidth: 1).allowsHitTesting(false))
             .motion(Motion.hover, value: isFocused)
             Text(hint).font(.system(size: 11)).foregroundStyle(Ink.tertiary).lineLimit(1)
         }
@@ -606,7 +644,46 @@ private struct RoomThread: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        PageBody(data: data, title: "the thread") { view in
+            let replies = view["replies"].array
+            let isMine = view["message"]["via"].string == "board"
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    RoomBubble(post: view["message"], me: model.me)
+                    Text(reached(view["receipts"].array))
+                        .font(.system(size: 11)).foregroundStyle(Ink.tertiary)
+                        .padding(.leading, isMine ? 0 : 40)
+                        .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
+                        .padding(.top, 6)
+                    HStack(spacing: 8) {
+                        Text(plural(replies.count, "reply", "replies")).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.tertiary).fixedSize()
+                        Rectangle().fill(Ink.line).frame(height: 1)
+                    }
+                    .padding(.top, 16)
+                    if replies.isEmpty {
+                        Text("No replies yet.").font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.top, 10)
+                    }
+                    ForEach(Array(replies.enumerated()), id: \.element["id"]) { index, message in
+                        RoomBubble(post: message, me: model.me,
+                                   continues: index > 0 && RoomBubble.speaker(message) == RoomBubble.speaker(replies[index - 1]))
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 16)
+            }
+            .defaultScrollAnchor(.top)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Composer(placeholder: "Reply", draft: $reply, hint: "Everyone who got the message gets the reply.") {
+                    await data.act(model, "room.post", ["text": .string(reply.trimmed), "reply_to": .string(id)])
+                } extra: {
+                    EmptyView()
+                }
+                .padding(.horizontal, -10)
+                .background(Ink.window)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 44) }
+        .overlay(alignment: .top) {
             HStack(spacing: 6) {
                 Text("Thread").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
                 Spacer()
@@ -615,41 +692,7 @@ private struct RoomThread: View {
             .padding(.leading, 18)
             .padding(.trailing, 10)
             .frame(height: 44)
-            PageBody(data: data, title: "the thread") { view in
-                let replies = view["replies"].array
-                let isMine = view["message"]["via"].string == "board"
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        RoomBubble(post: view["message"], me: model.me)
-                        Text(reached(view["receipts"].array))
-                            .font(.system(size: 11)).foregroundStyle(Ink.tertiary)
-                            .padding(.leading, isMine ? 0 : 40)
-                            .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
-                            .padding(.top, 6)
-                        HStack(spacing: 8) {
-                            Text(plural(replies.count, "reply", "replies")).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.tertiary).fixedSize()
-                            Rectangle().fill(Ink.line).frame(height: 1)
-                        }
-                        .padding(.top, 16)
-                        if replies.isEmpty {
-                            Text("No replies yet.").font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.top, 10)
-                        }
-                        ForEach(Array(replies.enumerated()), id: \.element["id"]) { index, message in
-                            RoomBubble(post: message, me: model.me,
-                                       continues: index > 0 && RoomBubble.speaker(message) == RoomBubble.speaker(replies[index - 1]))
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 16)
-                }
-                .defaultScrollAnchor(.top)
-            }
-            Composer(placeholder: "Reply", draft: $reply, hint: "Everyone who got the message gets the reply.") {
-                await data.act(model, "room.post", ["text": .string(reply.trimmed), "reply_to": .string(id)])
-            } extra: {
-                EmptyView()
-            }
-            .padding(.horizontal, -10)
+            .background(Ink.window)
         }
         .background(Ink.window)
         .keepsFresh(data, model, every: 5)

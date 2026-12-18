@@ -146,21 +146,20 @@ struct RoomSessionChat: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            PageBody(data: data, title: name) { view in
-                MessageList(messages: view["messages"].array) {
-                    if let work = view["lane"]["now"]["work"]["id"].string {
-                        SessionNow(status: view["lane"]["status"].string, name: name, work: work, title: view["lane"]["now"]["work"]["title"].string)
-                            .padding(.bottom, 8)
-                    }
-                } row: { message, continues in
-                    RoomBubble(post: message, me: model.me, continues: continues)
+        PageBody(data: data, title: name) { view in
+            MessageList(messages: view["messages"].array) {
+                if let work = view["lane"]["now"]["work"]["id"].string {
+                    SessionNow(status: view["lane"]["status"].string, name: name, work: work, title: view["lane"]["now"]["work"]["title"].string)
+                        .padding(.bottom, 8)
                 }
-            }
-            Composer(placeholder: "Message \(name)", draft: $draft, hint: "\(name) reads it after its next step, usually within a minute.") {
-                await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(name)")
-            } extra: {
-                EmptyView()
+            } row: { message, continues in
+                RoomBubble(post: message, me: model.me, continues: continues)
+            } footer: {
+                Composer(placeholder: "Message \(name)", draft: $draft, hint: "\(name) reads it after its next step, usually within a minute.") {
+                    await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(name)")
+                } extra: {
+                    EmptyView()
+                }
             }
         }
         .keepsFresh(data, model, every: 4)

@@ -143,7 +143,11 @@ struct RoomDirectory {
     var asks: [RoomAsk] { model.snapshot?.asks ?? [] }
     var secrets: Int { waiting?.count ?? 0 }
     var shared: [JSON] { (channels?.array ?? []).filter { ["all", "owner", "repo"].contains($0["kind"].string) } }
-    var threads: [JSON] { (channels?.array ?? []).filter { !["all", "owner", "repo"].contains($0["kind"].string) } }
+    /// Item threads, the latest talk first.
+    var threads: [JSON] {
+        (channels?.array ?? []).filter { !["all", "owner", "repo"].contains($0["kind"].string) }
+            .sorted { ($0["last_at"].string ?? "") > ($1["last_at"].string ?? "") }
+    }
     /// This Mac's own sessions, without their helpers.
     var sessions: [JSON] {
         (who?["members"].array ?? []).filter { $0["parent"].isNull && $0["kind"].string != "builder" && !$0["handle"].text.contains("/") }
@@ -181,15 +185,17 @@ private struct RoomList: View {
     let list: RoomDirectory
     let target: RoomTarget
     let pick: (RoomTarget) -> Void
-    @State private var threadsOpen = true
+    @State private var allThreads = false
     @State private var quietOpen = false
 
     var body: some View {
+        ScrollViewReader { reader in
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
                 RoomRow(title: "Catch up", detail: "What happened while you were away", isOn: target == .catchUp) {
                     Image(systemName: "clock.arrow.circlepath").foregroundStyle(Ink.secondary)
                 } action: { pick(.catchUp) }
+                .id(RoomTarget.catchUp)
                 if list.secrets > 0 {
                     RoomRow(title: "Secrets for you", count: list.secrets, isOn: target == .secrets) {
                         Image(systemName: "lock").foregroundStyle(Ink.secondary)
@@ -201,6 +207,7 @@ private struct RoomList: View {
                         RoomRow(title: ask.fromName ?? "A session", detail: ask.short ?? ask.text.plainLine, isOn: target == .question(ask.id), isLoud: true) {
                             Circle().fill(Ink.ask).frame(width: 7, height: 7)
                         } action: { pick(.question(ask.id)) }
+                        .id(RoomTarget.question(ask.id))
                     }
                 }
                 label("Channels")
@@ -209,6 +216,27 @@ private struct RoomList: View {
                     RoomRow(title: channel.channelName, count: channel["unread"].int ?? 0, isOn: target == .channel(id)) {
                         Image(systemName: symbol(channel["kind"].string)).foregroundStyle(Ink.secondary)
                     } action: { pick(.channel(id)) }
+                    .id(RoomTarget.channel(id))
+                }
+                if !list.threads.isEmpty {
+                    label("Item threads")
+                    let shown = allThreads ? list.threads : Array(list.threads.prefix(5))
+                    ForEach(shown, id: \.["id"]) { channel in
+                        let id = channel["id"].text
+                        RoomRow(title: channel["label"].text, detail: id, count: channel["unread"].int ?? 0, isOn: target == .channel(id)) {
+                            Image(systemName: "number").foregroundStyle(Ink.tertiary)
+                        } action: { pick(.channel(id)) }
+                        .id(RoomTarget.channel(id))
+                    }
+                    if list.threads.count > 5 {
+                        Button(allThreads ? "Show fewer" : "Show all \(list.threads.count)") {
+                            withMotion(Motion.fold) { allThreads.toggle() }
+                        }
+                        .buttonStyle(.quietLink)
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.leading, 36)
+                        .padding(.vertical, 6)
+                    }
                 }
                 let awake = list.sessions.filter { $0["status"].string != "quiet" }
                 if !awake.isEmpty {
@@ -223,6 +251,7 @@ private struct RoomList: View {
                                 isOn: target == .person(person)) {
                             Avatar(name: model.person(person), size: 18)
                         } action: { pick(.person(person)) }
+                        .id(RoomTarget.person(person))
                     }
                 }
                 if !list.teammateSessions.isEmpty {
@@ -234,16 +263,7 @@ private struct RoomList: View {
                                 isOn: target == .teammateSession(address)) {
                             SessionMark(status: session["status"].string)
                         } action: { pick(.teammateSession(address)) }
-                    }
-                }
-                if !list.threads.isEmpty {
-                    fold("Item threads", count: list.threads.count, isOpen: $threadsOpen) {
-                        ForEach(list.threads, id: \.["id"]) { channel in
-                            let id = channel["id"].text
-                            RoomRow(title: channel["label"].text, detail: id, count: channel["unread"].int ?? 0, isOn: target == .channel(id)) {
-                                Image(systemName: "number").foregroundStyle(Ink.tertiary)
-                            } action: { pick(.channel(id)) }
-                        }
+                        .id(RoomTarget.teammateSession(address))
                     }
                 }
                 let quiet = list.sessions.filter { $0["status"].string == "quiet" }
@@ -258,6 +278,11 @@ private struct RoomList: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.never)
+        .onChange(of: target, initial: true) { _, picked in
+            if case .channel(let id) = picked, let at = list.threads.firstIndex(where: { $0["id"].string == id }), at >= 5 { allThreads = true }
+            reader.scrollTo(picked)
+        }
+        }
     }
 
     private func sessionRow(_ member: JSON) -> some View {
@@ -266,6 +291,7 @@ private struct RoomList: View {
                        count: member["unread"].int ?? 0, isOn: target == .session(id)) {
             SessionMark(status: member["status"].string)
         } action: { pick(.session(id)) }
+        .id(RoomTarget.session(id))
     }
 
     /// A group that folds: its head, then its rows revealed from the top.
