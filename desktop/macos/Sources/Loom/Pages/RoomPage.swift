@@ -10,11 +10,12 @@ struct RoomPage: View {
     @State private var channels = PageData("room.channels")
     @State private var waiting = PageData("secret.waiting")
     @State private var target: RoomTarget = .channel("all")
-    /// The conversation the list shows as picked. It moves on the click itself; the conversation follows a frame
-    /// later, so the list answers at once even when a long conversation takes a moment to draw.
+    /// The conversation the list shows as picked. It moves on the click itself; the conversation follows once its
+    /// first page is read.
     @State private var picked: RoomTarget = .channel("all")
     @State private var follow = 0
     @State private var sendingSecret = false
+    @State private var list = RoomDirectory()
 
     var body: some View {
         PageFrame(title: "Room", subtitle: name(of: target)) {
@@ -48,16 +49,23 @@ struct RoomPage: View {
         .keepsFresh(who, model, every: 5)
         .keepsFresh(channels, model, every: 5)
         .keepsFresh(waiting, model, every: 15)
+        .onChange(of: [who.revision, channels.revision, waiting.revision, model.refreshCount], initial: true) { list = directory() }
     }
 
-    private var list: RoomDirectory { RoomDirectory(model: model, who: who.value, channels: channels.value, waiting: waiting.value) }
+    /// Made again only when one of its answers changes.
+    private func directory() -> RoomDirectory { RoomDirectory(model: model, who: who.value, channels: channels.value, waiting: waiting.value) }
 
-    /// A click moves with the page's rise; the keyboard moves at once.
+    /// A click marks the row at once; the conversation stays until the next one's first page is read (at most half a
+    /// second, then the next one opens with its loading mark), so the pane is never blank. The keyboard moves at once.
     private func pick(_ next: RoomTarget) {
         guard next != picked else { return }
         picked = next
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(16))
+            if let args = RoomConversation.streamArgs(next) {
+                await PageData.readAhead(model, "room.stream", args: args)
+            } else {
+                try? await Task.sleep(for: .milliseconds(16))
+            }
             guard picked == next else { return }
             withMotion(Motion.page) { target = next }
         }
@@ -104,9 +112,9 @@ struct RoomPage: View {
         case .question(let id): model.snapshot?.asks.first { $0.id == id }.map { "Question from \($0.fromName ?? "a session")" } ?? "Question"
         case .channel(let id):
             if let work = list.work(of: id) { model.agents.first { $0.id == work }?.short ?? work }
-            else { list.channel(id)?.channelName ?? (id == "all" ? "Everyone" : id) }
+            else { list.channel(id)?.name ?? (id == "all" ? "Everyone" : id) }
         case .person(let id): model.person(id)
-        case .session(let id): list.session(id)?["handle"].string.map(PlainWords.session) ?? "Session"
+        case .session(let id): list.session(id).map { PlainWords.session($0.handle) } ?? "Session"
         case .teammateSession(let address): address
         case .secrets: "Secrets for you"
         case .sessions: "Sessions"
@@ -132,17 +140,6 @@ extension TodayModel {
     func person(_ id: String) -> String { teammates.first { $0.id == id }?.label ?? id }
 }
 
-extension JSON {
-    /// A channel as people call it.
-    var channelName: String {
-        switch self["kind"].string {
-        case "all": "Everyone"
-        case "owner": "To you"
-        default: self["label"].text
-        }
-    }
-}
-
 extension String {
     /// The first line as plain words, for a one-line preview: Markdown's marks left out.
     var plainLine: String {
@@ -152,34 +149,50 @@ extension String {
     }
 }
 
-/// The room's conversations, read from its answers, in the order the list shows them.
-@MainActor
+/// The room's conversations, read from its answers once per answer, in the order the list shows them.
 struct RoomDirectory {
-    let model: TodayModel
-    let who: JSON?
-    let channels: JSON?
-    let waiting: JSON?
-
-    var asks: [RoomAsk] { model.snapshot?.asks ?? [] }
-    var secrets: Int { waiting?.count ?? 0 }
-    var shared: [JSON] { (channels?.array ?? []).filter { ["all", "owner", "repo"].contains($0["kind"].string) } }
+    var asks: [RoomAsk] = []
+    var secrets = 0
+    /// Everyone, to you and the repos' channels.
+    var shared: [RoomChannel] = []
     /// Item threads, the latest talk first.
-    var threads: [JSON] {
-        (channels?.array ?? []).filter { !["all", "owner", "repo"].contains($0["kind"].string) }
-            .sorted { ($0["last_at"].string ?? "") > ($1["last_at"].string ?? "") }
-    }
+    var threads: [RoomChannel] = []
     /// This Mac's own sessions, without their helpers.
-    var sessions: [JSON] {
-        (who?["members"].array ?? []).filter { $0["parent"].isNull && $0["kind"].string != "builder" && !$0["handle"].text.contains("/") }
-    }
-    var teammateSessions: [JSON] { who?["teammates"].array ?? [] }
-    var people: [String] {
-        let online = Set(teammateSessions.compactMap { $0["address"].string?.components(separatedBy: "/").first })
-        return Set(model.teammates.map(\.id)).union(online).subtracting([model.me.id]).sorted()
+    var sessions: [RoomMember] = []
+    var teammateSessions: [RoomMember] = []
+    var people: [String] = []
+    var order: [RoomTarget] = [.catchUp]
+    private var channels: [String: RoomChannel] = [:]
+    /// The title of the item each session last worked on, by session.
+    private var workTitles: [String: String] = [:]
+
+    init() {}
+
+    @MainActor
+    init(model: TodayModel, who: JSON?, channels all: JSON?, waiting: JSON?) {
+        asks = model.snapshot?.asks ?? []
+        secrets = waiting?.count ?? 0
+        let channelList = (all?.array ?? []).map(RoomChannel.init)
+        channels = Dictionary(channelList.map { ($0.id, $0) }) { first, _ in first }
+        shared = channelList.filter(\.isShared)
+        threads = channelList.filter { !$0.isShared }.sorted { $0.lastAt > $1.lastAt }
+        sessions = (who?["members"].array ?? [])
+            .filter { $0["parent"].isNull && $0["kind"].string != "builder" && !$0["handle"].text.contains("/") }
+            .map(RoomMember.init)
+        teammateSessions = (who?["teammates"].array ?? []).map(RoomMember.init)
+        let online = Set(teammateSessions.compactMap { $0.address.components(separatedBy: "/").first })
+        people = Set(model.teammates.map(\.id)).union(online).subtracting([model.me.id]).sorted()
+        let titles = Dictionary(model.agents.map { ($0.id, $0.title) }) { first, _ in first }
+        workTitles = Dictionary(sessions.compactMap { member in
+            member.work.last.map { id in (member.sessionId, titles[id] ?? channels[id]?.label ?? id) }
+        }) { first, _ in first }
+        order = [.catchUp] + (secrets > 0 ? [.secrets] : []) + asks.map { .question($0.id) } + shared.map { .channel($0.id) }
+            + (sessions.isEmpty ? [] : [.sessions]) + people.map { .person($0) }
+            + teammateSessions.map { .teammateSession($0.address) } + threads.map { .channel($0.id) }
     }
 
-    func channel(_ id: String) -> JSON? { channels?.array.first { $0["id"].string == id } }
-    func session(_ id: String) -> JSON? { sessions.first { $0["session_id"].string == id } }
+    func channel(_ id: String) -> RoomChannel? { channels[id] }
+    func session(_ id: String) -> RoomMember? { sessions.first { $0.sessionId == id } }
 
     /// The item an item thread is about.
     func work(of channel: String) -> String? {
@@ -187,16 +200,7 @@ struct RoomDirectory {
     }
 
     /// The item a session works on, by its title.
-    func work(_ member: JSON) -> String? {
-        guard let id = member["work"].array.last?.string else { return nil }
-        return model.agents.first { $0.id == id }?.title ?? channel(id)?["label"].string ?? id
-    }
-
-    var order: [RoomTarget] {
-        [.catchUp] + (secrets > 0 ? [.secrets] : []) + asks.map { .question($0.id) } + shared.map { .channel($0["id"].text) }
-            + (sessions.isEmpty ? [] : [.sessions]) + people.map { .person($0) }
-            + teammateSessions.map { .teammateSession($0["address"].text) } + threads.map { .channel($0["id"].text) }
-    }
+    func work(_ member: RoomMember) -> String? { workTitles[member.sessionId] }
 }
 
 /// The conversation list: quiet rows like the sidebar's, the picked one filled.
@@ -232,19 +236,19 @@ private struct RoomList: View {
                     }
                 }
                 label("Channels")
-                ForEach(list.shared, id: \.["id"]) { channel in
-                    let id = channel["id"].text
-                    RoomRow(title: channel.channelName, count: channel["unread"].int ?? 0, isOn: target == .channel(id)) {
-                        Image(systemName: symbol(channel["kind"].string)).foregroundStyle(Ink.secondary)
+                ForEach(list.shared) { channel in
+                    let id = channel.id
+                    RoomRow(title: channel.name, count: channel.unread, isOn: target == .channel(id)) {
+                        Image(systemName: symbol(channel.kind)).foregroundStyle(Ink.secondary)
                     } action: { pick(.channel(id)) }
                     .id(RoomTarget.channel(id))
                 }
                 if !list.threads.isEmpty {
                     label("Item threads")
                     let shown = allThreads ? list.threads : Array(list.threads.prefix(5))
-                    ForEach(shown, id: \.["id"]) { channel in
-                        let id = channel["id"].text
-                        RoomRow(title: channel["label"].text, detail: id, count: channel["unread"].int ?? 0, isOn: target == .channel(id)) {
+                    ForEach(shown) { channel in
+                        let id = channel.id
+                        RoomRow(title: channel.label, detail: id, count: channel.unread, isOn: target == .channel(id)) {
                             Image(systemName: "number").foregroundStyle(Ink.tertiary)
                         } action: { pick(.channel(id)) }
                         .id(RoomTarget.channel(id))
@@ -269,7 +273,7 @@ private struct RoomList: View {
                 if !list.people.isEmpty {
                     label("People")
                     ForEach(list.people, id: \.self) { person in
-                        let sessions = list.teammateSessions.filter { $0["address"].string?.hasPrefix(person + "/") == true }
+                        let sessions = list.teammateSessions.filter { $0.address.hasPrefix(person + "/") }
                         RoomRow(title: model.person(person), detail: sessions.isEmpty ? "Away" : "\(plural(sessions.count, "session")) working",
                                 isOn: target == .person(person)) {
                             Avatar(name: model.person(person), size: 18)
@@ -279,12 +283,12 @@ private struct RoomList: View {
                 }
                 if !list.teammateSessions.isEmpty {
                     label("Teammates’ sessions")
-                    ForEach(list.teammateSessions, id: \.["address"]) { session in
-                        let address = session["address"].text
+                    ForEach(list.teammateSessions, id: \.address) { session in
+                        let address = session.address
                         let parts = address.components(separatedBy: "/")
                         RoomRow(title: parts.dropFirst().joined(separator: "/"), detail: model.person(parts[0]),
                                 isOn: target == .teammateSession(address)) {
-                            SessionMark(status: session["status"].string)
+                            SessionMark(status: session.status)
                         } action: { pick(.teammateSession(address)) }
                         .id(RoomTarget.teammateSession(address))
                     }
@@ -296,7 +300,7 @@ private struct RoomList: View {
         }
         .scrollIndicators(.never)
         .onChange(of: follow, initial: true) {
-            if case .channel(let id) = target, let at = list.threads.firstIndex(where: { $0["id"].string == id }), at >= 5 { allThreads = true }
+            if case .channel(let id) = target, let at = list.threads.firstIndex(where: { $0.id == id }), at >= 5 { allThreads = true }
             reader.scrollTo(target, anchor: .center)
         }
         }
@@ -304,7 +308,7 @@ private struct RoomList: View {
 
     /// "1 working, 4 idle, 9 quiet": only the states some session is in.
     private var sessionCounts: String {
-        let states = list.sessions.map { $0["status"].string ?? "quiet" }
+        let states = list.sessions.map(\.status)
         let working = states.filter { ["busy", "working", "running"].contains($0) }.count
         let idle = states.filter { $0 == "idle" }.count
         let parts = [(working, "working"), (idle, "idle"), (states.count - working - idle, "quiet")].filter { $0.0 > 0 }

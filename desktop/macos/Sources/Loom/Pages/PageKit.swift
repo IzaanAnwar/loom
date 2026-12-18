@@ -102,7 +102,11 @@ extension Optional where Wrapped == String {
 final class PageData {
     let operation: String
     var args: JSON
-    private(set) var value: JSON?
+    private(set) var value: JSON? {
+        didSet { revision += 1 }
+    }
+    /// Counts the answers that changed `value`, for views that derive their state from it once per answer.
+    private(set) var revision = 0
     /// The arguments `value` answers.
     private var shown: JSON?
     /// Why the last action failed.
@@ -118,10 +122,38 @@ final class PageData {
         self.args = args
     }
 
+    /// A page's data with its last answer in place, so a view that comes back, or was read ahead, draws at once.
+    convenience init(_ operation: String, args: JSON = [:], answered model: TodayModel) {
+        self.init(operation, args: args)
+        if let last = model.answers[Self.key(operation, args)] {
+            value = last
+            shown = args
+        }
+    }
+
+    /// Reads an answer ahead into the window's answers, waiting no longer than `limit`: what a click opens can then
+    /// draw whole in its first frame, and what is slower than that opens with its loading mark instead of a blank.
+    static func readAhead(_ model: TodayModel, _ operation: String, args: JSON, limit: Duration = .milliseconds(500)) async {
+        let key = key(operation, args)
+        guard model.answers[key] == nil, let client = model.client else { return }
+        let reading = Task { @MainActor in
+            if let answer: JSON = try? await client.call(operation, arguments: args) { model.answers[key] = answer }
+        }
+        let waiting = Task { try? await Task.sleep(for: limit) }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await reading.value }
+            group.addTask { await waiting.value }
+            await group.next()
+            waiting.cancel()
+        }
+    }
+
+    private static func key(_ operation: String, _ args: JSON) -> JSON { ["operation": .string(operation), "args": args] }
+
     func load(_ model: TodayModel) async {
         guard let client = model.client else { return }
         let asked = args
-        let key: JSON = ["operation": .string(operation), "args": asked]
+        let key = Self.key(operation, asked)
         if shown != asked, let last = model.answers[key] {
             value = last
             shown = asked
@@ -229,11 +261,6 @@ struct PageBody<Content: View>: View {
     }
 }
 
-/// A scrolling page: its sections from the top, at a width that is comfortable to read, with the same margins on
-/// every page.
-
-/// A heading with an optional count and a quiet note on the right.
-
 /// Says a list is empty in plain words, instead of guessing.
 struct EmptyLine: View {
     let text: String
@@ -243,47 +270,6 @@ struct EmptyLine: View {
     }
 }
 
-/// A state as a quiet word beside a row: no pill and no colour, except red for what failed.
-struct StateWord: View {
-    let text: String
-    var isBad = false
-
-    init(_ text: String, isBad: Bool = false) {
-        self.text = text
-        self.isBad = isBad
-    }
-
-    /// A state loom records ("in_pr", "qa_verified", "running") as a person says it; nothing for one that says nothing.
-    init?(state: String?) {
-        guard let state, !state.isEmpty, !["none", "unknown"].contains(state) else { return nil }
-        self.init(PlainWords.state(state), isBad: PlainWords.failed(state))
-    }
-
-    /// A pull request's CI, or nothing before it reports.
-    init?(ci: String?) {
-        switch ci {
-        case "success": self.init("CI passed")
-        case "failure": self.init("CI failed", isBad: true)
-        case "pending": self.init("CI running")
-        default: return nil
-        }
-    }
-
-    /// A pull request's review, or nothing before one.
-    init?(review: String?) {
-        switch review {
-        case "approved": self.init("Approved")
-        case "changes_requested": self.init("Changes asked for")
-        case "commented": self.init("Commented")
-        default: return nil
-        }
-    }
-
-
-    var body: some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(isBad ? Ink.bad : Ink.tertiary).lineLimit(1).fixedSize()
-    }
-}
 
 /// "3 minutes ago" from a loom timestamp, or nothing.
 struct Ago: View {
@@ -296,25 +282,6 @@ struct Ago: View {
     }
 }
 
-/// A row that opens in place: its head, then what it holds under it. The two move as one piece, so what opens while
-/// the row is still moving (another row closing above it) is laid out inside the row, not drawn at the place the row
-/// is going to.
-struct FoldRow<Head: View, Content: View>: View {
-    let isOpen: Bool
-    @ViewBuilder var head: () -> Head
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            head()
-            VStack(alignment: .leading, spacing: 0) {
-                if isOpen { content().transition(.opacity) }
-            }
-            .clipped()
-        }
-        .geometryGroup()
-    }
-}
 
 private struct OpenItemKey: EnvironmentKey {
     static let defaultValue: @MainActor (String) -> Void = { _ in }

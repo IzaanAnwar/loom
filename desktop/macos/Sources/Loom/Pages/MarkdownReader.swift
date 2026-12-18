@@ -280,7 +280,7 @@ private enum ReaderDocument {
                                .kern: level == 1 ? -0.3 : 0], range: NSRange(location: 0, length: out.length))
             return out
         case .text(let text):
-            if let image = Markdown.image(text) { return picture(image.alt, Markdown.picture(image.source, in: folder)) }
+            if let image = Markdown.image(text) { return picture(image.alt, Markdown.picture(image.source, in: folder, width: MarkdownStyle.measure)) }
             let out = styled(text, font: body, color: NSColor(Ink.label), folder: folder)
             out.addAttribute(.paragraphStyle, value: style(), range: NSRange(location: 0, length: out.length))
             return out
@@ -394,7 +394,7 @@ extension ReaderDocument {
         let headFont = NSFont.systemFont(ofSize: T.headSize, weight: .medium)
         let cells: [[TableCell]] = [head.map { .text(styled($0, font: headFont, color: NSColor(Ink.tertiary), folder: folder)) }]
             + rows.map { row in row.map { text in
-                if let image = Markdown.image(text) { return .picture(thumbnail(image.source, in: folder), alt: image.alt) }
+                if let image = Markdown.image(text) { return .picture(Markdown.picture(image.source, in: folder, width: TableCell.pictureWidth), alt: image.alt) }
                 return .text(styled(text, font: body, color: NSColor(Ink.label), folder: folder))
             } }
         let columns = head.count
@@ -426,17 +426,6 @@ extension ReaderDocument {
         image.cacheMode = .never
         image.accessibilityDescription = "Table: " + head.joined(separator: ", ")
         return image
-    }
-
-    /// A picture in a table cell, decoded here at the size it is drawn, so drawing it on screen costs no decoding.
-    private static func thumbnail(_ source: String, in folder: URL?) -> NSImage? {
-        guard let url = source.hasPrefix("/") ? URL(fileURLWithPath: source) : folder?.appendingPathComponent(source),
-              let file = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(file, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                                                       kCGImageSourceThumbnailMaxPixelSize: TableCell.pictureWidth * 2,
-                                                                       kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary)
-        else { return nil }
-        return NSImage(cgImage: image, size: CGSize(width: CGFloat(image.width) / 2, height: CGFloat(image.height) / 2))
     }
 
     /// Column widths that fit `room`: columns narrower than an even share keep their width, the rest share what is left

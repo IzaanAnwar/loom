@@ -99,21 +99,28 @@ private struct SettingRow: View {
                     .controlSize(.small)
             } else {
                 HStack(spacing: 8) {
-                    if draft != setting["value"].string ?? "" && !draft.isEmpty {
+                    if draft != shown && !draft.isEmpty {
                         Button("Set") { save(draft) }.buttonStyle(.secondary).transition(.opacity)
                     }
                     TextField(setting["key"].text, text: $draft, prompt: Text(setting["default"].text))
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
-                        .frame(width: 120)
+                        .frame(width: isList ? 240 : 120)
                         .onSubmit { save(draft) }
                 }
-                .motion(Motion.hover, value: draft != setting["value"].string ?? "")
+                .motion(Motion.hover, value: draft != shown)
             }
         }
         .help("loom config: \(setting["key"].text)")
-        .onChange(of: setting["value"], initial: true) { _, value in draft = value.string ?? "" }
+        .onChange(of: setting["value"], initial: true) { _, _ in draft = shown }
+    }
+
+    /// A list setting ("qa,prod,production") reads as words, "qa, prod, production", in a field wide enough for it.
+    private var isList: Bool { (setting["value"].string ?? setting["default"].text).contains(",") }
+    private var shown: String {
+        let value = setting["value"].string ?? ""
+        return isList ? value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ", ") : value
     }
 
     /// Who set it and why, when it is not the default.
@@ -123,6 +130,7 @@ private struct SettingRow: View {
     }
 
     private func save(_ value: String) {
+        let value = isList ? value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ",") : value
         Task { await data.act(model, "settings.set", ["key": setting["key"], "value": .string(value)], done: "Setting saved") }
     }
 }

@@ -28,7 +28,7 @@ enum Markdown {
     static func inline(_ text: String) -> AttributedString {
         if let hit = inlineCache.object(forKey: text as NSString) { return hit.value }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let parsed = breakablePaths((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
+        let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
         inlineCache.setObject(Box(parsed), forKey: text as NSString)
         return parsed
     }
@@ -40,41 +40,33 @@ enum Markdown {
         return (String(bare[bare.index(bare.startIndex, offsetBy: 2)..<middle.lowerBound]), String(bare[middle.upperBound..<bare.index(before: bare.endIndex)]))
     }
 
-    /// An image a text names, read from disk once: an absolute path, or one relative to the document's folder.
-    static func picture(_ source: String, in folder: URL?) -> NSImage? {
-        guard let url = source.hasPrefix("/") ? URL(fileURLWithPath: source) : folder?.appendingPathComponent(source) else { return nil }
-        if let hit = pictures.object(forKey: url as NSURL) { return hit }
-        guard let image = NSImage(contentsOf: url) else { return nil }
-        pictures.setObject(image, forKey: url as NSURL)
-        return image
-    }
-
-    /// A long path or URL breaks at any slash rather than only after its first: a line break may fall after each
-    /// slash of a word over 30 characters. Links keep their text as written.
-    static func breakablePaths(_ text: AttributedString) -> AttributedString {
-        guard text.characters.contains("/") else { return text }
-        var out = AttributedString()
-        for run in text.runs {
-            var piece = AttributedString(text[run.range])
-            if run.link == nil {
-                let words = String(piece.characters).split(separator: " ", omittingEmptySubsequences: false).map { word in
-                    word.count > 30 && word.contains("/") ? word.replacingOccurrences(of: "/", with: "/\u{200B}") : String(word)
-                }
-                let joined = words.joined(separator: " ")
-                if joined != String(piece.characters) {
-                    piece = AttributedString(joined)
-                    piece.setAttributes(run.attributes)
-                }
-            }
-            out += piece
-        }
-        return out
+    /// An image a text names, at most `width` points wide: an absolute path, or one relative to the document's folder.
+    /// Only a regular file under 40 MB is read (never a pipe or a device a message names), decoded at the size it is
+    /// drawn, and kept until the file changes.
+    static func picture(_ source: String, in folder: URL?, width: CGFloat) -> NSImage? {
+        guard let url = source.hasPrefix("/") ? URL(fileURLWithPath: source) : folder?.appendingPathComponent(source),
+              let facts = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+              facts.isRegularFile == true, (facts.fileSize ?? .max) < 40_000_000 else { return nil }
+        let key = "\(url.path)|\(facts.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(Int(width))" as NSString
+        if let hit = pictures.object(forKey: key) { return hit }
+        guard let file = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(file, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                       kCGImageSourceThumbnailMaxPixelSize: width * 2,
+                                                                       kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary)
+        else { return nil }
+        let picture = NSImage(cgImage: image, size: CGSize(width: CGFloat(image.width) / 2, height: CGFloat(image.height) / 2))
+        pictures.setObject(picture, forKey: key, cost: image.width * image.height * 4)
+        return picture
     }
 
     private final class Box<Value>: @unchecked Sendable { let value: Value; init(_ value: Value) { self.value = value } }
     private nonisolated(unsafe) static let blockCache = NSCache<NSString, Box<[Block]>>()
     private nonisolated(unsafe) static let inlineCache = NSCache<NSString, Box<AttributedString>>()
-    private nonisolated(unsafe) static let pictures = NSCache<NSURL, NSImage>()
+    private nonisolated(unsafe) static let pictures: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 128 << 20
+        return cache
+    }()
 
     private static func parse(_ source: String) -> [Block] {
         var out: [Block] = []
@@ -247,7 +239,7 @@ struct MarkdownTable: View {
     @ViewBuilder
     private func cell(_ text: String) -> some View {
         if let image = Markdown.image(text) {
-            MarkdownPicture(alt: image.alt, image: Markdown.picture(image.source, in: nil), width: 240)
+            MarkdownPicture(alt: image.alt, image: Markdown.picture(image.source, in: nil, width: 240), width: 240)
         } else {
             Text(Markdown.inline(text)).fixedSize(horizontal: false, vertical: true)
         }

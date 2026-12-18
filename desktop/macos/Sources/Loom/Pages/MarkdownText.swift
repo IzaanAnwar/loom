@@ -86,7 +86,7 @@ struct MarkdownText: View {
             .overlay(RoundedRectangle(cornerRadius: Radius.chip + 1, style: .continuous).strokeBorder(Ink.line))
         case .text(let text):
             if let image = Markdown.image(text) {
-                MarkdownPicture(alt: image.alt, image: Markdown.picture(image.source, in: nil), width: MarkdownStyle.measure)
+                MarkdownPicture(alt: image.alt, image: Markdown.picture(image.source, in: nil, width: MarkdownStyle.measure), width: MarkdownStyle.measure)
             } else {
                 Text(Markdown.inline(text)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: MarkdownStyle.measure, alignment: .leading)
             }

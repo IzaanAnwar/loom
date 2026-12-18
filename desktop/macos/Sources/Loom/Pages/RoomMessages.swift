@@ -9,6 +9,8 @@ struct RoomConversation: View {
     /// The item an item thread is about.
     let work: String?
     @State private var data: PageData
+    /// The messages as the list shows them, made again only when an answer or an earlier page arrives.
+    @State private var lines: [MessageLine]
     @State private var older: [JSON] = []
     @State private var before: JSON?
     @State private var notes = false
@@ -23,7 +25,33 @@ struct RoomConversation: View {
         self.target = target
         self.title = title
         self.work = work
-        _data = State(initialValue: PageData("room.stream", args: ["channel": .string(Self.channel(of: target)), "notices": false]))
+        let data = PageData("room.stream", args: Self.streamArgs(target) ?? [:], answered: model)
+        _data = State(initialValue: data)
+        _lines = State(initialValue: Self.lines(target, older: [], page: data.value))
+    }
+
+    /// A person's and a teammate session's messages live in the room's one stream: only theirs, folded and dated.
+    private static func lines(_ target: RoomTarget, older: [JSON], page: JSON?) -> [MessageLine] {
+        let posts = (older + (page?["posts"].array ?? [])).map(RoomPost.init)
+        let mine: [RoomPost] = switch target {
+        case .person(let person):
+            posts.filter { post in
+                [post.to, post.fromActor, post.fromName, post.who].compactMap { $0 }
+                    .contains { $0 == person || $0.hasPrefix(person + "/") || $0.hasSuffix(":" + person) }
+            }
+        case .teammateSession(let address):
+            posts.filter { [$0.to, $0.who, $0.fromName].contains(address) }
+        default: posts
+        }
+        return MessageLine.lines(mine)
+    }
+
+    /// What the conversation reads first, for a target that is a conversation.
+    static func streamArgs(_ target: RoomTarget) -> JSON? {
+        switch target {
+        case .channel, .person, .teammateSession: ["channel": .string(channel(of: target)), "notices": false]
+        default: nil
+        }
     }
 
     private static func channel(of target: RoomTarget) -> String {
@@ -93,16 +121,21 @@ struct RoomConversation: View {
             _ = await data.fetch(model, "room.read", ["channel": .string(id)])
         }
         .keepsFresh(data, model, every: 4, key: "\(notes)")
+        .onChange(of: data.revision) { lines = Self.lines(target, older: older, page: data.value) }
+        .onChange(of: older.count) { lines = Self.lines(target, older: older, page: data.value) }
     }
 
     /// The messages and the box under them.
     private var feed: some View {
             PageBody(data: data, title: title) { page in
-                MessageList(messages: mine(older + page["posts"].array), earlier: more(page) == nil ? nil : { await loadEarlier(page) }) {
+                MessageList(lines: lines, earlier: more(page) == nil ? nil : { await loadEarlier(page) }) {
                     head(page)
-                } row: { post, continues in
-                    RoomBubble(post: post, me: model.me, continues: continues, isOpen: thread == post["id"].string) {
-                        open(post["id"].string)
+                } row: { entry, continues in
+                    switch entry {
+                    case .notes(let notes): NoteRun(notes: notes)
+                    case .post(let post) where post.isNote: NoteLine(note: post)
+                    case .post(let post):
+                        RoomBubble(post: post, me: model.me, continues: continues, isOpen: thread == post.id) { open(post.id) }
                     }
                 } footer: {
                     composer
@@ -163,20 +196,6 @@ struct RoomConversation: View {
         before = earlier["before"]
     }
 
-    /// A person's and a teammate session's messages live in the room's one stream.
-    private func mine(_ posts: [JSON]) -> [JSON] {
-        switch target {
-        case .person(let person):
-            posts.filter { post in
-                [post["to"], post["from_actor"], post["from_name"], post["who"]].compactMap(\.string)
-                    .contains { $0 == person || $0.hasPrefix(person + "/") || $0.hasSuffix(":" + person) }
-            }
-        case .teammateSession(let address):
-            posts.filter { [$0["to"], $0["who"], $0["from_name"]].contains(.string(address)) }
-        default: posts
-        }
-    }
-
     private func send() async -> Bool {
         let args = JSON.args([
             "text": .string(draft.trimmed),
@@ -235,10 +254,11 @@ struct ItemContext<Mark: View>: View {
 /// Messages oldest first, a line for each day, and runs of one speaker kept together. It opens on the newest and
 /// follows new ones while the reader is at the end; scrolled up, a button brings them back down.
 struct MessageList<Head: View, Row: View, Footer: View>: View {
-    let messages: [JSON]
+    /// The conversation's lines, made once per answer.
+    let lines: [MessageLine]
     var earlier: (() async -> Void)?
     @ViewBuilder var head: () -> Head
-    @ViewBuilder var row: (JSON, Bool) -> Row
+    @ViewBuilder var row: (RoomEntry, Bool) -> Row
     /// The message box: it sits in the scroll view's bottom inset, so the messages pass under it and it takes every
     /// click.
     @ViewBuilder var footer: () -> Footer
@@ -253,7 +273,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                 head()
                 if let earlier {
                     ActionButton("Show Earlier Messages") {
-                        let first = messages.first?["id"].string
+                        let first = lines.first?.id
                         await earlier()
                         if let first { position.scrollTo(id: first, anchor: .top) }
                     }
@@ -262,16 +282,16 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                 }
-                if messages.isEmpty {
+                if lines.isEmpty {
                     EmptyState(symbol: "bubble.left.and.bubble.right", title: "No messages yet", detail: "Write the first one below.")
                         .frame(minHeight: 320)
                 }
-                ForEach(Self.lines(messages)) { line in
+                ForEach(lines) { line in
                     VStack(alignment: .leading, spacing: 0) {
                         if let day = line.newDay {
                             DayLine(day: day).padding(.top, line.isFirst ? 4 : 20).padding(.bottom, 2)
                         }
-                        row(line.message, line.continues)
+                        row(line.entry, line.continues)
                     }
                     .id(line.id)
                     .transition(settled ? .reducible(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity)) : .identity)
@@ -282,7 +302,7 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
             .padding(.bottom, 12)
             .frame(maxWidth: 768)
             .frame(maxWidth: .infinity)
-            .motion(Motion.fold, value: messages.last?["id"])
+            .motion(Motion.fold, value: lines.last?.id)
         }
         .scrollPosition($position)
         .pageScroll()
@@ -292,12 +312,12 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
         .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY >= $0.contentSize.height - 60 } action: { _, end in
             withMotion(Motion.hover) { atEnd = end }
         }
-        .onChange(of: messages.last?["id"]) { _, _ in
+        .onChange(of: lines.last?.id) { _, _ in
             if atEnd { withMotion(Motion.fold) { position.scrollTo(edge: .bottom) } }
         }
         .onAppear {
             // Open on the newest message's first line, so a long last message reads from its start.
-            if let last = messages.last?["id"].string { position.scrollTo(id: last, anchor: .top) }
+            if let last = lines.last?.id { position.scrollTo(id: last, anchor: .top) }
         }
         .task {
             try? await Task.sleep(for: .milliseconds(400))
@@ -325,36 +345,6 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
                 }
         }
     }
-
-    /// One message as the list shows it: under a new day's line or not, and whether it carries on its speaker's run.
-    private struct Line: Identifiable {
-        let id: String
-        let message: JSON
-        let isFirst: Bool
-        let newDay: Date?
-        let continues: Bool
-    }
-
-    /// Each message's date read once: a message that follows one from the same speaker within a few minutes, on the
-    /// same day, leaves out its name and picture.
-    private static func lines(_ messages: [JSON]) -> [Line] {
-        var out: [Line] = []
-        var last: (at: Date?, day: Date?, speaker: String)?
-        for message in messages {
-            let at = message["at"].date
-            let day = at.map(Calendar.current.startOfDay)
-            let speaker = RoomBubble.speaker(message)
-            var continues = false
-            if let last, let at, let then = last.at {
-                continues = last.speaker == speaker && at.timeIntervalSince(then) < 8 * 60 && last.day == day
-                    && message["kind"].string != "handoff"
-            }
-            out.append(Line(id: message["id"].text, message: message, isFirst: last == nil,
-                            newDay: day != nil && day != last?.day ? day : nil, continues: continues))
-            last = (at, day, speaker)
-        }
-        return out
-    }
 }
 
 /// "Today", "Yesterday" or the date, between two days' messages.
@@ -378,205 +368,64 @@ private struct DayLine: View {
     }
 }
 
-/// A message in a conversation. Others' messages read as a document under who wrote them; yours sit on the right in
-/// a soft bubble with what became of them. Its thread, item and kind sit under it; under the pointer it offers Reply
-/// and Copy.
-struct RoomBubble: View {
-    let post: JSON
-    let me: TodaySnapshot.Person
-    var continues = false
-    var isOpen = false
-    var reply: (() -> Void)?
-    @State private var isHovered = false
+/// A note loom wrote itself (a session gone quiet, a decision left waiting, two branches that overlap): one quiet
+/// line in plain words, the whole note on hover and in its menu.
+struct NoteLine: View {
+    let note: RoomPost
     @Environment(\.openItem) private var openItem
-    /// The item of the thread it shows in, which every message there is about.
     @Environment(\.roomThreadWork) private var threadWork
 
-    init(post: JSON, me: TodaySnapshot.Person, continues: Bool = false, isOpen: Bool = false, reply: (() -> Void)? = nil) {
-        self.post = post
-        self.me = me
-        self.continues = continues
-        self.isOpen = isOpen
-        self.reply = reply
-    }
-
-    /// Written by the owner here. One an agent sent for the owner comes from their account too, so it says so.
-    private var isMine: Bool { post["via"].string == "board" }
-    private var isSentForMe: Bool { !isMine && post["from_session"].isNull && post["from_actor"].string == me.id }
-    private var isAgent: Bool { !post["from_session"].isNull || isSentForMe || post["from_actor"].text.hasPrefix("service:") }
-
-    /// Whose run of messages this belongs to.
-    static func speaker(_ post: JSON) -> String {
-        post["via"].string == "board" ? "\u{0}me" : post["who"].string ?? post["from_name"].string ?? post["from_actor"].text
-    }
-
-    private var name: String {
-        if isSentForMe { return "Sent for you" }
-        let raw = post["who"].string ?? post["from_name"].string ?? post["from_actor"].text
-        if raw.hasPrefix("service:") { return "loom" }
-        return raw.hasPrefix("agent:") ? post["from_name"].string ?? "An agent" : raw
-    }
-
     var body: some View {
-        Group {
-            if isMine { mine } else { theirs }
-        }
-        .padding(.top, continues ? 2 : 14)
-        .onHover { isHovered = $0 }
-        .motion(Motion.hover, value: isHovered)
-        .accessibilityElement(children: .contain)
-        .accessibilityActions {
-            if let reply { Button("Reply in Thread", action: reply) }
-            Button("Copy Message") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(post["text"].text, forType: .string)
+        let message = note.message
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Ink.tertiary).frame(width: 28)
+            Text(message.line).font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1).truncationMode(.tail)
+                .help(message.text.plainLine)
+            Spacer(minLength: 8)
+            if let date = note.at {
+                Text(date.formatted(date: .omitted, time: .shortened)).font(.system(size: 11)).monospacedDigit().foregroundStyle(Ink.tertiary)
             }
-        }
-    }
-
-    private var theirs: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if continues {
-                Color.clear.frame(width: 28, height: 1)
-            } else {
-                SpeakerMark(name: name, isAgent: isAgent)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                if !continues {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.label)
-                        if let to = recipient { Text("to \(to)").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
-                        time
-                    }
+            Menu {
+                Button("Copy Note") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(message.text, forType: .string)
                 }
-                MarkdownText(post["text"].text.pathsAsCode)
-                    .font(TextStyle.body)
-                    .foregroundStyle(Ink.label)
-                    .lineSpacing(3)
-                facts
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: Radius.group - 2, style: .continuous).fill(isOpen ? Ink.selected : isHovered ? Ink.hover : .clear))
-        .overlay(alignment: .topTrailing) { tools.padding(6).transition(.opacity) }
-        .padding(.horizontal, -10)
-    }
-
-    private var mine: some View {
-        VStack(alignment: .trailing, spacing: 5) {
-            HStack(alignment: .center, spacing: 6) {
-                Spacer(minLength: 96)
-                tools.frame(width: 62, alignment: .trailing)
-                MarkdownText(post["text"].text.pathsAsCode)
-                    .font(TextStyle.body)
-                    .foregroundStyle(Ink.label)
-                    .lineSpacing(3)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(isOpen ? Ink.selected : Ink.fill))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 540, alignment: .trailing)
-                    .layoutPriority(1)
-            }
-            HStack(spacing: 8) {
-                facts
-                if let receipt { Label(receipt, systemImage: post["acked_at"].isNull ? "checkmark" : "checkmark.circle.fill") }
-                time
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(Ink.tertiary)
-            .padding(.trailing, 6)
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-    }
-
-    @ViewBuilder
-    private var time: some View {
-        if let date = post["at"].date {
-            Text(date.formatted(date: .omitted, time: .shortened))
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(Ink.tertiary)
-                .help(date.formatted(date: .complete, time: .shortened))
-        }
-    }
-
-    /// Who it went to when that is one person or session, not the whole room.
-    private var recipient: String? {
-        guard let to = post["to"].string, !["all", "owner", ""].contains(to), !to.hasPrefix("repo:") else { return nil }
-        return to == me.id ? "you" : to
-    }
-
-    /// The thread, the item and what kind of message it is: only what it has.
-    @ViewBuilder
-    private var facts: some View {
-        let replies = post["replies"].int ?? 0
-        let isOpenRequest = post["kind"].string == "request" && post["open"].bool
-        let work = post["work"].string.flatMap { $0 == threadWork ? nil : $0 }
-        if replies > 0 || isOpenRequest || post["kind"].string == "handoff" || work != nil {
-            HStack(spacing: 12) {
-                if isOpenRequest { Text("Waits for a reply").font(.system(size: 12)).foregroundStyle(post["for_owner"].bool ? Ink.ask : Ink.tertiary) }
-                if post["kind"].string == "handoff" { Text("Handoff").font(.system(size: 12)).foregroundStyle(Ink.tertiary) }
-                if let work {
-                    Button(work) { openItem(work) }
-                        .buttonStyle(.quietLink)
-                        .font(.system(size: 12, weight: .medium))
-                        .help("Open \(work)")
+                if let work = note.work, work != threadWork { Button("Open \(work)") { openItem(work) } }
+                ForEach(message.paths, id: \.self) { url in
+                    Button("Reveal \(url.lastPathComponent) in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
-                if replies > 0, let reply {
-                    Button(plural(replies, "reply", "replies"), action: reply)
-                        .buttonStyle(.quietLink)
-                        .font(.system(size: 12, weight: .medium))
-                        .help("Show the thread")
-                }
+            } label: {
+                Label("More actions for this note", systemImage: "ellipsis")
             }
-            .padding(.top, 3)
+            .menuStyle(.button)
+            .buttonStyle(.icon)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Copy the note or open what it names")
         }
-    }
-
-    /// Reply and Copy, under the pointer only: made only while it is there, so a long conversation stays light.
-    @ViewBuilder
-    private var tools: some View {
-        if isHovered { toolBar }
-    }
-
-    private var toolBar: some View {
-        HStack(spacing: 0) {
-            if let reply { IconButton("arrowshape.turn.up.left", help: "Reply in a thread", action: reply) }
-            CopyButton(help: "Copy the message") { post["text"].text }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Ink.card).shadow(color: .black.opacity(0.1), radius: 4, y: 1))
-        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Ink.line))
-    }
-
-    private var receipt: String? {
-        guard isMine else { return nil }
-        if let read = post["acked_at"].date { return "Read \(read.formatted(date: .omitted, time: .shortened))" }
-        let to = post["recipients"].array.count
-        return to == 0 ? "Sent" : "Delivered to \(plural(to, "session"))"
+        .padding(.top, 6)
+        .accessibilityElement(children: .combine)
     }
 }
 
-/// Who wrote a message: a person's round picture, an agent's rounded square, each in its own colour.
-struct SpeakerMark: View {
-    let name: String
-    let isAgent: Bool
+/// Notes from loom that came one after another, folded into "4 notes from loom" until opened.
+struct NoteRun: View {
+    let notes: [RoomPost]
+    @State private var isOpen = false
 
     var body: some View {
-        if isAgent {
-            let base = name.components(separatedBy: [" ", "/"]).first ?? name
-            Text(base.first.map { String($0).uppercased() } ?? "·")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Ink.secondary)
-                .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
-                .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
-                .accessibilityHidden(true)
-        } else {
-            Avatar(name: name, size: 28).accessibilityHidden(true)
+        FoldRow(isOpen: isOpen) {
+            Button {
+                withMotion(Motion.fold) { isOpen.toggle() }
+            } label: {
+                Label(isOpen ? "Hide \(plural(notes.count, "note")) from loom" : "\(plural(notes.count, "note")) from loom", systemImage: "info.circle")
+            }
+            .buttonStyle(.quietLink)
+            .font(.system(size: 12))
+            .padding(.leading, 6)
+            .padding(.top, 8)
+        } content: {
+            ForEach(notes) { NoteLine(note: $0) }
         }
     }
 }
@@ -605,11 +454,12 @@ private struct RoomThread: View {
 
     var body: some View {
         PageBody(data: data, title: "the thread") { view in
-            let replies = view["replies"].array
-            let isMine = view["message"]["via"].string == "board"
+            let message = RoomPost(view["message"])
+            let replies = view["replies"].array.map(RoomPost.init)
+            let isMine = message.isMine
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    RoomBubble(post: view["message"], me: model.me)
+                    RoomBubble(post: message, me: model.me)
                     Text(reached(view["receipts"].array))
                         .font(.system(size: 11)).foregroundStyle(Ink.tertiary)
                         .padding(.leading, isMine ? 0 : 40)
@@ -623,9 +473,8 @@ private struct RoomThread: View {
                     if replies.isEmpty {
                         Text("No replies yet.").font(TextStyle.callout).foregroundStyle(Ink.tertiary).padding(.top, 10)
                     }
-                    ForEach(Array(replies.enumerated()), id: \.element["id"]) { index, message in
-                        RoomBubble(post: message, me: model.me,
-                                   continues: index > 0 && RoomBubble.speaker(message) == RoomBubble.speaker(replies[index - 1]))
+                    ForEach(Array(replies.enumerated()), id: \.element.id) { index, reply in
+                        RoomBubble(post: reply, me: model.me, continues: index > 0 && reply.speaker == replies[index - 1].speaker)
                     }
                 }
                 .padding(.horizontal, 18)
@@ -672,29 +521,3 @@ private struct RoomThread: View {
     }
 }
 
-extension String {
-    /// File paths ("/Users/…/report.md", "~/Work/…") drawn as code, breaking only after a "/": a hyphen inside one
-    /// never splits it. Text already in backticks stays as written.
-    var pathsAsCode: String {
-        guard contains("/") else { return self }
-        return components(separatedBy: "`").enumerated().map { index, part in
-            guard index.isMultiple(of: 2) else { return part }
-            var out = part
-            let found = Self.path.matches(in: part, range: NSRange(part.startIndex..., in: part))
-            for match in found.reversed() {
-                guard let range = Range(match.range, in: out) else { continue }
-                var path = String(out[range])
-                var end = ""
-                while let last = path.last, ".,".contains(last) { end = String(last) + end; path.removeLast() }
-                let code = path.replacingOccurrences(of: "-", with: "\u{2011}").enumerated().map { index, char in
-                    char == "/" && index > 1 ? "\u{200B}/" : String(char)
-                }.joined()
-                out.replaceSubrange(range, with: "`" + code + "`" + end)
-            }
-            return out
-        }
-        .joined(separator: "`")
-    }
-
-    private static let path = try! NSRegularExpression(pattern: #"(?<![\w`/:.])~?/(?:[\w.@-]+/)+[\w.@-]+"#)
-}

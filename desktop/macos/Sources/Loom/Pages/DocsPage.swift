@@ -8,7 +8,10 @@ import SwiftUI
 struct DocsPage: View {
     let model: TodayModel
     @State private var recent = PageData("docs.recent")
+    /// The document the reader shows, and the one the list marks: the mark moves on the click, the reader once the
+    /// document is read (at most half a second), so the old one stays until the new one can draw.
     @State private var path: String?
+    @State private var picked: String?
 
     var body: some View {
         PageFrame(title: "Docs", subtitle: path.map { URL(fileURLWithPath: $0).lastPathComponent }) {
@@ -23,7 +26,7 @@ struct DocsPage: View {
                     }
                 } else {
                     HStack(spacing: 0) {
-                        DocsList(docs: docs, path: path) { next in withMotion(Motion.page) { path = next } }
+                        DocsList(docs: docs, path: picked ?? path, pick: open)
                             .frame(width: 264)
                             .overlay(alignment: .trailing) { Rectangle().fill(Ink.line).frame(width: 1) }
                         Group {
@@ -31,11 +34,21 @@ struct DocsPage: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .onAppear { if path == nil { path = docs.first?["path"].string } }
+                    .onAppear { if path == nil { path = docs.first?["path"].string; picked = path } }
                 }
             }
         }
         .keepsFresh(recent, model, every: 30)
+    }
+
+    private func open(_ next: String) {
+        guard next != picked else { return }
+        picked = next
+        Task { @MainActor in
+            await PageData.readAhead(model, "doc.view", args: ["path": .string(next)])
+            guard picked == next else { return }
+            withMotion(Motion.page) { path = next }
+        }
     }
 
     private var folders: String {
@@ -47,7 +60,7 @@ struct DocsPage: View {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url { path = url.path }
+        if panel.runModal() == .OK, let url = panel.url { open(url.path) }
     }
 }
 
@@ -61,14 +74,16 @@ private struct DocsList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
                 SectionLabel("Opened for you", top: 4)
-                ForEach(docs, id: \.["path"]) { doc in
+                let shown = Self.newestOnce(docs)
+                let names = Self.names(shown)
+                ForEach(shown, id: \.["path"]) { doc in
                     let file = doc["path"].text
                     let url = URL(fileURLWithPath: file)
                     Button { pick(file) } label: {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: Self.symbol(url.pathExtension)).font(.system(size: 13)).foregroundStyle(Ink.secondary).frame(width: 18).padding(.top, 1)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(Self.title(url)).font(.system(size: 13)).foregroundStyle(Ink.label).fadesOut()
+                                Text(names[file] ?? url.lastPathComponent).font(.system(size: 13)).foregroundStyle(Ink.label).fadesOut()
                                 HStack(spacing: 4) {
                                     Text(doc["by"].string ?? "")
                                     if doc["by"].string != nil, doc["opened_at"].date != nil { Text("·") }
@@ -83,7 +98,7 @@ private struct DocsList: View {
                     }
                     .buttonStyle(.row(selected: path == file, scale: 0.985))
                     .help(file)
-                    .accessibilityLabel("\(Self.title(url)), opened by \(doc["by"].text)")
+                    .accessibilityLabel("\(names[file] ?? url.lastPathComponent), opened by \(doc["by"].text)")
                     .accessibilityAddTraits(path == file ? .isSelected : [])
                 }
             }
@@ -94,11 +109,23 @@ private struct DocsList: View {
         .scrollIndicators(.never)
     }
 
-    /// A report's name says more with its folder: "cer-870 / proof.md".
-    static func title(_ url: URL) -> String {
-        let name = url.lastPathComponent
-        let folder = url.deletingLastPathComponent().lastPathComponent
-        return ["README.md", "proof.md", "index.md", "plan.md"].contains(name) ? "\(folder) / \(name)" : name
+    /// Each document once, at its latest opening: a file opened twice is one row.
+    static func newestOnce(_ docs: [JSON]) -> [JSON] {
+        var seen = Set<String>()
+        return docs.filter { seen.insert($0["path"].text).inserted }
+    }
+
+    /// Each document's name in the list: the file's name, with its folder when that says more ("cer-870 / proof.md")
+    /// or when another document has the same name.
+    static func names(_ docs: [JSON]) -> [String: String] {
+        let paths = docs.map(\.["path"].text)
+        let counts = Dictionary(grouping: paths) { URL(fileURLWithPath: $0).lastPathComponent }.mapValues(\.count)
+        return Dictionary(uniqueKeysWithValues: paths.map { path in
+            let url = URL(fileURLWithPath: path)
+            let name = url.lastPathComponent
+            let generic = ["README.md", "proof.md", "index.md", "plan.md"].contains(name)
+            return (path, generic || (counts[name] ?? 0) > 1 ? "\(url.deletingLastPathComponent().lastPathComponent) / \(name)" : name)
+        })
     }
 
     static func symbol(_ ext: String) -> String {
@@ -122,7 +149,7 @@ private struct DocsReader: View {
     init(model: TodayModel, path: String) {
         self.model = model
         self.path = path
-        _data = State(initialValue: PageData("doc.view", args: ["path": .string(path)]))
+        _data = State(initialValue: PageData("doc.view", args: ["path": .string(path)], answered: model))
     }
 
     var body: some View {

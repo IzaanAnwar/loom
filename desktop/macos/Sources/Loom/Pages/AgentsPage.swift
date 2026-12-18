@@ -17,9 +17,9 @@ struct AgentTree: View {
             let order = sessions.keys.sorted { name(sessions[$0] ?? []) < name(sessions[$1] ?? []) }
             InsightsColumn {
                 tabs
-                PageHeadline(title: working.isEmpty ? "No agent is at work" : "\(plural(working.count, "agent")) at work",
-                             lead: runs.isEmpty ? "Runs show here while sessions and their helpers work."
-                                 : "In \(plural(sessions.count, "session")). Open a run to see what it is on and what it used.")
+                PageHeadline(title: working.isEmpty ? "No helper is at work" : "\(plural(working.count, "helper")) at work",
+                             lead: runs.isEmpty ? "Helpers show here while sessions start them."
+                                 : "Started by \(plural(sessions.count, "session")). Room counts the sessions themselves. Open a helper to see what it is on and what it used.")
                 ForEach(order, id: \.self) { session in
                     let inSession = sessions[session] ?? []
                     let ids = Set(inSession.compactMap { $0["id"].string })
@@ -27,7 +27,7 @@ struct AgentTree: View {
                     HStack {
                         SectionLabel(name(inSession), top: session == order.first ? 0 : 24)
                         if !session.isEmpty {
-                            IconButton("bubble.left", help: "Open its chat in Room") { model.showSession(session) }
+                            IconButton("bubble.left", help: "Message \(name(inSession))") { model.showSession(session) }
                                 .padding(.top, session == order.first ? 0 : 24)
                                 .padding(.trailing, 4)
                         }
@@ -69,9 +69,9 @@ private struct RunRow: View {
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                     Heartbeat(at: run["last_seen_at"])
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(work.flatMap { id in model.agents.first { $0.id == id }?.short } ?? run["work"]["title"].string ?? run["kind"].text.sentence)
+                        Text(work.flatMap { id in model.agents.first { $0.id == id }?.short } ?? run["work"]["title"].string ?? work ?? run["kind"].text.sentence)
                             .font(.system(size: 13)).foregroundStyle(Ink.label).lineLimit(1)
-                        Text([run["kind"].string?.sentence, work].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 12)).foregroundStyle(Ink.tertiary)
+                        Text(detail(work)).font(.system(size: 12)).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                     Spacer(minLength: 8)
                     if let state = StateWord(state: run["exec_state"].string) { state }
@@ -86,6 +86,16 @@ private struct RunRow: View {
         } content: {
             RunFacts(model: model, id: run["id"].text).padding(.leading, 46 + CGFloat(depth) * 18)
         }
+    }
+}
+
+extension RunRow {
+    /// What tells one helper from another on the same item: its kind, branch, when it started and how long it has
+    /// been quiet.
+    fileprivate func detail(_ work: String?) -> String {
+        let quiet = run["last_seen_at"].date.map { Date().timeIntervalSince($0) }.flatMap { $0 > 120 ? "quiet \(span(minutes: Int($0 / 60)))" : nil }
+        return [run["kind"].string?.sentence, run["branch"].string, run["started_at"].date.map { "started \(span(minutes: Int(Date().timeIntervalSince($0) / 60))) ago" },
+                quiet, work].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
