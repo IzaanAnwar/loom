@@ -137,6 +137,16 @@ pub fn from_env() -> Result<Box<dyn Clock>> {
     }
 }
 
+/// A length of time as a label says it: "40m", "3h", "2d"; under a minute is "1m", and up to two days reads in hours.
+pub fn span(ms: i64) -> String {
+    let minutes = (ms / MINUTE_MS).max(1);
+    match minutes {
+        ..60 => format!("{minutes}m"),
+        60..2880 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / (DAY_MS / MINUTE_MS)),
+    }
+}
+
 /// "90s", "15m", "24h", "7d"; a bare number is seconds.
 pub fn parse_duration(s: &str) -> Result<Duration> {
     let s = s.trim();
@@ -165,6 +175,23 @@ mod tests {
         assert!(a.to_string() < b.to_string());
         let c: Ts = "2026-11-03T12:00:00+02:00".parse().unwrap();
         assert_eq!(c, a);
+    }
+
+    #[test]
+    fn a_span_reads_in_the_largest_unit_that_fits() {
+        let table = [
+            (0, "1m"),
+            (59_999, "1m"),
+            (40 * MINUTE_MS, "40m"),
+            (HOUR_MS - 1, "59m"),
+            (HOUR_MS, "1h"),
+            (47 * HOUR_MS + 59 * MINUTE_MS, "47h"),
+            (2 * DAY_MS, "2d"),
+            (9 * DAY_MS + HOUR_MS, "9d"),
+        ];
+        for (ms, label) in table {
+            assert_eq!(span(ms), label, "{ms}");
+        }
     }
 
     #[test]

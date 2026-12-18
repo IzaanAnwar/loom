@@ -50,6 +50,7 @@ pub mod lineage;
 pub mod load;
 pub mod lock;
 pub mod mistake;
+pub mod moved_since;
 pub mod moved_today;
 pub mod msg;
 pub mod names;

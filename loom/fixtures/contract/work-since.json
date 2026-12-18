@@ -1,0 +1,35 @@
+{
+  "since": "2026-12-19T08:00:00.000Z",
+  "moved": [
+    {
+      "id": "CER-12",
+      "at": "2026-12-19T10:00:00.000Z",
+      "tone": "merged",
+      "line": "Merged · 2h"
+    },
+    {
+      "id": "CER-14",
+      "at": "2026-12-19T09:20:00.000Z",
+      "tone": "bad",
+      "line": "CI failed · 2h"
+    }
+  ],
+  "stuck": [
+    {
+      "id": "CER-14",
+      "reason": "checks_failing",
+      "line": "CI failing for 2h"
+    },
+    {
+      "id": "CER-15",
+      "reason": "silent",
+      "line": "No commit or message in a day"
+    },
+    {
+      "id": "CER-16",
+      "reason": "waiting_on",
+      "on": "CER-15",
+      "line": "Waiting on CER-15, which is stuck"
+    }
+  ]
+}

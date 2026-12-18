@@ -170,6 +170,7 @@ impl Runtime {
         }
         match operation {
             Operation::Today => crate::views::today(&mut self.app, arguments(args)?),
+            Operation::WorkSince => crate::views::work_since(&mut self.app, arguments(args)?),
             Operation::AgentList => {
                 let args: AgentListArgs = arguments(args)?;
                 crate::views::agent_board(&mut self.app, args.done)

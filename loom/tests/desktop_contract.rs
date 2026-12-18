@@ -26,6 +26,10 @@ fn desktop_contract_fixtures_round_trip() {
     fixture!("changes-args", ChangesArgs);
     fixture!("changes-page", ChangesPage);
     fixture!("item-args", ItemArgs);
+    fixture!("work-since-args", WorkSinceArgs);
+    let since = fixture!("work-since", loom::domain::ops::moved_since::SinceLooked);
+    let waiting = since.stuck.iter().find(|stuck| stuck.on.is_some()).unwrap();
+    assert!(since.stuck.iter().any(|stuck| Some(&stuck.id) == waiting.on.as_ref()), "it waits on a stuck item");
     fixture!("agent-list", AgentListArgs);
     let linking = fixture!("agent-link-args", AgentLinkArgs);
     assert_eq!((linking.id.as_str(), linking.shared), (link.local_id.as_str(), link.shared_id));

@@ -6,12 +6,12 @@
 use std::collections::BTreeMap;
 
 use loom::cli::app::App;
-use loom::contract::{AgentLinkArgs, HistoryEntry};
+use loom::contract::{AgentLinkArgs, HistoryEntry, WorkSinceArgs};
 use loom::domain::model::LimitStatus;
 use loom::domain::ops::doing::{Ask, Doing, Health};
 use loom::domain::ops::in_flight::{self, InFlight};
 use loom::domain::ops::timeline::{self, SharedComment};
-use loom::domain::ops::{self, Ctx, epic_rows, moved_today, today_board};
+use loom::domain::ops::{self, Ctx, epic_rows, moved_since, moved_today, today_board};
 use loom::error::Result;
 use loom::store::Reader;
 use serde::Deserialize;
@@ -65,6 +65,11 @@ pub(crate) fn today(app: &mut App, args: TodayArgs) -> Result<Value> {
         }
         Ok(view)
     })
+}
+
+/// `work.since`: the open items that moved since the owner last looked at Work, and the ones that are stuck and why.
+pub(crate) fn work_since(app: &mut App, args: WorkSinceArgs) -> Result<Value> {
+    app.read(|r, ctx| Ok(serde_json::to_value(moved_since::read(r, ctx, args.since)?)?))
 }
 
 /// Why this window shows no decisions: an agent session opened it, or loom here has no owner set (or another one).

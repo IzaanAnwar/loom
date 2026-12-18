@@ -1,5 +1,6 @@
 [
   "today.get",
+  "work.since",
   "agent.list",
   "team.list",
   "agent.get",

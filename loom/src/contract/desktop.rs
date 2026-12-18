@@ -23,6 +23,7 @@ macro_rules! operations {
 
 operations! {
     Today => "today.get",
+    WorkSince => "work.since",
     AgentList => "agent.list",
     TeamList => "team.list",
     AgentGet => "agent.get",
@@ -141,6 +142,13 @@ operations! {
 pub struct AgentListArgs {
     #[serde(default)]
     pub done: bool,
+}
+
+/// `work.since`: what moved after `since` (when the owner last looked at Work), and what is stuck.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkSinceArgs {
+    pub since: crate::clock::Ts,
 }
 
 /// A person on the hub, as the new shared item dialog offers them for assignee.
