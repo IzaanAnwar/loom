@@ -130,7 +130,7 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         queue: super::queue::view(r, ctx)?,
         builders: live.len() as u32,
         builders_limit,
-        builders_full: live.len() as u32 >= builders_limit,
+        builders_full: super::capacity::at_limit(live.len() as u32, builders_limit),
         typical_builder_secs: super::queue::typical(r, ctx.now)?,
         qa: super::lock::qa_slot(r, ctx.cfg, ctx.now)?,
         external: external(r, ctx)?,

@@ -126,7 +126,7 @@
           <span class="muted"><code>loom lock run heavy</code> waits up to {data.guard.wait} for room.</span>
         </p>
         <div class="gauges" data-gauges>
-          <Meter label="Builders" used={data.builders} limit={data.builders_limit} />
+          <Meter label="Builders" used={data.builders} limit={data.builders_limit} full={data.builders_full} />
         </div>
         <ul class="checks">
           {#each data.health.checks as c (c.name)}

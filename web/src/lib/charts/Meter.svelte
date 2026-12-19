@@ -1,16 +1,16 @@
 <script lang="ts">
-  /** CER-574: a limit and how much of it is in use (builders, heavy runs, memory): a bar, the numbers, and a word for
-   *  its state, so the state never rests on colour alone. */
+  /** A limit and how much of it is in use (builders, heavy runs, memory): a bar, the numbers, and a word for its state,
+   *  so the state never rests on colour alone. Whether it is full is loom's answer (`full`), never judged here. */
   let {
     label,
     used,
     limit,
+    full,
     unit = '',
-    warnAt = 0.8,
-  }: { label: string; used: number; limit: number; unit?: string; warnAt?: number } = $props();
+  }: { label: string; used: number; limit: number; full: boolean; unit?: string } = $props();
   const share = $derived(limit > 0 ? used / limit : 0);
-  const state = $derived(share > 1 ? 'over' : share >= 1 ? 'full' : share >= warnAt ? 'near' : 'ok');
-  const word = $derived({ over: 'over the limit', full: 'at the limit', near: 'near the limit', ok: 'room left' }[state]);
+  const state = $derived(share > 1 ? 'over' : full ? 'full' : 'ok');
+  const word = $derived({ over: 'over the limit', full: 'at the limit', ok: 'room left' }[state]);
 </script>
 
 <div class="meter {state}" role="meter" aria-label={label} aria-valuemin="0" aria-valuemax={limit} aria-valuenow={used} aria-valuetext="{used} of {limit}{unit}, {word}">
@@ -58,9 +58,6 @@
     border-radius: 3px;
     background: var(--series-1);
   }
-  .near .fill {
-    background: var(--amber);
-  }
   .full .fill,
   .over .fill {
     background: var(--red);
@@ -68,9 +65,6 @@
   .word {
     font-size: var(--text-xs);
     color: var(--text-2);
-  }
-  .near .word {
-    color: var(--amber-ink);
   }
   .full .word,
   .over .word {
