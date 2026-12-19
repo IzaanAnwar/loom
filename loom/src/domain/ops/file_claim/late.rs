@@ -374,7 +374,7 @@ fn report(tx: &mut dyn Tx, ctx: &Ctx, r: &Report) -> Result<()> {
             r.path, r.repo
         );
         if let Err(e) = crate::domain::ops::msg::send(tx, ctx, handle, &text) {
-            eprintln!("loom: late claim report to {handle}: {}", e.message);
+            crate::errln!("loom: late claim report to {handle}: {}", e.message);
         }
     }
     Ok(())

@@ -24,11 +24,11 @@ fn conflicts(b: &Bench) -> usize {
     b.events("claim.conflict").len()
 }
 
-/// s1's worktree on cer-1-a, with s2's live reservation of line 3 on cer-2-b.
+/// s1's worktree on item-1-a, with s2's live reservation of line 3 on item-2-b.
 fn rivalled(name: &str) -> (Bench, PathBuf) {
     let b = Bench::new(name);
-    let one = b.repo.branch("cer-1-a", "main");
-    b.rival_on_line3("cer-2-b");
+    let one = b.repo.branch("item-1-a", "main");
+    b.rival_on_line3("item-2-b");
     (b, one)
 }
 
@@ -41,8 +41,8 @@ fn a_commit_pushed_in_the_same_command_is_reported_there() {
     git(&b.repo.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
     git(&b.repo.root, &["remote", "set-url", "--push", "origin", bare.to_str().unwrap()]);
     sed(&one, 3, "mine");
-    let text = context(&b.bash(S1, &one, "git commit -qam mine && git push -q -u origin HEAD:cer-1-a"));
-    assert!(text.contains("cer-2-b") && text.contains(FILE), "{text}");
+    let text = context(&b.bash(S1, &one, "git commit -qam mine && git push -q -u origin HEAD:item-1-a"));
+    assert!(text.contains("item-2-b") && text.contains(FILE), "{text}");
     assert!(text.contains("--force-with-lease"), "published, so the recovery leases: {text}");
     assert_eq!(conflicts(&b), 1);
 }
@@ -51,13 +51,13 @@ fn a_commit_pushed_in_the_same_command_is_reported_there() {
 #[test]
 fn a_commit_then_a_checkout_is_judged_on_its_own_branch() {
     let b = Bench::new("reflog-commit-checkout");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     git(&b.repo.root, &["branch", "spare", "main"]);
     sed(&one, 3, "mine");
     b.bash(S1, &one, "git commit -qam mine && git checkout -q spare");
     let takes = b.commit_takes();
     assert_eq!(takes.len(), 1, "{takes:?}");
-    assert_eq!((takes[0].path.as_str(), takes[0].branch.as_deref()), (FILE, Some("cer-1-a")));
+    assert_eq!((takes[0].path.as_str(), takes[0].branch.as_deref()), (FILE, Some("item-1-a")));
     assert_eq!((takes[0].session.as_deref(), takes[0].run.as_deref()), (Some("s1"), None));
 }
 
@@ -65,26 +65,26 @@ fn a_commit_then_a_checkout_is_judged_on_its_own_branch() {
 #[test]
 fn a_rebase_or_merge_of_a_siblings_branch_takes_only_its_own_work() {
     let b = Bench::new("reflog-sibling");
-    let (one, two) = (b.repo.branch("cer-1-a", "main"), b.repo.branch("cer-2-b", "main"));
+    let (one, two) = (b.repo.branch("item-1-a", "main"), b.repo.branch("item-2-b", "main"));
     sed(&two, 3, "theirs");
     std::fs::write(two.join("sib.md"), "sibling\n").unwrap();
     b.bash(S2, &two, "git add -A && git commit -qm theirs");
     let theirs = head(&two);
     sed(&one, 30, "mine");
     b.bash(S1, &one, "git commit -qam mine");
-    b.bash(S1, &one, "git rebase -q cer-2-b");
+    b.bash(S1, &one, "git rebase -q item-2-b");
     let rebased = head(&one);
     let mine: Vec<_> = b.commit_takes().into_iter().filter(|t| t.session.as_deref() == Some("s1")).collect();
     assert!(mine.iter().all(|t| t.commit.as_deref() != Some(theirs.as_str())), "{mine:?}");
     assert!(mine.iter().all(|t| t.path != "sib.md"), "the sibling's file is not mine: {mine:?}");
     assert!(mine.iter().any(|t| t.commit.as_deref() == Some(rebased.as_str())), "my pick: {mine:?}");
-    assert_eq!(b.fallbacks(), 0, "the move onto cer-2-b is explained");
+    assert_eq!(b.fallbacks(), 0, "the move onto item-2-b is explained");
     assert_eq!(conflicts(&b), 0);
 
-    let three = b.repo.branch("cer-3-c", "main");
+    let three = b.repo.branch("item-3-c", "main");
     sed(&three, 30, "third");
-    b.bash(S1, &three, "git commit -qam third && git merge -q --no-edit cer-2-b");
-    let merged: Vec<_> = b.commit_takes().into_iter().filter(|t| t.branch.as_deref() == Some("cer-3-c")).collect();
+    b.bash(S1, &three, "git commit -qam third && git merge -q --no-edit item-2-b");
+    let merged: Vec<_> = b.commit_takes().into_iter().filter(|t| t.branch.as_deref() == Some("item-3-c")).collect();
     assert!(merged.iter().all(|t| t.path != "sib.md"), "a merge reserves only paths both sides changed: {merged:?}");
 }
 
@@ -111,7 +111,7 @@ fn fetched_work_is_nobodys_here() {
 #[test]
 fn a_new_worktree_is_judged_from_its_first_entry() {
     let b = Bench::new("reflog-first-sight");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let five = b.dir.join("work/five");
     let cmd = format!(
         "git worktree add -q -b five-x {} main && cd {} && sed -i.bak 's/^line 3$/mine/' src/app.rs && rm \
@@ -126,12 +126,12 @@ fn a_new_worktree_is_judged_from_its_first_entry() {
         "the new worktree's commit: {takes:?}"
     );
 
-    let six = b.repo.branch("cer-6-y", "main");
+    let six = b.repo.branch("item-6-y", "main");
     sed(&six, 20, "owner");
     assert!(b.sh(None, &six, "git commit -qam owner").status.success());
     sed(&six, 30, "agent");
     b.bash(S1, &six, "git commit -qam agent");
-    let six_takes: Vec<_> = b.commit_takes().into_iter().filter(|t| t.branch.as_deref() == Some("cer-6-y")).collect();
+    let six_takes: Vec<_> = b.commit_takes().into_iter().filter(|t| t.branch.as_deref() == Some("item-6-y")).collect();
     assert_eq!(six_takes.len(), 1, "only the command's commit: {six_takes:?}");
     assert_eq!(six_takes[0].commit.as_deref(), Some(head(&six).as_str()));
     assert!(!b.unjudged_kinds().contains(&"outside".to_string()), "before loom saw it: baseline");
@@ -142,7 +142,7 @@ fn a_new_worktree_is_judged_from_its_first_entry() {
 #[test]
 fn an_owner_commit_just_before_a_call_is_baseline() {
     let b = Bench::new("reflog-same-second");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     b.bash(S1, &one, "true");
     sed(&one, 3, "owner");
     assert!(b.sh(None, &one, "git commit -qam owner").status.success());
@@ -163,7 +163,7 @@ fn a_commit_is_judged_on_what_git_recorded() {
     std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::write(one.join("notes.md"), "notes\n").unwrap();
     let text = context(&b.bash(S1, &one, "git add notes.md && git commit -qm notes"));
-    assert!(text.contains("cer-2-b"), "the line the repo hook staged: {text}");
+    assert!(text.contains("item-2-b"), "the line the repo hook staged: {text}");
     assert!(b.commit_takes().iter().any(|t| t.path == "notes.md"), "the clean path is reserved");
 }
 
@@ -178,7 +178,7 @@ fn plumbing_and_no_verify_commits_are_judged() {
         &one,
         "git add -A && git update-ref HEAD $(git commit-tree -p HEAD -m ct $(git write-tree))",
     ));
-    assert!(text.contains("cer-2-b"), "{text}");
+    assert!(text.contains("item-2-b"), "{text}");
     assert_eq!(b.fallbacks(), 1);
     let hook = b.repo.root.join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
@@ -186,7 +186,7 @@ fn plumbing_and_no_verify_commits_are_judged() {
     git(&one, &["reset", "-q", "--hard", "main"]);
     sed(&one, 3, "no-verify");
     let text = context(&b.bash(S1, &one, "git commit -q --no-verify -am nv"));
-    assert!(text.contains("cer-2-b"), "{text}");
+    assert!(text.contains("item-2-b"), "{text}");
 }
 
 /// s1's subagent edits line `n` through its Write hooks.
@@ -207,7 +207,7 @@ fn agent_write(b: &Bench, who: Who, dir: &Path, content: &str) {
 #[test]
 fn a_subagents_formatted_commit_is_the_sessions() {
     let b = Bench::new("reflog-subagent");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     b.subagent_start(A1);
     let edited = super::repo::numbered(|n| match n {
         3 => Some("agent".into()),
@@ -227,12 +227,12 @@ fn a_subagents_formatted_commit_is_the_sessions() {
     assert!(!text.contains("conflict"), "never its own rival: {text}");
     let takes = b.commit_takes();
     assert!(takes.iter().any(|t| t.path == FILE && t.session.as_deref() == Some("s1") && t.run.is_none()), "{takes:?}");
-    let two = b.repo.branch("cer-2-b", "main");
+    let two = b.repo.branch("item-2-b", "main");
     let two_thirty = super::repo::with_line(&two, 30, "theirs thirty");
     let input = json!({"session_id": "s2", "cwd": two, "hook_event_name": "PreToolUse", "tool_name": "Write",
         "tool_use_id": id(), "tool_input": {"file_path": two.join(FILE), "content": two_thirty}});
     let out = b.hook("hooks.json", "PreToolUse", Some("Write"), &input);
-    assert!(super::hooks::denied(&out).is_some_and(|r| r.contains("cer-1-a")), "the unstaged line 30 stays: {out}");
+    assert!(super::hooks::denied(&out).is_some_and(|r| r.contains("item-1-a")), "the unstaged line 30 stays: {out}");
 }
 
 /// T21 (P2, V17): a merge whose resolution conflicts with a rival is reported; a file only upstream changed is
@@ -240,8 +240,8 @@ fn a_subagents_formatted_commit_is_the_sessions() {
 #[test]
 fn a_merge_reserves_only_what_both_sides_changed() {
     let b = Bench::new("reflog-merge");
-    let one = b.repo.branch("cer-1-a", "main");
-    let two = b.repo.branch("cer-2-b", "main");
+    let one = b.repo.branch("item-1-a", "main");
+    let two = b.repo.branch("item-2-b", "main");
     assert_eq!(b.write_at(super::hooks::NOW, "s2", &two, "theirs", &id()), None);
     git(&b.repo.root, &["checkout", "-q", "-b", "up"]);
     std::fs::write(b.repo.root.join(FILE), super::repo::with_line(&b.repo.root, 20, "up")).unwrap();
@@ -259,7 +259,7 @@ fn a_merge_reserves_only_what_both_sides_changed() {
     });
     std::fs::write(one.join(FILE), resolved).unwrap();
     let text = context(&b.bash(S1, &one, "git add -A && git commit -q --no-edit"));
-    assert!(text.contains("cer-2-b"), "the resolution changed line 3: {text}");
+    assert!(text.contains("item-2-b"), "the resolution changed line 3: {text}");
     assert!(b.commit_takes().iter().all(|t| t.path != "up.md"), "{:?}", b.commit_takes());
 }
 
@@ -274,9 +274,9 @@ fn a_conflict_reserves_the_clean_paths_and_reaches_the_rival() {
     let paths: Vec<String> = b.commit_takes().into_iter().map(|t| t.path).collect();
     assert_eq!(paths, vec!["notes.md".to_string()]);
     assert_eq!(conflicts(&b), 1);
-    let two = b.dir.join("work/clone-cer-2-b");
+    let two = b.dir.join("work/clone-item-2-b");
     let heard = context(&b.bash(S2, &two, "true"));
-    assert!(heard.contains("cer-1-a"), "s2's next call hears of it: {heard}");
+    assert!(heard.contains("item-1-a"), "s2's next call hears of it: {heard}");
 }
 
 /// T23 (Q6): each printed recovery, run as printed, undoes exactly the judged commit.
@@ -324,9 +324,9 @@ fn detached_background_and_codex_commits_are_judged() {
     let (b, one) = rivalled("reflog-detached");
     sed(&one, 3, "detached");
     let text = context(&b.bash(S1, &one, "git checkout -q --detach && git commit -qam detached"));
-    assert!(text.contains("cer-2-b"), "{text}");
+    assert!(text.contains("item-2-b"), "{text}");
 
-    let bg = b.repo.branch("cer-7-bg", "main");
+    let bg = b.repo.branch("item-7-bg", "main");
     let job = b.start(S1, &bg, "./check.sh; git commit -qam bg");
     b.post_with(S1, &bg, "./check.sh; git commit -qam bg", &job, true, json!({"backgroundTaskId": "bg-1"}));
     std::fs::write(bg.join("bg.md"), "bg\n").unwrap();
@@ -334,7 +334,7 @@ fn detached_background_and_codex_commits_are_judged() {
     b.stop("s1");
     assert!(b.commit_takes().iter().any(|t| t.path == "bg.md" && t.session.as_deref() == Some("s1")));
 
-    let cx = b.repo.branch("cer-8-cx", "main");
+    let cx = b.repo.branch("item-8-cx", "main");
     sed(&cx, 3, "codex");
     let cmd = "git commit -qam codex";
     let input = json!({"session_id": "s1", "cwd": cx, "hook_event_name": "PreToolUse", "tool_name": "Bash",
@@ -345,7 +345,7 @@ fn detached_background_and_codex_commits_are_judged() {
     post["hook_event_name"] = json!("PostToolUse");
     post["tool_response"] = json!("");
     let out = b.hook("codex-hooks.json", "PostToolUse", None, &post);
-    assert!(context(&out).contains("cer-2-b") || out.to_string().contains("cer-2-b"), "{out}");
+    assert!(context(&out).contains("item-2-b") || out.to_string().contains("item-2-b"), "{out}");
 }
 
 /// Writes a git wrapper that exits 129 when asked for `merge-tree --merge-base` (git before 2.40) and passes
@@ -399,10 +399,10 @@ fn a_commit_judged_by_another_calls_check_is_the_sessions() {
     let before_tip = git(&one, &["rev-parse", "HEAD~1"]);
     let bid = b.start(A1, &one, "ls");
     let b_out = b.post(A1, &one, "ls", &bid, true);
-    assert!(!context(&b_out).contains("cer-2-b"), "B did not write it: {b_out}");
+    assert!(!context(&b_out).contains("item-2-b"), "B did not write it: {b_out}");
     let a_out = b.post(S1, &one, a_cmd, &a, true);
     let text = context(&a_out);
-    assert!(text.contains("cer-2-b"), "A hears of its conflict: {a_out}");
+    assert!(text.contains("item-2-b"), "A hears of its conflict: {a_out}");
     assert_eq!(quoted(&text, "git reset --soft").as_deref(), Some(format!("git reset --soft {before_tip}").as_str()));
     let takes = b.commit_takes();
     assert!(takes.iter().any(|t| t.path == "notes.md" && t.session.as_deref() == Some("s1") && t.run.is_none()));
@@ -436,7 +436,7 @@ fn parallel_checks_judge_each_entry_once() {
 #[test]
 fn an_interrupted_calls_commit_is_held_and_its_watch_closed_at_stop() {
     let b = Bench::new("reflog-interrupted");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     b.start(S1, &one, "git commit -qam x && ./check.sh");
     sed(&one, 3, "mine");
     assert!(b.sh(Some("s1"), &one, "git commit -qam x").status.success());
@@ -478,7 +478,7 @@ fn a_commit_slow_in_its_hook_is_its_callers() {
     std::fs::write(&fifo, "go\n").unwrap();
     assert!(child.wait_with_output().unwrap().status.success());
     let text = context(&b.post(S1, &one, cmd, &a, true));
-    assert!(text.contains("cer-2-b"), "{text}");
+    assert!(text.contains("item-2-b"), "{text}");
     assert!(!b.unjudged_kinds().contains(&"outside".to_string()));
 }
 
@@ -490,7 +490,7 @@ fn a_reflog_rewritten_inside_the_command_is_read_through() {
     let other = b.start(S1, &one, "./check.sh");
     sed(&one, 3, "mine");
     let text = context(&b.bash(S1, &one, "git commit -qam mine && git reflog expire --all"));
-    assert!(text.contains("cer-2-b"), "{text}");
+    assert!(text.contains("item-2-b"), "{text}");
     b.post(S1, &one, "./check.sh", &other, true);
     assert_eq!(conflicts(&b), 1, "judged once");
 }
@@ -500,7 +500,7 @@ fn a_reflog_rewritten_inside_the_command_is_read_through() {
 #[test]
 fn a_background_jobs_commits_are_held_until_it_ends() {
     let b = Bench::new("reflog-job");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let cmd = "./long-job.sh";
     let job = b.start(S1, &one, cmd);
     b.post_with(S1, &one, cmd, &job, true, json!({"backgroundTaskId": "job-9"}));
@@ -522,7 +522,7 @@ fn a_background_jobs_commits_are_held_until_it_ends() {
 #[test]
 fn of_two_sessions_in_one_worktree_the_git_writer_holds() {
     let b = Bench::new("reflog-shared-worktree");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let ls = b.start(S2, &one, "ls");
     let cmd = "git commit -qam s1";
     let c = b.start(S1, &one, cmd);
@@ -541,7 +541,7 @@ fn of_two_sessions_in_one_worktree_the_git_writer_holds() {
 #[test]
 fn commits_under_move_messages_are_held() {
     let b = Bench::new("reflog-disguised");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     sed(&one, 3, "a");
     b.bash(S1, &one, "GIT_REFLOG_ACTION=checkout git commit -qam a");
     sed(&one, 4, "b");
@@ -559,19 +559,19 @@ fn commits_under_move_messages_are_held() {
 #[test]
 fn fast_forwards_reserve_nothing() {
     let b = Bench::new("reflog-fast-forward");
-    let (one, two) = (b.repo.branch("cer-1-a", "main"), b.repo.branch("cer-2-b", "main"));
+    let (one, two) = (b.repo.branch("item-1-a", "main"), b.repo.branch("item-2-b", "main"));
     sed(&two, 3, "theirs");
     b.bash(S2, &two, "git commit -qam t1");
     sed(&two, 4, "theirs");
     b.bash(S2, &two, "git commit -qam t2");
     let before = b.commit_takes().len();
-    b.bash(S1, &one, "GIT_REFLOG_ACTION=commit git merge -q --ff-only cer-2-b~1");
-    b.bash(S1, &one, "git cherry-pick --ff cer-2-b");
+    b.bash(S1, &one, "GIT_REFLOG_ACTION=commit git merge -q --ff-only item-2-b~1");
+    b.bash(S1, &one, "git cherry-pick --ff item-2-b");
     let fork = super::repo::Repo::cloned(&b.repo, &b.dir.join("work/fork"));
     git(&fork.root, &["merge", "-q", "--ff-only", "origin/main"]);
     sed(&fork.root, 20, "fork");
     super::repo::commit(&fork.root, "fork");
-    let three = b.repo.branch("cer-3-c", "main");
+    let three = b.repo.branch("item-3-c", "main");
     b.bash(S1, &three, &format!("git pull -q --ff-only file://{} main", fork.root.display()));
     assert_eq!(b.commit_takes().len(), before, "{:?}", b.commit_takes());
     assert_eq!(b.fallbacks(), 0);
@@ -582,8 +582,8 @@ fn fast_forwards_reserve_nothing() {
 #[test]
 fn zero_values_are_moves() {
     let b = Bench::new("reflog-zero");
-    let one = b.repo.branch("cer-1-a", "main");
-    b.bash(S1, &one, "git branch -m cer-1-a renamed-a");
+    let one = b.repo.branch("item-1-a", "main");
+    b.bash(S1, &one, "git branch -m item-1-a renamed-a");
     std::fs::write(one.join("orphan.md"), "orphan\n").unwrap();
     b.bash(S1, &one, "git checkout -q --orphan orphan-a && git add -A && git commit -qm orphan");
     let nine = b.dir.join("work/nine");
@@ -599,7 +599,7 @@ fn the_branch_and_its_prior_value_are_exact() {
     let (b, one) = rivalled("reflog-branch-pre");
     sed(&one, 30, "mine");
     b.bash(S1, &one, "git commit -qam mine && git checkout -q -b feat-next");
-    assert_eq!(b.commit_takes()[0].branch.as_deref(), Some("cer-1-a"));
+    assert_eq!(b.commit_takes()[0].branch.as_deref(), Some("item-1-a"));
     git(&one, &["branch", "loom-keep/x", "HEAD"]);
     b.bash(S1, &one, "true");
     assert_eq!(b.commit_takes().len(), 1, "a keep branch at the tip changes nothing");
@@ -628,7 +628,7 @@ fn the_branch_and_its_prior_value_are_exact() {
 #[test]
 fn a_siblings_check_never_makes_my_commit_known() {
     let b = Bench::new("reflog-p1");
-    let (one, two) = (b.repo.branch("cer-1-a", "main"), b.repo.branch("cer-2-b", "main"));
+    let (one, two) = (b.repo.branch("item-1-a", "main"), b.repo.branch("item-2-b", "main"));
     b.bash(S1, &one, "true");
     let cmd = "git commit -qam mine && ./check.sh";
     let a = b.start(S1, &one, cmd);
@@ -636,7 +636,7 @@ fn a_siblings_check_never_makes_my_commit_known() {
     assert!(b.sh(Some("s1"), &one, "git commit -qam mine").status.success());
     sed(&two, 30, "theirs");
     b.bash(S2, &two, "git commit -qam theirs && git push --dry-run -q . HEAD 2>/dev/null; true");
-    b.bash(S2, &two, "git rebase -q cer-1-a");
+    b.bash(S2, &two, "git rebase -q item-1-a");
     b.post(S1, &one, cmd, &a, true);
     let mine = head(&one);
     let takes = b.commit_takes();
@@ -653,24 +653,24 @@ fn a_siblings_check_never_makes_my_commit_known() {
 fn a_worktree_without_a_reflog_is_judged_from_tips() {
     let b = Bench::new("reflog-off");
     git(&b.repo.root, &["config", "core.logAllRefUpdates", "false"]);
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     // The precondition, made explicit: this worktree keeps no HEAD log.
     let log = one.join(git(&one, &["rev-parse", "--git-path", "logs/HEAD"]));
     let _ = std::fs::remove_file(&log);
     assert!(!log.exists(), "{}", log.display());
-    let two = b.repo.branch("cer-2-b", "main");
+    let two = b.repo.branch("item-2-b", "main");
     assert_eq!(b.write_at(super::hooks::NOW, "s2", &two, "theirs", &id()), None);
     let bare = b.dir.join("work/pub.git");
     git(&b.repo.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
     git(&b.repo.root, &["remote", "set-url", "--push", "origin", bare.to_str().unwrap()]);
     sed(&one, 3, "mine");
-    let text = context(&b.bash(S1, &one, "git commit -qam mine && git push -q origin HEAD:cer-1-a"));
-    assert!(text.contains("cer-2-b"), "{text}");
+    let text = context(&b.bash(S1, &one, "git commit -qam mine && git push -q origin HEAD:item-1-a"));
+    assert!(text.contains("item-2-b"), "{text}");
     git(&b.repo.root, &["branch", "spare2", "main"]);
     // A file no rival holds (the branch's src/app.rs still carries the conflicting line, reported again).
     std::fs::write(one.join("more.md"), "more\n").unwrap();
     b.bash(S1, &one, "git add -A && git commit -qm more && git checkout -q spare2");
-    assert!(b.commit_takes().iter().any(|t| t.path == "more.md" && t.branch.as_deref() == Some("cer-1-a")));
+    assert!(b.commit_takes().iter().any(|t| t.path == "more.md" && t.branch.as_deref() == Some("item-1-a")));
     assert_eq!(b.events("claim.unjudged").iter().filter(|e| e["why"] == "no_reflog").count(), 1);
 }
 
@@ -706,7 +706,7 @@ fn a_reftable_worktree_is_read_through_its_own_stack() {
 #[test]
 fn an_owner_commit_is_reported_late() {
     let b = Bench::new("reflog-late");
-    let _two = b.rival_on_line3("cer-2-b");
+    let _two = b.rival_on_line3("item-2-b");
     b.bash(S1, &b.repo.root, "true");
     sed(&b.repo.root, 3, "owner");
     assert!(b.sh(None, &b.repo.root, "git commit -qam owner").status.success());
@@ -725,7 +725,7 @@ fn an_owner_commit_is_reported_late() {
 #[test]
 fn the_sweep_explains_tips_before_it_reports() {
     let (b, one) = rivalled("reflog-sweep");
-    let three = b.repo.branch("cer-3-c", "main");
+    let three = b.repo.branch("item-3-c", "main");
     sed(&three, 30, "sib");
     b.bash(S1, &three, "git commit -qam sib");
     b.at(2);
@@ -743,8 +743,8 @@ fn the_sweep_explains_tips_before_it_reports() {
     b.bash(S1, &one, "git commit -qam mine");
     let reported = conflicts(&b);
     let tip = head(&one);
-    git(&b.repo.root, &["update-ref", "refs/heads/cer-1-a", &format!("{tip}~1")]);
-    git(&b.repo.root, &["update-ref", "refs/heads/cer-1-a", &tip]);
+    git(&b.repo.root, &["update-ref", "refs/heads/item-1-a", &format!("{tip}~1")]);
+    git(&b.repo.root, &["update-ref", "refs/heads/item-1-a", &tip]);
     b.at(20);
     b.stop("s1");
     b.at(40);
@@ -756,7 +756,7 @@ fn the_sweep_explains_tips_before_it_reports() {
 #[test]
 fn a_call_that_moved_nothing_runs_no_git() {
     let b = Bench::new("reflog-cost");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     b.bash(S1, &one, "true");
     let wrap = b.dir.join("gitcount");
     std::fs::create_dir_all(&wrap).unwrap();
@@ -806,7 +806,7 @@ fn no_git_hook_config_is_left() {
 #[test]
 fn a_long_rebase_takes_one_reservation_per_path() {
     let b = Bench::new("reflog-200");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     for n in 0..200 {
         std::fs::write(one.join(format!("f{}.md", n % 50)), format!("{n}\n")).unwrap();
         git(&one, &["add", "-A"]);

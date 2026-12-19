@@ -877,6 +877,9 @@ fn from_json<T: DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Result<T> {
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into()))
 }
 
+/// The `event_claim_subject` index's own term (schema.sql).
+const CLAIM_EVENTS: &str = "type GLOB 'claim.*'";
+
 /// The SQL and its values that read `q`'s events: what the reads run, and what a plan test explains.
 fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
     let mut f = Filter::default();
@@ -887,7 +890,13 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
         f.raw("seq < ?", [SqlValue::Integer(s)]);
     }
     let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-    // With a session, run, decision, subject or recipient named, its own index is the narrow one; SQLite (no
+    // A file's claim events by their subject: the partial index of claim events (schema v27) is used only by a read
+    // whose terms include its own, word for word.
+    let claim_subject = q.subject.is_some() && !kinds.is_empty() && kinds.iter().all(|k| k.starts_with("claim."));
+    if claim_subject {
+        f.raw(CLAIM_EVENTS, []);
+    }
+    // With a session, run, decision, claim subject or recipient named, its own index is the narrow one; SQLite (no
     // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
     // A session's events of some kinds use the (session, type, seq) index, so the type stays on it, a run named
     // too: walking the run's index would pass every other event of the run.
@@ -898,7 +907,7 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
         || q.decision_id.is_some()
         || q.inbox_for.is_some()
         || q.to_session.is_some()
-        || q.subject.is_some()
+        || claim_subject
         || !q.reply_to.is_empty();
     // An item's newest event of some kinds (its last fact, on every board card) is the max over the
     // (work_id, type, seq) index, read from the index alone; walking the item's events back read row after row.
@@ -3682,7 +3691,7 @@ mod tests {
             ..Default::default()
         };
         let read = plan_of("subject", &q).join(" | ");
-        assert!(read.contains("USING INDEX event_subject (subject=?)"), "{read}");
+        assert!(read.contains("USING INDEX event_claim_subject (subject=?)"), "{read}");
         assert!(!read.contains("TEMP B-TREE"), "in log order by the index, no sort: {read}");
     }
 
@@ -3940,10 +3949,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// v27 (plan r7 §9): a database stamped v25 (the owner's live one) or v26 (the project keys' build) opens as v27
-    /// with the claims' subject index, re-running SCHEMA on the version step.
+    /// v27 (plan r7 §9): a database stamped v25 or v26 (the project keys' build, now on desktop-app) opens as v27
+    /// with the claims' subject index, re-running SCHEMA on the version step. The v26 one is #18's schema exactly:
+    /// v27 adds only this index.
     #[test]
-    fn v25_and_v26_open_as_v27_with_the_subject_index() {
+    fn v25_and_v26_open_as_v27_with_the_claim_subject_index() {
         for from in [25, 26] {
             let dir = std::env::temp_dir().join(format!("loom-migrate-v27-{from}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -3951,7 +3961,7 @@ mod tests {
             let path = dir.join("loom.db");
             drop(SqliteStore::open(&path).unwrap());
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("DROP INDEX event_subject;").unwrap();
+            conn.execute_batch("DROP INDEX event_claim_subject;").unwrap();
             conn.pragma_update(None, "user_version", from).unwrap();
             drop(conn);
             let store = SqliteStore::open(&path).unwrap();
@@ -3959,7 +3969,7 @@ mod tests {
             let idx: i64 = store
                 .conn
                 .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'event_subject'",
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'event_claim_subject'",
                     [],
                     |r| r.get(0),
                 )

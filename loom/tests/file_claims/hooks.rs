@@ -183,7 +183,7 @@ pub(super) fn edit_input(sid: &str, dir: &Path, text: &str, call: &str) -> Value
 #[test]
 fn two_sessions_racing_through_their_hooks_never_both_pass() {
     let b = Bench::new("claims-hook-race");
-    let (one, two) = (b.repo.branch("cer-1-a", "main"), b.repo.branch("cer-2-b", "main"));
+    let (one, two) = (b.repo.branch("item-1-a", "main"), b.repo.branch("item-2-b", "main"));
     let first = b.spawn_hook("hooks.json", "PreToolUse", Some("Write"), &edit_input("s1", &one, "one", "toolu_a"));
     let second = b.spawn_hook("hooks.json", "PreToolUse", Some("Write"), &edit_input("s2", &two, "two", "toolu_b"));
     let outs: Vec<Value> = [first, second]
@@ -199,14 +199,14 @@ fn two_sessions_racing_through_their_hooks_never_both_pass() {
 #[test]
 fn a_codex_patch_is_judged_through_the_installed_plugin() {
     let b = Bench::new("claims-hook-codex");
-    let (one, two) = (b.repo.branch("cer-1-a", "main"), b.repo.branch("cer-2-b", "main"));
+    let (one, two) = (b.repo.branch("item-1-a", "main"), b.repo.branch("item-2-b", "main"));
     let theirs = b.hook("hooks.json", "PreToolUse", Some("Write"), &edit_input("s2", &two, "theirs", "toolu_t"));
     assert_eq!(denied(&theirs), None, "{theirs}");
     let patch = "*** Begin Patch\n*** Update File: src/app.rs\n@@\n line 2\n-line 3\n+mine\n*** End Patch";
     let input = json!({"session_id": "s1", "cwd": one, "hook_event_name": "PreToolUse", "tool_name": "apply_patch",
         "tool_use_id": "call_1", "turn_id": "t1", "tool_input": {"command": patch}});
     let out = b.hook("codex-hooks.json", "PreToolUse", Some("apply_patch"), &input);
-    assert!(denied(&out).is_some_and(|r| r.contains("cer-2-b")), "{out}");
+    assert!(denied(&out).is_some_and(|r| r.contains("item-2-b")), "{out}");
     let elsewhere = patch.replace("line 2\n-line 3\n+mine", "line 29\n-line 30\n+mine");
     let input = json!({"session_id": "s1", "cwd": one, "hook_event_name": "PreToolUse", "tool_name": "apply_patch",
         "tool_use_id": "call_2", "turn_id": "t1", "tool_input": {"command": elsewhere}});
@@ -220,7 +220,7 @@ fn a_codex_patch_is_judged_through_the_installed_plugin() {
 #[test]
 fn a_held_writer_refuses_the_edit_as_busy_in_time() {
     let b = Bench::new("claims-hook-held-writer");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     use loom::store::Store;
     let mut db = loom::store::SqliteStore::open(&b.dir.join("data/loom.db")).unwrap();
     let (out, took) = db
@@ -250,7 +250,7 @@ fn concurrent_edits_of_other_files_are_each_reserved_or_refused() {
         );
         sids.push(sid);
     }
-    let dirs: Vec<PathBuf> = (3..=6).map(|n| b.repo.branch(&format!("cer-{n}-x"), "main")).collect();
+    let dirs: Vec<PathBuf> = (3..=6).map(|n| b.repo.branch(&format!("item-{n}-x"), "main")).collect();
     let children: Vec<_> = sids
         .iter()
         .zip(&dirs)
@@ -280,14 +280,14 @@ fn concurrent_edits_of_other_files_are_each_reserved_or_refused() {
 #[test]
 fn a_branch_stacked_on_a_reserved_commit_edits_freely() {
     let b = Bench::new("claims-hook-stacked");
-    let (one, two) = (b.repo.branch("cer-1-a", "main"), b.repo.branch("cer-2-b", "main"));
+    let (one, two) = (b.repo.branch("item-1-a", "main"), b.repo.branch("item-2-b", "main"));
     std::fs::write(two.join(FILE), with_line(&two, 3, "theirs")).unwrap();
     b.bash(super::bench::S2, &two, "git commit -qam theirs");
     assert!(
         b.commit_takes().iter().any(|t| t.path == FILE && t.session.as_deref() == Some("s2")),
         "s2's commit is reserved"
     );
-    git(&one, &["rebase", "-q", "cer-2-b"]);
+    git(&one, &["rebase", "-q", "item-2-b"]);
     assert_eq!(b.write_at(NOW, "s1", &one, "mine on theirs", "toolu_stacked"), None);
 }
 
@@ -300,7 +300,7 @@ fn a_codex_patch_is_placed_after_its_anchor_as_codex_places_it() {
         + &(5..=40).map(|n| format!("line {n}\n")).collect::<String>();
     std::fs::write(b.repo.root.join(FILE), &base).unwrap();
     git(&b.repo.root, &["commit", "-q", "-am", "anchors"]);
-    let (one, two) = (b.repo.branch("cer-1-a", "main"), b.repo.branch("cer-2-b", "main"));
+    let (one, two) = (b.repo.branch("item-1-a", "main"), b.repo.branch("item-2-b", "main"));
     let theirs = base.replacen("fn second\n    same", "fn second\n    theirs", 1);
     let input = json!({"session_id": "s2", "cwd": two, "hook_event_name": "PreToolUse", "tool_name": "Write",
         "tool_use_id": "toolu_t", "tool_input": {"file_path": two.join(FILE), "content": theirs}});
@@ -309,7 +309,7 @@ fn a_codex_patch_is_placed_after_its_anchor_as_codex_places_it() {
     let input = json!({"session_id": "s1", "cwd": one, "hook_event_name": "PreToolUse", "tool_name": "apply_patch",
         "tool_use_id": "call_a", "turn_id": "t1", "tool_input": {"command": patch}});
     let out = b.hook("codex-hooks.json", "PreToolUse", Some("apply_patch"), &input);
-    assert!(denied(&out).is_some_and(|r| r.contains("cer-2-b")), "{out}");
+    assert!(denied(&out).is_some_and(|r| r.contains("item-2-b")), "{out}");
 }
 
 /// One repo is one identity whichever clone or spelling of its remote: a second clone whose origin spells the repo
@@ -317,17 +317,17 @@ fn a_codex_patch_is_placed_after_its_anchor_as_codex_places_it() {
 #[test]
 fn a_repo_is_one_identity_across_clones_and_never_two_owners() {
     let b = Bench::new("claims-hook-identity");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let cased = super::repo::Repo::cloned(&b.repo, &b.dir.join("work/cased"));
     git(&cased.root, &["remote", "set-url", "origin", "https://github.com/Acme/Acme-App.git"]);
-    let two = cased.branch("cer-2-b", "main");
+    let two = cased.branch("item-2-b", "main");
     let other = super::repo::Repo::cloned(&b.repo, &b.dir.join("work/other"));
     git(&other.root, &["remote", "set-url", "origin", "https://github.com/someone-else/acme-app.git"]);
-    let three = other.branch("cer-3-c", "main");
+    let three = other.branch("item-3-c", "main");
     b.hook("hooks.json", "SessionStart", None, &json!({"session_id": "s3", "cwd": three, "source": "startup"}));
     assert_eq!(b.write_at(NOW, "s2", &two, "theirs", "toolu_two"), None);
     let mine = b.write_at(NOW, "s1", &one, "mine", "toolu_one");
-    assert!(mine.as_deref().is_some_and(|r| r.contains("cer-2-b")), "the same repo, another spelling: {mine:?}");
+    assert!(mine.as_deref().is_some_and(|r| r.contains("item-2-b")), "the same repo, another spelling: {mine:?}");
     assert_eq!(b.write_at(NOW, "s3", &three, "another repo", "toolu_three"), None, "another owner's repo");
 }
 
@@ -336,7 +336,7 @@ fn a_repo_is_one_identity_across_clones_and_never_two_owners() {
 #[test]
 fn an_uncontended_edit_runs_few_git_processes() {
     let b = Bench::new("claims-hook-git-count");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let wrap = b.dir.join("gitwrap");
     std::fs::create_dir_all(&wrap).unwrap();
     let real = String::from_utf8(Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();

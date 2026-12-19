@@ -65,14 +65,14 @@ fn pushes_and_api_writes_to_a_protected_base_are_denied() {
     seed(
         &b,
         &[
-            pr(3, "cer-3-x", "desktop-app", PrState::Merged),
+            pr(3, "item-3-x", "desktop-app", PrState::Merged),
             pr(4, "integ", "main", PrState::Open),
-            pr(5, "cer-5-y", "integ", PrState::Merged),
+            pr(5, "item-5-y", "integ", PrState::Merged),
             pr(6, "stack-base", "main", PrState::Open),
             pr(7, "stack-top", "stack-base", PrState::Open),
         ],
     );
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let feat = b.repo.branch("feat", "main");
     git(&feat, &["config", "branch.feat.remote", "origin"]);
     git(&feat, &["config", "branch.feat.merge", "refs/heads/desktop-app"]);
@@ -87,14 +87,11 @@ fn pushes_and_api_writes_to_a_protected_base_are_denied() {
         (one.as_path(), "git push --mirror origin"),
         (one.as_path(), "git push origin HEAD:integ"),
         (feat.as_path(), "git -c push.default=upstream push origin feat"),
-        (one.as_path(), "git -c remote.origin.push=refs/heads/cer-1-a:refs/heads/main push origin cer-1-a"),
+        (one.as_path(), "git -c remote.origin.push=refs/heads/item-1-a:refs/heads/main push origin item-1-a"),
         (one.as_path(), "gh api -X PATCH repos/acme/acme-app/git/refs/heads/desktop-app -f sha=abc"),
         (one.as_path(), "gh api repos/acme/acme-app/contents/x.md -f branch=desktop-app -f message=m -f content=eA=="),
         (one.as_path(), "gh repo sync acme/acme-app --branch desktop-app"),
-        (
-            one.as_path(),
-            "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'",
-        ),
+        (one.as_path(), "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'"),
         (one.as_path(), "curl -X PATCH https://api.github.com/repos/acme/acme-app/git/refs/heads/main -d '{}'"),
     ];
     for (dir, cmd) in denied_forms {
@@ -102,10 +99,10 @@ fn pushes_and_api_writes_to_a_protected_base_are_denied() {
     }
     let allowed = [
         (one.as_path(), "git push"),
-        (one.as_path(), "git push -u origin cer-1-a"),
+        (one.as_path(), "git push -u origin item-1-a"),
         (one.as_path(), "git push origin HEAD:stack-base"),
         (one.as_path(), "gh repo sync"),
-        (one.as_path(), "git push origin cer-1-a:cer-1-a"),
+        (one.as_path(), "git push origin item-1-a:item-1-a"),
         // K13: tags alone move no branch, even from a checkout of a protected one.
         (b.repo.root.as_path(), "git push --tags origin"),
         (one.as_path(), "git push origin 'refs/tags/*'"),

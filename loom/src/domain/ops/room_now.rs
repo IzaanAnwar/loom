@@ -1,4 +1,4 @@
-//! `room.now` (CER-901): every outcome in flight and the lanes working on it, worked out from facts alone (live
+//! `room.now`: every outcome in flight and the lanes working on it, worked out from facts alone (live
 //! runs and their items, armed waits, open asks, blocks, CI on the item's PRs, file reservations), never from what an
 //! agent wrote about itself. It is what an agent's status message used to say (M2), read off the log instead. A wait
 //! shows by kind and id, never an ask's words, and a message only when the viewer may read it; each lane shows only

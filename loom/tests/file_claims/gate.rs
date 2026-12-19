@@ -87,16 +87,16 @@ fn commit_line(b: &Bench, who: super::bench::Who, dir: &Path, n: usize, text: &s
 #[test]
 fn the_gate_skips_the_prs_own_branch_and_names_a_missing_head() {
     let b = Bench::new("gate-own");
-    let two = b.repo.branch("cer-2-b", "main");
+    let two = b.repo.branch("item-2-b", "main");
     let head = commit_line(&b, S2, &two, 3, "theirs");
-    seed(&b, &[pr(9, "cer-2-b", &head, PrState::Open)]);
+    seed(&b, &[pr(9, "item-2-b", &head, PrState::Open)]);
     let (_, claims) = gate(&b, 9, &head);
     assert!(claims.is_null(), "its own takes: {claims}");
 
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     commit_line(&b, S1, &one, 30, "mine");
     let missing = "1111111111111111111111111111111111111111";
-    seed(&b, &[pr(10, "cer-9-gone", missing, PrState::Open)]);
+    seed(&b, &[pr(10, "item-9-gone", missing, PrState::Open)]);
     let (code, claims) = gate(&b, 10, missing);
     assert_eq!(code, 5);
     assert_eq!(claims["reason"], "unreadable", "{claims}");
@@ -108,17 +108,17 @@ fn the_gate_skips_the_prs_own_branch_and_names_a_missing_head() {
 #[test]
 fn the_gate_refuses_a_conflict_until_the_rival_lands() {
     let b = Bench::new("gate-conflict");
-    let two = b.repo.branch("cer-2-b", "main");
+    let two = b.repo.branch("item-2-b", "main");
     let theirs = commit_line(&b, S2, &two, 3, "theirs");
-    seed(&b, &[pr(9, "cer-2-b", &theirs, PrState::Open)]);
-    let one = b.repo.branch("cer-1-a", "main");
+    seed(&b, &[pr(9, "item-2-b", &theirs, PrState::Open)]);
+    let one = b.repo.branch("item-1-a", "main");
     let mine = commit_line(&b, S1, &one, 3, "mine");
-    seed(&b, &[pr(10, "cer-1-a", &mine, PrState::Open)]);
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
     let (code, claims) = gate(&b, 10, &mine);
     assert_eq!((code, claims["reason"].as_str()), (5, Some("conflict")), "{claims}");
-    assert!(claims["text"].as_str().unwrap_or_default().contains("cer-2-b"), "{claims}");
+    assert!(claims["text"].as_str().unwrap_or_default().contains("item-2-b"), "{claims}");
     assert!(!b.events("claim.conflict").is_empty());
-    seed(&b, &[pr(9, "cer-2-b", &theirs, PrState::Merged)]);
+    seed(&b, &[pr(9, "item-2-b", &theirs, PrState::Merged)]);
     let (_, claims) = gate(&b, 10, &mine);
     assert!(claims.is_null(), "the rival landed: {claims}");
 }
@@ -128,16 +128,16 @@ fn the_gate_refuses_a_conflict_until_the_rival_lands() {
 #[test]
 fn the_gate_names_the_fetch_for_a_base_the_clone_lacks() {
     let b = Bench::new("gate-no-base");
-    let two = b.repo.branch("cer-2-b", "main");
+    let two = b.repo.branch("item-2-b", "main");
     let theirs = commit_line(&b, S2, &two, 3, "theirs");
-    seed(&b, &[pr(9, "cer-2-b", &theirs, PrState::Open)]);
-    let one = b.repo.branch("cer-1-a", "main");
+    seed(&b, &[pr(9, "item-2-b", &theirs, PrState::Open)]);
+    let one = b.repo.branch("item-1-a", "main");
     let mine = commit_line(&b, S1, &one, 30, "mine");
-    seed(&b, &[pr(10, "cer-1-a", &mine, PrState::Open)]);
-    let (code, claims) = gate_on(&b, 10, &mine, "cer-9-gone");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    let (code, claims) = gate_on(&b, 10, &mine, "item-9-gone");
     assert_eq!((code, claims["reason"].as_str()), (5, Some("unreadable")), "{claims}");
     let text = claims["text"].as_str().unwrap_or_default();
-    assert!(text.contains("git fetch origin cer-9-gone"), "{text}");
+    assert!(text.contains("git fetch origin item-9-gone"), "{text}");
     let (_, claims) = gate_on(&b, 10, &mine, "main");
     assert!(claims.is_null(), "with its base, its own change is clean: {claims}");
 }
@@ -147,14 +147,14 @@ fn the_gate_names_the_fetch_for_a_base_the_clone_lacks() {
 #[test]
 fn a_stacked_pair_never_refuses_each_others_edits() {
     let b = Bench::new("stack-edit");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let a1 = commit_line(&b, S1, &one, 3, "a1");
-    let two = b.repo.branch("cer-2-b", "cer-1-a");
+    let two = b.repo.branch("item-2-b", "item-1-a");
     let now = super::hooks::NOW;
     assert_eq!(b.write_at(now, "s2", &two, "b1", &super::bench::id()), None);
     assert!(b.write_at(now, "s1", &one, "a2", &super::bench::id()).is_some(), "not stacked yet: refused");
-    let top = Pr { base: Some("cer-3-c".into()), ..pr(21, "cer-2-b", &a1, PrState::Open) };
-    let middle = Pr { base: Some("cer-1-a".into()), ..pr(22, "cer-3-c", &a1, PrState::Open) };
-    seed(&b, &[pr(20, "cer-1-a", &a1, PrState::Open), top, middle]);
+    let top = Pr { base: Some("item-3-c".into()), ..pr(21, "item-2-b", &a1, PrState::Open) };
+    let middle = Pr { base: Some("item-1-a".into()), ..pr(22, "item-3-c", &a1, PrState::Open) };
+    seed(&b, &[pr(20, "item-1-a", &a1, PrState::Open), top, middle]);
     assert_eq!(b.write_at(now, "s1", &one, "a2", &super::bench::id()), None, "stacked two deep: settled");
 }

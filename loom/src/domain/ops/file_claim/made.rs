@@ -391,7 +391,6 @@ struct Seen {
     latest_refs: Option<BTreeMap<String, String>>,
     /// The repo, when the config file names it on this GitHub; else git reads it when a chain is judged (K2).
     repo: Option<String>,
-    work_prefix: String,
     /// The git dir's identity now, and the watches of an earlier git dir at its path (K1): closed with the window.
     dir: Option<u64>,
     orphans: Vec<String>,
@@ -454,8 +453,7 @@ fn read_seen(r: &dyn Reader, ctx: &Ctx, files: &Files) -> Result<Seen> {
     let repo = origin_of(&files.common)
         .and_then(|url| super::slug_of_url(&url, &host_of(ctx)))
         .map(|slug| super::repo_of_slug(ctx, &slug));
-    let work_prefix = ctx.cfg.work.prefix.clone();
-    Ok(Seen { cursor_raw, cursor, watches, known, latest, latest_refs, repo, work_prefix, dir, orphans })
+    Ok(Seen { cursor_raw, cursor, watches, known, latest, latest_refs, repo, dir, orphans })
 }
 
 fn host_of(ctx: &Ctx) -> String {
@@ -1234,7 +1232,11 @@ fn finish_window(
             })
             .collect();
         if !judged.conflicts.is_empty() {
-            judged.text = Some(report_text(files, head, &chain, &judged, &seen.work_prefix, b));
+            let mine = match chain.branch.as_deref() {
+                Some(br) => l.read(|r, ctx| Ok(super::work_of(r, ctx, br)))?,
+                None => None,
+            };
+            judged.text = Some(report_text(files, head, &chain, &judged, mine, b));
         }
         // P7: a committed path supersedes the worktree's edit reservations only when the file is what was committed.
         if chain.branch.is_some() && chain.branch == head.branch {
@@ -1268,7 +1270,7 @@ fn finish_window(
 
 /// What the member that made a conflicting chain reads: which path conflicts with whom, how to keep the work and
 /// undo it exactly, and how to settle it.
-fn report_text(files: &Files, head: &Head, chain: &Chain, j: &Judged, prefix: &str, b: &Budget) -> String {
+fn report_text(files: &Files, head: &Head, chain: &Chain, j: &Judged, mine: Option<String>, b: &Budget) -> String {
     let q = crate::domain::ops::home::shell_quote;
     let short = &chain.tip[..chain.tip.len().min(10)];
     let on = chain.branch.as_deref().map_or("a detached HEAD".to_string(), |b| format!("branch {b}"));
@@ -1312,7 +1314,6 @@ fn report_text(files: &Files, head: &Head, chain: &Chain, j: &Judged, prefix: &s
         if let Some(b) = &who.branch {
             ways.push(format!("`git rebase {}` once theirs lands", q(b)));
         }
-        let mine = chain.branch.as_deref().and_then(|b| crate::gh::link::work_from_branch(b, prefix));
         if let (Some(m), Some(t)) = (mine, who.work.as_deref()) {
             ways.push(format!("`loom work order {} --after {}`", q(&m), q(t)));
         }
@@ -1356,7 +1357,7 @@ fn write(
         let mut subjects: BTreeSet<String> = BTreeSet::new();
         for j in &w.chains {
             let Some(p) = &j.p else { continue };
-            let work = j.branch.as_deref().and_then(|b| super::work_of(ctx, b));
+            let work = j.branch.as_deref().and_then(|b| super::work_of(&*tx, ctx, b));
             let made = Made { holder: &j.holder, branch: j.branch.as_deref(), tip: &j.tip, how: j.how };
             for c in &j.clean {
                 take(tx, ctx, p, &made, c, &gitdir, work.as_deref())?;
@@ -1375,7 +1376,7 @@ fn write(
                 if let Some(handle) = theirs.holder.as_deref().filter(|_| theirs.session.is_some()) {
                     let text = rival_text(&j.holder, j, c, &p.repo);
                     if let Err(e) = crate::domain::ops::msg::send(tx, ctx, handle, &text) {
-                        eprintln!("loom: claim report to {handle}: {}", e.message);
+                        crate::errln!("loom: claim report to {handle}: {}", e.message);
                     }
                 }
             }

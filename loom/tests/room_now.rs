@@ -1,4 +1,4 @@
-//! `room.now` (CER-901 step 1.3): each lane's state and line come from facts alone, so no agent has to write a
+//! `room.now`: each lane's state and line come from facts alone, so no agent has to write a
 //! status message for the room to know where its work is. Each test is one row of the rule's table.
 
 mod common;
@@ -116,7 +116,7 @@ fn a_lane_shows_only_its_own_items_live_reservations() {
 
     env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "exit", None).map(drop));
     building(&mut env, "s2", "Reports");
-    claim(&mut env, "s2", "src/app.rs", "CER-3");
+    claim(&mut env, "s2", "src/app.rs", "ITEM-3");
     let n = now(&mut env);
     assert!(n.summary.starts_with("No two agents hold the same files."), "{}", n.summary);
 }
@@ -172,7 +172,7 @@ fn ci_on_the_items_open_pr_is_a_check() {
         repo: "acme/acme-app".into(),
         number: 7,
         author_id: None,
-        branch: Some("cer-1-x".into()),
+        branch: Some("item-1-x".into()),
         base: Some("main".into()),
         work_id: Some(work),
         title: Some("Invoices".into()),

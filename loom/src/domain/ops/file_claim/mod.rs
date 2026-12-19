@@ -1,4 +1,4 @@
-//! Claims before edits (CER-901). Overlaps used to be found after both branches had changed a file and pushed (M9:
+//! Claims before edits. Overlaps used to be found after both branches had changed a file and pushed (M9:
 //! 226 in six weeks, each a rebase someone had to untangle). Now a change is reserved before it is made: the hook
 //! turns it into git objects staged beside the caller's own repo (`git`), judges them against every live rival with
 //! git's own merge, and takes the reservation in one write transaction that first checks no rival came or changed
@@ -84,8 +84,8 @@ impl Proposal {
         self.tree.changes.iter().flat_map(|c| [Some(c.path.as_str()), c.was.as_deref()]).flatten().collect()
     }
 
-    fn work(&self, ctx: &Ctx) -> Option<String> {
-        self.tree.branch.as_deref().and_then(|b| work_of(ctx, b))
+    fn work(&self, r: &dyn Reader, ctx: &Ctx) -> Option<String> {
+        self.tree.branch.as_deref().and_then(|b| work_of(r, ctx, b))
     }
 }
 
@@ -513,7 +513,8 @@ fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases)
     {
         return Ok(true);
     }
-    let (Some(mine), Some(other)) = (p.work(ctx), theirs.work.clone()) else { return Ok(false) };
+    let Some(other) = theirs.work.clone() else { return Ok(false) };
+    let Some(mine) = p.work(r, ctx) else { return Ok(false) };
     let after = |a: &str| super::work::ordered_after(r, a);
     Ok(after(&mine)?.as_deref() == Some(other.as_str()) || after(&other)?.as_deref() == Some(mine.as_str()))
 }
@@ -524,6 +525,7 @@ fn take(tx: &mut dyn Tx, ctx: &Ctx, p: &Proposal) -> Result<()> {
     if Holder::of(ctx).is_none() {
         return Ok(());
     }
+    let work = p.work(&*tx, ctx);
     let mut files: Vec<(&str, Option<&git::Blob>, Option<&str>)> = Vec::new();
     for c in &p.tree.changes {
         files.push((&c.path, c.blob.as_ref(), None));
@@ -536,7 +538,7 @@ fn take(tx: &mut dyn Tx, ctx: &Ctx, p: &Proposal) -> Result<()> {
             "repo": p.repo, "path": path, "renamed_to": renamed_to, "by": p.by, "branch": p.tree.branch,
             "dir": p.tree.dir.display().to_string(), "objects": p.tree.objects.display().to_string(),
             "head": p.tree.head, "tree": p.tree.tree, "blob": blob.map(|b| &b.id), "mode": blob.map(|b| &b.mode),
-            "work": p.work(ctx), "tool_use": p.tool_use,
+            "work": work, "tool_use": p.tool_use,
         });
         let mut ev = ctx.event(ty::CLAIM_TAKE).subject(subject(&p.repo, path)).data(data);
         if let Some(call) = &p.tool_use {
@@ -567,7 +569,7 @@ fn refuse(l: &mut impl Ledger, p: &Proposal, why: Why) -> Result<Verdict> {
         }
         Ok(())
     });
-    let mine = l.read(|_, ctx| Ok(p.work(ctx))).ok().flatten();
+    let mine = l.read(|r, ctx| Ok(p.work(r, ctx))).ok().flatten();
     let text = match &why {
         Why::Conflict(w) => refusal(p, w, mine.as_deref()),
         Why::Unreadable(w) => unreadable(p, w),
@@ -580,8 +582,11 @@ fn refuse(l: &mut impl Ledger, p: &Proposal, why: Why) -> Result<Verdict> {
     Ok(Verdict::Refused { reason, theirs: who.map(Box::new), text })
 }
 
-pub(super) fn work_of(ctx: &Ctx, branch: &str) -> Option<String> {
-    crate::gh::link::work_from_branch(branch, &ctx.cfg.work.prefix)
+/// The item `branch` is named for (`<key>-n-…`, any key the config or the store's ids carry), by its id now when it
+/// was moved; the id as named when no item has it.
+pub(super) fn work_of(r: &dyn Reader, ctx: &Ctx, branch: &str) -> Option<String> {
+    let id = crate::domain::item_key::ItemKeys::load(&ctx.cfg, r).ok()?.from_branch(branch)?;
+    Some(crate::domain::item_key::resolve(r, &id).ok().flatten().unwrap_or(id))
 }
 
 fn what(p: &Proposal) -> String {
@@ -592,7 +597,7 @@ fn what(p: &Proposal) -> String {
     }
 }
 
-/// A rival as the refused session reads it: `s2's branch cer-2-b (#9)`.
+/// A rival as the refused session reads it: `s2's branch item-2-b (#9)`.
 pub(super) fn label(theirs: &Who) -> String {
     let who = theirs.holder.as_deref().map(|h| format!("{h}'s ")).unwrap_or_default();
     let what = match (&theirs.branch, &theirs.pr_label) {

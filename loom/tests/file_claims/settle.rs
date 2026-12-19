@@ -48,16 +48,16 @@ fn seed(b: &Bench, p: &Pr) {
 #[test]
 fn a_merge_no_gate_judged_is_reported_late() {
     let b = Bench::new("settle-web-merge");
-    let _two = b.rival_on_line3("cer-2-b");
+    let _two = b.rival_on_line3("item-2-b");
     let root = b.repo.root.clone();
-    git(&root, &["checkout", "-q", "-b", "cer-12-m"]);
+    git(&root, &["checkout", "-q", "-b", "item-12-m"]);
     sed(&root, 3, "merged");
     git(&root, &["commit", "-q", "-am", "merged"]);
     let head = git(&root, &["rev-parse", "HEAD"]);
     git(&root, &["checkout", "-q", "main"]);
-    git(&root, &["merge", "-q", "--no-ff", "--no-edit", "cer-12-m"]);
+    git(&root, &["merge", "-q", "--no-ff", "--no-edit", "item-12-m"]);
     let merge = git(&root, &["rev-parse", "HEAD"]);
-    seed(&b, &merged_pr(12, "cer-12-m", &head, &merge));
+    seed(&b, &merged_pr(12, "item-12-m", &head, &merge));
     b.bash(S1, &root, "true");
     b.at(2);
     b.stop("s1");
@@ -70,9 +70,9 @@ fn a_merge_no_gate_judged_is_reported_late() {
 #[test]
 fn a_rebase_merge_is_judged_from_its_fork_point() {
     let b = Bench::new("settle-rebase-merge");
-    let _two = b.rival_on_line3("cer-2-b");
+    let _two = b.rival_on_line3("item-2-b");
     let root = b.repo.root.clone();
-    git(&root, &["checkout", "-q", "-b", "cer-13-r"]);
+    git(&root, &["checkout", "-q", "-b", "item-13-r"]);
     for (n, text) in [(3, "first"), (20, "second"), (30, "third")] {
         sed(&root, n, text);
         git(&root, &["commit", "-q", "-am", text]);
@@ -82,9 +82,9 @@ fn a_rebase_merge_is_judged_from_its_fork_point() {
     std::fs::write(root.join("other.md"), "other\n").unwrap();
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-q", "-m", "other"]);
-    git(&root, &["cherry-pick", "cer-13-r~2", "cer-13-r~1", "cer-13-r"]);
+    git(&root, &["cherry-pick", "item-13-r~2", "item-13-r~1", "item-13-r"]);
     let merge = git(&root, &["rev-parse", "HEAD"]);
-    seed(&b, &merged_pr(13, "cer-13-r", &head, &merge));
+    seed(&b, &merged_pr(13, "item-13-r", &head, &merge));
     b.bash(S1, &root, "true");
     b.at(2);
     b.stop("s1");
@@ -97,17 +97,17 @@ fn a_rebase_merge_is_judged_from_its_fork_point() {
 #[test]
 fn a_commit_reservation_ends_only_with_its_commit() {
     let b = Bench::new("settle-p6");
-    let one = b.repo.branch("cer-1-a", "main");
-    let two = b.repo.branch("cer-2-b", "main");
+    let one = b.repo.branch("item-1-a", "main");
+    let two = b.repo.branch("item-2-b", "main");
     sed(&one, 3, "mine");
     b.bash(S1, &one, "git commit -qam mine");
     let mine = git(&one, &["rev-parse", "HEAD"]);
     git(&b.repo.root, &["branch", "stacked", &mine]);
-    b.bash(S1, &one, "git branch -m cer-1-a renamed-a && git branch -D stacked");
+    b.bash(S1, &one, "git branch -m item-1-a renamed-a && git branch -D stacked");
     b.at(2);
     b.stop("s1");
     let refused = b.write_at(&super::hooks::later(3), "s2", &two, "theirs", &id());
-    assert!(refused.is_some_and(|r| r.contains("cer-1-a") || r.contains("renamed-a")), "still reserved");
+    assert!(refused.is_some_and(|r| r.contains("item-1-a") || r.contains("renamed-a")), "still reserved");
     b.bash(S1, &one, "git checkout -q --detach main && git branch -D renamed-a");
     git(&one, &["reflog", "expire", "--expire=now", "--all"]);
     b.at(5);
@@ -121,18 +121,18 @@ fn a_commit_reservation_ends_only_with_its_commit() {
 #[test]
 fn a_landed_reservation_is_judged_on_its_own_branch() {
     let b = Bench::new("settle-s25");
-    let one = b.repo.branch("cer-1-a", "main");
-    let two = b.repo.branch("cer-2-b", "main");
+    let one = b.repo.branch("item-1-a", "main");
+    let two = b.repo.branch("item-2-b", "main");
     sed(&two, 3, "theirs");
     b.bash(S2, &two, "git commit -qam theirs && git checkout -q -b next-b main");
     let notes = json!({"session_id": "s2", "cwd": two, "hook_event_name": "PreToolUse", "tool_name": "Write",
         "tool_use_id": id(), "tool_input": {"file_path": two.join("notes.md"), "content": "notes\n"}});
     assert_eq!(denied(&b.hook_at(&super::hooks::later(20), "hooks.json", "PreToolUse", Some("Write"), &notes)), None);
     let refused = b.write_at(&super::hooks::later(21), "s1", &one, "mine", &id());
-    assert!(refused.is_some_and(|r| r.contains("cer-2-b")), "still holds on its own branch");
+    assert!(refused.is_some_and(|r| r.contains("item-2-b")), "still holds on its own branch");
 
-    let three = b.repo.branch("cer-3-c", "main");
-    let four = b.repo.branch("cer-4-d", "main");
+    let three = b.repo.branch("item-3-c", "main");
+    let four = b.repo.branch("item-4-d", "main");
     git(&three, &["checkout", "-q", "--detach"]);
     git(&four, &["checkout", "-q", "--detach"]);
     sed(&three, 20, "three");
@@ -154,19 +154,19 @@ fn codex_patch(b: &Bench, sid: &str, dir: &Path, patch: &str) -> serde_json::Val
 #[test]
 fn every_patch_op_is_placed_or_refused() {
     let b = Bench::new("settle-s8");
-    let one = b.repo.branch("cer-1-a", "main");
-    b.rival_on_line3("cer-2-b");
+    let one = b.repo.branch("item-1-a", "main");
+    b.rival_on_line3("item-2-b");
     let whole = super::repo::with_line(&one, 3, "mine");
     let body: String = whole.lines().map(|l| format!("+{l}\n")).collect();
     let add = format!("*** Begin Patch\n*** Add File: src/app.rs\n{body}*** End Patch");
-    assert!(denied(&codex_patch(&b, "s1", &one, &add)).is_some_and(|r| r.contains("cer-2-b")), "an overwrite");
+    assert!(denied(&codex_patch(&b, "s1", &one, &add)).is_some_and(|r| r.contains("item-2-b")), "an overwrite");
 
     let outside = b.dir.join("elsewhere.txt");
     let mixed = format!(
         "*** Begin Patch\n*** Update File: src/app.rs\n@@\n line 2\n-line 3\n+mine\n*** Add File: {}\n+x\n*** End Patch",
         outside.display()
     );
-    assert!(denied(&codex_patch(&b, "s1", &one, &mixed)).is_some_and(|r| r.contains("cer-2-b")), "still judged");
+    assert!(denied(&codex_patch(&b, "s1", &one, &mixed)).is_some_and(|r| r.contains("item-2-b")), "still judged");
 
     let missing = "*** Begin Patch\n*** Update File: src/app.rs\n@@\n-no such line\n+x\n*** End Patch";
     let out = codex_patch(&b, "s1", &one, missing);
@@ -184,8 +184,8 @@ fn every_patch_op_is_placed_or_refused() {
 #[test]
 fn the_callers_own_alternates_are_named() {
     let b = Bench::new("settle-s28");
-    let one = b.repo.branch("cer-1-a", "main");
-    b.rival_on_line3("cer-2-b");
+    let one = b.repo.branch("item-1-a", "main");
+    b.rival_on_line3("item-2-b");
     let info = b.repo.root.join(".git/objects/info");
     std::fs::create_dir_all(&info).unwrap();
     std::fs::write(info.join("alternates"), format!("{}\n", b.dir.join("nowhere/objects").display())).unwrap();

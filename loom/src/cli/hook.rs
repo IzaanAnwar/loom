@@ -1319,7 +1319,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             failure.is_some(),
         )
     {
-        eprintln!("loom hook: file claim: {}", e.message);
+        crate::errln!("loom hook: file claim: {}", e.message);
     }
     let call = tools::Call {
         id: input.tool_use_id.as_deref(),

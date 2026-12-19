@@ -49,7 +49,7 @@ fn newness(files: &Files, tip: &str, known: &[String]) -> usize {
 fn cost_of_judging_commits_after_each_command() {
     let dir = scratch("made");
     let repo = Repo::at(&dir.join("clone"));
-    let one = repo.branch("cer-1-a", "main");
+    let one = repo.branch("item-1-a", "main");
     let files = Files::of(&one).unwrap();
     let log = files.log();
     let runs = 21;
@@ -146,7 +146,7 @@ fn cost_of_judging_commits_after_each_command() {
 fn cost_of_the_hooks_around_a_call() {
     use super::bench::S1;
     let b = super::hooks::Bench::new("cost-hooks");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     b.bash(S1, &one, "true");
     let idle = median(
         || {

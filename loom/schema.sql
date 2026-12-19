@@ -623,8 +623,10 @@ CREATE INDEX IF NOT EXISTS event_reply_to ON event (json_extract(data, '$.reply_
   WHERE json_extract(data, '$.reply_to') IS NOT NULL;
 -- v27 (claims before edits; v26 is the project keys'): one file's claim events (its reservations and their
 -- generation, read on every edit the claims judge) by their subject; by type the read walked every claim event of the
--- kind and sorted it.
-CREATE INDEX IF NOT EXISTS event_subject ON event (subject, seq) WHERE subject IS NOT NULL;
+-- kind and sorted it. Claim events only: on a real store most subjects are commands (`tool.bash`), and an index of
+-- every subject was 155 MB of a 777 MB database. A read uses it when it carries the same `type GLOB 'claim.*'` term
+-- (`event_sql`).
+CREATE INDEX IF NOT EXISTS event_claim_subject ON event (subject, seq) WHERE type GLOB 'claim.*';
 -- v12 search (LOOM-158): a derived cache, rebuilt by `loom search reindex`; `loom rebuild` leaves it alone.
 -- One doc per thing a click opens; its chunks are the FTS rows. Owner prompts, final answers and subagent
 -- reports keep their (masked) text; doc sections keep only where they are in the file.

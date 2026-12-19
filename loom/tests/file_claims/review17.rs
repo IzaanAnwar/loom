@@ -22,7 +22,7 @@ fn head(dir: &Path) -> String {
 #[test]
 fn k1_a_removed_worktrees_watch_is_closed() {
     let b = Bench::new("r17-orphan-watch");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let cmd = format!("cd {} && git worktree remove --force {}", b.repo.root.display(), one.display());
     b.bash(S1, &one, &cmd);
     assert!(!one.exists());
@@ -37,7 +37,7 @@ fn k1_a_removed_worktrees_watch_is_closed() {
 #[test]
 fn k1_a_recreated_worktrees_commit_is_its_makers() {
     let b = Bench::new("r17-orphan-steal");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let cmd = format!("cd {} && git worktree remove --force {}", b.repo.root.display(), one.display());
     b.bash(S1, &one, &cmd);
     let add = format!(
@@ -63,12 +63,12 @@ fn k2_commits_in_a_clone_with_an_insteadof_origin_are_judged() {
     text.push_str("[url \"https://github.com/\"]\n\tinsteadOf = gh:\n");
     std::fs::write(&cfg, text).unwrap();
     git(&b.repo.root, &["remote", "set-url", "origin", "gh:acme/acme-app.git"]);
-    let one = b.repo.branch("cer-1-a", "main");
-    b.rival_on_line3("cer-2-b");
+    let one = b.repo.branch("item-1-a", "main");
+    b.rival_on_line3("item-2-b");
     assert!(!b.events("claim.take").is_empty(), "the rival's edit was judged and reserved");
     sed(&one, 3, "mine");
     let text = context(&b.bash(S1, &one, "git commit -qam mine"));
-    assert!(text.contains("cer-2-b"), "the commit conflicts with the rival: {text}");
+    assert!(text.contains("item-2-b"), "the commit conflicts with the rival: {text}");
 }
 
 /// K2 (push side): the same alias hides the repo from the push guard.
@@ -80,7 +80,7 @@ fn k2_a_push_to_main_through_an_insteadof_origin_is_denied() {
     text.push_str("[url \"https://github.com/\"]\n\tinsteadOf = gh:\n");
     std::fs::write(&cfg, text).unwrap();
     git(&b.repo.root, &["remote", "set-url", "origin", "gh:acme/acme-app.git"]);
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     assert!(denied(&b.pre(S1, &one, "git push origin HEAD:main").1).is_some(), "push to main");
 }
 
@@ -88,7 +88,7 @@ fn k2_a_push_to_main_through_an_insteadof_origin_is_denied() {
 #[test]
 fn k3_a_wildcard_refspec_to_main_is_denied() {
     let b = Bench::new("r17-wildcard");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     for cmd in ["git push origin 'refs/heads/*:refs/heads/*'", "git push origin 'refs/heads/*'"] {
         assert!(denied(&b.pre(S1, &one, cmd).1).is_some(), "should be denied: {cmd}");
     }
@@ -153,23 +153,23 @@ fn gate(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
     (out.status.code().unwrap_or(-1), v["claims"].clone())
 }
 
-/// K4: a stack. PR 20 (cer-1-a into main) and PR 21 (cer-2-b, cut from cer-1-a, into cer-1-a) both change line 3.
+/// K4: a stack. PR 20 (item-1-a into main) and PR 21 (item-2-b, cut from item-1-a, into item-1-a) both change line 3.
 /// Once the bottom PR is amended (a review fix), the gate refuses to merge it with exit 5 because the PR stacked on
 /// it conflicts with the amended version: a PR that can only land after this one is never a reason to stop it.
 #[test]
 fn k4_a_pr_stacked_on_this_one_never_stops_it() {
     let b = Bench::new("r17-stack-gate");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     sed(&one, 3, "a1");
     b.bash(S1, &one, "git commit -qam a1");
-    let two = b.repo.branch("cer-2-b", "cer-1-a");
+    let two = b.repo.branch("item-2-b", "item-1-a");
     sed(&two, 3, "b1");
     b.bash(S2, &two, "git commit -qam b1");
     let b1 = head(&two);
     sed(&one, 3, "a2");
     b.bash(S1, &one, "git commit -q --amend -am a2");
     let a2 = head(&one);
-    seed(&b, &[pr(20, "cer-1-a", "main", &a2), pr(21, "cer-2-b", "cer-1-a", &b1)]);
+    seed(&b, &[pr(20, "item-1-a", "main", &a2), pr(21, "item-2-b", "item-1-a", &b1)]);
     // The claims part (exit 5 also means "not ready": this seeded PR has no CI or review yet).
     let (_, claims) = gate(&b, 20, &a2);
     assert!(claims.is_null(), "the PR stacked on it refused it: {claims}");
@@ -180,12 +180,12 @@ fn k4_a_pr_stacked_on_this_one_never_stops_it() {
 #[test]
 fn k5_a_detached_commit_given_a_branch_is_on_that_branch() {
     let b = Bench::new("r17-detached-branch");
-    let one = b.repo.branch("cer-1-a", "main");
-    b.rival_on_line3("cer-2-b");
+    let one = b.repo.branch("item-1-a", "main");
+    b.rival_on_line3("item-2-b");
     sed(&one, 3, "mine");
     let text =
         context(&b.bash(S1, &one, "git checkout -q --detach && git commit -qam mine && git checkout -q -b feat-z"));
-    assert!(text.contains("cer-2-b"), "{text}");
+    assert!(text.contains("item-2-b"), "{text}");
     assert!(!text.contains("on no branch"), "feat-z holds it: {text}");
 }
 
@@ -193,7 +193,7 @@ fn k5_a_detached_commit_given_a_branch_is_on_that_branch() {
 #[test]
 fn k6_a_failed_worktree_add_leaves_no_watch() {
     let b = Bench::new("r17-planned-leak");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let blocker = b.dir.join("blocker");
     std::fs::write(&blocker, "a file\n").unwrap();
     b.bash(S1, &one, &format!("git worktree add -q {} main 2>/dev/null; true", blocker.display()));
@@ -209,7 +209,7 @@ fn k6_a_failed_worktree_add_leaves_no_watch() {
 #[test]
 fn k7_a_window_git_cannot_answer_does_not_wedge_the_worktree() {
     let b = Bench::new("r17-wedged");
-    let one = b.repo.branch("cer-1-a", "main");
+    let one = b.repo.branch("item-1-a", "main");
     let big = one.join("vendor");
     std::fs::create_dir_all(&big).unwrap();
     for i in 0..45_000 {
@@ -235,8 +235,8 @@ fn k7_a_window_git_cannot_answer_does_not_wedge_the_worktree() {
 fn k8_an_ack_settles_a_refusal_in_an_unconfigured_repo() {
     let b = Bench::new("r17-ack-unconfigured");
     git(&b.repo.root, &["remote", "set-url", "origin", "https://github.com/zzz/other.git"]);
-    let one = b.repo.branch("cer-1-a", "main");
-    b.rival_on_line3("cer-2-b");
+    let one = b.repo.branch("item-1-a", "main");
+    b.rival_on_line3("item-2-b");
     let why = b.write_at(super::hooks::NOW, "s1", &one, "mine", &super::bench::id()).expect("refused");
     assert!(why.contains("loom coord ack"), "{why}");
     let ack = why.split('`').find(|c| c.starts_with("loom coord ack")).unwrap().replace("\"...\"", "\"s2 first\"");

@@ -1,4 +1,4 @@
-//! Claims before edits (CER-901 step 1.3): a change git could not merge with a live rival's version of the same
+//! Claims before edits: a change git could not merge with a live rival's version of the same
 //! file is refused before it is made, naming who holds the file and how to settle it; a change that merges goes
 //! through and is reserved, atomically, so the next session's change is judged against it whether it has landed or
 //! not. Each test is one row of the rule's table.
@@ -32,7 +32,7 @@ type Between = Box<dyn FnMut(&mut Env)>;
 
 const REPO: &str = "acme-app";
 
-/// Two live sessions, each on its own branch of one clone: s1 on cer-1-a, s2 on cer-2-b.
+/// Two live sessions, each on its own branch of one clone: s1 on item-1-a, s2 on item-2-b.
 struct Two {
     env: Env,
     repo: Repo,
@@ -45,8 +45,8 @@ fn two(name: &str) -> Two {
     env.start_session("s1");
     env.start_session("s2");
     let repo = Repo::new(&env.dir);
-    let mine = repo.branch("cer-1-a", "main");
-    let theirs = repo.branch("cer-2-b", "main");
+    let mine = repo.branch("item-1-a", "main");
+    let theirs = repo.branch("item-2-b", "main");
     Two { env, repo, mine, theirs }
 }
 
@@ -152,7 +152,7 @@ fn an_edit_that_would_conflict_with_a_live_reservation_is_refused() {
     commit(&theirs, "work");
     let v = edit(&mut env, "s1", &mine, 3, "mine");
     let text = refused(&v);
-    for named in ["cer-2-b", FILE, "git rebase cer-2-b", "loom work order CER-1 --after CER-2", "loom coord ack"] {
+    for named in ["item-2-b", FILE, "git rebase item-2-b", "loom work order ITEM-1 --after ITEM-2", "loom coord ack"] {
         assert!(text.contains(named), "{named} in {text}");
     }
     let r = events(&mut env, ty::CLAIM_REFUSED);
@@ -160,7 +160,7 @@ fn an_edit_that_would_conflict_with_a_live_reservation_is_refused() {
     assert_eq!(r[0].subject.as_deref(), Some("file:acme-app:src/app.rs"));
     assert_eq!(
         (r[0].data["reason"].as_str(), r[0].data["theirs"]["branch"].as_str()),
-        (Some("conflict"), Some("cer-2-b"))
+        (Some("conflict"), Some("item-2-b"))
     );
     assert!(!std::fs::read_to_string(mine.join(FILE)).unwrap().contains("mine"), "nothing was written");
 }
@@ -173,7 +173,7 @@ fn an_edit_that_merges_cleanly_goes_through_and_is_reserved() {
     assert_eq!(edit(&mut env, "s1", &mine, 30, "mine"), Verdict::Free);
     let takes = events(&mut env, ty::CLAIM_TAKE);
     assert_eq!(takes.len(), 2);
-    assert_eq!(takes[1].data["branch"], "cer-1-a");
+    assert_eq!(takes[1].data["branch"], "item-1-a");
     assert_eq!(events(&mut env, ty::CLAIM_HELD).len(), 2, "both landed");
 }
 
@@ -185,7 +185,7 @@ fn a_pending_reservation_holds_its_lines_before_its_bytes_land() {
     let proposed = with_line(&theirs, 3, "theirs");
     let p = proposal(&theirs, &[(FILE, None, bytes(&proposed))], By::Edit, &call());
     assert_eq!(claim(&mut env, "s2", &p), Verdict::Free);
-    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("cer-2-b"));
+    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("item-2-b"));
     assert_eq!(edit(&mut env, "s1", &mine, 20, "mine"), Verdict::Free, "other lines are free");
 }
 
@@ -222,7 +222,7 @@ fn once(f: impl FnOnce(&mut Env) + 'static) -> impl FnMut(&mut Env) {
 #[test]
 fn rivals_that_keep_moving_refuse_the_edit_as_busy() {
     let Two { mut env, repo, mine, .. } = two("claims-busy");
-    let other = repo.branch("cer-3-c", "main");
+    let other = repo.branch("item-3-c", "main");
     env.start_session("s3");
     let p1 = proposal(&mine, &[(FILE, None, bytes(&with_line(&mine, 3, "mine")))], By::Edit, &call());
     let between = move |env: &mut Env| {
@@ -249,7 +249,7 @@ fn a_holders_own_reservations_never_hold_it() {
     assert_eq!(edit(&mut env, "s1", &mine, 3, "second"), Verdict::Free);
 }
 
-/// Two clones of one repo, both on branch cer-1-a, held by two sessions: same branch name, different versions of
+/// Two clones of one repo, both on branch item-1-a, held by two sessions: same branch name, different versions of
 /// the file, so the second is judged against the first (S9).
 #[test]
 fn another_checkout_of_the_same_branch_is_a_rival() {
@@ -258,10 +258,10 @@ fn another_checkout_of_the_same_branch_is_a_rival() {
     env.start_session("s2");
     let one = Repo::at(&env.dir.join("one"));
     let two = Repo::cloned(&one, &env.dir.join("two"));
-    let a = one.branch("cer-1-a", "main");
-    let b = two.branch("cer-1-a", "main");
+    let a = one.branch("item-1-a", "main");
+    let b = two.branch("item-1-a", "main");
     assert_eq!(edit(&mut env, "s2", &b, 3, "theirs"), Verdict::Free);
-    assert!(refused(&edit(&mut env, "s1", &a, 3, "mine")).contains("cer-1-a"));
+    assert!(refused(&edit(&mut env, "s1", &a, 3, "mine")).contains("item-1-a"));
 }
 
 /// Refused, the sessions agree who lands first and record it: the pair is settled and the edit goes through.
@@ -270,7 +270,8 @@ fn an_acknowledged_pair_edits_freely() {
     let Two { mut env, mine, theirs, .. } = two("claims-ack");
     edit(&mut env, "s2", &theirs, 3, "theirs");
     assert!(matches!(edit(&mut env, "s1", &mine, 3, "mine"), Verdict::Refused { .. }));
-    let acked = env.as_(&session("s1"), |tx, ctx| overlap::ack(tx, ctx, REPO, "cer-1-a", "cer-2-b", "s2 lands first"));
+    let acked =
+        env.as_(&session("s1"), |tx, ctx| overlap::ack(tx, ctx, REPO, "item-1-a", "item-2-b", "s2 lands first"));
     assert!(acked);
     assert_eq!(edit(&mut env, "s1", &mine, 3, "mine"), Verdict::Free);
 }
@@ -280,9 +281,9 @@ fn an_acknowledged_pair_edits_freely() {
 fn ordered_work_edits_freely() {
     let Two { mut env, mine, theirs, .. } = two("claims-ordered");
     let (one, other) = (env.work("invoices"), env.work("totals"));
-    assert_eq!((one.as_str(), other.as_str()), ("CER-1", "CER-2"));
+    assert_eq!((one.as_str(), other.as_str()), ("ITEM-1", "ITEM-2"));
     edit(&mut env, "s2", &theirs, 3, "theirs");
-    env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, "CER-1", Some("CER-2")));
+    env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, "ITEM-1", Some("ITEM-2")));
     assert_eq!(edit(&mut env, "s1", &mine, 3, "mine"), Verdict::Free);
 }
 
@@ -300,7 +301,7 @@ fn an_ended_session_holds_nothing() {
 fn a_reservation_whose_pr_merged_holds_nothing() {
     let Two { mut env, mine, theirs, .. } = two("claims-merged");
     edit(&mut env, "s2", &theirs, 3, "theirs");
-    let mut pr = pr("cer-2-b", PrState::Merged, None);
+    let mut pr = pr("item-2-b", PrState::Merged, None);
     pr.merged_at = Some(env.now());
     env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
     assert_eq!(edit(&mut env, "s1", &mine, 3, "mine"), Verdict::Free);
@@ -338,10 +339,10 @@ const T0: &str = "2026-11-06T09:00:00Z";
 #[test]
 fn a_teammates_open_pr_holds_its_lines() {
     let Two { mut env, repo, mine, .. } = two("claims-pr");
-    let pr_dir = repo.branch("cer-3-pr", "main");
+    let pr_dir = repo.branch("item-3-pr", "main");
     write(&pr_dir, &with_line(&pr_dir, 3, "teammate"));
     let head = commit(&pr_dir, "teammate's change");
-    let mut open = pr("cer-3-pr", PrState::Open, Some(head));
+    let mut open = pr("item-3-pr", PrState::Open, Some(head));
     open.synced_at = env.now();
     env.as_(&human(), |tx, _| tx.upsert_pr(&open));
     assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("#9"));
@@ -383,11 +384,11 @@ fn worktree_line_endings_are_normalised_before_judging() {
 #[test]
 fn a_refusals_commands_quote_every_value() {
     let Two { mut env, repo, mine, .. } = two("claims-quote");
-    let odd = repo.branch("cer-2-b;touch$(x)", "main");
+    let odd = repo.branch("item-2-b;touch$(x)", "main");
     edit(&mut env, "s2", &odd, 3, "theirs");
     let text = refused(&edit(&mut env, "s1", &mine, 3, "mine")).to_string();
-    assert!(text.contains("`git rebase 'cer-2-b;touch$(x)'`"), "{text}");
-    assert!(text.contains("loom coord ack acme-app cer-1-a 'cer-2-b;touch$(x)'"), "{text}");
+    assert!(text.contains("`git rebase 'item-2-b;touch$(x)'`"), "{text}");
+    assert!(text.contains("loom coord ack acme-app item-1-a 'item-2-b;touch$(x)'"), "{text}");
 }
 
 /// The caller's own file is read the way git records it and nothing more: a symlink is its target, a FIFO is never
@@ -437,8 +438,8 @@ fn two_with(name: &str, files: &[(&str, &[u8])]) -> Two {
     }
     run_git(&repo.root, &["add", "-A"]);
     run_git(&repo.root, &["commit", "-q", "-m", "files"]);
-    let mine = repo.branch("cer-1-a", "main");
-    let theirs = repo.branch("cer-2-b", "main");
+    let mine = repo.branch("item-1-a", "main");
+    let theirs = repo.branch("item-2-b", "main");
     Two { env, repo, mine, theirs }
 }
 
@@ -471,13 +472,13 @@ fn a_reservation_git_can_no_longer_read_refuses_until_its_holder_ends() {
     env.start_session("s2");
     let one = Repo::at(&env.dir.join("one"));
     let two = Repo::cloned(&one, &env.dir.join("two"));
-    let a = one.branch("cer-1-a", "main");
-    let b = two.branch("cer-2-b", "main");
+    let a = one.branch("item-1-a", "main");
+    let b = two.branch("item-2-b", "main");
     assert_eq!(edit(&mut env, "s2", &b, 3, "theirs"), Verdict::Free);
     std::fs::rename(two.root.join(".git/objects"), env.dir.join("objects-gone")).unwrap();
     let text = refused(&edit(&mut env, "s1", &a, 30, "elsewhere")).to_string();
     assert_eq!(reason_of(&mut env), "unreadable");
-    assert!(text.contains("can't read") && text.contains("cer-2-b"), "{text}");
+    assert!(text.contains("can't read") && text.contains("item-2-b"), "{text}");
     env.as_(&session("s2"), |tx, ctx| ops::session::end(tx, ctx, "s2", "exit", None).map(drop));
     assert_eq!(edit(&mut env, "s1", &a, 30, "elsewhere"), Verdict::Free, "the holder ended");
 }
@@ -487,7 +488,7 @@ fn a_reservation_git_can_no_longer_read_refuses_until_its_holder_ends() {
 #[test]
 fn a_pr_head_the_clone_lacks_refuses_with_the_fetch_that_fixes_it() {
     let Two { mut env, mine, .. } = two("claims-unknown-pr");
-    let mut open = pr("cer-3-pr", PrState::Open, Some("f".repeat(40)));
+    let mut open = pr("item-3-pr", PrState::Open, Some("f".repeat(40)));
     open.synced_at = env.now();
     env.as_(&human(), |tx, _| tx.upsert_pr(&open));
     let text = refused(&edit(&mut env, "s1", &mine, 3, "mine")).to_string();
@@ -504,7 +505,7 @@ fn a_pending_edit_never_hides_its_holders_landed_one() {
     let later = proposal(&theirs, &[(FILE, None, bytes(&with_line(&theirs, 30, "later")))], By::Edit, &call());
     assert_eq!(claim(&mut env, "s2", &later), Verdict::Free);
     env.advance(30);
-    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("cer-2-b"));
+    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("item-2-b"));
 }
 
 /// s2's tool wrote its reserved bytes and its post hook never came: the reservation still holds them (S19).
@@ -516,7 +517,7 @@ fn a_change_whose_post_hook_never_came_still_holds() {
     assert_eq!(claim(&mut env, "s2", &p), Verdict::Free);
     write(&theirs, &proposed);
     env.advance(30);
-    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("cer-2-b"));
+    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("item-2-b"));
 }
 
 /// s2 discarded its landed change of line 3, then made another change: its next change settles its reservations
@@ -535,11 +536,11 @@ fn a_change_the_holders_checkout_dropped_ends_at_its_next_change() {
 #[test]
 fn a_pr_closed_before_the_reservation_does_not_end_it() {
     let Two { mut env, mine, theirs, .. } = two("claims-old-pr");
-    let mut old = pr("cer-2-b", PrState::Closed, None);
+    let mut old = pr("item-2-b", PrState::Closed, None);
     old.detail.updated_at = Some(env.now().minus(std::time::Duration::from_secs(3600)));
     env.as_(&human(), |tx, _| tx.upsert_pr(&old));
     assert_eq!(edit(&mut env, "s2", &theirs, 3, "theirs"), Verdict::Free);
-    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("cer-2-b"));
+    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("item-2-b"));
 }
 
 /// s1 renamed the file first; s2's later deletion of the old path meets the rename's reservation of both names (S4).
@@ -571,12 +572,12 @@ fn a_conflict_in_a_name_with_a_tab_is_found() {
 #[test]
 fn a_pr_that_moved_while_judged_is_judged_again() {
     let Two { mut env, repo, mine, .. } = two("claims-pr-moved");
-    let pr_dir = repo.branch("cer-3-pr", "main");
+    let pr_dir = repo.branch("item-3-pr", "main");
     write(&pr_dir, &with_line(&pr_dir, 30, "teammate elsewhere"));
     let first = commit(&pr_dir, "elsewhere");
     write(&pr_dir, &with_line(&pr_dir, 3, "teammate"));
     let moved = commit(&pr_dir, "the same line");
-    let mut open = pr("cer-3-pr", PrState::Open, Some(first));
+    let mut open = pr("item-3-pr", PrState::Open, Some(first));
     open.synced_at = env.now();
     env.as_(&human(), |tx, _| tx.upsert_pr(&open));
     let p = proposal(&mine, &[(FILE, None, bytes(&with_line(&mine, 3, "mine")))], By::Edit, &call());
@@ -621,7 +622,7 @@ fn a_holder_killed_without_a_hook_releases_once_judged_lost() {
     let who = Caller { run_id: Some(run.id.clone()), ..common::agent("s2", "ag-killed") };
     let v = file_claim::claim(&mut As { env: &mut env, who, between: None, writes: 0 }, &p, &budget()).unwrap();
     assert_eq!(v, Verdict::Free);
-    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("cer-2-b"), "held while the run is live");
+    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("item-2-b"), "held while the run is live");
     env.as_(&human(), |tx, ctx| ops::run::sweep(tx, ctx).map(drop));
     assert_eq!(env.run(&run.id).exec_state, ExecState::Lost);
     assert_eq!(edit(&mut env, "s1", &mine, 3, "mine"), Verdict::Free);

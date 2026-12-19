@@ -75,7 +75,7 @@ pub(super) fn check(app: &mut App, how: &How, who: &Checker) -> Checked {
             trees
         }
         Err(e) => {
-            eprintln!("loom hook: commit check: {}", e.message);
+            crate::errln!("loom hook: commit check: {}", e.message);
             Vec::new()
         }
     };
@@ -86,11 +86,11 @@ pub(super) fn check(app: &mut App, how: &How, who: &Checker) -> Checked {
                 out.commits.extend(o.commits);
                 out.after.extend(o.after);
             }
-            Err(e) => eprintln!("loom hook: commit check: {}", e.message),
+            Err(e) => crate::errln!("loom hook: commit check: {}", e.message),
         }
     }
     if let Err(e) = late::sweep(&mut Hooked(app), &b, false) {
-        eprintln!("loom hook: late sweep: {}", e.message);
+        crate::errln!("loom hook: late sweep: {}", e.message);
     }
     out
 }
@@ -106,7 +106,7 @@ pub(super) fn check_now(
     if !after.is_empty() {
         match app.write(Source::Hook, |tx, _| after.apply(tx)) {
             Ok(notices) => text.extend(notices),
-            Err(e) => eprintln!("loom hook: claim watches: {}", e.message),
+            Err(e) => crate::errln!("loom hook: claim watches: {}", e.message),
         }
     }
     (text, commits)

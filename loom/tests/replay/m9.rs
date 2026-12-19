@@ -20,7 +20,7 @@ fn found_between(l: &mut Log, minutes: f64, held: u64, a: &str, b: &str) {
 }
 
 fn found(l: &mut Log, minutes: f64, held: u64) {
-    found_between(l, minutes, held, "cer-1-a", "cer-2-b");
+    found_between(l, minutes, held, "item-1-a", "item-2-b");
 }
 
 /// The claim guard judged session `sid`'s change on `branch` at `minutes`, and the tool then made it, one call.
@@ -47,7 +47,7 @@ fn call(l: &mut Log, minutes: f64, sid: &str, call: &str, judged: Option<&str>, 
     if let Some(kind) = judged {
         l.push(minutes, kind, &format!("agent:{sid}"), |e| {
             e.session_id = Some(sid.into());
-            e.data = json!({"by": "edit", "branch": "cer-1-a", "call": call, "reason": "conflict"});
+            e.data = json!({"by": "edit", "branch": "item-1-a", "call": call, "reason": "conflict"});
         });
     }
     if made {
@@ -76,11 +76,11 @@ fn cases() -> Vec<Case> {
             2,
             &[("both_branches_held_by_sessions", 1), ("one_branch_held_by_a_session", 1)],
         ),
-        case("a guarded change is no warning", |l| guarded(l, 5.0, "s1", "cer-1-a"), 0, NONE),
+        case("a guarded change is no warning", |l| guarded(l, 5.0, "s1", "item-1-a"), 0, NONE),
         case(
             "coverage is counted apart from the warnings",
             |l| {
-                guarded(l, 1.0, "s1", "cer-1-a");
+                guarded(l, 1.0, "s1", "item-1-a");
                 changed(l, 2.0, "s2");
                 found(l, 5.0, 2);
             },
@@ -108,12 +108,12 @@ fn m9_with_rules_is_filled_only_where_the_guard_covered_everything() {
     };
     let rows: [Row<(Option<u64>, Option<bool>)>; 5] = [
         ("before the guard", &|l| found(l, 5.0, 2), (None, None)),
-        ("guarded, no warning", &|l| guarded(l, 1.0, "s1", "cer-1-a"), (Some(0), Some(true))),
+        ("guarded, no warning", &|l| guarded(l, 1.0, "s1", "item-1-a"), (Some(0), Some(true))),
         (
             "a warning both of whose branches were guarded",
             &|l| {
-                guarded(l, 1.0, "s1", "cer-1-a");
-                guarded(l, 2.0, "s2", "cer-2-b");
+                guarded(l, 1.0, "s1", "item-1-a");
+                guarded(l, 2.0, "s2", "item-2-b");
                 found(l, 5.0, 2);
             },
             (Some(1), Some(false)),
@@ -121,15 +121,15 @@ fn m9_with_rules_is_filled_only_where_the_guard_covered_everything() {
         (
             "a warning about a branch the guard never saw",
             &|l| {
-                guarded(l, 1.0, "s1", "cer-1-a");
-                found_between(l, 5.0, 2, "cer-1-a", "cer-9-z");
+                guarded(l, 1.0, "s1", "item-1-a");
+                found_between(l, 5.0, 2, "item-1-a", "item-9-z");
             },
             (None, None),
         ),
         (
             "a change made without the guard",
             &|l| {
-                guarded(l, 1.0, "s1", "cer-1-a");
+                guarded(l, 1.0, "s1", "item-1-a");
                 changed(l, 3.0, "s2");
             },
             (None, None),
