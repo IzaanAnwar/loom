@@ -391,6 +391,7 @@ impl SqliteStore {
     }
 
     fn read_only_store(path: &Path, conn: Connection) -> Result<SqliteStore> {
+        conn.pragma_update(None, "query_only", true)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         plan_once(&conn)?;
         let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
@@ -3482,6 +3483,23 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review S6: a read-only store can't write even a temporary table: SQLite's read-only open alone allows one,
+    /// `query_only` refuses it.
+    #[test]
+    fn a_read_only_store_is_query_only() {
+        let dir = std::env::temp_dir().join(format!("loom-ro-query-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let store = SqliteStore::open_read_only(&path).unwrap();
+        let on: i64 = store.conn.query_row("pragma query_only", [], |r| r.get(0)).unwrap();
+        assert_eq!(on, 1);
+        assert!(store.conn.execute_batch("create temp table scratch (a integer)").is_err(), "wrote a temp table");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// How SQLite reads `q`'s events, step by step, on a fresh schema.
     fn plan_of(name: &str, q: &EventQuery) -> Vec<String> {

@@ -129,6 +129,20 @@ fn a_link_to_a_live_database_is_read_through_its_log() {
     drop(live);
 }
 
+/// Review S3: the name given is checked as given: a journal beside a link's own name (left by a writer that opened
+/// the database through the link) refuses the audit, though the link's target has none.
+#[cfg(unix)]
+#[test]
+fn a_journal_beside_the_link_given_refuses_the_audit() {
+    let bin = Bin::new("skills-cli-link-journal");
+    let link = bin.dir.join("link.db");
+    std::os::unix::fs::symlink(bin.db(), &link).unwrap();
+    std::fs::write(bin.dir.join("link.db-journal"), b"").unwrap();
+    let (code, v) = bin.run(&["skills", "audit", "--db", &link.display().to_string()]);
+    assert_eq!(code, 2, "{v}");
+    assert!(v.to_string().contains("is a link with a -journal file beside it"), "{v}");
+}
+
 #[test]
 fn only_the_chosen_accounts_are_read() {
     let bin = Bin::new("skills-cli-accounts");

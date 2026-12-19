@@ -131,7 +131,8 @@ pub fn audit(args: AuditArgs) -> Result<Out> {
                 cfg.as_ref().ok_or_else(|| Error::usage("no loom config; pass --db or --no-loom"))?.store.db_path()?
             }
         };
-        let path = readonly::real_file(&path)?;
+        // The name as given: a journal or log beside a link's own name refuses the read (`linked_file`).
+        let path = readonly::linked_file(&path)?;
         let was_live = readonly::live(&path);
         let mut db = Db::open_untouched(&path)?;
         let inputs = db.read(|reader| sources::gather(&places, Some(reader), args.since, private))?;
