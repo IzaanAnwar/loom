@@ -87,7 +87,7 @@ impl LocalCheck {
         if dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return Some(format!("{:?} is no folder inside the repo", self.dir));
         }
-        if self.pass_env.iter().any(|n| n == "PATH") {
+        if self.pass_env.iter().any(|n| n.eq_ignore_ascii_case("PATH")) {
             return Some("pass_env names PATH, which would be loom's own: pin PATH in env instead".into());
         }
         None
@@ -744,9 +744,11 @@ mod tests {
         for (case, c) in refused {
             assert!(c.problem().is_some(), "{case}");
         }
-        let loom_path = LocalCheck { pass_env: vec!["PATH".into()], ..check("loom", &["/bin/cargo"]) };
-        let problem = loom_path.problem().unwrap_or_default();
-        assert!(problem.contains("pin PATH in env"), "PATH is the check's own, never loom's: {problem:?}");
+        for name in ["PATH", "Path", "path"] {
+            let loom_path = LocalCheck { pass_env: vec![name.into()], ..check("loom", &["/bin/cargo"]) };
+            let problem = loom_path.problem().unwrap_or_default();
+            assert!(problem.contains("pin PATH in env"), "{name} is the check's own, never loom's: {problem:?}");
+        }
         let c = LocalCheck {
             env: BTreeMap::from([("RUST_TEST_THREADS".into(), "2".into())]),
             pass_env: vec!["CARGO_TARGET_DIR".into()],
