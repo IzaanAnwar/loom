@@ -155,8 +155,8 @@ pub fn real_file(path: &Path) -> Result<std::path::PathBuf> {
 /// A path's bytes as the OS holds them (a Unix name that is not UTF-8 keeps its bytes) as the `file:` URI SQLite
 /// opens, one rule on every OS: an absolute Unix path under an empty authority (`file:///...`), since SQLite refuses a
 /// host there; anything else right after `file:`. A Windows path stays verbatim (`\\?\C:\...`, as `canonicalize`
-/// gives it): SQLite decodes it back to these bytes and Windows opens them unnormalized, so a trailing dot, a `..` or a
-/// device name like `NUL` is the file's own name, the very file `linked_file` checked.
+/// gives it): SQLite decodes it back to these bytes and Windows opens them unnormalized, so a trailing dot or a device
+/// name like `NUL` is the file's own name, the very file `linked_file` checked.
 fn file_uri(bytes: &[u8]) -> String {
     let path = encode_uri_path(bytes);
     match path.starts_with('/') {
@@ -399,8 +399,8 @@ mod tests {
     use super::*;
 
     /// Verbatim Windows paths (`\\?\`) whose names Windows' path normalization would change: a superscript device
-    /// name, a trailing dot, a device, a device-named share folder, a `..` and URI characters. Kept verbatim, each
-    /// names exactly the file checked.
+    /// name, a trailing dot, a device, a device-named share folder, and URI characters. Kept verbatim, each names
+    /// exactly the file checked. The `..` row tests encoding only: `canonicalize` never produces one.
     const VERBATIM: [(&str, &str); 5] = [
         ("\\\\?\\C:\\d\\COM\u{b9}.db", "file:%5C%5C%3F%5CC:%5Cd%5CCOM%C2%B9.db"),
         (r"\\?\C:\d\loom.db.", "file:%5C%5C%3F%5CC:%5Cd%5Cloom.db."),
