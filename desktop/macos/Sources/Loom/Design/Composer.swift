@@ -21,25 +21,22 @@ struct Composer<Extra: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         VStack(spacing: 7) {
-            VStack(alignment: .leading, spacing: 6) {
-                TextField(placeholder, text: $draft, axis: .vertical)
+            // One line, 44 pt, that grows with what is typed; its tools and Send stay on the last line.
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(placeholder, text: $draft, prompt: Text(placeholder).foregroundStyle(Ink.tertiary), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(TextStyle.body)
                     .lineSpacing(3)
                     .lineLimit(1...10)
                     .focused($isFocused)
                     .onSubmit(submit)
-                    .padding(.top, 2)
-                HStack(spacing: 8) {
-                    extra()
-                    Spacer(minLength: 8)
-                    SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty, size: 28, isSending: isSending, action: submit)
-                }
+                    .padding(.vertical, 5)
+                extra()
+                SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty, size: 28, isSending: isSending, action: submit)
             }
             .padding(.leading, 14)
-            .padding(.trailing, 10)
-            .padding(.top, 11)
-            .padding(.bottom, 9)
+            .padding(.trailing, 8)
+            .padding(.vertical, 8)
             .background {
                 // A click on the card's empty room puts the keyboard in the field; the buttons on it keep their own.
                 shape.fill(Ink.card).elevation(isFocused ? .lifted : .edge)

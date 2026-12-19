@@ -13,9 +13,11 @@ enum Motion {
     static let fold = Animation.spring(duration: 0.26, bounce: 0)
     /// An ask or a group closing: quicker than it opened, its content fading with the same spring as its height, so
     /// no empty room shows while it closes.
-    static let shut = Animation.spring(duration: 0.2, bounce: 0)
+    static let shut = Animation.spring(duration: shutSeconds, bounce: 0)
+    static let shutSeconds = 0.2
     /// The gap an answered ask leaves closing, after its content has faded.
-    static let close = Animation.spring(duration: 0.24, bounce: 0)
+    static let close = Animation.spring(duration: closeSeconds, bounce: 0)
+    static let closeSeconds = 0.24
     /// The item panel and the sidebar sliding in and out.
     static let panel = Animation.spring(duration: 0.3, bounce: 0)
     static let sidebar = Animation.spring(duration: 0.28, bounce: 0)
@@ -26,11 +28,15 @@ enum Motion {
     /// A new page, tab or filter result rising into place.
     static let page = Animation.spring(duration: 0.2, bounce: 0)
     /// Content coming in after the old content left (the panel's next item).
-    static let swap = Animation.easeOut(duration: 0.12)
+    static let swap = Animation.easeOut(duration: swapSeconds)
+    static let swapSeconds = 0.12
     /// What leaves: quicker than what arrives.
     static let leave = Animation.easeOut(duration: 0.1)
     /// The only motion under Reduce Motion: a fade.
     static let fade = Animation.easeOut(duration: 0.15)
+
+    /// How long after it starts a move of `seconds` has come to rest: a spring's tail runs a little past its duration.
+    static func settled(_ seconds: Double) -> Duration { .seconds(seconds * 1.2) }
 
     static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 

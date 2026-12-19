@@ -5,6 +5,9 @@ import SwiftUI
 struct TodayView: View {
     let model: TodayModel
     @State private var wide = false
+    /// Whether the asks column shows, as the layout follows it: it goes only once the last ask has left the list, so
+    /// the work column never jumps under an ask still fading out. Nil until the first read.
+    @State private var hasAsks: Bool?
 
     /// The asks and the work side by side, and the page width from which they fit with the column's margins.
     private static let sideBySideWidth = Metrics.column + Metrics.sideGap + Metrics.sideColumn
@@ -22,7 +25,7 @@ struct TodayView: View {
                     // Wide, what agents are on and what finished stand beside the asks, all in view at once; narrower,
                     // or with nothing to answer, they follow the headline in one column. One tree either way, so a
                     // width change keeps a half-typed reply and a picked answer.
-                    let sideBySide = wide && board.needsYouCount > 0
+                    let sideBySide = wide && (hasAsks ?? (board.needsYouCount > 0))
                     let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
                                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                     layout {
@@ -34,6 +37,13 @@ struct TodayView: View {
                 }
                 .pageScroll()
                 .onGeometryChange(for: Bool.self) { [wideFrom = Self.wideFrom] in $0.size.width >= wideFrom } action: { wide = $0 }
+                .task(id: board.needsYouCount > 0) { [has = board.needsYouCount > 0] in
+                    if hasAsks == nil || has { hasAsks = has; return }
+                    // NeedList fades the row, then closes its gap.
+                    try? await Task.sleep(for: Motion.settled(Motion.swapSeconds + Motion.closeSeconds))
+                    guard !Task.isCancelled else { return }
+                    withMotion(Motion.close) { hasAsks = false }
+                }
                 .onChange(of: model.wantedAsk, initial: true) { _, wanted in
                     guard let wanted else { return }
                     let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
@@ -56,7 +66,7 @@ struct TodayView: View {
     private func asks(_ board: TodaySnapshot) -> some View {
         let needs = Need.all(board)
         return VStack(alignment: .leading, spacing: 0) {
-            PageHeadline(title: headline(board), lead: lead(board, needs))
+            PageHeadline(title: headline(board), lead: lead(board, needs), stakes: board.owner ? held(needs) : nil)
             if board.owner {
                 NeedList(model: model, needs: needs)
             } else if let hidden = board.hidden {
@@ -69,7 +79,7 @@ struct TodayView: View {
         VStack(alignment: .leading, spacing: 0) {
             ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
                         none: "No agent is on an item right now.", narrow: narrow)
-            ItemSection(model: model, title: "Finished today", items: board.doneToday.map(BoardItem.init),
+            ItemSection(model: model, title: "Finished today", items: model.finishedToday,
                         none: "Nothing has finished yet today.", finished: true, narrow: narrow)
         }
     }
@@ -83,14 +93,17 @@ struct TodayView: View {
         }
     }
 
-    /// What is at stake, not how to use the page: how long the oldest has waited, and how many hold work back.
-    private func lead(_ board: TodaySnapshot, _ needs: [Need]) -> String {
+    /// What is at stake, not how to use the page: how long the oldest has waited; `held` says how many hold work back.
+    private func lead(_ board: TodaySnapshot, _ needs: [Need]) -> String? {
         if !board.owner { return "Your asks show only in the window you open yourself." }
         guard !needs.isEmpty else { return "Agents ask here when they are stuck." }
-        var parts: [String] = []
-        if let oldest = needs.compactMap(\.at).min() { parts.append("Oldest \(age(oldest))") }
+        if let oldest = needs.compactMap(\.at).min() { return "Oldest \(age(oldest))" }
+        return held(needs) == nil ? "The oldest comes first." : nil
+    }
+
+    /// How many asks are gates that hold work back, in the waits orange after the lead.
+    private func held(_ needs: [Need]) -> String? {
         let gates = needs.filter { if case .ask(let ask) = $0.kind { ask.gate != nil } else { false } }.count
-        if gates > 0 { parts.append("\(gates) hold\(gates == 1 ? "s" : "") work back") }
-        return parts.isEmpty ? "The oldest comes first." : parts.joined(separator: " · ")
+        return gates > 0 ? "\(gates) hold\(gates == 1 ? "s" : "") work back" : nil
     }
 }

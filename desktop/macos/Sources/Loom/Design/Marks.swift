@@ -102,14 +102,21 @@ nonisolated enum AvatarColors {
     static let hues: [Color] = [0x3D7BC3, 0x5A5FC8, 0xC04A78, 0x8B5E3C, 0x596270, 0x7A7A2E, 0x9A4FA0, 0x4A4A52]
         .map { Color(light: $0, dark: $0) }
 
-    /// The colours for the names present now: each keeps the one it held, a new one takes the lowest free colour, and
-    /// a name that finds none free goes without and is drawn by its spelling.
+    /// The colours for the names present now. A name keeps the colour it was given for as long as it holds one, through
+    /// a refresh that lists nobody; a new name takes the lowest free colour, and only when none is free takes one back
+    /// from a name no longer present, whose session ended. A name that still finds none goes without and is drawn by
+    /// its spelling.
     static func assign(_ held: [String: Int], to present: [String]) -> [String: Int] {
         let names = present.map { $0.lowercased() }
-        var kept = held.filter { names.contains($0.key) && hues.indices.contains($0.value) }
+        var kept = held.filter { hues.indices.contains($0.value) }
         for name in names where kept[name] == nil {
-            guard let free = hues.indices.first(where: { !kept.values.contains($0) }) else { break }
-            kept[name] = free
+            if let free = hues.indices.first(where: { !kept.values.contains($0) }) {
+                kept[name] = free
+                continue
+            }
+            guard let gone = kept.filter({ !names.contains($0.key) }).min(by: { $0.value < $1.value }) else { break }
+            kept[gone.key] = nil
+            kept[name] = gone.value
         }
         return kept
     }
@@ -126,12 +133,13 @@ nonisolated enum AvatarColors {
     }
 
     /// Two or three characters from the most telling part of a name: "Hikari" says "Hi", and a subagent named for
-    /// its parent says its own part, "Kaze/builder-59" as "b59", so siblings never read alike.
+    /// its parent says its own part, "Kaze/builder-59" as "b59" and "Kaze/builder-159" as "159", so siblings never read
+    /// alike.
     static func letters(_ name: String) -> String {
         let last = name.split(separator: "/").last.map(String.init) ?? name
         let parts = last.split(separator: "-")
         if parts.count > 1, let number = parts.last, number.allSatisfy(\.isNumber), let first = parts.first?.first {
-            return String(first).lowercased() + number.suffix(2)
+            return number.count <= 2 ? String(first).lowercased() + number : String(number.suffix(3))
         }
         let trimmed = last.trimmingCharacters(in: .whitespaces)
         guard let first = trimmed.first else { return "–" }
@@ -221,26 +229,16 @@ struct AgentMark: View {
     }
 }
 
-/// A pull request beside an item: its mark and number, and its checks as a small tick, cross or clock. Only failed
-/// checks take colour. One line of text with its symbols inline, so it costs a list what one text costs.
+/// A pull request beside an item: its number, "checks failed" in red when they did, and the merge mark once merged.
+/// Passing and running checks say nothing: only what needs a look takes words or colour. One text, so it costs a
+/// list what one text costs.
 struct PullRequestMark: View {
     let pr: AgentCard.PullRequest
 
-    private var checks: String? {
-        guard pr.state == .open else { return nil }
-        switch pr.checks {
-        case .passed: return "checkmark"
-        case .failed: return "xmark"
-        case .running: return "clock"
-        case .notRun: return nil
-        }
-    }
-
     var body: some View {
-        let mark = Text(Image(systemName: pr.state == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull")).font(Glyph.fact)
-        let number = Text(" #\(String(pr.number))").monospacedDigit()
-        let tick = checks.map { Text(" \(Image(systemName: $0))").font(Glyph.fact) } ?? Text(verbatim: "")
-        Text("\(mark)\(number)\(tick)")
+        let merge = pr.state == .merged ? Text("\(Image(systemName: "arrow.triangle.merge")) ").font(Glyph.fact) : Text(verbatim: "")
+        let number = Text("#\(String(pr.number))").monospacedDigit()
+        Text("\(merge)\(number)\(pr.isFailing ? " checks failed" : "")")
             .font(TextStyle.callout)
             .foregroundStyle(pr.isFailing ? Ink.bad : Ink.tertiary)
             .lineLimit(1)

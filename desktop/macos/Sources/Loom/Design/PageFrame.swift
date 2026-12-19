@@ -176,10 +176,11 @@ extension View {
     }
 }
 
-/// A page's one headline and the line under it.
+/// A page's one headline and the line under it; `stakes` ends that line in the waits orange, for what holds work back.
 struct PageHeadline: View {
     let title: String
     var lead: String?
+    var stakes: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -188,8 +189,9 @@ struct PageHeadline: View {
                 .foregroundStyle(Ink.label)
                 .contentTransition(.numericText())
                 .accessibilityAddTraits(.isHeader)
-            if let lead {
-                Text(lead).font(TextStyle.body).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if lead != nil || stakes != nil {
+                let tail = stakes.map { Text((lead == nil ? "" : " · ") + $0).foregroundStyle(Ink.ask) } ?? Text(verbatim: "")
+                Text("\(Text(lead ?? ""))\(tail)").font(TextStyle.body).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.bottom, 22)

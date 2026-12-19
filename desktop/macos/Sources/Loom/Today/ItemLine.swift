@@ -41,12 +41,13 @@ struct ItemLine: View {
     var showsAsk = true
     var showsAgent = true
     var narrow = false
-    var note: WorkSince.Line?
+    var note: WorkSince.Note?
+    var notesColumn = false
 
     var body: some View {
         Button { model.click(item.selection) } label: {
             WorkRow(model: model, item: item, renaming: renaming, finished: finished, showsAsk: showsAsk, showsAgent: showsAgent,
-                    narrow: narrow, note: note)
+                    narrow: narrow, note: note, notesColumn: notesColumn)
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .contentShape(Rectangle())

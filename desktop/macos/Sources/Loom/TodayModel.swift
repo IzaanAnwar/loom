@@ -239,6 +239,14 @@ final class TodayModel {
         let on: String?
         let text: String
     }
+    /// What finished since midnight here, each saying when: loom's list for its day, read against this Mac's clock.
+    private(set) var finishedToday: [BoardItem] = []
+
+    /// When each agent's oldest open ask was raised, by name in lower case.
+    private(set) var oldestAsks: [String: Date] = [:]
+
+    func oldestAsk(from name: String) -> Date? { oldestAsks[name.lowercased()] }
+
     /// What moved on Work since the owner last looked, and what is stuck.
     private(set) var workSince: WorkSince?
     private(set) var agentFilter = AgentFilter.active
@@ -374,18 +382,27 @@ final class TodayModel {
         do {
             // One answer for Today and the agent board, from one read of what each session is doing.
             let filter = agentFilter
-            let looked = WorkSinceQuery(since: shell.lookedAt.ISO8601Format())
             async let read: TodayAnswer = client.call("today.get", arguments: TodayQuery(agents: filter))
-            async let moved: WorkSince = client.call("work.since", arguments: looked)
-            let answer = try await read, since = try await moved
+            async let moved: WorkSince = client.call("work.since", arguments: WorkSinceQuery(lookedAt: shell.lookedAt))
+            let answer = try await read
+            // Work's Since You Looked alone goes without when its read fails; an answer from before the owner looked
+            // again is dropped, and the next read asks from the new look.
+            if let since = try? await moved {
+                if !since.reads(from: shell.lookedAt) { readAgain() }
+                else if workSince != since { workSince = since }
+            }
             let today = answer.today, board = answer.agents
-            if workSince != since { workSince = since }
             Avatar.owner = (today.me.id, today.me.name)
-            if snapshot != today { snapshot = today }
+            if snapshot != today {
+                snapshot = today
+                oldestAsks = Need.oldestByAsker(today)
+            }
+            let finished = today.doneToday.map(BoardItem.init).filter { FinishedDay.isToday($0.finishedAt, now: .now, calendar: .current) }
+            if finishedToday != finished { finishedToday = finished }
             if agents != board.items { agents = board.items }
             if agentsShown != filter { agentsShown = filter }
             if liveSessions != board.sessions { liveSessions = board.sessions }
-            let hues = AvatarColors.assign(avatarHues, to: [today.me.name] + board.sessions.map(\.name))
+            let hues = AvatarColors.assign(avatarHues, to: [today.me.name] + board.sessions.map(\.name) + teammates.compactMap(\.name))
             if hues != avatarHues {
                 avatarHues = hues
                 UserDefaults.standard.set(hues, forKey: SettingKey.avatarColors)

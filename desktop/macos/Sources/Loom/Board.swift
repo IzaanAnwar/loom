@@ -151,7 +151,7 @@ final class Shell {
         didSet { UserDefaults.standard.set(layout.rawValue, forKey: SettingKey.workLayout) }
     }
     /// The status groups folded shut on Work, by id: what moves stays open.
-    var folded: Set<String> = [Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged]
+    var folded: Set<String> = Set([Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged, WorkGroup.sharedDone] + WorkSince.Reason.allCases.map { WorkGroup.stuck($0) })
     /// When the owner last left Work: Since You Looked shows what moved after it. It stays put while Work is open, so
     /// nothing changes group under his eyes, and moves on when he leaves. On the first launch his first look is now.
     private(set) var lookedAt: Date

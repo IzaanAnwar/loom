@@ -99,8 +99,8 @@ private struct AgentRow: View {
                 AgentMark(name: session.name, state: session.state, minutes: session.minutes, turns: true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
-                    Text(session.sidebarLine).font(TextStyle.detail)
-                        .foregroundStyle(session.state == .waits ? Ink.ask : isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
+                    Text(session.sidebarLine(oldestAsk: oldestAsk, now: .now)).font(TextStyle.detail)
+                        .foregroundStyle(waits ? Ink.ask : isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
                 }
             }
             .padding(.horizontal, 8)
@@ -129,6 +129,8 @@ private struct AgentRow: View {
     }
 
     private var state: String { session.state.phrase(minutes: session.minutes) }
+    private var oldestAsk: Date? { model.oldestAsk(from: session.name) }
+    private var waits: Bool { oldestAsk != nil || session.state == .waits }
 }
 
 /// Who this is, and Settings.
@@ -157,14 +159,20 @@ extension Int {
 }
 
 extension AgentBoard.LiveSession {
-    /// Its sidebar line: that it waits on you and for how long, else what it is on and whether it works or is quiet.
-    /// loom's `minutes` count since it was last heard from, so only waiting and quiet say a time.
-    var sidebarLine: String {
+    /// A quiet spell shorter than this is a pause between steps, not news.
+    static let quietAfter = 30
+
+    /// Its sidebar line: that it waits on you, for as long as its oldest open ask has waited, else what it is on, and
+    /// once it has been quiet a while, for how long. `oldestAsk` comes from the asks Today shows, so the two agree.
+    func sidebarLine(oldestAsk: Date?, now: Date) -> String {
+        if let oldestAsk { return "Waits on you · \(age(oldestAsk, now: now))" }
         let on = work.map { " on \($0.short)" } ?? ""
         switch state {
-        case .waits: return "Waits on you · \(span(minutes: minutes))"
-        case .working: return work == nil ? line : "Working\(on)"
-        case .quiet, .gone: return "Quiet for \(span(minutes: minutes))\(on)"
+        case .waits: return "Waits on you · \(age(minutes: minutes))"
+        case .working: return work.map { "Working on \($0.short)" } ?? line
+        case .quiet, .gone:
+            guard minutes >= Self.quietAfter else { return work.map { "On \($0.short)" } ?? line }
+            return "Quiet \(age(minutes: minutes))\(on)"
         }
     }
 }

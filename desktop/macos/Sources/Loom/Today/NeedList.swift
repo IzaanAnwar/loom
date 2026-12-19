@@ -50,15 +50,15 @@ struct NeedList: View {
         var merged = needs
         for (index, need) in shown.enumerated() where gone.contains(need.id) { merged.insert(need, at: min(index, merged.count)) }
         shown = merged
-        withAnimation(Motion.reduced ? Motion.fade : .easeOut(duration: 0.12)) { fading.formUnion(gone) }
+        withAnimation(Motion.reduced ? Motion.fade : Motion.swap) { fading.formUnion(gone) }
         leaving = Task {
-            try? await Task.sleep(for: .milliseconds(120))
+            try? await Task.sleep(for: .seconds(Motion.swapSeconds))
             guard !Task.isCancelled else { return }
             withMotion(Motion.close) {
                 closing.formUnion(gone)
                 model.openNeed = next
             }
-            try? await Task.sleep(for: .milliseconds(260))
+            try? await Task.sleep(for: Motion.settled(Motion.closeSeconds))
             guard !Task.isCancelled else { return }
             shown = needs
             fading.subtract(gone)
@@ -98,8 +98,9 @@ private struct NeedRow: View {
                 HStack(spacing: 11) {
                     Avatar(name: need.from ?? "loom", size: 18)
                     Text(need.short).fontWeight(.medium).foregroundStyle(Ink.label).fadesOut()
-                    Text(need.at.map(age) ?? "")
-                        .font(TextStyle.callout).foregroundStyle(Ink.tertiary).fixedSize()
+                    // Who asked by name as well as colour: Kai, Kaminari and Kaze share a first letter.
+                    Text([need.from, need.at.map { age($0) }].compactMap { $0 }.joined(separator: " · "))
+                        .font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize()
                     Image(systemName: "chevron.right")
                         .font(Glyph.disclosure)
                         .foregroundStyle(Ink.tertiary)
@@ -139,7 +140,7 @@ private struct NeedRow: View {
             }
             isClosing = true
             closing = Task {
-                try? await Task.sleep(for: .milliseconds(240))
+                try? await Task.sleep(for: Motion.settled(Motion.shutSeconds))
                 guard !Task.isCancelled else { return }
                 isClosing = false
                 isBuilt = false

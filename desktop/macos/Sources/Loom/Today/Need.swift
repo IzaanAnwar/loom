@@ -51,6 +51,16 @@ struct Need: Identifiable {
         }
     }
 
+    /// When each asker's oldest open ask was raised, by name in lower case: an agent waits on you since then.
+    static func oldestByAsker(_ board: TodaySnapshot) -> [String: Date] {
+        var oldest: [String: Date] = [:]
+        for need in all(board) {
+            guard let from = need.from?.lowercased(), let at = need.at else { continue }
+            oldest[from] = min(oldest[from] ?? at, at)
+        }
+        return oldest
+    }
+
     /// Everything waiting on the owner, the oldest first.
     static func all(_ board: TodaySnapshot) -> [Need] {
         let needs = board.cards.map { Need(kind: .ask(Ask(card: $0))) } + board.asks.map { Need(kind: .question($0)) }

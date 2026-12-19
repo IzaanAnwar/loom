@@ -18,11 +18,12 @@ struct Properties: View {
         }
     }
 
-    /// Where it is: its status or stage, and since when.
+    /// Where it is, as a step, and for how long; "quiet" when nothing has moved it: "In review · quiet 1d".
     private var whereItIs: String {
-        let place = item.ended?.sentence ?? item.place?.title ?? StageTrack.name(item.stage)
-        guard let since else { return place }
-        return "\(place), \(age(since)) in this step"
+        if let ended = item.ended { return ended.sentence }
+        let step = StageTrack.name(item.stage)
+        guard let since else { return step }
+        return "\(step) · \(item.place == .notMoving ? "quiet " : "")\(age(since))"
     }
 
     @ViewBuilder

@@ -22,7 +22,8 @@ struct WorkList: View {
                                     // Rows leave quickly, so the group below never slides under them while they fade.
                                     ItemLine(model: model, item: item, selected: model.selection == item.selection,
                                              renaming: model.shell.renaming == item.selection, finished: model.shell.grouping == .finished,
-                                             showsAsk: group.place != .needsYou, note: group.notes[item.id])
+                                             showsAsk: group.place != .needsYou, note: group.notes[item.id],
+                                             notesColumn: model.shell.grouping == .changes)
                                         .draggable(item.id) { DragCard(title: item.short) }
                                         .plansDrop(model, on: group.lane, before: item.id)
                                         .id(item.selection)

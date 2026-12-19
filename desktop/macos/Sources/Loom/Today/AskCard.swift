@@ -16,6 +16,14 @@ struct AskCard: View {
     @State private var reply = ""
     @State private var rejecting = false
 
+    init(ask: Ask, model: TodayModel, isFirst: Bool = false, inList: Bool = false) {
+        self.ask = ask
+        self.model = model
+        self.isFirst = isFirst
+        self.inList = inList
+        _picked = State(initialValue: AskOptions.recommended(ask.options))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !inList { header }
@@ -103,7 +111,8 @@ struct AskCard: View {
                 primary(approve, symbol: ask.gate != nil ? "touchid" : nil) { await answer(ask.gate != nil ? "Approve" : approve) }
                     .help(ask.gate != nil ? "Asks for Touch ID" : "Sends this answer to the session")
             } else {
-                primary("Send Answer", symbol: nil) { if let picked { await answer(ask.options[picked]) } }
+                // Until an option is picked it is a plain button: a primary one that does nothing reads as broken.
+                primary("Send Answer", symbol: nil, isPlain: picked == nil) { if let picked { await answer(ask.options[picked]) } }
                     .off(picked == nil ? "Pick an answer first" : nil)
                     .help(picked == nil ? "Pick an answer first" : "Sends the picked option to the session")
             }
@@ -153,11 +162,11 @@ struct AskCard: View {
     }
 
     @ViewBuilder
-    private func primary(_ title: String, symbol: String?, action: @escaping () async -> Void) -> some View {
+    private func primary(_ title: String, symbol: String?, isPlain: Bool = false, action: @escaping () async -> Void) -> some View {
         let button = ActionButton(action: action) {
             if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
         }
-        .buttonStyle(.primary)
+        .buttonStyle(isPlain ? .secondary : .primary)
         if isFirst { button.keyboardShortcut(.return, modifiers: .command) } else { button }
     }
 

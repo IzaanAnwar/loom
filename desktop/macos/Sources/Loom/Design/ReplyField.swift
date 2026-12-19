@@ -13,7 +13,7 @@ struct ReplyField: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.row + 2, style: .continuous)
         HStack(spacing: 8) {
-            TextField(placeholder, text: $text, axis: .vertical)
+            TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(Ink.tertiary), axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1...5)
                 .focused($focused)

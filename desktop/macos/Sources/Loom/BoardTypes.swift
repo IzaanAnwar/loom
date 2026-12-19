@@ -140,31 +140,89 @@ nonisolated struct TodayQuery: Encodable, Sendable {
     let agents: TodayModel.AgentFilter
 }
 
-/// `work.since`: the open items that moved after a time, each with what moved, and the stuck ones with why. loom
-/// decides both, so Work, Today and Windows say the same.
+/// `work.since`: the open items that moved after a time, each with its newest move, and the stuck ones with why and
+/// since when. loom decides both, and the order, so Work, Today and Windows say the same.
 nonisolated struct WorkSince: Decodable, Equatable, Sendable {
-    let moved: [Line]
-    let stuck: [Line]
+    /// The time loom read from: the owner's last look that it was asked about.
+    let since: String
+    /// Newest first, one per item.
+    let moved: [Move]
+    let stuck: [Stuck]
 
-    nonisolated struct Line: Decodable, Equatable, Sendable {
+    nonisolated struct Move: Decodable, Equatable, Sendable {
         let id: String
-        /// "Merged · 2h", "CI failing for 2h".
+        let at: String
+        let tone: Tone
+        /// "Merged · 2h".
         let line: String
-        /// What kind of move it was; only a failure takes colour.
-        let tone: String?
-        let at: String?
     }
 
+    nonisolated struct Stuck: Decodable, Equatable, Sendable {
+        let id: String
+        let reason: Reason
+        /// The stuck item it waits on.
+        let on: String?
+        /// When the reason began to hold.
+        let since: String
+        /// "CI red on #728 for 3h".
+        let line: String
+    }
+
+    /// What kind of move it was: only a failure takes colour.
+    nonisolated enum Tone: Decodable, Equatable, Sendable {
+        case bad, other
+
+        init(from decoder: Decoder) throws {
+            self = try decoder.singleValueContainer().decode(String.self) == "bad" ? .bad : .other
+        }
+    }
+
+    nonisolated enum Reason: String, Decodable, Equatable, Sendable, CaseIterable {
+        case checksFailing = "checks_failing", silent, waitingOn = "waiting_on", other
+
+        init(from decoder: Decoder) throws {
+            self = Reason(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+        }
+
+        /// The group the stuck items with this reason fold under.
+        var title: String {
+            switch self {
+            case .checksFailing: "CI red"
+            case .silent: "No commit or message for a day"
+            case .waitingOn: "Waiting on stuck work"
+            case .other: "Stuck"
+            }
+        }
+    }
+
+    /// The line a row says in place of its age, and whether it is bad news.
+    nonisolated struct Note: Equatable, Sendable {
+        let line: String
+        let isBad: Bool
+    }
+
+    /// A stuck line turns red once its reason has held this long.
+    static let longStuck: TimeInterval = 3 * 86_400
+
     /// Each item's one line: its newest move, else why it is stuck.
-    var notes: [String: Line] {
-        var notes: [String: Line] = [:]
-        for line in stuck + moved.sorted(by: { ($0.at ?? "") < ($1.at ?? "") }) { notes[line.id] = line }
-        return notes
+    func notes(now: Date) -> [String: Note] {
+        let stuck = stuck.map { ($0.id, Note(line: $0.line, isBad: $0.since.loomDate.map { now.timeIntervalSince($0) > Self.longStuck } ?? false)) }
+        let moved = Dictionary(moved.map { ($0.id, Note(line: $0.line, isBad: $0.tone == .bad)) }, uniquingKeysWith: { newest, _ in newest })
+        return Dictionary(stuck, uniquingKeysWith: { first, _ in first }).merging(moved) { _, move in move }
     }
 }
 
 nonisolated struct WorkSinceQuery: Encodable, Sendable {
     let since: String
+
+    init(lookedAt: Date) { since = lookedAt.ISO8601Format() }
+}
+
+extension WorkSince {
+    /// Whether this answer reads from the look `lookedAt`: one asked before the owner looked again is stale.
+    func reads(from lookedAt: Date) -> Bool {
+        since.loomDate != nil && since.loomDate == WorkSinceQuery(lookedAt: lookedAt).since.loomDate
+    }
 }
 
 /// `today.get` with the agent board: Today's fields, and the board under `agents`.

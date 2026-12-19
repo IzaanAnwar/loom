@@ -1,21 +1,27 @@
 import AppKit
 import SwiftUI
 
-/// The same groups as columns of cards; Not moving stays on the list. A column shows six and unfolds the rest in
-/// place. On the plan, a card dropped on a column or before another card is planned there, and the column under the
-/// pointer lights up.
+/// The same groups as columns of cards; Not moving stays on the list. The columns share the width, centred once each
+/// is as wide as it gets; a column shows as many cards as the window is tall and unfolds the rest in place. On the
+/// plan, a card dropped on a column or before another card is planned there, and the column under the pointer lights
+/// up.
 struct WorkBoard: View {
     let model: TodayModel
     let groups: [WorkGroup]
-    @State private var width: CGFloat = 0
+    @State private var size: CGSize = .zero
     @State private var opened: Set<String> = []
 
     private static let gap: CGFloat = 18
+    /// A one-line card and the gap under it, the most a column is sure to hold; never fewer than six.
+    private static let card: CGFloat = 82
+
+    /// How many cards a column shows before Show More: as many as fit under its heading in the window.
+    static func fits(height: CGFloat) -> Int { max(6, Int((height - 12 - 40 - 52) / card)) }
 
     var body: some View {
         // What waits on you keeps its column when it is empty: an empty column there is the good news.
         let shown = groups.filter { !$0.items.isEmpty || $0.lane != nil || $0.place == .needsYou }
-        let room = (width - 44 - Self.gap * CGFloat(max(shown.count - 1, 0))) / CGFloat(max(shown.count, 1))
+        let room = (size.width - 44 - Self.gap * CGFloat(max(shown.count - 1, 0))) / CGFloat(max(shown.count, 1))
         let column = min(max(Metrics.boardColumn.lowerBound, room), Metrics.boardColumn.upperBound)
         // Both ways always: a board that only scrolled down would be as wide as its columns, so when the panel took
         // room the page would push the sidebar out of the window instead of the columns scrolling.
@@ -24,7 +30,7 @@ struct WorkBoard: View {
             // that had room for another line.
             HStack(alignment: .top, spacing: Self.gap) {
                 ForEach(shown) { group in
-                    BoardColumn(model: model, group: group, isOpen: opened.contains(group.id)) {
+                    BoardColumn(model: model, group: group, limit: Self.fits(height: size.height), isOpen: opened.contains(group.id)) {
                         withMotion(Motion.fold) { _ = opened.insert(group.id) }
                     }
                     .frame(width: column)
@@ -33,22 +39,23 @@ struct WorkBoard: View {
             .padding(.horizontal, 22)
             .padding(.top, 12)
             .padding(.bottom, 40)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // As wide as the page at least, so a row narrower than the page sits in its middle.
+            .frame(minWidth: size.width)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .pageScroll()
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
     }
 }
 
 private struct BoardColumn: View {
     let model: TodayModel
     let group: WorkGroup
+    /// How many cards it shows folded.
+    let limit: Int
     let isOpen: Bool
     let open: () -> Void
     @State private var isTargeted = false
-
-    private static let shown = 6
 
     private var empty: String {
         if model.shell.hasFilters { return "No matching items" }
@@ -68,15 +75,16 @@ private struct BoardColumn: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(group.title), \(group.items.count) items")
             .accessibilityAddTraits(.isHeader)
-            ForEach(isOpen ? group.items : Array(group.items.prefix(Self.shown))) { item in
-                WorkCard(model: model, item: item, showsAsk: group.place != .needsYou, selected: model.selection == item.selection)
+            ForEach(isOpen ? group.items : Array(group.items.prefix(limit))) { item in
+                WorkCard(model: model, item: item, showsAsk: group.place != .needsYou, finished: model.shell.grouping == .finished,
+                         selected: model.selection == item.selection)
                     .plansDrop(model, on: group.lane, before: item.id)
                     .transition(.opacity.animation(Motion.swap))
             }
-            if !isOpen && group.items.count > Self.shown {
+            if !isOpen && group.items.count > limit {
                 ListRow(action: open) {
                     Image(systemName: "chevron.down").font(Glyph.disclosure).foregroundStyle(Ink.tertiary)
-                    Text("Show \(group.items.count - Self.shown) More").foregroundStyle(Ink.secondary)
+                    Text("Show \(group.items.count - limit) More").foregroundStyle(Ink.secondary)
                     Spacer(minLength: 0)
                 }
                 // Gone in the click's frame: the cards that take its place never fade in under it.
@@ -105,7 +113,13 @@ private struct WorkCard: View {
     let item: BoardItem
     /// False in the column named for what it waits on.
     let showsAsk: Bool
+    /// On the Finished grouping: the card says when it finished, not how long it was in its last step.
+    let finished: Bool
     let selected: Bool
+
+    private var time: String {
+        finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } ?? "" : item.since.map { age($0) } ?? ""
+    }
 
     var body: some View {
         Button { model.click(item.selection) } label: {
@@ -122,13 +136,13 @@ private struct WorkCard: View {
                     }
                     Spacer(minLength: 4)
                     if item.ask != nil || item.pr != nil { ItemFact(item: item, showsAsk: showsAsk) }
-                    Text(item.since.map(age) ?? "").foregroundStyle(Ink.tertiary).monospacedDigit()
+                    Text(time).foregroundStyle(Ink.tertiary).monospacedDigit()
                 }
                 .font(TextStyle.callout)
             }
         }
         .buttonStyle(.card(selected: selected))
-        .accessibilityLabel(item.spoken(finished: false, showsAgent: true, now: .now))
+        .accessibilityLabel(item.spoken(finished: finished, showsAgent: true, now: .now))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
         .overlay(alignment: .leading) {

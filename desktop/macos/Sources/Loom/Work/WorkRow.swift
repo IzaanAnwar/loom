@@ -13,11 +13,15 @@ struct WorkRow: View {
     /// False where every line is the same agent's.
     var showsAgent = true
     /// What loom says moved on it, or why it is stuck: said in place of how long it has been where it is.
-    var note: WorkSince.Line?
+    var note: WorkSince.Note?
+    /// On Since You Looked, every line keeps a column wide enough for what moved, whether it has a note or not.
+    var notesColumn = false
     @State private var compact: Bool
 
+    private static let gap: CGFloat = 16, fact: CGFloat = 108, repo: CGFloat = 110, noteWidth: CGFloat = 150
+
     init(model: TodayModel, item: BoardItem, renaming: Bool = false, finished: Bool = false, showsAsk: Bool = true,
-         showsAgent: Bool = true, narrow: Bool = false, note: WorkSince.Line? = nil) {
+         showsAgent: Bool = true, narrow: Bool = false, note: WorkSince.Note? = nil, notesColumn: Bool = false) {
         self.model = model
         self.item = item
         self.renaming = renaming
@@ -25,6 +29,7 @@ struct WorkRow: View {
         self.showsAsk = showsAsk
         self.showsAgent = showsAgent
         self.note = note
+        self.notesColumn = notesColumn
         _compact = State(initialValue: narrow)
     }
 
@@ -40,27 +45,43 @@ struct WorkRow: View {
                 Text(item.short).foregroundStyle(Ink.label).lineLimit(compact ? 2 : 1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // Once finished, its PR is history: the tooltip keeps it, the line gives the room to when it finished.
-            if !finished { ItemFact(item: item, showsAsk: showsAsk) }
-            if showsAgent, let health = item.health { AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16) }
-            // Below 640 pt the repo gives its room to the name; how long, or when it finished, always shows.
-            if !compact && !finished {
-                Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
-                    .frame(width: 96, alignment: .trailing)
-            }
-            if let note {
-                Text(note.line)
-                    .font(TextStyle.callout).foregroundStyle(note.tone == "bad" ? Ink.bad : Ink.secondary).lineLimit(1).fixedSize()
-            } else {
-                Text(finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } ?? "" : item.since.map(age) ?? "")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary).monospacedDigit().lineLimit(1).fixedSize()
-                    .frame(minWidth: 38, alignment: .trailing)
+            // From the right, fixed columns, so a PR or a repo sits in the same place on every line of a list; a narrow
+            // line gives the room to the name instead.
+            HStack(spacing: Self.gap) {
+                // Once finished, its PR is history: the tooltip keeps it, the line gives the room to when it finished.
+                if !finished { ItemFact(item: item, showsAsk: showsAsk).frame(width: compact ? nil : Self.fact, alignment: .trailing) }
+                if showsAgent && (item.health != nil || !compact) {
+                    ZStack {
+                        if let health = item.health { AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16) }
+                    }
+                    .frame(width: 16)
+                }
+                if !compact && !finished {
+                    Text(model.repoNames[item.repo ?? ""] ?? item.repo ?? "")
+                        .font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
+                        .frame(width: Self.repo, alignment: .trailing)
+                }
+                trailing
             }
         }
         .font(TextStyle.body)
         .onGeometryChange(for: Bool.self) { $0.size.width < 640 } action: { compact = $0 }
         .help(item.tooltip)
+    }
+
+    /// What moved or why it is stuck, else how long it has been where it is, or when it finished.
+    @ViewBuilder private var trailing: some View {
+        let text = note?.line ?? (finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } : item.since.map { age($0) }) ?? ""
+        let words = Text(text).font(TextStyle.callout).foregroundStyle(note.map { $0.isBad ? Ink.bad : Ink.secondary } ?? Ink.tertiary)
+            .monospacedDigit().lineLimit(1)
+        if notesColumn && !compact {
+            words.truncationMode(.tail).frame(width: Self.noteWidth, alignment: .trailing)
+        } else if note != nil {
+            // A note never takes a narrow line's name: it gives way first, cut at the end.
+            words.truncationMode(.tail).frame(maxWidth: Self.noteWidth, alignment: .trailing)
+        } else {
+            words.fixedSize().frame(minWidth: 38, alignment: .trailing)
+        }
     }
 }
 
@@ -130,37 +151,47 @@ nonisolated enum FinishedDay {
 
     static func name(_ date: Date?, now: Date, calendar: Calendar) -> String {
         guard let date else { return earlier }
-        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? .max
-        switch days {
+        switch daysAgo(date, now: now, calendar: calendar) {
         case ...0: return "Today"
         case 1: return "Yesterday"
-        case 2..<7:
-            var format = Date.FormatStyle.dateTime.weekday(.wide)
-            format.calendar = calendar
-            format.timeZone = calendar.timeZone
-            format.locale = calendar.locale ?? .current
-            return date.formatted(format)
+        case 2..<7: return date.formatted(style(.dateTime.weekday(.wide), calendar))
         default: return earlier
         }
     }
 
+    /// Whether it finished since midnight here; a time ahead of the clock counts as today.
+    static func isToday(_ date: Date?, now: Date, calendar: Calendar) -> Bool {
+        date.map { daysAgo($0, now: now, calendar: calendar) <= 0 } ?? false
+    }
+
     static func when(_ date: Date, now: Date, calendar: Calendar) -> String {
-        var format = name(date, now: now, calendar: calendar) == earlier
-            ? Date.FormatStyle.dateTime.day().month(.abbreviated) : Date.FormatStyle.dateTime.hour().minute()
+        let older = daysAgo(date, now: now, calendar: calendar) >= 7
+        return date.formatted(style(older ? .dateTime.day().month(.abbreviated) : .dateTime.hour().minute(), calendar))
+    }
+
+    private static func daysAgo(_ date: Date, now: Date, calendar: Calendar) -> Int {
+        calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? .max
+    }
+
+    private static func style(_ format: Date.FormatStyle, _ calendar: Calendar) -> Date.FormatStyle {
+        var format = format
         format.calendar = calendar
         format.timeZone = calendar.timeZone
         format.locale = calendar.locale ?? .current
-        return date.formatted(format)
+        return format
     }
 }
 
-/// How long ago, in one short word: "7h", "1d", "37d".
-nonisolated func age(_ date: Date) -> String {
-    let minutes = max(0, Int(Date().timeIntervalSince(date) / 60))
+/// How long ago, in one short word: "7h", "1d", "37d". Every age the app shows is written this way.
+nonisolated func age(_ date: Date, now: Date = Date()) -> String {
+    age(minutes: max(0, Int(now.timeIntervalSince(date) / 60)))
+}
+
+nonisolated func age(minutes: Int) -> String {
     switch minutes {
-    case ..<60: return "\(minutes)m"
-    case ..<1440: return "\(minutes / 60)h"
-    default: return "\(minutes / 1440)d"
+    case ..<60: "\(minutes)m"
+    case ..<1440: "\(minutes / 60)h"
+    default: "\(minutes / 1440)d"
     }
 }
 

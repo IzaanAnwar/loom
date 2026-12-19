@@ -54,6 +54,8 @@ nonisolated enum Glyph {
     static let place = Font.system(size: 14)
     /// A pane in Settings.
     static let pane = Font.system(size: 15)
+    /// A session never named, in place of its avatar.
+    static let session = Font.system(size: 16)
     /// The mark on a card that stands for something kept from you.
     static let notice = Font.system(size: 15, weight: .semibold)
     /// An empty page's picture.
@@ -132,7 +134,7 @@ nonisolated enum Metrics {
     static let roomForSidebarAndPanel: CGFloat = 1100
     static let wideColumn: CGFloat = 1080
     /// A board column: wide enough for two lines of a name, never so wide its cards turn into bands.
-    static let boardColumn: ClosedRange<CGFloat> = 240...360
+    static let boardColumn: ClosedRange<CGFloat> = 260...340
     /// The list a page keeps beside what it opens: Docs' files, Room's conversations.
     static let listPane: CGFloat = 264
     /// A sheet's width: one form, read top to bottom.

@@ -29,7 +29,8 @@ struct ItemOverview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            description
+            // An agent item without one says nothing; a shared one he can edit invites one.
+            if card != nil || !descriptionText.trimmed.isEmpty { description }
             carriedOut
             linksGroup
         }
@@ -64,14 +65,10 @@ struct ItemOverview: View {
                     .padding(8)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Ink.card))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.strongLine))
-            } else if card == nil, detail == nil {
-                // An agent item's description comes with its detail; until then nothing claims it has none.
-                EmptyView()
             } else if descriptionText.trimmed.isEmpty {
-                Text(card == nil ? "No description yet" : "No description yet. Add why it matters and when it’s done.")
-                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                Text("Add why it matters and when it’s done.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
             } else {
-                MarkdownText(descriptionText).font(TextStyle.body).foregroundStyle(Ink.label)
+                ClampedText(descriptionText, lines: 6).font(TextStyle.body).foregroundStyle(Ink.secondary)
             }
         }
         .padding(.vertical, 14)
@@ -177,7 +174,7 @@ struct ItemOverview: View {
                 if let handoff {
                     SectionLabel("Handoff note", top: 14)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(handoff.updatedBy) · \(handoff.updatedAt.shortTime)").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                        Text(handoff.byline).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                         MarkdownText(handoff.body).font(TextStyle.callout).foregroundStyle(Ink.label)
                     }
                     .padding(.horizontal, 10)
@@ -199,5 +196,14 @@ struct ItemOverview: View {
         .font(TextStyle.callout)
         .padding(.horizontal, 10)
         .frame(minHeight: 30)
+    }
+}
+
+extension HandoffNote {
+    /// Who wrote it and when, short: "Izaan · 17 Dec, 14:32".
+    var byline: String {
+        let who = PlainWords.actor(updatedBy)
+        let when = updatedAt.loomDate.map { "\($0.formatted(.dateTime.day().month(.abbreviated))), \($0.formatted(.dateTime.hour().minute()))" }
+        return [who.prefix(1).uppercased() + who.dropFirst(), when].compactMap { $0 }.joined(separator: " · ")
     }
 }

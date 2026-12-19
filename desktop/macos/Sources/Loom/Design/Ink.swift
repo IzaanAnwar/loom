@@ -31,8 +31,8 @@ nonisolated enum Ink {
     static let lane = Color(light: 0xF5F5F7, dark: 0x1D1D1F)
     /// Quiet fills: a secondary button, a code block, a segmented track.
     static let fill = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.05, darkAlpha: 0.065)
-    /// Under the pointer: a third of the picked fill, so a hovered row never reads as a second pick.
-    static let hover = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.03, darkAlpha: 0.04)
+    /// Under the pointer: half the picked fill, so a hovered row shows on the sidebar yet never reads as a second pick.
+    static let hover = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.045, darkAlpha: 0.045)
     /// Picked, open or pressed.
     static let selected = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.11)
     static let label = Color(light: 0x1B1B1D, dark: 0xEDEDF0)

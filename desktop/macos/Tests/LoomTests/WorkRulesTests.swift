@@ -56,7 +56,7 @@ import Testing
 
     // MARK: Since you looked
 
-    /// loom's answer: CER-12 merged, CER-14's CI failed and is failing, CER-15 is silent, CER-16 waits on CER-15.
+    /// loom's answer: CER-12 merged, CER-14's CI failed and is red, CER-15 is quiet, CER-16 waits on CER-15.
     @Test func eachOpenItemGoesToTheFirstGroupThatHolds() throws {
         let report = try JSONDecoder().decode(WorkSince.self, from: Data(contentsOf: Self.fixture("work-since.json")))
         let open = #""stage": "building", "place": "worked_on", "stage_since": "2026-12-18T05:00:00Z""#
@@ -68,17 +68,46 @@ import Testing
         let split = SinceYouLooked(items, report: report)
         #expect(split.needs.map(\.id) == ["CER-12"])
         #expect(split.moved.map(\.id) == ["CER-14"])
-        #expect(split.stuck.map(\.id) == ["CER-15", "CER-16"])
+        #expect(split.stuck[.silent]?.map(\.id) == ["CER-15"])
+        #expect(split.stuck[.waitingOn]?.map(\.id) == ["CER-16"])
         #expect(split.rest.map(\.id) == ["CER-17"])
-        #expect(report.notes["CER-14"]?.line == "CI failed · 2h")
-        #expect(report.notes["CER-16"]?.line == "Waiting on CER-15, which is stuck")
+        let notes = report.notes(now: Self.date("2026-12-19T10:00:00Z"))
+        #expect(notes["CER-14"] == WorkSince.Note(line: "CI failed · 2h", isBad: true))
+        #expect(notes["CER-16"] == WorkSince.Note(line: "Waiting on CER-15, stuck for 26h", isBad: false))
     }
 
-    @Test func movesAreNewestFirst() throws {
-        let report = try JSONDecoder().decode(WorkSince.self, from: Data(#"{"moved": [{"id": "CER-2", "at": "2026-12-19T08:00:00Z", "line": "a"}, {"id": "CER-3", "at": "2026-12-19T09:00:00Z", "line": "b"}, {"id": "CER-2", "at": "2026-12-19T10:00:00Z", "line": "c"}], "stuck": []}"#.utf8))
-        let split = SinceYouLooked(try ["CER-2", "CER-3"].map { try item(#""stage": "building""#, id: $0) }, report: report)
-        #expect(split.moved.map(\.id) == ["CER-2", "CER-3"])
-        #expect(report.notes["CER-2"]?.line == "c")
+    /// Moves keep loom's order, newest first; an item both moved and stuck says its move.
+    @Test func movesKeepLoomsOrder() throws {
+        let report = try JSONDecoder().decode(WorkSince.self, from: Data(#"""
+            {"since": "2026-12-19T07:00:00.000Z",
+             "moved": [{"id": "CER-3", "at": "2026-12-19T08:00:00.000Z", "tone": "merged", "line": "a"},
+                       {"id": "CER-2", "at": "2026-12-19T09:00:00.000Z", "tone": "bad", "line": "b"}],
+             "stuck": [{"id": "CER-2", "reason": "checks_failing", "since": "2026-12-15T09:00:00.000Z", "line": "CI red on #9 for 4d"},
+                       {"id": "CER-4", "reason": "a_new_reason", "since": "2026-12-15T09:00:00.000Z", "line": "d"}]}
+            """#.utf8))
+        let split = SinceYouLooked(try ["CER-2", "CER-3", "CER-4"].map { try item(#""stage": "building""#, id: $0) }, report: report)
+        #expect(split.moved.map(\.id) == ["CER-3", "CER-2"])
+        #expect(split.stuck[.other]?.map(\.id) == ["CER-4"])
+        let notes = report.notes(now: Self.date("2026-12-19T10:00:00Z"))
+        #expect(notes["CER-2"] == WorkSince.Note(line: "b", isBad: true))
+        #expect(notes["CER-4"] == WorkSince.Note(line: "d", isBad: true), "stuck over three days is red")
+    }
+
+    /// An answer read from an older look is not applied: the owner has looked again since it was asked.
+    @Test func anAnswerFromAnOlderLookIsStale() throws {
+        let looked = Self.date("2026-12-19T07:00:00Z")
+        let report = try JSONDecoder().decode(WorkSince.self, from: Data(#"{"since": "2026-12-19T07:00:00.000Z", "moved": [], "stuck": []}"#.utf8))
+        #expect(report.reads(from: looked))
+        #expect(report.reads(from: looked.addingTimeInterval(0.4)), "loom reads the look to the second")
+        #expect(!report.reads(from: looked.addingTimeInterval(60)))
+    }
+
+    /// The query loom gets is the one its fixture holds.
+    @Test func theQueryIsLoomsShape() throws {
+        let sent = try JSONEncoder().encode(WorkSinceQuery(lookedAt: Self.date("2026-12-19T08:00:00Z")))
+        let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: Self.fixture("work-since-args.json"))) as? [String: String]
+        let ours = try JSONSerialization.jsonObject(with: sent) as? [String: String]
+        #expect(ours.map { Set($0.keys) } == fixture.map { Set($0.keys) })
     }
 
     // MARK: Marks and words
@@ -105,14 +134,36 @@ import Testing
         #expect(finished.tooltip.split(separator: "\n").last?.hasPrefix("Finished ") == true)
     }
 
-    @Test func aLineSpeaksForHowLongNotSince() throws {
-        let line = try item(#""stage": "in_pr", "place": "in_review", "stage_since": "2026-12-16T04:30:00Z""#)
-        #expect(line.spoken(finished: false, showsAgent: true, now: Self.date("2026-12-19T04:30:00Z")) == "Short, In review, in this step for 3 days")
+    /// What VoiceOver reads: how long an open item has been in its step, when a finished one finished, and who is on it
+    /// only where the line shows them.
+    @Test(arguments: [
+        (#""stage": "in_pr", "place": "in_review", "stage_since": "2026-12-16T04:30:00Z""#, false, true,
+         "Short, In review, in this step for 3 days"),
+        (#""stage": "in_pr", "place": "in_review", "stage_since": "2026-12-16T04:30:00Z", "health": {"session": "Kaze", "state": "working", "minutes": 0}"#,
+         false, true, "Short, In review, Kaze is working, in this step for 3 days"),
+        (#""stage": "in_pr", "place": "in_review", "stage_since": "2026-12-16T04:30:00Z", "health": {"session": "Kaze", "state": "working", "minutes": 0}"#,
+         false, false, "Short, In review, in this step for 3 days"),
+        (#""stage": "in_prod", "state": "done", "stage_since": "2026-12-16T04:30:00Z", "finished_at": null"#, true, true, "Short"),
+    ])
+    func aLineSpeaksForHowLongNotSince(_ fields: String, _ finished: Bool, _ showsAgent: Bool, _ spoken: String) throws {
+        #expect(try item(fields).spoken(finished: finished, showsAgent: showsAgent, now: Self.date("2026-12-19T04:30:00Z")) == spoken)
+    }
+
+    @Test func aFinishedLineSaysWhenItFinished() throws {
+        let line = try item(#""stage": "in_prod", "state": "done", "stage_since": "2026-12-16T04:30:00Z", "finished_at": "2026-12-18T09:00:00Z""#)
+        let spoken = line.spoken(finished: true, showsAgent: true, now: Self.date("2026-12-19T04:30:00Z"))
+        #expect(spoken.hasPrefix("Short, ") && spoken.contains("finished ") && !spoken.contains("in this step"))
     }
 
     @Test(arguments: [("planned", 0), ("building", 1), ("in_pr", 2), ("merged", 3), ("qa_verified", 3), ("in_prod", 4), ("unknown", 0)])
     func aStageIsOneOfFiveSteps(_ stage: String, _ step: Int) {
         #expect(Steps.step(stage) == step)
+    }
+
+    /// A board column shows as many cards as the window is tall, and never fewer than six.
+    @Test(arguments: [(0, 6), (600, 6), (900, 9), (1200, 13)] as [(CGFloat, Int)])
+    func aColumnShowsWhatFits(_ height: CGFloat, _ cards: Int) {
+        #expect(WorkBoard.fits(height: height) == cards)
     }
 
     // MARK: Agents
@@ -123,10 +174,16 @@ import Testing
             let json = #"{"id": "s1", "name": "Kaze", "state": "\#(state)", "minutes": \#(minutes), "line": "Working, no item linked"\#(on)}"#
             return try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(json.utf8))
         }
-        #expect(try session("waits", 900, work: nil).sidebarLine == "Waits on you · 15 h")
-        #expect(try session("working", 2, work: "loom vcs").sidebarLine == "Working on loom vcs")
-        #expect(try session("working", 2, work: nil).sidebarLine == "Working, no item linked")
-        #expect(try session("quiet", 38, work: "loom vcs").sidebarLine == "Quiet for 38 min on loom vcs")
+        let now = Self.date("2026-12-19T10:00:00Z")
+        func line(_ state: String, _ minutes: Int, work: String?, asked: String? = nil) throws -> String {
+            try session(state, minutes, work: work).sidebarLine(oldestAsk: asked.map(Self.date), now: now)
+        }
+        #expect(try line("waits", 900, work: nil) == "Waits on you · 15h")
+        #expect(try line("working", 2, work: "loom vcs", asked: "2026-12-16T10:00:00Z") == "Waits on you · 3d", "an open ask says its own age")
+        #expect(try line("working", 2, work: "loom vcs") == "Working on loom vcs")
+        #expect(try line("working", 2, work: nil) == "Working, no item linked")
+        #expect(try line("quiet", 38, work: "loom vcs") == "Quiet 38m on loom vcs")
+        #expect(try line("quiet", 4, work: "loom vcs") == "On loom vcs", "a short pause is not news")
     }
 
     // MARK: Filters
