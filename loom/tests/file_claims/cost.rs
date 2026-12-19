@@ -69,7 +69,8 @@ fn cost_of_judging_commits_after_each_command() {
     let anchor = reflog::end(&big).unwrap().0;
     std::fs::write(dir.join("big-log.new"), &text).unwrap();
     std::fs::rename(dir.join("big-log.new"), &big).unwrap();
-    let relocate = median(|| timed(|| assert_eq!(reflog::locate(&big, &anchor), Some(anchor.offset))), runs);
+    let relocate =
+        median(|| timed(|| assert_eq!(reflog::locate(&big, &anchor).map(|s| s.offset), Some(anchor.offset))), runs);
 
     let base = run(&one, &["rev-parse", "HEAD"]);
     let mut made = Vec::new();
@@ -152,8 +153,23 @@ fn cost_of_the_hooks_around_a_call() {
             let id = b.start(S1, &one, "ls");
             timed(|| drop(b.post(S1, &one, "ls", &id, true)))
         },
-        9,
+        25,
     );
+    // What one write transaction on this store costs (K10: r7a's code made two or three more per idle call).
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    let write = median(
+        || {
+            timed(|| {
+                loom::store::Store::write(&mut db, |tx| {
+                    tx.meta("claims.sweep")?;
+                    tx.set_meta("claims.cost-probe", "x")
+                })
+                .unwrap()
+            })
+        },
+        25,
+    );
+    drop(db);
     for n in 0..200 {
         std::fs::write(one.join(format!("f{}.md", n % 50)), format!("{n}\n")).unwrap();
         run(&one, &["add", "-A"]);
@@ -189,7 +205,8 @@ fn cost_of_the_hooks_around_a_call() {
         at.1 += took;
     }
     println!("hooks (wall, whole process):");
-    println!("  PostToolUse after a call that moved nothing: {idle:?} (median of 9)");
+    println!("  PostToolUse after a call that moved nothing: {idle:?} (median of 25)");
+    println!("  one write transaction on this store: {write:?} (median of 25)");
     println!("  git rebase of 200 commits: {rebase:?}; its PostToolUse, judging all 200: {post:?}");
     for (sub, (n, secs)) in &by {
         println!("    git {sub}: {n} process(es), {:.0} ms", secs * 1000.0);

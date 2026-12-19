@@ -40,7 +40,6 @@ pub struct Bases {
 struct Repo {
     slug: String,
     common: PathBuf,
-    top: PathBuf,
     branch: Option<String>,
 }
 
@@ -61,13 +60,24 @@ fn denied(slug: &str, dst: &str) -> String {
     )
 }
 
-/// The repo of the checkout at `dir`, and whether `slug` (from a remote URL or an API path) is it or another repo loom
-/// knows: a fork is skipped.
+/// The repo of the checkout at `dir`: its `origin` from the config file when that names a repo on this GitHub, else
+/// as git reads it (K2: `url.*.insteadOf`, includes).
 fn repo_at(cfg: &Config, dir: &Path) -> Option<Repo> {
     let files = Files::of(dir)?;
-    let url = config_values(&files.common).get("remote.origin.url").and_then(|v| v.last().cloned())?;
-    let slug = slug_of(cfg, &url)?;
-    Some(Repo { slug, common: files.common.clone(), top: files.top.clone(), branch: files.head().branch })
+    let raw = config_values(&files.common).get("remote.origin.url").and_then(|v| v.first().cloned());
+    let slug = match raw.as_deref().and_then(|u| slug_of(cfg, u)) {
+        Some(slug) => slug,
+        None => slug_of(cfg, &git_origin(&files.top)?)?,
+    };
+    Some(Repo { slug, common: files.common.clone(), branch: files.head().branch })
+}
+
+/// `origin`'s URL as git reads it.
+fn git_origin(top: &Path) -> Option<String> {
+    let io = crate::gh::cmd::GitIo { isolated: true, ..Default::default() };
+    let out = crate::gh::cmd::git_with(top, &["remote", "get-url", "origin"], &io).ok()?;
+    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !url.is_empty()).then_some(url)
 }
 
 fn slug_of(cfg: &Config, url: &str) -> Option<String> {
@@ -121,7 +131,7 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
             }
             "-c" => {
                 let (k, v) = args.get(i + 1)?.split_once('=').unwrap_or((args[i + 1].as_str(), "true"));
-                overrides.insert(k.to_ascii_lowercase(), v.to_string());
+                overrides.insert(k.to_string(), v.to_string());
                 i += 2;
             }
             "--git-dir" | "--work-tree" | "--namespace" => i += 2,
@@ -131,7 +141,15 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
         }
     }
     let rest = args.get(i + 1..)?;
-    let repo = repo_at(cfg, &dir)?;
+    // One `git config` for every push (K2): the origin and the pushed remote as git rewrites them (`insteadOf`,
+    // `pushInsteadOf`, the command's own `-c`), and the destination config.
+    let files = Files::of(&dir)?;
+    let config = Config2::read(&files.top, &overrides);
+    let origin = config
+        .first("remote.origin.url")
+        .map(|u| config.rewrite(&u, false))
+        .or_else(|| config_values(&files.common).get("remote.origin.url").and_then(|v| v.first().cloned()))?;
+    let repo = Repo { slug: slug_of(cfg, &origin)?, common: files.common.clone(), branch: files.head().branch };
     let mut flags: BTreeSet<&str> = BTreeSet::new();
     let mut positional: Vec<&str> = Vec::new();
     let mut j = 0;
@@ -149,24 +167,11 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
         }
         j += 1;
     }
-    // The one `git config` process, only for a push whose destination config decides.
-    let config = std::cell::OnceCell::new();
-    let config = || config.get_or_init(|| Config2::read(&repo, &overrides));
     let remote = match positional.first() {
         Some(r) => r.to_string(),
-        None => config().remote_for(repo.branch.as_deref()),
+        None => config.remote_for(repo.branch.as_deref()),
     };
-    let remote_url = match remote.contains('/') || remote.contains(':') {
-        true => remote.clone(),
-        false => overrides
-            .get(&format!("remote.{}.url", remote.to_ascii_lowercase()))
-            .cloned()
-            .or_else(|| {
-                config_values(&repo.common).get(&format!("remote.{remote}.url")).and_then(|v| v.last().cloned())
-            })
-            .unwrap_or_default(),
-    };
-    let own_remote = slug_of(cfg, &remote_url).is_some_and(|s| own(cfg, &repo, &s));
+    let own_remote = config.push_urls(&remote).iter().any(|u| slug_of(cfg, u).is_some_and(|s| own(cfg, &repo, &s)));
     if !own_remote {
         return None;
     }
@@ -181,7 +186,11 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
     let deleting = flags.contains("-d") || flags.contains("--delete");
     let refspecs = positional.get(1..).unwrap_or_default();
     if refspecs.is_empty() {
-        return bare(config(), &repo, &remote, &is_protected);
+        // `--tags` alone pushes tags and moves no branch (K13).
+        if flags.contains("--tags") {
+            return None;
+        }
+        return bare(&config, &repo, &remote, &is_protected);
     }
     for spec in refspecs {
         let spec = spec.trim_start_matches('+');
@@ -189,6 +198,18 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
             Some((s, d)) => (s, Some(d.to_string())),
             None => (spec, None),
         };
+        // A pattern pushes every branch it matches, the base among them, as `--all` does (K3).
+        let target = dst.as_deref().filter(|d| !d.is_empty()).unwrap_or(src);
+        if spec.contains('*') {
+            if target.starts_with("refs/") && !target.starts_with("refs/heads/") {
+                continue;
+            }
+            return Some(format!(
+                "`git push {remote} {spec}` pushes every branch the pattern matches, {}'s base among them, without \
+                 loom's merge checks. Push your own branch: `git push {remote} <branch>`.",
+                repo.slug
+            ));
+        }
         let current = |s: &str| match s {
             "HEAD" | "@" => repo.branch.clone(),
             other => Some(other.trim_start_matches("refs/heads/").to_string()),
@@ -198,7 +219,7 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
             (_, true) => Some(src.to_string()),
             (Some(_), false) => None,
             (None, false) => match current(src) {
-                Some(b) => match config().map(&remote, &b) {
+                Some(b) => match config.map(&remote, &b) {
                     Some(d) => Some(d),
                     None => {
                         return Some(format!(
@@ -258,18 +279,30 @@ fn bare(config: &Config2, repo: &Repo, remote: &str, is_protected: &impl Fn(&str
 
 /// The push config of a checkout: one `git config --get-regexp` (includes read), under the command's own `-c`.
 struct Config2 {
-    values: BTreeMap<String, String>,
-    pushes: BTreeMap<String, Vec<String>>,
+    /// Every value of each key, in git's order (`norm_key`).
+    values: BTreeMap<String, Vec<String>>,
+    /// `url.<base>.insteadOf` and `pushInsteadOf`: (base, prefix, push only).
+    rewrites: Vec<(String, String, bool)>,
     readable: bool,
 }
 
+/// A key as git prints it: the section and the variable lowercased, a subsection (a remote's, a branch's, a URL)
+/// kept as written.
+fn norm_key(k: &str) -> String {
+    match (k.find('.'), k.rfind('.')) {
+        (Some(a), Some(b)) if a < b => {
+            format!("{}{}{}", k[..a].to_ascii_lowercase(), &k[a..b], k[b..].to_ascii_lowercase())
+        }
+        _ => k.to_ascii_lowercase(),
+    }
+}
+
 impl Config2 {
-    fn read(repo: &Repo, overrides: &BTreeMap<String, String>) -> Config2 {
-        let pattern =
-            r"^(push\.default|remote\.pushdefault|remote\..*\.(push|url)|branch\..*\.(remote|pushremote|merge))$";
+    fn read(top: &Path, overrides: &BTreeMap<String, String>) -> Config2 {
+        let pattern = r"^(push\.default|remote\.pushdefault|remote\..*\.(push|url|pushurl)|branch\..*\.(remote|pushremote|merge)|url\..*\.(insteadof|pushinsteadof))$";
         let out = Command::new("git")
             .arg("-C")
-            .arg(&repo.top)
+            .arg(top)
             .args(["config", "--get-regexp", pattern])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -279,29 +312,76 @@ impl Config2 {
             Ok(o) if o.status.code() == Some(1) => (String::new(), true),
             _ => (String::new(), false),
         };
-        let mut values = BTreeMap::new();
-        let mut pushes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let is_push = |k: &str| k.starts_with("remote.") && k.ends_with(".push");
+        let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for line in text.lines() {
             let (k, v) = line.split_once(' ').unwrap_or((line, ""));
-            let k = k.to_ascii_lowercase();
-            if is_push(&k) {
-                pushes.entry(k.clone()).or_default().push(v.to_string());
-            }
-            values.insert(k, v.to_string());
+            values.entry(norm_key(k)).or_default().push(v.to_string());
         }
-        // The command's own `-c` replaces what config says for that key.
+        // The command's own `-c` replaces what config says for that key; a URL rewrite is one more.
         for (k, v) in overrides {
-            if is_push(k) {
-                pushes.insert(k.clone(), vec![v.clone()]);
+            let k = norm_key(k);
+            match k.starts_with("url.") {
+                true => values.entry(k).or_default().push(v.clone()),
+                false => {
+                    values.insert(k, vec![v.clone()]);
+                }
             }
-            values.insert(k.clone(), v.clone());
         }
-        Config2 { values, pushes, readable }
+        let mut rewrites = Vec::new();
+        for (k, list) in &values {
+            let Some(rest) = k.strip_prefix("url.") else { continue };
+            let (base, push) = match (rest.strip_suffix(".pushinsteadof"), rest.strip_suffix(".insteadof")) {
+                (Some(b), _) => (b, true),
+                (None, Some(b)) => (b, false),
+                _ => continue,
+            };
+            rewrites.extend(list.iter().map(|prefix| (base.to_string(), prefix.clone(), push)));
+        }
+        Config2 { values, rewrites, readable }
     }
 
     fn get(&self, key: &str) -> Option<String> {
-        self.values.get(&key.to_ascii_lowercase()).cloned()
+        self.values.get(&norm_key(key)).and_then(|v| v.last().cloned())
+    }
+
+    fn first(&self, key: &str) -> Option<String> {
+        self.values.get(&norm_key(key)).and_then(|v| v.first().cloned())
+    }
+
+    fn all(&self, key: &str) -> &[String] {
+        self.values.get(&norm_key(key)).map_or(&[], Vec::as_slice)
+    }
+
+    /// `url` as git rewrites it: the longest matching `pushInsteadOf` prefix for a push, else the longest
+    /// `insteadOf`.
+    fn rewrite(&self, url: &str, push: bool) -> String {
+        let best = |push_only: bool| {
+            self.rewrites
+                .iter()
+                .filter(|(_, prefix, p)| *p == push_only && !prefix.is_empty() && url.starts_with(prefix.as_str()))
+                .max_by_key(|(_, prefix, _)| prefix.len())
+        };
+        let found = match push {
+            true => best(true).or_else(|| best(false)),
+            false => best(false),
+        };
+        match found {
+            Some((base, prefix, _)) => format!("{base}{}", &url[prefix.len()..]),
+            None => url.to_string(),
+        }
+    }
+
+    /// Where a push to `remote` (a name or a URL) goes, as git rewrites it: a remote's `pushurl`s (with `insteadOf`),
+    /// else its `url`s (with `pushInsteadOf`, else `insteadOf`).
+    fn push_urls(&self, remote: &str) -> Vec<String> {
+        if remote.contains('/') || remote.contains(':') {
+            return vec![self.rewrite(remote, true)];
+        }
+        let pushurls = self.all(&format!("remote.{remote}.pushurl"));
+        if !pushurls.is_empty() {
+            return pushurls.iter().map(|u| self.rewrite(u, false)).collect();
+        }
+        self.all(&format!("remote.{remote}.url")).iter().map(|u| self.rewrite(u, true)).collect()
     }
 
     /// The remote a bare push goes to.
@@ -320,7 +400,7 @@ impl Config2 {
             return None;
         }
         let full = format!("refs/heads/{branch}");
-        for spec in self.pushes.get(&format!("remote.{remote}.push").to_ascii_lowercase()).into_iter().flatten() {
+        for spec in self.all(&format!("remote.{remote}.push")) {
             let spec = spec.trim_start_matches('+');
             let Some((s, d)) = spec.split_once(':') else { continue };
             if s == full || s == branch {

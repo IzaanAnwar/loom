@@ -13,7 +13,7 @@ use super::git::{self, Budget, NoAnswer};
 use super::held::Holder;
 use super::made::{self, Checker, How, Unjudged};
 use super::reflog::{self, Entry, Files};
-use super::{By, IN_FLIGHT, Ledger, Proposal, Skip, Who, repo_of_checkout, repo_of_slug, subject};
+use super::{By, IN_FLIGHT, Ledger, Proposal, Skip, Who, repo_of_slug, subject};
 use crate::domain::event::ty;
 use crate::domain::model::{ClaimsVerdict, Pr, PrState};
 use crate::domain::ops::{Ctx, emit};
@@ -32,27 +32,39 @@ const TIP_MOVES: &[&str] = &["fetch", "pull", "Branch: renamed", "branch: Create
 
 /// The sweep, at most once per `SWEEP_EVERY` seconds per store (`force` runs it now).
 pub fn sweep(l: &mut impl Ledger, b: &Budget, force: bool) -> Result<()> {
-    let due = l.write(|tx, ctx| {
-        let last = tx.meta(SWEEP)?.and_then(|v| v.parse::<crate::clock::Ts>().ok());
-        if !force && last.is_some_and(|t| ctx.now.secs_since(t) < SWEEP_EVERY && ctx.now >= t) {
+    // Read first, so a call when the sweep isn't due writes nothing (K10); the write then claims it, once.
+    let due = |r: &dyn crate::store::Reader, now: crate::clock::Ts| -> Result<bool> {
+        let last = r.meta(SWEEP)?.and_then(|v| v.parse::<crate::clock::Ts>().ok());
+        Ok(force || !last.is_some_and(|t| now.secs_since(t) < SWEEP_EVERY && now >= t))
+    };
+    if !l.read(|r, ctx| due(r, ctx.now))? {
+        return Ok(());
+    }
+    let claimed = l.write(|tx, ctx| {
+        if !due(&*tx, ctx.now)? {
             return Ok(false);
         }
         tx.set_meta(SWEEP, &ctx.now.to_string())?;
         Ok(true)
     })?;
-    if !due {
+    if !claimed {
         return Ok(());
     }
+    drop_orphans(l)?;
     for common in commons(l)? {
         if b.left().is_none() {
             break;
         }
         let gitdirs = gitdirs_of(&common);
         let mut main = None;
+        let mut after = made::After::default();
         for g in &gitdirs {
             let Some(files) = made::gitdir_files(g) else { continue };
-            made::check(l, &files, &How::Look, &Checker::default(), b)?;
+            after.extend(made::check(l, &files, &How::Look, &Checker::default(), b)?.after);
             main.get_or_insert(files);
+        }
+        if !after.is_empty() {
+            l.write(|tx, _| after.apply(tx).map(drop))?;
         }
         let Some(files) = main else { continue };
         moved_tips(l, &files, &gitdirs, b)?;
@@ -61,6 +73,36 @@ pub fn sweep(l: &mut impl Ledger, b: &Budget, force: bool) -> Result<()> {
         post_merge(l, &files, b)?;
     }
     Ok(())
+}
+
+/// The cursors and watches of git dirs that are gone (a removed worktree, K1): nothing is left there to judge.
+fn drop_orphans(l: &mut impl Ledger) -> Result<()> {
+    let keys = l.read(|r, _| {
+        let mut out = Vec::new();
+        for (key, _) in r.meta_prefix(made::CURSOR)? {
+            if !Path::new(&key[made::CURSOR.len()..]).exists() {
+                out.push(key);
+            }
+        }
+        for (key, _) in r.meta_prefix(made::WATCH)? {
+            let body = &key[made::WATCH.len()..];
+            let gone =
+                body.rsplit_once('|').is_some_and(|(place, _)| !place.starts_with('@') && !Path::new(place).exists());
+            if gone {
+                out.push(key);
+            }
+        }
+        Ok(out)
+    })?;
+    if keys.is_empty() {
+        return Ok(());
+    }
+    l.write(|tx, _| {
+        for k in &keys {
+            tx.delete_meta(k)?;
+        }
+        Ok(())
+    })
 }
 
 /// The repos (by common git dir) loom has a cursor in.
@@ -177,14 +219,15 @@ fn moved_tips(l: &mut impl Ledger, files: &Files, gitdirs: &[PathBuf], b: &Budge
     })
 }
 
-/// The repo a common git dir is a clone of, as claims name it.
-fn repo_of(l: &mut impl Ledger, files: &Files) -> Result<Option<String>> {
-    let origin = made::origin_of(&files.common);
-    l.read(|_, ctx| Ok(repo_of_checkout(ctx, &files.top, origin.as_deref())))
+/// The repo a common git dir is a clone of, as claims name it (`made::repo_of_files`).
+fn repo_of(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<Option<String>> {
+    made::repo_of_files(l, files, b)
 }
 
 /// Judges the repo's late entries first seen at least `IN_FLIGHT` ago: a conflict is reported to the rival and in
-/// `claim.late`; a busy entry's live holder takes its clean paths; every judged entry leaves the list.
+/// `claim.late`; a busy entry's live holder takes its clean paths; every judged entry leaves the list. An entry git
+/// can't answer for within the budget is tried once more as busy, then left to the merge gate (`claim.unjudged`), so
+/// no sweep runs the same failing git again (K7).
 fn judge_late(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
     let common = files.common.display().to_string();
     let key = made::unjudged_key(&common);
@@ -197,11 +240,24 @@ fn judge_late(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
     if due.is_empty() {
         return Ok(());
     }
-    let Some(repo) = repo_of(l, files)? else { return Ok(()) };
+    let Some(repo) = repo_of(l, files, b)? else { return Ok(()) };
     let mut judged: Vec<Unjudged> = Vec::new();
+    let mut retry: Vec<Unjudged> = Vec::new();
+    let mut gave_up: Vec<Unjudged> = Vec::new();
     let mut reports: Vec<Report> = Vec::new();
     let mut takes: Vec<(Proposal, String, Unjudged)> = Vec::new();
+    // Out of time on this entry's own git: once more as busy, then the gate's.
+    let mut out_of_time = |u: Unjudged, judged: &mut Vec<Unjudged>| {
+        match u.kind == "busy" {
+            true => gave_up.push(u.clone()),
+            false => retry.push(Unjudged { kind: "busy".into(), ..u.clone() }),
+        }
+        judged.push(u);
+    };
     for u in due {
+        if b.left().is_none() {
+            break;
+        }
         let at = Path::new(&u.dir);
         let local = Files::of(at).unwrap_or_else(|| files.clone());
         let p = match made::proposal(&local, &repo, u.branch.clone(), u.from.as_deref(), &u.to, b) {
@@ -210,7 +266,11 @@ fn judge_late(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
                 judged.push(u);
                 continue;
             }
-            Err(_) => break,
+            Err(NoAnswer::OutOfTime) => {
+                out_of_time(u, &mut judged);
+                continue;
+            }
+            Err(NoAnswer::OldGit) => break,
         };
         let holder = match (&u.kind[..], &u.holder) {
             ("busy", Some(s)) => {
@@ -222,7 +282,8 @@ fn judge_late(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
         };
         let v = super::judge_made(l, &p, holder.as_ref(), Skip::default(), b)?;
         if v.unjudged.iter().any(|(_, why)| *why == NoAnswer::OutOfTime) {
-            break;
+            out_of_time(u, &mut judged);
+            continue;
         }
         for (path, who, rival) in &v.conflicts {
             let blob =
@@ -257,9 +318,20 @@ fn judge_late(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
                 made::take(tx, ctx, p, &made, c, &u.gitdir, None)?;
             }
         }
+        for u in &gave_up {
+            let data = json!({"why": "busy", "gitdir": u.gitdir, "dir": u.dir, "branch": u.branch, "from": u.from,
+                "to": u.to, "fix": "nothing now: the merge gate judges these commits before their PR merges"});
+            let ev = ctx.event(ty::CLAIM_UNJUDGED).session(u.holder.as_deref()).run(None);
+            let ev = ev.subject(format!("gitdir:{}", u.gitdir)).data(data);
+            emit(tx, ctx, ev.dedupe(format!("claim-unjudged:late:{}:{}", u.gitdir, u.to)))?;
+        }
         let mut list: Vec<Unjudged> = tx.meta(&key)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         list.retain(|x| !judged.iter().any(|j| j.to == x.to && j.kind == x.kind && j.gitdir == x.gitdir));
-        tx.set_meta(&key, &serde_json::to_string(&list)?)
+        tx.set_meta(&key, &serde_json::to_string(&list)?)?;
+        if !retry.is_empty() {
+            made::add_unjudged(tx, &common, &retry)?;
+        }
+        Ok(())
     })
 }
 
@@ -311,7 +383,7 @@ fn report(tx: &mut dyn Tx, ctx: &Ctx, r: &Report) -> Result<()> {
 /// PRs of this repo merged with no gate pass for their head, judged afterwards (R11): the head's change since the
 /// merge's first parent, against the live rivals; each recorded once (`claim.gate`, after_merge).
 fn post_merge(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
-    let Some(repo) = repo_of(l, files)? else { return Ok(()) };
+    let Some(repo) = repo_of(l, files, b)? else { return Ok(()) };
     let prs: Vec<Pr> = l.read(|r, ctx| {
         let q = PrQuery { states: vec![PrState::Merged], ..Default::default() };
         let mut out = Vec::new();
@@ -428,7 +500,7 @@ pub fn gate(
     let base = base.map(str::to_string).or_else(|| pr.base.clone()).unwrap_or_else(|| "main".into());
     let repo = l.read(|_, ctx| Ok(repo_of_slug(ctx, &pr.repo)))?;
     let skip = Skip { branch: pr.branch.as_deref(), pr: Some(url) };
-    let clone = clone_of(l, &repo, &pr.repo, cwd)?;
+    let clone = clone_of(l, &repo, &pr.repo, cwd, b)?;
     let here = clone.clone().unwrap_or_else(|| Files {
         top: cwd.to_path_buf(),
         gitdir: cwd.join(".git"),
@@ -455,15 +527,32 @@ pub fn gate(
             pr.number
         )));
     }
-    let tip = ["refs/remotes/origin/", "refs/heads/"].iter().find_map(|p| {
-        let name = format!("{p}{base}");
-        git::refs(&files.top, b).ok()?.get(&name).cloned()
-    });
-    let fork = match tip {
-        Some(t) => git::merge_base(&files.top, &t, &head, b).ok().flatten(),
+    // The PR's change is what its head adds to its base: never the whole history (K11). A base this clone lacks, or
+    // one with no history in common with the head, is named with the fetch that brings it.
+    let refs = match git::refs(&files.top, b) {
+        Ok(refs) => refs,
+        Err(e) => return Ok(Some(no_answer(url, e))),
+    };
+    let tip = ["refs/remotes/origin/", "refs/heads/"].iter().find_map(|p| refs.get(&format!("{p}{base}")).cloned());
+    let fork = match &tip {
+        Some(t) => match git::merge_base(&files.top, t, &head, b) {
+            Ok(fork) => fork,
+            Err(e) => return Ok(Some(no_answer(url, e))),
+        },
         None => None,
     };
-    let p = match made::proposal(&files, &repo, pr.branch.clone(), fork.as_deref(), &head, b) {
+    let Some(fork) = fork else {
+        let why = match tip {
+            Some(_) => format!("its head {head} has no history in common with its base {base} here"),
+            None => format!("this clone ({}) has no {base}, the PR's base", files.top.display()),
+        };
+        return Ok(unreadable(format!(
+            "loom: can't judge {url}: {why}, so its change can't be told apart from the base's. Fetch it (`git \
+             fetch origin {}`), then run the gate again.",
+            crate::domain::ops::home::shell_quote(&base)
+        )));
+    };
+    let p = match made::proposal(&files, &repo, pr.branch.clone(), Some(fork.as_str()), &head, b) {
         Ok(Some(p)) => p,
         Ok(None) => return Ok(None),
         Err(e) => return Ok(Some(no_answer(url, e))),
@@ -471,9 +560,9 @@ pub fn gate(
     let v = super::judge_made(l, &p, None, skip, b)?;
     if let Some((path, who, _)) = v.conflicts.first() {
         let text = format!(
-            "loom: {url} changes {path}, which git can't merge with {}. Settle it first: stack one on the other, \
-             order the work (`loom work order`), or agree with them who lands first ({}). The gate stays shut while \
-             both are live.",
+            "loom: {url} changes {path}, which git can't merge with {}. Settle it first: stack one on the other (a PR \
+             into the other's branch), order the work (`loom work order`), or agree with them who lands first ({}). \
+             The gate stays shut while both are live.",
             super::label(who),
             super::talk(who)
         );
@@ -508,9 +597,9 @@ fn no_answer(url: &str, why: NoAnswer) -> ClaimsVerdict {
 }
 
 /// A clone of the PR's repo: the caller's own when it is one, else the configured clone.
-fn clone_of(l: &mut impl Ledger, repo: &str, slug: &str, cwd: &Path) -> Result<Option<Files>> {
+fn clone_of(l: &mut impl Ledger, repo: &str, slug: &str, cwd: &Path, b: &Budget) -> Result<Option<Files>> {
     if let Some(f) = Files::of(cwd)
-        && repo_of(l, &f)?.as_deref() == Some(repo)
+        && repo_of(l, &f, b)?.as_deref() == Some(repo)
     {
         return Ok(Some(f));
     }

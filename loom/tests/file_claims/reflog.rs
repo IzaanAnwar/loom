@@ -654,7 +654,10 @@ fn a_worktree_without_a_reflog_is_judged_from_tips() {
     let b = Bench::new("reflog-off");
     git(&b.repo.root, &["config", "core.logAllRefUpdates", "false"]);
     let one = b.repo.branch("cer-1-a", "main");
-    assert!(!Path::new(&git(&one, &["rev-parse", "--git-path", "logs/HEAD"])).exists() || true);
+    // The precondition, made explicit: this worktree keeps no HEAD log.
+    let log = one.join(git(&one, &["rev-parse", "--git-path", "logs/HEAD"]));
+    let _ = std::fs::remove_file(&log);
+    assert!(!log.exists(), "{}", log.display());
     let two = b.repo.branch("cer-2-b", "main");
     assert_eq!(b.write_at(super::hooks::NOW, "s2", &two, "theirs", &id()), None);
     let bare = b.dir.join("work/pub.git");

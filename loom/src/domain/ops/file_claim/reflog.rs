@@ -95,6 +95,14 @@ impl Entry {
         Some((!is_sha(from)).then(|| from.to_string()))
     }
 
+    /// The branch a checkout from a detached HEAD gave the commit HEAD was on (`checkout: moving from <sha> to <b>`
+    /// with HEAD unmoved, as `git checkout -b <b>` writes it): `<b>` holds what was made detached just before.
+    fn named_detached(&self) -> Option<String> {
+        let (action, _, rest) = self.parts();
+        let (from, to) = rest.strip_prefix("moving from ")?.split_once(" to ")?;
+        (action == "checkout" && is_sha(from) && !is_sha(to) && self.old == self.new).then(|| to.to_string())
+    }
+
     /// The branch a rebase finished on (`rebase (finish): returning to refs/heads/<b>`, and 2.34's apply backend's
     /// `rebase finished: …`).
     fn finished_on(&self) -> Option<String> {
@@ -192,7 +200,8 @@ pub fn keeps(e: &Entry) -> bool {
 
 /// The branch each entry was written on (`None`: detached), walking back from HEAD's branch now (`head`, read before
 /// the tail; a rebase still stopped names its branch in `head-name`): a `checkout: moving from <a>` means `<a>` was
-/// HEAD's branch before it, a rebase's picks belong to the branch it returns to, and a rename was the old name.
+/// HEAD's branch before it (a detached HEAD given a branch where it stood is on that branch), a rebase's picks belong
+/// to the branch it returns to, and a rename was the old name.
 pub fn branches(entries: &[Entry], head: Option<&str>) -> Vec<Option<String>> {
     let mut cur = head.map(str::to_string);
     let mut out = vec![None; entries.len()];
@@ -201,7 +210,7 @@ pub fn branches(entries: &[Entry], head: Option<&str>) -> Vec<Option<String>> {
             cur = Some(b);
         }
         if let Some(left) = e.left_branch() {
-            cur = left;
+            cur = left.or_else(|| e.named_detached());
         }
         out[i] = cur.clone();
     }
@@ -285,6 +294,29 @@ pub fn stat(path: &Path) -> Option<(u64, u64)> {
     Some((ino(&meta), meta.len()))
 }
 
+/// A git dir's identity: a worktree removed and added again at the same path gets a new one, so a watch or cursor
+/// of the old one is never taken for the new (K1). The directory's inode with its birth time where the system keeps
+/// one; on other systems the birth time alone (a directory's modified time changes with its entries).
+pub fn dir_id(gitdir: &Path) -> Option<u64> {
+    let meta = std::fs::metadata(gitdir).ok()?;
+    let born = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    Some(dir_key(&meta, born))
+}
+
+#[cfg(unix)]
+fn dir_key(meta: &std::fs::Metadata, born: u64) -> u64 {
+    ino(meta) ^ born.rotate_left(17)
+}
+
+#[cfg(not(unix))]
+fn dir_key(_: &std::fs::Metadata, born: u64) -> u64 {
+    born
+}
+
 #[cfg(unix)]
 fn ino(meta: &std::fs::Metadata) -> u64 {
     std::os::unix::fs::MetadataExt::ino(meta)
@@ -353,25 +385,86 @@ pub fn end(path: &Path) -> Option<(Pos, Option<Entry>)> {
     Some((Pos { ino, offset, anchor: e.as_ref().map(Entry::anchor) }, e))
 }
 
-/// Where `pos` is in the file now. The fast path: the same inode, and the line ending at its offset still hashes to
-/// its anchor. Otherwise the file was rewritten (every auto-gc does it): the oldest line with the anchor's values
-/// (preferring one whose hash matches), or, when the anchor's line expired, just past the newest surviving line
-/// stamped at or before it. A position with no anchor is the file's start.
-pub fn locate(path: &Path, pos: &Pos) -> Option<u64> {
-    let Some(anchor) = &pos.anchor else { return Some(0) };
-    let mut f = File::open(path).ok()?;
-    let meta = f.metadata().ok()?;
-    if ino(&meta) == pos.ino && pos.offset <= meta.len() && pos.offset > 0 {
-        let (prev, last) = lines_before(&mut f, pos.offset).ok()?;
-        if last.ends_with(b"\n") && fnv(&[&prev, &last]) == anchor.h {
-            return Some(pos.offset);
-        }
+/// A position found in one opened log file: its offset is valid for that file (its inode) only, so a reader that
+/// opens the log again (`reflog expire` may have renamed a new file into place) finds it again by its anchor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Start {
+    pub ino: u64,
+    pub offset: u64,
+    pub anchor: Option<Anchor>,
+}
+
+impl From<u64> for Start {
+    /// An offset taken as it is, whatever file is there.
+    fn from(offset: u64) -> Start {
+        Start { ino: 0, offset, anchor: None }
     }
-    let mut bytes = Vec::new();
-    f.seek(SeekFrom::Start(0)).ok()?;
-    f.read_to_end(&mut bytes).ok()?;
-    let all = entries(&bytes, 0, &[]);
-    Some(relocate(&all, anchor))
+}
+
+/// One open HEAD log: positions are found and the tail is read on the same file, so a rewrite between two opens
+/// never shifts an offset (K9).
+pub struct Log {
+    f: File,
+    ino: u64,
+    len: u64,
+    /// Every entry up to `len`, read once when a position must be found by its anchor.
+    all: Option<Vec<Entry>>,
+}
+
+impl Log {
+    pub fn open(path: &Path) -> Option<Log> {
+        let f = File::open(path).ok()?;
+        let meta = f.metadata().ok()?;
+        Some(Log { ino: ino(&meta), len: meta.len(), f, all: None })
+    }
+
+    /// Where `pos` is in this file. The fast path: the same inode, and the line ending at its offset still hashes to
+    /// its anchor. Otherwise the file was rewritten (every auto-gc does it): the oldest line with the anchor's values
+    /// (preferring one whose hash matches), or, when the anchor's line expired, just past the newest surviving line
+    /// stamped at or before it. A position with no anchor is the file's start.
+    pub fn find(&mut self, pos: &Pos) -> Option<u64> {
+        let Some(anchor) = &pos.anchor else { return Some(0) };
+        if self.ino == pos.ino && pos.offset <= self.len && pos.offset > 0 {
+            let (prev, last) = lines_before(&mut self.f, pos.offset).ok()?;
+            if last.ends_with(b"\n") && fnv(&[&prev, &last]) == anchor.h {
+                return Some(pos.offset);
+            }
+        }
+        if self.all.is_none() {
+            let mut bytes = Vec::new();
+            self.f.seek(SeekFrom::Start(0)).ok()?;
+            (&mut self.f).take(self.len).read_to_end(&mut bytes).ok()?;
+            self.all = Some(entries(&bytes, 0, &[]));
+        }
+        Some(relocate(self.all.as_deref()?, anchor))
+    }
+
+    /// The entries from `offset` to the last complete line, each hashed with the line before it.
+    pub fn tail(&mut self, offset: u64) -> Option<(Pos, Vec<Entry>)> {
+        let offset = offset.min(self.len);
+        let (before, prev) = match offset {
+            0 => (Vec::new(), Vec::new()),
+            _ => lines_before(&mut self.f, offset).ok()?,
+        };
+        self.f.seek(SeekFrom::Start(offset)).ok()?;
+        let mut bytes = Vec::new();
+        self.f.read_to_end(&mut bytes).ok()?;
+        let list = entries(&bytes, offset, &prev);
+        let end = list.last().map_or(offset, |e| e.end);
+        let anchor = match list.last() {
+            Some(e) => Some(e.anchor()),
+            None if offset > 0 => entries(&prev, offset - prev.len() as u64, &before).pop().map(|e| e.anchor()),
+            None => None,
+        };
+        Some((Pos { ino: self.ino, offset: end, anchor }, list))
+    }
+}
+
+/// Where `pos` is in the file now (`Log::find`), valid for the file read.
+pub fn locate(path: &Path, pos: &Pos) -> Option<Start> {
+    let mut log = Log::open(path)?;
+    let offset = log.find(pos)?;
+    Some(Start { ino: log.ino, offset, anchor: pos.anchor.clone() })
 }
 
 /// `locate`'s slow path over every entry of the file.
@@ -383,27 +476,18 @@ pub fn relocate(all: &[Entry], anchor: &Anchor) -> u64 {
     all.iter().rev().find(|e| e.ts <= anchor.ts).map_or(0, |e| e.end)
 }
 
-/// The entries from `offset` to the last complete line, each hashed with the line before it.
-pub fn tail(path: &Path, offset: u64) -> Option<(Pos, Vec<Entry>)> {
-    let mut f = File::open(path).ok()?;
-    let meta = f.metadata().ok()?;
-    let ino = ino(&meta);
-    let offset = offset.min(meta.len());
-    let (before, prev) = match offset {
-        0 => (Vec::new(), Vec::new()),
-        _ => lines_before(&mut f, offset).ok()?,
+/// The entries from `start` to the last complete line. A start found in another file than the one there now is
+/// found again by its anchor in this one, so no entry past it is skipped.
+pub fn tail(path: &Path, start: impl Into<Start>) -> Option<(Pos, Vec<Entry>)> {
+    let start = start.into();
+    let mut log = Log::open(path)?;
+    let offset = match (&start.anchor, log.ino == start.ino) {
+        (Some(anchor), false) => {
+            log.find(&Pos { ino: start.ino, offset: start.offset, anchor: Some(anchor.clone()) })?
+        }
+        _ => start.offset,
     };
-    f.seek(SeekFrom::Start(offset)).ok()?;
-    let mut bytes = Vec::new();
-    f.read_to_end(&mut bytes).ok()?;
-    let list = entries(&bytes, offset, &prev);
-    let end = list.last().map_or(offset, |e| e.end);
-    let anchor = match list.last() {
-        Some(e) => Some(e.anchor()),
-        None if offset > 0 => entries(&prev, offset - prev.len() as u64, &before).pop().map(|e| e.anchor()),
-        None => None,
-    };
-    Some((Pos { ino, offset: end, anchor }, list))
+    log.tail(offset)
 }
 
 /// The whole entries in the last `max` bytes of a log: what another worktree did lately.
@@ -761,8 +845,8 @@ mod tests {
         let (pos, last) = end(&path).unwrap();
         assert_eq!(pos.offset, text.len() as u64);
         assert_eq!(last.unwrap().new, C);
-        assert_eq!(locate(&path, &pos), Some(pos.offset));
-        let (to, list) = tail(&path, 0).unwrap();
+        assert_eq!(locate(&path, &pos).map(|s| s.offset), Some(pos.offset));
+        let (to, list) = tail(&path, 0u64).unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(to.offset, pos.offset);
         assert_eq!(to.anchor, pos.anchor, "the same line, hashed the same from either read");

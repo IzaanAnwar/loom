@@ -106,6 +106,9 @@ fn pushes_and_api_writes_to_a_protected_base_are_denied() {
         (one.as_path(), "git push origin HEAD:stack-base"),
         (one.as_path(), "gh repo sync"),
         (one.as_path(), "git push origin cer-1-a:cer-1-a"),
+        // K13: tags alone move no branch, even from a checkout of a protected one.
+        (b.repo.root.as_path(), "git push --tags origin"),
+        (one.as_path(), "git push origin 'refs/tags/*'"),
     ];
     for (dir, cmd) in allowed {
         assert!(!refused(&b, dir, cmd), "should go through: {cmd}");

@@ -321,6 +321,12 @@ pub struct Commit {
     pub changes: Vec<Change>,
 }
 
+/// The `origin` remote's URL as git reads it (`url.*.insteadOf` applied, includes followed); `None`: it has none.
+pub fn origin_url(dir: &Path, b: &Budget) -> Result<Option<String>, NoAnswer> {
+    let url = out(dir, &["remote", "get-url", "origin"], &[], None, b)?;
+    Ok(url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()))
+}
+
 /// Every ref under refs/heads, refs/remotes and refs/tags, by name: one process.
 pub fn refs(dir: &Path, b: &Budget) -> Result<BTreeMap<String, String>, NoAnswer> {
     let args = ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes", "refs/tags"];

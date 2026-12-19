@@ -101,6 +101,9 @@ pub struct Watch {
     pub at: i64,
     pub until: i64,
     pub writes_git: bool,
+    /// The git dir's identity when it opened (`reflog::dir_id`): a worktree added again at the same path is another.
+    #[serde(default)]
+    pub dir: Option<u64>,
 }
 
 /// Where a worktree's judging stopped, and what loom knew then (P1: the snapshot of tips it judged against).
@@ -117,6 +120,9 @@ pub struct Cursor {
     pub rebase_pre: Option<String>,
     #[serde(default)]
     pub at: i64,
+    /// The git dir's identity (`reflog::dir_id`) the cursor was read in.
+    #[serde(default)]
+    pub dir: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -159,7 +165,7 @@ pub struct Call<'a> {
 pub fn open(call: &Call, dirs: &[String], planned: &[String]) -> Vec<(String, Watch)> {
     let at = wall_ms();
     let until = at + call.timeout_ms.unwrap_or(CALL_DEFAULT).max(CALL_DEFAULT) + CALL_MARGIN;
-    let watch = |pos, head| Watch {
+    let watch = |pos, head, dir| Watch {
         session: call.session.to_string(),
         agent: call.agent.map(str::to_string),
         kind: WatchKind::Call,
@@ -169,6 +175,7 @@ pub fn open(call: &Call, dirs: &[String], planned: &[String]) -> Vec<(String, Wa
         at,
         until,
         writes_git: call.writes_git,
+        dir,
     };
     let mut out: Vec<(String, Watch)> = Vec::new();
     for dir in dirs.iter().chain(planned) {
@@ -182,12 +189,12 @@ pub fn open(call: &Call, dirs: &[String], planned: &[String]) -> Vec<(String, Wa
                     true => None,
                     false => reflog::end(&f.log()).map(|(p, _)| p),
                 };
-                out.push((key, watch(pos, f.head())));
+                out.push((key, watch(pos, f.head(), reflog::dir_id(&f.gitdir))));
             }
             None if planned.contains(dir) => {
                 let key = format!("{PLANNED}{dir}|{}", call.id);
                 if !out.iter().any(|(k, _)| *k == key) {
-                    out.push((key, watch(None, Head::default())));
+                    out.push((key, watch(None, Head::default(), None)));
                 }
             }
             None => {}
@@ -238,9 +245,12 @@ fn closes(how: &How, w: &Watch, now: i64) -> bool {
 }
 
 /// The worktrees a check of `how` reads: those with a watch it could close or that belongs to the member's session,
-/// planned ones resolved once they exist.
-pub fn worktrees(r: &dyn Reader, how: &How, session: Option<&str>) -> Result<Vec<Files>> {
+/// planned ones resolved once they exist. Also the watches that can never cover anything (K1, K6): on a git dir that
+/// is gone or was made again since the watch opened, or planned on a path that never became a worktree by the time
+/// its call ended.
+pub fn worktrees(r: &dyn Reader, how: &How, session: Option<&str>) -> Result<(Vec<Files>, Vec<String>)> {
     let mut out: Vec<Files> = Vec::new();
+    let mut orphans: Vec<String> = Vec::new();
     let now = wall_ms();
     for (key, value) in r.meta_prefix(WATCH)? {
         let Ok(w) = serde_json::from_str::<Watch>(&value) else { continue };
@@ -251,8 +261,20 @@ pub fn worktrees(r: &dyn Reader, how: &How, session: Option<&str>) -> Result<Vec
         let body = &key[WATCH.len()..];
         let Some((place, _)) = body.rsplit_once('|') else { continue };
         let files = match place.strip_prefix('@') {
-            Some(path) => Files::of(Path::new(path)),
-            None => gitdir_files(Path::new(place)),
+            Some(path) => match Files::of(Path::new(path)) {
+                None if closes(how, &w, now) => {
+                    orphans.push(key.clone());
+                    continue;
+                }
+                f => f,
+            },
+            None => match gitdir_files(Path::new(place)) {
+                Some(f) if w.dir.is_none() || w.dir == reflog::dir_id(&f.gitdir) => Some(f),
+                _ => {
+                    orphans.push(key.clone());
+                    continue;
+                }
+            },
         };
         if let Some(f) = files
             && !out.iter().any(|x| x.gitdir == f.gitdir)
@@ -260,7 +282,7 @@ pub fn worktrees(r: &dyn Reader, how: &How, session: Option<&str>) -> Result<Vec
             out.push(f);
         }
     }
-    Ok(out)
+    Ok((out, orphans))
 }
 
 /// A worktree's files from its git dir (`<common>/worktrees/<id>` or a `.git` folder).
@@ -279,6 +301,63 @@ pub fn gitdir_files(gitdir: &Path) -> Option<Files> {
 pub struct Outcome {
     pub text: Vec<String>,
     pub commits: Vec<(String, String, Option<String>)>,
+    /// What is left to write in the hook's own transaction.
+    pub after: After,
+}
+
+/// The writes a check leaves for the transaction its hook makes anyway (K10): the watches closed on a worktree
+/// where nothing moved (when its cursor is still what the check read), the watches that can never cover anything,
+/// and the notices waiting for the checker. A failed write loses nothing: the next check finds them again.
+#[derive(Debug, Default)]
+pub struct After {
+    closes: Vec<(String, Option<String>, Vec<String>)>,
+    orphans: Vec<String>,
+    notices: Vec<String>,
+}
+
+impl After {
+    pub fn is_empty(&self) -> bool {
+        self.closes.is_empty() && self.orphans.is_empty() && self.notices.is_empty()
+    }
+
+    pub fn extend(&mut self, other: After) {
+        self.closes.extend(other.closes);
+        self.orphans.extend(other.orphans);
+        self.notices.extend(other.notices);
+    }
+
+    /// Orphan watches `worktrees` found.
+    pub fn orphans(&mut self, keys: Vec<String>) {
+        self.orphans.extend(keys);
+    }
+
+    /// The notices waiting for `m` now: delivered by `apply`, each once.
+    pub fn notices_for(&mut self, r: &dyn Reader, m: &Member) -> Result<()> {
+        self.notices.extend(r.meta_prefix(&notice_prefix(m))?.into_iter().map(|(k, _)| k));
+        Ok(())
+    }
+
+    /// Writes them; the notices' texts, for the checker's context.
+    pub fn apply(&self, tx: &mut dyn Tx) -> Result<Vec<String>> {
+        for (cursor, raw, keys) in &self.closes {
+            if tx.meta(cursor)? == *raw {
+                for k in keys {
+                    tx.delete_meta(k)?;
+                }
+            }
+        }
+        for k in &self.orphans {
+            tx.delete_meta(k)?;
+        }
+        let mut out = Vec::new();
+        for k in &self.notices {
+            if let Some(text) = tx.meta(k)? {
+                tx.delete_meta(k)?;
+                out.push(text);
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// Who runs the check: the member whose context gets the reports addressed to it (`None` at Stop and in the sweep:
@@ -310,8 +389,12 @@ struct Seen {
     known: Option<Tips>,
     latest: u64,
     latest_refs: Option<BTreeMap<String, String>>,
+    /// The repo, when the config file names it on this GitHub; else git reads it when a chain is judged (K2).
     repo: Option<String>,
     work_prefix: String,
+    /// The git dir's identity now, and the watches of an earlier git dir at its path (K1): closed with the window.
+    dir: Option<u64>,
+    orphans: Vec<String>,
 }
 
 fn read_tips(r: &dyn Reader, common: &str, n: u64) -> Result<Option<Tips>> {
@@ -321,12 +404,21 @@ fn read_tips(r: &dyn Reader, common: &str, n: u64) -> Result<Option<Tips>> {
 fn read_seen(r: &dyn Reader, ctx: &Ctx, files: &Files) -> Result<Seen> {
     let gitdir = files.gitdir.display().to_string();
     let common = files.common.display().to_string();
+    let dir = reflog::dir_id(&files.gitdir);
     let cursor_raw = r.meta(&cursor_key(&gitdir))?;
-    let cursor = cursor_raw.as_deref().and_then(|v| serde_json::from_str::<Cursor>(v).ok());
+    // A cursor of an earlier git dir at this path (K1) says nothing about this one: it reads as no cursor, and the
+    // write replaces it (the compare-and-set still checks the raw value).
+    let cursor = cursor_raw
+        .as_deref()
+        .and_then(|v| serde_json::from_str::<Cursor>(v).ok())
+        .filter(|c| c.dir.is_none() || c.dir == dir);
     let mut watches: Vec<(String, Watch)> = Vec::new();
+    let mut orphans: Vec<String> = Vec::new();
     for (k, v) in r.meta_prefix(&watch_prefix(&gitdir))? {
-        if let Ok(w) = serde_json::from_str::<Watch>(&v) {
-            watches.push((k, w));
+        match serde_json::from_str::<Watch>(&v) {
+            Ok(w) if w.dir.is_some() && w.dir != dir => orphans.push(k),
+            Ok(w) => watches.push((k, w)),
+            Err(_) => {}
         }
     }
     for (k, v) in r.meta_prefix(PLANNED)? {
@@ -359,8 +451,32 @@ fn read_seen(r: &dyn Reader, ctx: &Ctx, files: &Files) -> Result<Seen> {
             found
         }
     };
-    let repo = repo_of_checkout(ctx, &files.top, origin_of(&files.common).as_deref());
-    Ok(Seen { cursor_raw, cursor, watches, known, latest, latest_refs, repo, work_prefix: ctx.cfg.work.prefix.clone() })
+    let repo = origin_of(&files.common)
+        .and_then(|url| super::slug_of_url(&url, &host_of(ctx)))
+        .map(|slug| super::repo_of_slug(ctx, &slug));
+    let work_prefix = ctx.cfg.work.prefix.clone();
+    Ok(Seen { cursor_raw, cursor, watches, known, latest, latest_refs, repo, work_prefix, dir, orphans })
+}
+
+fn host_of(ctx: &Ctx) -> String {
+    let web = ctx.cfg.gh.web();
+    web.trim_start_matches("https://").trim_start_matches("http://").to_string()
+}
+
+/// The repo a worktree is a clone of, as claims name it (K2: one rule for commits, the sweep and the gate, as edits
+/// read it): `origin` from the config file when it names a repo on this GitHub, with no process; else `origin` as git
+/// reads it (`url.*.insteadOf`, includes, quoting), else the configured checkout the worktree is.
+pub fn repo_of_files(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<Option<String>> {
+    let raw = origin_of(&files.common);
+    let fast = l.read(|_, ctx| {
+        let host = host_of(ctx);
+        Ok(raw.as_deref().and_then(|u| super::slug_of_url(u, &host)).map(|s| super::repo_of_slug(ctx, &s)))
+    })?;
+    if fast.is_some() {
+        return Ok(fast);
+    }
+    let url = git::origin_url(&files.top, b).ok().flatten().or(raw);
+    l.read(|_, ctx| Ok(repo_of_checkout(ctx, &files.top, url.as_deref())))
 }
 
 /// The `origin` remote's URL from the repo's config file.
@@ -395,6 +511,8 @@ struct Window {
     fallbacks: u64,
     /// `claim.unjudged` notes (why, session), once per session and worktree.
     notes: Vec<(&'static str, String)>,
+    /// Texts for members besides the reports of judged chains: who must hear that their commits went unjudged.
+    told: Vec<(Vec<Member>, String)>,
     supersede: Vec<Reservation>,
 }
 
@@ -415,8 +533,9 @@ struct Judged {
 fn pass(l: &mut impl Ledger, files: &Files, how: &How, who: &Checker, b: &Budget, out: &mut Outcome) -> Result<bool> {
     let seen = l.read(|r, ctx| read_seen(r, ctx, files))?;
     let now = wall_ms();
-    let closing: Vec<String> =
+    let mut closing: Vec<String> =
         seen.watches.iter().filter(|(_, w)| closes(how, w, now)).map(|(k, _)| k.clone()).collect();
+    closing.extend(seen.orphans.iter().cloned());
     let log = files.log();
     let stat = match files.reftable() {
         true => reflog::stat(&files.stack()),
@@ -440,7 +559,11 @@ fn pass(l: &mut impl Ledger, files: &Files, how: &How, who: &Checker, b: &Budget
     if let Some(c) = &seen.cursor
         && (idle(c) || (stat.is_none() && !reftable && off_idle(c)))
     {
-        return close_only(l, files, &seen, &closing);
+        if !closing.is_empty() {
+            let key = cursor_key(&files.gitdir.display().to_string());
+            out.after.closes.push((key, seen.cursor_raw.clone(), closing));
+        }
+        return Ok(true);
     }
     if seen.cursor.is_none() && seen.watches.is_empty() {
         return baseline(l, files, &seen, b);
@@ -454,33 +577,19 @@ fn pass(l: &mut impl Ledger, files: &Files, how: &How, who: &Checker, b: &Budget
     write(l, files, &seen, &closing, w, who, out)
 }
 
-/// Nothing new: close the watches, if no other check moved the cursor meanwhile.
-fn close_only(l: &mut impl Ledger, files: &Files, seen: &Seen, closing: &[String]) -> Result<bool> {
-    if closing.is_empty() {
-        return Ok(true);
-    }
-    let key = cursor_key(&files.gitdir.display().to_string());
-    l.write(|tx, _| {
-        if tx.meta(&key)? != seen.cursor_raw {
-            return Ok(false);
-        }
-        for k in closing {
-            tx.delete_meta(k)?;
-        }
-        Ok(true)
-    })
-}
-
 /// A worktree loom never watched: what is in it now is the baseline.
 fn baseline(l: &mut impl Ledger, files: &Files, seen: &Seen, b: &Budget) -> Result<bool> {
+    // HEAD first, then the refs, then the log's end (K14, as `window` reads them): a commit between the reads is past
+    // the end, so the next window judges it.
+    let head = files.head().sha;
     let refs = git::refs(&files.top, b).ok();
     let pos = match files.reftable() {
         true => Pos::default(),
         false => reflog::end(&files.log()).map(|(p, _)| p).unwrap_or_default(),
     };
-    let w = Window { end: pos, last_new: files.head().sha, refs, ..Default::default() };
+    let w = Window { end: pos, last_new: head, refs, ..Default::default() };
     let mut out = Outcome::default();
-    write(l, files, seen, &[], w, &Checker::default(), &mut out)
+    write(l, files, seen, &seen.orphans, w, &Checker::default(), &mut out)
 }
 
 /// The commits a check reaches and nothing in `known` does, with parents and paths; `None` when git gave no answer
@@ -497,24 +606,24 @@ fn window(l: &mut impl Ledger, files: &Files, seen: &Seen, b: &Budget) -> Result
     // HEAD and the refs first (P1b, P2): nothing written after the tail is read can be in either.
     let head = files.head();
     let Ok(refs) = git::refs(&files.top, b) else { return Ok(None) };
+    // The cursor, every watch's position and the tail, all in the one file opened here (K9).
+    let Some(mut opened) = reflog::Log::open(&log) else { return Ok(None) };
+    let offsets: Vec<u64> =
+        seen.watches.iter().map(|(_, w)| w.pos.as_ref().map_or(0, |p| opened.find(p).unwrap_or(0))).collect();
     let start = match &seen.cursor {
-        Some(c) => reflog::locate(&log, &c.pos).unwrap_or(0),
-        None => seen
-            .watches
-            .iter()
-            .map(|(_, w)| w.pos.as_ref().map_or(0, |p| reflog::locate(&log, p).unwrap_or(0)))
-            .min()
-            .unwrap_or(0),
+        Some(c) => opened.find(&c.pos).unwrap_or(0),
+        None => offsets.iter().copied().min().unwrap_or(0),
     };
-    let Some((end, entries)) = reflog::tail(&log, start) else { return Ok(None) };
+    let Some((end, entries)) = opened.tail(start) else { return Ok(None) };
     let open: Vec<Open> = seen
         .watches
         .iter()
-        .map(|(k, w)| Open {
+        .zip(&offsets)
+        .map(|((k, w), offset)| Open {
             key: k.clone(),
             session: w.session.clone(),
             agent: w.agent.clone(),
-            offset: w.pos.as_ref().map_or(0, |p| reflog::locate(&log, p).unwrap_or(0)),
+            offset: *offset,
             writes_git: w.writes_git,
             at: w.at,
         })
@@ -556,7 +665,7 @@ fn window_off(l: &mut impl Ledger, files: &Files, seen: &Seen, b: &Budget) -> Re
     if news.is_empty() {
         return Ok(Some(w));
     }
-    let Some(commits) = newness(files, &news, &known, b) else { return Ok(None) };
+    let commits = newness(files, &news, &known, b);
     let open: Vec<Open> = seen
         .watches
         .iter()
@@ -580,6 +689,31 @@ fn window_off(l: &mut impl Ledger, files: &Files, seen: &Seen, b: &Budget) -> Re
     if let Some(sha) = &head.sha {
         tips.push((sha.clone(), head.branch.clone(), None));
     }
+    let Some(commits) = commits else {
+        // No answer within the hook's budget (K7): each new tip goes to the late list as busy, and the snapshot moves on.
+        let now = l.read(|_, ctx| Ok(ctx.now.to_string()))?;
+        for (tip, branch, pre) in tips.into_iter().filter(|(t, _, _)| !known.contains(t)) {
+            let u = Unjudged {
+                kind: "busy".into(),
+                gitdir: files.gitdir.display().to_string(),
+                dir: files.top.display().to_string(),
+                branch,
+                from: pre,
+                to: tip,
+                holder: holding.as_ref().map(|h| h.session.clone()),
+                seen: now.clone(),
+            };
+            if let Some(h) = &holding {
+                let report = h.report.iter().map(|(s, a)| Member { session: s.clone(), agent: a.clone() }).collect();
+                w.notes.push(("busy", h.session.clone()));
+                w.told.push((report, busy_text(&u)));
+            }
+            if !w.unjudged.iter().any(|x| x.to == u.to) {
+                w.unjudged.push(u);
+            }
+        }
+        return Ok(Some(w));
+    };
     let mut chains = Vec::new();
     for (tip, branch, pre) in tips {
         let mut list = Vec::new();
@@ -734,7 +868,47 @@ fn judge_entries(
     let commits = match any_made || news.iter().any(|n| !known.contains(n)) {
         true => match newness(files, &news, &known, b) {
             Some(c) => c,
-            None => return Ok(None),
+            None => {
+                // git gave no answer within the hook's budget (K7, §2.4 "busy"): what the window brought goes to the late
+                // list, held by the calls that covered it, and the cursor moves on, so no later call runs the same git.
+                let mut spans: Vec<(Unjudged, Vec<Member>)> = Vec::new();
+                for (i, (e, k)) in entries.iter().zip(&kinds).enumerate() {
+                    if *k == Kind::Noop || reflog::is_zero(&e.new) || known.contains(&e.new) {
+                        continue;
+                    }
+                    let holding = matches!(k, Kind::Made(_)).then(|| reflog::holder(e.start, open)).flatten();
+                    let holder = holding.as_ref().map(|h| h.session.clone());
+                    match spans.last_mut() {
+                        Some((s, _)) if s.to == e.old && s.branch == labels[i] && s.holder == holder => {
+                            s.to = e.new.clone()
+                        }
+                        _ => {
+                            let from = Some(e.old.clone()).filter(|o| !reflog::is_zero(o));
+                            let report = holding.iter().flat_map(|h| &h.report);
+                            let report = report.map(|(s, a)| Member { session: s.clone(), agent: a.clone() }).collect();
+                            spans.push((unjudged("busy", labels[i].clone(), from, e.new.clone(), holder), report));
+                        }
+                    }
+                }
+                let mut rebase = rebase_in;
+                for e in &entries {
+                    if e.starts_rebase() {
+                        rebase = Some(e.old.clone());
+                    }
+                    if e.parts().0 == "rebase finished" || matches!(e.parts().1, Some("finish" | "abort")) {
+                        rebase = None;
+                    }
+                }
+                w.rebase_pre = head.rebasing.as_ref().and(rebase);
+                for (u, report) in spans {
+                    if let Some(session) = &u.holder {
+                        w.notes.push(("busy", session.clone()));
+                        w.told.push((report, busy_text(&u)));
+                    }
+                    w.unjudged.push(u);
+                }
+                return Ok(Some(w));
+            }
         },
         false => BTreeMap::new(),
     };
@@ -890,6 +1064,22 @@ fn judge_entries(
     finish_window(l, files, seen, head, &commits, merged, w, b).map(Some)
 }
 
+/// What the member whose commits went unjudged reads (K7): which, why, and who judges them now.
+fn busy_text(u: &Unjudged) -> String {
+    let short = |s: &str| s[..s.len().min(10)].to_string();
+    let range = match &u.from {
+        Some(f) => format!("{}..{}", short(f), short(&u.to)),
+        None => short(&u.to),
+    };
+    let on = u.branch.as_deref().map_or("a detached HEAD".to_string(), |b| format!("branch {b}"));
+    format!(
+        "loom: the commits {range} on {on} in {} were too large for git to list within this hook's budget, so they \
+         were not judged against other sessions' changes and are not reserved. The merge gate judges them before a \
+         PR with them merges.",
+        u.dir
+    )
+}
+
 fn classify_is_move(e: &Entry) -> bool {
     reflog::classify(e) == Kind::Move
 }
@@ -960,6 +1150,11 @@ fn finish_window(
     let now = l.read(|_, ctx| Ok(ctx.now.to_string()))?;
     let gitdir = files.gitdir.display().to_string();
     let dir = files.top.display().to_string();
+    let repo = match &seen.repo {
+        Some(r) => Some(r.clone()),
+        None if chains.iter().any(|c| c.holding.is_some()) => repo_of_files(l, files, b)?,
+        None => None,
+    };
     for chain in chains {
         let Some(holding) = chain.holding.clone() else {
             w.unjudged.push(Unjudged {
@@ -994,7 +1189,7 @@ fn finish_window(
             conflicts: Vec::new(),
             text: None,
         };
-        let (Some(repo), Some(tip)) = (seen.repo.clone(), commits.get(&chain.tip)) else {
+        let (Some(repo), Some(tip)) = (repo.clone(), commits.get(&chain.tip)) else {
             w.chains.push(judged);
             continue;
         };
@@ -1185,19 +1380,11 @@ fn write(
                 }
             }
             if let Some(text) = &j.text {
-                for m in &j.report {
-                    let m = match &who.gone {
-                        Some(g) if g == m => Member::main(&m.session),
-                        _ => m.clone(),
-                    };
-                    if who.me.as_ref() == Some(&m) {
-                        texts.push(text.clone());
-                    } else {
-                        let n = tx.meta_prefix(&notice_prefix(&m))?.len();
-                        tx.set_meta(&format!("{}{:06}{}", notice_prefix(&m), n, j.tip), text)?;
-                    }
-                }
+                tell(tx, who, &j.report, text, &j.tip, &mut texts)?;
             }
+        }
+        for (report, text) in &w.told {
+            tell(tx, who, report, text, w.last_new.as_deref().unwrap_or("-"), &mut texts)?;
         }
         for res in &w.supersede {
             held::settle(tx, ctx, res, &Settle::Clear("its commit holds the same version"))?;
@@ -1219,6 +1406,7 @@ fn write(
         for (why, session) in &w.notes {
             let data = json!({"why": why, "gitdir": gitdir, "dir": dir, "fix": match *why {
                 "no_reflog" => "git config core.logAllRefUpdates true",
+                "busy" => "nothing now: the merge gate judges these commits before their PR merges",
                 _ => "git 2.40 or later is needed to judge commits against rivals",
             }});
             let ev = ctx.event(ty::CLAIM_UNJUDGED).session(Some(session)).run(None).subject(format!("gitdir:{gitdir}"));
@@ -1235,6 +1423,7 @@ fn write(
             tips,
             rebase_pre: w.rebase_pre.clone(),
             at: wall_ms(),
+            dir: seen.dir,
         };
         tx.set_meta(&cursor_key(&gitdir), &serde_json::to_string(&cursor)?)?;
         for k in closing {
@@ -1251,6 +1440,31 @@ fn write(
         }
     }
     Ok(wrote)
+}
+
+/// Puts `text` in the checker's own context when it is one of `report`, else in a notice each member reads at its
+/// next call (a stopping subagent's go to its session's main member).
+fn tell(
+    tx: &mut dyn Tx,
+    who: &Checker,
+    report: &[Member],
+    text: &str,
+    tip: &str,
+    texts: &mut Vec<String>,
+) -> Result<()> {
+    for m in report {
+        let m = match &who.gone {
+            Some(g) if g == m => Member::main(&m.session),
+            _ => m.clone(),
+        };
+        if who.me.as_ref() == Some(&m) {
+            texts.push(text.to_string());
+        } else {
+            let n = tx.meta_prefix(&notice_prefix(&m))?.len();
+            tx.set_meta(&format!("{}{:06}{}", notice_prefix(&m), n, tip), text)?;
+        }
+    }
+    Ok(())
 }
 
 /// The repo's newest snapshot of its tips, if any.
@@ -1344,16 +1558,6 @@ pub(super) fn take(
         emit(tx, ctx, ev.data(data).dedupe(key))?;
     }
     Ok(())
-}
-
-/// Delivers and forgets the notices waiting for `m`.
-pub fn notices(tx: &mut dyn Tx, m: &Member) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for (k, v) in tx.meta_prefix(&notice_prefix(m))? {
-        tx.delete_meta(&k)?;
-        out.push(v);
-    }
-    Ok(out)
 }
 
 /// The commit reservations of a repo whose commit no ref holds any more end (P6, Q11): a rename, a deleted stacked

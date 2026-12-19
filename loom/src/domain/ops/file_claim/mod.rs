@@ -326,6 +326,8 @@ fn rivals(r: &dyn Reader, ctx: &Ctx, p: &Proposal) -> Result<Vec<Rival>> {
 /// them, less the pairs settled.
 fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>) -> Result<Vec<Rival>> {
     let dir = p.tree.dir.display().to_string();
+    let prs = open_prs(r, ctx, &p.repo)?;
+    let bases = stack_bases(&prs);
     let mut out: Vec<Rival> = Vec::new();
     for path in p.paths() {
         for res in held::on(r, &p.repo, path)? {
@@ -348,13 +350,39 @@ fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>) -> Re
                 tree: res.tree.clone(),
                 objects: Some(res.objects.clone()),
             };
-            if !settled(r, ctx, p, &who)? {
+            if !settled(r, ctx, p, &who, &bases)? {
                 out.push(Rival { key: res.id.clone(), who, theirs });
             }
         }
     }
-    out.extend(pr_rivals_of(r, ctx, p, me.map(|h| h.session.as_str()))?);
+    out.extend(pr_rivals_in(r, ctx, p, &prs, &bases, me.map(|h| h.session.as_str()))?);
     Ok(out)
+}
+
+/// The open (and draft) PRs of `repo`.
+fn open_prs(r: &dyn Reader, ctx: &Ctx, repo: &str) -> Result<Vec<Pr>> {
+    let q = PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() };
+    Ok(r.prs(&q)?.into_iter().filter(|pr| repo_of_slug(ctx, &pr.repo) == repo).collect())
+}
+
+/// Each open PR's head branch and the base it targets: who is stacked on whom.
+type Bases = std::collections::BTreeMap<String, String>;
+
+fn stack_bases(prs: &[Pr]) -> Bases {
+    prs.iter().filter_map(|pr| Some((pr.branch.clone()?, pr.base.clone()?))).collect()
+}
+
+/// Whether `top` is stacked on `bottom`: an open PR of `top` targets `bottom`, or targets a branch that is.
+fn stacked_on(bases: &Bases, top: &str, bottom: &str) -> bool {
+    let mut at = top;
+    for _ in 0..=bases.len() {
+        match bases.get(at) {
+            Some(base) if base == bottom => return true,
+            Some(base) => at = base,
+            None => return false,
+        }
+    }
+    false
 }
 
 /// A commit chain judged against every live rival: per path, clean or conflicting (with whom, and the rival's key),
@@ -423,16 +451,23 @@ pub fn judge_made(
 /// Open PRs changing one of `p`'s files, each at its head, other than one the caller's session holds, less the
 /// pairs settled. Read again inside the take's transaction: a PR that moved since it was judged is judged again.
 fn pr_rivals(r: &dyn Reader, ctx: &Ctx, p: &Proposal) -> Result<Vec<Rival>> {
-    pr_rivals_of(r, ctx, p, ctx.session_id.as_deref())
+    let prs = open_prs(r, ctx, &p.repo)?;
+    pr_rivals_in(r, ctx, p, &prs, &stack_bases(&prs), ctx.session_id.as_deref())
 }
 
-fn pr_rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, session: Option<&str>) -> Result<Vec<Rival>> {
+fn pr_rivals_in(
+    r: &dyn Reader,
+    ctx: &Ctx,
+    p: &Proposal,
+    prs: &[Pr],
+    bases: &Bases,
+    session: Option<&str>,
+) -> Result<Vec<Rival>> {
     let paths = p.paths();
-    let q = PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() };
     let mut out = Vec::new();
-    for pr in r.prs(&q)?.iter().filter(|pr| repo_of_slug(ctx, &pr.repo) == p.repo) {
+    for pr in prs {
         if let Some(rival) = pr_rival(r, ctx, pr, &paths, session)?
-            && !settled(r, ctx, p, &rival.who)?
+            && !settled(r, ctx, p, &rival.who, bases)?
         {
             out.push(rival);
         }
@@ -467,10 +502,14 @@ fn pr_rival(
     Ok(Some(Rival { key: format!("{}@{head}", pr.url), who, theirs }))
 }
 
-/// A pair the sessions settled: acknowledged (`loom coord ack`), or its work ordered either way.
-fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who) -> Result<bool> {
+/// A pair the sessions settled: acknowledged (`loom coord ack`), stacked one on the other (K4: a stack is an order,
+/// the upper branch lands after the lower and rebases on it, so at an edit, a commit or the gate neither stops the
+/// other), or its work ordered either way.
+fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases) -> Result<bool> {
     if let (Some(mine), Some(other)) = (p.tree.branch.as_deref(), theirs.branch.as_deref())
-        && r.has_dedupe(&super::overlap::ack_key(&p.repo, mine, other))?
+        && (r.has_dedupe(&super::overlap::ack_key(&p.repo, mine, other))?
+            || stacked_on(bases, mine, other)
+            || stacked_on(bases, other, mine))
     {
         return Ok(true);
     }
@@ -571,7 +610,7 @@ fn refusal(p: &Proposal, theirs: &Who, mine: Option<&str>) -> String {
     let q = super::home::shell_quote;
     let mut ways = Vec::new();
     if let Some(b) = &theirs.branch {
-        ways.push(format!("stack your branch on theirs (`git rebase {}`)", q(b)));
+        ways.push(format!("stack one on the other (`git rebase {}` and your PR into it, or theirs into yours)", q(b)));
     }
     if let (Some(m), Some(t)) = (mine, theirs.work.as_deref()) {
         ways.push(format!("order the work (`loom work order {} --after {}`)", q(m), q(t)));

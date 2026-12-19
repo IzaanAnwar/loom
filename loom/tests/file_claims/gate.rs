@@ -52,6 +52,10 @@ fn seed(b: &Bench, prs: &[Pr]) {
 
 /// The gate's verdict for PR `n` at `head`, run in the clone: its exit and its `claims` part.
 fn gate(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
+    gate_on(b, n, head, "main")
+}
+
+fn gate_on(b: &Bench, n: u32, head: &str, base: &str) -> (i32, serde_json::Value) {
     let mut c = Command::new(BIN);
     b.env(&mut c);
     c.current_dir(&b.repo.root).env("LOOM_NOW", b.clock.borrow().as_str()).args([
@@ -65,7 +69,7 @@ fn gate(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
         "--head",
         head,
         "--base",
-        "main",
+        base,
     ]);
     let out = c.output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
@@ -117,4 +121,40 @@ fn the_gate_refuses_a_conflict_until_the_rival_lands() {
     seed(&b, &[pr(9, "cer-2-b", &theirs, PrState::Merged)]);
     let (_, claims) = gate(&b, 10, &mine);
     assert!(claims.is_null(), "the rival landed: {claims}");
+}
+
+/// K11: a base this clone lacks (never fetched, or pruned after the lower PR of a stack merged) is never taken as
+/// "no base": the gate names the fetch, and never judges the head's whole history.
+#[test]
+fn the_gate_names_the_fetch_for_a_base_the_clone_lacks() {
+    let b = Bench::new("gate-no-base");
+    let two = b.repo.branch("cer-2-b", "main");
+    let theirs = commit_line(&b, S2, &two, 3, "theirs");
+    seed(&b, &[pr(9, "cer-2-b", &theirs, PrState::Open)]);
+    let one = b.repo.branch("cer-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 30, "mine");
+    seed(&b, &[pr(10, "cer-1-a", &mine, PrState::Open)]);
+    let (code, claims) = gate_on(&b, 10, &mine, "cer-9-gone");
+    assert_eq!((code, claims["reason"].as_str()), (5, Some("unreadable")), "{claims}");
+    let text = claims["text"].as_str().unwrap_or_default();
+    assert!(text.contains("git fetch origin cer-9-gone"), "{text}");
+    let (_, claims) = gate_on(&b, 10, &mine, "main");
+    assert!(claims.is_null(), "with its base, its own change is clean: {claims}");
+}
+
+/// K4 at an edit: a branch stacked on another (its PR into the other's branch, at any depth) lands after it and
+/// rebases on it, so neither side's edit is refused for the other's change. Without the stack the same edit is.
+#[test]
+fn a_stacked_pair_never_refuses_each_others_edits() {
+    let b = Bench::new("stack-edit");
+    let one = b.repo.branch("cer-1-a", "main");
+    let a1 = commit_line(&b, S1, &one, 3, "a1");
+    let two = b.repo.branch("cer-2-b", "cer-1-a");
+    let now = super::hooks::NOW;
+    assert_eq!(b.write_at(now, "s2", &two, "b1", &super::bench::id()), None);
+    assert!(b.write_at(now, "s1", &one, "a2", &super::bench::id()).is_some(), "not stacked yet: refused");
+    let top = Pr { base: Some("cer-3-c".into()), ..pr(21, "cer-2-b", &a1, PrState::Open) };
+    let middle = Pr { base: Some("cer-1-a".into()), ..pr(22, "cer-3-c", &a1, PrState::Open) };
+    seed(&b, &[pr(20, "cer-1-a", &a1, PrState::Open), top, middle]);
+    assert_eq!(b.write_at(now, "s1", &one, "a2", &super::bench::id()), None, "stacked two deep: settled");
 }

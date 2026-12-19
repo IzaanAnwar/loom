@@ -233,9 +233,11 @@ gate() {
         echo "$repo#$pr is not yours to merge: $refused" >&2
         exit 5
       fi
-      # A claims conflict (or a change loom can't judge) won't clear by waiting: stop now.
+      # A claims conflict (or a change loom can't judge) won't clear by waiting: stop now. A claims check that ran
+      # out of time ("busy") is asked again on the next poll.
       claims="$(jq -r '.claims.text // empty' <<<"$checked" 2>/dev/null || true)"
-      if [[ -n "$claims" ]]; then
+      claims_reason="$(jq -r '.claims.reason // empty' <<<"$checked" 2>/dev/null || true)"
+      if [[ -n "$claims" && "$claims_reason" != "busy" ]]; then
         echo "$claims" >&2
         exit 5
       fi

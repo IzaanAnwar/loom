@@ -462,9 +462,11 @@ pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
 
 /// One notice per pair of branches: a file more in common later is on the board, not a new message.
 /// The dedupe key of an acknowledgement of the overlap between two branches, in either order.
+/// The one key an ack is stored and found under (K8): the repo's short name, as overlaps name repos, whichever form
+/// (`owner/name`, a configured name) the caller holds.
 pub(super) fn ack_key(repo: &str, a: &str, b: &str) -> String {
     let (x, y) = if a <= b { (a, b) } else { (b, a) };
-    format!("overlap-ack:{repo}:{x}|{y}")
+    format!("overlap-ack:{}:{x}|{y}", short_repo(repo))
 }
 
 /// Settles an overlap between two branches (who lands first is agreed, or it is no real clash): recorded with

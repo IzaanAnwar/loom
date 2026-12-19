@@ -571,7 +571,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
     let claims = match commit_watch::member(input) {
         Some(me) => {
             let checker = made::Checker { me: Some(me), gone: None };
-            let (reports, judged) = commit_watch::check(app, &How::Look, &checker);
+            let (reports, judged) = commit_watch::check_now(app, &How::Look, &checker);
             let mut notes = reports;
             notes.extend(commit_watch::scan(app, judged));
             notes.join("\n")
@@ -1443,18 +1443,26 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         _ => None,
     };
     let checker = made::Checker { me: commit_watch::member(input), gone: None };
-    let (reports, judged) = match &how {
+    let checked = match &how {
         Some(how) => commit_watch::check(app, how, &checker),
-        None => (Vec::new(), Vec::new()),
+        None => commit_watch::Checked { text: Vec::new(), commits: Vec::new(), after: made::After::default() },
     };
-    let mut weakened_notes = reports;
-    weakened_notes.extend(commit_watch::scan(app, judged));
+    let mut weakened_notes = checked.text;
+    weakened_notes.extend(commit_watch::scan(app, checked.commits));
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
-    // the facts above, and it never blocks the call.
-    let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
-        crate::errln!("loom hook: room delivery: {}", e.message);
-        String::new()
-    });
+    // the facts above, and it never blocks the call. The commit checks' closes and notices ride in it (K10).
+    let after = checked.after;
+    let delivered = app
+        .write(Source::Hook, |tx, ctx| {
+            let notices = after.apply(tx)?;
+            Ok((notices, mid_turn(tx, ctx, input)?))
+        })
+        .unwrap_or_else(|e| {
+            crate::errln!("loom hook: room delivery: {}", e.message);
+            (Vec::new(), String::new())
+        });
+    weakened_notes.extend(delivered.0);
+    let delivered = delivered.1;
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
     let text: Vec<String> =
         [weakened_notes.join("\n"), delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
@@ -1617,7 +1625,7 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     // a report for it goes to its session.
     if let Some(me) = commit_watch::member(input) {
         let checker = made::Checker { me: None, gone: Some(me.clone()) };
-        let (_, judged) = commit_watch::check(app, &How::Turn(me), &checker);
+        let (_, judged) = commit_watch::check_now(app, &How::Turn(me), &checker);
         commit_watch::scan(app, judged);
     }
     let summary = input.last_assistant_message.as_deref().map(|m| mask_command(clip(m, MAX_SUMMARY)));
@@ -1710,7 +1718,7 @@ fn stop(app: &mut App, input: &Input) -> Result<Out> {
     // the session's next prompt or call.
     if let (None, Some(sid)) = (&input.agent_id, input.session_id.as_deref()) {
         let how = How::Turn(ops::msg::Member::main(sid));
-        let (_, judged) = commit_watch::check(app, &how, &made::Checker::default());
+        let (_, judged) = commit_watch::check_now(app, &how, &made::Checker::default());
         commit_watch::scan(app, judged);
     }
     let out = stop_verdict(app, input)?;
@@ -1858,7 +1866,7 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
         crate::errln!("loom hook: handoff drafts: {}", e.message);
     }
     // Every call and job of the session ended with it: what they made is judged, and their watches close.
-    let (_, judged) = commit_watch::check(app, &How::Session(sid.to_string()), &made::Checker::default());
+    let (_, judged) = commit_watch::check_now(app, &How::Session(sid.to_string()), &made::Checker::default());
     commit_watch::scan(app, judged);
     app.write(Source::Hook, |tx, ctx| {
         if tx.session(sid)?.is_some_and(|s| s.ended_at.is_none()) {

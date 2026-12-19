@@ -41,9 +41,17 @@ pub(super) fn member(input: &Input) -> Option<Member> {
     Some(Member { session: input.session_id.clone()?, agent: input.agent_id.clone() })
 }
 
-/// Checks the worktrees `how` concerns, closes what ended, and runs the store's sweep when it is due. Returns the
-/// reports for the checker's own context (with the notices waiting for it) and the commits judged.
-pub(super) fn check(app: &mut App, how: &How, who: &Checker) -> (Vec<String>, Vec<(String, String, Option<String>)>) {
+/// What the checks of one hook found: the reports for the checker's own context, the commits judged, and the writes
+/// left for a transaction the hook makes anyway (`made::After`).
+pub(super) struct Checked {
+    pub text: Vec<String>,
+    pub commits: Vec<(String, String, Option<String>)>,
+    pub after: made::After,
+}
+
+/// Checks the worktrees `how` concerns and runs the store's sweep when it is due. What ended is closed, and the
+/// notices waiting for the checker are delivered, by `after` (K10: no transaction of their own on the hot path).
+pub(super) fn check(app: &mut App, how: &How, who: &Checker) -> Checked {
     let b = budget(app);
     let session = match how {
         How::Session(s) => Some(s.clone()),
@@ -51,14 +59,32 @@ pub(super) fn check(app: &mut App, how: &How, who: &Checker) -> (Vec<String>, Ve
         How::Job { session, .. } => Some(session.clone()),
         _ => who.me.as_ref().map(|m| m.session.clone()),
     };
-    let mut text = Vec::new();
-    let mut commits = Vec::new();
-    let trees = app.read(|r, _| made::worktrees(r, how, session.as_deref())).unwrap_or_default();
+    let mut out = Checked { text: Vec::new(), commits: Vec::new(), after: made::After::default() };
+    let read = app.read(|r, _| {
+        let (trees, orphans) = made::worktrees(r, how, session.as_deref())?;
+        let mut after = made::After::default();
+        after.orphans(orphans);
+        if let Some(me) = &who.me {
+            after.notices_for(r, me)?;
+        }
+        Ok((trees, after))
+    });
+    let trees = match read {
+        Ok((trees, after)) => {
+            out.after = after;
+            trees
+        }
+        Err(e) => {
+            eprintln!("loom hook: commit check: {}", e.message);
+            Vec::new()
+        }
+    };
     for files in &trees {
         match made::check(&mut Hooked(app), files, how, who, &b) {
-            Ok(out) => {
-                text.extend(out.text);
-                commits.extend(out.commits);
+            Ok(o) => {
+                out.text.extend(o.text);
+                out.commits.extend(o.commits);
+                out.after.extend(o.after);
             }
             Err(e) => eprintln!("loom hook: commit check: {}", e.message),
         }
@@ -66,10 +92,21 @@ pub(super) fn check(app: &mut App, how: &How, who: &Checker) -> (Vec<String>, Ve
     if let Err(e) = late::sweep(&mut Hooked(app), &b, false) {
         eprintln!("loom hook: late sweep: {}", e.message);
     }
-    if let Some(me) = &who.me {
-        match app.write(Source::Hook, |tx, _| made::notices(tx, me)) {
-            Ok(waiting) => text.extend(waiting),
-            Err(e) => eprintln!("loom hook: claim notices: {}", e.message),
+    out
+}
+
+/// `check`, its writes made now in one transaction when there are any (hooks with no transaction of their own after
+/// it). The reports, with the notices delivered, and the commits judged.
+pub(super) fn check_now(
+    app: &mut App,
+    how: &How,
+    who: &Checker,
+) -> (Vec<String>, Vec<(String, String, Option<String>)>) {
+    let Checked { mut text, commits, after } = check(app, how, who);
+    if !after.is_empty() {
+        match app.write(Source::Hook, |tx, _| after.apply(tx)) {
+            Ok(notices) => text.extend(notices),
+            Err(e) => eprintln!("loom hook: claim watches: {}", e.message),
         }
     }
     (text, commits)
