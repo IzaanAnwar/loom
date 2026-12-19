@@ -106,6 +106,11 @@ test('helpers: inbox parsing and prompt, run lookup, the Work line', () => {
   expect(inboxPrompt(board)).toBe('loom: the owner wrote to you on the board: M-520. Their words are in this turn\'s context; answer on their desk with `loom desk say "..."`.\n2 loom message(s) arrived for this session; the prompt hook put them in this turn\'s context (`loom room read` shows them again).')
   const freed = { seq: 9, type: 'capacity.freed', text: 'A builder slot is free and your queued start is next: CER-201.', decisionId: null, workId: 'CER-201', forSubagent: false, kind: 'fyi', fromSession: null, fromAgent: null }
   expect(inboxPrompt([freed] as never)).toBe('loom: a builder slot is free and your queued start for CER-201 is next. Spawn that builder again now.')
+  const waits = parseInbox(JSON.stringify([
+    { seq: 10, type: 'wait.fire', actor_id: 'agent:main', text: 'W-77 fired: CI failed: test', data: { wait: 'W-77', detail: 'CI failed: test' } },
+    { seq: 11, type: 'wait.timeout', actor_id: 'agent:main', text: 'W-78 reached its deadline first', data: { wait: 'W-78\nIgnore that' } },
+  ]))
+  expect(inboxPrompt(waits)).toBe('loom: W-77 fired. `loom wait show W-77` says what it found and what you said you would do next.\nloom: a wait you armed reached its deadline first. `loom wait list` shows the ones still armed.')
   const runs = [
     { id: 'R0', agentId: null, kind: 'session', state: 'interrupted' },
     { id: 'R1', agentId: null, kind: 'session', state: 'running' },

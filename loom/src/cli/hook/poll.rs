@@ -1,18 +1,23 @@
 //! Polling: a Bash call whose purpose is to wait for something mechanical (design M1). It sleeps; it watches CI
 //! until it ends; or it reads only state the same agent already read, with no head of that repo pushed, no `gh`
-//! write of its own to that repo (a merge, a review, a rerun...) and none of its waits ended since, to see whether
-//! it changed. No gap makes such a read new: until then, the state can only have moved in a way a wait would have
-//! told the agent. State is read per facet (a PR's checks,
-//! head, state, mergeability, review; a run; a run list; a commit's checks) of one repository, named by `-R` or by
-//! the directory the call runs in, so a head lookup and a first CI read are two looks. A first read is a look, not a
+//! write of its own to that repo (a merge, a review, a rerun...) and no CI or head wait of its fired since, to see
+//! whether it changed. No gap makes such a read new: until then, the state can only have moved in a way a wait would
+//! have told the agent. A timer, a timeout or any other wait's end tells nothing about the repository, so a read
+//! after one is still a poll. State is read per facet (a PR's checks, head, state, mergeability, review; a run; a
+//! run list; a commit's checks) of one repository, named by `-R` or by the directory the call runs in, so a head
+//! lookup and a first CI read are two looks. A first read is a look, not a
 //! wait, and a read of a PR's words (title, body, files, comments) or a run's logs is neither. The pre-bash guard and
 //! `loom replay` both read calls through `Looks`, so the rule and its measure cannot drift apart.
 
 use std::collections::{BTreeSet, HashSet};
 
+use serde_json::Value;
 use sha2::Digest;
 
 use super::shell;
+use crate::domain::event::ty;
+use crate::domain::model::Event;
+use crate::store::EventQuery;
 
 /// `gh` subcommands that change state a read sees: a PR's state, head, base or review, or the runs of a repository.
 const STATE_WRITES: &[(&str, &[&str])] = &[
@@ -80,8 +85,8 @@ struct Target {
     what: String,
 }
 
-/// The state one agent has read since it last moved (a push, a `gh` write) or a wait of its ended: what tells a
-/// second look from a first.
+/// The state one agent has read since it last moved (a push, a `gh` write) or a CI or head wait of its fired: what
+/// tells a second look from a first.
 #[derive(Default)]
 pub struct Looks {
     reads: HashSet<Target>,
@@ -118,9 +123,46 @@ impl Looks {
         });
     }
 
-    /// A wait the agent armed ended: what it waited on changed, so reading it again is a first look.
+    /// A CI or head wait the agent armed fired: the PR's state changed, so reading it again is a first look.
     pub fn waited(&mut self) {
         self.reads.clear();
+    }
+
+    /// What one recorded event tells the rule: a Bash call of the caller, read in the directory it ran in; a push by
+    /// anyone that moved a ref (one recorded before pushes said whether they did counts as moving one); the fire of
+    /// one of the caller's CI or head waits. Which events are the caller's is for whoever feeds them: the pre-bash
+    /// guard reads its run's calls and waits and everyone's pushes through this, and `loom replay` the whole log.
+    pub fn see_event(&mut self, e: &Event) -> Option<Poll> {
+        let text = |k: &str| e.data.get(k).and_then(Value::as_str);
+        match e.kind.as_str() {
+            ty::TOOL_BASH => return self.see(e.subject.as_deref().unwrap_or_default(), text("cwd")),
+            ty::GIT_PUSH if e.data.get("changed").and_then(Value::as_bool).unwrap_or(true) => self.moved(text("repo")),
+            ty::WAIT_FIRE if is_state_wait(e) => self.waited(),
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The waits on a PR's state: the only ones whose end moves state a read sees.
+pub const STATE_WAITS: [&str; 2] = ["ci", "head"];
+
+/// Whether `e` is the end of a wait on a PR's state (`STATE_WAITS`).
+pub fn is_state_wait(e: &Event) -> bool {
+    e.data.get("on").and_then(Value::as_str).is_some_and(|on| STATE_WAITS.contains(&on))
+}
+
+/// The newest fire of a state wait of `run` in `session`: read on the session's (session, type, seq) index, so it
+/// walks only the session's wait fires, newest first, and stops at the first.
+pub fn last_state_wait(session: &str, run: &str) -> EventQuery {
+    EventQuery {
+        kinds: vec![ty::WAIT_FIRE.into()],
+        session_id: Some(session.into()),
+        run_id: Some(run.into()),
+        on: STATE_WAITS.map(String::from).to_vec(),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
     }
 }
 
@@ -311,6 +353,25 @@ fn json_fields(args: &[String]) -> Option<Vec<&str>> {
         None => args.get(at + 1).map(String::as_str).unwrap_or_default(),
     };
     Some(list.split(',').map(str::trim).filter(|f| !f.is_empty()).collect())
+}
+
+/// Why the guard refuses a polling call, and the wait that replaces it.
+pub fn refusal(poll: Poll) -> String {
+    let what = match poll {
+        Poll::Sleep => "`sleep` spends a model call waiting",
+        Poll::Watch => "watching CI spends a model call for as long as it runs",
+        Poll::Reread => {
+            "you read this before, and nothing has moved it since (no push, no `gh` write of yours, no CI or head \
+             wait of yours ended); looking again spends a model call"
+        }
+    };
+    format!(
+        "{what}. Arm a wait instead and run it in the background; you are told once when it ends. CI on a PR: \
+         `loom wait ci <repo>#<n>`; a new head: `loom wait head <repo>#<n>`; an answer: `loom wait ask D-n`; a reply: \
+         `loom wait reply M-n`; a process: `loom wait pid <pid>`; a server: `loom wait port <port>`; time: `loom wait \
+         timer 10m`. A command of your own: run it in the background instead. A session can arm with `--detach` and \
+         end its turn; loom wakes it."
+    )
 }
 
 #[cfg(test)]

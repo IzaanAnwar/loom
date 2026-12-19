@@ -51,6 +51,52 @@ pub fn last_synced(r: &dyn Reader) -> Result<Option<Ts>> {
 
 /// `fetched_at` is when the response was asked for: a row a later fetch already wrote is never overwritten
 /// by this one (two syncs at once, the minute sync and merge-when-green's `--pr`, each write in turn).
+/// One PR as GitHub has it, fetched outside any transaction: what `apply_pr` writes.
+pub struct PrFetch {
+    pub url: String,
+    resp: Response,
+    renames: Renames,
+    at: Ts,
+}
+
+/// A PR's head as one fetch read it: the repository and branch it lives on, and its commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchedHead {
+    /// `owner/name`: the fork, for a fork's PR.
+    pub repo: String,
+    pub branch: String,
+    pub sha: String,
+}
+
+impl PrFetch {
+    /// When it was fetched: its row's `synced_at`.
+    pub fn at(&self) -> Ts {
+        self.at
+    }
+
+    /// The fetched PR's head; `None` when GitHub named no head commit. A head repository GitHub no longer has is
+    /// taken as the PR's own.
+    pub fn head(&self) -> Option<FetchedHead> {
+        let r0 = self.resp.data.as_ref()?.r0.as_ref()?;
+        let pr = r0.pull_request.as_ref()?;
+        let repo = pr.head_repository.as_ref().map_or(&r0.name_with_owner, |h| &h.name_with_owner);
+        Some(FetchedHead { repo: repo.clone(), branch: pr.head_ref_name.clone(), sha: pr.head_ref_oid.clone()? })
+    }
+}
+
+/// Fetches the one PR at `url` (a full PR URL), waiting at most `timeout` for GitHub.
+pub fn fetch_pr(cfg: &crate::config::Config, url: &str, timeout: Duration, at: Ts) -> Result<PrFetch> {
+    let (owner, name, number) = cfg.gh.own_pr(url)?;
+    let resp = super::client::run(&super::client::pr_query(&owner, &name, number), timeout)?;
+    let renames = prefetch(&cfg.gh, cfg.me.gh_login.as_deref(), &resp, at);
+    Ok(PrFetch { url: url.to_string(), resp, renames, at })
+}
+
+/// Writes a fetched PR, as the sync writes it; its row's `synced_at` is the fetch's time.
+pub fn apply_pr(tx: &mut dyn Tx, caller: &Ctx, f: &PrFetch) -> Result<SyncReport> {
+    apply(tx, caller, &f.resp, &f.renames, f.at, Some(&f.url))
+}
+
 pub fn apply(
     tx: &mut dyn Tx,
     caller: &Ctx,
@@ -485,6 +531,12 @@ pub fn events(old: Option<&Pr>, s: &Snapshot) -> Vec<NewEvent> {
     out
 }
 
+/// The key a commit GitHub has on a PR head is recorded under (`commit.seen`), once per repo and commit: a PR wait
+/// finds its pinned commit by it.
+pub fn commit_seen_key(repo: &str, sha: &str) -> String {
+    format!("{}:{repo}:{sha}", ty::COMMIT_SEEN)
+}
+
 /// The feed's facts from one PR read: each commit on a head loom hadn't read yet (`commit.seen`), and the
 /// head's finished checks (`pr.ci`, once per head and result). Pure; dedupe keys make reruns add nothing.
 pub fn activity_events(cfg: &crate::config::Config, old: Option<&Pr>, s: &Snapshot) -> Vec<NewEvent> {
@@ -501,7 +553,7 @@ pub fn activity_events(cfg: &crate::config::Config, old: Option<&Pr>, s: &Snapsh
                     .data(json!({"repo": p.repo, "sha": c.sha, "branch": p.branch, "pr": p.url, "number": p.number,
                                  "message": c.message, "login": c.login, "name": c.name, "person": author,
                                  "at": c.at}))
-                    .dedupe(format!("{}:{}:{}", ty::COMMIT_SEEN, p.repo, c.sha)),
+                    .dedupe(commit_seen_key(&p.repo, &c.sha)),
             );
         }
     }
@@ -778,6 +830,30 @@ mod tests {
     use crate::gh::snapshot::snapshot;
 
     const RESPONSE: &str = include_str!("../../fixtures/gh/graphql-repos.json");
+
+    /// Review S71: a fork's PR lives on the fork, so the head a wait pins is read from the fork's branch; a fork
+    /// GitHub no longer has reads as the PR's own repository.
+    #[test]
+    fn a_fetched_head_names_the_forks_repository() {
+        let repos: serde_json::Value = serde_json::from_str(RESPONSE).unwrap();
+        let mut node = repos["data"]["open"]["nodes"][0].clone();
+        node.as_object_mut().unwrap().remove("repository");
+        let head = |head_repo: serde_json::Value| {
+            let mut pr = node.clone();
+            pr["headRepository"] = head_repo;
+            let r0 = json!({"nameWithOwner": "acme/acme-domains", "pullRequest": pr});
+            let resp = serde_json::from_value(json!({"data": {"r0": r0}})).unwrap();
+            let at = "2026-11-03T12:00:00Z".parse().unwrap();
+            let url = "https://github.com/acme/acme-domains/pull/120".to_string();
+            PrFetch { url, resp, renames: Renames::default(), at }.head().unwrap()
+        };
+        let fork = head(json!({"nameWithOwner": "someone/acme-domains"}));
+        assert_eq!(
+            (fork.repo.as_str(), fork.branch.as_str(), fork.sha.as_str()),
+            ("someone/acme-domains", "dnssec-ds-rollover", "aa11bb22")
+        );
+        assert_eq!(head(json!(null)).repo, "acme/acme-domains");
+    }
 
     fn snaps() -> Vec<Snapshot> {
         let resp: Response = serde_json::from_str(RESPONSE).unwrap();

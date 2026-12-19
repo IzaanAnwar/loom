@@ -2,11 +2,47 @@ use clap::{Args, Subcommand};
 
 use super::text;
 use crate::cli::app::{App, Out};
+use crate::clock::Ts;
 use crate::domain::input::RunStart;
 use crate::domain::model::*;
 use crate::domain::ops::{self, run};
 use crate::error::{Error, Result};
 use crate::store::RunQuery;
+
+/// How often a blocking command (`room wait`, `decide wait`, `loom wait`) tells loom its caller's run is alive.
+const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A blocking command's run heartbeat: a caller that waits longer than a call may take is not lost while it waits.
+/// It runs on loom's clock, the one its deadlines are measured with.
+pub struct Heartbeat {
+    last: Ts,
+}
+
+impl Heartbeat {
+    pub fn start(now: Ts) -> Heartbeat {
+        Heartbeat { last: now }
+    }
+
+    /// Whether a beat is due at `now`; a due beat counts as given.
+    pub fn due(&mut self, now: Ts) -> bool {
+        let due = now.secs_since(self.last) >= HEARTBEAT.as_secs() as i64;
+        if due {
+            self.last = now;
+        }
+        due
+    }
+
+    /// Beats the caller's run when a beat is due.
+    pub fn beat(&mut self, app: &mut App) -> Result<()> {
+        if !self.due(app.clock.now()) {
+            return Ok(());
+        }
+        app.write(Source::Cli, |tx, ctx| match ctx.run_id.clone() {
+            Some(run_id) => run::heartbeat(tx, ctx, &run_id),
+            None => Ok(()),
+        })
+    }
+}
 
 #[derive(Debug, Subcommand)]
 pub enum RunCmd {

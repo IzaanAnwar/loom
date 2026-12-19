@@ -95,7 +95,8 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
     let Some(command) = call.input.get("command").and_then(Value::as_str) else { return Vec::new() };
     let exit = call.failure.map_or(0, exit_code);
     let masked = mask_command(command);
-    let mut out = vec![Fact::new(ty::TOOL_BASH, masked.clone(), json!({"exit": exit})).outcome(ok)];
+    let data = json!({"exit": exit});
+    let mut out = vec![Fact::new(ty::TOOL_BASH, masked.clone(), data).outcome(ok)];
     let text = |k: &str| call.response.get(k).and_then(Value::as_str).unwrap_or("");
     let output = format!("{}\n{}\n{}", text("stdout"), text("stderr"), call.failure.unwrap_or(""));
     let simples = shell::expand(command);

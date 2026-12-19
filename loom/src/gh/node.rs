@@ -63,6 +63,12 @@ pub struct SearchPr {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HeadRepo {
+    pub name_with_owner: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RepoNode {
     pub name_with_owner: String,
     /// GitHub's id for the repo, which a rename or a new repo with the old name doesn't take over.
@@ -109,6 +115,9 @@ pub struct PrNode {
     pub body: Option<String>,
     pub head_ref_name: String,
     pub head_ref_oid: Option<String>,
+    /// Where the head branch lives: the fork, for a fork's PR; none once that repository is gone.
+    #[serde(default)]
+    pub head_repository: Option<HeadRepo>,
     pub base_ref_name: Option<String>,
     /// The base branch's tip as GitHub has it.
     #[serde(default)]

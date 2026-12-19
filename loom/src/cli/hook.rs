@@ -942,6 +942,16 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         return Ok(guard_block(app, input, reason));
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
+    if let Some(poll) = app.read(|r, ctx| polling(r, ctx, command, input.cwd.as_deref()))? {
+        let refused = |tx: &mut dyn Tx, ctx: &Ctx| {
+            let data = json!({"poll": poll.as_str()});
+            ops::emit(tx, ctx, ctx.event(ty::POLL_REFUSED).subject(mask_command(command)).data(data)).map(drop)
+        };
+        if let Err(e) = app.write(Source::Hook, refused) {
+            eprintln!("loom hook: poll record: {}", e.message);
+        }
+        return Ok(guard_block(app, input, poll::refusal(poll)));
+    }
     let prefix = cfg.work.prefix.clone();
     // The branches the line creates, read as the shell reads it; a claim run and
     // succeeded first in an `&&` chain covers its branch, anything else is checked.
@@ -992,6 +1002,36 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context},
         "systemMessage": text,
     })))
+}
+
+/// Whether the caller's Bash call, run in `cwd`, polls, read as `loom replay` reads it (`Looks::see_event`): its run's
+/// Bash calls since its last CI or head wait fired (its `gh` writes among them), and every push since the first of
+/// them, whoever pushed. A call that names no `gh` neither reads nor moves state, so it is passed over unparsed: on a
+/// long run that keeps the hook cheap.
+fn polling(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: Option<&str>) -> Result<Option<poll::Poll>> {
+    let (Some(session), Some(run)) = (&ctx.session_id, &ctx.run_id) else { return Ok(None) };
+    let of_run = |kinds: &[&str], after_seq: Option<i64>| EventQuery {
+        kinds: kinds.iter().map(|k| k.to_string()).collect(),
+        run_id: Some(run.clone()),
+        after_seq,
+        ..Default::default()
+    };
+    let waited = r.events(&poll::last_state_wait(session, run))?;
+    let calls = r.events(&of_run(&[ty::TOOL_BASH], waited.first().map(|e| e.seq)))?;
+    let mut looks = poll::Looks::default();
+    let Some(first) = calls.iter().find(|e| e.subject.as_deref().is_some_and(|c| c.contains("gh"))) else {
+        return Ok(looks.see(command, cwd));
+    };
+    let pushes =
+        r.events(&EventQuery { kinds: vec![ty::GIT_PUSH.into()], after_seq: Some(first.seq), ..Default::default() })?;
+    let gh_calls =
+        calls.iter().filter(|e| e.seq >= first.seq && e.subject.as_deref().is_some_and(|c| c.contains("gh")));
+    let mut history: Vec<&Event> = gh_calls.chain(&pushes).collect();
+    history.sort_by_key(|e| e.seq);
+    for e in history {
+        looks.see_event(e);
+    }
+    Ok(looks.see(command, cwd))
 }
 
 /// Why session `sid` may not merge the PR at `url`: another live session claims it. The same for a command that runs
@@ -1206,7 +1246,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         failure,
         cwd: input.cwd.as_deref(),
     };
-    let facts = tools::facts(&app.cfg, &call);
+    let mut facts = tools::facts(&app.cfg, &call);
     let local: Vec<(String, String)> = facts
         .iter()
         .filter(|f| matches!(f.kind, ty::GIT_COMMIT | ty::GIT_PUSH) && f.outcome != Some("fail"))
@@ -1266,6 +1306,12 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             }
         }
         let Some(run) = ctx.run_id.clone() else { return emit_facts(tx, ctx, None, facts, input).map(|_| repeated) };
+        // The pre-bash guard judged the call (it needs a session and a run): `loom replay` judges M1's rule by it.
+        if ctx.session_id.is_some() {
+            for f in facts.iter_mut().filter(|f| f.kind == ty::TOOL_BASH) {
+                f.data["poll_guard"] = true.into();
+            }
+        }
         ops::run::heartbeat_from_agent(tx, ctx, &run, input.agent_id.as_deref(), input.agent_pid, host_pid)?;
         let work = tx.run(&run)?.and_then(|r| r.work_id);
         emit_facts(tx, ctx, work.as_deref(), facts, input).map(|_| repeated)

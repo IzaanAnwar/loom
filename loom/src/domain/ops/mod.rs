@@ -99,6 +99,7 @@ pub mod train;
 pub mod truth;
 pub mod usage;
 pub mod views;
+pub mod wait;
 pub mod why;
 pub mod work;
 

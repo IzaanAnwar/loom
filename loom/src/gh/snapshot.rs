@@ -304,6 +304,11 @@ pub fn review_rounds_in(body: &str) -> u32 {
     count.max(highest)
 }
 
+/// The verdict `check_json` stored on a check (`check_state`); a check stored without one is still running.
+pub fn stored_state(check: &Value) -> CiState {
+    check.get("state").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(CiState::Pending)
+}
+
 fn check_json(c: &CheckContext) -> Value {
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     match (&c.name, &c.context) {

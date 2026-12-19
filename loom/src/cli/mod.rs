@@ -296,6 +296,10 @@ pub enum Command {
     Clean(core::clean::CleanArgs),
     /// What sessions share now: file overlaps, topics, reservations, processes and the builder queue.
     Coord(core::coord::CoordArgs),
+    /// Wait for CI, a PR head, an answer, a reply, a process, a port or a time, at no model cost: `loom wait ci
+    /// app#728` (run it in the background), or `--detach` to be woken.
+    #[command(subcommand)]
+    Wait(core::wait::WaitCmd),
     /// Leases on exclusive domains (heavy, qa).
     #[command(subcommand)]
     Lock(core::lock::LockCmd),
@@ -429,6 +433,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Reserve(c) => core::coord::reserve(app, c),
         C::Health(a) => core::coord::health(app, a),
         C::Db(c) => core::db::run(app, c),
+        C::Wait(c) => core::wait::run(app, c),
         C::Secret(c) => core::vault::run(app, c),
         C::Plan(c) => core::planning::run(app, c),
         C::Resume { dry_run, .. } => core::run::resume_all(app, dry_run),

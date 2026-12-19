@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 const OPEN_LIMIT: u32 = 100;
 const DONE_LIMIT: u32 = 30;
 const PR_FIELDS: &str =
-    "id number title url state isDraft createdAt updatedAt mergedAt closedAt body headRefName headRefOid baseRefName baseRefOid
+    "id number title url state isDraft createdAt updatedAt mergedAt closedAt body headRefName headRefOid headRepository { nameWithOwner } baseRefName baseRefOid
     baseRef { branchProtectionRule { requiresStrictStatusChecks } }
     author { login __typename } mergeCommit { oid } reviewDecision mergeable mergeStateStatus
     closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }

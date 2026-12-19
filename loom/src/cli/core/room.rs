@@ -8,11 +8,10 @@ use crate::clock::{Ts, parse_duration};
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, run, team, team_chat};
+use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, team, team_chat};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
-const HEARTBEAT: Duration = Duration::from_secs(60);
 
 /// The loom room: every live session and its subagents, who can address each other by name.
 #[derive(Debug, Subcommand)]
@@ -645,7 +644,7 @@ fn status_answer(app: &mut App, envelope: &str, timeout: Duration) -> Result<Opt
 /// the hub while it waits, so their answer can arrive.
 fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
     let started = Instant::now();
-    let mut beat = Instant::now();
+    let mut heartbeat = super::run::Heartbeat::start(app.clock.now());
     let mut last = None;
     let to_team = app.read(|r, _| Ok(msg::original(r, id).ok().is_some_and(|e| e.data.get("team_to").is_some())))?;
     loop {
@@ -670,13 +669,7 @@ fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Message> {
                 ),
             ));
         }
-        if beat.elapsed() >= HEARTBEAT {
-            beat = Instant::now();
-            app.write(Source::Cli, |tx, ctx| match ctx.run_id.clone() {
-                Some(run_id) => run::heartbeat(tx, ctx, &run_id),
-                None => Ok(()),
-            })?;
-        }
+        heartbeat.beat(app)?;
         std::thread::sleep(POLL);
     }
 }

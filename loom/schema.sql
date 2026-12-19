@@ -601,6 +601,10 @@ CREATE INDEX IF NOT EXISTS event_session_ts ON event (session_id, ts) WHERE sess
 -- v23 (CER-572): "a session's newest event of a kind" (how to resume it, on Now, Home and the room) walked the
 -- session's whole history row by row when it had none; by (session, type) it is one index seek.
 CREATE INDEX IF NOT EXISTS event_session_type ON event (session_id, type, seq) WHERE session_id IS NOT NULL;
+-- v25 (CER-901): replies to one message (`room wait`, `loom wait reply`, a request's status) by their target; by type
+-- the read walked every message since the one asked about.
+CREATE INDEX IF NOT EXISTS event_reply_to ON event (json_extract(data, '$.reply_to'), seq)
+  WHERE json_extract(data, '$.reply_to') IS NOT NULL;
 -- v12 search (CER-158): a derived cache, rebuilt by `loom search reindex`; `loom rebuild` leaves it alone.
 -- One doc per thing a click opens; its chunks are the FTS rows. Owner prompts, final answers and subagent
 -- reports keep their (masked) text; doc sections keep only where they are in the file.
