@@ -96,6 +96,7 @@ pub fn end(tx: &mut dyn Tx, ctx: &Ctx, id: &str, reason: &str, dedupe: Option<&s
         ev = ev.dedupe(key);
     }
     emit(tx, ctx, ev)?;
+    super::undeliverable::went_away(tx, ctx, id, super::undeliverable::Gone::Ended)?;
     Ok(tx.session(id)?.expect("exists"))
 }
 

@@ -38,6 +38,7 @@ pub const KINDS: &[&str] = &[
     ty::OVERLAP_FOUND,
     ty::CLAIM_TAKE,
     ty::CLAIM_REFUSED,
+    ty::MSG_UNDELIVERABLE,
 ];
 
 /// `e` cut down to what the measures read.
@@ -53,6 +54,7 @@ pub fn event(e: &Event, known: &Known) -> Event {
         ty::GIT_PUSH => (None, pushed(d)),
         ty::SESSION_UNREACHABLE => (e.subject.clone(), unreachable(d)),
         ty::MSG_ESCALATED => (e.subject.clone(), json!({})),
+        ty::MSG_UNDELIVERABLE => (e.subject.clone(), text(d, "session").map_or(json!({}), |s| json!({"session": s}))),
         ty::MSG_SENT => (None, sent(e, known)),
         ty::MSG_RECEIVED => (None, received(d)),
         ty::DECISION_ASKED => {
@@ -112,7 +114,12 @@ fn sent(e: &Event, known: &Known) -> Value {
         None => e.run_id.as_ref().is_some_and(|r| known.subagent_runs.contains(r)),
     };
     let to_owner = d.get("to_owner").and_then(Value::as_bool).unwrap_or(false);
-    json!({"kind": Kind::of(d.get("kind")).as_str(), "msg": msg, "subagent": subagent, "to_owner": to_owner})
+    let mut out =
+        json!({"kind": Kind::of(d.get("kind")).as_str(), "msg": msg, "subagent": subagent, "to_owner": to_owner});
+    if let Some(r) = text(d, "reply_to") {
+        out["reply_to"] = r.into();
+    }
+    out
 }
 
 /// Whether the owner was told (`owner_notice`, recorded since 19 Dec 2026; older events say nothing, and the measure
@@ -131,7 +138,7 @@ fn unreachable(d: &Value) -> Value {
 
 fn received(d: &Value) -> Value {
     let mut out = Map::new();
-    for k in ["msg", "to_agent", "from_session", "from_agent", "from_actor"] {
+    for k in ["msg", "to_agent", "from_session", "from_agent", "from_actor", "kind", "reply_to", "work"] {
         if let Some(v) = text(d, k) {
             out.insert(k.into(), v.into());
         }

@@ -11,6 +11,10 @@ use loom::domain::ops::{self, room, team};
 use loom::domain::team::{Address, MemoryHub, TeamKind};
 use loom::store::{Reader, Store};
 
+/// A handoff's readback: what the receiver takes on, in its own words.
+const READBACK: &str = "I take the item, its branches and PRs, and carry it to done";
+
+
 fn laptop(name: &str, me: &str, teammates: &[&str]) -> Env {
     let mut env = Env::new(&format!("team-{name}"));
     env.cfg.me.id = me.into();
@@ -275,7 +279,7 @@ fn a_hand_over_moves_claims_only_when_accepted() {
     assert_eq!(claims(&mut a).len(), 1, "still ana's until Umi accepts");
     let handoff = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).expect("Umi has it");
     assert!(handoff.work.is_none(), "a teammate's id never binds to bo's own item of the same id");
-    let acked = b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, None));
+    let acked = b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, Some(READBACK)));
     let made = b.db.read(|r| r.works(&Default::default())).unwrap().into_iter().find(|w| w.title == "Shared item");
     let made = made.expect("accepting made ana's item here").id;
     assert_ne!(made, wb);
@@ -521,7 +525,7 @@ fn review_f46_a_remote_accept_keeps_another_live_sessions_claims() {
     let id = b.as_(&human(), |tx, ctx| team::held(tx, ctx))[0].envelope.id.clone();
     b.as_(&human(), |tx, ctx| team::release(tx, ctx, &id));
     let handoff = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).unwrap();
-    b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, None));
+    b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, Some(READBACK)));
     sync(&mut b, &hub);
     sync(&mut a, &hub);
     let left = a.db.read(|r| r.claims(None)).unwrap();
@@ -600,7 +604,7 @@ fn review_f49_a_released_ack_releases_the_claims() {
     let id = b.as_(&human(), |tx, ctx| team::held(tx, ctx))[0].envelope.id.clone();
     b.as_(&human(), |tx, ctx| team::release(tx, ctx, &id));
     let handoff = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).unwrap();
-    b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, None));
+    b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &handoff.id, Some(READBACK)));
     sync(&mut b, &hub);
     assert_eq!(sync(&mut a, &hub).held, 1);
     let ack = a.as_(&human(), |tx, ctx| team::held(tx, ctx))[0].envelope.id.clone();
@@ -980,7 +984,7 @@ fn cer632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
     assert_eq!(sync(&mut b, &hub).delivered, 1, "delivered by default");
     assert!(b.db.read(|r| r.works(&Default::default())).unwrap().is_empty(), "nothing made before accept");
     let h = inbox(&mut b, "b2").into_iter().find(|m| m.kind == Kind::Handoff).expect("Umi has the hand-over");
-    let acked = b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &h.id, None));
+    let acked = b.as_(&session("b2"), |tx, ctx| room::ack(tx, ctx, &h.id, Some(READBACK)));
     let made = b.db.read(|r| r.works(&Default::default())).unwrap();
     assert_eq!(made.len(), 1);
     assert_eq!(made[0].title, "Renewal reminders");

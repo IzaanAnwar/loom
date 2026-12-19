@@ -27,6 +27,10 @@ use loom::link::{self, HttpTransport, Linked};
 use loom::store::hub::{HubStore, SqliteHub};
 use loom::store::{Db, Store};
 
+/// A handoff's readback: what the receiver takes on, in its own words.
+const READBACK: &str = "I take the item, its branches and PRs, and carry it to done";
+
+
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 
 struct At(Ts);
@@ -1951,7 +1955,7 @@ fn cer632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_swit
     link::pass(&mut a, &to_a, &link::rules::AllowList).unwrap();
     link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
     let h_msg = b.db.read(|r| msg::list(r, now, "b1", false)).unwrap().into_iter().find(|m| m.kind == Kind::Handoff).unwrap();
-    as_session(&mut b, "b1", &|tx, ctx| ops::room::ack(tx, ctx, &h_msg.id, None).map(|_| ()));
+    as_session(&mut b, "b1", &|tx, ctx| ops::room::ack(tx, ctx, &h_msg.id, Some(READBACK)).map(|_| ()));
     assert!(b.read(|r, _| r.work("TEAM-1")).unwrap().is_some(), "the outcome is on bo's board under its team id");
     link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
     assert_eq!(h.db.outcome("TEAM-1").unwrap().unwrap().assignee_id.as_deref(), Some("acme-bo"), "reassigned on accept");

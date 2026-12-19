@@ -26,6 +26,19 @@ fn notice(l: &mut Log, minutes: f64) {
 
 fn cases() -> Vec<Case> {
     vec![
+        case(
+            "a copy whose end a record states, its sender told (step 1.5)",
+            |l| {
+                l.copy(0.0, "s-a", "M-1", "w1", None);
+                ended(l, 5.0, "s-a");
+                l.push(5.0, ty::MSG_UNDELIVERABLE, "service:loom", |e| {
+                    e.subject = Some("M-1".into());
+                    e.data = json!({"session": "s-a"});
+                });
+            },
+            0,
+            &[("stated_end", 1)],
+        ),
         case("a delivered copy", |l| l.copy(0.0, "s-a", "M-1", "w1", Some(1.0)), 0, &[("still_waiting", 0)]),
         case(
             "a copy whose session ended unread, nobody told",
@@ -170,4 +183,15 @@ fn cases() -> Vec<Case> {
 #[test]
 fn m7_counts_copies_left_unread_by_a_gone_session_with_nobody_told() {
     check("M7", cases());
+}
+
+/// The rules of step 1.5 end every copy of a session that went away with a stated reason, so none is lost unknown.
+#[test]
+fn m7_with_rules_leaves_none() {
+    let mut l = Log::default();
+    l.copy(0.0, "s-a", "M-1", "w1", None);
+    ended(&mut l, 5.0, "s-a");
+    let r = l.measured(&mut crate::common::Env::new("replay-m7-rules"), WINDOW_END);
+    let m7 = crate::log::row(&r, "M7");
+    assert_eq!((m7.seen, m7.with_rules, m7.met()), (1, Some(0), Some(true)));
 }

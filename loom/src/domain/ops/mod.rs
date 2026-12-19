@@ -80,6 +80,7 @@ pub mod reviewer;
 pub mod roadmap;
 pub mod room;
 pub mod room_now;
+pub mod undeliverable;
 pub mod rule;
 pub mod run;
 pub mod session;

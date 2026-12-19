@@ -1178,7 +1178,7 @@ fn claimed_areas(r: &dyn Reader, ctx: &Ctx, touches: &[coord::Touch], cwd: &str,
             let state = if h.live { "live" } else { "gone quiet; the claim lapses at its 24 h mark" };
             out.push(format!(
                 "loom: {} is claimed by session \"{name}\" ({}, {state}). This {} lands in its area: check with it \
-                 first (`loom room say --to \"{name}\" \"...\"`), or ask the owner to release the claim.",
+                 first (`loom room ask --to \"{name}\" \"...\"`), or ask the owner to release the claim.",
                 h.claim.label(),
                 h.claim.session_id,
                 t.what
@@ -1574,7 +1574,8 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
         let text = format!(
             "loom: {handle}'s final report {gap}. Check its change against those rules, or ask it which it followed."
         );
-        ops::msg::send(tx, ctx, sid, &text).map(|_| ())
+        let loom = ops::gate::loom_ctx(tx, ctx)?;
+        ops::msg::send(tx, &loom, sid, &text).map(|_| ())
     });
     if let Err(e) = done {
         eprintln!("loom hook: report check: {}", e.message);

@@ -462,7 +462,7 @@ fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
     })
 }
 
-/// `loom msg --to X TEXT`: an fyi.
+/// An fyi to `to`: the owner's words or loom's own notice (an agent's is refused, `NO_STATUS`).
 pub fn send(tx: &mut dyn Tx, ctx: &Ctx, to: &str, text: &str) -> Result<Sent> {
     post(tx, ctx, &Post { to: Some(to.to_string()), text: text.to_string(), ..Default::default() })
 }
@@ -555,6 +555,9 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         return Err(Error::usage("a handoff names its work item (--work CER-n)"));
     }
     let from = me(&*tx, ctx)?;
+    if p.kind == Kind::Fyi && from.is_some() && !ctx.is_human() {
+        return Err(Error::refused(NO_STATUS));
+    }
     let mut team_reply: Option<String> = None;
     let mut team_work: Option<String> = None;
     let mut team_shared: Option<crate::contract::SharedId> = None;
@@ -921,9 +924,10 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         let who = handle(&*tx, m)?;
         let kind = if p.kind == Kind::Request { "a question" } else { "a message" };
         let text = format!("M-{}: {who} wrote {kind} to the owner's desk; only the owner reads it", sent.seq);
-        post(tx, ctx, &Post { to: Some(sup), text, ..Default::default() })?;
+        let loom = super::gate::loom_ctx(tx, ctx)?;
+        post(tx, &loom, &Post { to: Some(sup), text, ..Default::default() })?;
     }
-    let note = match routing_note(&*tx, from.as_ref(), to.as_ref(), p.kind)? {
+    let note = match routing_note(&*tx, from.as_ref(), to.as_ref())? {
         None if follow_team.is_some() => Some(format!(
             "queued for {}'s laptop too; it leaves when this laptop syncs with the team hub",
             follow_team.as_ref().map(|(a, _)| a.label()).unwrap_or_default()
@@ -1010,8 +1014,8 @@ fn receipts(r: &dyn Reader, orig: &Event) -> Result<Vec<Member>> {
 pub const REPEAT_WINDOW: Duration = Duration::from_secs(3600);
 
 /// The earlier message `p` repeats, as `Sent` with a note, when the caller sent the same kind and text to the same
-/// place (or in reply to the same message) within `REPEAT_WINDOW`. loom's own notices, handoffs, acks and messages
-/// with files are always sent.
+/// place (or in reply to the same message) within `REPEAT_WINDOW`, or an ask that still waits unanswered. loom's own
+/// notices, handoffs, acks and messages with files are always sent.
 fn repeated(
     r: &dyn Reader,
     ctx: &Ctx,
@@ -1027,15 +1031,20 @@ fn repeated(
     if !p.files.is_empty() || matches!(p.kind, Kind::Handoff | Kind::Ack) {
         return Ok(None);
     }
+    // An ask is the same op for as long as it waits unanswered (as long as a message waits for its reader).
+    let looks_back = if p.kind == Kind::Request { WAITS_FOR } else { REPEAT_WINDOW };
+    let recent = ctx.now.minus(REPEAT_WINDOW);
     let sent = r.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
         session_id: Some(from.session.clone()),
-        since: Some(ctx.now.minus(REPEAT_WINDOW)),
+        since: Some(ctx.now.minus(looks_back)),
         newest_first: true,
         limit: Some(200),
         ..Default::default()
     })?;
-    let Some(e) = sent.into_iter().find(|e| {
+    let unanswered = |e: &Event| super::room::replies_of(r, e).map(|replies| replies.is_empty());
+    let mut same = None;
+    for e in sent.into_iter().filter(|e| {
         sender(e).as_ref() == Some(from)
             && e.actor_id == ctx.actor.id
             && Kind::of(e.data.get("kind")) == p.kind
@@ -1047,9 +1056,13 @@ fn repeated(
             && e.data.get("work").and_then(Value::as_str) == work
             && e.data.get("covered_by").and_then(Value::as_str) == covered_by
             && e.data.get("by").and_then(Value::as_str) == p.by.map(|b| b.to_string()).as_deref()
-    }) else {
-        return Ok(None);
-    };
+    }) {
+        if e.ts >= recent || unanswered(&e)? {
+            same = Some(e);
+            break;
+        }
+    }
+    let Some(e) = same else { return Ok(None) };
     let m = outgoing(&e);
     Ok(Some(Sent {
         note: Some(format!(
@@ -1069,50 +1082,31 @@ const NO_TO: &str = "who is it for? `--to <name>` reaches one member (`loom room
                      everyone, `--to repo:NAME` the sessions working in a repo; from a subagent, no --to reaches its \
                      parent session";
 
+/// Why an agent's fyi is refused, and what to write instead: the state the room reads.
+pub const NO_STATUS: &str = "agents write no status messages: the room works out where your work is from your runs, \
+                             waits, claims and checks, and `loom room now` shows your lane. Blocked: `loom work block \
+                             CER-n \"why\"`. A question, or a heads-up someone must act on: `loom room ask --to <name> \
+                             [--by 2h] \"...\"`. Giving the work away: `loom room handoff --to <name> --work CER-n`";
+
 const OWNER_REQUEST: &str = "the owner reads this in the board's inbox; a decision you need answered goes through \
                              `loom decide ask`";
 
-/// A subagent that isn't running gets the message when it resumes. A subagent's progress note (an fyi) that goes to
-/// a session other than its parent is told so, since its updates are its parent's; questions, replies and
-/// handoffs go wherever they are addressed with no note.
-fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Kind) -> Result<Option<String>> {
-    if let Some(To::Agent(m)) = to
-        && let Some(agent) = m.agent.as_deref().filter(|a| !live_agent(r, a))
-    {
-        let who = handle(r, m)?;
-        return Ok(Some(if from == Some(&Member::main(&m.session)) {
-            format!(
-                "{who} isn't running (finished or idle): it reads this after its first tool call once resumed. You \
-                 started it, so resume it with SendMessage to agent {agent} (loom can't wake a subagent)."
-            )
-        } else {
-            format!(
-                "{who} isn't running (finished or idle): it reads this when its session resumes it, and its session \
-                 sees it meanwhile. Agent id {agent}, for SendMessage."
-            )
-        }));
-    }
-    let (Some(Member { session, agent: Some(_) }), Some(to)) = (from, to) else { return Ok(None) };
-    if kind != Kind::Fyi {
-        return Ok(None);
-    }
-    let parent = r.session(session)?;
-    let to_parent = match to {
-        To::Session(x) => {
-            x == session || parent.as_ref().and_then(|p| p.name.as_deref()).is_some_and(|n| n.eq_ignore_ascii_case(x))
-        }
-        To::Agent(_) | To::Owner(_) => true,
-        To::All | To::Repo(_) | To::Mailbox(_) => false,
-        To::Members(..) | To::Team(_) => true,
-    };
-    if to_parent {
-        return Ok(None);
-    }
-    let parent = parent.map(|p| session_label(&p)).unwrap_or_else(|| short(session, 8));
-    Ok(Some(format!(
-        "this update went past your parent session \"{parent}\", which reads your progress (no --to reaches it); \
-         a question to anyone is `loom room ask --to <name>`"
-    )))
+/// A subagent that isn't running gets the message when it resumes.
+fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>) -> Result<Option<String>> {
+    let Some(To::Agent(m)) = to else { return Ok(None) };
+    let Some(agent) = m.agent.as_deref().filter(|a| !live_agent(r, a)) else { return Ok(None) };
+    let who = handle(r, m)?;
+    Ok(Some(if from == Some(&Member::main(&m.session)) {
+        format!(
+            "{who} isn't running (finished or idle): it reads this after its first tool call once resumed. You \
+             started it, so resume it with SendMessage to agent {agent} (loom can't wake a subagent)."
+        )
+    } else {
+        format!(
+            "{who} isn't running (finished or idle): it reads this when its session resumes it, and its session \
+             sees it meanwhile. Agent id {agent}, for SendMessage."
+        )
+    }))
 }
 
 const CARRIED: [&str; 15] = [
@@ -1134,6 +1128,9 @@ const CARRIED: [&str; 15] = [
 ];
 
 fn deliver(tx: &mut dyn Tx, ctx: &Ctx, sent: &Event, to: &Member) -> Result<()> {
+    if sent.actor_id.starts_with("service:") && unread_same(&*tx, sent, to)? {
+        return Ok(());
+    }
     let mut data = json!({
         "msg": format!("M-{}", sent.seq),
         "from_actor": sent.actor_id,
@@ -1160,6 +1157,16 @@ fn deliver(tx: &mut dyn Tx, ctx: &Ctx, sent: &Event, to: &Member) -> Result<()> 
     let ev = super::NewEvent { actor_id: sent.actor_id.clone(), ..ev };
     emit(tx, ctx, ev)?;
     Ok(())
+}
+
+/// Whether `to` has not yet read a copy of loom's notice with the same words as `sent`: the receiver drops the repeat,
+/// since it says nothing the unread one doesn't.
+fn unread_same(r: &dyn Reader, sent: &Event, to: &Member) -> Result<bool> {
+    let text = sent.data.get("text");
+    let q = EventQuery { kinds: vec![ty::MSG_RECEIVED.to_string()], inbox_for: Some(to.session.clone()), ..Default::default() };
+    Ok(r.events(&q)?.iter().any(|e| {
+        e.actor_id == sent.actor_id && e.data.get("text") == text && str_of(e, "to_agent") == to.agent
+    }))
 }
 
 /// Delivers what was addressed to `session` while it wasn't there: to its id or name (for `WAITS_FOR`), to its

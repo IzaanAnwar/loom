@@ -366,7 +366,7 @@ pub fn reword(tx: &mut dyn Tx, ctx: &Ctx, id: &str, w: &Reword) -> Result<Decisi
     if !may_reword(&*tx, ctx, &d)? {
         return Err(Error::refused(format!(
             "{id} isn't this session's question: its asker, a session waiting on it, the orchestrator or the \
-             supervisor rewords it. Tell them what to improve: `loom room say --to <who> \"...\"`"
+             supervisor rewords it. Ask them to improve it: `loom room ask --to <who> \"...\"`"
         )));
     }
     if d.state != DecisionState::Open {

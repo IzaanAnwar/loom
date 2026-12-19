@@ -37,7 +37,7 @@ pub enum RoomCmd {
         #[arg(long)]
         before: Option<i64>,
     },
-    /// Tell a member something (fyi).
+    /// Tell a member something (fyi): the owner's words. An agent's status is refused; `loom room now` shows its lane.
     Say {
         /// A session name, id or 6+ character id prefix; session/subagent; parent; repo:NAME; all. A subagent
         /// without it reaches its parent session.
@@ -137,7 +137,8 @@ pub enum RoomCmd {
         ledger: Option<String>,
         text: String,
     },
-    /// Acknowledge M-n; for a handoff this accepts it and moves its claims to this session.
+    /// Accept a handoff (M-n) with a readback: what you take on and do next, in your own words (6 words or more).
+    /// Its claims move to this session. Nothing else is acked: a receipt already says a message was seen.
     Ack { id: String, text: Option<String> },
     /// Block until M-n gets a reply.
     Wait {
@@ -978,7 +979,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                     ..Default::default()
                 },
             )?;
-            let line = format!("{}; its claims move when the receiver runs `loom room ack {}`", sent_line(&s), s.id);
+            let line = format!("{}; its claims move when the receiver accepts it with a readback (`loom room ack {} \"I take ...\"`)", sent_line(&s), s.id);
             Out::new(&s, line)
         }
         RoomCmd::Ack { id, text } => {

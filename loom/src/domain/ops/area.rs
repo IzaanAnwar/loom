@@ -91,7 +91,7 @@ pub fn claim(tx: &mut dyn Tx, ctx: &Ctx, spec: &str, glob: Option<&str>, session
         {
             let name = o.session_name.as_deref().map(|n| format!(" (\"{n}\")")).unwrap_or_default();
             return Err(Error::refused(format!(
-                "{} is session {}{name}'s claim; message it with `loom room say --to \"{}\"`, or the owner releases it",
+                "{} is session {}{name}'s claim; ask it with `loom room ask --to \"{}\"`, or the owner releases it",
                 o.claim.label(),
                 o.claim.session_id,
                 o.session_name.as_deref().unwrap_or(&o.claim.session_id)

@@ -472,6 +472,9 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Swept> {
         let data = serde_json::json!({"cause": u.cause, "since": u.since.to_string(), "owner_notice": owner_notice,
                                       "fixed_by": u.fixed_by});
         emit(tx, &loom, loom.event(ty::SESSION_UNREACHABLE).subject(u.session_id.clone()).data(data).dedupe(key))?;
+        if u.fixed_by == FixedBy::Owner {
+            super::undeliverable::went_away(tx, &loom, &u.session_id, super::undeliverable::Gone::Unreachable)?;
+        }
         reported.push(u.session_id);
     }
     Ok(Swept { chased, reported })

@@ -40,8 +40,8 @@ const SYNONYMS: &[(&str, &str, &str)] = &[
     ("decide", "get", "did you mean `loom decide show D-n`?"),
     ("decide", "view", "did you mean `loom decide show D-n`?"),
     ("decide", "ls", "did you mean `loom decide list`?"),
-    ("room", "send", "did you mean `loom room say \"...\"`?"),
-    ("", "msg", "`loom msg` is gone: `loom room say --to <name> \"...\"` (or `room ask` for a question)"),
+    ("room", "send", "did you mean `loom room ask \"...\"`?"),
+    ("", "msg", "`loom msg` is gone: `loom room ask --to <name> \"...\"`"),
     ("review", "profile", "did you mean `loom review show <repo>`?"),
     ("qa", "lock", "did you mean `loom qa borrow <pr> --for 45m`?"),
 ];
@@ -166,7 +166,7 @@ pub fn usage_hint(args: &[String], kind: clap::error::ErrorKind) -> Option<&'sta
     } else if has("work", "link") {
         Some("loom work link CER-n https://github.com/<owner>/<repo>/pull/<n>")
     } else if has("room", "say") || has("room", "ask") {
-        Some("loom room say --to <name>|all|repo:NAME \"...\" (a subagent may leave out --to: it reaches its parent)")
+        Some("loom room ask --to <name>|all|repo:NAME \"...\" (a subagent may leave out --to: it reaches its parent)")
     } else if has("claim", "topic") {
         Some("loom claim topic \"CER-88 audit\" [--work CER-88]")
     } else if has("reserve", "migration") {

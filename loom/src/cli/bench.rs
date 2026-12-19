@@ -864,8 +864,9 @@ impl SeedState {
                     return Ok(());
                 }
                 let ctx = ctx_of(tx, &sid_caller(&from))?;
-                let text = format!("{}: done on my side, over to you for {}", phrase(rng), phrase(rng));
-                if ops::msg::send(tx, &ctx, &to, &text).is_ok() {
+                let text = format!("{}: can you take over {}?", phrase(rng), phrase(rng));
+                let ask = ops::msg::Post { kind: ops::msg::Kind::Request, to: Some(to.clone()), text, ..Default::default() };
+                if ops::msg::post(tx, &ctx, &ask).is_ok() {
                     done.messages += 1;
                     // The recipient's next hook takes its mail, as in real use; a few stay waiting.
                     if rng.chance(95) {

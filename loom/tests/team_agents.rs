@@ -21,6 +21,10 @@ use loom::link::{self, HttpTransport, Linked};
 use loom::store::hub::{HubStore, SqliteHub};
 use loom::store::{Db, Store, Tx};
 
+/// A handoff's readback: what the receiver takes on, in its own words.
+const READBACK: &str = "I take the item, its branches and PRs, and carry it to done";
+
+
 const TEST_CONFIG: &str = include_str!("../fixtures/test-loom.toml");
 
 struct At(Ts);
@@ -285,7 +289,7 @@ fn handoff_setup(a: &mut Laptop, b: &mut Laptop) -> String {
 fn uc7_a_handoff_carries_its_context_into_the_receivers_brief() {
     let (_h, mut a, mut b) = team("uc7");
     let id = handoff_setup(&mut a, &mut b);
-    a.as_("a1", |tx, ctx| room::ack(tx, ctx, &id, None).map(|_| ())).unwrap();
+    a.as_("a1", |tx, ctx| room::ack(tx, ctx, &id, Some(READBACK)).map(|_| ())).unwrap();
     let cfg = a.app.cfg.clone();
     let brief = a.app.db.read(|r| ops::brief::packet(r, &cfg, "TEAM-1", now())).unwrap();
     let note = brief.handoff.expect("the brief shows the carried context");
@@ -305,7 +309,7 @@ fn uc7_with_the_switch_off_only_the_item_and_claims_move() {
     let (_h, mut a, mut b) = team("uc7off");
     b.off("team.handoff_context");
     let id = handoff_setup(&mut a, &mut b);
-    a.as_("a1", |tx, ctx| room::ack(tx, ctx, &id, None).map(|_| ())).unwrap();
+    a.as_("a1", |tx, ctx| room::ack(tx, ctx, &id, Some(READBACK)).map(|_| ())).unwrap();
     let note = a.app.db.read(|r| ops::handoff::get(r, "TEAM-1")).unwrap().map(|h| h.body_md).unwrap_or_default();
     assert!(!note.contains("XLSX next") && !note.contains("acme-app-wt"), "{note}");
 }

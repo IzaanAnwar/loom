@@ -528,9 +528,9 @@ fn handoff_targets(r: &dyn Reader, orig: &Event, work: &str) -> Result<Vec<(Clai
     Ok(out)
 }
 
-/// Acknowledges `M-n` for the caller, who must be one it reached. An ack of a handoff accepts it: every claim on
+/// Accepts the handoff `M-n` for the caller, who must be one it reached, with a readback (`readback`): every claim on
 /// its item, PRs and branches moves to the caller's session in the same transaction, once (a second accept is
-/// refused).
+/// refused). Nothing else is acked: a receipt already says a message was seen.
 pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, id: &str, text: Option<&str>) -> Result<Acked> {
     let orig = msg::original(&*tx, id)?;
     let id = format!("M-{}", orig.seq);
@@ -545,51 +545,60 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, id: &str, text: Option<&str>) -> Result<A
              something to add (`loom room reply --to {id} \"...\"`); ack is for accepting a handoff"
         )));
     }
-    let mut transfer = None;
-    let mut transfer_work: Option<String> = None;
-    let mut detail = None;
-    let mut default_text = "ack".to_string();
-    if kind == Kind::Handoff {
-        let accepted = replies(&*tx, &orig)?.into_iter().find(|m| m.kind == Kind::Ack && accepted(m));
-        if let Some(a) = accepted {
-            return Err(Error::refused(format!(
-                "{id} was already accepted by {} ({})",
-                a.from_name.unwrap_or(a.from_actor),
-                a.id
-            )));
-        }
-        let work = match orig.data.get("work").and_then(Value::as_str) {
-            Some(w) => w.to_string(),
-            None => took_over(tx, ctx, &orig)?,
-        };
-        let work = work.as_str();
-        let targets = handoff_targets(&*tx, &orig, work)?;
-        let t = claim::transfer(tx, ctx, orig.session_id.as_deref(), &me.session, &targets, &id)?;
-        if let Some(sender) = orig.session_id.as_deref() {
-            super::queue::drop_for_handoff(tx, ctx, sender, work)?;
-        }
-        super::team_handoff::on_accept(tx, ctx, &orig, work)?;
-        default_text = format!("accepted {work}: {} claim(s) moved to me", t.moved.len());
-        transfer_work = Some(work.to_string());
-        if !t.kept.is_empty() {
-            default_text.push_str(&format!("; {} held by another live session", t.kept.len()));
-        }
-        detail = Some(json!({
-            "accepted": true,
-            "moved": t.moved.iter().map(|c| format!("{} {}", c.kind.as_str(), c.target)).collect::<Vec<_>>(),
-            "kept": t.kept.iter().map(|o| format!("{} {} ({})", o.claim.kind.as_str(), o.claim.target, o.claim.session_id)).collect::<Vec<_>>(),
-        }));
-        transfer = Some(t);
+    let readback = readback(text, &orig, &id)?;
+    if let Some(a) = replies(&*tx, &orig)?.into_iter().find(|m| m.kind == Kind::Ack && accepted(m)) {
+        return Err(Error::refused(format!(
+            "{id} was already accepted by {} ({})",
+            a.from_name.unwrap_or(a.from_actor),
+            a.id
+        )));
     }
-    let text = text.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or(default_text);
-    let work = transfer_work.or_else(|| orig.data.get("work").and_then(Value::as_str).map(str::to_string));
-    let sent = msg::post(
-        tx,
-        ctx,
-        &Post { kind: Kind::Ack, text, reply_to: Some(id.clone()), work, detail, ..Default::default() },
-    )?;
+    let work = match orig.data.get("work").and_then(Value::as_str) {
+        Some(w) => w.to_string(),
+        None => took_over(tx, ctx, &orig)?,
+    };
+    let targets = handoff_targets(&*tx, &orig, &work)?;
+    let t = claim::transfer(tx, ctx, orig.session_id.as_deref(), &me.session, &targets, &id)?;
+    if let Some(sender) = orig.session_id.as_deref() {
+        super::queue::drop_for_handoff(tx, ctx, sender, &work)?;
+    }
+    super::team_handoff::on_accept(tx, ctx, &orig, &work)?;
+    let detail = json!({
+        "accepted": true,
+        "readback": true,
+        "moved": t.moved.iter().map(|c| format!("{} {}", c.kind.as_str(), c.target)).collect::<Vec<_>>(),
+        "kept": t.kept.iter().map(|o| format!("{} {} ({})", o.claim.kind.as_str(), o.claim.target, o.claim.session_id)).collect::<Vec<_>>(),
+    });
+    let p = Post {
+        kind: Kind::Ack,
+        text: readback,
+        reply_to: Some(id.clone()),
+        work: Some(work),
+        detail: Some(detail),
+        ..Default::default()
+    };
+    let sent = msg::post(tx, ctx, &p)?;
     msg::mark_seen(tx, ctx, &me, &[id])?;
-    Ok(Acked { sent, transfer })
+    Ok(Acked { sent, transfer: Some(t) })
+}
+
+/// The fewest words that say what was taken on; "ok, got it" says nothing.
+pub const READBACK_WORDS: usize = 6;
+
+/// A handoff is accepted with a readback: what the receiver takes on, in its own words, so a mismatch shows beside the
+/// handoff before the work goes on. Not the handoff's own text copied back.
+fn readback(text: Option<&str>, handoff: &Event, id: &str) -> Result<String> {
+    let words = |t: &str| t.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
+    let text = text.map(str::trim).unwrap_or_default();
+    let given = words(text);
+    let theirs = words(handoff.data.get("text").and_then(Value::as_str).unwrap_or_default());
+    if given.len() < READBACK_WORDS || given == theirs {
+        return Err(Error::usage(format!(
+            "accepting {id} needs a readback: what you take on and what you do next, in your own words (at least \
+             {READBACK_WORDS} words, not the handoff's text): `loom room ack {id} \"I take ...\"`"
+        )));
+    }
+    Ok(text.to_string())
 }
 
 /// A teammate's hand-over of an item this board doesn't have: accepting it makes the item here.

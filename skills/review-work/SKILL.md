@@ -98,4 +98,4 @@ Small CI, workflow, config or copy changes get a self-check plus green CI. Money
 
 ## Reporting to the parent session
 
-Builder subagents post milestones to their orchestrator with `loom room say --to parent` (PR head, CI result, blocker). They ask questions with `loom room ask --to parent --wait --timeout 30m` and return their final report to that session.
+Builder subagents post no milestones: the orchestrator reads their PR head, CI and blockers in `loom room now`, and a builder that is stuck says so with `loom work block`. They ask questions with `loom room ask --to parent --wait --timeout 30m` and return their final report to that session.

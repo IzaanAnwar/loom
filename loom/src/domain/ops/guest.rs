@@ -311,17 +311,16 @@ pub struct GuestPost {
     pub work: Option<String>,
 }
 
-/// Says, asks or replies as the guest, through the room's one posting path (its credential and size checks too).
+/// Asks or replies as the guest (an agent writes no status, `msg::NO_STATUS`), through the room's one posting path (its credential and size checks too).
 pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: GuestPost) -> Result<Sent> {
     let blank = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let (to, reply_to, work) = (blank(&p.to), blank(&p.reply_to), blank(&p.work));
     let kind = match (reply_to.is_some(), p.kind.as_deref().map(str::trim)) {
-        (_, Some(k)) if !["", "fyi", "request", "reply"].contains(&k) => {
-            return Err(Error::usage(format!("unknown message kind {k:?}: fyi or request")));
+        (_, Some(k)) if !["", "request", "reply"].contains(&k) => {
+            return Err(Error::usage(format!("unknown message kind {k:?}: request (an ask) or reply; {}", msg::NO_STATUS)));
         }
         (true, _) => Kind::Reply,
-        (false, Some("request")) => Kind::Request,
-        (false, _) => Kind::Fyi,
+        (false, _) => Kind::Request,
     };
     if to.is_none() && reply_to.is_none() {
         return Err(Error::usage(

@@ -347,7 +347,7 @@ fn an_accepted_handoff_moves_every_claim_once() {
 
     let err = env.try_as(&session("s3"), Source::Cli, |tx, ctx| room::ack(tx, ctx, &id, None)).unwrap_err();
     assert_eq!(err.exit, 3, "only a recipient accepts");
-    let acked = env.as_(&session("s2"), |tx, ctx| room::ack(tx, ctx, &id, None));
+    let acked = env.as_(&session("s2"), |tx, ctx| room::ack(tx, ctx, &id, Some("I take the handed over item and its branch and PR")));
     let t = acked.transfer.unwrap();
     assert_eq!(t.moved.len(), 3, "{t:?}");
     assert_eq!(t.kept.len(), 1, "a third live session's claim stays");

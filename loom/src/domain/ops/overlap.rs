@@ -422,7 +422,7 @@ fn named(files: &[String]) -> String {
 pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
     let who = other.holder.as_deref().map(|h| format!("{h}'s ")).unwrap_or_default();
     let ask = match (&other.session_id, &other.holder) {
-        (Some(_), Some(h)) => format!("`loom room say --to {h} \"...\"`"),
+        (Some(_), Some(h)) => format!("`loom room ask --to {h} \"...\"`"),
         _ => "the PR".to_string(),
     };
     let what = match o.conflict {
@@ -611,7 +611,7 @@ mod tests {
             t.contains("your branch cer-168-tabs and Hikari's cer-159-tabs conflict in a.tsx, b.ts, c.ts (+1 more)"),
             "{t}"
         );
-        assert!(t.contains("loom room say --to Hikari"), "{t}");
+        assert!(t.contains("loom room ask --to Hikari"), "{t}");
         assert_eq!(key(&o), key(&Overlap { a: b, b: a, ..o.clone() }), "one key per pair whatever the order");
     }
 }

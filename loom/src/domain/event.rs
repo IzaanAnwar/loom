@@ -185,6 +185,9 @@ pub mod ty {
     pub const SESSION_WOKE: &str = "session.woke";
     /// The owner set a session to work as a teammate's login (data: login; empty clears it; CER-481 review B3).
     pub const SESSION_WORKS_AS: &str = "session.works_as";
+    /// A copy whose session went away before reading it (subject: its M-n; data: session, to_agent, reason `ended`
+    /// or `unreachable`, held_for: the name whose next session gets it). Its sender is told.
+    pub const MSG_UNDELIVERABLE: &str = "msg.undeliverable";
     /// An unanswered request escalated (subject: its M-n; data: to whom).
     pub const MSG_ESCALATED: &str = "msg.escalated";
     /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its

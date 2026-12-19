@@ -30,8 +30,9 @@ pub const M7: Measure = Measure {
     basis: Basis::Recorded,
     definition: "Inbox copies of a message (one per recipient session) not delivered by the window's end whose \
                  session is gone then (it ended, or loom marked it unreachable and it did nothing since), and about \
-                 which nobody was told: the message was not escalated, and the owner got no notice when its session \
-                 last went away. The notice is the one the unreachable record names (owner_told). Older records name \
+                 which nobody was told: the message was not escalated, no record states why it ended \
+                 (msg.undeliverable, whose sender is told), and the owner got no notice when its session last went \
+                 away. The notice is the one the unreachable record names (owner_told). Older records name \
                  none; a notice posted in the same instant may be theirs or another session's, so those copies \
                  (owner_told_by_time) make the count a range: at least the copies nobody was told about by record, \
                  at most those and the time-linked ones. A copy waiting on a session that is there at the window's \
@@ -56,10 +57,12 @@ pub const M8_RESEND: Measure = Measure {
     goal: Goal::Zero,
     basis: Basis::Estimate,
     definition: "A copy delivered within the window whose words equal those of another message id the same sender \
-                 (session and subagent, or loom's service) sent the same recipient (session and subagent) before, \
-                 however long before: on loom's log of 4 Nov to 17 Dec 2026 no gap sets resends apart. Another \
-                 copy of the same message id is M8's, not a resend. Words are compared by key; the log has no op id \
-                 that marks a resend.",
+                 (session and subagent, or loom's service) sent the same recipient (session and subagent) in the \
+                 same thread (the message it answers, else its item) before, however long before: on loom's log of \
+                 4 Nov to 17 Dec 2026 no gap sets resends apart. The same words about another item or in answer to \
+                 another message are another op (one handoff per item, one reply per question). Another copy of the \
+                 same message id is M8's, not a resend. Words are compared by key; the log has no op id that marks \
+                 a resend.",
 };
 
 /// Whether the owner was told when a session went away.
@@ -90,9 +93,16 @@ pub struct Messages {
     /// Every copy so far: message id, session, subagent.
     seen_copies: HashSet<(String, String, String)>,
     duplicates: u64,
-    /// The last message id each sender sent each recipient each words in.
-    last_words: HashMap<(String, String, String), String>,
+    /// The last copy each sender sent each recipient each words in each thread: its message id and when it was read.
+    last_words: HashMap<(String, String, String, String), (String, Option<Ts>)>,
     resends: u64,
+    /// Resends the rules of step 1.5 let through (`Rules`).
+    resends_left: u64,
+    /// Each message's kind and who sent it (`agent`, `service` or `people`), and the messages answered so far.
+    kinds: HashMap<String, (String, &'static str)>,
+    answered: HashSet<String>,
+    /// Copies whose end a record states (`msg.undeliverable`): message id and session.
+    stated: HashSet<(String, String)>,
 }
 
 impl Messages {
@@ -108,6 +118,10 @@ impl Messages {
             duplicates: 0,
             last_words: HashMap::new(),
             resends: 0,
+            resends_left: 0,
+            kinds: HashMap::new(),
+            answered: HashSet::new(),
+            stated: HashSet::new(),
         }
     }
 
@@ -118,6 +132,11 @@ impl Messages {
             ty::MSG_RECEIVED => self.received(e, counts),
             ty::MSG_ESCALATED => {
                 self.escalated.extend(e.subject.clone());
+            }
+            ty::MSG_UNDELIVERABLE => {
+                if let (Some(m), Some(s)) = (&e.subject, e.data.get("session").and_then(Value::as_str)) {
+                    self.stated.insert((m.clone(), s.to_string()));
+                }
             }
             ty::SESSION_ENDED => self.went(e.session_id.as_deref(), Told::No),
             ty::SESSION_UNREACHABLE if e.data.get("fixed_by").and_then(Value::as_str) == Some("loom") => {
@@ -148,6 +167,19 @@ impl Messages {
         if service && flag("to_owner") {
             self.last_owner_notice = Some(e.ts);
         }
+        let text = |k: &str| e.data.get(k).and_then(Value::as_str).map(str::to_string);
+        if let Some(r) = text("reply_to") {
+            self.answered.insert(r);
+        }
+        if let Some(m) = text("msg") {
+            let kind = text("kind").unwrap_or_else(|| "fyi".into());
+            let who = match (service, e.actor_id.starts_with("agent:")) {
+                (true, _) => "service",
+                (false, true) => "agent",
+                (false, false) => "people",
+            };
+            self.kinds.insert(m, (kind, who));
+        }
         if !counts || e.data.get("kind").and_then(Value::as_str) != Some("fyi") {
             return;
         }
@@ -173,14 +205,31 @@ impl Messages {
             "" => s("from_actor"),
             from => format!("{from}/{}", s("from_agent")),
         };
-        let words = (sender, format!("{session}/{}", s("to_agent")), s("text_key"));
-        let earlier = self.last_words.insert(words, msg.clone());
-        if counts && delivered && earlier.is_some_and(|prev| prev != msg) {
+        let thread = match s("reply_to").as_str() {
+            "" => s("work"),
+            answers => answers.to_string(),
+        };
+        let words = (sender, format!("{session}/{}", s("to_agent")), s("text_key"), thread);
+        let earlier = self.last_words.insert(words, (msg.clone(), e.delivered_at));
+        if let Some((prev, read)) = earlier.filter(|(prev, _)| counts && delivered && *prev != msg) {
             self.resends += 1;
+            self.resends_left += u64::from(!self.rules_drop(&msg, &prev, read, e.ts));
         }
         if counts && !delivered {
             let told = self.gone.get(session).copied().unwrap_or(Told::No);
             self.copies.push(Copy { msg, session: session.clone(), told });
+        }
+    }
+
+    /// Whether step 1.5's rules drop the resend `msg` of `prev`, sent at `at`: an agent's fyi is refused, an ask
+    /// repeated while unanswered is the same op, and a loom notice its reader has not read yet is not posted again.
+    fn rules_drop(&self, msg: &str, prev: &str, read: Option<Ts>, at: Ts) -> bool {
+        let Some((kind, who)) = self.kinds.get(msg) else { return false };
+        match (kind.as_str(), *who) {
+            ("fyi", "agent") => true,
+            ("fyi", "service") => read.is_none_or(|r| r > at),
+            ("request", _) => !self.answered.contains(prev),
+            _ => false,
         }
     }
 
@@ -196,29 +245,43 @@ impl Messages {
     pub fn rows(self) -> Vec<Row> {
         let fyi = |k: &str| self.fyi.get(k).copied().unwrap_or(0);
         let (mut lost, mut escalated, mut told, mut told_by_time, mut waiting) = (0, 0, 0, 0, 0);
+        let mut stated = 0;
         for c in &self.copies {
+            let ended = self.stated.contains(&(c.msg.clone(), c.session.clone()));
             match (self.escalated.contains(&c.msg), self.gone.contains_key(&c.session), c.told) {
                 (_, false, _) => waiting += 1,
                 (true, true, _) => escalated += 1,
+                (false, true, _) if ended => stated += 1,
                 (false, true, Told::Recorded) => told += 1,
                 (false, true, Told::ByTime) => told_by_time += 1,
                 (false, true, Told::No) => lost += 1,
             }
         }
+        // Step 1.5's rules: msg::post refuses every agent's fyi; every copy of a session that went away (ended, or
+        // unreachable for the owner, the goings M7 counts) ends with a stated reason; a member's copy of one
+        // message id is kept once.
+        let rules = |row: Row, left: u64| Row { with_rules: Some(left), ..row };
         vec![
-            Row::of(M2, fyi("agents") + fyi("subagents"))
-                .part("agents", fyi("agents"))
-                .part("subagents", fyi("subagents"))
-                .part("loom_notices_not_counted", fyi("loom_notices"))
-                .part("people_not_counted", fyi("people")),
-            Row::of(M7, lost + told_by_time)
-                .at_least_when(told_by_time > 0, lost)
-                .part("owner_told", told)
-                .part("owner_told_by_time", told_by_time)
-                .part("escalated", escalated)
-                .part("still_waiting", waiting),
-            Row::of(M8, self.duplicates),
-            Row::of(M8_RESEND, self.resends),
+            rules(
+                Row::of(M2, fyi("agents") + fyi("subagents"))
+                    .part("agents", fyi("agents"))
+                    .part("subagents", fyi("subagents"))
+                    .part("loom_notices_not_counted", fyi("loom_notices"))
+                    .part("people_not_counted", fyi("people")),
+                0,
+            ),
+            rules(
+                Row::of(M7, lost + told_by_time)
+                    .at_least_when(told_by_time > 0, lost)
+                    .part("owner_told", told)
+                    .part("owner_told_by_time", told_by_time)
+                    .part("stated_end", stated)
+                    .part("escalated", escalated)
+                    .part("still_waiting", waiting),
+                0,
+            ),
+            rules(Row::of(M8, self.duplicates), 0),
+            rules(Row::of(M8_RESEND, self.resends), self.resends_left),
         ]
     }
 }
