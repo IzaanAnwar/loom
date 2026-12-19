@@ -34,23 +34,33 @@ pub const M9: Measure = Measure {
 pub struct Overlaps {
     both_held: u64,
     one_held: u64,
+    /// The claims rule was in force in the window (a `claim.take` or `claim.refused`): the warnings found anyway
+    /// are what it left. Edits are judged on file contents the log never kept, so nothing older replays it.
+    claims: bool,
 }
 
 impl Overlaps {
     pub fn see(&mut self, e: &Event, counts: bool) {
-        if e.kind != ty::OVERLAP_FOUND || !counts {
+        if !counts {
             return;
         }
-        match e.data.get("held").and_then(Value::as_u64) {
-            Some(2) => self.both_held += 1,
-            _ => self.one_held += 1,
+        match e.kind.as_str() {
+            ty::CLAIM_TAKE | ty::CLAIM_REFUSED => self.claims = true,
+            ty::OVERLAP_FOUND => match e.data.get("held").and_then(Value::as_u64) {
+                Some(2) => self.both_held += 1,
+                _ => self.one_held += 1,
+            },
+            _ => {}
         }
     }
 
     pub fn row(&self) -> Row {
-        Row::of(M9, self.both_held + self.one_held)
+        let seen = self.both_held + self.one_held;
+        let mut row = Row::of(M9, seen)
             .part("both_branches_held_by_sessions", self.both_held)
-            .part("one_branch_held_by_a_session", self.one_held)
+            .part("one_branch_held_by_a_session", self.one_held);
+        row.with_rules = self.claims.then_some(seen);
+        row
     }
 }
 

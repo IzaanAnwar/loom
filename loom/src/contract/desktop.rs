@@ -64,6 +64,7 @@ operations! {
     PresenceSet => "presence.set",
     // Room.
     RoomWho => "room.who",
+    RoomNow => "room.now",
     RoomChannels => "room.channels",
     RoomStream => "room.stream",
     RoomRead => "room.read",

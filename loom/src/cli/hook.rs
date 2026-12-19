@@ -1,6 +1,7 @@
 //! Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
 //! and only PreToolUse's deny on a positive match stops anything.
 
+mod claims;
 mod commit_watch;
 mod compact;
 mod coord;
@@ -752,6 +753,13 @@ fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     if !EDIT_TOOLS.contains(&tool) {
         return Ok(silent());
     }
+    if input.session_id.is_some() {
+        match claims::on_edit(app, tool, &input.tool_input, &cwd) {
+            Ok(Some(refusal)) => return Ok(refuse_tool(refusal)),
+            Ok(None) => {}
+            Err(e) => eprintln!("loom hook: file claim: {}", e.message),
+        }
+    }
     let advice = rules::on_edit(app, input).unwrap_or_else(log_rules).unwrap_or_default();
     Ok(added_context(input, "PreToolUse", advice))
 }
@@ -964,6 +972,11 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(reason) = app.read(|r, ctx| merge_refusal(r, ctx, &url, sid))? {
             return Ok(guard_block(app, input, reason));
         }
+    }
+    match claims::on_commit(app, command, &cwd) {
+        Ok(Some(refusal)) => return Ok(refuse_tool(refusal)),
+        Ok(None) => {}
+        Err(e) => eprintln!("loom hook: file claim: {}", e.message),
     }
     if let Some(id) = input.tool_use_id.as_deref() {
         let call = ops::call::Call {

@@ -195,6 +195,12 @@ pub mod ty {
     pub const SESSION_UNREACHABLE: &str = "session.unreachable";
     pub const CLAIM_SET: &str = "claim.set";
     pub const CLAIM_RELEASED: &str = "claim.released";
+    /// An edit or commit went through and claimed its file (subject `file:<repo>:<path>`; data `{repo, branch, path,
+    /// by, dir}`), once per session, branch and file: the next session's edit of the file is judged against `dir`.
+    pub const CLAIM_TAKE: &str = "claim.take";
+    /// An edit or commit refused before it was made: git could not merge it with a live rival's change to the file
+    /// (subject `file:<repo>:<path>`; data `{repo, branch, path, by, theirs}`). Counted for M9.
+    pub const CLAIM_REFUSED: &str = "claim.refused";
     pub const HOLD_SET: &str = "hold.set";
     pub const HOLD_RELEASED: &str = "hold.released";
     pub const OVERLAP_FOUND: &str = "overlap.found";

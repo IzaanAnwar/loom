@@ -36,6 +36,8 @@ pub const KINDS: &[&str] = &[
     ty::DECISION_JOINED,
     ty::DECISION_WAITING,
     ty::OVERLAP_FOUND,
+    ty::CLAIM_TAKE,
+    ty::CLAIM_REFUSED,
 ];
 
 /// `e` cut down to what the measures read.

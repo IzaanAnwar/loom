@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::claim::{self, CLAIM_TTL};
 use super::{Ctx, emit};
@@ -21,7 +21,7 @@ use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::gh::glob::glob_match;
-use crate::store::{PrQuery, Reader, Tx};
+use crate::store::{EventQuery, PrQuery, Reader, Tx};
 
 const LOCAL: &str = "files.";
 const ACTOR: &str = "service:loom";
@@ -181,9 +181,19 @@ fn holder(r: &dyn Reader, session: Option<&str>, pr: Option<&Pr>) -> Result<Opti
 
 /// Every open branch with files: open and draft PRs, and worktree diffs whose session was alive in the last 12 h.
 pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
+    sides_where(r, ctx, None)
+}
+
+/// The open branches of one repo (its short name), as `sides` reads them; the other repos' cost no git call.
+pub fn sides_in(r: &dyn Reader, ctx: &Ctx, repo: &str) -> Result<Vec<Side>> {
+    Ok(sides_where(r, ctx, Some(short_repo(repo)))?.into_values().flatten().collect())
+}
+
+fn sides_where(r: &dyn Reader, ctx: &Ctx, only: Option<&str>) -> Result<BTreeMap<String, Vec<Side>>> {
+    let wanted = |repo: &str| only.is_none_or(|o| short_repo(repo) == o);
     let mut by_repo: BTreeMap<String, BTreeMap<String, Side>> = BTreeMap::new();
     let prs = r.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })?;
-    for pr in &prs {
+    for pr in prs.iter().filter(|p| wanted(&p.repo)) {
         let Some(branch) = pr.branch.clone().filter(|b| !claim::SHARED_BRANCHES.contains(&b.as_str())) else {
             continue;
         };
@@ -211,7 +221,7 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
     }
     for (_, v) in r.meta_prefix(LOCAL)? {
         let Ok(l) = serde_json::from_str::<LocalBranch>(&v) else { continue };
-        if ctx.now.secs_since(l.at) >= CLAIM_TTL.as_secs() as i64 {
+        if !wanted(&l.repo) || ctx.now.secs_since(l.at) >= CLAIM_TTL.as_secs() as i64 {
             continue;
         }
         if let Some(s) = &l.session_id
@@ -436,7 +446,7 @@ pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
 
 /// One notice per pair of branches: a file more in common later is on the board, not a new message.
 /// The dedupe key of an acknowledgement of the overlap between two branches, in either order.
-fn ack_key(repo: &str, a: &str, b: &str) -> String {
+pub(super) fn ack_key(repo: &str, a: &str, b: &str) -> String {
     let (x, y) = if a <= b { (a, b) } else { (b, a) };
     format!("overlap-ack:{repo}:{x}|{y}")
 }
@@ -448,27 +458,49 @@ pub fn ack(tx: &mut dyn Tx, ctx: &Ctx, repo: &str, a: &str, b: &str, why: &str) 
     if why.trim().is_empty() {
         return Err(Error::usage("say why it is settled: --why \"who lands first\""));
     }
-    // An overlap that exists now, settled by the owner or one of its two sessions.
+    // An overlap that exists now, or an edit a claim refused between the two (`file_claim`), settled by the owner
+    // or one of its two sessions.
+    let pair = |x: &str, y: &str| (x == a && y == b) || (x == b && y == a);
     let found = find(&*tx, ctx)?;
-    let Some(o) = found.iter().find(|o| {
-        short_repo(&o.repo) == short_repo(repo)
-            && ((o.a.branch == a && o.b.branch == b) || (o.a.branch == b && o.b.branch == a))
-    }) else {
-        return Err(Error::refused(format!("{a} and {b} in {repo} don't overlap now: nothing to settle")));
+    let existing = found.iter().find(|o| short_repo(&o.repo) == short_repo(repo) && pair(&o.a.branch, &o.b.branch));
+    let sessions = match existing {
+        Some(o) => [o.a.session_id.clone(), o.b.session_id.clone()],
+        None => match refused_between(&*tx, repo, &pair)? {
+            Some(sessions) => sessions,
+            None => return Err(Error::refused(format!("{a} and {b} in {repo} don't overlap now: nothing to settle"))),
+        },
     };
-    let party = |s: &Side| s.session_id.is_some() && s.session_id == ctx.session_id;
-    if !ctx.is_human() && !party(&o.a) && !party(&o.b) {
+    let party = sessions.iter().any(|s| s.is_some() && *s == ctx.session_id);
+    if !ctx.is_human() && !party {
         return Err(Error::refused(format!(
             "only the owner or the sessions holding {a} and {b} settle their overlap; tell them in the room"
         )));
     }
-    // Keyed by the overlap's own repo, as `find` reads it back, whatever spelling was typed.
+    // Keyed by the repo's short name, as `find` and `file_claim` read it back, whatever spelling was typed.
+    let repo = short_repo(repo);
     let ev = ctx
         .event(ty::OVERLAP_ACKED)
-        .subject(o.repo.clone())
+        .subject(repo.to_string())
         .data(json!({"a": a, "b": b, "why": why.trim()}))
-        .dedupe(ack_key(&o.repo, a, b));
+        .dedupe(ack_key(repo, a, b));
     Ok(emit(tx, ctx, ev)?.is_some())
+}
+
+/// The two sessions of the newest edit a claim refused between the branches `pair` matches in `repo`.
+fn refused_between(
+    r: &dyn Reader,
+    repo: &str,
+    pair: &dyn Fn(&str, &str) -> bool,
+) -> Result<Option<[Option<String>; 2]>> {
+    let q = EventQuery { kinds: vec![ty::CLAIM_REFUSED.into()], newest_first: true, ..Default::default() };
+    for e in r.events(&q)? {
+        let at = |k: &str| e.data.pointer(k).and_then(Value::as_str);
+        let (Some(mine), Some(theirs)) = (at("/branch"), at("/theirs/branch")) else { continue };
+        if at("/repo").is_some_and(|x| short_repo(x) == short_repo(repo)) && pair(mine, theirs) {
+            return Ok(Some([e.session_id.clone(), at("/theirs/session").map(str::to_string)]));
+        }
+    }
+    Ok(None)
 }
 
 fn key(o: &Overlap) -> String {
