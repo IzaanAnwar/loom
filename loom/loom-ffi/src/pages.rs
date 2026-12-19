@@ -122,7 +122,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             owner_write(app, |tx, ctx| value(ops::claim::name_session(tx, ctx, Some(&a.id), &a.name)?))
         }),
         CoordGet => empty(args).and_then(|()| coord(app)),
-        TeamGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::progress::team(r, ctx)?))),
+        TeamGet => arguments::<DaysArgs>(args)
+            .and_then(|a| read(app, &|r, ctx| value(ops::progress::team(r, ctx, a.days)?))),
         CapacityGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::capacity::compute(r, ctx)?))),
         ClaimRelease => arguments::<ClaimArgs>(args).and_then(|a| {
             owner_write(app, |tx, ctx| Ok(json!({"released": ops::claim::release(tx, ctx, a.kind, &a.target)?})))

@@ -173,7 +173,7 @@ fn every_login_of_a_person_is_one_identity() {
         .db
         .read(|r| {
             let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
-            ops::progress::team(r, &ctx)
+            ops::progress::team(r, &ctx, None)
         })
         .unwrap();
     let cy = team.people.iter().find(|p| p.id == "cy").unwrap();

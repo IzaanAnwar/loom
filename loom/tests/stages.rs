@@ -1010,7 +1010,7 @@ fn team_and_agents_are_session_first() {
         .read(|r| {
             let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
             let run = r.run(&run.id)?.unwrap();
-            Ok((ops::progress::team(r, &ctx)?, ops::home::home(r, &ctx)?, ops::home::agent(r, &ctx, run)?))
+            Ok((ops::progress::team(r, &ctx, None)?, ops::home::home(r, &ctx)?, ops::home::agent(r, &ctx, run)?))
         })
         .unwrap();
     assert_eq!(agent.name, "Kaze/builder-1");
@@ -1022,6 +1022,32 @@ fn team_and_agents_are_session_first() {
     let on = lane.now.as_ref().unwrap();
     assert_eq!((on.work.id.as_str(), on.stage.as_str()), (w.as_str(), "merged"));
     assert_eq!(on.summary.as_deref(), Some("Tests green. Next: open the PR."));
+}
+
+/// Pull Requests counted a fixed 14 days and summed the 5 newest PRs each person sent, so its "merged in 30 days"
+/// disagreed with Overview's.
+#[test]
+fn team_counts_the_days_asked_for_and_every_merge_in_them() {
+    let mut env = Env::new("stages-team-days");
+    let w = env.work("Billing");
+    let day = std::time::Duration::from_secs(86_400);
+    let now = env.now();
+    for n in 1..=7 {
+        pr_merged_at(&mut env, APP, n, &[&w], PrState::Merged, "x", now.minus(day * n as u32));
+    }
+    pr_merged_at(&mut env, APP, 8, &[&w], PrState::Merged, "x", now.minus(day * 20));
+    pr_merged_at(&mut env, APP, 9, &[&w], PrState::Merged, "x", now.minus(day * 40));
+    let cfg = env.cfg.clone();
+    let team = |env: &mut Env, days| {
+        env.db.read(|r| ops::progress::team(r, &human().resolve(r, &cfg, now, Source::Cli)?, days)).unwrap()
+    };
+    let (fortnight, month) = (team(&mut env, None), team(&mut env, Some(30)));
+    assert_eq!((fortnight.days, fortnight.merged_count), (14, 7), "the default stays 14 days");
+    assert_eq!((month.days, month.merged_count), (30, 8), "30 days takes the merge 20 days back, not the one 40 back");
+    let me = month.people.iter().find(|p| p.is_self).unwrap();
+    assert_eq!((me.merged_count, me.merged.len()), (8, 5), "the count is every merge; the list the newest 5");
+    let err = env.db.read(|r| ops::progress::team(r, &human().resolve(r, &cfg, now, Source::Cli)?, Some(0))).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage, "{err}");
 }
 
 /// Interrupted-run alarms stayed on items already in prod.

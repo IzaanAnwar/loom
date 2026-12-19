@@ -2056,6 +2056,8 @@ export interface TeamSession {
 export interface Team {
   at: string;
   days: number;
+  /** Every PR merged in those days, whoever wrote it: the same total insights count. */
+  merged_count?: number;
   people: TeamPerson[];
   /** Merges credited to the session that claimed them, not to the person its agents write as. */
   sessions?: TeamSession[];

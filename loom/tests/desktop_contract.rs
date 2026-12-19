@@ -125,7 +125,7 @@ fn page_operation_args_round_trip() {
         use Operation::*;
         match op {
             NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomChannels | RoomOwner | SecretWaiting | AgentsList
-            | CoordGet | TeamGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
+            | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList => empty(name, value),
             DecisionGet | DecisionCard | DecisionDone | DecisionDrop | RoomMessage | RoomThread | SecretOpen | RunGet
             | SessionGet | WorkGet | WorkWhy | WorkPlanLive | WorkPlanReport | WorkBurnUp | RuleConfirm => {
@@ -156,6 +156,7 @@ fn page_operation_args_round_trip() {
             PlannedIssue => args::<IssueArgs>(name, value),
             PlannedPark => args::<ParkArgs>(name, value),
             ProgressGet | FlowGet => args::<WeeksArgs>(name, value),
+            TeamGet => args::<DaysArgs>(name, value),
             InsightsGet | KpiGet => args::<WindowArgs>(name, value),
             InsightsTeam => args::<TeamInsightsArgs>(name, value),
             TrainGet => args::<TrainArgs>(name, value),

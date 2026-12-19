@@ -466,6 +466,10 @@ pub struct TeamSession {
 pub struct Team {
     pub at: Ts,
     pub days: u32,
+    /// Every PR merged in the last `days`, promotions left out: the total `insights.get` counts over the same
+    /// window, whoever wrote it. The people's and sessions' counts are its attributed share.
+    #[serde(default)]
+    pub merged_count: u32,
     pub people: Vec<TeamPerson>,
     #[serde(default)]
     pub sessions: Vec<TeamSession>,
@@ -485,15 +489,24 @@ fn pr_sessions(r: &dyn Reader, since: Ts) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
+/// The days Team counts when asked for none, and the most it counts.
 pub const TEAM_DAYS: u32 = 14;
+pub const TEAM_DAYS_MAX: u32 = 365;
 
-pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
-    let since = ctx.now.minus(Duration::from_secs(u64::from(TEAM_DAYS) * 86_400));
+/// Who merged what in the last `days` (default [`TEAM_DAYS`]).
+pub fn team(r: &dyn Reader, ctx: &Ctx, days: Option<u32>) -> Result<Team> {
+    let days = days.unwrap_or(TEAM_DAYS);
+    if !(1..=TEAM_DAYS_MAX).contains(&days) {
+        return Err(Error::usage(format!("days must be 1 to {TEAM_DAYS_MAX}")));
+    }
+    let span = Duration::from_secs(u64::from(days) * 86_400);
+    let since = ctx.now.minus(span);
     let prs = r.prs(&PrQuery::default())?;
     let mut merged = merged_prs(&prs, ctx, since, ctx.now.plus(Duration::from_secs(1)));
     merged.sort_by_key(|(_, p)| std::cmp::Reverse(p.merged_at));
     let open: Vec<Pr> = prs.iter().filter(|p| matches!(p.state, PrState::Open | PrState::Draft)).cloned().collect();
-    let by_session = pr_sessions(r, since.minus(Duration::from_secs(u64::from(TEAM_DAYS) * 86_400)))?;
+    // A PR merged in the window may have been claimed up to a window before it.
+    let by_session = pr_sessions(r, since.minus(span))?;
     let mut sessions: BTreeMap<String, Vec<&Pr>> = BTreeMap::new();
     for (_, p) in &merged {
         if let Some(s) = by_session.get(&p.url) {
@@ -533,7 +546,7 @@ pub fn team(r: &dyn Reader, ctx: &Ctx) -> Result<Team> {
         });
     }
     sessions_out.sort_by(|a, b| b.merged_count.cmp(&a.merged_count).then(a.name.cmp(&b.name)));
-    Ok(Team { at: ctx.now, days: TEAM_DAYS, people, sessions: sessions_out })
+    Ok(Team { at: ctx.now, days, merged_count: merged.len() as u32, people, sessions: sessions_out })
 }
 
 #[cfg(test)]

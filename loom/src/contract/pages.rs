@@ -242,6 +242,14 @@ pub struct WeeksArgs {
     pub weeks: Option<u32>,
 }
 
+/// `team.get`: how many days back (default 14).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DaysArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+}
+
 /// `insights.get` and `kpi.get`: a window (`90d`) and, for KPIs, a grouping (`repo`, `kind`).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
