@@ -241,7 +241,7 @@ final class TodayModel {
     private(set) var repoNames: [String: String] = [:]
     var liveSessions: [AgentBoard.LiveSession] = []
     /// Each present name's avatar colour, kept across launches while the name stays: see `AvatarColors.assign`.
-    private(set) var avatarHues = UserDefaults.standard.dictionary(forKey: SettingKey.avatarColors) as? [String: Int] ?? [:]
+    private(set) var avatarHues = UserDefaults.standard.object(for: .avatarColors) as? [String: Int] ?? [:]
     var builders: AgentBoard.Builders?
     /// What the last action did, shown briefly at the bottom of the window.
     var notice: String?
@@ -439,7 +439,7 @@ final class TodayModel {
             let hues = AvatarColors.assign(avatarHues, to: [today.me.name] + board.sessions.map(\.name) + teammates.compactMap(\.name))
             if hues != avatarHues {
                 avatarHues = hues
-                UserDefaults.standard.set(hues, forKey: SettingKey.avatarColors)
+                UserDefaults.standard.set(hues, for: .avatarColors)
             }
             if builders != board.builders { builders = board.builders }
             error = nil

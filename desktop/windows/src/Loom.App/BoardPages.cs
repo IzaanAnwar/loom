@@ -1,5 +1,3 @@
-// Board lanes, cards, filters and drop targets, adapted from OpenBoard's BoardView.cs and ProjectView.cs (MIT). See
-// THIRD_PARTY_NOTICES.md.
 using System.Globalization;
 using Loom.Core;
 using Microsoft.UI.Text;

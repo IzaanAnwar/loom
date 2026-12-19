@@ -1,4 +1,3 @@
-// The item panel, adapted from OpenBoard's TaskPanel.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Text.Json;
 using Loom.Core;
 using Microsoft.UI.Xaml;

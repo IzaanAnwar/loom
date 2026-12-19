@@ -1,5 +1,3 @@
-// Adapted from loom's web board pages (routes/rules, routes/mistakes, routes/learning); layout after OpenBoard
-// (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// The owner's rules as data: those proposed and waiting on the owner, those in force, and those retired.

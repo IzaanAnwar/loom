@@ -1,4 +1,3 @@
-// App settings in a JSON file, adapted from OpenBoard's Settings.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Text.Json;
 
 namespace Loom.Core;

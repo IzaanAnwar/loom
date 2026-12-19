@@ -1,5 +1,3 @@
-// Adapted from loom's web board page (routes/review) and the review flow of routes/progress; layout after OpenBoard
-// (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// How reviews went: how much passed the first time, how long it waited, what escaped, and where the owner's time

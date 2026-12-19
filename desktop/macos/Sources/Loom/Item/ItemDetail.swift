@@ -1,4 +1,3 @@
-// Item panel adapted from OpenBoard's TaskDetailView.swift (MIT). See THIRD_PARTY_NOTICES.md.
 import AppKit
 import SwiftUI
 

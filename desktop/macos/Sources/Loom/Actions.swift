@@ -1,4 +1,3 @@
-// Menu commands adapted from OpenBoard's AppCommands.swift and PaletteCommands.swift (MIT). See THIRD_PARTY_NOTICES.md.
 import AppKit
 import SwiftUI
 

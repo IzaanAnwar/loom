@@ -1,4 +1,3 @@
-// Sidebar destinations, adapted from OpenBoard's sidebar sections (MIT). See THIRD_PARTY_NOTICES.md.
 using Windows.System;
 
 namespace Loom.App;

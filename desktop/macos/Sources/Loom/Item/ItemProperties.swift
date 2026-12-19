@@ -87,7 +87,7 @@ struct Properties: View {
                     }
                 }
                 row("Labels") {
-                    FlowLayout(spacing: 4) {
+                    Wrap(spacing: 4) {
                         ForEach(card.labels, id: \.self) { label in
                             StateWord(label).contextMenu { Button("Remove \(label)") { Task { await model.toggleLabel(label, on: item) } } }
                         }

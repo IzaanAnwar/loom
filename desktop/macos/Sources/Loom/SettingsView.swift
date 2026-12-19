@@ -1,4 +1,3 @@
-// Settings panes adapted from OpenBoard's SettingsView.swift (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// Settings, drawn like the main window: its panes in a quiet sidebar, each pane a column of grouped rows.
@@ -154,18 +153,18 @@ struct SettingsLine<Control: View>: View {
 }
 
 private struct GeneralSettingsView: View {
-    @AppStorage(SettingKey.appearance) private var appearance: AppAppearance = .system
-    @AppStorage(SettingKey.accent) private var accent: AccentChoice = .system
+    @AppStorage(Preference.appearance.rawValue) private var appearance = Appearance.system
+    @AppStorage(Preference.accent.rawValue) private var accent = Accent.system
 
     var body: some View {
         SettingsPane(title: "General", lead: "How Loom looks on this Mac.") {
             SettingsGroup {
                 SettingsLine(title: "Appearance", detail: appearance == .system ? "Follows macOS" : nil) {
-                    Segments(selection: $appearance, options: AppAppearance.allCases.map { ($0, $0 == .system ? "Auto" : $0.title) })
+                    Segments(selection: $appearance, options: Appearance.allCases.map { ($0, $0.title) })
                 }
-                SettingsLine(title: "Accent colour", detail: accent == .system ? "Same as macOS" : accent.title) {
+                SettingsLine(title: "Accent colour", detail: accent.title) {
                     HStack(spacing: 7) {
-                        ForEach(AccentChoice.allCases) { choice in
+                        ForEach(Accent.allCases) { choice in
                             Button { accent = choice } label: {
                                 Circle()
                                     .fill(choice.color.map(AnyShapeStyle.init) ?? AnyShapeStyle(AngularGradient(colors: [.red, .orange, .yellow, .green, .blue, .purple, .red], center: .center)))
@@ -175,8 +174,8 @@ private struct GeneralSettingsView: View {
                                     .overlay(Circle().strokeBorder(accent == choice ? Ink.strongLine : .clear, lineWidth: 2))
                             }
                             .buttonStyle(.plain(scale: 0.9))
-                            .help(choice == .system ? "Same as macOS" : choice.title)
-                            .accessibilityLabel(choice == .system ? "Same as macOS" : choice.title)
+                            .help(choice.title)
+                            .accessibilityLabel(choice.title)
                             .accessibilityAddTraits(accent == choice ? .isSelected : [])
                         }
                     }

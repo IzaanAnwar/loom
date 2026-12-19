@@ -1,4 +1,3 @@
-// Settings tabs, adapted from OpenBoard's SettingsWindow.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Text.Json;
 using Loom.Core;
 using Microsoft.UI.Text;
@@ -115,7 +114,7 @@ public sealed class SettingsPage : Page
         return Ui.Column(8, Ui.Heading("Today"), limit, days, Ui.Caption("Merged work never counts against the limit; it gets its own nudge."));
     }
 
-    /// <summary>openboard's customisation, off by default: repo themes over Mica, and the card look.</summary>
+    /// <summary>Customisation, off by default: repo themes over Mica, and the card look.</summary>
     private FrameworkElement Advanced()
     {
         var view = Shell.Settings.Current;
@@ -147,8 +146,7 @@ public sealed class SettingsPage : Page
             Ui.Columns("140, *", Ui.Caption("Version"), Ui.Text(updates.Current)),
             Ui.Columns("140, *", Ui.Caption("Database"), Ui.Prose(paths.Str("database") ?? "")),
             Ui.Columns("140, *", Ui.Caption("Config"), Ui.Prose(paths.Str("config") ?? "loom's built-in defaults")),
-            Ui.Columns("140, *", Ui.Caption("Opened with"), Ui.Prose(paths.Bool("pinned") ? "--db (a pinned database: nothing else is read)" : "your loom setup")),
-            Ui.Prose("Loom adapts parts of OpenBoard (MIT); see THIRD_PARTY_NOTICES.md beside the app.", Ui.TextSecondary, 12));
+            Ui.Columns("140, *", Ui.Caption("Opened with"), Ui.Prose(paths.Bool("pinned") ? "--db (a pinned database: nothing else is read)" : "your loom setup")));
         column.Padding = new Thickness(24, 0, 24, 24);
         return column.Id("settings-about");
     }

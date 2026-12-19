@@ -1,5 +1,3 @@
-// Adapted from loom's web board settings page (routes/settings); layout after OpenBoard's settings (MIT). See
-// THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// loom's own settings: how many builders and heavy runs go at once, every runtime setting with where its value came

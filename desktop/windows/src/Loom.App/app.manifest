@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adapted from OpenBoard's app manifest (MIT). See THIRD_PARTY_NOTICES.md. -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="1.0.0.0" name="Loom.app"/>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">

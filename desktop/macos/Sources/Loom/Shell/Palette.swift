@@ -1,4 +1,3 @@
-// Search adapted from OpenBoard's SearchPalette.swift (MIT). See THIRD_PARTY_NOTICES.md.
 import AppKit
 import SwiftUI
 

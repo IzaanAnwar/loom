@@ -1,4 +1,3 @@
-// The one table of commands, adapted from OpenBoard's Commands.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using Loom.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;

@@ -7,8 +7,8 @@ struct WorkspaceView: View {
     @Bindable var model: TodayModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @AppStorage(SettingKey.sidebarWidth) private var sidebarWidth = Metrics.sidebar
-    @AppStorage(SettingKey.panelWidth) private var panelWidth = Metrics.panel
+    @AppStorage(Preference.sidebarWidth.rawValue) private var sidebarWidth = Metrics.sidebar
+    @AppStorage(Preference.panelWidth.rawValue) private var panelWidth = Metrics.panel
     /// Set a moment after the window opens: from then on a new page rises into place.
     @State private var settled = false
 

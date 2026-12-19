@@ -1,5 +1,3 @@
-// Adapted from loom's web board room (routes/room, routes/team); layout after OpenBoard's chat panes (MIT). See
-// THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// The room as a chat app: the conversations on the left (a catch-up, questions waiting on a reply, channels, this

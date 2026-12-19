@@ -1,6 +1,5 @@
 # Windows UI tests: drives the published Loom.exe with the WinApp CLI (winapp ui ...), in a light and a dark run, on a
 # scratch database in %TEMP% seeded through the loom command. Every screen gets a screenshot in -Out.
-# Adapted from OpenBoard's windows/tests/ui/run.ps1 (MIT). See THIRD_PARTY_NOTICES.md.
 param(
     [Parameter(Mandatory)] [string] $App,
     [Parameter(Mandatory)] [string] $Out,

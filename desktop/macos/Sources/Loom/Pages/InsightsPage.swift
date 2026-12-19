@@ -1,5 +1,3 @@
-// Adapted from loom's web board pages (routes/insights, routes/kpi, routes/hub/insights); layout after OpenBoard
-// (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// What loom counts from its facts: one picker in the bar holds every view, under its report (Progress, Releases,

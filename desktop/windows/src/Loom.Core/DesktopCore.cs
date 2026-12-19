@@ -1,4 +1,3 @@
-// The client over the bridge, adapted from OpenBoard's ProjectStore (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Text.Json;
 
 namespace Loom.Core;

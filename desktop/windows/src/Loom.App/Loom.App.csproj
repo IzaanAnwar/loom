@@ -1,4 +1,3 @@
-<!-- Adapted from OpenBoard's Windows app project (MIT). See THIRD_PARTY_NOTICES.md. -->
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>

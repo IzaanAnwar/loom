@@ -1,5 +1,3 @@
-// Adapted from loom's web board pages (routes/releases, routes/train); layout after OpenBoard (MIT). See
-// THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// What is in prod and what waits to go: each service's prod tag and what merged since, the releases loom recorded

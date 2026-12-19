@@ -1,4 +1,3 @@
-// Board items, lanes and filters, adapted from OpenBoard's AppModel (MIT). See THIRD_PARTY_NOTICES.md.
 namespace Loom.Core;
 
 /// <summary>A configured repo, a space in the app (spaces.list).</summary>

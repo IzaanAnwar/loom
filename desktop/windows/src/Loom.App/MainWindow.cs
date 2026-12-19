@@ -1,5 +1,3 @@
-// The window shell (Mica, tall title bar, sidebar, page card, item panel), adapted from OpenBoard's MainWindow.cs
-// (MIT). See THIRD_PARTY_NOTICES.md.
 using Loom.Core;
 using Microsoft.UI;
 using Microsoft.UI.Input;

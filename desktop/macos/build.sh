@@ -1,5 +1,4 @@
 #!/bin/bash
-# Adapted from OpenBoard's build script (MIT). See THIRD_PARTY_NOTICES.md.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"

@@ -1,4 +1,3 @@
-// State and actions, adapted from OpenBoard's AppModel (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Text.Json;
 
 namespace Loom.Core;

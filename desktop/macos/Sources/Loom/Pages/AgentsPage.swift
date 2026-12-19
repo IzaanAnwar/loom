@@ -1,5 +1,3 @@
-// Adapted from loom's web board pages (routes/agents, routes/runs, routes/sessions, routes/coord, routes/team);
-// layout after OpenBoard (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// The agents at work: each session's runs as a tree, with their state and heartbeat; a run opens in place.

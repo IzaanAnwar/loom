@@ -1,4 +1,3 @@
-// Adapted from loom's web board doc reader (routes/docs); layout after OpenBoard (MIT). See THIRD_PARTY_NOTICES.md.
 import PDFKit
 import SwiftUI
 

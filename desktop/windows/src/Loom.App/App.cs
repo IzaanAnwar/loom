@@ -1,4 +1,3 @@
-// Application start, adapted from OpenBoard's App.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using Loom.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;

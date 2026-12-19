@@ -1,4 +1,3 @@
-// Window and menu structure adapted from OpenBoard (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 @main
@@ -10,7 +9,7 @@ struct LoomApp: App {
             WorkspaceView(model: model)
                 .environment(\.openURL, LinkPolicy.action(model))
                 .frame(minWidth: 820, minHeight: 520)
-                .modifier(Themed())
+                .modifier(ChosenLook())
         }
         .defaultSize(width: 1280, height: 800)
         .windowStyle(.hiddenTitleBar)
@@ -24,13 +23,13 @@ struct LoomApp: App {
                 ItemWindow(model: model, id: id)
                     .environment(\.openURL, LinkPolicy.action(model))
                     .frame(minWidth: 560, minHeight: 480)
-                    .modifier(Themed())
+                    .modifier(ChosenLook())
             }
         }
         .defaultSize(width: 760, height: 720)
 
         Settings {
-            SettingsView(model: model).environment(\.openURL, LinkPolicy.action(model)).modifier(Themed())
+            SettingsView(model: model).environment(\.openURL, LinkPolicy.action(model)).modifier(ChosenLook())
         }
     }
 }

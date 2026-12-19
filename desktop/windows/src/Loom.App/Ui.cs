@@ -1,4 +1,3 @@
-// Fluent tokens and view helpers, adapted from OpenBoard's Ui.cs (MIT). See THIRD_PARTY_NOTICES.md.
 using System.Globalization;
 using Microsoft.UI;
 using Microsoft.UI.Text;

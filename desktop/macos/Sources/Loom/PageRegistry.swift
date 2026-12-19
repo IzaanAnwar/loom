@@ -1,4 +1,3 @@
-// Sidebar destinations, adapted from OpenBoard's sidebar sections (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// The places in the sidebar. Search finds each by the names of what it holds too.
