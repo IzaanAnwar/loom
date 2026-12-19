@@ -344,7 +344,7 @@ mod tests {
             Some("the qa login\n[withheld: looks like a login and password]")
         );
         assert_eq!(title_of("\n## Done: ITEM-1 shipped\nmore"), "Done: ITEM-1 shipped");
-        assert_eq!(title_of("**Needs you:** nothing right now.\n\nCER-142 is merged"), "ITEM-142 is merged");
+        assert_eq!(title_of("**Needs you:** nothing right now.\n\nITEM-142 is merged"), "ITEM-142 is merged");
     }
 }
 

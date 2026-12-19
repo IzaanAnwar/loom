@@ -70,8 +70,10 @@ fn each_key_counts_its_own_items() {
         item(&mut env, "Infra two", "infra"),
     ];
     assert_eq!(ids, ["ITEM-1", "OPS-1", "ITEM-2", "OPS-2"]);
-    let nums: Vec<i64> = ids.iter().map(|id| env.state(id).num).collect();
-    assert_eq!(nums, [1, 2, 3, 4], "num stays the creation order across keys");
+    let path = env.dir.join("loom.db");
+    let rows = readonly::query(&path, "SELECT id FROM work ORDER BY num", &[], 10).unwrap().rows;
+    let by_num: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(by_num, ids, "num stays the creation order across keys");
     let cfg = env.cfg.clone();
     let keys = env.db_read(|r| ItemKeys::load(&cfg, r));
     assert_eq!(keys.keys(), ["ITEM", "OPS"]);
@@ -152,9 +154,10 @@ fn a_taken_number_takes_the_next_and_a_move_back_frees_the_alias() {
     for old in ["ITEM-1", "OPS-2"] {
         assert_eq!(env.db_read(|r| r.resolve_work_id(old)).as_deref(), Some("WEB-2"), "{old} follows the chain");
     }
-    assert_eq!(moves(&rekey(&mut env, &["ITEM-1"], "ITEM")), [("WEB-2", "ITEM-1")], "its own alias is free to it");
-    assert_eq!(env.db_read(|r| r.work_aliases("ITEM-1")), ["OPS-2", "WEB-2"]);
+    assert_eq!(moves(&rekey(&mut env, &["ITEM-1"], "OPS")), [("WEB-2", "OPS-2")], "its own alias is free to it");
+    assert_eq!(env.db_read(|r| r.work_aliases("OPS-2")), ["ITEM-1", "WEB-2"]);
     assert_eq!(holders(&env, "WEB-2"), Vec::<String>::new());
+    assert_eq!(item(&mut env, "Infra two", "infra"), "OPS-3");
 }
 
 #[test]

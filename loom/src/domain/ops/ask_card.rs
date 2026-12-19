@@ -271,6 +271,7 @@ pub const LOOM_SUBCOMMANDS: &[(&str, &[&str])] = &[
         &[
             "new", "find", "why", "show", "list", "edit", "snooze", "link-shared", "block", "unblock", "order", "cancel",
             "move", "link", "unlink", "link-issue", "unlink-issue", "plan", "jira", "after", "handoff", "decompose",
+            "rekey",
         ],
     ),
     (

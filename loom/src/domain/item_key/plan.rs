@@ -5,37 +5,43 @@ use std::collections::BTreeSet;
 use crate::error::Result;
 
 /// The ids `items` get under `key`, in their order. Each keeps its number while that id is free: no other item
-/// holds it as its id or an alias (`holder` names who does) and no earlier item here took it. Otherwise it takes the
-/// next free number from `next`. An item already under `key`, or named twice, moves once or not at all. Ids keep
-/// their number so whoever knew `OLD-850` finds `NEW-850`.
+/// holds it as its id or an alias (`holder` names who does) and no other item here keeps it. The rest take the next
+/// free numbers from `next`, in order, once every kept number is known. An item already under `key`, or named
+/// twice, moves once or not at all. Ids keep their number so whoever knew `OLD-850` finds `NEW-850`.
 pub fn plan_ids(
     items: &[String],
     key: &str,
     holder: &dyn Fn(&str) -> Result<Option<String>>,
     next: u64,
 ) -> Result<Vec<(String, String)>> {
-    let mut claimed: BTreeSet<String> = BTreeSet::new();
-    let mut next = next.max(1);
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut moving: Vec<(&String, String)> = Vec::new();
     for id in items {
         let Some((old_key, num)) = id.rsplit_once('-') else { continue };
-        if old_key == key || out.iter().any(|(from, _)| from == id) {
-            continue;
+        if old_key != key && !moving.iter().any(|(from, _)| *from == id) {
+            moving.push((id, format!("{key}-{num}")));
         }
-        let free = |candidate: &str| -> Result<bool> {
-            Ok(!claimed.contains(candidate) && holder(candidate)?.is_none_or(|h| h == *id))
-        };
-        let same = format!("{key}-{num}");
-        let to = if free(&same)? {
-            same
-        } else {
-            loop {
+    }
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
+    let mut kept: Vec<Option<String>> = Vec::new();
+    for (id, same) in &moving {
+        let free = !claimed.contains(same) && holder(same)?.is_none_or(|h| h == **id);
+        if free {
+            claimed.insert(same.clone());
+        }
+        kept.push(free.then(|| same.clone()));
+    }
+    let mut next = next.max(1);
+    let mut out = Vec::new();
+    for ((id, _), kept) in moving.into_iter().zip(kept) {
+        let to = match kept {
+            Some(to) => to,
+            None => loop {
                 let candidate = format!("{key}-{next}");
                 next += 1;
-                if free(&candidate)? {
+                if !claimed.contains(&candidate) && holder(&candidate)?.is_none() {
                     break candidate;
                 }
-            }
+            },
         };
         claimed.insert(to.clone());
         out.push((id.clone(), to));

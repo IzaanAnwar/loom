@@ -75,6 +75,7 @@ pub fn rekey(tx: &mut dyn Tx, ctx: &Ctx, what: Rekey, to: &str, dry_run: bool) -
         let title = items.iter().find(|w| w.id == from).map(|w| w.title.clone()).unwrap_or_default();
         if !dry_run {
             tx.rekey_work(&from, &to, ctx.now)?;
+            refresh_around(tx, &to)?;
             emit(
                 tx,
                 &ctx,
@@ -84,4 +85,17 @@ pub fn rekey(tx: &mut dyn Tx, ctx: &Ctx, what: Rekey, to: &str, dry_run: bool) -
         moves.push(RekeyMove { from, to, title });
     }
     Ok(RekeyReport { key: key.to_string(), dry_run, moves, unchanged })
+}
+
+/// The projections that name a moved item (its own, its dependents' blocked reasons, its children's and parent's
+/// rollups) recomputed with its new id, as a replay of the log would.
+fn refresh_around(tx: &mut dyn Tx, id: &str) -> Result<()> {
+    let mut ids = vec![id.to_string()];
+    ids.extend(tx.dependents(id)?);
+    ids.extend(tx.works(&WorkQuery { parent_id: Some(id.to_string()), ..Default::default() })?.into_iter().map(|w| w.id));
+    ids.extend(tx.work(id)?.and_then(|w| w.parent_id));
+    for w in ids {
+        crate::domain::project::refresh_work(tx, &w)?;
+    }
+    Ok(())
 }

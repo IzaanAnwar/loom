@@ -327,7 +327,7 @@ mod tests {
              https://github.com/acme/acme-landing/pull/113 not ABCER-1 or ITEM-1x",
             &ItemKeys::new(["ITEM"]),
         );
-        let want = ["ITEM-35", "ITEM-36", "D-60", "M-46735", "MK-9", "REL-7", "acme-landing#113", "domains#832"];
+        let want = ["D-60", "ITEM-35", "ITEM-36", "M-46735", "MK-9", "REL-7", "acme-landing#113", "domains#832"];
         assert_eq!(r.into_iter().collect::<Vec<_>>(), want);
     }
 
