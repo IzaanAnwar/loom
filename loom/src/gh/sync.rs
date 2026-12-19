@@ -628,7 +628,8 @@ pub fn link_pr_why(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason:
     if let Some(what) = reason.and_then(crate::domain::mask::credential_in) {
         return Err(Error::refused(format!("the reason looks like it carries a credential ({what})")));
     }
-    ops::need_work(tx, work_id)?;
+    let work = ops::need_work(tx, work_id)?;
+    let work_id = work.id.as_str();
     let mut p = tx.pr(url)?.ok_or_else(|| not_synced(url))?;
     if p.work_id.as_deref() == Some(work_id) || p.also_work.iter().any(|w| w == work_id) {
         return Ok(p);
@@ -670,7 +671,8 @@ pub fn link_pr_why(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason:
 /// `work unlink`: the synced PR at `url` no longer delivers `work_id`. The `pr.unlinked` event (who, why) takes the
 /// PR's facts off the item's stage, and sync and relink never link the pair again; only a later `work link` does.
 pub fn unlink_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: &str) -> Result<Pr> {
-    ops::need_work(tx, work_id)?;
+    let work = ops::need_work(tx, work_id)?;
+    let work_id = work.id.as_str();
     let reason = reason.trim();
     if reason.is_empty() {
         return Err(Error::usage("work unlink needs --reason: why this PR doesn't deliver the item"));

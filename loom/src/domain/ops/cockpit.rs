@@ -573,7 +573,7 @@ pub fn tell_waiters(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, cause: &Event) -> 
             ..Default::default()
         };
         if let Err(e) = super::msg::post(tx, &loom, &post) {
-            eprintln!("loom: {} news not sent to {s}: {}", d.id, e.message);
+            crate::errln!("loom: {} news not sent to {s}: {}", d.id, e.message);
         }
     }
     Ok(())
@@ -606,7 +606,7 @@ pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
         };
         let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
         if let Err(e) = super::msg::post(tx, &loom, &post) {
-            eprintln!("loom: {}'s answer not sent to {s}: {}", d.id, e.message);
+            crate::errln!("loom: {}'s answer not sent to {s}: {}", d.id, e.message);
         }
     }
     Ok(())

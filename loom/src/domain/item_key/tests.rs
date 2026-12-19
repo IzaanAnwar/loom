@@ -182,41 +182,6 @@ fn labels() -> Labels {
 }
 
 #[test]
-fn every_label_names_its_item_in_any_case() {
-    let l = labels();
-    let cases = [
-        ("WEB-1", "ITEM-1"),
-        ("ops-1", "ITEM-1"),
-        ("OPS-2", "ITEM-2"),
-        ("ITEM-1", "ITEM-1"),
-        ("ITEM-3", "ITEM-3"),
-        ("OPS-1,ITEM-3,web-1", "ITEM-1,ITEM-3,ITEM-1"),
-        ("see OPS-1", "see OPS-1"),
-        ("D-4", "D-4"),
-    ];
-    for (value, want) in cases {
-        assert_eq!(l.item(value), want, "{value:?}");
-    }
-}
-
-#[test]
-fn only_item_fields_of_a_request_read_labels() {
-    let l = labels();
-    let mut args = serde_json::json!({
-        "id": "WEB-1", "before": "OPS-2", "ids": ["OPS-1", "ITEM-3"], "title": "WEB-1", "body": "OPS-1",
-        "path": "docs/WEB-1/notes.md", "edit": {"parent_id": "WEB-1", "text": "WEB-1"},
-    });
-    l.resolve_fields(&mut args);
-    assert_eq!(
-        args,
-        serde_json::json!({
-            "id": "ITEM-1", "before": "ITEM-2", "ids": ["ITEM-1", "ITEM-3"], "title": "WEB-1", "body": "OPS-1",
-            "path": "docs/WEB-1/notes.md", "edit": {"parent_id": "ITEM-1", "text": "WEB-1"},
-        })
-    );
-}
-
-#[test]
 fn what_loom_shows_names_a_moved_item_by_its_label_now() {
     let l = labels();
     let cases = [

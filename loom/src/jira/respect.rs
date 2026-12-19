@@ -318,7 +318,8 @@ fn keep_one(tx: &mut dyn Tx, ctx: &Ctx, d: &Drift, side: Keep) -> Result<String>
 /// `work jira keep <id> --jira|--loom`: settles the item's Jira differences (conflicts, and a respected status loom
 /// should put back).
 pub fn keep(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, side: Keep) -> Result<Vec<String>> {
-    ops::need_work(&*tx, work_id)?;
+    let work = ops::need_work(&*tx, work_id)?;
+    let work_id = work.id.as_str();
     let drifts: Vec<Drift> = map::sides(&*tx)?.of_work(work_id).into_iter().cloned().collect();
     if drifts.is_empty() {
         return Err(Error::usage(format!(

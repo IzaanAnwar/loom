@@ -356,7 +356,7 @@ impl<'a> Indexer<'a> {
         let scan = match transcript::scan(&self.ctx, &src) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("loom search: {s}: {e}");
+                crate::errln!("loom search: {s}: {e}");
                 return Ok(Pass::default());
             }
         };
@@ -517,14 +517,14 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
     let db = match SearchDb::open(&path, false) {
         Ok(db) => db,
         Err(e) => {
-            eprintln!("loom serve: search index: {}", e.message);
+            crate::errln!("loom serve: search index: {}", e.message);
             return;
         }
     };
     let mut ix = match Indexer::new(db, &cfg) {
         Ok(ix) => ix,
         Err(e) => {
-            eprintln!("loom serve: search index: {}", e.message);
+            crate::errln!("loom serve: search index: {}", e.message);
             return;
         }
     };
@@ -541,7 +541,7 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
                 ix.loom_pass().and_then(|p| ix.mark(now).map(|_| p))
             };
             if let Err(e) = r {
-                eprintln!("loom serve: search index: {}", e.message);
+                crate::errln!("loom serve: search index: {}", e.message);
             }
             tick += 1;
         }
@@ -553,7 +553,7 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
                     embed_error = None;
                 }
                 Err(err) if embed_error.as_deref() != Some(err.message.as_str()) => {
-                    eprintln!("loom serve: meaning search: {}", err.message);
+                    crate::errln!("loom serve: meaning search: {}", err.message);
                     embed_error = Some(err.message);
                 }
                 Err(_) => {}

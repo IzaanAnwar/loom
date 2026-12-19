@@ -300,7 +300,8 @@ pub fn link(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, key: &str) -> Result<Link
         "only the owner links a Jira issue to work (loom writes its status and loom block from then on); ask with \
          `loom decide ask`",
     )?;
-    need_work(tx, work_id)?;
+    let work = need_work(tx, work_id)?;
+    let work_id = work.id.as_str();
     let key = need_key(key)?;
     if let Some((other, _)) = links(&*tx)?.into_iter().find(|(w, l)| l.key == key && w != work_id) {
         return Err(Error::usage(format!("{key} is already {other}'s issue: `loom work jira unlink {other}` first")));
@@ -318,6 +319,8 @@ pub fn link(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, key: &str) -> Result<Link
 /// `work jira unlink`: loom stops writing to the item's issue (the issue stays in Jira).
 pub fn unlink(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str) -> Result<Option<String>> {
     let ctx = &ctx.as_owner("only the owner unlinks a Jira issue")?;
+    let work = need_work(tx, work_id)?;
+    let work_id = work.id.as_str();
     let Some(l) = links(&*tx)?.remove(work_id) else { return Ok(None) };
     emit(tx, ctx, ctx.event(ty::JIRA_UNLINKED).work(Some(work_id)).subject(l.key.clone()))?;
     Ok(Some(l.key))

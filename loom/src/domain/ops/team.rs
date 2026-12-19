@@ -542,7 +542,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
     let answers_ours = local.is_some() && !follow_up;
     let mut work = None;
     if let Some(w) = &env.work
-        && tx.work(w)?.is_some()
+        && outcome(&*tx, w)?.is_some()
         && (answers_ours || is_team_outcome(&*tx, w)?)
     {
         work = Some(w.clone());
@@ -616,7 +616,7 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
     // A team outcome moves on the hub (it reassigns it to the teammate who accepted); a local item leaves
     // this board and carries on on theirs.
     if !is_team_outcome(&*tx, work)?
-        && let Some(w) = tx.work(work)?
+        && let Some(w) = outcome(&*tx, work)?
         && !matches!(w.state, WorkState::Done | WorkState::Cancelled)
     {
         super::work::cancel(tx, loom, work, &format!("handed over to {}, who accepted it", ack.from.person))?;
@@ -628,6 +628,12 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
 pub fn is_team_outcome(r: &dyn Reader, id: &str) -> Result<bool> {
     let prefix = hub_key(r)?;
     Ok(prefix.is_some_and(|p| id.split_once('-').is_some_and(|(x, n)| x == p && n.parse::<i64>().is_ok_and(|n| n > 0))))
+}
+
+/// The item a team id names on this board: only the item with exactly that id, never one a local label names. A
+/// teammate's ids and the hub's are theirs; this board's labels mean nothing there.
+pub fn outcome(r: &dyn Reader, id: &str) -> Result<Option<Work>> {
+    Ok(r.work(id)?.filter(|w| w.id == id))
 }
 
 /// The key the linked team hub gives its outcomes.
@@ -655,7 +661,7 @@ pub fn take_over(
     title: Option<&str>,
     note: &str,
 ) -> Result<String> {
-    if let Some(w) = tx.work(theirs)?
+    if let Some(w) = outcome(&*tx, theirs)?
         && is_team_outcome(&*tx, theirs)?
     {
         return Ok(w.id);

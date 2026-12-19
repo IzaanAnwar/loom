@@ -191,13 +191,13 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
             .map_err(|e| e.to_string())
         });
         if let Err(e) = result {
-            eprintln!("loom serve: {e}");
+            crate::errln!("loom serve: {e}");
             std::process::exit(1);
         }
     })?;
 
     if !addr.ip().is_loopback() {
-        eprintln!("loom serve: listening on {local}, reachable beyond this machine; the token is still required");
+        crate::errln!("loom serve: listening on {local}, reachable beyond this machine; the token is still required");
     }
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "loom serve: http://{local} (open the board with `loom ui`)");
@@ -217,10 +217,10 @@ async fn sweep_runs_and_waits(db: worker::DbHandle) {
     loop {
         tick.tick().await;
         if let Err(e) = db.write_as(SWEEPER, Source::Sync, ops::run::sweep).await {
-            eprintln!("loom serve: lost-run sweep: {}", e.message);
+            crate::errln!("loom serve: lost-run sweep: {}", e.message);
         }
         if let Err(e) = background::settle_waits(&db).await {
-            eprintln!("loom serve: wait sweep: {e}");
+            crate::errln!("loom serve: wait sweep: {e}");
         }
     }
 }
@@ -252,14 +252,14 @@ async fn write_perf(db: worker::DbHandle, perf: Arc<perf::Perf>) {
         if minutes % 60 == 0
             && let Err(e) = db.call(|app| app.db.maintain()).await
         {
-            eprintln!("loom serve: housekeeping: {}", e.message);
+            crate::errln!("loom serve: housekeeping: {}", e.message);
         }
         // Rollups an older binary left behind without an event are rebuilt.
         if minutes % 60 == 0 {
             match db.call(|app| app.db.write(|tx| tx.reconcile_rollups())).await {
-                Ok(true) => eprintln!("loom serve: the rollups had drifted from the log; rebuilt them"),
+                Ok(true) => crate::errln!("loom serve: the rollups had drifted from the log; rebuilt them"),
                 Ok(false) => {}
-                Err(e) => eprintln!("loom serve: rollup check: {}", e.message),
+                Err(e) => crate::errln!("loom serve: rollup check: {}", e.message),
             }
         }
         let mut snap = perf.snapshot();
@@ -274,7 +274,7 @@ async fn write_perf(db: worker::DbHandle, perf: Arc<perf::Perf>) {
             })
             .await;
         if let Err(e) = r {
-            eprintln!("loom serve: route timings: {}", e.message);
+            crate::errln!("loom serve: route timings: {}", e.message);
         }
     }
 }

@@ -89,12 +89,30 @@ pub fn linked(r: &dyn Reader) -> Result<Option<Linked>> {
 
 /// Records where the link points (`link join` does, after the hub confirmed the token).
 pub fn set_linked(tx: &mut dyn Tx, l: &Linked) -> Result<()> {
+    refuse_taken_key(&*tx, &l.prefix)?;
     if let Some(before) = linked(&*tx)? {
         crate::domain::ops::today_board::scope_links(tx, &before.url)?;
     }
     tx.set_meta(URL, &l.url)?;
     tx.set_meta(PERSON, &l.person)?;
     tx.set_meta(PREFIX, &l.prefix)
+}
+
+/// A hub's outcomes are `<prefix>-n` on every board, so a local item that has or had an id or label under that key
+/// would name a team outcome: the link waits until those items move to another key.
+fn refuse_taken_key(r: &dyn Reader, prefix: &str) -> Result<()> {
+    // The keys this board's own items and labels carry (`Reader::item_keys`); team outcomes are not among them.
+    if !r.item_keys()?.iter().any(|k| k.eq_ignore_ascii_case(prefix)) {
+        return Ok(());
+    }
+    let key_of = crate::domain::item_key::key_of;
+    let named = r.work_labels()?.into_iter().map(|l| l.label).find(|l| key_of(l).eq_ignore_ascii_case(prefix));
+    let named =
+        named.map_or_else(|| format!("items here are under {prefix}"), |l| format!("{l} here is under {prefix}"));
+    Err(Error::usage(format!(
+        "this hub's outcomes are {prefix}-n, and {named} already: move this board's {prefix} items to another key \
+         first (`loom work rekey <id>... --to <KEY>`), then link again"
+    )))
 }
 
 fn token_secret(db: &std::path::Path) -> Secret {
@@ -444,7 +462,7 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
         }
         let key = o.jira_key.clone().unwrap_or_default();
         // The outcome by its team id itself, never through a local label.
-        match tx.work(&o.id)?.filter(|w| w.id == o.id) {
+        match crate::domain::ops::team::outcome(&*tx, &o.id)? {
             Some(_) => {
                 let seen = tx.meta(&format!("{JIRA_SEEN}{}", o.id))?.unwrap_or_default();
                 if seen != key {
@@ -516,7 +534,7 @@ pub fn adopt(tx: &mut dyn Tx, ctx: &Ctx, outcomes: &[Outcome]) -> Result<Vec<Str
 /// recorded as the hub's act with who ended it, never as this laptop's owner's. An item already done or in prod
 /// stays.
 fn end_item(tx: &mut dyn Tx, ctx: &Ctx, o: &Outcome, ended: &str) -> Result<()> {
-    let Some(w) = tx.work(&o.id)? else { return Ok(()) };
+    let Some(w) = crate::domain::ops::team::outcome(&*tx, &o.id)? else { return Ok(()) };
     if matches!(w.state, WorkState::Cancelled | WorkState::Done) || matches!(w.stage, Stage::Cancelled | Stage::InProd)
     {
         return Ok(());
@@ -636,7 +654,7 @@ fn waiting_in_turn() -> impl FnMut() -> bool {
     let mut said = false;
     move || {
         if !said {
-            eprintln!("loom: another link pass is running; this one waits for it to end");
+            crate::errln!("loom: another link pass is running; this one waits for it to end");
             said = true;
         }
         std::thread::sleep(IN_TURN_POLL);
@@ -1130,10 +1148,10 @@ fn read_secrets_once(app: &mut App) {
     match linked_hub(app) {
         Ok(None) => return,
         Ok(Some(_)) => {}
-        Err(e) => eprintln!("loom serve: team link: {}", e.message),
+        Err(e) => crate::errln!("loom serve: team link: {}", e.message),
     }
     if let Err(e) = sealed::key(app) {
-        eprintln!("loom serve: team key: {}", e.message);
+        crate::errln!("loom serve: team key: {}", e.message);
     }
 }
 
@@ -1154,7 +1172,7 @@ pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
         };
         match open() {
             Ok(mut app) => read_secrets_once(&mut app),
-            Err(e) => eprintln!("loom serve: team link: {}", e.message),
+            Err(e) => crate::errln!("loom serve: team link: {}", e.message),
         }
         loop {
             let pass_once = || -> Result<Option<Pass>> {
@@ -1167,7 +1185,7 @@ pub fn spawn_background(db: PathBuf, cfg: crate::config::Config) {
                 if e.code == crate::error::ErrorCode::Refused {
                     system_store::forget(&token_secret(&db));
                 }
-                eprintln!("loom serve: team link: {}", e.message);
+                crate::errln!("loom serve: team link: {}", e.message);
             }
             std::thread::sleep(EVERY);
         }

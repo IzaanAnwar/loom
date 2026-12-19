@@ -37,7 +37,7 @@ pub fn channel(app: &App, readers: usize) -> Result<(DbHandle, mpsc::Receiver<Jo
         Some(_) => match start_readers(app, readers) {
             Ok(tx) => Some(tx),
             Err(e) => {
-                eprintln!("loom serve: reads stay on the write connection: {}", e.message);
+                crate::errln!("loom serve: reads stay on the write connection: {}", e.message);
                 None
             }
         },
@@ -66,7 +66,7 @@ fn start_readers(app: &App, n: usize) -> Result<mpsc::Sender<ReadJob>> {
                 let now = clock.now();
                 if std::panic::catch_unwind(AssertUnwindSafe(|| job(&mut db, &cfg, now))).is_err() {
                     db.end_open_read();
-                    eprintln!("loom serve: a read panicked");
+                    crate::errln!("loom serve: a read panicked");
                 }
             }
         })?;
@@ -201,7 +201,7 @@ pub fn run_jobs(app: &mut App, jobs: mpsc::Receiver<Job>) {
 
 pub fn run_one(app: &mut App, job: Job) {
     if std::panic::catch_unwind(AssertUnwindSafe(|| job(app))).is_err() {
-        eprintln!("loom serve: a request panicked; its transaction was rolled back");
+        crate::errln!("loom serve: a request panicked; its transaction was rolled back");
     }
 }
 

@@ -81,12 +81,9 @@ pub fn rekey(tx: &mut dyn Tx, ctx: &Ctx, what: Rekey, to: &str, dry_run: bool) -
     for (from, to) in planned {
         let w = &items[shown.iter().position(|s| *s == from).expect("plan_ids moves only the items it was given")];
         if !dry_run {
-            tx.relabel_work(&w.id, &to, ctx.now)?;
-            emit(
-                tx,
-                &ctx,
-                ctx.event(ty::WORK_REKEYED).work(Some(&w.id)).subject(w.id.clone()).data(json!({"label": to})),
-            )?;
+            let n = item_key::number_of(&to).ok_or_else(|| Error::internal(format!("{to} has no number")))?;
+            let label = ctx.event(ty::WORK_REKEYED).work(Some(&w.id)).subject(w.id.clone());
+            emit(tx, &ctx, label.data(json!({"label": to, "n": n})))?;
         }
         moves.push(RekeyMove { from, to, title: w.title.clone() });
     }

@@ -186,7 +186,8 @@ impl Span {
 impl std::fmt::Display for Span {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let secs = self.0.as_secs();
-        let unit = [(86_400, "d"), (3600, "h"), (60, "m")].into_iter().find(|(n, _)| secs > 0 && secs.is_multiple_of(*n));
+        let unit =
+            [(86_400, "d"), (3600, "h"), (60, "m")].into_iter().find(|(n, _)| secs > 0 && secs.is_multiple_of(*n));
         match unit {
             Some((n, u)) => write!(f, "{}{u}", secs / n),
             None => write!(f, "{secs}s"),
@@ -232,7 +233,7 @@ fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
             if !left.is_zero()
                 && let Err(e) = refresh(app, &pr, Some(left))
             {
-                eprintln!("loom wait: GitHub: {}", e.message);
+                crate::errln!("loom wait: GitHub: {}", e.message);
             }
         }
         let probes = Probes::take([&w.trigger], &ThisMachine, app.clock.now());

@@ -57,6 +57,18 @@ enum Spec {
 }
 
 impl Spec {
+    /// `channel` read once: an item channel names its item by the id it was created with, whichever label it was
+    /// opened by, and that id keys its posts and its read cursor. Returns the spec and the channel's key.
+    fn of(r: &dyn Reader, channel: &str) -> Result<(Spec, String)> {
+        Ok(match Spec::parse(channel)? {
+            Spec::Item(w) => {
+                let id = r.resolve_work_id(&w)?.unwrap_or(w);
+                (Spec::Item(id.clone()), id)
+            }
+            spec => (spec, channel.to_string()),
+        })
+    }
+
     fn parse(id: &str) -> Result<Spec> {
         Ok(match id {
             ALL | "" => Spec::All,
@@ -181,7 +193,9 @@ fn in_spec(
     desk: Option<&str>,
 ) -> Result<bool> {
     let everyone = desk == Some(super::desk::EVERYONE);
-    if desk.is_some() && !(matches!(spec, Spec::Item(_) | Spec::Shared(_) | Spec::Owner) || everyone && matches!(spec, Spec::All)) {
+    if desk.is_some()
+        && !(matches!(spec, Spec::Item(_) | Spec::Shared(_) | Spec::Owner) || everyone && matches!(spec, Spec::All))
+    {
         return Ok(false);
     }
     Ok(match spec {
@@ -263,7 +277,10 @@ pub fn channels(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Channel>> {
                 let (label, kind, stage) = match c.strip_prefix("repo:") {
                     Some(repo) => (repo.to_string(), "repo", None),
                     None if c.parse::<crate::contract::SharedId>().is_ok() => {
-                        let title = crate::link::desktop::cached(r)?.into_iter().find(|i| i.id.to_string() == *c).map(|i| i.title);
+                        let title = crate::link::desktop::cached(r)?
+                            .into_iter()
+                            .find(|i| i.id.to_string() == *c)
+                            .map(|i| i.title);
                         (title.unwrap_or_else(|| c.clone()), "item", None)
                     }
                     None => match works.get(r, c)? {
@@ -377,7 +394,7 @@ fn plain_sender(r: &dyn Reader, m: &Message) -> Result<String> {
 /// One page of a channel's stream: up to `room.page` top-level messages older than `before` (the newest when
 /// absent).
 pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, notices: bool) -> Result<Page> {
-    let spec = Spec::parse(channel)?;
+    let (spec, key) = Spec::of(r, channel)?;
     if matches!(spec, Spec::Desk(_)) {
         return Err(Error::usage("a desk thread is read with `loom desk read`, or /api/room/desk"));
     }
@@ -452,7 +469,7 @@ pub fn stream(r: &dyn Reader, ctx: &Ctx, channel: &str, before: Option<i64>, not
     waiting.reverse();
     let waiting = for_owner(ctx, with_replies(r, waiting)?);
     let refs = refs(r, posts.iter().chain(&waiting).map(|p| p.message.text.as_str()))?;
-    let read_upto = r.meta(&format!("{READ}{channel}"))?.and_then(|v| v.parse().ok()).unwrap_or(0);
+    let read_upto = r.meta(&format!("{READ}{key}"))?.and_then(|v| v.parse().ok()).unwrap_or(0);
     Ok(Page { channel: channel.to_string(), posts, before: more, waiting, refs, read_upto, notices_hidden })
 }
 
@@ -602,7 +619,7 @@ pub struct Read {
 /// The owner read `channel` up to `upto` (the newest message when absent); a cursor never moves back. `all`
 /// marks every channel read.
 pub fn mark_read(tx: &mut dyn Tx, ctx: &Ctx, channel: &str, upto: Option<i64>) -> Result<Read> {
-    let spec = Spec::parse(channel)?;
+    let (spec, key) = Spec::of(&*tx, channel)?;
     let upto = match upto {
         Some(n) => n,
         None => tx
@@ -618,7 +635,7 @@ pub fn mark_read(tx: &mut dyn Tx, ctx: &Ctx, channel: &str, upto: Option<i64>) -
     let ids: Vec<String> = if spec == Spec::All && channel == ALL {
         channels(&*tx, ctx)?.into_iter().map(|c| c.id).collect()
     } else {
-        vec![channel.to_string()]
+        vec![key]
     };
     for id in ids {
         let key = format!("{READ}{id}");

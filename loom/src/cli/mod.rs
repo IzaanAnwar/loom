@@ -14,12 +14,10 @@ pub mod skills;
 pub mod sync;
 pub mod transcript;
 
-use std::ffi::OsString;
-
 use clap::{Parser, Subcommand};
 
-use crate::domain::item_key::{ITEM_ARGS, Labels};
-use crate::error::{Error, Result};
+use crate::domain::item_key::Labels;
+use crate::error::Result;
 use crate::server;
 use app::{App, Out};
 
@@ -420,34 +418,14 @@ pub enum DocCmd {
     Open(server::DocOpenArgs),
 }
 
-/// `cmd` parsed again from `args` with each label in an item argument (`item_key::ITEM_ARGS`) as its item's created
-/// id, and the labels, which the output is shown with (`Out::labeled`). Only those arguments are read: a title, a
-/// body file's path or a child command's arguments after `--` stay as written. Hooks name no item in their arguments
-/// and run on every tool call, so they keep theirs.
-pub fn with_item_labels(app: &mut App, cmd: Command, args: Vec<OsString>) -> Result<(Command, Labels)> {
+/// The labels this process shows moved items with: installed for every line it prints (`item_key::shown`) and
+/// returned for its answer (`Out::labeled`). Arguments are never rewritten: whatever names an item is read as one
+/// where it is looked up (`store::label::resolve`).
+pub fn item_labels(app: &mut App) -> Result<Labels> {
     use crate::store::Store;
     let labels = app.db.read(|r| Labels::load(r))?;
-    if labels.is_empty() || matches!(cmd, Command::Hook(_)) {
-        return Ok((cmd, labels));
-    }
-    let labels = std::sync::Arc::new(labels);
-    let parser = item_args(<Cli as clap::CommandFactory>::command(), &labels);
-    let matches = parser.try_get_matches_from(args).map_err(|e| Error::usage(e.to_string()))?;
-    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).map_err(|e| Error::usage(e.to_string()))?;
-    Ok((cli.cmd, std::sync::Arc::unwrap_or_clone(labels)))
-}
-
-/// `cmd` with every `ITEM_ARGS` argument that takes text reading a label as its item's created id.
-fn item_args(cmd: clap::Command, labels: &std::sync::Arc<Labels>) -> clap::Command {
-    let cmd = cmd.mut_args(|arg| {
-        let text = arg.get_value_parser().type_id() == std::any::TypeId::of::<String>();
-        if !text || !ITEM_ARGS.contains(&arg.get_id().as_str()) {
-            return arg;
-        }
-        let labels = labels.clone();
-        arg.value_parser(move |v: &str| Ok::<_, std::convert::Infallible>(labels.item(v).into_owned()))
-    });
-    cmd.mut_subcommands(|sub| item_args(sub, labels))
+    crate::domain::item_key::install(labels.clone());
+    Ok(labels)
 }
 
 pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {

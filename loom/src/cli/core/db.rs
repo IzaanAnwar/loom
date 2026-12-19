@@ -60,7 +60,7 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
             let truncated = t.more || t.total > t.rows.len();
             if truncated {
                 let of = if t.more { "more than " } else { "" };
-                eprintln!("loom: first {} of {of}{} rows; use --limit", t.rows.len(), t.total);
+                crate::errln!("loom: first {} of {of}{} rows; use --limit", t.rows.len(), t.total);
             }
             let text = std::iter::once(t.columns.join("\t"))
                 .chain(t.rows.iter().map(|r| t.columns.iter().map(|c| cell(&r[c])).collect::<Vec<_>>().join("\t")))

@@ -98,3 +98,26 @@ pub fn earlier_rules_row(path: &Path, run_id: &str) -> Result<()> {
     c.execute(stale, [run_id]).map_err(|e| Error::internal(e.to_string()))?;
     c.execute("DELETE FROM meta WHERE key = 'rollup.rules'", []).map(|_| ()).map_err(|e| Error::internal(e.to_string()))
 }
+
+/// Loses every label `loom work rekey` gave, as a store restored without that table's rows would.
+pub fn clear_labels(path: &Path) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch("DELETE FROM work_label;").map_err(|e| Error::internal(e.to_string()))
+}
+
+/// Makes the database look like one from before labels (schema v25): no label table, the version back.
+pub fn before_labels(path: &Path) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch("DROP TABLE work_label; PRAGMA user_version = 25;").map_err(|e| Error::internal(e.to_string()))
+}
+
+/// Gives item `from` the id `to` in its row and its events, as a store whose key was once configured in another
+/// case created it (`item-1`).
+pub fn set_item_id(path: &Path, from: &str, to: &str) -> Result<()> {
+    let c = Connection::open(path).map_err(|e| Error::internal(e.to_string()))?;
+    c.execute_batch("PRAGMA foreign_keys = OFF;").map_err(|e| Error::internal(e.to_string()))?;
+    for sql in ["UPDATE work SET id = ?2 WHERE id = ?1", "UPDATE event SET work_id = ?2 WHERE work_id = ?1"] {
+        c.execute(sql, [from, to]).map_err(|e| Error::internal(e.to_string()))?;
+    }
+    Ok(())
+}

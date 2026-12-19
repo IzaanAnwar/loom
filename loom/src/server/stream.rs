@@ -57,7 +57,7 @@ fn poll(app: &mut App, hub: &Hub, mut cursor: i64) {
         let v = match app.db.data_version() {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("loom serve: data_version: {}", e.message);
+                crate::errln!("loom serve: data_version: {}", e.message);
                 continue;
             }
         };
@@ -70,7 +70,7 @@ fn poll(app: &mut App, hub: &Hub, mut cursor: i64) {
             let page = match app.db.read(|r| r.events(&q)) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("loom serve: reading events: {}", e.message);
+                    crate::errln!("loom serve: reading events: {}", e.message);
                     version = None;
                     break;
                 }

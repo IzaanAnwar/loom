@@ -103,6 +103,8 @@ fn rekeyed(name: &str) -> Fixture {
     fx.ok(&["comment", &parent, "-m", "a plain note"]);
     fx.ok(&["work", "handoff", &parent, "-m", "where it stands"]);
     fx.ok(&["work", "order", &held, "--after", &child]);
+    fx.ok(&["room", "say", "--to", "all", "--work", &parent, "where the first one stands"]);
+    fx.ok(&["search", "reindex"]);
     fx.config(OPS);
     let report = fx.ok(&["work", "rekey", "--project", "app", "--to", "OPS"]);
     assert_eq!(report["moves"].as_array().unwrap().len(), 4, "{report}");
@@ -232,6 +234,52 @@ fn only_item_arguments_read_labels() {
     assert_eq!(text(&child.stdout).trim(), "OPS-1 ITEM-1", "a child command's arguments run as given");
 }
 
+/// What people and agents change on items, by label: each names the item it reads, and nothing it prints, on
+/// stdout or stderr, names an item by its first id (S20: a similar title's warning included).
+const WRITES: &[&[&str]] = &[
+    &["comment", "OPS-1", "-m", "a second note"],
+    &["work", "edit", "ops-3", "--title", "Gamma held still"],
+    &["work", "handoff", "OPS-2", "-m", "the child's state"],
+    &["room", "say", "--to", "all", "--work", "OPS-2", "about the child"],
+    &["work", "new", "Alpha parent", "--repo", "acme-app", "--type", "feature"],
+];
+
+/// Class B: every surface reads any label as its item and shows only labels: what is changed by label (stored under
+/// the item's identity, the log included), the item's room stream (S14), `in:` and a doc key in search (S19, S18),
+/// and a Jira parent, which is Jira's key, not an item (S15).
+#[test]
+fn every_surface_reads_a_label_as_its_item() {
+    let fx = rekeyed("labels-surfaces");
+    for args in WRITES {
+        let out = fx.run(args);
+        let printed = format!("{}\n{}", text(&out.stdout), text(&out.stderr));
+        assert!(out.status.success(), "{args:?}: {printed}");
+        let hits = mentions(&printed, "ITEM");
+        assert!(hits.is_empty(), "{args:?} names a first id:\n{hits:#?}\n{printed}");
+    }
+    let on = |id: &str| fx.column(&format!("SELECT CAST(count(*) AS TEXT) FROM comment WHERE work_id = '{id}'"));
+    assert_eq!(on("ITEM-1"), ["2"], "the comment by label is on the item");
+    assert_eq!(fx.column("SELECT title FROM work WHERE id = 'ITEM-3'"), ["Gamma held still"]);
+    let strays =
+        fx.column("SELECT group_concat(DISTINCT work_id) FROM event WHERE work_id NOT IN (SELECT id FROM work)");
+    assert_eq!(strays, [""], "the log names every item by its identity, whatever a write was given");
+
+    let posts = |channel: &str| fx.ok(&["room", "stream", channel])["posts"].as_array().unwrap().len();
+    assert!(posts("ITEM-1") > 0 && posts("OPS-2") > 0, "the fixture posted on both items");
+    for (label, first) in [("OPS-1", "ITEM-1"), ("ops-1", "ITEM-1"), ("OPS-2", "ITEM-2")] {
+        assert_eq!(posts(label), posts(first), "the room stream by {label} shows the item's posts");
+    }
+
+    let found = |q: &str| fx.ok(&["search", q])["results"].as_array().unwrap().len();
+    assert!(found("in:ITEM-1") > 0, "the fixture indexed the item's docs");
+    assert_eq!(found("in:OPS-1"), found("in:ITEM-1"), "in: reads a label");
+
+    fx.ok(&["work", "jira", "mark", "OPS-2", "--parent", "OPS-1"]);
+    let marked =
+        fx.column("SELECT work_id || ' ' || json_extract(data, '$.parent') FROM event WHERE type = 'jira.marked'");
+    assert_eq!(marked, ["ITEM-2 OPS-1"], "the item by label; the Jira parent as written");
+}
+
 struct Server {
     child: Child,
     port: u16,
@@ -256,11 +304,22 @@ fn serve(fx: &Fixture) -> Server {
 }
 
 fn get(s: &Server, path: &str) -> (u16, String) {
+    call(s, "GET", path, "")
+}
+
+fn post(s: &Server, path: &str, body: &Value) -> (u16, String) {
+    call(s, "POST", path, &body.to_string())
+}
+
+fn call(s: &Server, method: &str, path: &str, body: &str) -> (u16, String) {
     let mut conn = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
     conn.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: loom_token={}\r\nConnection: close\r\n\r\n",
-        s.port, s.token
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
+         Cookie: loom_token={}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        s.token,
+        body.len(),
+        port = s.port,
     );
     conn.write_all(req.as_bytes()).unwrap();
     let mut raw = String::new();
@@ -346,6 +405,16 @@ fn the_board_shows_labels_and_reads_them_only_where_an_item_belongs() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["work"]["id"], "OPS-1");
     assert_eq!(v["also_known_as"], serde_json::json!(["ITEM-1"]));
+    let (status, body) = get(&s, "/api/search/preview?id=work:OPS-1");
+    assert_eq!(status, 200, "a doc key reads a label: {body}");
+    let (status, body) = get(&s, "/api/room/stream?channel=OPS-1");
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(v["posts"].as_array().is_some_and(|p| !p.is_empty()), "the item's stream by label: {body}");
+    let (status, body) = post(&s, "/api/room/read", &serde_json::json!({"channel": "OPS-1"}));
+    assert_eq!(status, 200, "{body}");
+    let cursors = fx.column("SELECT key FROM meta WHERE key LIKE 'room.read.%' ORDER BY key");
+    assert_eq!(cursors, ["room.read.ITEM-1"], "the read cursor is the item's, whichever label read it");
     let clones = fx.dir.join("clones").canonicalize().unwrap();
     for folder in ["OPS-1", "ITEM-1"] {
         let path = format!("/api/docs/file{}", Path::new(&clones).join(folder).join("notes.md").display());

@@ -302,7 +302,9 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let now = req.now.unwrap_or_else(|| Ts::from_unix_ms(0));
     let names = names(db, cfg)?;
     let parsed = query::parse(&req.q, now, &names);
-    let sc = scope(&parsed, req);
+    let mut sc = scope(&parsed, req);
+    // `in:` names the item by any id or label; the index keys it by the id it was created with.
+    sc.work_id = sc.work_id.map(|w| db.item(&w)).transpose()?;
     let limit = if req.limit == 0 { 10 } else { req.limit.min(MAX_ROWS) };
     let mut cands: Vec<Cand> = Vec::new();
     let mut jump_row: Option<Row> = None;

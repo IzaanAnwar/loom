@@ -67,6 +67,17 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
             let horizon = data_str(ev, "horizon").map(str::parse).transpose()?.unwrap_or(Horizon::Now);
             set_horizon(tx, work_id(ev)?, horizon, None)?;
         }
+        ty::WORK_REKEYED => {
+            // The label the item is shown with from now on and its number under its key: the log keeps every label,
+            // so a rebuild gives back the table, numbers held by earlier labels included.
+            let label = data_str(ev, "label").ok_or_else(|| Error::internal("work.rekeyed without data.label"))?;
+            let n = ev
+                .data
+                .get("n")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| Error::internal("work.rekeyed without data.n"))?;
+            tx.relabel_work(work_id(ev)?, label, n, ev.ts)?;
+        }
         ty::WORK_PLANNED => {
             let to: Horizon =
                 data_str(ev, "to").ok_or_else(|| Error::internal("work.planned without data.to"))?.parse()?;

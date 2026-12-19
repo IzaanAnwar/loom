@@ -400,7 +400,7 @@ pub trait Tx: Reader {
     fn insert_work(&mut self, w: &Work, num: i64) -> Result<()>;
     fn update_work(&mut self, w: &Work) -> Result<()>;
     /// Shows local item `work_id` as `label` from now on (`store::label::relabel`); nothing else changes.
-    fn relabel_work(&mut self, work_id: &str, label: &str, at: Ts) -> Result<()>;
+    fn relabel_work(&mut self, work_id: &str, label: &str, n: i64, at: Ts) -> Result<()>;
     fn set_deps(&mut self, work_id: &str, blocked_by: &[String]) -> Result<()>;
     fn set_work_domains(&mut self, work_id: &str, domains: &[String]) -> Result<()>;
     fn add_proof(&mut self, work_id: &str, text: &str) -> Result<u32>;

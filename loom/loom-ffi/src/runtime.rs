@@ -170,13 +170,12 @@ impl Runtime {
         Ok(Self { app, poller, live_link, config_file, sign_in: None })
     }
 
-    /// One call from the apps. A label in an item field of its arguments (`item_key::ITEM_FIELDS`) names its item;
-    /// the answer names each moved item by its label now, so the apps show ids as given (`item_key::Labels`).
+    /// One call from the apps. Whatever names an item in its arguments is read as one where it is looked up; the
+    /// answer names each moved item by its label now, so the apps show ids as given (`item_key::Labels`).
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
         let operation = Operation::parse(name).ok_or_else(|| Error::usage("unknown desktop operation"))?;
-        let mut args = decode::<Value>(raw)?;
+        let args = decode::<Value>(raw)?;
         let labels = self.app.db.read(|r| Labels::load(r))?;
-        labels.resolve_fields(&mut args);
         let mut answer = self.run(operation, args).map_err(|mut e| {
             e.message = labels.text(&e.message).into_owned();
             e
@@ -680,6 +679,14 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["ITEM-1", "ITEM-2"]);
+        let post = loom::domain::ops::msg::Post {
+            kind: loom::domain::ops::msg::Kind::Fyi,
+            to: Some("all".into()),
+            text: "where the first one stands".into(),
+            work: Some(ids[0].clone()),
+            ..Default::default()
+        };
+        app.write(Source::Cli, |tx, ctx| loom::domain::ops::msg::post(tx, ctx, &post)).unwrap();
         let moved = vec![ids[0].clone()];
         app.write(Source::Cli, |tx, ctx| rekey(tx, ctx, Rekey::Items(&moved), "OPS", false)).unwrap();
         drop(app);
@@ -717,6 +724,12 @@ mod tests {
             assert_eq!(detail["detail"]["also_known_as"], json!(["ITEM-1"]), "{name}");
             assert!(!first_ids(&detail), "{name}: {detail}");
         }
+        let posts = |v: &Value| v["posts"].as_array().map_or(0, Vec::len);
+        let by_label = call("room.stream", json!({"channel": "OPS-1"}));
+        assert_eq!(posts(&by_label), 1, "the item's stream by its label: {by_label}");
+        assert!(!first_ids(&by_label), "{by_label}");
+        let channels = call("room.channels", json!({}));
+        assert!(!first_ids(&channels), "{channels}");
         let edited = call("agent.edit", json!({"id": "OPS-1", "title": "OPS-1"}));
         assert_eq!((&edited["id"], &edited["title"]), (&json!("OPS-1"), &json!("OPS-1")), "a title is text");
         drop(runtime);

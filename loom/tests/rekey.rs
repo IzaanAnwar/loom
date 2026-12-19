@@ -141,7 +141,7 @@ fn a_rekey_shows_a_label_and_changes_no_record() {
     assert_eq!(replay.changed, 0, "the projection after a rekey is what a replay of the log gives");
     let events = env.db_read(|r| r.events(&EventQuery { kinds: vec![ty::WORK_REKEYED.into()], ..Default::default() }));
     assert_eq!(events[0].work_id.as_deref(), Some("ITEM-1"));
-    assert_eq!(events[0].data, json!({"label": "OPS-1"}));
+    assert_eq!(events[0].data, json!({"label": "OPS-1", "n": 1}));
 }
 
 /// S2: per-item meta (`room.read.<id>`, an overlap cache by branch) is the item's by the id it was created with, so
@@ -209,7 +209,7 @@ fn a_taken_number_takes_the_next_and_a_label_has_one_item() {
     let app = item(&mut env, "App", "acme-app");
     assert_eq!(moves(&rekey(&mut env, &[&app], "OPS")), [("ITEM-1", "OPS-2")], "OPS-1 is taken");
     let other = item(&mut env, "App two", "acme-app");
-    let err = env.try_as(&human(), Source::Cli, |tx, ctx| tx.relabel_work(&other, "ops-2", ctx.now)).unwrap_err();
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| tx.relabel_work(&other, "ops-2", 2, ctx.now)).unwrap_err();
     assert!(err.message.contains("already names ITEM-1"), "{}", err.message);
 }
 
@@ -271,7 +271,7 @@ fn the_team_hubs_key_is_never_a_local_key() {
         };
         ops::work::create(tx, ctx, &input)
     });
-    let err = made.err().expect("refused");
+    let err = made.expect_err("refused");
     assert!(err.message.contains("team hub's key"), "{}", err.message);
 }
 
@@ -462,4 +462,121 @@ fn the_app_board_lists_ids_of_two_keys_as_given() {
         serde_json::from_str(include_str!("../fixtures/contract/agent-cards.json")).unwrap();
     let shown: Vec<&str> = fixture.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
     assert_eq!(shown, ["ITEM-12", "OPS-3"], "the apps' fixture holds two keys");
+}
+
+fn label_rows(env: &Env) -> Vec<String> {
+    let sql = "SELECT label, work_id, key, n, at, current FROM work_label ORDER BY label";
+    let rows = readonly::query(&env.dir.join("loom.db"), sql, &[], 100).unwrap().rows;
+    rows.into_iter().map(|r| serde_json::Value::Object(r).to_string()).collect()
+}
+
+/// Class A (S17): the labels are the log's. With every label row lost, a rebuild brings back each label, the one
+/// shown and the numbers they hold, from `work.rekeyed`.
+#[cfg(feature = "test-fault")]
+#[test]
+fn the_labels_come_back_from_the_log() {
+    let mut env = Env::new("rekey-replay");
+    let a = item(&mut env, "One", "acme-app");
+    let b = item(&mut env, "Two", "acme-app");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    rekey(&mut env, &[&a, &b], "OPS");
+    rekey(&mut env, &[&a], "ITEM");
+    let before = label_rows(&env);
+    assert_eq!(before.len(), 2, "OPS-1 stays held, OPS-2 is shown: {before:#?}");
+    let event = env.db_read(|r| r.events(&EventQuery { kinds: vec![ty::WORK_REKEYED.into()], ..Default::default() }));
+    assert_eq!(event[0].data, json!({"label": "OPS-1", "n": 1}), "the event carries the label and its number");
+
+    loom::store::fault::clear_labels(&env.dir.join("loom.db")).unwrap();
+    let replay = env.as_(&human(), ops::rebuild::rebuild);
+    assert_eq!(label_rows(&env), before, "the rebuild gave back every label");
+    assert_eq!(replay.changed, 2, "the rebuild counts the labels it put back");
+    assert_eq!(env.as_(&human(), ops::rebuild::rebuild).changed, 0);
+    assert_eq!((shown(&mut env, "ITEM-1"), shown(&mut env, "ITEM-2")), ("ITEM-1".into(), "OPS-2".into()));
+    assert_eq!(item(&mut env, "Three", "infra"), "OPS-3", "OPS-1 stays held by ITEM-1");
+}
+
+/// Class A (S16): opening a v25 database adds the label table and its indexes and rewrites nothing else; a rollup
+/// rebuild would write here and fail.
+#[cfg(feature = "test-fault")]
+#[test]
+fn opening_a_v25_database_only_adds_the_label_table() {
+    let mut env = Env::new("rekey-v25");
+    item(&mut env, "One", "acme-app");
+    let path = env.dir.join("loom.db");
+    loom::store::fault::before_labels(&path).unwrap();
+    loom::store::fault::fail_inserts(&path, "activity_day").unwrap();
+    env.db = loom::store::Db::open(&path).expect("the migration writes no rollup");
+    loom::store::fault::clear(&path, "activity_day").unwrap();
+    assert!(label_rows(&env).is_empty());
+    assert_eq!(item(&mut env, "Two", "acme-app"), "ITEM-2");
+}
+
+/// S1: an id a store made while the key was configured in lower case (`item-1`) is found by any case of it, and its
+/// label replaces it in what loom shows.
+#[cfg(feature = "test-fault")]
+#[test]
+fn a_lower_case_id_from_before_is_found_in_any_case() {
+    let mut env = Env::new("rekey-legacy-case");
+    item(&mut env, "One", "acme-app");
+    let path = env.dir.join("loom.db");
+    loom::store::fault::set_item_id(&path, "ITEM-1", "item-1").unwrap();
+    env.db = loom::store::Db::open(&path).unwrap();
+    for name in ["item-1", "ITEM-1", "Item-1"] {
+        assert_eq!(named(&mut env, name).as_deref(), Some("item-1"), "{name}");
+        assert_eq!(env.db_read(|r| ops::need_work(r, name)).id, "item-1", "{name}");
+    }
+    project(&mut env, "ops", "OPS", &["infra"]);
+    assert_eq!(moves(&rekey(&mut env, &["ITEM-1"], "OPS")), [("item-1", "OPS-1")]);
+    let labels = env.db_read(|r| Labels::load(r));
+    assert_eq!(labels.text("item-1 moved"), "OPS-1 moved");
+}
+
+/// S13: a number is one spelling. An imported `ITEM-01` moving where `OPS-1` is taken takes the next number, and the
+/// plan, the check, the stored label and the report all say the same.
+#[test]
+fn a_number_has_one_spelling_in_the_plan_the_store_and_the_report() {
+    let mut env = Env::new("rekey-zero");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    let taken = item(&mut env, "Infra one", "infra");
+    let imported = env.work_with(WorkCreate {
+        title: "From Linear".into(),
+        ext_source: Some(ExtSource::Linear),
+        ext_ref: Some("ITEM-01".into()),
+        ..Default::default()
+    });
+    assert_eq!((taken.as_str(), imported.as_str()), ("OPS-1", "ITEM-01"));
+    assert_eq!(moves(&rekey(&mut env, &[&imported], "OPS")), [("ITEM-01", "OPS-2")]);
+    assert_eq!(named(&mut env, "OPS-2").as_deref(), Some("ITEM-01"));
+    assert_eq!(named(&mut env, "OPS-1").as_deref(), Some("OPS-1"));
+    assert_eq!(shown(&mut env, "ITEM-01"), "OPS-2");
+}
+
+/// S10: a team hub whose key local items already use is not linked, and the reason says which item to move; a
+/// Linear import never takes the linked hub's key.
+#[test]
+fn a_hub_whose_key_local_items_use_is_refused_plainly() {
+    let mut env = Env::new("rekey-hub-late");
+    let a = item(&mut env, "App", "acme-app");
+    project(&mut env, "team", "TEAM", &["infra"]);
+    rekey(&mut env, &[&a], "TEAM");
+    let hub =
+        loom::link::Linked { url: "https://hub.example".into(), person: env.cfg.me.id.clone(), prefix: "TEAM".into() };
+    let err = env.try_as(&human(), Source::Cli, |tx, _| loom::link::set_linked(tx, &hub)).unwrap_err();
+    assert!(err.message.contains("TEAM-1") && err.message.contains("work rekey"), "{}", err.message);
+
+    let mut env = Env::new("rekey-hub-linear");
+    project(&mut env, "team", "TEAM", &["infra"]);
+    env.link_hub("https://hub.example");
+    let made = env.try_as(&human(), Source::Cli, |tx, ctx| {
+        let input = WorkCreate {
+            title: "From Linear".into(),
+            kind: Some(WorkType::Feature),
+            ext_source: Some(ExtSource::Linear),
+            ext_ref: Some("TEAM-5".into()),
+            ..Default::default()
+        };
+        ops::work::create(tx, ctx, &input)
+    });
+    let err = made.expect_err("refused");
+    assert!(err.message.contains("team hub's key"), "{}", err.message);
 }

@@ -16,7 +16,8 @@ pub fn plan_ids(
 ) -> Result<Vec<(String, String)>> {
     let mut moving: Vec<(&String, String)> = Vec::new();
     for id in items {
-        let Some((old_key, num)) = id.rsplit_once('-') else { continue };
+        // One spelling of the number everywhere: `ITEM-01` keeps 1, planned, checked, stored and reported as `KEY-1`.
+        let (Some((old_key, _)), Some(num)) = (id.rsplit_once('-'), super::number_of(id)) else { continue };
         if old_key != key && !moving.iter().any(|(from, _)| *from == id) {
             moving.push((id, format!("{key}-{num}")));
         }

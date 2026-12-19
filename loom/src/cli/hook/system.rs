@@ -56,11 +56,7 @@ pub fn hook_ancestry() -> Vec<Proc> {
     let mut pid = crate::sys::parent_pid();
     for _ in 0..64 {
         let Some((ppid, comm)) = comms.get(&pid) else { break };
-        let tty = if Runtime::by_process(base(comm)).is_some() {
-            tty_of(pid)
-        } else {
-            String::new()
-        };
+        let tty = if Runtime::by_process(base(comm)).is_some() { tty_of(pid) } else { String::new() };
         out.push(Proc { comm: comm.clone(), args: args.get(&pid).map(|a| a.1.clone()).unwrap_or_default(), tty });
         if *ppid <= 1 || *ppid == pid {
             break;
@@ -329,11 +325,14 @@ pub fn new_commits(dir: &str, old: Option<&str>, new: &str, since: i64) -> Vec<S
             .take(200)
             .collect(),
         Ok(o) => {
-            eprintln!("loom hook: test check: git rev-list {range} in {dir}: {}", String::from_utf8_lossy(&o.stderr).trim());
+            crate::errln!(
+                "loom hook: test check: git rev-list {range} in {dir}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
             Vec::new()
         }
         Err(e) => {
-            eprintln!("loom hook: test check: git rev-list in {dir}: {e}");
+            crate::errln!("loom hook: test check: git rev-list in {dir}: {e}");
             Vec::new()
         }
     }

@@ -330,7 +330,7 @@ pub fn unsettled(r: &dyn Reader, session: Option<&str>) -> Result<Vec<Wait>> {
         .filter_map(|a| match fold(a, None) {
             Ok(w) => Some(w),
             Err(e) => {
-                eprintln!("loom: W-{} is a wait record this loom can't read, left as it is: {}", a.seq, e.message);
+                crate::errln!("loom: W-{} is a wait record this loom can't read, left as it is: {}", a.seq, e.message);
                 None
             }
         })

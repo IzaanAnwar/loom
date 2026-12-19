@@ -129,7 +129,7 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
         }
     };
     Ok(done.unwrap_or_else(|e| {
-        eprintln!("loom hook: {}", e.message);
+        crate::errln!("loom hook: {}", e.message);
         silent()
     }))
 }
@@ -186,7 +186,7 @@ fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input, runtime: Runtime) {
     let r =
         app.write(Source::Hook, |tx, ctx| crate::cli::core::setup::mark(tx, &folder, name, via.as_deref(), ctx.now));
     if let Err(e) = r {
-        eprintln!("loom hook: mark: {}", e.message);
+        crate::errln!("loom hook: mark: {}", e.message);
     }
 }
 
@@ -764,7 +764,7 @@ const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 /// A rules hook that failed adds nothing; the call goes on.
 fn log_rules(e: crate::error::Error) -> Option<String> {
-    eprintln!("loom hook: rules: {}", e.message);
+    crate::errln!("loom hook: rules: {}", e.message);
     None
 }
 
@@ -955,7 +955,7 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             ops::emit(tx, ctx, ctx.event(ty::POLL_REFUSED).subject(mask_command(command)).data(data)).map(drop)
         };
         if let Err(e) = app.write(Source::Hook, refused) {
-            eprintln!("loom hook: poll record: {}", e.message);
+            crate::errln!("loom hook: poll record: {}", e.message);
         }
         return Ok(guard_block(app, input, poll::refusal(poll)));
     }
@@ -982,13 +982,13 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             at: app.clock.now(),
         };
         if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
-            eprintln!("loom hook: call record: {}", e.message);
+            crate::errln!("loom hook: call record: {}", e.message);
         }
         match commit_watch::start(app, id, command, &cwd) {
             Ok(stale) => {
                 commit_watch::scan(app, stale);
             }
-            Err(e) => eprintln!("loom hook: commit watch: {}", e.message),
+            Err(e) => crate::errln!("loom hook: commit watch: {}", e.message),
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
@@ -1241,7 +1241,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             (field(&["to", "agent_id", "recipient"]), field(&["message", "content", "text"]))
             && let Err(e) = app.write(Source::Hook, |tx, ctx| ops::run::rebind_on_message(tx, ctx, &to, &text))
         {
-            eprintln!("loom hook: moving a resumed run to its new item: {}", e.message);
+            crate::errln!("loom hook: moving a resumed run to its new item: {}", e.message);
         }
     }
     let failure = (input.hook_event_name.as_deref() == Some("PostToolUseFailure"))
@@ -1357,14 +1357,14 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             ops::overlap::warn(tx, ctx)
         });
         if let Err(e) = warned {
-            eprintln!("loom hook: overlaps: {}", e.message);
+            crate::errln!("loom hook: overlaps: {}", e.message);
         }
     }
     let weakened_notes = commit_watch::scan(app, watch);
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
     // the facts above, and it never blocks the call.
     let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
-        eprintln!("loom hook: room delivery: {}", e.message);
+        crate::errln!("loom hook: room delivery: {}", e.message);
         String::new()
     });
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
@@ -1388,7 +1388,7 @@ fn start_sync(app: &mut App) {
     if let Err(e) = started {
         let error = format!("could not start the GitHub sync: {e}");
         if let Err(e) = app.write(Source::Hook, |tx, ctx| crate::gh::pipeline::record_failure(tx, ctx, &error)) {
-            eprintln!("loom hook: {error}; recording it failed too: {}", e.message);
+            crate::errln!("loom hook: {error}; recording it failed too: {}", e.message);
         }
     }
 }
@@ -1485,7 +1485,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(topic) = spawn.and_then(|s| s.headline) {
             let ctx = Ctx { session_id: input.session_id.clone(), run_id: Some(run.id.clone()), ..ctx.clone() };
             if let Err(e) = ops::topic::claim(tx, &ctx, &topic, run.work_id.as_deref(), Some(&run.id), &|_, _| None) {
-                eprintln!("loom hook: topic: {}", e.message);
+                crate::errln!("loom hook: topic: {}", e.message);
             }
         }
         Ok(())
@@ -1573,7 +1573,7 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
         ops::msg::send(tx, ctx, sid, &text).map(|_| ())
     });
     if let Err(e) = done {
-        eprintln!("loom hook: report check: {}", e.message);
+        crate::errln!("loom hook: report check: {}", e.message);
     }
 }
 
@@ -1599,7 +1599,7 @@ fn count_usage(app: &mut App, session: &str, only: Option<&str>) {
     let picked: Vec<&Run> =
         all.iter().filter(|r| r.exec_state.is_ended() && only.map_or(!r.tokens_exact, |id| r.id == id)).collect();
     if let Err(e) = crate::cli::core::usage::count(app, &picked, &all, Source::Hook) {
-        eprintln!("loom hook: usage count: {}", e.message);
+        crate::errln!("loom hook: usage count: {}", e.message);
     }
 }
 
@@ -1747,7 +1747,7 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let reason = input.reason.as_deref().unwrap_or("other");
     if let Err(e) = draft_handoffs(app, input, "the session's end") {
-        eprintln!("loom hook: handoff drafts: {}", e.message);
+        crate::errln!("loom hook: handoff drafts: {}", e.message);
     }
     let mut unpolled = Vec::new();
     app.write(Source::Hook, |tx, ctx| {

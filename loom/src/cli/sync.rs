@@ -143,7 +143,10 @@ struct Preview {
 
 /// The site `acli` is signed in to, for a dry run with a project and no site: asked with the Jira sync's deadline,
 /// so a slow answer is not cut off at `gh`'s minute and a timeout the user chose is kept.
-fn preview_site(app: &mut App, lookup: impl FnOnce(std::time::Duration) -> std::result::Result<String, String>) -> Result<String> {
+fn preview_site(
+    app: &mut App,
+    lookup: impl FnOnce(std::time::Duration) -> std::result::Result<String, String>,
+) -> Result<String> {
     let t = app.read(|r, ctx| crate::jira::sync::deadline(r, ctx.cfg))?;
     lookup(t).map_err(Error::internal)
 }
@@ -192,7 +195,8 @@ fn jira_locked(
             for spec in &preview.link {
                 let (w, key) =
                     spec.split_once('=').ok_or_else(|| Error::usage(format!("--link takes ITEM=KEY, not {spec}")))?;
-                p.preview_link(w.trim(), &key.trim().to_ascii_uppercase())?;
+                let w = app.read(|r, _| Ok(r.resolve_work_id(w.trim())?.unwrap_or_else(|| w.trim().to_string())))?;
+                p.preview_link(&w, &key.trim().to_ascii_uppercase())?;
             }
             p
         }

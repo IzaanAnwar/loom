@@ -267,7 +267,8 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
         let session_act = session_run.and_then(|run| activity.get(&run.id));
         let claimed: BTreeSet<String> =
             claims.iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target.clone()).collect();
-        let work = on.of_session(claimed.into_iter().collect(), session_run.and_then(|run| run.work_id.clone()), &s.id)?;
+        let work =
+            on.of_session(claimed.into_iter().collect(), session_run.and_then(|run| run.work_id.clone()), &s.id)?;
         let (status, since) = match presence(r, &s.id)? {
             _ if ctx.now.secs_since(s.last_seen_at) > quiet_after => ("quiet".to_string(), Some(s.last_seen_at)),
             Some((state, since)) => (state, Some(since)),
@@ -971,7 +972,7 @@ pub fn route_to_supervisor(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<(
         ..Default::default()
     };
     if let Err(e) = msg::post(tx, ctx, &post) {
-        eprintln!("loom: {} not routed to the supervisor: {}", d.id, e.message);
+        crate::errln!("loom: {} not routed to the supervisor: {}", d.id, e.message);
     }
     Ok(())
 }

@@ -7,9 +7,9 @@ mod labels;
 mod plan;
 mod projects;
 
-pub use labels::{ALSO_KNOWN_AS, ITEM_ARGS, ITEM_FIELDS, KEEP_FIELDS, Labels};
+pub use labels::{ALSO_KNOWN_AS, KEEP_FIELDS, Labels, install, shown};
 pub use plan::plan_ids;
-pub use projects::{key_for_repo, key_of, key_shaped, normalize, project, project_of, validate};
+pub use projects::{key_for_repo, key_of, key_shaped, normalize, number_of, project, project_of, validate};
 
 use crate::config::Config;
 use crate::error::Result;

@@ -24,6 +24,11 @@ pub fn key_of(id: &str) -> &str {
     id.rsplit_once('-').map_or(id, |(k, _)| k)
 }
 
+/// An id's number, as a counter holds it: `ITEM-01` and `ITEM-1` are both 1.
+pub fn number_of(id: &str) -> Option<i64> {
+    id.rsplit_once('-').and_then(|(_, n)| n.parse::<i64>().ok()).filter(|n| *n > 0)
+}
+
 /// The key an item in `repo` takes: its project's, else `[work] prefix`.
 pub fn key_for_repo<'a>(cfg: &'a Config, repo: Option<&str>) -> &'a str {
     repo.and_then(|r| project_of(cfg, r)).map_or(cfg.work.prefix.as_str(), |(_, p)| p.key.as_str())

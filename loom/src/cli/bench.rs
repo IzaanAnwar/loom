@@ -165,7 +165,7 @@ pub fn run(cmd: BenchCmd, json: bool) -> Result<Out> {
             if !over.is_empty() {
                 let names: Vec<String> =
                     over.iter().map(|t| format!("{} ({:.0} ms, {})", t.path, t.p95_ms, t.status)).collect();
-                println!("{}", lines.join("\n"));
+                crate::outln!("{}", lines.join("\n"));
                 return Err(Error::refused(format!(
                     "over the {budget_ms} ms p95 budget or failing: {}",
                     names.join(", ")
@@ -215,7 +215,7 @@ pub fn run(cmd: BenchCmd, json: bool) -> Result<Out> {
             lines.push(format!("writer: {written} events while the pages loaded ({writes_per_sec}/s asked)"));
             let report = json!({"pages": rows, "runs": runs, "budget_ms": budget_ms, "events_written": written});
             if !over.is_empty() {
-                println!("{}", lines.join("\n"));
+                crate::outln!("{}", lines.join("\n"));
                 return Err(Error::refused(format!(
                     "over the {budget_ms} ms p95 budget or failing: {}",
                     over.join(", ")

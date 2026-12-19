@@ -503,12 +503,12 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                     for d in found {
                         let same = if d.repo.is_some() && d.repo == mine { ", same repo" } else { "" };
                         let state = d.state.as_deref().unwrap_or("?").replace('_', " ");
-                        eprintln!("loom: warning: possible duplicate: {} ({state}{same}): {}", d.id, d.title);
+                        crate::errln!("loom: warning: possible duplicate: {} ({state}{same}): {}", d.id, d.title);
                     }
                 }
                 None => {
                     for s in &created.similar {
-                        eprintln!("loom: warning: similar to {} ({}): {}", s.id, s.state, s.title);
+                        crate::errln!("loom: warning: similar to {} ({}): {}", s.id, s.state, s.title);
                     }
                 }
             }
@@ -525,7 +525,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                     Ok(out) => text.push_str(&format!("; marked for Jira; {}", out.text.lines().next().unwrap_or(""))),
                     Err(e) => {
                         text.push_str("; marked for Jira");
-                        eprintln!("loom: the Jira sync failed ({}); `loom sync jira` tries again", e.message);
+                        crate::errln!("loom: the Jira sync failed ({}); `loom sync jira` tries again", e.message);
                     }
                 }
             }

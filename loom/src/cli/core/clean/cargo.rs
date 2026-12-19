@@ -29,14 +29,19 @@ struct Cleanup {
 
 pub(in crate::cli::core) fn before_heavy(app: &mut App) {
     match prune_when_due(app, prune_root) {
-        Ok(freed) if freed > 0 => eprintln!("loom: pruned {} of stale Cargo artifacts", super::gb(freed)),
-        Err(error) => eprintln!("loom: could not prune stale Cargo artifacts: {error}"),
+        Ok(freed) if freed > 0 => crate::errln!("loom: pruned {} of stale Cargo artifacts", super::gb(freed)),
+        Err(error) => crate::errln!("loom: could not prune stale Cargo artifacts: {error}"),
         _ => {}
     }
 }
 
 /// The pid of another process pruning now, while its cleanup lease runs and it is alive: a heavy run waits for it.
-pub(in crate::cli::core) fn cleaning(r: &dyn Reader, now: Ts, pid: i64, host: &str) -> crate::error::Result<Option<i64>> {
+pub(in crate::cli::core) fn cleaning(
+    r: &dyn Reader,
+    now: Ts,
+    pid: i64,
+    host: &str,
+) -> crate::error::Result<Option<i64>> {
     let Some(c) = lease(r)? else { return Ok(None) };
     let mine = c.pid == pid && c.host == host;
     let gone = c.until <= now || (c.host == host && !super::super::lock::pid_alive(c.pid));
@@ -64,7 +69,10 @@ fn prune_when_due(app: &mut App, prune: impl FnOnce(&Path, SystemTime) -> u64) -
         let cutoff = UNIX_EPOCH + Duration::from_millis(ctx.now.minus(KEEP_AGE).unix_ms().max(0) as u64);
         tx.set_meta(PRUNE_KEY, &ctx.now.to_string())?;
         let lease = Cleanup { pid, host: host.clone(), until: ctx.now.plus(CLEANUP_TTL) };
-        tx.set_meta(CLEANUP_KEY, &serde_json::to_string(&lease).map_err(|e| crate::error::Error::internal(e.to_string()))?)?;
+        tx.set_meta(
+            CLEANUP_KEY,
+            &serde_json::to_string(&lease).map_err(|e| crate::error::Error::internal(e.to_string()))?,
+        )?;
         Ok(Some((root, cutoff)))
     })?;
     let Some((root, cutoff)) = due else { return Ok(0) };
@@ -253,7 +261,13 @@ mod tests {
         let me = std::process::id() as i64;
         // Another loom process on this host: its own pid, alive while the test runs (this one's parent).
         let other = i64::from(std::os::unix::process::parent_id());
-        let claim = lock::Claim { domain: "heavy", ttl: Duration::from_secs(600), pid: other, host: &host, command: "cargo test" };
+        let claim = lock::Claim {
+            domain: "heavy",
+            ttl: Duration::from_secs(600),
+            pid: other,
+            host: &host,
+            command: "cargo test",
+        };
         let turn = |db: &mut crate::store::Db| {
             db.write(|tx| {
                 let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;

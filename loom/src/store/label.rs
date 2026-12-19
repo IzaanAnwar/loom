@@ -8,18 +8,22 @@ use crate::clock::Ts;
 use crate::domain::model::WorkLabel;
 use crate::error::{Error, Result};
 
-macro_rules! resolve_sql {
-    () => {
-        "SELECT id FROM work WHERE id IN (?1, upper(?1)) \
-         UNION ALL SELECT work_id FROM work_label WHERE label = ?1 LIMIT 1"
-    };
+/// The item `reference` names, as the id it was created with: the item with that id; else the item that has or
+/// had it as a label (any case); else an item whose id is it in another case (`item-1`, made while a key was
+/// configured in lower case). Every lookup of an item, in the store and in search, goes through here.
+pub(crate) fn resolve(c: &Connection, reference: &str) -> Result<Option<String>> {
+    for sql in [
+        "SELECT id FROM work WHERE id = ?1",
+        "SELECT work_id FROM work_label WHERE label = ?1",
+        "SELECT id FROM work WHERE upper(id) = upper(?1) ORDER BY id LIMIT 1",
+    ] {
+        let found: Option<String> = c.prepare_cached(sql)?.query_row([reference], |r| r.get(0)).optional()?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
-
-/// The item `?1` names: the item created with that id (any case of its key), else the item that has it as a label.
-pub(super) const RESOLVE: &str = resolve_sql!();
-
-/// The item `?1` names, as (id, title).
-pub(super) const WORK_TITLE: &str = concat!("SELECT id, title FROM work WHERE id = (", resolve_sql!(), ")");
 
 /// The keys the store's ids carry, upper case: its local items' (team outcomes are the hub's) and its labels'.
 pub(super) const ITEM_KEYS: &str = "SELECT DISTINCT upper(substr(id, 1, instr(id, '-') - 1)) FROM work \
@@ -59,33 +63,43 @@ pub(super) fn max_number(c: &Connection, key: &str) -> Result<u64> {
     Ok(n.max(0) as u64)
 }
 
-/// Shows local item `work_id` as `label` (`KEY-n`) from now on; its own id clears its label. A label another item
-/// has, or ever had, is refused: every label keeps naming one item.
-pub(super) fn relabel(c: &Connection, work_id: &str, label: &str, at: Ts) -> Result<()> {
+/// Shows local item `work_id` as `label` (`KEY-n`, its number `n`) from now on; its own id clears its label. A label
+/// another item has, or ever had, is refused: every label keeps naming one item. `work.rekeyed` is projected here,
+/// live and on a rebuild.
+pub(super) fn relabel(c: &Connection, work_id: &str, label: &str, n: i64, at: Ts) -> Result<()> {
     let local: Option<i64> = c.query_row("SELECT num FROM work WHERE id = ?", [work_id], |r| r.get(0)).optional()?;
     match local {
         None => return Err(Error::not_found("work item", work_id)),
-        Some(n) if n <= 0 => {
+        Some(num) if num <= 0 => {
             return Err(Error::usage(format!("{work_id} is a team outcome: it keeps the team board's id")));
         }
         Some(_) => {}
     }
-    let holder: Option<String> = c.query_row(RESOLVE, [label], |r| r.get(0)).optional()?;
-    if holder.as_deref().is_some_and(|h| h != work_id) {
-        return Err(Error::usage(format!("{label} already names {}", holder.unwrap_or_default())));
+    if let Some(holder) = resolve(c, label)?.filter(|h| h != work_id) {
+        return Err(Error::usage(format!("{label} already names {holder}")));
     }
     c.execute("UPDATE work_label SET current = 0 WHERE work_id = ? AND current = 1", [work_id])?;
     if label.eq_ignore_ascii_case(work_id) {
         return Ok(());
     }
-    let (key, n) = label
+    let key = label
         .rsplit_once('-')
-        .and_then(|(k, n)| Some((k.to_ascii_uppercase(), n.parse::<i64>().ok()?)))
-        .ok_or_else(|| Error::usage(format!("{label} is not <KEY>-<n>")))?;
+        .filter(|(_, num)| num.parse::<i64>() == Ok(n) && *num == n.to_string())
+        .map(|(k, _)| k.to_ascii_uppercase())
+        .ok_or_else(|| Error::usage(format!("{label} is not <KEY>-{n}")))?;
     c.execute(
         "INSERT INTO work_label (label, work_id, key, n, at, current) VALUES (?1, ?2, ?3, ?4, ?5, 1) \
          ON CONFLICT (label) DO UPDATE SET current = 1",
         params![format!("{key}-{n}"), work_id, key, n, at],
     )?;
     Ok(())
+}
+
+/// Every label row, for a rebuild to compare: what the log gave back must be what was there.
+pub(super) fn dump(c: &Connection) -> Result<Vec<String>> {
+    let mut st = c.prepare_cached(
+        "SELECT json_array('work_label', label, work_id, key, n, at, current) FROM work_label ORDER BY label",
+    )?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

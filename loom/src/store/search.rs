@@ -468,11 +468,22 @@ impl SearchDb {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The doc `key` names; an item's key (`work:<id>`) by any id or label of the item.
     pub fn doc_by_key(&self, key: &str) -> Result<Option<DocRow>> {
+        let key = match key.strip_prefix("work:") {
+            Some(id) => format!("work:{}", self.item(id)?),
+            None => key.to_string(),
+        };
         Ok(self
             .conn
             .query_row(&format!("SELECT {DOC_COLS} FROM search_doc WHERE key = ?"), [key], doc_row)
             .optional()?)
+    }
+
+    /// `reference` as the item it names (`label::resolve`), else as given: the index keys items by the id they
+    /// were created with.
+    pub fn item(&self, reference: &str) -> Result<String> {
+        Ok(super::label::resolve(&self.conn, reference)?.unwrap_or_else(|| reference.to_string()))
     }
 
     pub fn chunks(&self, ids: &[i64]) -> Result<Vec<ChunkRow>> {
@@ -531,7 +542,7 @@ impl SearchDb {
     /// `reference` and, when it names an item, the id it was created with and every label it has or had.
     fn spellings(&self, reference: &str) -> Result<Vec<String>> {
         let mut out = vec![reference.to_string()];
-        let item: Option<String> = self.conn.query_row(super::label::RESOLVE, [reference], |r| r.get(0)).optional()?;
+        let item = super::label::resolve(&self.conn, reference)?;
         if let Some(id) = item {
             let mut st = self.conn.prepare_cached("SELECT label FROM work_label WHERE work_id = ?")?;
             let labels = st.query_map([&id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -649,7 +660,10 @@ impl SearchDb {
     /// The thing an exact id names, as (key or target, title): `ITEM-n`, `D-n`, `M-n`, `MK-n`, `REL-n`, a PR, a sha.
     pub fn exists(&self, table: Exists, id: &str) -> Result<Option<(String, String)>> {
         let (sql, arg): (&str, String) = match table {
-            Exists::Work => (super::label::WORK_TITLE, id.to_string()),
+            Exists::Work => {
+                let Some(id) = super::label::resolve(&self.conn, id)? else { return Ok(None) };
+                ("SELECT id, title FROM work WHERE id = ?", id)
+            }
             Exists::Decision => ("SELECT id, what FROM decision WHERE id = ?", id.to_string()),
             Exists::Mistake => {
                 ("SELECT id, kind || coalesce(' ' || tool, '') FROM mistake WHERE id = ?", id.to_string())

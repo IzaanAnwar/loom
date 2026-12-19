@@ -245,9 +245,11 @@ impl SqliteStore {
                             table_as("decision", "decision_v17")
                         ))?;
                     }
-                    // v22: the rollups are recomputed from the whole log in this migration, also when an older binary
-                    // ran in between (it sets its own version and leaves the rollups behind the log).
-                    let rollups_new = v >= 1 && v < SCHEMA_VERSION;
+                    // v22: the rollups are recomputed from the whole log in this migration, also when a binary from
+                    // before v23 (which filled `fact_seq`) ran in between and left the rollups behind the log. Later
+                    // binaries keep the rollups, and their watermark catches a gap (`reconcile_rollups`), so a
+                    // version that only adds a table (v24, v25, v26) rewrites nothing.
+                    let rollups_new = (1..23).contains(&v);
                     // v23: `work_activity.fact_seq`; the rollups are rebuilt below, which fills it.
                     let has_fact_seq = store
                         .conn
@@ -1583,6 +1585,20 @@ impl SqliteTx<'_> {
         Ok(rows.collect::<rusqlite::Result<Vec<T>>>()?)
     }
 
+    /// `id` as the item it names (`label::resolve`): every read and every write keyed by an item uses the id it was
+    /// created with, whichever id or label the caller had. Anything that names no item stays as given.
+    fn item(&self, id: &str) -> Result<String> {
+        Ok(super::label::resolve(self.c, id)?.unwrap_or_else(|| id.to_string()))
+    }
+
+    fn item_of(&self, id: Option<&str>) -> Result<Option<String>> {
+        id.map(|id| self.item(id)).transpose()
+    }
+
+    fn items(&self, ids: &[String]) -> Result<Vec<String>> {
+        ids.iter().map(|id| self.item(id)).collect()
+    }
+
     fn strings(&self, sql: &str, arg: &str) -> Result<Vec<String>> {
         self.many(sql, [arg], |r| r.get(0))
     }
@@ -1639,14 +1655,14 @@ impl Reader for SqliteTx<'_> {
         self.memo(
             || format!("work {id}"),
             || {
-                let sql = format!("SELECT {WORK_COLS} FROM work WHERE id = ({})", super::label::RESOLVE);
-                self.one(&sql, [id], work_row)
+                let Some(id) = super::label::resolve(self.c, id)? else { return Ok(None) };
+                self.one(&format!("SELECT {WORK_COLS} FROM work WHERE id = ?"), [id], work_row)
             },
         )
     }
 
     fn resolve_work_id(&self, id: &str) -> Result<Option<String>> {
-        self.one(super::label::RESOLVE, [id], |r| r.get(0))
+        super::label::resolve(self.c, id)
     }
 
     fn work_labels(&self) -> Result<Vec<WorkLabel>> {
@@ -1654,6 +1670,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn earlier_labels(&self, work_id: &str) -> Result<Vec<String>> {
+        let work_id = &self.item(work_id)?;
         super::label::earlier(self.c, work_id)
     }
 
@@ -1711,18 +1728,22 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn deps(&self, work_id: &str) -> Result<Vec<String>> {
+        let work_id = &self.item(work_id)?;
         self.strings("SELECT blocked_by FROM work_dep WHERE work_id = ? ORDER BY blocked_by", work_id)
     }
 
     fn dependents(&self, work_id: &str) -> Result<Vec<String>> {
+        let work_id = &self.item(work_id)?;
         self.strings("SELECT work_id FROM work_dep WHERE blocked_by = ? ORDER BY work_id", work_id)
     }
 
     fn work_domains(&self, work_id: &str) -> Result<Vec<String>> {
+        let work_id = &self.item(work_id)?;
         self.strings("SELECT domain FROM work_domain WHERE work_id = ? ORDER BY domain", work_id)
     }
 
     fn proofs(&self, work_id: &str) -> Result<Vec<Proof>> {
+        let work_id = &self.item(work_id)?;
         self.memo(
             || format!("proofs {work_id}"),
             || {
@@ -1734,6 +1755,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn comments(&self, work_id: &str) -> Result<Vec<Comment>> {
+        let work_id = &self.item(work_id)?;
         self.many(
             &format!(
                 "SELECT {COMMENT_COLS} FROM comment WHERE work_id = ? AND deleted_at IS NULL ORDER BY created_at, id"
@@ -1763,6 +1785,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn thread(&self, work_id: &str) -> Result<Vec<GhThread>> {
+        let work_id = &self.item(work_id)?;
         self.many(
             &format!("SELECT {THREAD_COLS} FROM gh_thread WHERE work_id = ? ORDER BY created_at, id"),
             [work_id],
@@ -1808,6 +1831,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn runs(&self, q: &RunQuery) -> Result<Vec<Run>> {
+        let q = &RunQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("runs {q:?}"),
             || {
@@ -1842,6 +1866,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn decisions(&self, q: &DecisionQuery) -> Result<Vec<Decision>> {
+        let q = &DecisionQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("decisions {q:?}"),
             || {
@@ -1873,6 +1898,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn evidence(&self, work_id: &str) -> Result<Vec<Evidence>> {
+        let work_id = &self.item(work_id)?;
         self.memo(|| format!("evidence {work_id}"), || {
             self.many(
                 &format!("SELECT {EVIDENCE_COLS} FROM evidence WHERE work_id = ? AND superseded_by IS NULL ORDER BY created_at, id"),
@@ -1901,6 +1927,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn prs(&self, q: &PrQuery) -> Result<Vec<Pr>> {
+        let q = &PrQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("prs {q:?}"),
             || {
@@ -2119,6 +2146,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>> {
+        let q = &EventQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("events {q:?} {}", self.view().is_some()),
             || {
@@ -2157,6 +2185,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn issues(&self, q: &IssueQuery) -> Result<Vec<GhIssue>> {
+        let q = &IssueQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         let mut f = Filter::default();
         f.eq("work_id", q.work_id.as_deref());
         f.eq("state", q.state.map(|s| s.as_str()));
@@ -2217,6 +2246,8 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn issue_links(&self, work_id: Option<&str>) -> Result<Vec<IssueLink>> {
+        let work_id = self.item_of(work_id)?;
+        let work_id = work_id.as_deref();
         let mut f = Filter::default();
         f.eq("work_id", work_id);
         let sql =
@@ -2324,6 +2355,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>> {
+        let q = &FeedQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("feed {q:?} {}", self.view().is_some()),
             || {
@@ -2440,6 +2472,8 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn search_events(&self, words: &str, kinds: &[String], work: Option<&str>, limit: usize) -> Result<Vec<i64>> {
+        let work = self.item_of(work)?;
+        let work = work.as_deref();
         let Some(q) = crate::domain::rollup::match_query(words) else { return Ok(Vec::new()) };
         let kinds_json = serde_json::to_string(kinds).unwrap_or_else(|_| "[]".into());
         self.many(
@@ -2461,6 +2495,8 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn stage_changes(&self, work_id: Option<&str>) -> Result<Vec<(String, Ts, String, String)>> {
+        let work_id = self.item_of(work_id)?;
+        let work_id = work_id.as_deref();
         let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
         match work_id {
             Some(w) => self.many(
@@ -2515,6 +2551,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_event(&mut self, ev: &NewEvent, id: &str, ts: Ts) -> Result<Option<Event>> {
+        let ev = &NewEvent { work_id: self.item_of(ev.work_id.as_deref())?, ..ev.clone() };
         let n = self.c.execute(
             "INSERT INTO event (id, ts, type, actor_id, session_id, run_id, work_id, decision_id, subject, outcome, \
              data, source, notify, to_session, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -2640,8 +2677,8 @@ impl Tx for SqliteTx<'_> {
         Ok(())
     }
 
-    fn relabel_work(&mut self, work_id: &str, label: &str, at: Ts) -> Result<()> {
-        super::label::relabel(self.c, work_id, label, at)
+    fn relabel_work(&mut self, work_id: &str, label: &str, n: i64, at: Ts) -> Result<()> {
+        super::label::relabel(self.c, work_id, label, n, at)
     }
 
     fn update_work(&mut self, w: &Work) -> Result<()> {
@@ -2682,6 +2719,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn set_deps(&mut self, work_id: &str, blocked_by: &[String]) -> Result<()> {
+        let (work_id, blocked_by) = (&self.item(work_id)?, &self.items(blocked_by)?);
         self.c.execute("DELETE FROM work_dep WHERE work_id = ?", [work_id])?;
         for b in blocked_by {
             self.c.execute("INSERT OR IGNORE INTO work_dep (work_id, blocked_by) VALUES (?, ?)", [work_id, b])?;
@@ -2690,6 +2728,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn set_work_domains(&mut self, work_id: &str, domains: &[String]) -> Result<()> {
+        let work_id = &self.item(work_id)?;
         self.c.execute("DELETE FROM work_domain WHERE work_id = ?", [work_id])?;
         for d in domains {
             self.c.execute("INSERT OR IGNORE INTO work_domain (work_id, domain) VALUES (?, ?)", [work_id, d])?;
@@ -2698,6 +2737,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn add_proof(&mut self, work_id: &str, text: &str) -> Result<u32> {
+        let work_id = &self.item(work_id)?;
         let n: u32 =
             self.c.query_row("SELECT COALESCE(MAX(n), 0) + 1 FROM proof WHERE work_id = ?", [work_id], |r| r.get(0))?;
         self.c.execute("INSERT INTO proof (work_id, n, text) VALUES (?, ?, ?)", params![work_id, n, text])?;
@@ -2705,6 +2745,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn set_proof_evidence(&mut self, work_id: &str, n: u32, evidence_id: Option<&str>) -> Result<()> {
+        let work_id = &self.item(work_id)?;
         self.c.execute(
             "UPDATE proof SET evidence_id = ? WHERE work_id = ? AND n = ?",
             params![evidence_id, work_id, n],
@@ -2713,16 +2754,19 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_comment(&mut self, c: &Comment) -> Result<()> {
+        let c = &Comment { work_id: self.item(&c.work_id)?, ..c.clone() };
         write_comment(self.c, "INSERT", c)?;
         Ok(())
     }
 
     fn update_comment(&mut self, c: &Comment) -> Result<()> {
+        let c = &Comment { work_id: self.item(&c.work_id)?, ..c.clone() };
         write_comment(self.c, "INSERT OR REPLACE", c)?;
         Ok(())
     }
 
     fn upsert_thread(&mut self, t: &GhThread) -> Result<()> {
+        let t = &GhThread { work_id: self.item_of(t.work_id.as_deref())?, ..t.clone() };
         self.c.execute(
             &format!(
                 "INSERT INTO gh_thread ({THREAD_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -2773,6 +2817,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_run(&mut self, r: &Run) -> Result<()> {
+        let r = &Run { work_id: self.item_of(r.work_id.as_deref())?, ..r.clone() };
         self.c.execute(
             "INSERT INTO run (id, work_id, parent_run_id, resumes_run_id, session_id, agent_id, actor_id, kind, model, \
              cc_version, cwd, branch, transcript_path, started_at, last_seen_at, exec_state, ended_at, end_reason, \
@@ -2810,6 +2855,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn update_run(&mut self, r: &Run) -> Result<()> {
+        let r = &Run { work_id: self.item_of(r.work_id.as_deref())?, ..r.clone() };
         self.c.execute(
             "UPDATE run SET work_id = ?, parent_run_id = ?, session_id = ?, agent_id = ?, actor_id = ?, kind = ?, model = ?, \
              cc_version = ?, cwd = ?, branch = ?, transcript_path = ?, exec_state = ?, ended_at = ?, end_reason = ?, \
@@ -2849,6 +2895,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_decision(&mut self, d: &Decision, num: i64) -> Result<()> {
+        let d = &Decision { work_id: self.item_of(d.work_id.as_deref())?, ..d.clone() };
         self.c.execute(
             "INSERT INTO decision (id, num, kind, what, ask, unblocks, options, gate_for, work_id, run_id, \
              asked_by_session, asked_by, opened_at, state, answer, answered_by, answered_at, closed_at, stage, \
@@ -2904,6 +2951,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_evidence(&mut self, e: &Evidence) -> Result<()> {
+        let e = &Evidence { work_id: self.item(&e.work_id)?, ..e.clone() };
         self.c.execute(
             &format!("INSERT INTO evidence ({EVIDENCE_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
@@ -2925,6 +2973,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn upsert_pr(&mut self, p: &Pr) -> Result<()> {
+        let p = &Pr { work_id: self.item_of(p.work_id.as_deref())?, also_work: self.items(&p.also_work)?, ..p.clone() };
         self.c.execute(
             &format!(
                 "INSERT INTO pr ({PR_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -2966,6 +3015,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_release(&mut self, r: &Release, num: i64) -> Result<()> {
+        let r = &Release { work_ids: self.items(&r.work_ids)?, ..r.clone() };
         self.c.execute(
             "INSERT INTO release (id, num, tags, recorded_at, verified_at, rollback) VALUES (?, ?, ?, ?, ?, ?)",
             params![r.id, num, json_text(&r.tags), r.recorded_at, r.verified_at, json_text(&r.rollback)],
@@ -2977,6 +3027,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn update_release(&mut self, r: &Release) -> Result<()> {
+        let r = &Release { work_ids: self.items(&r.work_ids)?, ..r.clone() };
         self.c.execute(
             "UPDATE release SET tags = ?, verified_at = ?, merged_into = ?, rollback = ? WHERE id = ?",
             params![json_text(&r.tags), r.verified_at, r.merged_into, json_text(&r.rollback), r.id],
@@ -2993,6 +3044,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_mistake(&mut self, m: &Mistake, num: i64, dedupe: Option<&str>) -> Result<()> {
+        let m = &Mistake { work_id: self.item_of(m.work_id.as_deref())?, ..m.clone() };
         self.c.execute(
             &format!(
                 "INSERT INTO mistake ({MISTAKE_COLS}, num, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
@@ -3133,6 +3185,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn put_flake(&mut self, f: &Flake) -> Result<Flake> {
+        let f = &Flake { work_id: self.item_of(f.work_id.as_deref())?, ..f.clone() };
         match flake_num(&f.id) {
             Some(num) => {
                 self.c.execute(
@@ -3199,6 +3252,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn upsert_issue(&mut self, i: &GhIssue) -> Result<()> {
+        let i = &GhIssue { work_id: self.item_of(i.work_id.as_deref())?, ..i.clone() };
         self.c.execute(
             &format!(
                 "INSERT INTO gh_issue ({ISSUE_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ref) DO UPDATE \
@@ -3279,6 +3333,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_hold(&mut self, h: &Hold) -> Result<Hold> {
+        let h = &Hold { work_id: self.item_of(h.work_id.as_deref())?, ..h.clone() };
         self.c.execute(
             "INSERT INTO hold (kind, repo, value, label, session_id, run_id, work_id, branch, host, held_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -3301,6 +3356,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn put_issue_link(&mut self, l: &IssueLink) -> Result<()> {
+        let l = &IssueLink { work_id: self.item(&l.work_id)?, ..l.clone() };
         self.c.execute(
             "INSERT INTO issue_link (work_id, ref, linked_by, linked_at, written) VALUES (?, ?, ?, ?, ?) \
              ON CONFLICT (work_id, ref) DO UPDATE SET written = excluded.written",
@@ -3310,6 +3366,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn delete_issue_link(&mut self, work_id: &str, reference: &str) -> Result<bool> {
+        let work_id = &self.item(work_id)?;
         Ok(self.c.execute("DELETE FROM issue_link WHERE work_id = ? AND ref = ?", params![work_id, reference])? > 0)
     }
 
@@ -3395,6 +3452,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn put_feed(&mut self, row: &FeedRow) -> Result<()> {
+        let row = &FeedRow { works: self.items(&row.works)?, ..row.clone() };
         self.c.execute(
             "INSERT INTO feed (id, at, seq, upd_seq, kind, verb, repo, branch, pr_url, person, actor_id, session_id, \
              run_id, outcome, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
@@ -3443,7 +3501,8 @@ impl Tx for SqliteTx<'_> {
              UPDATE run SET work_id = NULL, kind = 'other', exec_state = 'running', ended_at = NULL, end_reason = NULL, summary = NULL, \
                  resumed_by = NULL, tokens_in = 0, tokens_out = 0, cache_read = 0, cache_write = 0, tokens_exact = 0;
              UPDATE decision SET state = 'open', answer = NULL, answered_by = NULL, answered_grant = NULL, answered_at = NULL, \
-                 closed_at = NULL, stage = NULL, reviewed_head = NULL, answer_from = NULL;",
+                 closed_at = NULL, stage = NULL, reviewed_head = NULL, answer_from = NULL;
+             DELETE FROM work_label;",
         )?;
         Ok(())
     }
@@ -3463,6 +3522,7 @@ impl Tx for SqliteTx<'_> {
         for q in queries {
             out.extend(self.many(q, [], |r| r.get::<_, String>(0))?);
         }
+        out.extend(super::label::dump(self.c)?);
         Ok(out)
     }
 

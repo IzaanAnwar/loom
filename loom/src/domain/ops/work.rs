@@ -121,8 +121,9 @@ fn new_work_id(r: &dyn Reader, ctx: &Ctx, input: &WorkCreate) -> Result<(String,
         let id = ItemKeys::of(ctx.cfg)
             .parse(ext)
             .ok_or_else(|| Error::usage(format!("Linear ref {ext} is not <key>-<n> under a configured key")))?;
+        super::team::refuse_hub_key(r, item_key::key_of(&id))?;
         if r.resolve_work_id(&id)?.is_some() {
-            return Err(Error::usage(format!("{id} already exists")));
+            return Err(Error::usage(format!("{id} already names an item")));
         }
         return Ok((id, num));
     }

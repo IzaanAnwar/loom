@@ -163,7 +163,7 @@ pub(super) fn scan(app: &mut App, watches: impl IntoIterator<Item = Watch>) -> V
         match recorded {
             Ok(false) => continue,
             Ok(true) => {}
-            Err(e) => eprintln!("loom hook: test check: {}", e.message),
+            Err(e) => crate::errln!("loom hook: test check: {}", e.message),
         }
         notes.push(format!(
             "loom: commit {sha} weakens tests ({}); the item's card shows it until a review passes on a later commit",

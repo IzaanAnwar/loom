@@ -37,7 +37,7 @@ impl IntoResponse for ApiError {
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status == StatusCode::INTERNAL_SERVER_ERROR {
-            eprintln!("loom hub: {}", self.0.message);
+            crate::errln!("loom hub: {}", self.0.message);
         }
         (status, Json(json!({"error": {"message": self.0.message}}))).into_response()
     }
@@ -138,7 +138,12 @@ pub async fn send(
         if unknown.contains(&e.to.person) {
             return Err(Error::usage(format!("envelope {}: no person {} on this hub", e.id, e.to.person)).into());
         }
-        rows.push((e.id.clone(), e.from.person.clone(), e.to.person.clone(), serde_json::to_string(e).map_err(Error::from)?));
+        rows.push((
+            e.id.clone(),
+            e.from.person.clone(),
+            e.to.person.clone(),
+            serde_json::to_string(e).map_err(Error::from)?,
+        ));
     }
     let acks: Vec<Envelope> = envelopes.iter().filter(|e| super::accepts_handoff(e)).cloned().collect();
     let (db, now) = (s.db.clone(), s.now());
@@ -224,7 +229,11 @@ pub async fn facts(
 fn pr_links(data: &Value) -> Vec<&str> {
     let mut out: Vec<&str> = data.get("pr").map(|v| v.as_str().unwrap_or("")).into_iter().collect();
     for x in data.get("prs").and_then(Value::as_array).into_iter().flatten() {
-        out.push(if x.is_object() { x.get("url").and_then(Value::as_str).unwrap_or("") } else { x.as_str().unwrap_or("") });
+        out.push(if x.is_object() {
+            x.get("url").and_then(Value::as_str).unwrap_or("")
+        } else {
+            x.as_str().unwrap_or("")
+        });
     }
     out
 }
@@ -280,7 +289,8 @@ pub async fn reserve(
             (None, ReservationKind::Migration) => (db.max_migration(&r.repo)?.unwrap_or(0) + 1).to_string(),
             (None, ReservationKind::Area) => return Err(Error::usage("an area reservation names its area")),
         };
-        let row = Reservation { kind: r.kind, repo: r.repo.clone(), key, person_id: p.clone(), branch: r.branch, at: now };
+        let row =
+            Reservation { kind: r.kind, repo: r.repo.clone(), key, person_id: p.clone(), branch: r.branch, at: now };
         Ok(match db.reserve(&row)? {
             None => json!({"taken": true, "reservation": row}),
             Some(h) if h.person_id == p => json!({"taken": true, "reservation": h}),

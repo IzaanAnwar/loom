@@ -270,7 +270,7 @@ impl Embedder {
                     self.state.store(ST_READY, Ordering::Relaxed);
                 }
                 Err(e) => {
-                    eprintln!("loom serve: meaning search: {}", e.message);
+                    crate::errln!("loom serve: meaning search: {}", e.message);
                     if let Ok(mut f) = self.failure.lock() {
                         *f = Some(e.message.clone());
                     }
