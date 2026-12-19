@@ -138,7 +138,7 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let at = env.now();
-    let mut renames = loom::gh::sync::prefetch(&env.cfg.gh, env.cfg.me.gh_login.as_deref(), &resp, at);
+    let mut renames = loom::gh::sync::prefetch(&env.cfg.gh, &env.cfg.me.logins(), &resp, at);
     if !p.renamed.is_empty() {
         renames.remember(p.url, p.head, BASE_OID, p.renamed.iter().map(|(_, old)| old.to_string()).collect());
     }

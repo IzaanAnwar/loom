@@ -56,7 +56,8 @@ pub struct Review {
 }
 
 pub struct Who<'a> {
-    pub self_login: Option<&'a str>,
+    /// Every login of the owner: `self.gh_login` and `self.aliases`.
+    pub self_logins: &'a [String],
     pub author_id: Option<String>,
     pub work_id: Option<String>,
     /// A PR last active before this is stale.
@@ -66,7 +67,7 @@ pub struct Who<'a> {
 pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     let login = n.author.as_ref().map(|a| a.login.clone());
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    let own = matches!((login.as_deref(), who.self_login), (Some(a), Some(s)) if same(a, s));
+    let own = login.as_deref().is_some_and(|a| who.self_logins.iter().any(|s| same(a, s)));
     let state = match n.state.as_str() {
         "MERGED" => PrState::Merged,
         "CLOSED" => PrState::Closed,
@@ -104,7 +105,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         .filter_map(|c| c.name.clone().or_else(|| c.context.clone()))
         .collect();
     let stale = matches!((n.updated_at, who.stale_before), (Some(u), Some(b)) if u < b);
-    let awaiting = awaiting(state, own, &requested, who.self_login, stale);
+    let awaiting = awaiting(state, own, &requested, who.self_logins, stale);
     let mut latest: Vec<ReviewBy> = Vec::new();
     for r in n.reviews.iter() {
         let Some(by) = r.author.as_ref().map(|a| a.login.clone()) else { continue };
@@ -272,11 +273,11 @@ fn review_state(s: &str) -> Option<PrReview> {
 /// wait on the owner unless only others were asked to review; another author's PR waits on the owner when
 /// the owner was asked, on the team when anyone else was, and on nobody otherwise. A PR that would wait on the
 /// owner but has been idle past `review.stale_days` is `Stale`.
-pub fn awaiting(state: PrState, own: bool, requested: &[String], self_login: Option<&str>, stale: bool) -> PrAwaiting {
+pub fn awaiting(state: PrState, own: bool, requested: &[String], self_logins: &[String], stale: bool) -> PrAwaiting {
     if state != PrState::Open {
         return PrAwaiting::None;
     }
-    let is_self = |r: &String| self_login.is_some_and(|s| r.eq_ignore_ascii_case(s));
+    let is_self = |r: &String| self_logins.iter().any(|s| r.eq_ignore_ascii_case(s));
     let asks_self = requested.iter().any(is_self);
     let asks_others = requested.iter().any(|r| !is_self(r));
     match (own, asks_self, asks_others) {
@@ -361,7 +362,7 @@ mod tests {
         let repos: Value = serde_json::from_str(include_str!("../../fixtures/gh/graphql-repos.json")).unwrap();
         let mut node = repos.pointer("/data/open/nodes/0").unwrap().clone();
         let now: Ts = "2026-11-04T12:00:00Z".parse().unwrap();
-        let who = || Who { self_login: None, author_id: None, work_id: None, stale_before: None };
+        let who = || Who { self_logins: &[], author_id: None, work_id: None, stale_before: None };
         let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now);
         assert_eq!(open.pr.detail.files.len(), 2, "the council reads an open PR's paths (migration numbers)");
         node["state"] = "MERGED".into();
@@ -378,8 +379,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pr_under_any_owner_login_is_his_own() {
+        let repos: Value = serde_json::from_str(include_str!("../../fixtures/gh/graphql-repos.json")).unwrap();
+        let mut node = repos.pointer("/data/open/nodes/0").unwrap().clone();
+        node["author"]["login"] = "OwnerPersonal".into();
+        let logins = vec!["owner-work".to_string(), "ownerpersonal".to_string()];
+        let who = Who { self_logins: &logins, author_id: None, work_id: None, stale_before: None };
+        let snap = snapshot("r", &serde_json::from_value(node).unwrap(), who, "2026-11-04T12:00:00Z".parse().unwrap());
+        assert!(snap.own, "a PR written under an alias is the owner's own");
+    }
+
+    #[test]
+    fn a_review_asked_of_any_owner_login_waits_on_him() {
+        let logins = vec!["owner-work".to_string(), "owner-personal".to_string()];
+        let asked = vec!["Owner-Personal".to_string()];
+        assert_eq!(awaiting(PrState::Open, false, &asked, &logins, false), PrAwaiting::Owner);
+    }
+
+    #[test]
     fn awaiting_follows_who_was_asked() {
-        let me = Some("owner-login");
+        let logins = vec!["owner-login".to_string()];
+        let me = logins.as_slice();
         let ask = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(awaiting(PrState::Open, true, &[], me, false), PrAwaiting::Owner);
         assert_eq!(awaiting(PrState::Open, true, &ask(&["CyOtherLogin"]), me, false), PrAwaiting::Team);

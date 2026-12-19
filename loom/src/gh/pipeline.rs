@@ -241,7 +241,7 @@ pub struct Plan {
     pub gh_timeout: Duration,
     /// Where the clones are, and whose open PRs open gates, for `sync::prefetch` before the transaction.
     pub clones: super::GhConfig,
-    pub self_login: Option<String>,
+    pub self_logins: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -364,7 +364,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
         prod_tags,
         gh_timeout,
         clones: cfg.gh.clone(),
-        self_login: cfg.me.gh_login.clone(),
+        self_logins: cfg.me.logins(),
     })
 }
 
@@ -520,7 +520,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     let t = plan.gh_timeout;
     let prs = client::run(&plan.prs_query, t).map_err(|e| e.message);
     let renames = match &prs {
-        Ok(resp) => sync::prefetch(&plan.clones, plan.self_login.as_deref(), resp, at),
+        Ok(resp) => sync::prefetch(&plan.clones, &plan.self_logins, resp, at),
         Err(_) => Default::default(),
     };
     let lineage = plan.lineage_query.as_deref().map(|q| lineage::run(q, t).map_err(|e| e.message));

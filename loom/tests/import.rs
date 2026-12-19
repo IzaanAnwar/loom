@@ -281,29 +281,34 @@ fn linear_import_wants_a_fresh_database() {
     assert_eq!(db.ok(&["work", "show", "CER-1"])["work"]["title"], "A native item");
 }
 
-// A fake `gh` shell script: Unix only.
+/// The environment for `loom import gh-issues` against a fake `gh` that lists the issues in `issues`, shows the
+/// closed ones from `fixtures/import/gh-view` and logs every call to `gh.log`. A shell script: Unix only.
+#[cfg(unix)]
+fn fake_gh(db: &Db, issues: &Path) -> Vec<(&'static str, String)> {
+    let bin = db.dir.join("bin");
+    let gh = bin.join("gh");
+    if !gh.exists() {
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = "#!/bin/sh\necho \"$@\" >> \"$LOOM_TEST_GH_LOG\"\ncase \"$2\" in\n  list) cat \"$LOOM_TEST_GH_JSON\" ;;\n  view) cat \"$LOOM_TEST_GH_VIEWS/$3.json\" ;;\nesac\n";
+        std::fs::write(&gh, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    vec![
+        ("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())),
+        ("LOOM_TEST_GH_JSON", issues.display().to_string()),
+        ("LOOM_TEST_GH_VIEWS", fixture("gh-view").display().to_string()),
+        ("LOOM_TEST_GH_LOG", db.dir.join("gh.log").display().to_string()),
+        ("CLAUDECODE", "1".to_string()),
+    ]
+}
+
 #[cfg(unix)]
 #[test]
 fn gh_issues_sync_is_read_only_and_follows_closes_and_reopens() {
     let db = Db::new("gh");
-    let bin = db.dir.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let gh = bin.join("gh");
-    let script = "#!/bin/sh\necho \"$@\" >> \"$LOOM_TEST_GH_LOG\"\ncase \"$2\" in\n  list) cat \"$LOOM_TEST_GH_JSON\" ;;\n  view) cat \"$LOOM_TEST_GH_VIEWS/$3.json\" ;;\nesac\n";
-    std::fs::write(&gh, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let log = db.dir.join("gh.log");
-    let env = |file: &str| {
-        vec![
-            ("PATH", path.clone()),
-            ("LOOM_TEST_GH_JSON", fixture(file).display().to_string()),
-            ("LOOM_TEST_GH_VIEWS", fixture("gh-view").display().to_string()),
-            ("LOOM_TEST_GH_LOG", log.display().to_string()),
-            ("CLAUDECODE", "1".to_string()),
-        ]
-    };
+    let env = |file: &str| fake_gh(&db, &fixture(file));
     let args = ["import", "gh-issues", "--repo", "acme/acme-landing"];
     let show = |id: &str| db.ok(&["work", "show", id]);
 
@@ -348,4 +353,55 @@ fn gh_issues_sync_is_read_only_and_follows_closes_and_reopens() {
     assert!(calls.contains("issue list -R acme/acme-landing --state open"), "{calls}");
     assert_eq!(calls.matches("issue view ").count(), 2, "one look-up per closed item: {calls}");
     assert_eq!(db.loom(&["import", "gh-issues", "--repo", "acme-landing"], &env("gh-open-1.json")).0, 2);
+}
+
+/// An issue assigned under any login of a configured person is that person's, the same as sync's PR authors: even when
+/// an earlier import made an actor for the login before it was configured, and for a teammate's alias too. A primary
+/// login the owner replaced is no longer his.
+#[cfg(unix)]
+#[test]
+fn gh_issues_assignees_resolve_through_the_people_config() {
+    let db = Db::new("gh-people");
+    let issue = |n: u32, login: &str| {
+        format!(
+            r#"{{"number": {n}, "title": "Issue {n}", "body": "", "labels": [], "assignees": [{{"login": "{login}"}}], "createdAt": "2026-10-20T08:00:00Z", "state": "OPEN", "stateReason": null}}"#
+        )
+    };
+    let import = |issues: &[String]| {
+        let list = db.dir.join("issues.json");
+        std::fs::write(&list, format!("[{}]", issues.join(","))).unwrap();
+        report(db.ok_env(&["import", "gh-issues", "--repo", "acme/acme-landing"], &fake_gh(&db, &list)))
+    };
+    let accountable = |id: &str| db.ok(&["work", "show", id])["work"]["accountable_id"].clone();
+    let config = db.dir.join("loom.toml");
+    let configured = std::fs::read_to_string(&config).unwrap();
+    assert!(configured.contains(r#"aliases = ["OwnerAlias"]"#), "the owner's first alias is OwnerAlias");
+
+    std::fs::write(&config, configured.replace(r#"aliases = ["OwnerAlias"]"#, "aliases = []")).unwrap();
+    assert_eq!(import(&[issue(20, "OwnerAlias")]).created, ["CER-1"]);
+    assert_eq!(accountable("CER-1"), "owneralias", "before the alias is configured it is a stranger's login");
+
+    let cy = r#"{ id = "cy", name = "Cy", gh_login = "cy-gh" }"#;
+    assert!(configured.contains(cy));
+    let with_aliases =
+        configured.replace(cy, r#"{ id = "cy", name = "Cy", gh_login = "cy-gh", aliases = ["CyOtherLogin"] }"#);
+    std::fs::write(&config, &with_aliases).unwrap();
+    let mut issues = vec![issue(20, "OwnerAlias"), issue(21, "OwnerAlias"), issue(22, "CyOtherLogin")];
+    let later = import(&issues);
+    assert_eq!(later.created, ["CER-2", "CER-3"]);
+    assert_eq!(accountable("CER-2"), "owner", "the owner's alias is the owner, whatever actor the login had before");
+    assert_eq!(accountable("CER-3"), "cy", "a teammate's alias is the teammate");
+
+    issues.push(issue(23, "owner-login"));
+    assert_eq!(import(&issues).created, ["CER-4"]);
+    assert_eq!(accountable("CER-4"), "owner");
+    let primary = r#"gh_login = "owner-login""#;
+    assert_eq!(with_aliases.matches(primary).count(), 1, "the owner's primary login");
+    std::fs::write(&config, with_aliases.replace(primary, r#"gh_login = "owner-new""#)).unwrap();
+    issues.push(issue(24, "owner-new"));
+    assert_eq!(import(&issues).created, ["CER-5"]);
+    assert_eq!(accountable("CER-5"), "owner", "the owner's new primary login is the owner");
+    issues.push(issue(25, "owner-login"));
+    assert_eq!(import(&issues).created, ["CER-6"]);
+    assert_eq!(accountable("CER-6"), "owner-login", "a primary login the owner gave up is no longer the owner");
 }

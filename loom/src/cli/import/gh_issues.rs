@@ -11,7 +11,7 @@ use super::{ImportReport, at_as};
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::input::WorkCreate;
-use crate::domain::model::{Actor, ActorKind, ExtSource, Source, WorkState, WorkType};
+use crate::domain::model::{Actor, ExtSource, Source, WorkState, WorkType};
 use crate::domain::ops::{self, Ctx, emit, work};
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx, WorkQuery};
@@ -61,7 +61,6 @@ pub struct Snapshot {
 
 /// Imports run from the owner's terminal before any read; a fixed deadline still stops a hung call.
 const IMPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
 
 pub fn check_repo(repo: &str) -> Result<()> {
     if repo.split('/').count() != 2 || repo.contains(char::is_whitespace) {
@@ -143,32 +142,10 @@ fn map_labels(labels: &[Named]) -> (WorkType, Vec<String>) {
     (kind.unwrap_or(WorkType::Feature), areas)
 }
 
-fn gh_actor(tx: &mut dyn Tx, ctx: &Ctx, login: &str) -> Result<Actor> {
-    if let Some(a) = tx.actor_by_gh(login)? {
-        return Ok(a);
-    }
-    let me = &ctx.cfg.me;
-    if me.gh_login.as_deref() == Some(login) {
-        let a = Actor { linear_id: tx.actor(&me.id)?.and_then(|a| a.linear_id), ..ops::self_actor(ctx.cfg) };
-        tx.upsert_actor(&a)?;
-        return Ok(a);
-    }
-    let a = Actor {
-        id: login.to_lowercase(),
-        kind: ActorKind::Human,
-        name: None,
-        gh_login: Some(login.to_string()),
-        linear_id: None,
-        is_self: false,
-    };
-    tx.upsert_actor(&a)?;
-    Ok(a)
-}
-
 fn create(tx: &mut dyn Tx, ctx: &Ctx, sync: &Actor, repo: &str, issue: &GhIssue) -> Result<String> {
     let (kind, areas) = map_labels(&issue.labels);
     let accountable_id = match issue.assignees.first() {
-        Some(l) => Some(gh_actor(tx, ctx, &l.login)?.id),
+        Some(l) => Some(ops::people::actor_for_login(tx, ctx.cfg, &l.login, false)?),
         None => None,
     };
     let create = WorkCreate {
