@@ -134,12 +134,14 @@ private struct WorkCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 6) {
                     if let health = item.health { AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16) }
+                    // Short of room the repo gives way first, then the PR; a failed check and the ask stay whole.
                     if let repo = item.repo {
-                        Text(model.repoNames[repo] ?? repo).foregroundStyle(Ink.tertiary).lineLimit(1)
+                        Text(model.repoNames[repo] ?? repo).foregroundStyle(Ink.tertiary).lineLimit(1).layoutPriority(-1)
                     }
                     Spacer(minLength: 4)
-                    if item.ask != nil { AskChip(since: model.oldestAskByItem[item.id]?.at) } else if let pr = item.pr { PullRequestMark(pr: pr) }
-                    Text(time).foregroundStyle(Ink.tertiary).monospacedDigit()
+                    if let pr = item.pr { PullRequestMark(pr: pr) }
+                    if item.ask != nil { AskChip(since: model.oldestAskByItem[item.id]?.at).layoutPriority(1) }
+                    if !time.isEmpty { Text(time).foregroundStyle(Ink.tertiary).monospacedDigit() }
                 }
                 .font(TextStyle.callout)
             }

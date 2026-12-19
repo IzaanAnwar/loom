@@ -27,8 +27,9 @@ struct AskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !inList { header }
-            if !inList || ask.headline != ask.short {
-                Text(ask.headline)
+            // In a list the line above already says the short name; a headline that starts with it shows the rest.
+            if let title = inList ? ask.headline.withoutLeading(ask.short) : ask.headline {
+                Text(title)
                     .font(inList ? TextStyle.body : TextStyle.title)
                     .foregroundStyle(inList ? Ink.secondary : Ink.label)
                     .fixedSize(horizontal: false, vertical: true)
@@ -40,7 +41,7 @@ struct AskCard: View {
                 if let body = body(isCommand: isCommand) { ClampedText(body).foregroundStyle(Ink.secondary) }
                 // Context, not more instruction: lighter than the body, in its own short fold.
                 if let why = ask.why { ClampedText("Why now: \(why)", lines: 3).foregroundStyle(Ink.tertiary) }
-                if isCommand { CommandBlock(command: ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask) }
+                if isCommand { CommandBlock(command: ask.command) }
             }
             AskFacts(card: ask.card)
             if ask.gate == nil && ask.plan == nil && ask.options.count > 1 {
@@ -68,7 +69,7 @@ struct AskCard: View {
     /// What the ask says under its title; a first line that only repeats the title is left out. A command's own line is
     /// shown apart, in its block, and why it matters now under it.
     private func body(isCommand: Bool) -> String? {
-        let said = isCommand || ask.ask == ask.headline ? nil : ask.ask
+        let said = isCommand ? ask.commandLeadIn : ask.ask == ask.headline ? nil : ask.ask
         return [ask.situation, said].compactMap { $0 }.joined(separator: "\n\n").withoutLeading(ask.headline, ask.short)
     }
 
@@ -104,6 +105,10 @@ struct AskCard: View {
                                     done: "\(plural(plan.items.count, "item")) created")
                 }
                 .help("Asks for Touch ID, then creates the items")
+            } else if ask.isReadyToMerge {
+                // loom closes the line when it sees the PR merged, so the command is what the owner needs from it.
+                primary("Copy Command", symbol: nil) { copy(ask.command) }
+                    .help("Copies \(ask.command); the line goes once loom sees the merge")
             } else if ask.isChore {
                 primary("Done", symbol: nil) { await finish() }
                     .help("Tells the session you did it")
@@ -137,7 +142,11 @@ struct AskCard: View {
                 if let asker = ask.asker, let session = model.session(named: asker) {
                     Button("Open \(asker)’s Page") { model.showAgent(session.id) }
                 }
-                if ask.gate == nil && !ask.isChore { Button("Already Done") { Task { await finish() } } }
+                if ask.isReadyToMerge {
+                    Button("Mark Done") { Task { await finish() } }
+                } else if ask.gate == nil && !ask.isChore {
+                    Button("Already Done") { Task { await finish() } }
+                }
                 Button("Drop This Ask", role: .destructive) {
                     Task { await model.act("decision.drop", ["id": .string(ask.id)], done: "Ask dropped") }
                 }

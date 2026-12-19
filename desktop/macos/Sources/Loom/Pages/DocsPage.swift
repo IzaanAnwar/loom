@@ -187,7 +187,7 @@ private struct DocsReader: View {
                     // Home as ~, as Finder and Terminal say it; a long path loses its middle, never its ends.
                     Text((doc["dir"].text as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
                     if let size = doc["size"].double { Text("· \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))").fixedSize() }
-                    if let changed = doc["modified"].date { Text("· changed \(ago(changed))").fixedSize() }
+                    if let changed = doc["modified"].date { Text("· changed \(age(changed))").fixedSize() }
                 }
                 .font(TextStyle.detail).foregroundStyle(Ink.tertiary)
             }

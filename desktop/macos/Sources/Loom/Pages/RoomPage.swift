@@ -205,7 +205,7 @@ struct RoomDirectory {
         ["all", "owner"].contains(channel) || channel.hasPrefix("repo:") ? nil : channel
     }
 
-    /// A session's name: its own, else what it first worked on, else the day it started.
+    /// A session's name: its own, else its first item's short name, else "Session in <repo>".
     func name(_ member: RoomMember) -> String { unnamed[member.sessionId] ?? member.name }
 
     /// The item a session works on, by its title.
@@ -223,7 +223,7 @@ private struct RoomList: View {
     /// Written here when a pick lands on a hidden thread; only `ThreadRows` reads it.
     @State private var allThreads = false
     /// Whether the quiet repo channels are unfolded; remembered, closed at first.
-    @AppStorage("roomChannelsOpen") private var channelsOpen = false
+    @AppStorage(Preference.roomChannelsOpen.rawValue) private var channelsOpen = false
 
     var body: some View {
         ScrollViewReader { reader in

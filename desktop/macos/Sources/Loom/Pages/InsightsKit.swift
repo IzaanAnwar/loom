@@ -185,7 +185,11 @@ struct WeekBars: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
     }
 
-    private static func isThisWeek(_ week: Date) -> Bool { Calendar.current.isDate(week, equalTo: Date(), toGranularity: .weekOfYear) }
+    /// loom's weeks start Monday 00:00 UTC, whatever this Mac's calendar says: the current one is the week now falls in.
+    private static func isThisWeek(_ week: Date) -> Bool {
+        let now = Date()
+        return week <= now && now < week.addingTimeInterval(7 * 86_400)
+    }
 
     /// What the chart shows, for VoiceOver: each series' total and its busiest week.
     private var summary: String {
@@ -220,18 +224,23 @@ struct Legend: View {
 struct CountBars: View {
     let rows: [(name: String, count: Double)]
     var tone: Color = Series.neutral
-    /// A row's own colour by its name, as an agent's bar takes its avatar's hue; `tone` for the rest.
-    var toneOf: ((String) -> Color?)?
+    /// Each name starts with its avatar, as Screen Time puts an app's icon before its bar: the name says who, so the
+    /// bars stay one colour and suggest no groups.
+    var avatars = false
 
     var body: some View {
         let top = rows.map(\.count).max() ?? 1
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: 10) {
-                    Text(row.name).font(TextStyle.callout).foregroundStyle(Ink.secondary).frame(width: 150, alignment: .leading).lineLimit(1)
+                    HStack(spacing: 6) {
+                        if avatars { Avatar(name: row.name, size: 16) }
+                        Text(row.name).font(TextStyle.callout).foregroundStyle(Ink.secondary).lineLimit(1)
+                    }
+                    .frame(width: 150, alignment: .leading)
                     GeometryReader { box in
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(toneOf?(row.name) ?? tone)
+                            .fill(tone)
                             .frame(width: max(4, box.size.width * row.count / max(top, 1)))
                     }
                     .frame(height: 10)

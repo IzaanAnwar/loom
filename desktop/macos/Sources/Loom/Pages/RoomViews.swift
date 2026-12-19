@@ -212,7 +212,7 @@ struct RoomQuestion: View {
                         SectionLabel("About")
                         ItemReportRow(model: model, id: work, title: card?.short ?? card?.title) {
                             // The panel's steps, the current one in the item's status colour.
-                            Steps(stage: card?.stage ?? "", hue: card?.place?.hue ?? Ink.accent).frame(width: 84)
+                            Steps(stage: card?.stage ?? "", hue: card?.place?.hue).frame(width: 84)
                         }
                     }
                 }

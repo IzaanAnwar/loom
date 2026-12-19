@@ -109,10 +109,16 @@ private struct NeedRow: View {
                     Avatar(name: need.from ?? "loom", size: 18)
                     Text(need.short).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fadesOut()
                     // Who asked by name as well as colour: Kai, Kaminari and Kaze share a first letter. An asker that
-                    // has stopped says so in place of the age: nothing reads the answer until it starts again.
-                    Text(hasStopped ? "\(need.from ?? "It") stopped"
-                         : [showsAsker ? need.from : nil, need.at.map { age($0) }].compactMap { $0 }.joined(separator: " · "))
-                        .font(TextStyle.callout).foregroundStyle(hasStopped ? Ink.tertiary : Ink.secondary).fixedSize()
+                    // has stopped says so before the age, quieter: nothing reads the answer until it starts again.
+                    let askAge = need.at.map { " · " + age($0) } ?? ""
+                    Group {
+                        if hasStopped {
+                            Text("\(need.from ?? "It") ") + Text("stopped").foregroundStyle(Ink.tertiary) + Text(askAge)
+                        } else {
+                            Text([showsAsker ? need.from : nil, need.at.map { age($0) }].compactMap { $0 }.joined(separator: " · "))
+                        }
+                    }
+                    .font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize()
                     Image(systemName: "chevron.right")
                         .font(Glyph.disclosure)
                         .foregroundStyle(Ink.tertiary)

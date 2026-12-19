@@ -4,7 +4,7 @@ import SwiftUI
 /// What the app remembers between launches, each under the name it is stored by.
 enum Preference: String {
     case appearance, accent, workLayout, workGrouping, lastSpace, sidebarShown, sidebarWidth, panelWidth, workLookedAt
-    case avatarColors
+    case avatarColors, roomChannelsOpen, insightsDays, settingsPane
     /// The owner's id and name as loom last said them, for a window that can't read loom yet.
     case ownerID, ownerName
 }

@@ -43,8 +43,18 @@ struct TitleLine: View {
 /// current one takes the item's status colour, and a shipped item is all green. Each step names itself on hover.
 struct Steps: View {
     let stage: String
-    /// The item's status colour; the accent when it has none.
-    var hue: Color = Ink.accent
+    /// The item's status colour: its place's, else its step's, never the accent, which is for what can be pressed.
+    var hue: Color?
+
+    /// The status colour a step stands for, for an item whose place loom didn't say (quiet, or not on this laptop).
+    static func hue(_ stage: String) -> Color {
+        switch step(stage) {
+        case 1: Ink.working
+        case 2: Ink.merged
+        case 3, 4: Ink.ok
+        default: Ink.tertiary
+        }
+    }
 
     static let names = ["Planned", "Being worked on", "In review", "On its way", "Shipped"]
 
@@ -66,7 +76,7 @@ struct Steps: View {
         HStack(spacing: 4) {
             ForEach(0..<Self.names.count, id: \.self) { index in
                 Capsule()
-                    .fill(shipped ? Ink.ok : index < current ? Ink.tertiary : index == current ? hue : Ink.fill)
+                    .fill(shipped ? Ink.ok : index < current ? Ink.tertiary : index == current ? hue ?? Self.hue(stage) : Ink.fill)
                     .frame(height: 3)
                     .padding(.vertical, 4)
                     .contentShape(Rectangle())

@@ -33,7 +33,7 @@ struct ItemDetail: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         TitleLine(model: model, item: item)
-                        Steps(stage: stage(of: item), hue: item.place?.hue ?? Ink.accent).padding(.top, 2)
+                        Steps(stage: stage(of: item), hue: item.place?.hue).padding(.top, 2)
                         Properties(model: model, item: item, stage: stage(of: item), card: shared, detail: detail, since: since, cause: detail?.movedBy)
                         Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
                         switch tab {

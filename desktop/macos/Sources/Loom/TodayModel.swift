@@ -301,14 +301,13 @@ final class TodayModel {
     /// The Insights tab ⌘K asked for by an old page's name (Releases, Reviews, Learning).
     var insightsTab: InsightsPage.Tab?
 
-    /// Who this laptop's loom belongs to.
     /// Who this laptop's loom belongs to; while loom can't be read, who it last said, so a failed read never turns
     /// the owner into "You".
     var me: TodaySnapshot.Person {
         if let me = snapshot?.me { return me }
         let defaults = UserDefaults.standard
-        guard let name = defaults.string(forKey: Preference.ownerName.rawValue) else { return TodaySnapshot.Person(id: "", name: "You") }
-        return TodaySnapshot.Person(id: defaults.string(forKey: Preference.ownerID.rawValue) ?? "", name: name)
+        guard let name = defaults.object(for: .ownerName) as? String else { return TodaySnapshot.Person(id: "", name: "You") }
+        return TodaySnapshot.Person(id: defaults.object(for: .ownerID) as? String ?? "", name: name)
     }
     var selection: Selection?
     /// The ask whose plan the item panel shows, instead of an item.

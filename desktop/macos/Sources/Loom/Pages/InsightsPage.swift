@@ -8,7 +8,7 @@ struct InsightsPage: View {
     @State private var view = Tab.progress
     @State private var picked = Tab.progress
     /// The days every view that counts over time covers, so their numbers agree.
-    @AppStorage("insightsDays") private var days = 30
+    @AppStorage(Preference.insightsDays.rawValue) private var days = 30
 
     enum Report: String, CaseIterable {
         case progress = "Progress", releases = "Releases", reviews = "Reviews", learning = "Learning", agents = "Agents"
@@ -438,22 +438,19 @@ private struct InsightsPullRequests: View {
         var id: String { person["id"].text }
         var count: Int { person["merged_count"].int ?? 0 }
         var merged: [JSON] { person["merged"].array }
-        /// A bot or loom's own service account, which goes under Automation.
-        var isAutomation: Bool { id.hasPrefix("service:") || id.hasSuffix("[bot]") }
     }
 
     var body: some View {
         PageBody(data: data, title: "Pull requests") { team in
-            let authors = team["people"].array.map(Author.init).filter { $0.count > 0 }.sorted { $0.count > $1.count }
-            let people = authors.filter { !$0.isAutomation }
-            let automation = authors.filter(\.isAutomation)
+            let people = team["people"].array.map(Author.init).filter { $0.count > 0 }.sorted { $0.count > $1.count }
             let agents = byAgent(team["sessions"].array)
             InsightsColumn {
                 PageHeadline(title: "\(plural(team["merged_count"].int ?? 0, "pull request")) merged in \(days) days",
-                             lead: lead(byPeople: authors.reduce(0) { $0 + $1.count },
+                             lead: lead(byPeople: people.reduce(0) { $0 + $1.count },
                                         byAgents: Int(agents.reduce(0) { $0 + $1.count }),
+                                        byOthers: team["others_count"].int ?? 0,
                                         open: team["people"].array.compactMap { $0["open_count"].int }.reduce(0, +)))
-                if authors.isEmpty && agents.isEmpty {
+                if (team["merged_count"].int ?? 0) == 0 {
                     EmptyState(symbol: "arrow.triangle.pull", title: "No pull requests", detail: "None merged in this window.")
                 } else {
                     // One measure on both charts, merged in the same days; an agent's PR counts under the agent,
@@ -464,17 +461,13 @@ private struct InsightsPullRequests: View {
                         }
                     }
                     if !agents.isEmpty {
-                        ChartCard(title: "By agent", note: "Merged pull requests each agent opened or pushed.") {
-                            CountBars(rows: agents) { AvatarColors.hues[AvatarColors.look(of: $0, in: model.avatarHues).hue] }
+                        ChartCard(title: "By agent", note: "Merged pull requests each agent opened.") {
+                            CountBars(rows: agents, avatars: true)
                         }
                     }
                     if !people.isEmpty {
                         SectionLabel("People")
                         ForEach(people, id: \.id) { list($0) }
-                    }
-                    if !automation.isEmpty {
-                        SectionLabel("Automation")
-                        ForEach(automation, id: \.id) { list($0) }
                     }
                 }
             }
@@ -495,9 +488,14 @@ private struct InsightsPullRequests: View {
         return counts.filter { $0.value > 0 }.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 || ($0.1 == $1.1 && $0.0 < $1.0) }
     }
 
-    /// Where the total came from, so the two charts add up to it, then how fast they merged and what is still open.
-    private func lead(byPeople: Int, byAgents: Int, open: Int) -> String {
-        let split = byPeople > 0 && byAgents > 0 ? "\(byPeople) opened by people, \(byAgents) by agents. " : ""
+    /// Where loom's total came from, people's, agents' and others' shares adding up to it, then how fast they merged
+    /// and what is still open.
+    private func lead(byPeople: Int, byAgents: Int, byOthers: Int, open: Int) -> String {
+        let shares = [(byPeople, "by people"), (byAgents, "by agents"), (byOthers, "by others")].filter { $0.0 > 0 }
+        let split = shares.count > 1
+            ? shares.enumerated().map { i, share in i == 0 ? "\(share.0) opened \(share.1)" : "\(share.0) \(share.1)" }
+                .joined(separator: ", ") + ". "
+            : ""
         let merge = kpis.value?["kpis"].array.first { $0["id"].string == "lead_time_merged" }?["total"]["value"].double
         let still = "\(plural(open, "pull request")) still open."
         return split + (merge.map { "Median time to merge \(hours($0 / 3600)). " } ?? "") + still

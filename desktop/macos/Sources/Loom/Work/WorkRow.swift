@@ -39,10 +39,10 @@ struct WorkRow: View {
                     if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
                 }
             } else {
-                // A narrow line, as in Today's side column, gives its name a second line before cutting it. An open ask
-                // follows the name and never gives way.
+                // One line at every width, so rows keep one height; the tooltip has the whole name. An open ask follows
+                // the name and never gives way.
                 HStack(spacing: 8) {
-                    Text(item.short).foregroundStyle(Ink.label).lineLimit(compact ? 2 : 1).truncationMode(.tail)
+                    Text(item.short).foregroundStyle(Ink.label).lineLimit(1).truncationMode(.tail)
                     if item.ask != nil { AskChip(since: model.oldestAskByItem[item.id]?.at).layoutPriority(1) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

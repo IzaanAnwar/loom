@@ -31,7 +31,7 @@ nonisolated enum Ink {
     /// The sidebar: opaque, one step off the page.
     static let side = Color(Swatch.sidebar)
     /// Raised surfaces: an open ask, a card, the palette.
-    static let card = Color(light: 0xFFFFFF, dark: 0x29292C)
+    static let card = Color(Swatch.card)
     /// A board column's lane under its cards.
     static let lane = Color(light: 0xF5F5F7, dark: 0x1D1D1F)
     /// Quiet fills: a secondary button, a code block, a segmented track.
@@ -74,7 +74,7 @@ nonisolated enum Ink {
 }
 
 /// The values in each look that other colours are measured against, named once: Ink draws them, and the avatars keep
-/// their distance from each state and their contrast on the window.
+/// their distance from each state and their contrast on the window, the sidebar and a card.
 nonisolated enum Swatch {
     typealias Pair = (light: UInt32, dark: UInt32)
 
@@ -87,9 +87,10 @@ nonisolated enum Swatch {
     static let working: Pair = (0x1E7F8F, 0x5AC8D8)
     /// The system accent as macOS ships it, which rings a selected card.
     static let accent: Pair = (0x007AFF, 0x0A84FF)
-    static let states = [ask, ok, bad, merged, working]
     static let window: Pair = (0xFFFFFF, 0x171718)
     static let sidebar: Pair = (0xF3F3F4, 0x202022)
+    /// Raised surfaces: an open ask, a board card, the palette.
+    static let card: Pair = (0xFFFFFF, 0x29292C)
 
     /// How far apart two colours look: their distance in OKLab, times 100. About 2 is visible side by side; two
     /// 24 pt discs need about 10 to read as two colours at a glance.

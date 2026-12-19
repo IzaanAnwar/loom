@@ -23,7 +23,7 @@ struct AgentTree: View {
             InsightsColumn {
                 PageHeadline(title: working.isEmpty ? "No helper is at work" : "\(plural(working.count, "helper")) at work",
                              lead: runs.isEmpty ? "Helpers show here while sessions start them."
-                                 : "Started by \(plural(sessions.count, "session")). Open one to see what it is on and what it used.")
+                                 : "Open one to see what it is on and what it used.")
                 ForEach(order, id: \.self) { session in
                     let inSession = sessions[session] ?? []
                     let ids = Set(inSession.compactMap { $0["id"].string })
@@ -203,18 +203,29 @@ struct AgentsCoord: View {
                 if !holds.isEmpty {
                     SectionLabel("Held")
                     ForEach(Array(holds.enumerated()), id: \.offset) { _, hold in
-                        ReportRow(title: PlainWords.clipped((hold["value"].string ?? hold["topic"].string ?? hold["domain"].string ?? hold["name"].text).plainLine),
+                        // A topic held for an item goes by the item; the words it was held with (often a prompt) are in
+                        // the tooltip.
+                        let words = (hold["value"].string ?? hold["topic"].string ?? hold["domain"].string ?? hold["name"].text).plainLine
+                        ReportRow(title: hold["work_id"].string.map(model.named) ?? PlainWords.clipped(words),
                                   detail: [(hold["holder"].string ?? hold["session_name"].string).map { PlainWords.session($0) }, hold["work_id"].string].compactMap { $0 }.joined(separator: " · ")) {
                             Ago(value: hold["held_at"].isNull ? hold["since"] : hold["held_at"])
                         }
+                        .help(words)
                     }
                 }
                 let overlaps = coord["overlaps"].array
                 if !overlaps.isEmpty {
                     SectionLabel("Working on the same files")
                     ForEach(Array(overlaps.enumerated()), id: \.offset) { _, overlap in
-                        ReportRow(title: overlap["what"].string ?? overlap["repo"].text,
-                                  detail: overlap["items"].array.compactMap(\.string).map(model.named).joined(separator: ", "))
+                        // The files both touch, then where and who: the two holders and their PRs.
+                        let files = overlap["files"].array.compactMap(\.string)
+                        let holders = [overlap["a"], overlap["b"]].compactMap { $0["holder"].string }
+                        ReportRow(title: overlap["what"].string
+                                      ?? files.first.map { ($0 as NSString).lastPathComponent + (files.count > 1 ? " and \(files.count - 1) more" : "") }
+                                      ?? overlap["repo"].text,
+                                  detail: ([model.repoNames[overlap["repo"].text] ?? overlap["repo"].string] + [holders.isEmpty ? nil : holders.joined(separator: ", ")]
+                                           + overlap["items"].array.compactMap(\.string).map(model.named)).compactMap { $0 }.joined(separator: " · "))
+                        .help(files.joined(separator: "\n"))
                     }
                 }
                 let processes = coord["processes"].array

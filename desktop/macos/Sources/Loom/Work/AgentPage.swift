@@ -22,6 +22,13 @@ struct AgentPage: View {
 
     private var session: AgentBoard.LiveSession? { model.liveSessions.first { $0.id == id } }
 
+    /// When a message reaches the agent, as its state says: a quiet one promises no minute it can't keep.
+    static func readsIt(_ session: AgentBoard.LiveSession) -> String {
+        if session.endedAt != nil { return "\(session.name) has stopped: it reads this when it starts again." }
+        if session.state == .quiet { return "\(session.name) is quiet. It reads this when it next runs." }
+        return "\(session.name) reads it after its next step, usually within a minute."
+    }
+
     var body: some View {
         // A live agent's page says its name once, over its headline; the bar names only a page that has no agent head.
         PageFrame(title: session == nil ? data.value?["session"]["name"].string ?? "Agent" : "") { page }
@@ -47,9 +54,7 @@ struct AgentPage: View {
                 }
                 // An inset, not an overlay: the scroll view would sit above an overlay and take its clicks.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Composer(placeholder: "Message \(session.name)", draft: $draft,
-                             hint: session.endedAt == nil ? "\(session.name) reads it after its next step, usually within a minute."
-                                                          : "\(session.name) has stopped: it reads this when it starts again.") {
+                    Composer(placeholder: "Message \(session.name)", draft: $draft, hint: Self.readsIt(session)) {
                         await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(session.name)")
                     } extra: {
                         EmptyView()

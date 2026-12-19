@@ -136,7 +136,8 @@ private struct PaletteCard: View {
                 switch entry.mark {
                 case .symbol(let name): Image(systemName: name).font(Glyph.row).foregroundStyle(Ink.secondary)
                 case .item(let item): StatusMark(place: item.place, stage: item.stage, ended: item.ended)
-                case .agent(let session): AgentMark(name: session.name, state: session.state, minutes: session.minutes, size: 16)
+                case .agent(let session):
+                    AgentMark(name: session.name, state: session.state, minutes: session.minutes, size: 16, isStopped: session.endedAt != nil)
                 }
             }
             .frame(width: 18)
@@ -177,7 +178,10 @@ private struct PaletteCard: View {
             }
         } + [Entry(kind: .place, title: "Settings", detail: "⌘,", mark: .symbol("gearshape")) { model.openSettings() }]
         let agents = model.liveSessions.map { session in
-            Entry(kind: .agent, title: session.name, detail: session.line, mark: .agent(session)) { model.showAgent(session.id) }
+            // The sidebar's own second line, so an agent reads the same in both places.
+            let line = session.sidebarLine(oldestAsk: model.oldestAsk(from: session.name), now: .now)
+            return Entry(kind: .agent, title: session.name, detail: line.shown + (line.age.map { " · \($0)" } ?? ""),
+                         mark: .agent(session)) { model.showAgent(session.id) }
         }
         let commands = model.actions.filter { $0.isEnabled && $0.menu != .navigate && $0.id != "search" }.map { action in
             Entry(kind: .command, title: action.title, detail: action.shortcutText, mark: .symbol(action.symbol), run: action.run)

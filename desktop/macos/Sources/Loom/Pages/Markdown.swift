@@ -92,8 +92,6 @@ nonisolated enum Markdown {
     /// A line that ends a paragraph, a quote or a list item.
     private static func isBlank(_ line: some Sequence<UInt8>) -> Bool { line.allSatisfy(isSpace) }
 
-    /// A space or a tab: what may indent a fence or fill a blank line in Markdown, read as bytes so a long text is
-    /// scanned without Foundation's trimming.
     /// Whether the line that `rest` starts holds only spaces, however far past the window it runs: reads on only
     /// through those spaces, to the end of the text, "\n" or "\r\n".
     private static func isBlankToItsEnd(_ rest: Substring.UTF8View) -> Bool {
@@ -102,6 +100,8 @@ nonisolated enum Markdown {
         return first == UInt8(ascii: "\n") || first == UInt8(ascii: "\r") && tail.dropFirst().first == UInt8(ascii: "\n")
     }
 
+    /// A space or a tab: what may indent a fence or fill a blank line in Markdown, read as bytes so a long text is
+    /// scanned without Foundation's trimming.
     private static func isSpace(_ byte: UInt8) -> Bool { byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") }
 
     /// A block's inline markdown (bold, italics, code, links) as styled text, parsed once.

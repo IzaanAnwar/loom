@@ -3,7 +3,7 @@ import SwiftUI
 /// Settings, drawn like the main window: its panes in a quiet sidebar, each pane a column of grouped rows.
 struct SettingsView: View {
     let model: TodayModel
-    @AppStorage("settingsPane") private var pane = Pane.general
+    @AppStorage(Preference.settingsPane.rawValue) private var pane = Pane.general
 
     enum Pane: String, CaseIterable, Identifiable {
         case general, loom, github

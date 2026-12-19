@@ -66,7 +66,7 @@ struct HiddenCard: View {
                     if hidden["reason"].string == "not_owner" {
                         Text("loom here belongs to \(hidden["me"].text), and this window runs as \(hidden["you"].text). Open loom as \(hidden["me"].text) to answer their decisions.")
                     } else {
-                        Text("loom on this Mac has no owner set, so it can’t tell your decisions apart. In a terminal, run \(Text(command).font(TextStyle.mono)), then reopen Loom.")
+                        Text("loom on this Mac has no owner set, so it can’t tell your decisions apart. In a terminal, run \(Text(command).font(TextStyle.mono)), then reopen loom.")
                     }
                 }
                 .font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)

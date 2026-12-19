@@ -60,7 +60,7 @@ import Testing
     }
 
     /// In each look, two present names never read as one colour nor as a state's dot, their initials stay legible and
-    /// the disc stands off the sidebar.
+    /// the disc stands off the window, the sidebar and a card.
     @Test(arguments: [false, true])
     func everyColourStandsApartFromTheOthersAndFromEveryState(inDark: Bool) {
         let look = { (pair: Swatch.Pair) in inDark ? pair.dark : pair.light }
@@ -72,7 +72,9 @@ import Testing
             for other in values[(i + 1)...] { #expect(Swatch.distance(value, other) >= 10, "\(name) and \(String(other, radix: 16))") }
             for (state, least) in apart { #expect(Swatch.distance(value, look(state)) >= least, "\(name) by a state") }
             #expect(Self.contrast(value, 0xFFFFFF) >= 4.5, "white initials on \(name)")
-            #expect(Self.contrast(value, look(Swatch.sidebar)) >= 3, "\(name) on the sidebar")
+            for surface in [Swatch.window, Swatch.sidebar, Swatch.card] {
+                #expect(Self.contrast(value, look(surface)) >= 3, "\(name) on \(String(look(surface), radix: 16))")
+            }
         }
     }
 

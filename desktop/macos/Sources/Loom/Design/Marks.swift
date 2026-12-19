@@ -99,12 +99,12 @@ struct Avatar: View {
 /// message's sender, takes a colour from its spelling and says two letters, so it never passes for a present one.
 /// Distances are OKLab (`Swatch.distance`), in each look: the colours sit 10 or more apart, 10 from the waits, done and
 /// failed colours and 8 from merged, working and the accent; white initials read at 4.5:1 and the disc at 3:1 on the
-/// sidebar. Eight colours do not fit those rules in either look; seven do. Each look has its own values, since the
-/// contrast rules need darker discs on white than on the dark sidebar.
+/// window, the sidebar and a card. Eight colours do not fit those rules in either look; seven do. Each look has its own
+/// values because each keeps its distance from that look's state colours; contrast alone would let one value serve both.
 nonisolated enum AvatarColors {
     static let values: [Swatch.Pair] = [
-        (0x941B47, 0xBA3A68), (0x7E7614, 0x91721E), (0x2B6312, 0x3E7F2B), (0x275293, 0x0E7F88),
-        (0x5E70AC, 0x0A73C0), (0x774190, 0x7267D8), (0xB14788, 0x9E60A1),
+        (0x941B47, 0xC54471), (0x7E7614, 0x91721E), (0x2B6312, 0x41822E), (0x275293, 0x0E7F88),
+        (0x5E70AC, 0x1277C4), (0x774190, 0x7267D8), (0xB14788, 0x9E60A1),
     ]
     static let hues: [Color] = values.map { Color($0) }
 
@@ -171,7 +171,7 @@ nonisolated enum AvatarColors {
     }
 }
 
-/// A fact's mark beside its words: a passed check is a quiet grey tick, and only a failure takes colour.
+/// A fact's mark beside its words: a passed check ticks in the finished green, a failed one is red, anything else is grey.
 struct FactMark: View {
     let symbol: String
     var isFailure = false

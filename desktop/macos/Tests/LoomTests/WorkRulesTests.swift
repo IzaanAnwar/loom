@@ -294,7 +294,7 @@ import Testing
 
     // MARK: Filters
 
-    @Test func theFiltersSayWhatNarrowsThePage() {
+    @Test func theFiltersSayWhatNarrowsThePage() throws {
         let suite = "WorkRulesTests.filters"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
@@ -314,6 +314,11 @@ import Testing
         #expect(shell.nothingMatches.hasPrefix("No archived item") && shell.nothingMatches.hasSuffix(" matches labels “app”, “vcs”."))
         shell.asksOnly = true
         #expect(shell.hasFilters && shell.filterSummary.hasSuffix(" · 3 filters"))
+        let asking = try item(#""stage": "in_pr", "place": "in_review", "areas": ["app"], "ask": "decision""#)
+        let quiet = try item(#""stage": "in_pr", "place": "in_review", "areas": ["app"]"#, id: "CER-2")
+        shell.showsArchived = false
+        #expect(shell.matches(asking) && !shell.matches(quiet), "Asks You keeps only items that ask")
+        shell.showsArchived = true
         #expect(shell.nothingMatches.hasSuffix(" asks you and matches labels “app”, “vcs”."))
         shell.labelFilter = []; shell.showsArchived = false
         #expect(shell.nothingMatches.hasPrefix("No open item") && shell.nothingMatches.hasSuffix(" asks you."))

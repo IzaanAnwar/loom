@@ -27,7 +27,26 @@ struct Ask: Identifiable {
     var options: [String] { card["options"].array.compactMap(\.string) }
     var descriptions: [String] { card["descriptions"].array.compactMap(\.string) }
     var plan: AskPlan? { card["plan"].isNull ? nil : AskPlan(card: card["plan"]) }
-    var prURL: URL? { card["merge"]["pr_url"].string.flatMap(URL.init(string:)) }
+    var prURL: URL? { merge?["pr_url"].string.flatMap(URL.init(string:)) }
+    /// A merge line's PR: "Ready to merge", or the owner's look before its agent merges it.
+    var merge: JSON? { card["merge"].isNull ? nil : card["merge"] }
+    /// A ready PR the owner merges himself: loom closes the line when it sees the merge.
+    var isReadyToMerge: Bool { merge.map { !$0["look"].bool } ?? false }
+
+    /// What a command ask has the owner run: its backticked span when the words around it only lead in to it, else
+    /// the whole ask.
+    var command: String {
+        let text = ask.hasPrefix("! ") ? String(ask.dropFirst(2)) : ask
+        let spans = text.split(separator: "`", omittingEmptySubsequences: false)
+        guard spans.count == 3, !String(spans[1]).trimmed.isEmpty else { return text }
+        return String(spans[1]).trimmed
+    }
+    /// The words around a command's backticked span, when there are any and no merge line's facts say them already.
+    var commandLeadIn: String? {
+        guard merge == nil, command != ask else { return nil }
+        let words = ask.replacingOccurrences(of: "`\(command)`", with: "").trimmed
+        return words.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmed.nilIfEmpty
+    }
 
     /// What kind of ask it is, as its label says it.
     var kind: String {
