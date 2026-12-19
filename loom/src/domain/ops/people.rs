@@ -33,10 +33,12 @@ pub fn by_login<'a>(cfg: &'a Config, login: &str) -> Option<&'a SelfConfig> {
 }
 
 /// The actor a GitHub login stands for, in one order everywhere: a configured person (the owner or a teammate, by
-/// any of their logins) first, then an actor that already has the login, then a new one (a service for a bot).
+/// any of their logins) first, then an actor that already has the login, then a new one (a service for a bot). A
+/// person's stored actor is brought up to the config first, so a login they gave up no longer finds them.
 pub fn actor_for_login(tx: &mut dyn Tx, cfg: &Config, login: &str, bot: bool) -> Result<String> {
     if let Some(p) = by_login(cfg, login) {
-        if tx.actor(&p.id)?.is_none() {
+        let primary = p.logins().into_iter().next();
+        if tx.actor(&p.id)?.is_none_or(|a| a.gh_login != primary) {
             reconcile(tx, cfg)?;
         }
         return Ok(p.id.clone());
