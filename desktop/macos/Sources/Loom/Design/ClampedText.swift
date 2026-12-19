@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Long text folded to its first `lines` lines (four unless told), the last one fading out, then "Show More". The text
-/// is one view, laid out once at its full height; folding only clips it, between two lines, never through one. Opening
-/// animates the clip alone, so the reveal never lays the text out again. A text that would hide fewer than two lines
-/// shows whole: a click to see a line or two saves no room.
+/// Long text folded to its first `lines` lines (four unless told), the last one fading out, then "Show More". Folded,
+/// only its lead is laid out: the first paragraphs, enough to fill the fold and two lines more, so a long ask costs a
+/// click what its first lines cost. Folding clips between two lines, never through one. A text that would hide fewer
+/// than two lines shows whole: a click to see a line or two saves no room.
 struct ClampedText: View {
     let text: String
     var lines = 4
@@ -11,15 +11,23 @@ struct ClampedText: View {
     @State private var fullHeight: CGFloat = 0
     @State private var lineHeight: CGFloat = 0
     @State private var blocks: [MarkdownBlockFrame] = []
+    /// How much of the text the lead holds, in bytes; it doubles while the lead is too short to fill the fold.
+    @State private var budget = Self.firstBudget
 
     private static let fade: CGFloat = 18
+    /// More than the fold's six lines of prose at the widest column: most leads are laid out once.
+    private static let firstBudget = 1000
 
     init(_ text: String, lines: Int = 4) {
         self.text = text
         self.lines = lines
     }
 
-    private var isLong: Bool { lineHeight > 0 && fullHeight > CGFloat(lines + 2) * lineHeight + 1 }
+    /// What is laid out now: the lead while folded, everything once open.
+    private var shown: String { isOpen ? text : Self.lead(of: text, budget: budget) }
+    /// The room the fold needs: its lines and the two a fold must hide to be worth a click.
+    private var foldRoom: CGFloat { CGFloat(lines + 2) * lineHeight + 1 }
+    private var isLong: Bool { lineHeight > 0 && (shown.utf8.count < text.utf8.count || fullHeight > foldRoom) }
     private var isFolded: Bool { isLong && !isOpen }
 
     /// Where the fold cuts: the blocks that fit in `lines` lines whole, then as many whole lines of the next one as are
@@ -44,12 +52,16 @@ struct ClampedText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MarkdownText(text)
+            MarkdownText(shown)
                 .environment(\.reportsBlockFrames, true)
                 .fixedSize(horizontal: false, vertical: true)
                 .coordinateSpace(.named(MarkdownBlockFrames.space))
                 .onPreferenceChange(MarkdownBlockFrames.self) { blocks = $0 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    fullHeight = height
+                    // A lead of short lines can fall short of the fold; it takes more of the text until it fills it.
+                    if !isOpen, lineHeight > 0, height < foldRoom, shown.utf8.count < text.utf8.count { budget *= 2 }
+                }
                 .frame(height: isFolded ? foldedHeight : nil, alignment: .top)
                 .mask {
                     VStack(spacing: 0) {
@@ -100,5 +112,25 @@ extension View {
                                        value: [MarkdownBlockFrame(frame: proxy.frame(in: .named(MarkdownBlockFrames.space)), isProse: isProse)])
             }
         }
+    }
+}
+
+extension ClampedText {
+    /// The start of `text` past `budget` bytes, cut where a paragraph ends and never inside a fenced
+    /// code block, so the lead parses to the same first blocks as the whole. Short text is all lead.
+    nonisolated static func lead(of text: String, budget: Int) -> String {
+        guard text.utf8.count > budget else { return text }
+        var inFence = false
+        var consumed = 0
+        var start = text.startIndex
+        while start < text.endIndex {
+            let end = text[start...].firstIndex(of: "\n") ?? text.endIndex
+            let line = text[start..<end]
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { inFence.toggle() }
+            if !inFence, consumed >= budget, line.allSatisfy(\.isWhitespace) { return String(text[..<start]) }
+            consumed += line.utf8.count + 1
+            start = end < text.endIndex ? text.index(after: end) : text.endIndex
+        }
+        return text
     }
 }
