@@ -150,6 +150,8 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
             .map(|b| b.branch_protection_rule.as_ref().is_some_and(|r| r.requires_strict_status_checks)),
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
+        head_tree: commit.and_then(|c| c.tree.as_ref()).map(|t| t.oid.clone()),
+        more_checks: rollup.is_some_and(|r| r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)),
         unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())
             .filter(|check| unrelated_push(check, &n.head_ref_name))
             .filter_map(|check| check.details_url.clone())
@@ -321,6 +323,8 @@ fn check_json(c: &CheckContext) -> Value {
             "completed_at": c.completed_at,
             "url": c.details_url,
             "state": check_state(c),
+            "app": c.check_suite.as_ref().and_then(|s| s.app.as_ref()).map(|a| a.slug.clone()),
+            "steps": c.steps.as_ref().map(|s| s.total_count),
         }),
         (None, ctx) => {
             let state = c.state.as_deref().unwrap_or("PENDING");

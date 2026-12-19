@@ -118,6 +118,8 @@ pub mod ty {
     pub const LOCK_RECLAIMED: &str = "lock.reclaimed";
     /// A lease taken after waiting in its queue (subject the domain; data `waited_ms`).
     pub const LOCK_WAITED: &str = "lock.waited";
+    /// `loom lock run heavy` ran a command on an unchanged tree (subject `tree:<hash>`; data `local_proof::Ran`).
+    pub const CHECK_RAN_LOCALLY: &str = "check.ran_locally";
 
     pub const PR_LINKED: &str = "pr.linked";
     pub const PR_OPENED: &str = "pr.opened";

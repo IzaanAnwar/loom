@@ -23,10 +23,17 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     closes that GitHub issue if it is still open.
   - No checks on the PR: exits 3 unless --no-ci is given (run the repo's local checks first). --no-ci is the owner's
     own: loom refuses it from an agent.
+  - Local proof: where the owner's merge.local_proof_repos allows it and GitHub started none of the PR's CI (jobs it
+    put on no runner, or no checks at all), loom's check passes on the repo's [local_proof] checks recorded by
+    `loom lock run heavy` on the head's exact tree; the script then merges over those unstarted checks and says on
+    the PR which checks ran where. A check that ran and failed still blocks.
   - --ignore-check NAME: a known-unrelated check that is neither awaited nor blocking (repeatable).
   - --owner-skip-ci: the owner's own merge before CI finishes, run by him: it asks nothing and merges over the
     checks still running or failed when loom checks the head it pins. loom refuses it from an agent (exit 5), which
     merges only on green CI.
+  - A merge commit when the repo allows one. A PR another open PR builds on (based on its branch, or containing its
+    head) is never squashed or rebased: either rewrites its commits, and the next PR then conflicts with its own
+    history. Without merge commits such a PR exits 1.
   - After the merge, deletes the PR's branch, unless --keep-branch is given or the branch is long-lived: main,
     master, release, patch-release, develop, release/*, hotfix/*, the default branch, a protected branch, a
     fork's branch, or the base of another open PR. The reason a branch is kept is printed.
@@ -64,16 +71,37 @@ command -v loom >/dev/null || { echo 'loom is required (make -C loom install)' >
 url="https://github.com/$repo/pull/$pr"
 ignored_json="$(printf '%s\n' ${ignored[@]+"${ignored[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')"
 
-# Some repos allow only squash or rebase, so a fixed --merge is refused there.
+# A merge commit keeps the PR's own commits, so a PR built on them still merges cleanly afterwards. Some repos allow only
+# squash or rebase, so a fixed --merge is refused there; both rewrite the commits, so a stacked PR never takes them.
 merge_method() {
-  local allowed
+  local allowed merge squash rebase
   allowed=$(gh api "repos/$repo" -q '[.allow_merge_commit, .allow_squash_merge, .allow_rebase_merge] | @tsv' 2>/dev/null) \
     || { echo "--merge"; return; }
   read -r merge squash rebase <<<"$allowed"
-  if [[ "$merge" == true ]]; then echo "--merge"
-  elif [[ "$squash" == true ]]; then echo "--squash"
+  if [[ "$merge" == true ]]; then echo "--merge"; return; fi
+  if stacked_on; then
+    echo "$repo#$pr has another open PR built on it, and $repo allows no merge commits: a squash or rebase would rewrite the commits that PR builds on; not merging." >&2
+    return 1
+  fi
+  if [[ "$squash" == true ]]; then echo "--squash"
   elif [[ "$rebase" == true ]]; then echo "--rebase"
   else echo "--merge"; fi
+}
+
+# Whether another open PR builds on this one: based on its branch, or its head contains this PR's head. A list or
+# compare that fails counts as built on, so a stack is never squashed by a lookup that failed.
+stacked_on() {
+  local branch others number other_head other_base status
+  branch="$(gh pr view "$pr" -R "$repo" --json headRefName --jq .headRefName)" || return 0
+  others="$(gh pr list -R "$repo" --state open --json number,headRefOid,baseRefName \
+    --jq '.[] | "\(.number) \(.headRefOid) \(.baseRefName)"')" || return 0
+  while read -r number other_head other_base; do
+    [[ -n "$number" && "$number" != "$pr" ]] || continue
+    [[ "$other_base" != "$branch" ]] || return 0
+    status="$(gh api "repos/$repo/compare/$head...$other_head" --jq .status)" || return 0
+    [[ "$status" != ahead && "$status" != identical ]] || return 0
+  done <<<"$others"
+  return 1
 }
 
 # A failed delete only warns: the merge already happened, and a re-run tries again.
@@ -110,7 +138,7 @@ delete_branch() {
 # The other author's check, the readiness and who may merge all live in loom.
 gate() {
   local synced own synced_head synced_base code=0
-  stale_head=false
+  stale_head=false local_proof=''
   synced="$(loom --json sync gh --pr "$url")" || { echo "loom sync gh --pr $url failed; not merging." >&2; exit 1; }
   # The readiness loom checks is for the head it just synced: one other than the head this loop checked (a push in
   # between) is never merged; the loop reads the PR again instead.
@@ -137,13 +165,15 @@ gate() {
   }
   # One read: loom judges exactly the head and base this merge pins, against the checks as this sync read them. Only
   # the owner's own merge may go without green CI: --no-ci where none ran, or --owner-skip-ci, run by him, over the
-  # checks still running or failed; loom refuses an agent's.
+  # checks still running or failed; loom refuses an agent's. Local proof is loom's own verdict, never a flag here.
   local waived=()
   if $no_ci; then waived+=(--no-ci); fi
   if $owner_skip; then waived+=(--early); fi
   checked="$(loom --json gate check --pr "$url" --before merge --head "$head" --base "$base" ${waived[@]+"${waived[@]}"})" || code=$?
   case "$code" in
-    0) gate_open=false;;
+    0)
+      gate_open=false
+      local_proof="$(jq -c '.ready.local_proof // empty' <<<"$checked")";;
     5)
       claimed="$(jq -r '.claimed_by // empty | "\(.session_id)\(if .session_name then " (\(.session_name))" else "" end)"' <<<"$checked" 2>/dev/null || true)"
       if [[ -n "$claimed" ]]; then
@@ -209,7 +239,7 @@ check_behind() {
   [[ "$behind" =~ ^[0-9]+$ ]] || { echo "Could not compare $head with $base; not merging." >&2; exit 1; }
 }
 
-gated=false gate_open=false stale_head=false shown_gate='' shown_notice=''
+gated=false gate_open=false stale_head=false shown_gate='' shown_notice='' local_proof=''
 scoped_head='' unrelated_check_urls='[]'
 poll="${MWG_POLL_SEC:-30}"
 deadline=$(( $(date +%s) + ${MWG_TIMEOUT_SEC:-$(( ${MWG_TIMEOUT_MIN:-90} * 60 ))} ))
@@ -244,14 +274,14 @@ while (( $(date +%s) < deadline )); do
       sleep 30; continue
     fi
     echo "No CI on this PR."
-    $no_ci || { echo "Run the repo's local checks, then re-run with --no-ci." >&2; exit 3; }
+    $no_ci || [[ -n "$local_proof" ]] || { echo "Run the repo's local checks, then re-run with --no-ci." >&2; exit 3; }
   else
     notice="$(jq -r --argjson ig "$ignored_json" '.[] | select(.name as $n | $ig | index($n)) | select(.bucket == "fail" or .bucket == "cancel")
       | "Ignoring \(.bucket)ed check: \(.name)"' <<<"$checks" | sort -u)"
     [[ -z "$notice" || "$notice" == "$shown_notice" ]] || { echo "$notice"; shown_notice="$notice"; }
     blocking="$(jq -c --argjson ig "$ignored_json" 'map(select(.name as $n | $ig | index($n) | not))' <<<"$checks")"
     failed="$(jq -r "$check_id"' .[] | select(.bucket == "fail" or .bucket == "cancel") | id' <<<"$blocking" | sort -u)"
-    if [[ -n "$failed" ]] && ! $owner_skip; then
+    if [[ -n "$failed" ]] && ! $owner_skip && [[ -z "$local_proof" ]]; then
       printf 'Failing checks, not merging:\n%s\n' "$failed" >&2; exit 1
     fi
     if ! $owner_skip && jq -e 'any(.[]; .bucket == "pending")' <<<"$blocking" >/dev/null; then sleep 30; continue; fi
@@ -270,7 +300,12 @@ while (( $(date +%s) < deadline )); do
   # pins only the PR's head, not its base; GitHub then merges the head into the newer base, unchecked against it.
   # Only branch protection's "Require branches to be up to date before merging" closes that window (GitHub refuses
   # the merge while the PR is behind); without it a base push in these few seconds lands untested beside this PR.
-  gh pr merge "$pr" -R "$repo" "$(merge_method)" --match-head-commit "$head" >/dev/null
+  method="$(merge_method)" || exit 1
+  gh pr merge "$pr" -R "$repo" "$method" --match-head-commit "$head" >/dev/null
+  if [[ -n "$local_proof" ]]; then
+    gh pr comment "$pr" -R "$repo" --body "$(jq -r .summary <<<"$local_proof")" >/dev/null \
+      || echo "Could not say on $repo#$pr which checks ran where; loom recorded it on the PR's items." >&2
+  fi
   finish; exit 0
 done
 if $gate_open; then

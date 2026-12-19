@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -95,8 +96,10 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 .domain
                 .get(HEAVY)
                 .is_some_and(|d| d.commands.iter().any(|p| crate::cli::hook::shell_matches(&command, p)));
-            let key = if domain == HEAVY && !fresh && is_test { tree_key(&command) } else { None };
-            if let Some(k) = &key
+            // Every heavy run's tree: the result cache's key for a test run, and what a run's local proof is about.
+            let tree = if domain == HEAVY { tree_key(&command) } else { None };
+            let key = tree.as_ref().filter(|_| !fresh && is_test);
+            if let Some(k) = key
                 && let Some(hit) = app.read(|r, ctx| lock::cached(r, ctx, &k.key))?
             {
                 eprintln!(
@@ -109,20 +112,24 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
             }
             let started = Instant::now();
             let code = hold(app, &domain, ttl, wait, release, &command)?;
+            let ms = started.elapsed().as_millis() as i64;
             if code == 0
                 && let Some(k) = key
             {
                 let c = crate::domain::model::CachedRun {
-                    key: k.key,
-                    tree: k.tree,
+                    key: k.key.clone(),
+                    tree: k.tree.clone(),
                     command: crate::domain::mask::mask_command(&command.join(" ")),
-                    dir: k.dir,
-                    ms: started.elapsed().as_millis() as i64,
+                    dir: k.dir.clone(),
+                    ms,
                     at: app.clock.now(),
                 };
                 if let Err(e) = app.write(Source::Cli, |tx, _| lock::remember_pass(tx, &c)) {
                     eprintln!("loom: could not remember the pass: {e}");
                 }
+            }
+            if let Some(before) = &tree {
+                record_ran(app, before, &command, code, ms);
             }
             Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false })
         }
@@ -538,6 +545,39 @@ pub(crate) fn hostname() -> String {
         .unwrap_or_else(|| "localhost".to_string())
 }
 
+/// Records the run as local proof (`local_proof::record`) when the tree is the same after it as before: a command that
+/// changed the files it ran on proves nothing about either tree.
+fn record_ran(app: &mut App, before: &TreeKey, command: &[String], exit: i32, ms: i64) {
+    if tree_key(command).is_none_or(|after| after.tree != before.tree) {
+        eprintln!("loom: the files changed while it ran, so this run is no local proof of either tree");
+        return;
+    }
+    let ran = crate::domain::ops::local_proof::Ran {
+        tree: before.tree.clone(),
+        dir: before.prefix.clone(),
+        command: crate::domain::mask::mask_command(&command.join(" ")),
+        program: command.first().and_then(|p| program_file(p)),
+        exit,
+        ms,
+        machine: hostname(),
+        os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        head: git(&["rev-parse", "HEAD"], None),
+        at: None,
+    };
+    if let Err(e) = app.write(Source::Cli, |tx, ctx| crate::domain::ops::local_proof::record(tx, ctx, &ran)) {
+        eprintln!("loom: could not record the run as local proof: {e}");
+    }
+}
+
+/// The file `program` runs: itself when it names a path, else the first match along PATH.
+fn program_file(program: &str) -> Option<String> {
+    let file = match Path::new(program).components().count() {
+        1 => super::setup::program_on(&std::env::var("PATH").ok()?, program)?,
+        _ => std::fs::canonicalize(program).ok()?,
+    };
+    Some(file.display().to_string())
+}
+
 /// Release-blocking work goes first: this session holds a release lease, or its run's item is urgent.
 fn release_blocking(r: &dyn crate::store::Reader, ctx: &crate::domain::ops::Ctx) -> Result<bool> {
     if let Some(sid) = &ctx.session_id {
@@ -592,6 +632,8 @@ pub struct TreeKey {
     pub key: String,
     pub tree: String,
     pub dir: String,
+    /// The folder it runs in, from the top of the repo ("" at the top).
+    pub prefix: String,
 }
 
 /// The exact tree a command would run on: tracked and untracked (not ignored) files as they are now, hashed by
@@ -614,7 +656,7 @@ pub fn tree_key(command: &[String]) -> Option<TreeKey> {
         h.update([0]);
     }
     let key = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Some(TreeKey { key, tree, dir: format!("{top}/{prefix}") })
+    Some(TreeKey { key, tree, dir: format!("{top}/{prefix}"), prefix })
 }
 
 #[cfg(test)]

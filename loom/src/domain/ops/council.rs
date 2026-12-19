@@ -117,6 +117,9 @@ pub struct CheckResult {
     /// What clears it: the command to run, or who acts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    /// CI on the head passed on local proof (`local_proof::ci_on`) instead of green checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_proof: Option<super::local_proof::LocalProof>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -313,16 +316,6 @@ pub fn review_on(
             None => (false, format!("no review recorded for {}", short(head)), None),
         },
     })
-}
-
-pub fn ci_on(pr: &Pr) -> (bool, String) {
-    let at = pr.head_sha.as_deref().map(short).unwrap_or("its head");
-    match pr.ci {
-        CiState::Success => (true, format!("checks green on {at}")),
-        CiState::None => (false, format!("no checks ran on {at}")),
-        CiState::Pending => (false, format!("checks still running on {at}")),
-        CiState::Failure => (false, format!("checks failed on {at}")),
-    }
 }
 
 /// A migration file's number: Flyway's `V140__x.sql`, golang-migrate's `000179_x.up.sql`, `0042_ds.sql`.
@@ -585,14 +578,16 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
     let head = pr.head_sha.as_deref();
     let mut checks = Vec::new();
     for c in checks_of(cfg, when).iter().filter(|c| applies(cfg, c, pr, work)) {
+        let mut local_proof = None;
         let (ok, why, link) = match c.kind {
             CheckKind::ReviewOnHead => {
                 let (ok, why, e) = review_on(r, cfg, &evidence, pr, head)?;
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::CiOnHead => {
-                let (ok, why) = ci_on(pr);
-                (ok, why, Some(format!("{}/checks", pr.url)))
+                let ci = super::local_proof::ci_on(r, cfg, pr)?;
+                local_proof = ci.proof;
+                (ci.ok, ci.why, Some(format!("{}/checks", pr.url)))
             }
             CheckKind::EvidenceFlag => {
                 let (ok, why, e) = flagged(cfg, &evidence, c, pr, head);
@@ -624,6 +619,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                     },
                     link: None,
                     fix: looked.is_none().then(|| fix_for(cfg, c, pr, &work.id)),
+                    local_proof: None,
                 });
                 continue;
             }
@@ -643,6 +639,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
             why,
             link,
             fix: (mark != Mark::Pass).then(|| fix_for(cfg, c, pr, &work.id)),
+            local_proof,
         });
     }
     let needs_owner = checks.iter().any(|c| c.mark == Mark::Owner);

@@ -949,6 +949,12 @@ pub struct PrDetail {
     /// Check links attached to this commit by pushes on refs other than the PR head.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unrelated_check_urls: Vec<String>,
+    /// The head commit's tree: what local proof is recorded against (`local_proof`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_tree: Option<String>,
+    /// The head has more checks than the sync reads (`checks` holds the first page).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub more_checks: bool,
 }
 
 impl PrDetail {

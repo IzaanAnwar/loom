@@ -331,6 +331,54 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     assert_eq!(heavy_held(&cli), None);
 }
 
+/// CER-918: `loom lock run heavy` records each command it ran as local proof of the tree it ran on, from the run
+/// itself: the folder, the command, its exit code and the machine. A command that changed the files proves nothing.
+#[cfg(unix)] // sh scripts
+#[test]
+fn a_heavy_run_records_what_ran_on_which_tree() {
+    let cli = Cli::new("cli-local-proof");
+    let repo = cli.dir.join("repo");
+    std::fs::create_dir_all(repo.join("app")).unwrap();
+    std::fs::write(repo.join("app/main.rs"), "fn main() {}\n").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    let (tree, head) = (git(&["rev-parse", "HEAD^{tree}"]), git(&["rev-parse", "HEAD"]));
+    let run = |script: &str| {
+        let args = ["lock", "run", "heavy", "--", "sh", "-c", script];
+        cli.cmd(T0, &args).current_dir(repo.join("app")).output().unwrap()
+    };
+    assert_eq!(run("exit 0").status.code(), Some(0));
+    assert_eq!(run("exit 7").status.code(), Some(7), "a failure is recorded too");
+    let changed = run("echo '// more' >> main.rs");
+    assert_eq!(changed.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("no local proof"), "says why it wasn't recorded");
+
+    let mut db = Db::open(&cli.db()).unwrap();
+    let q = EventQuery { kinds: vec![ty::CHECK_RAN_LOCALLY.into()], ..Default::default() };
+    let ran = db.read(|r| r.events(&q)).unwrap();
+    let seen: Vec<_> =
+        ran.iter().map(|e| (e.data["command"].as_str().unwrap(), e.data["exit"].as_i64().unwrap())).collect();
+    assert_eq!(seen, [("sh -c exit 0", 0), ("sh -c exit 7", 7)], "the run that changed main.rs is not there");
+    for e in &ran {
+        assert_eq!(e.subject.as_deref(), Some(format!("tree:{tree}").as_str()));
+        assert_eq!((e.data["tree"].as_str(), e.data["dir"].as_str()), (Some(tree.as_str()), Some("app/")));
+        assert_eq!(e.data["head"].as_str(), Some(head.as_str()));
+        assert!(e.data["machine"].as_str().is_some_and(|m| !m.is_empty()), "{}", e.data);
+        assert!(e.data["program"].as_str().is_some_and(|p| p.ends_with("/sh")), "{}", e.data);
+    }
+}
+
 #[cfg(unix)] // only Unix-only tests use it
 fn kill_orphan(pidfile: &Path) {
     if let Ok(pid) = std::fs::read_to_string(pidfile) {
