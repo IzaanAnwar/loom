@@ -148,7 +148,7 @@ fn gh_actor(tx: &mut dyn Tx, ctx: &Ctx, login: &str) -> Result<Actor> {
         return Ok(a);
     }
     let me = &ctx.cfg.me;
-    if me.gh_login.as_deref() == Some(login) {
+    if me.logins().iter().any(|l| l.eq_ignore_ascii_case(login)) {
         let a = Actor { linear_id: tx.actor(&me.id)?.and_then(|a| a.linear_id), ..ops::self_actor(ctx.cfg) };
         tx.upsert_actor(&a)?;
         return Ok(a);

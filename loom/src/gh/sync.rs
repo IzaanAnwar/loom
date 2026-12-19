@@ -26,11 +26,11 @@ pub const PR_CHECK_FAILED: &str = "pr.check_failed";
 /// What the sync's write transaction reads from the clones, fetched before it: every open PR's head (the
 /// council's checks and review carrying read it). Inside the transaction the clones are only read
 /// (`heads::local_only`), so a slow or hanging `git fetch` never holds the database write lock that hooks wait on.
-pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response, at: Ts) -> Renames {
+pub fn prefetch(gh: &super::GhConfig, self_logins: &[String], resp: &Response, at: Ts) -> Renames {
     let mut renames = Renames::default();
     let Some(data) = resp.data.as_ref() else { return renames };
     for (repo, node) in data.prs() {
-        let who = Who { self_login, author_id: None, work_id: None, stale_before: None };
+        let who = Who { self_logins, author_id: None, work_id: None, stale_before: None };
         let snap = snapshot(repo, node, who, at);
         if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
             continue;
@@ -88,7 +88,7 @@ impl PrFetch {
 pub fn fetch_pr(cfg: &crate::config::Config, url: &str, timeout: Duration, at: Ts) -> Result<PrFetch> {
     let (owner, name, number) = cfg.gh.own_pr(url)?;
     let resp = super::client::run(&super::client::pr_query(&owner, &name, number), timeout)?;
-    let renames = prefetch(&cfg.gh, cfg.me.gh_login.as_deref(), &resp, at);
+    let renames = prefetch(&cfg.gh, &cfg.me.logins(), &resp, at);
     Ok(PrFetch { url: url.to_string(), resp, renames, at })
 }
 
@@ -188,7 +188,7 @@ fn sync_one(
     if old.as_ref().is_some_and(|o| o.synced_at > fetched_at) {
         return Ok(None);
     }
-    let self_login = ctx.cfg.me.gh_login.as_deref();
+    let self_logins = ctx.cfg.me.logins();
     let author_id = match &node.author {
         Some(a) => Some(author_actor(tx, ctx, &a.login, a.typename == "Bot" || a.login.ends_with("[bot]"))?),
         None => None,
@@ -229,7 +229,7 @@ fn sync_one(
     let works = kept;
     let work_id = works.first().cloned();
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
-    let who = Who { self_login, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
+    let who = Who { self_logins: &self_logins, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
     let mut snap = snapshot(repo, node, who, fetched_at);
     snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));
     let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
@@ -859,10 +859,11 @@ mod tests {
         let resp: Response = serde_json::from_str(RESPONSE).unwrap();
         let now: Ts = "2026-11-03T12:00:00Z".parse().unwrap();
         let mut out = Vec::new();
+        let logins = vec!["owner-login".to_string()];
         for (repo, n) in resp.data.unwrap().prs() {
             let work = link::work_from_branch(&n.head_ref_name, "CER");
             let stale_before = Some("2026-10-20T12:00:00Z".parse().unwrap());
-            let who = Who { self_login: Some("owner-login"), author_id: None, work_id: work, stale_before };
+            let who = Who { self_logins: &logins, author_id: None, work_id: work, stale_before };
             out.push(snapshot(repo, n, who, now));
         }
         out
