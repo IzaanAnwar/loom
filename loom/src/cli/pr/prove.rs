@@ -2,12 +2,12 @@
 //! records each run (`local_proof::record`).
 //!
 //! The run never touches a working checkout: for each check, loom makes a fresh git checkout of exactly the head
-//! commit in a new folder (a repo of its own that borrows the source repo's objects, so git works there as in CI's
-//! checkout and nothing is written to the source repo), the commit's files are made read-only, and the check runs
-//! there under the heavy lock with only the environment it names. A run that changed a file of the commit is recorded
-//! as failed; the next check still gets the commit as it is.
+//! commit in a new folder (a repo of its own that borrows the source repo's objects, so tools that use git work there
+//! and nothing is written to the source repo), the commit's files are made read-only, and the check runs there under
+//! the heavy lock with only the environment it names. A run that changed a file of the commit is recorded as failed;
+//! the next check still gets the commit as it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -30,7 +30,7 @@ pub fn prove(app: &mut App, url: &str, wait: Option<Duration>) -> Result<Out> {
     let pr = app.read(|r, _| r.pr(url))?.ok_or_else(|| Error::not_found("PR", url))?;
     let plan = app.read(|r, ctx| local_proof::plan(r, ctx.cfg, &pr))?;
     let repo = repo_with(app, &pr, &plan.commit)?;
-    let local = git(&repo, &["rev-parse", &format!("{}^{{tree}}", plan.commit)], None)?;
+    let local = git(&repo, &["rev-parse", &format!("{}^{{tree}}", plan.commit)])?;
     if local != plan.tree {
         return Err(Error::refused(format!(
             "GitHub says {} has tree {}, but {} holds tree {local} for it",
@@ -97,7 +97,7 @@ fn run_one(
     let started = Instant::now();
     let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd)?;
     let ms = started.elapsed().as_millis() as i64;
-    let changed = !export.unchanged()?;
+    let changed = !export.unchanged();
     if changed {
         eprintln!("loom: {} changed files of the commit while it ran, so it failed", check.argv.join(" "));
     }
@@ -135,49 +135,111 @@ fn recorded_env(check: &LocalCheck, mut env: BTreeMap<String, String>) -> BTreeM
 /// A git checkout of exactly the head commit in a folder made new for this run (never one left by another), removed
 /// when dropped. Its repo (`tree/.git`) is its own: made empty (no template, so no hooks), its HEAD detached at the
 /// commit, no refs or remotes, and the source repo's object folder as its only alternate, read and never written. Its
-/// hooks folder is pinned to one that doesn't exist, so neither a user's `core.hooksPath` nor the source repo's hooks
-/// run there. The commit's files are read-only; its `.git` stays writable, as in any checkout. Whether the check changed
-/// a file of the commit is judged against loom's own index of the commit (`index`, outside the checkout), which a check
-/// that stages or commits in the export can't move.
+/// `core.hooksPath` is `NO_HOOKS`, so neither a user's hooks nor the source repo's run for git in the check. The
+/// commit's files are read-only; its `.git` stays writable, as in any checkout.
+///
+/// Whether the check changed a file of the commit is judged without git, against what loom recorded in its own memory
+/// before the check ran (`written`): each file's bytes and executable bit, each link's target. No config, attributes,
+/// filter, hook or index that the check could write in the checkout takes part in the verdict.
 struct Export {
     dir: PathBuf,
-    index: PathBuf,
+    written: BTreeMap<PathBuf, Written>,
 }
 
 impl Export {
     fn new(repo: &Path, plan: &Plan) -> Result<Export> {
         let base = std::env::temp_dir().join(format!("loom-prove-{}-{}", short(&plan.tree), random_hex(8)?));
         std::fs::create_dir(&base).map_err(|e| Error::internal(format!("{}: {e}", base.display())))?;
-        let export = Export { dir: base.join("tree"), index: base.join("index") };
-        let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"], None)?);
+        let mut export = Export { dir: base.join("tree"), written: BTreeMap::new() };
+        // `absolute`, not `canonicalize`: Windows' `\\?\` form of a path is not one git reads in an alternates file.
+        let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"])?);
         let objects =
-            std::fs::canonicalize(&objects).map_err(|e| Error::internal(format!("{}: {e}", objects.display())))?;
-        git(&base, &["init", "--quiet", "--template=", "tree"], None)?;
+            std::path::absolute(&objects).map_err(|e| Error::internal(format!("{}: {e}", objects.display())))?;
+        git(&base, &["init", "--quiet", "--template=", "tree"])?;
         let git_dir = export.dir.join(".git");
         let alternates = git_dir.join("objects/info/alternates");
         std::fs::create_dir_all(git_dir.join("objects/info"))
             .and_then(|()| std::fs::write(&alternates, format!("{}\n", objects.display())))
             .map_err(|e| Error::internal(format!("{}: {e}", alternates.display())))?;
-        let hooks = git_dir.join("no-hooks");
-        git(&export.dir, &["config", "core.hooksPath", &hooks.to_string_lossy()], None)?;
-        git(&export.dir, &["update-ref", "--no-deref", "HEAD", &plan.commit], None)?;
-        git(&export.dir, &["read-tree", "--reset", "-u", "HEAD"], None)?;
-        let tree = git(&export.dir, &["rev-parse", "HEAD^{tree}"], None)?;
+        git(&export.dir, &["config", "core.hooksPath", NO_HOOKS])?;
+        git(&export.dir, &["update-ref", "--no-deref", "HEAD", &plan.commit])?;
+        git(&export.dir, &["read-tree", "--reset", "-u", "HEAD"])?;
+        let tree = git(&export.dir, &["rev-parse", "HEAD^{tree}"])?;
         if tree != plan.tree {
             return Err(Error::internal(format!("the checkout of {} holds tree {tree}", short(&plan.commit))));
         }
-        git(&export.dir, &["read-tree", "HEAD"], Some(&export.index))?;
-        read_only(&export.dir).map_err(|e| Error::internal(format!("{}: {e}", export.dir.display())))?;
+        let io = |e: std::io::Error| Error::internal(format!("{}: {e}", export.dir.display()));
+        read_only(&export.dir).map_err(io)?;
+        let mut written = BTreeMap::new();
+        record(&export.dir, Path::new(""), &mut written).map_err(io)?;
+        export.written = written;
         Ok(export)
     }
 
-    /// Whether every file of the commit is still as git wrote it.
-    fn unchanged(&self) -> Result<bool> {
-        let git_dir = format!("--git-dir={}", self.dir.join(".git").display());
-        let tree = format!("--work-tree={}", self.dir.display());
-        let _ = git(&self.dir, &[&git_dir, &tree, "update-index", "-q", "--refresh"], Some(&self.index));
-        Ok(git(&self.dir, &[&git_dir, &tree, "diff-files", "--quiet"], Some(&self.index)).is_ok())
+    /// Whether every file of the commit is still as loom wrote it: the same bytes, executable bit or link target, under
+    /// real folders (not links) of the checkout.
+    fn unchanged(&self) -> bool {
+        let mut real = BTreeSet::new();
+        let mut is_real = |dir: PathBuf| {
+            real.contains(&dir)
+                || (std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) && real.insert(dir))
+        };
+        self.written.iter().all(|(rel, was)| {
+            rel.ancestors().all(|a| a == rel.as_path() || is_real(self.dir.join(a)))
+                && written(&self.dir.join(rel)).ok().flatten().as_ref() == Some(was)
+        })
     }
+}
+
+/// What loom wrote at one path of the commit: a file's bytes (by SHA-256) and whether it is executable, or a link's
+/// target.
+#[derive(Debug, PartialEq)]
+enum Written {
+    File { sha256: String, exec: bool },
+    Link(PathBuf),
+}
+
+/// What is at `path` now, never following a link; `None` for a folder or anything else.
+fn written(path: &Path) -> std::io::Result<Option<Written>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    let kind = meta.file_type();
+    Ok(if kind.is_symlink() {
+        Some(Written::Link(std::fs::read_link(path)?))
+    } else if kind.is_file() {
+        Some(Written::File { sha256: sha256_file(path)?, exec: executable(&meta) })
+    } else {
+        None
+    })
+}
+
+/// Every file and link under `root/rel` but the checkout's own `.git`, by its path from `root`.
+fn record(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, Written>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(root.join(rel))? {
+        let entry = entry?;
+        let path = rel.join(entry.file_name());
+        if path == Path::new(".git") {
+            continue;
+        }
+        match written(&entry.path())? {
+            Some(w) => {
+                out.insert(path, w);
+            }
+            None if entry.file_type()?.is_dir() => record(root, &path, out)?,
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o100 != 0
+}
+
+#[cfg(not(unix))]
+fn executable(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 impl Drop for Export {
@@ -232,16 +294,16 @@ fn writable(_: &Path) {}
 
 /// A repo here that has `commit`: this folder's, else the PR's clone; fetched from origin once when neither has it.
 fn repo_with(app: &App, pr: &Pr, commit: &str) -> Result<PathBuf> {
-    let here = git(Path::new("."), &["rev-parse", "--show-toplevel"], None).ok().map(PathBuf::from);
+    let here = git(Path::new("."), &["rev-parse", "--show-toplevel"]).ok().map(PathBuf::from);
     let name = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
     let clone = app.cfg.gh.clone_dir(name).ok().filter(|d| d.join(".git").exists());
     let repos: Vec<PathBuf> = here.into_iter().chain(clone).collect();
-    let has = |dir: &Path| git(dir, &["cat-file", "-e", &format!("{commit}^{{commit}}")], None).is_ok();
+    let has = |dir: &Path| git(dir, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok();
     if let Some(dir) = repos.iter().find(|d| has(d)) {
         return Ok(dir.clone());
     }
     if let Some(dir) = repos.first() {
-        let _ = git(dir, &["fetch", "--quiet", "origin", &format!("refs/pull/{}/head", pr.number)], None);
+        let _ = git(dir, &["fetch", "--quiet", "origin", &format!("refs/pull/{}/head", pr.number)]);
         if has(dir) {
             return Ok(dir.clone());
         }
@@ -272,14 +334,21 @@ const GIT_REPO_ENV: &[&str] = &[
     "GIT_IMPLICIT_WORK_TREE",
 ];
 
-fn git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
+/// A hooks folder that can't exist, so no hook runs: `core.hooksPath` on every git call loom makes here, and in each
+/// checkout's own config for the git a check runs.
+#[cfg(not(windows))]
+const NO_HOOKS: &str = "/dev/null";
+#[cfg(windows)]
+const NO_HOOKS: &str = "NUL";
+
+/// git in `dir` as loom runs it here: no hook (the user's global `core.hooksPath` included), no fsmonitor daemon, and
+/// none of the variables that would point it at another repo.
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut c = Command::new("git");
+    c.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).args(["-c", "core.fsmonitor=false"]);
     c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
     for name in GIT_REPO_ENV {
         c.env_remove(name);
-    }
-    if let Some(i) = index {
-        c.env("GIT_INDEX_FILE", i);
     }
     let out = c.output().map_err(|e| Error::internal(format!("cannot run git: {e}")))?;
     match out.status.success() {
