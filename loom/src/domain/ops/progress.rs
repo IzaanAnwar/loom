@@ -436,8 +436,8 @@ fn epic_flow(
     out
 }
 
-/// Team's people: who each is, what they merged in the last `days` and what they have open. The same merged
-/// count as Progress.
+/// Team's people: who each is, what they merged in the last `days` and what they have open. A PR a session claimed
+/// counts under the session, not here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TeamPerson {
     pub id: String,
@@ -467,9 +467,12 @@ pub struct Team {
     pub at: Ts,
     pub days: u32,
     /// Every PR merged in the last `days`, promotions left out: the total `insights.get` counts over the same
-    /// window, whoever wrote it. The people's and sessions' counts are its attributed share.
+    /// window, whoever wrote it. People's, sessions' and `others_count` add up to it.
     #[serde(default)]
     pub merged_count: u32,
+    /// The merges no session claimed whose author is not in loom's people list: bots, service accounts, outsiders.
+    #[serde(default)]
+    pub others_count: u32,
     pub people: Vec<TeamPerson>,
     #[serde(default)]
     pub sessions: Vec<TeamSession>,
@@ -489,8 +492,9 @@ fn pr_sessions(r: &dyn Reader, since: Ts) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
-/// The days Team counts when asked for none, and the most it counts.
+/// The days Team counts when asked for none.
 pub const TEAM_DAYS: u32 = 14;
+/// The most days Team counts.
 pub const TEAM_DAYS_MAX: u32 = 365;
 
 /// Who merged what in the last `days` (default [`TEAM_DAYS`]).
@@ -513,7 +517,7 @@ pub fn team(r: &dyn Reader, ctx: &Ctx, days: Option<u32>) -> Result<Team> {
             sessions.entry(s.clone()).or_default().push(p);
         }
     }
-    let people = people::people(ctx.cfg)
+    let people: Vec<TeamPerson> = people::people(ctx.cfg)
         .into_iter()
         .map(|p| {
             let mine: Vec<&Pr> = merged
@@ -546,7 +550,10 @@ pub fn team(r: &dyn Reader, ctx: &Ctx, days: Option<u32>) -> Result<Team> {
         });
     }
     sessions_out.sort_by(|a, b| b.merged_count.cmp(&a.merged_count).then(a.name.cmp(&b.name)));
-    Ok(Team { at: ctx.now, days, merged_count: merged.len() as u32, people, sessions: sessions_out })
+    let attributed: u32 =
+        people.iter().map(|p| p.merged_count).sum::<u32>() + sessions_out.iter().map(|s| s.merged_count).sum::<u32>();
+    let merged_count = merged.len() as u32;
+    Ok(Team { at: ctx.now, days, merged_count, others_count: merged_count - attributed, people, sessions: sessions_out })
 }
 
 #[cfg(test)]

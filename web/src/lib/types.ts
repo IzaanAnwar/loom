@@ -2059,6 +2059,8 @@ export interface Team {
   days: number;
   /** Every PR merged in those days, whoever wrote it: the same total insights count. */
   merged_count?: number;
+  /** The merges no person or session holds (bots, outsiders): people, sessions and others add up to merged_count. */
+  others_count?: number;
   people: TeamPerson[];
   /** Merges credited to the session that claimed them, not to the person its agents write as. */
   sessions?: TeamSession[];

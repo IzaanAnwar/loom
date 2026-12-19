@@ -292,8 +292,8 @@ pub mod ty {
 }
 
 /// Kinds no page shows: what a run used, the tools it called and the files it touched, locks, presence, secrets and
-/// grants used, and sync's notes on what it saw. Agents write them many times a minute, so they never make an app read
-/// its pages again.
+/// grants used, sync's notes on what it saw, a refused poll and a wait's pin seen. Agents write them many times a
+/// minute, or they change nothing a page shows, so they never make an app read its pages again.
 const PAGE_SILENT: &[&str] = &[
     ty::RUN_USAGE,
     ty::TOOL_BASH,
@@ -316,7 +316,6 @@ const PAGE_SILENT: &[&str] = &[
     ty::DOC_OPENED,
     ty::SESSION_PROCESS,
     ty::POLL_REFUSED,
-    ty::CHECK_RAN_LOCALLY,
     ty::WAIT_SEEN,
 ];
 
@@ -432,6 +431,7 @@ mod tests {
             assert!(!refreshes_pages(kind), "{kind}");
         }
         assert!(refreshes_pages(ty::WORK_EDITED));
+        assert!(refreshes_pages(ty::CHECK_RAN_LOCALLY), "the item page's CI cell reads it");
         assert!(refreshes_pages("kind.unheard_of"), "an unknown kind refreshes pages");
     }
 }
