@@ -141,6 +141,8 @@ pub struct EventQuery {
     pub threaded: bool,
     /// `data.on` is one of these: the ends of waits on these kinds of trigger (an empty list doesn't filter).
     pub on: Vec<String>,
+    /// The one event recorded under this dedupe key, read on the key's unique index.
+    pub dedupe: Option<String>,
     /// Newest first, then `limit` (a tail); otherwise oldest first.
     pub newest_first: bool,
     pub limit: Option<usize>,

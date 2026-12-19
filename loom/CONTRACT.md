@@ -130,10 +130,13 @@ only on a fresh read from GitHub (else nothing is armed, exit 3) and is judged o
 push of the PR's head branch, when GitHub's fresh read does not show it yet and it was made within 2 min before the
 arm (the remote-tracking ref of a remote naming the head repository, the fork for a fork's PR, whose newest reflog
 entry is `update by push`: from any worktree, a detached HEAD, a push without `-u` or a remote not named `origin`;
-`gh::pushed`); else GitHub's head. A CI wait judges only the pinned commit's checks: CI finishes when every check on
+`gh::pushed`); else GitHub's head, which is also what it pins when it is armed outside a clone of the repository,
+when no remote of the clone names the head repository, when the remote-tracking ref is missing or its newest reflog
+entry is not a push (a fetch since, or no reflog: `core.logAllRefUpdates` off), or when that push is older than 2 min
+(someone may have pushed since). A CI wait judges only the pinned commit's checks: CI finishes when every check on
 it has an outcome and the rollup is not pending. A PR that merged or closed fires as that. Any other head is a move,
 whoever pushed it, once GitHub has shown the pin (the pin was GitHub's read, a settle saw it as the head and recorded
-`wait.seen`, or the sync recorded it among the PR's commits as `commit.seen`) or on a row synced 2 min
+`wait.seen`, or the sync recorded it among the PR's commits as `commit.seen`; both found by their dedupe key) or on a row synced 2 min
 (`HEAD_SETTLE`) after the arm, dated at that row's `synced_at`; so a wait with `--for` under 2 min and no sighting can
 only time out. A reply wait takes the reply `room wait` takes (`room::answer_in`: not the asker's, not only
 accepted or running) among those the waiter's session may read, and is refused on a message it may not read. A

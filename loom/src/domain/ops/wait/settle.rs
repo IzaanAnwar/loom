@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::check::{fresh_pr, happened};
-use super::{PinnedBy, Trigger, Wait, WaitState, end, get, same, unsettled};
+use super::{PinnedBy, Trigger, Wait, WaitState, end, get, same, seen_key, unsettled};
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::ops::{Ctx, emit};
@@ -114,7 +114,7 @@ fn record_sighting(tx: &mut dyn Tx, ctx: &Ctx, wait: &Wait) -> Result<()> {
         .work(wait.work.as_deref())
         .session(wait.session.as_deref())
         .run(wait.run.as_deref())
-        .dedupe(format!("wait-seen:{}", wait.id));
+        .dedupe(seen_key(wait));
     emit(tx, ctx, event)?;
     Ok(())
 }

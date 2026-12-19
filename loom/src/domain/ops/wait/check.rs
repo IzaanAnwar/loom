@@ -4,14 +4,14 @@
 use serde_json::Value;
 
 use super::settle::Probes;
-use super::{Found, HEAD_SETTLE, PinnedBy, Trigger, Wait, same, short};
+use super::{Found, HEAD_SETTLE, PinnedBy, Trigger, Wait, same, seen_key, short};
 use crate::clock::Ts;
 use crate::config::Config;
-use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::domain::ops::{desk, msg, room};
 use crate::error::Result;
 use crate::gh::snapshot::stored_state;
+use crate::gh::sync::commit_seen_key;
 use crate::store::{EventQuery, Reader};
 
 /// A trigger that happened: what it found, and when.
@@ -80,23 +80,14 @@ fn on_pr(r: &dyn Reader, w: &Wait, url: &str, pin: &str, ci: bool) -> Result<Opt
 /// Whether GitHub has shown `w`'s pinned commit since the wait was armed: the pin was GitHub's own read, a settle saw
 /// it as the head (`wait.seen`), or the sync recorded it among the PR's commits (`commit.seen`, whenever: a commit
 /// GitHub lists on the PR is one the branch has had; found by its full sha, so a short `--head` is sighted only as
-/// the head).
+/// the head). Both are read on the dedupe key's unique index: this runs on every settle while the wait waits.
 fn sighted(r: &dyn Reader, w: &Wait, p: &Pr) -> Result<bool> {
     let Some(pin) = w.trigger.head() else { return Ok(false) };
-    if w.pinned_by == Some(PinnedBy::Github) {
+    if w.pinned_by == Some(PinnedBy::Github) || r.has_dedupe(&seen_key(w))? {
         return Ok(true);
     }
-    let seen = |kind: &str, subject: String| EventQuery {
-        kinds: vec![kind.to_string()],
-        subject: Some(subject),
-        limit: Some(1),
-        ..Default::default()
-    };
-    if !r.events(&seen(ty::WAIT_SEEN, w.id.clone()))?.is_empty() {
-        return Ok(true);
-    }
-    let listed = r.events(&seen(ty::COMMIT_SEEN, format!("{}@{pin}", p.repo)))?;
-    Ok(listed.iter().any(|e| e.data.get("pr").and_then(Value::as_str) == Some(p.url.as_str())))
+    let listed = EventQuery { dedupe: Some(commit_seen_key(&p.repo, pin)), ..Default::default() };
+    Ok(r.events(&listed)?.iter().any(|e| e.data.get("pr").and_then(Value::as_str) == Some(p.url.as_str())))
 }
 
 /// CI on the PR's head, once every check on it has an outcome (`gh::snapshot::check_state`, as stored) and its

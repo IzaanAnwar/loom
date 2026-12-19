@@ -265,7 +265,8 @@ fn a_pin_in_the_prs_commit_list_with_a_newer_head_moves_at_once() {
     let w = armed(&mut env, pin, &old, true);
     env.as_(&human(), |tx, ctx| {
         let data = json!({"repo": REPO, "sha": mine, "pr": PR});
-        let seen = ctx.event(ty::COMMIT_SEEN).subject(format!("{REPO}@{mine}")).data(data);
+        let key = loom::gh::sync::commit_seen_key(REPO, &mine);
+        let seen = ctx.event(ty::COMMIT_SEEN).subject(format!("{REPO}@{mine}")).data(data).dedupe(key);
         ops::emit(tx, ctx, seen).map(drop)
     });
     assert_eq!(outcome(&synced(&mut env, &w, secs(5), &"e".repeat(40))), Some("moved"));

@@ -894,7 +894,8 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
     // A session's events of some kinds use the (session, type, seq) index, so the type stays on it, a run named
     // too: walking the run's index would pass every other event of the run.
     let by_session_type = q.session_id.is_some() && !kinds.is_empty();
-    let narrow = (q.run_id.is_some() && !by_session_type)
+    let narrow = q.dedupe.is_some()
+        || (q.run_id.is_some() && !by_session_type)
         || (q.session_id.is_some() && kinds.is_empty())
         || q.decision_id.is_some()
         || q.inbox_for.is_some()
@@ -919,6 +920,7 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
     f.eq("session_id", q.session_id.as_deref());
     f.eq("decision_id", q.decision_id.as_deref());
     f.eq("subject", q.subject.as_deref());
+    f.eq("dedupe", q.dedupe.as_deref());
     if q.no_run {
         f.raw("run_id IS NULL", []);
     }
@@ -1015,6 +1017,7 @@ fn only_work_and_kinds(q: &EventQuery) -> bool {
         && q.reply_to.is_empty()
         && !q.threaded
         && q.on.is_empty()
+        && q.dedupe.is_none()
 }
 
 fn limit(n: Option<usize>) -> String {
@@ -3550,6 +3553,20 @@ mod tests {
         };
         let plan = plan_of("reply", &q);
         assert!(plan.iter().any(|p| p.contains("USING INDEX event_reply_to")), "{plan:?}");
+    }
+
+    /// Review S70: a PR wait's sightings, read on every settle while it waits, are found by their dedupe key's
+    /// unique index, not by walking every `commit.seen`.
+    #[test]
+    fn an_event_is_read_by_its_dedupe_key() {
+        let q = EventQuery {
+            kinds: vec!["commit.seen".into()],
+            dedupe: Some("commit.seen:acme/app:abc".into()),
+            limit: Some(1),
+            ..Default::default()
+        };
+        let read = plan_of("dedupe", &q).join(" | ");
+        assert!(read.contains("USING INDEX sqlite_autoindex_event"), "{read}");
     }
 
     /// Review S68: the pre-bash guard's read of a run's last CI or head wait walks only its session's wait fires,

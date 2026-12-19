@@ -72,6 +72,11 @@ pub fn pin(flag: Option<&str>, github: &str, pushed: Option<&LocalPush>, now: Ts
     }
 }
 
+/// The key `wait.seen` is recorded under, once per wait, and found by.
+pub(super) fn seen_key(w: &Wait) -> String {
+    format!("wait-seen:{}", w.id)
+}
+
 /// Whether two shas name one commit: the shorter, of at least 7 hex digits, begins the longer.
 pub(crate) fn same(a: &str, b: &str) -> bool {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };

@@ -531,6 +531,12 @@ pub fn events(old: Option<&Pr>, s: &Snapshot) -> Vec<NewEvent> {
     out
 }
 
+/// The key a commit GitHub has on a PR head is recorded under (`commit.seen`), once per repo and commit: a PR wait
+/// finds its pinned commit by it.
+pub fn commit_seen_key(repo: &str, sha: &str) -> String {
+    format!("{}:{repo}:{sha}", ty::COMMIT_SEEN)
+}
+
 /// The feed's facts from one PR read: each commit on a head loom hadn't read yet (`commit.seen`), and the
 /// head's finished checks (`pr.ci`, once per head and result). Pure; dedupe keys make reruns add nothing.
 pub fn activity_events(cfg: &crate::config::Config, old: Option<&Pr>, s: &Snapshot) -> Vec<NewEvent> {
@@ -547,7 +553,7 @@ pub fn activity_events(cfg: &crate::config::Config, old: Option<&Pr>, s: &Snapsh
                     .data(json!({"repo": p.repo, "sha": c.sha, "branch": p.branch, "pr": p.url, "number": p.number,
                                  "message": c.message, "login": c.login, "name": c.name, "person": author,
                                  "at": c.at}))
-                    .dedupe(format!("{}:{}:{}", ty::COMMIT_SEEN, p.repo, c.sha)),
+                    .dedupe(commit_seen_key(&p.repo, &c.sha)),
             );
         }
     }
@@ -824,6 +830,30 @@ mod tests {
     use crate::gh::snapshot::snapshot;
 
     const RESPONSE: &str = include_str!("../../fixtures/gh/graphql-repos.json");
+
+    /// Review S71: a fork's PR lives on the fork, so the head a wait pins is read from the fork's branch; a fork
+    /// GitHub no longer has reads as the PR's own repository.
+    #[test]
+    fn a_fetched_head_names_the_forks_repository() {
+        let repos: serde_json::Value = serde_json::from_str(RESPONSE).unwrap();
+        let mut node = repos["data"]["open"]["nodes"][0].clone();
+        node.as_object_mut().unwrap().remove("repository");
+        let head = |head_repo: serde_json::Value| {
+            let mut pr = node.clone();
+            pr["headRepository"] = head_repo;
+            let r0 = json!({"nameWithOwner": "acme/acme-domains", "pullRequest": pr});
+            let resp = serde_json::from_value(json!({"data": {"r0": r0}})).unwrap();
+            let at = "2026-11-03T12:00:00Z".parse().unwrap();
+            let url = "https://github.com/acme/acme-domains/pull/120".to_string();
+            PrFetch { url, resp, renames: Renames::default(), at }.head().unwrap()
+        };
+        let fork = head(json!({"nameWithOwner": "someone/acme-domains"}));
+        assert_eq!(
+            (fork.repo.as_str(), fork.branch.as_str(), fork.sha.as_str()),
+            ("someone/acme-domains", "dnssec-ds-rollover", "aa11bb22")
+        );
+        assert_eq!(head(json!(null)).repo, "acme/acme-domains");
+    }
 
     fn snaps() -> Vec<Snapshot> {
         let resp: Response = serde_json::from_str(RESPONSE).unwrap();
