@@ -5,10 +5,11 @@ use serde_json::json;
 
 use crate::cli::app::{App, Out};
 use crate::clock::{Ts, parse_duration};
+use crate::contract::RoomNow;
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, team, team_chat};
+use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, room_now, team, team_chat};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -24,6 +25,9 @@ pub enum RoomCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Every outcome in flight and its lanes, worked out from facts (live runs, armed waits, open asks, blocks, CI,
+    /// file claims): what an agent's status message would say, without one.
+    Now,
     /// The board's channels (all, owner, repo:NAME, items with talk) with the owner's unread and open counts.
     Channels,
     /// One channel's top-level messages, a page at a time, with reply counts; `--before` pages back.
@@ -797,6 +801,11 @@ fn supervisor_line(s: &room::Supervisor) -> String {
 
 pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
     match cmd {
+        RoomCmd::Now => {
+            let now = app.read(room_now::now)?;
+            let text = now_text(&now);
+            Out::new(&now, text)
+        }
         RoomCmd::Who { all } => {
             let (room, cards) = app.read(|r, ctx| Ok((room::who(r, ctx, false)?, cards::cards(r, ctx)?)))?;
             let now = app.clock.now();
@@ -1219,6 +1228,24 @@ fn quiet_lines(owner: &str, quiet: &[(String, String, usize)]) -> Vec<String> {
     out
 }
 
+/// `room now` in plain text: the summary, then each outcome with a line per lane.
+fn now_text(now: &RoomNow) -> String {
+    let mut out = vec![now.summary.clone()];
+    for o in &now.outcomes {
+        out.push(format!("{} {}", o.work, o.title));
+        for l in &o.lanes {
+            let files = match l.files.len() {
+                0 => String::new(),
+                n => format!(" · {n} file{}", if n == 1 { "" } else { "s" }),
+            };
+            let waits: Vec<&str> = l.waits.iter().map(|w| w.id.as_str()).collect();
+            let waits = if waits.is_empty() { String::new() } else { format!(" · {}", waits.join(", ")) };
+            out.push(format!("  {}: {}{files}{waits}", l.holder, l.line));
+        }
+    }
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ask_wait, quiet_lines};
@@ -1253,3 +1280,4 @@ mod tests {
         assert_eq!(ask_wait(None, None, "5m").unwrap_err().exit, 2);
     }
 }
+

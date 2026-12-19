@@ -70,6 +70,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
 
         // Room.
         RoomWho => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room::who(r, ctx, true)?))),
+        RoomNow => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room_now::now(r, ctx)?))),
         RoomChannels => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::channel::channels(r, ctx)?))),
         RoomStream => arguments::<StreamArgs>(args).and_then(|a| {
             let channel = a.channel.clone().unwrap_or_else(|| ops::channel::ALL.to_string());
@@ -810,6 +811,7 @@ mod tests {
             ("board.get", "columns"),
             ("decision.list", ""),
             ("room.who", "members"),
+            ("room.now", "outcomes"),
             ("room.channels", ""),
             ("room.threads", ""),
             ("room.digest", ""),

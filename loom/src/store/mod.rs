@@ -23,7 +23,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {

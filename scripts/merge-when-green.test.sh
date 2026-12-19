@@ -23,6 +23,8 @@ cat >"$tmp/bin/loom" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "--json sync gh --pr "*) echo "{\"pr\":{\"own\":true,\"work_id\":\"W-1\",\"head_sha\":\"${SYNCED_HEAD}\",\"base\":\"${SYNCED_BASE}\"}}";;
+  *"gate check"*) if [[ -n "${CLAIMS:-}" ]]; then echo "{\"ok\":false,\"claims\":{\"text\":\"${CLAIMS}\"}}"; exit 5; fi
+    echo '{}';;
   *) echo '{}';;
 esac
 EOF
@@ -38,6 +40,12 @@ run aaaa bbbb
 [[ ! -e "$tmp/merged" ]] || { echo "FAIL: merged a head loom did not sync" >&2; exit 1; }
 run aaaa aaaa release stale
 [[ ! -e "$tmp/merged" ]] || { echo "FAIL: merged a PR whose base moved since loom synced it" >&2; exit 1; }
+code=0
+err="$(PATH="$tmp/bin:$PATH" MARK="$tmp/merged" GH_HEAD=aaaa SYNCED_HEAD=aaaa GH_BASE=release SYNCED_BASE=release \
+  CLAIMS="conflicts with s2 on src/app.rs" MWG_TIMEOUT_SEC=30 MWG_POLL_SEC=10 \
+  bash "$here/merge-when-green.sh" acme/app 5 --keep-branch 2>&1 >/dev/null)" || code=$?
+[[ $code == 5 && ! -e "$tmp/merged" ]] || { echo "FAIL: a claims conflict did not stop at once with exit 5 ($code)" >&2; exit 1; }
+[[ "$err" == *"conflicts with s2 on src/app.rs"* ]] || { echo "FAIL: the claims text was not shown: $err" >&2; exit 1; }
 run aaaa aaaa
 grep -q -- '--match-head-commit aaaa' "$tmp/merged" || { echo "FAIL: the synced head was not merged" >&2; exit 1; }
-echo "ok: merge-when-green merges only the head and base loom synced"
+echo "ok: merge-when-green merges only the head and base loom synced, and stops at once on a claims conflict"

@@ -27,6 +27,12 @@ pub trait Authors {
     fn has_review_grant(&self, _pr: &PrRef) -> bool {
         false
     }
+
+    /// The branches synced PRs of `slug` merged into lately, target while open, and come from while open: the
+    /// protected set's PR part (`push`).
+    fn bases(&self, _slug: &str) -> super::push::Bases {
+        super::push::Bases::default()
+    }
 }
 
 /// The reason to deny `command`, or `None`. Only a positive match denies.
@@ -79,6 +85,11 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     }
     for simple in &simples {
         if let Some(reason) = deny_simple(cfg, simple, command) {
+            return Some(reason);
+        }
+    }
+    for (simple, dir) in super::coord::walk(&simples, cwd) {
+        if let Some(reason) = super::push::deny(cfg, &simple.words, &dir, authors) {
             return Some(reason);
         }
     }
@@ -516,7 +527,8 @@ fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
 }
 
 /// GraphQL mutations that merge a PR or its branch, or set it to merge on its own or through the merge queue.
-const GRAPHQL_MERGES: [&str; 4] = ["mergepullrequest", "enablepullrequestautomerge", "enqueuepullrequest", "mergebranch"];
+const GRAPHQL_MERGES: [&str; 4] =
+    ["mergepullrequest", "enablepullrequestautomerge", "enqueuepullrequest", "mergebranch"];
 
 /// A REST path that merges: a PR's merge endpoints (`pulls/<n>/merge` and any asynchronous form under it), or the
 /// branch merge API (`repos/<o>/<r>/merges`).

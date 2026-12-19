@@ -1,13 +1,16 @@
 //! Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
 //! and only PreToolUse's deny on a positive match stops anything.
 
+mod claims;
 mod commit_watch;
 mod compact;
 mod coord;
 mod mistake;
+mod patch;
 mod paths;
 mod policy;
 pub mod poll;
+mod push;
 mod rules;
 mod shell;
 mod system;
@@ -29,10 +32,11 @@ use crate::domain::input::RunStart;
 use crate::domain::item_key::ItemKeys;
 use crate::domain::mask::mask_command;
 use crate::domain::model::*;
+use crate::domain::ops::file_claim::made::{self, How};
 use crate::domain::ops::{self, Ctx};
 use crate::domain::runtime::{self, Runtime};
 use crate::error::Result;
-use crate::store::{DecisionQuery, EventQuery, Reader, RunQuery, Tx};
+use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx};
 
 const RESUMABLE: &[ExecState] = &[ExecState::Interrupted, ExecState::Lost, ExecState::Stalled];
 const RESUMABLE_WINDOW: Duration = Duration::from_secs(7 * 86_400);
@@ -68,6 +72,9 @@ pub enum HookCmd {
     PermissionDenied,
 }
 
+/// What a hook may spend in all, under its runtime's 10 s timeout.
+pub const HOOK_TIME: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// The fields of a runtime's hook input that loom reads; every event sends a subset.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -98,6 +105,12 @@ struct Input {
 
 pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
     let cmd = args.cmd;
+    // A hook's runtime goes on without it after its timeout (10 s): no wait for the database outlasts that, so a
+    // claim answers busy instead of being cut off and letting its edit through unreserved. Asking the owner waits
+    // for him.
+    if !matches!(cmd, HookCmd::PreAsk) {
+        app.db.set_deadline(std::time::Instant::now() + HOOK_TIME)?;
+    }
     let runtime = args.runtime.as_deref().and_then(Runtime::by_process).unwrap_or(runtime::CLAUDE_CODE);
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
@@ -554,8 +567,19 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         })));
     }
     let reminder = if repeated { String::new() } else { decisions.own_text() };
+    // A prompt mid-turn closes no running call (P3): it only judges what the session's worktrees made so far.
+    let claims = match commit_watch::member(input) {
+        Some(me) => {
+            let checker = made::Checker { me: Some(me), gone: None };
+            let (reports, judged) = commit_watch::check(app, &How::Look, &checker);
+            let mut notes = reports;
+            notes.extend(commit_watch::scan(app, judged));
+            notes.join("\n")
+        }
+        None => String::new(),
+    };
     let parts: Vec<String> =
-        [answered, named, text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
+        [answered, named, text::messages(&messages), reminder, claims].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
 }
 
@@ -640,6 +664,9 @@ fn only_mail_prompt(prompt: &str) -> bool {
         })
 }
 
+/// How far back a PR's base counts as a protected base (§5).
+const BASES_WITHIN: i64 = 90 * 24 * 3600;
+
 /// PR authorship from loom's `pr` table (filled by the gh sync), else from `gh pr view`.
 struct PrAuthors<'a> {
     app: &'a mut App,
@@ -647,6 +674,29 @@ struct PrAuthors<'a> {
 }
 
 impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
+    fn bases(&self, slug: &str) -> push::Bases {
+        let mut this = self.borrow_mut();
+        let read = this.app.read(|r, ctx| {
+            let q = PrQuery { states: vec![PrState::Open, PrState::Draft, PrState::Merged], ..Default::default() };
+            let repo = ops::file_claim::repo_of_slug(ctx, slug);
+            let mut b = push::Bases::default();
+            for pr in r.prs(&q)?.into_iter().filter(|p| ops::file_claim::repo_of_slug(ctx, &p.repo) == repo) {
+                match pr.state {
+                    PrState::Merged if pr.merged_at.is_some_and(|t| ctx.now.secs_since(t) <= BASES_WITHIN) => {
+                        b.merged_into.extend(pr.base.clone());
+                    }
+                    PrState::Open | PrState::Draft => {
+                        b.open_into.extend(pr.base.clone());
+                        b.open_heads.extend(pr.branch.clone());
+                    }
+                    _ => {}
+                }
+            }
+            Ok(b)
+        });
+        read.unwrap_or_default()
+    }
+
     fn has_review_grant(&self, pr: &shell::PrRef) -> bool {
         let (Some(repo), Some(number)) = (pr.repo.as_deref(), pr.number) else { return false };
         self.borrow_mut()
@@ -753,14 +803,26 @@ fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     if let Some(reason) = policy::file_tool_denied(tool, &input.tool_input, &data_paths(app), &cwd) {
         return Ok(guard_block(app, input, reason.to_string()));
     }
-    if !EDIT_TOOLS.contains(&tool) {
+    if !EDIT_TOOLS.contains(&tool) && tool != PATCH_TOOL {
         return Ok(silent());
+    }
+    if input.session_id.is_some() {
+        let tool_use = input.tool_use_id.as_deref();
+        let claimed = match tool {
+            PATCH_TOOL => claims::on_patch(app, &input.tool_input, &cwd, tool_use),
+            _ => claims::on_edit(app, tool, &input.tool_input, &cwd, tool_use),
+        };
+        if let Some(refusal) = claimed {
+            return Ok(refuse_tool(refusal));
+        }
     }
     let advice = rules::on_edit(app, input).unwrap_or_else(log_rules).unwrap_or_default();
     Ok(added_context(input, "PreToolUse", advice))
 }
 
 const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+/// Codex's patch tool: judged like an edit tool, on the files its patch would leave.
+const PATCH_TOOL: &str = "apply_patch";
 
 /// A rules hook that failed adds nothing; the call goes on.
 fn log_rules(e: crate::error::Error) -> Option<String> {
@@ -981,14 +1043,14 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             calls_loom: policy::calls_loom(command),
             at: app.clock.now(),
         };
-        if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
+        // The call and its watches on the worktrees it may write, in one write (no process: file reads only).
+        let watches = commit_watch::open(input, id, command, &cwd);
+        let started = app.write(Source::Hook, |tx, _| {
+            ops::call::start(tx, &call)?;
+            commit_watch::write_open(tx, &watches)
+        });
+        if let Err(e) = started {
             crate::errln!("loom hook: call record: {}", e.message);
-        }
-        match commit_watch::start(app, id, command, &cwd) {
-            Ok(stale) => {
-                commit_watch::scan(app, stale);
-            }
-            Err(e) => crate::errln!("loom hook: commit watch: {}", e.message),
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
@@ -1246,6 +1308,19 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     }
     let failure = (input.hook_event_name.as_deref() == Some("PostToolUseFailure"))
         .then(|| input.error.as_deref().unwrap_or("failed"));
+    if let (Some(tool_use), Some(tool)) = (input.tool_use_id.as_deref(), input.tool_name.as_deref())
+        && (EDIT_TOOLS.contains(&tool) || tool == PATCH_TOOL)
+        && let Err(e) = claims::after_tool(
+            app,
+            tool,
+            &input.tool_input,
+            input.cwd.as_deref().unwrap_or("/"),
+            tool_use,
+            failure.is_some(),
+        )
+    {
+        eprintln!("loom hook: file claim: {}", e.message);
+    }
     let call = tools::Call {
         id: input.tool_use_id.as_deref(),
         tool: input.tool_name.as_deref().unwrap_or(""),
@@ -1279,7 +1354,6 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     let denied = failure.and_then(mistake::denial);
     let job = |kind| facts.iter().find(|f| f.kind == kind).map(|f| f.subject.clone());
     let (started_job, ended_job) = (job(ty::JOB_STARTED), job(ty::JOB_ENDED));
-    let mut watch = None;
     let mut due = None;
     let mut sync_due = false;
     let repeated = app.write(Source::Hook, |tx, ctx| {
@@ -1287,7 +1361,10 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(id) = input.tool_use_id.as_deref().filter(|_| started_job.is_none()) {
             ops::call::finish(tx, id)?;
         }
-        watch = commit_watch::finish(tx, input, started_job.as_deref(), ended_job.as_deref())?;
+        // A call that started a background job hands its watches to the job, closed when the job ends.
+        if let (Some(id), Some(job)) = (input.tool_use_id.as_deref(), started_job.as_deref()) {
+            made::to_job(tx, id, job)?;
+        }
         if let (None, Some(sid), Some(id)) =
             (&input.agent_id, input.session_id.as_deref(), input.tool_use_id.as_deref())
         {
@@ -1360,7 +1437,18 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             crate::errln!("loom hook: overlaps: {}", e.message);
         }
     }
-    let weakened_notes = commit_watch::scan(app, watch);
+    let how = match (input.session_id.clone(), ended_job.clone(), input.tool_use_id.clone()) {
+        (Some(session), Some(job), _) => Some(How::Job { session, job }),
+        (_, None, Some(id)) => Some(How::Call(id)),
+        _ => None,
+    };
+    let checker = made::Checker { me: commit_watch::member(input), gone: None };
+    let (reports, judged) = match &how {
+        Some(how) => commit_watch::check(app, how, &checker),
+        None => (Vec::new(), Vec::new()),
+    };
+    let mut weakened_notes = reports;
+    weakened_notes.extend(commit_watch::scan(app, judged));
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
     // the facts above, and it never blocks the call.
     let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
@@ -1429,6 +1517,12 @@ fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::
             ev = ev.outcome(o);
         }
         if let Some(id) = &input.tool_use_id {
+            // A change names the call that made it, so M9 ties it to that call's verdict (`claim.take`).
+            if f.kind == ty::FILE_CHANGED
+                && let Some(data) = ev.data.as_object_mut()
+            {
+                data.insert("tool_use".into(), json!(id));
+            }
             ev = ev.dedupe(format!("hook:{id}:{n}"));
         }
         ops::emit(tx, ctx, ev)?;
@@ -1519,6 +1613,13 @@ fn clip(s: &str, max: usize) -> &str {
 
 fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.as_deref() else { return Ok(silent()) };
+    // The subagent's foreground calls ended with it (its background jobs run on, P11); what they made is judged, and
+    // a report for it goes to its session.
+    if let Some(me) = commit_watch::member(input) {
+        let checker = made::Checker { me: None, gone: Some(me.clone()) };
+        let (_, judged) = commit_watch::check(app, &How::Turn(me), &checker);
+        commit_watch::scan(app, judged);
+    }
     let summary = input.last_assistant_message.as_deref().map(|m| mask_command(clip(m, MAX_SUMMARY)));
     let run_id = app.write(Source::Hook, |tx, ctx| {
         let run = tx.run_by_agent(agent)?;
@@ -1605,6 +1706,13 @@ fn count_usage(app: &mut App, session: &str, only: Option<&str>) {
 
 /// The turn ends unless the Needs-you check blocks it; an ended turn leaves the session idle in the room.
 fn stop(app: &mut App, input: &Input) -> Result<Out> {
+    // The main agent's turn ended: its foreground calls did too. Their commits are judged and the reports wait for
+    // the session's next prompt or call.
+    if let (None, Some(sid)) = (&input.agent_id, input.session_id.as_deref()) {
+        let how = How::Turn(ops::msg::Member::main(sid));
+        let (_, judged) = commit_watch::check(app, &how, &made::Checker::default());
+        commit_watch::scan(app, judged);
+    }
     let out = stop_verdict(app, input)?;
     if out.json.is_null()
         && input.agent_id.is_none()
@@ -1749,15 +1857,15 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
     if let Err(e) = draft_handoffs(app, input, "the session's end") {
         crate::errln!("loom hook: handoff drafts: {}", e.message);
     }
-    let mut unpolled = Vec::new();
+    // Every call and job of the session ended with it: what they made is judged, and their watches close.
+    let (_, judged) = commit_watch::check(app, &How::Session(sid.to_string()), &made::Checker::default());
+    commit_watch::scan(app, judged);
     app.write(Source::Hook, |tx, ctx| {
         if tx.session(sid)?.is_some_and(|s| s.ended_at.is_none()) {
             ops::session::end(tx, ctx, sid, reason, None)?;
         }
-        unpolled = commit_watch::forget(tx, sid)?;
         rules::forget(tx, sid, None)
     })?;
-    commit_watch::scan(app, unpolled);
     count_usage(app, sid, None);
     Ok(silent())
 }

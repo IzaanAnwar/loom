@@ -621,6 +621,10 @@ CREATE INDEX IF NOT EXISTS event_session_type ON event (session_id, type, seq) W
 -- the read walked every message since the one asked about.
 CREATE INDEX IF NOT EXISTS event_reply_to ON event (json_extract(data, '$.reply_to'), seq)
   WHERE json_extract(data, '$.reply_to') IS NOT NULL;
+-- v27 (claims before edits; v26 is the project keys'): one file's claim events (its reservations and their
+-- generation, read on every edit the claims judge) by their subject; by type the read walked every claim event of the
+-- kind and sorted it.
+CREATE INDEX IF NOT EXISTS event_subject ON event (subject, seq) WHERE subject IS NOT NULL;
 -- v12 search (LOOM-158): a derived cache, rebuilt by `loom search reindex`; `loom rebuild` leaves it alone.
 -- One doc per thing a click opens; its chunks are the FTS rows. Owner prompts, final answers and subagent
 -- reports keep their (masked) text; doc sections keep only where they are in the file.

@@ -37,6 +37,7 @@
   "plan.approve",
   "presence.set",
   "room.who",
+  "room.now",
   "room.channels",
   "room.stream",
   "room.read",

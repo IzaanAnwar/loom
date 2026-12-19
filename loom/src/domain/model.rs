@@ -924,6 +924,9 @@ pub struct PrDetail {
     /// GitHub's `mergeStateStatus`, lowercased: clean, behind, blocked, dirty, unstable, has_hooks, draft, unknown.
     pub merge_state: Option<String>,
     pub updated_at: Option<Ts>,
+    /// GitHub's `closedAt`: when a merged or closed PR finished (a file reservation taken after it outlives it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<Ts>,
     /// Issues this PR closes, as `owner/name#N`.
     pub issues: Vec<String>,
     /// The author's GitHub login.
@@ -1604,6 +1607,22 @@ pub struct GateCheck {
     /// Before a merge: why this caller never merges the PR (someone else's PR, or the owner merges it); no wait clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// Before a merge: the PR's net change can't go in beside another live reservation or open PR on its files (not
+    /// ok while it can't; a conflict won't clear by waiting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claims: Option<ClaimsVerdict>,
+}
+
+/// The claims part of the merge gate: why the PR's net change is refused, on which path and against whom.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClaimsVerdict {
+    /// `conflict`, `unreadable`, `unjudgeable` or `busy`.
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theirs: Option<serde_json::Value>,
+    pub text: String,
 }
 
 /// `status --json`; `status --line` prints `line`.

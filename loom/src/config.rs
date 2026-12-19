@@ -91,6 +91,8 @@ pub struct Config {
     pub guard: crate::domain::health::GuardConfig,
     #[serde(default)]
     pub coord: CoordConfig,
+    #[serde(default)]
+    pub merge: MergeConfig,
     /// The layers a change passes through, earliest first; `layers()` falls back to the built-in ones.
     #[serde(default, rename = "layer")]
     pub layer: Vec<Layer>,
@@ -447,6 +449,16 @@ pub struct LinkPrivate {
     pub repos: Vec<String>,
     #[serde(default)]
     pub areas: Vec<String>,
+}
+
+/// `[merge]`: what merges guard.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MergeConfig {
+    /// Per repo (`owner/name` or a `[gh.repos]` key), branches no agent pushes to or moves through the API besides
+    /// the default branch and the long-lived names: they change only through `loom pr merge`. In the user's own
+    /// config, so a PR can't weaken it.
+    #[serde(default)]
+    pub protected_branches: BTreeMap<String, Vec<String>>,
 }
 
 /// `[coord]`: what sessions share besides items and PRs.

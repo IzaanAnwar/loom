@@ -10,6 +10,8 @@ Merges PR (merge commit) only when every check passed on a head that contains th
   - The base is compared again just before merging, but only branch protection's "Require branches to be
     up to date before merging" makes that atomic.
   - Refuses a PR another author wrote (exit 4): theirs are read-only here.
+  - Refuses a PR whose net change git can't merge with another session's live reserved files or open PR (exit 5, at
+    once: loom's claims part of the gate names the rival and how to settle it).
   - Refuses a PR another live Claude Code session claims (exit 5): it pushed the branch or created the PR. The
     owner releases the claim with `loom session release pr URL`.
   - Runs `loom sync gh --pr` and `loom gate check --before merge` first and again just before merging, and merges
@@ -229,6 +231,12 @@ gate() {
       refused="$(jq -r '.refused // empty' <<<"$checked" 2>/dev/null || true)"
       if [[ -n "$refused" ]]; then
         echo "$repo#$pr is not yours to merge: $refused" >&2
+        exit 5
+      fi
+      # A claims conflict (or a change loom can't judge) won't clear by waiting: stop now.
+      claims="$(jq -r '.claims.text // empty' <<<"$checked" 2>/dev/null || true)"
+      if [[ -n "$claims" ]]; then
+        echo "$claims" >&2
         exit 5
       fi
       gate_open=true

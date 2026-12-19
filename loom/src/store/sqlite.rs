@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, ToSql, params, params_from_iter};
@@ -39,6 +39,8 @@ pub struct SqliteStore {
     path: PathBuf,
     /// Set for an agent's process: what it reads leaves out the desk messages it may not read (`Viewer`).
     viewer: Option<Viewer>,
+    /// When set, no wait for the writer lock goes past it (`set_deadline`).
+    deadline: Option<Instant>,
 }
 
 /// An agent's session reading the store: every event and feed read in its process leaves out the room
@@ -67,7 +69,7 @@ impl SqliteStore {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         plan_once(&conn)?;
-        let mut store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let mut store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
         let born = store.schema_version()? == 0;
         if store.schema_version()? != SCHEMA_VERSION {
             // v15 rebuilds the run table, which other tables reference: SQLite's table rebuild needs foreign keys
@@ -369,7 +371,7 @@ impl SqliteStore {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "query_only", true)?;
         plan_once(&conn)?;
-        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
         let v = store.schema_version()?;
         if v != SCHEMA_VERSION {
             return Err(Error::internal(format!("a read connection found schema v{v}, not v{SCHEMA_VERSION}")));
@@ -396,7 +398,7 @@ impl SqliteStore {
         conn.pragma_update(None, "query_only", true)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         plan_once(&conn)?;
-        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
         let v = store.schema_version()?;
         if v != SCHEMA_VERSION {
             return Err(Error::usage(format!("{} has schema v{v}; this loom reads v{SCHEMA_VERSION}", path.display())));
@@ -449,7 +451,28 @@ impl SqliteStore {
     }
 
     fn begin_immediate(&mut self) -> Result<()> {
-        retry_busy(|| self.conn.execute_batch("BEGIN IMMEDIATE"))
+        if let Some(at) = self.deadline {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(busy_past_deadline());
+            }
+            // SQLite's own wait for the lock ends with what is left, not with what was left when the deadline was set.
+            self.conn.busy_timeout(left)?;
+        }
+        retry_busy_until(self.deadline, || self.conn.execute_batch("BEGIN IMMEDIATE"))
+    }
+
+    /// No wait for the writer lock goes past `at`: a write that can't start by then fails with `Timeout`. A hook has
+    /// its runtime's timeout, after which the runtime goes on without it; a claim must answer before that, refused as
+    /// busy, rather than be cut off and let the edit through unreserved.
+    pub fn set_deadline(&mut self, at: Instant) -> Result<()> {
+        self.deadline = Some(at);
+        self.conn.busy_timeout(at.saturating_duration_since(Instant::now()).min(BUSY_TIMEOUT))?;
+        Ok(())
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
     }
 }
 
@@ -497,18 +520,30 @@ fn plan_once(conn: &Connection) -> Result<()> {
 
 /// The busy handler already waits `BUSY_TIMEOUT`; retrying covers longer contention and the startup
 /// steps (switching to WAL, reading the schema version) that can return busy without waiting.
-fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
+fn retry_busy<T>(f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
+    retry_busy_until(None, f)
+}
+
+/// `retry_busy`, giving up at `deadline`.
+fn retry_busy_until<T>(deadline: Option<Instant>, mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
     let mut attempt = 0;
     loop {
         match f() {
             Ok(v) => return Ok(v),
+            Err(e) if is_busy(&e) && deadline.is_some_and(|d| Instant::now() >= d) => return Err(busy_past_deadline()),
             Err(e) if is_busy(&e) && attempt < BEGIN_ATTEMPTS => {
                 attempt += 1;
-                std::thread::sleep(Duration::from_millis(20 * attempt as u64));
+                let pause = Duration::from_millis(20 * attempt as u64);
+                let left = deadline.map_or(pause, |d| d.saturating_duration_since(Instant::now()));
+                std::thread::sleep(pause.min(left));
             }
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+fn busy_past_deadline() -> Error {
+    Error::new(crate::error::ErrorCode::Timeout, "loom's database stayed busy past this command's deadline")
 }
 
 /// The database holds commands, summaries and decisions: new directories are 0700 and a new file 0600
@@ -852,7 +887,7 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
         f.raw("seq < ?", [SqlValue::Integer(s)]);
     }
     let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-    // With a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
+    // With a session, run, decision, subject or recipient named, its own index is the narrow one; SQLite (no
     // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
     // A session's events of some kinds use the (session, type, seq) index, so the type stays on it, a run named
     // too: walking the run's index would pass every other event of the run.
@@ -863,6 +898,7 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
         || q.decision_id.is_some()
         || q.inbox_for.is_some()
         || q.to_session.is_some()
+        || q.subject.is_some()
         || !q.reply_to.is_empty();
     // An item's newest event of some kinds (its last fact, on every board card) is the max over the
     // (work_id, type, seq) index, read from the index alone; walking the item's events back read row after row.
@@ -3636,6 +3672,20 @@ mod tests {
         assert!(read.contains("USING INDEX sqlite_autoindex_event"), "{read}");
     }
 
+    /// PR #17 review S11: the claim guard reads one file's reservations, and their generation, on every edit: by
+    /// their subject's index, in log order, never by walking every claim event of the kind and sorting.
+    #[test]
+    fn a_files_claim_events_are_read_by_their_subject() {
+        let q = EventQuery {
+            kinds: vec!["claim.take".into(), "claim.held".into(), "claim.cleared".into()],
+            subject: Some("file:acme-app:src/app.rs".into()),
+            ..Default::default()
+        };
+        let read = plan_of("subject", &q).join(" | ");
+        assert!(read.contains("USING INDEX event_subject (subject=?)"), "{read}");
+        assert!(!read.contains("TEMP B-TREE"), "in log order by the index, no sort: {read}");
+    }
+
     /// Review S68: the pre-bash guard's read of a run's last CI or head wait walks only its session's wait fires,
     /// newest first (`event_session_type`), never the run's other events, on every Bash call.
     #[test]
@@ -3888,6 +3938,35 @@ mod tests {
             .unwrap();
         assert_eq!(idx, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v27 (plan r7 §9): a database stamped v25 (the owner's live one) or v26 (the project keys' build) opens as v27
+    /// with the claims' subject index, re-running SCHEMA on the version step.
+    #[test]
+    fn v25_and_v26_open_as_v27_with_the_subject_index() {
+        for from in [25, 26] {
+            let dir = std::env::temp_dir().join(format!("loom-migrate-v27-{from}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("loom.db");
+            drop(SqliteStore::open(&path).unwrap());
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP INDEX event_subject;").unwrap();
+            conn.pragma_update(None, "user_version", from).unwrap();
+            drop(conn);
+            let store = SqliteStore::open(&path).unwrap();
+            assert_eq!(store.schema_version().unwrap(), 27);
+            let idx: i64 = store
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'event_subject'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(idx, 1, "from v{from}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     fn migrated_from(version: i64) -> SqliteStore {
