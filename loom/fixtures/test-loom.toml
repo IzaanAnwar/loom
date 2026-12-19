@@ -447,7 +447,12 @@ exclude = ["**/briefs/reports/cer-158-*", "**/loom/tests/search-eval.toml"]
 # The board's "this was the one" key (⌥M on a result) appends the query and that row to this eval file.
 eval_file = "~/Work/acme/acme-engineering/loom/tests/search-eval.toml"
 
-# CER-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
+# Whose history `loom skills audit` reads (loom.toml says how); none in tests.
+[skills]
+claude = []
+projects = []
+
+# LOOM-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
 # the agents' scratch folder (/tmp/claude-<uid>) and these roots; never loom's data or config folders, dotfiles or .git.
 [doc]
 roots = []
