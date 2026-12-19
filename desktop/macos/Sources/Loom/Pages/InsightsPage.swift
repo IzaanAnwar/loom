@@ -450,19 +450,21 @@ private struct InsightsPullRequests: View {
             let agents = byAgent(team["sessions"].array)
             InsightsColumn {
                 PageHeadline(title: "\(plural(team["merged_count"].int ?? 0, "pull request")) merged in \(days) days",
-                             lead: lead(open: team["people"].array.compactMap { $0["open_count"].int }.reduce(0, +)))
+                             lead: lead(byPeople: authors.reduce(0) { $0 + $1.count },
+                                        byAgents: Int(agents.reduce(0) { $0 + $1.count }),
+                                        open: team["people"].array.compactMap { $0["open_count"].int }.reduce(0, +)))
                 if authors.isEmpty && agents.isEmpty {
                     EmptyState(symbol: "arrow.triangle.pull", title: "No pull requests", detail: "None merged in this window.")
                 } else {
                     // One measure on both charts, merged in the same days; an agent's PR counts under the agent,
                     // never again under the person its agents write as.
                     if !people.isEmpty {
-                        ChartCard(title: "By person", note: "Pull requests each person opened that merged.") {
+                        ChartCard(title: "By person", note: "Merged pull requests a person opened without an agent.") {
                             CountBars(rows: people.map { (name(of: $0), Double($0.count)) })
                         }
                     }
                     if !agents.isEmpty {
-                        ChartCard(title: "By agent", note: "Pull requests each agent opened that merged.") {
+                        ChartCard(title: "By agent", note: "Merged pull requests each agent opened or pushed.") {
                             CountBars(rows: agents) { AvatarColors.hues[AvatarColors.look(of: $0, in: model.avatarHues).hue] }
                         }
                     }
@@ -493,10 +495,12 @@ private struct InsightsPullRequests: View {
         return counts.filter { $0.value > 0 }.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 || ($0.1 == $1.1 && $0.0 < $1.0) }
     }
 
-    private func lead(open: Int) -> String {
+    /// Where the total came from, so the two charts add up to it, then how fast they merged and what is still open.
+    private func lead(byPeople: Int, byAgents: Int, open: Int) -> String {
+        let split = byPeople > 0 && byAgents > 0 ? "\(byPeople) opened by people, \(byAgents) by agents. " : ""
         let merge = kpis.value?["kpis"].array.first { $0["id"].string == "lead_time_merged" }?["total"]["value"].double
         let still = "\(plural(open, "pull request")) still open."
-        return merge.map { "Median time to merge \(hours($0 / 3600)). " + still } ?? still
+        return split + (merge.map { "Median time to merge \(hours($0 / 3600)). " } ?? "") + still
     }
 
     private func name(of author: Author) -> String {

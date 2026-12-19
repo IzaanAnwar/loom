@@ -52,7 +52,7 @@ import Testing
     }
 
     /// A pool and an account go by their person's name from loom's people list, as the PR report names him.
-    @Test func aPoolAndAnAccountTakeTheirPersonsName() {
+    @Test @MainActor func aPoolAndAnAccountTakeTheirPersonsName() {
         let people = ["owais": "Owais"]
         #expect(PlainWords.limit("pool:owais-a", people: people) == "Owais’s builders")
         #expect(PlainWords.account(".claude-owais-a", people: people) == "Owais’s account")

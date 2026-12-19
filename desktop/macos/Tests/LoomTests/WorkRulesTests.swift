@@ -305,12 +305,19 @@ import Testing
         shell.assigneeFilter = ["kai"]
         shell.moduleFilter = "CER-868"
         shell.stageFilter = ["in_pr"]
-        #expect(shell.filterWords == ["label vcs", "assigned to kai", "module CER-868", "in In review"])
+        #expect(shell.filterWords == ["label “vcs”", "assigned to kai", "module CER-868", "in In review"])
         shell.labelFilter = ["vcs", "app"]
-        #expect(shell.filterWords.first == "labels app, vcs")
+        #expect(shell.filterWords.first == "labels “app”, “vcs”")
         shell.assigneeFilter = []; shell.moduleFilter = nil; shell.stageFilter = []
         shell.showsArchived = true
         #expect(shell.filterSummary.hasSuffix(" · 2 filters"))
-        #expect(shell.nothingMatches.hasPrefix("No archived item") && shell.nothingMatches.hasSuffix(" matches labels app, vcs."))
+        #expect(shell.nothingMatches.hasPrefix("No archived item") && shell.nothingMatches.hasSuffix(" matches labels “app”, “vcs”."))
+        shell.asksOnly = true
+        #expect(shell.hasFilters && shell.filterSummary.hasSuffix(" · 3 filters"))
+        #expect(shell.nothingMatches.hasSuffix(" asks you and matches labels “app”, “vcs”."))
+        shell.labelFilter = []; shell.showsArchived = false
+        #expect(shell.nothingMatches.hasPrefix("No open item") && shell.nothingMatches.hasSuffix(" asks you."))
+        shell.clearFilters()
+        #expect(!shell.asksOnly && !shell.hasFilters)
     }
 }
