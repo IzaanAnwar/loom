@@ -2,28 +2,42 @@
 //! ones still need, and how many more builders the machine has room for. Measured here, kept by `ops::heavy`, judged
 //! by `domain::admission`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::cli::app::App;
 use crate::domain::admission::{self, Running};
 use crate::domain::build_cost::BuildCost;
+use crate::domain::health::Verdict;
 use crate::domain::model::Source;
 use crate::domain::ops::heavy;
 use crate::error::Result;
 
-/// Where a heavy command builds: its worktree and the Cargo target folder it writes, when loom knows them.
+/// Where a heavy command builds: the command, the folder it runs in, its worktree, and the Cargo target folder it
+/// writes, when loom knows them.
 #[derive(Clone, Debug, Default)]
 pub struct Build {
+    pub argv: Vec<String>,
+    pub dir: PathBuf,
     pub worktree: Option<String>,
     pub target: Option<PathBuf>,
+    /// The repo's name when the caller knows it better than the folder's git does (`pr prove` runs in an export).
+    pub repo: Option<String>,
 }
 
 impl Build {
-    /// The target folder: `CARGO_TARGET_DIR` as given to loom, else the one loom sets for the worktree.
-    pub fn new(worktree: Option<String>, loom_target: Option<PathBuf>) -> Build {
-        let env = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
-        let target = env.or(loom_target).map(|t| std::fs::canonicalize(&t).unwrap_or(t));
-        Build { worktree, target }
+    /// `target` is the folder Cargo will write: `CARGO_TARGET_DIR` as the command gets it, else none known.
+    pub fn new(argv: Vec<String>, dir: PathBuf, worktree: Option<String>, target: Option<PathBuf>, repo: Option<String>) -> Build {
+        let target = target.map(|t| std::fs::canonicalize(&t).unwrap_or(t));
+        Build { argv, dir, worktree, target, repo }
+    }
+
+    /// Whether the command runs Cargo (directly, or in a shell line): only those share a target folder's binaries,
+    /// so only those take turns in it (C4 of review r1: `go test` or `pnpm build` under a global `CARGO_TARGET_DIR`
+    /// never touch it).
+    pub fn cargo(&self) -> bool {
+        let is_cargo = |c: &[String]| c.first().is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == "cargo"));
+        is_cargo(&self.argv) || crate::cli::hook::shell_simples(&self.argv).iter().any(|c| is_cargo(c))
     }
 
     /// Whether this worktree built into the target before: a warm build reuses its units, a cold one makes them all.
@@ -33,21 +47,42 @@ impl Build {
             _ => false,
         }
     }
+
+    /// A share of the target folder's hold for a Cargo command, tried once (`hold_target`); Ok(None) when there is
+    /// nothing to hold.
+    pub fn take_target(&self) -> std::result::Result<Option<TargetHold>, String> {
+        match (&self.target, self.cargo()) {
+            (Some(t), true) => hold_target(t, self.worktree.as_deref().unwrap_or("no worktree")),
+            _ => Ok(None),
+        }
+    }
+
+    /// After the run, the units it built for this worktree go into its target folder's ledger, so reclaim knows whose
+    /// they are. The crates are every Cargo workspace's in the worktree (C1 of review r1: loom's own workspace is in
+    /// `loom/`, so `cargo metadata` at the git root found none and the ledger stayed empty).
+    pub fn note_units(&self, since: std::time::SystemTime) {
+        let (Some(worktree), Some(target)) = (&self.worktree, &self.target) else { return };
+        let crates = super::clean::units::workspace_crates(Path::new(worktree), &self.dir);
+        if let Err(e) = super::clean::units::note_built(target, worktree, &crates, since) {
+            eprintln!("loom: could not note the built units in {}: {e}", target.display());
+        }
+    }
 }
 
 /// A run's kind: its repo, the `[domain.heavy] commands` pattern it matched, and cold or warm. Runs of one kind cost
 /// alike; "loom cargo test warm" and "loom cargo test cold" differ by gigabytes.
-pub fn kind_of(cfg: &crate::config::Config, command: &[String], build: &Build) -> String {
-    let repo = repo_name().unwrap_or_else(|| "no repo".into());
-    let what = pattern(cfg, command);
+pub fn kind_of(cfg: &crate::config::Config, build: &Build) -> String {
+    let repo = build.repo.clone().or_else(|| repo_name(&build.dir)).unwrap_or_else(|| "no repo".into());
+    let what = pattern(cfg, &build.argv);
     let temperature = if build.warm() { "warm" } else { "cold" };
     format!("{repo} {what} {temperature}")
 }
 
 /// The main clone's folder name: every worktree of a repo shares it.
-fn repo_name() -> Option<String> {
+fn repo_name(dir: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(dir)
         .stderr(std::process::Stdio::null())
         .output()
         .ok()
@@ -138,25 +173,54 @@ pub fn hold_target(target: &Path, worktree: &str) -> std::result::Result<Option<
     }
 }
 
+/// Whether a heavy run holds `target` now (its `.loom-heavy.lock`). Asked under the gate, as `hold_target` does, so
+/// the probe never makes a run that is taking its share see the folder as another worktree's.
+pub fn target_in_use(target: &Path) -> bool {
+    let open = |name: &str| std::fs::File::options().read(true).write(true).open(target.join(name));
+    let (Ok(gate), Ok(file)) = (open(TARGET_GATE), open(TARGET_LOCK)) else { return false };
+    if gate.lock().is_err() {
+        return true;
+    }
+    let held = match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(_) => true,
+    };
+    drop(gate);
+    held
+}
+
 /// The volume admission measures: where the clones live.
 pub fn disk(app: &App) -> PathBuf {
     crate::server::machine::work_dir(&app.cfg)
 }
 
-/// The heavy commands going now, each with what it has taken so far: free disk since it started, and its process
-/// tree's memory now.
-pub fn running_now(app: &mut App, except_pid: Option<i64>) -> Result<Vec<Running>> {
-    let records = app.read(|r, ctx| heavy::running(r, ctx.now))?;
-    let free = crate::host::usage::disk_free(&disk(app));
-    Ok(records
+/// A verdict that holds a run because another worktree's run uses its target folder: shown and recorded like any
+/// other wait on the machine.
+pub fn target_busy(why: String) -> Verdict {
+    let check = crate::domain::health::Check { name: "target".into(), value: None, limit: 0.0, ok: false, text: why.clone() };
+    Verdict { ok: false, checks: vec![check], why, note: None }
+}
+
+/// The heavy runs admitted and not ended, earliest first, each with its process tree's memory from `rss` (one `ps`).
+fn running_of(records: Vec<heavy::RunningRun>, except_pid: Option<i64>, rss: &BTreeMap<u32, u64>) -> Vec<Running> {
+    records
         .into_iter()
         .filter(|run| Some(run.pid) != except_pid)
         .map(|run| Running {
-            disk_used: free.map_or(0, |f| run.disk_free_start.saturating_sub(f)),
-            memory_used: crate::host::usage::group_rss(run.child_pid as u32).unwrap_or(0),
+            memory_used: if run.child_pid > 0 { rss.get(&(run.child_pid as u32)).copied().unwrap_or(0) } else { 0 },
+            disk_free_start: run.disk_free_start,
             cost: run.cost,
         })
-        .collect())
+        .collect()
+}
+
+pub fn running_now(app: &mut App, except_pid: Option<i64>) -> Result<Vec<Running>> {
+    let records = app.read(|r, ctx| heavy::running(r, ctx.now))?;
+    let rss = crate::host::usage::rss_by_group().unwrap_or_default();
+    Ok(running_of(records, except_pid, &rss))
 }
 
 /// Measures the room for more builders and records it, for every session's next start. None until a build was measured.
@@ -166,7 +230,7 @@ pub fn measure_room(app: &mut App) -> Result<Option<heavy::Room>> {
     let (waiters, per_builder, live) = app.read(|r, ctx| {
         Ok((
             heavy::machine_waiters(r, ctx.now)?.len(),
-            heavy::per_builder(r)?,
+            heavy::per_builder(r, ctx.now)?,
             crate::domain::ops::capacity::all_live_builders(r)?,
         ))
     })?;
@@ -180,17 +244,173 @@ pub fn measure_room(app: &mut App) -> Result<Option<heavy::Room>> {
     Ok(room)
 }
 
-/// The verdict for a heavy run of `cost` now.
-pub fn verdict(app: &mut App, cost: &BuildCost, pid: i64) -> Result<(crate::domain::health::Facts, crate::domain::health::Verdict)> {
+/// The verdict for a heavy run of `cost` now; a first look while it waits, the decision is `admit_and_reserve`'s.
+pub fn verdict(app: &mut App, cost: &BuildCost, pid: i64) -> Result<(crate::domain::health::Facts, Verdict)> {
     let facts = crate::host::facts(&disk(app));
     let running = running_now(app, Some(pid))?;
     let v = admission::admit(&facts, &app.cfg.guard, &running, cost);
     Ok((facts, v))
 }
 
+/// Decides a heavy run that holds a slot, and reserves its cost in the same transaction when it is admitted (C2 of
+/// review r1): the next waiter's decision reads the reservation, so two runs can't both take the same room. The
+/// machine is read before the transaction (it runs commands); the runs it counts are read inside it.
+pub fn admit_and_reserve(app: &mut App, cost: &BuildCost, pid: i64, host: &str) -> Result<Verdict> {
+    let facts = crate::host::facts(&disk(app));
+    let rss = crate::host::usage::rss_by_group().unwrap_or_default();
+    let guard = app.cfg.guard.clone();
+    app.write(Source::Cli, |tx, ctx| decide_and_reserve(tx, ctx.now, &facts, &guard, &rss, cost, pid, host))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decide_and_reserve(
+    tx: &mut dyn crate::store::Tx,
+    now: crate::clock::Ts,
+    facts: &crate::domain::health::Facts,
+    guard: &crate::domain::health::GuardConfig,
+    rss: &BTreeMap<u32, u64>,
+    cost: &BuildCost,
+    pid: i64,
+    host: &str,
+) -> Result<Verdict> {
+    heavy::sweep(tx, now)?;
+    let running = running_of(heavy::running(&*tx, now)?, Some(pid), rss);
+    let v = admission::admit(facts, guard, &running, cost);
+    if v.ok {
+        let run = heavy::RunningRun {
+            pid,
+            host: host.to_string(),
+            child_pid: 0,
+            cost: cost.clone(),
+            disk_free_start: facts.disk_free_bytes.unwrap_or(0),
+            since: Some(now),
+        };
+        heavy::start_running(tx, &run)?;
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::build_cost::Basis;
+
+    const GB: u64 = 1 << 30;
+
+    fn argv(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    /// C4 (review r1): only a Cargo command takes turns in a target folder; `go test` under a global
+    /// `CARGO_TARGET_DIR` never touches it.
+    #[test]
+    fn only_cargo_commands_hold_a_target() {
+        let b = |a: Vec<String>| Build::new(a, PathBuf::from("/"), None, None, None);
+        assert!(b(argv("cargo test --lib")).cargo());
+        assert!(b(argv("/Users/me/.rustup/toolchains/stable/bin/cargo check")).cargo());
+        assert!(b(vec!["sh".into(), "-c".into(), "cd loom && cargo test 2>&1 | tail".into()]).cargo());
+        assert!(!b(argv("go test ./...")).cargo());
+        assert!(!b(argv("pnpm build")).cargo());
+        let dir = std::env::temp_dir().join(format!("loom-heavy-nocargo-{}", std::process::id()));
+        let go = Build::new(argv("go test ./..."), dir.clone(), Some("/w/a".into()), Some(dir.clone()), None);
+        assert!(go.take_target().unwrap().is_none(), "nothing held for a non-Cargo command");
+        assert!(!dir.join(".loom-heavy.lock").exists());
+    }
+
+    /// C6 (review r1): reclaim sees a target a heavy run holds, without ever making a run taking its share see it as
+    /// another worktree's.
+    #[test]
+    fn a_held_target_is_seen_in_use() {
+        let target = std::env::temp_dir().join(format!("loom-heavy-in-use-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        assert!(!target_in_use(&target), "never held");
+        let hold = hold_target(&target, "/w/a").unwrap();
+        assert!(hold.is_some());
+        assert!(target_in_use(&target), "held by a run");
+        assert!(hold_target(&target, "/w/a").is_ok(), "the same worktree still joins after the probe");
+        drop(hold);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// C2 (review r1): two waiters that both saw room can't both take it. The decision and the reservation of the
+    /// admitted run's cost are one transaction, so the second decision counts the first run before its command starts.
+    #[test]
+    fn the_second_of_two_runs_admitted_together_sees_the_firsts_reservation() {
+        use crate::domain::ops::lock;
+        use crate::store::Store;
+        let dir = std::env::temp_dir().join(format!("loom-heavy-reserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = crate::store::Db::open(&dir.join("loom.db")).unwrap();
+        let mut cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        cfg.domain.get_mut("heavy").unwrap().holders = 2;
+        let now: crate::clock::Ts = "2026-12-19T09:00:00Z".parse().unwrap();
+        let caller = crate::cli::app::Caller { check_ancestors: false, ..Default::default() };
+        let facts = crate::domain::health::Facts {
+            free_memory_pct: Some(60.0),
+            swap_used_bytes: Some(0),
+            disk_free_bytes: Some(12 * GB),
+            load_1m: Some(1.0),
+            cpus: Some(10),
+            memory_total_bytes: Some(16 * GB),
+            disk_path: None,
+        };
+        let guard = crate::domain::health::GuardConfig { min_disk_gb: 8.0, ..Default::default() };
+        let cost = BuildCost { kind: "k".into(), disk_peak: 3 * GB, disk_growth: GB, memory_peak: GB, basis: Basis::Measured { runs: 3 } };
+        let decide = |db: &mut crate::store::Db, pid: i64| {
+            db.write(|tx| {
+                let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;
+                let claim = lock::Claim { domain: "heavy", ttl: std::time::Duration::from_secs(600), pid, host: "h", command: "cargo test" };
+                lock::acquire_in_turn(tx, &ctx, &claim, 0, &|_| true)?.expect("a slot");
+                decide_and_reserve(tx, now, &facts, &guard, &BTreeMap::new(), &cost, pid, "h")
+            })
+            .unwrap()
+        };
+        let first = decide(&mut db, 1);
+        assert!(first.ok && first.note.is_none(), "12 GB less 3 leaves 9 over the floor: {first:?}");
+        let second = decide(&mut db, 2);
+        assert!(!second.ok, "12 GB less 3 and 3 leaves 6 under the floor; the first run's reservation counts: {second:?}");
+        assert!(second.why.contains("less 6 GB for builds leaves 6 GB"), "{}", second.why);
+        let reserved = db.read(|r| heavy::running(r, now)).unwrap();
+        assert_eq!(reserved.iter().map(|r| (r.pid, r.child_pid)).collect::<Vec<_>>(), vec![(1, 0)], "reserved before it started");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// C1 (review r1): the ledger is written for a repo whose Cargo workspace is not at the git root, as loom's own is
+    /// (`loom/`). A real `git` repo with the crate in a subfolder, a real `cargo metadata`, and a target holding a unit
+    /// the run built: the unit is the worktree's afterwards, and its next build is warm.
+    #[test]
+    fn a_nested_workspaces_units_go_into_the_ledger() {
+        let root = std::env::temp_dir().join(format!("loom-heavy-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (repo, target) = (root.join("repo"), root.join("target"));
+        std::fs::create_dir_all(repo.join("sub/src")).unwrap();
+        std::fs::write(repo.join("sub/Cargo.toml"), "[package]\nname = \"nested-crate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        std::fs::write(repo.join("sub/src/lib.rs"), "").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        let unit = target.join("debug/.fingerprint/nested_crate-0123456789abcdef");
+        std::fs::create_dir_all(&unit).unwrap();
+        std::fs::write(unit.join("lib-nested_crate"), "fp").unwrap();
+        std::fs::write(unit.join("invoked.timestamp"), "").unwrap();
+        let worktree = repo.display().to_string();
+        let build = Build::new(argv("cargo test"), repo.clone(), Some(worktree.clone()), Some(target.clone()), None);
+        assert!(!build.warm());
+        build.note_units(std::time::SystemTime::UNIX_EPOCH);
+        let ledger = super::super::clean::units::ledger(&std::fs::canonicalize(&target).unwrap());
+        assert_eq!(
+            ledger.get(&("debug".to_string(), "nested_crate-0123456789abcdef".to_string())),
+            Some(&worktree),
+            "{ledger:?}"
+        );
+        assert!(build.warm(), "its next build is warm");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn a_kind_names_the_heavy_pattern_it_matched() {

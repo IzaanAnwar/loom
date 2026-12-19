@@ -1,14 +1,24 @@
 //! What a heavy run costs, learned from the runs before it (CER-919). Each `lock run heavy` records how far free disk
-//! fell below where it started (its peak), how much it left taken (its growth) and its process tree's largest
-//! resident memory. A kind's cost is the largest peak of its latest runs: one run's peak is what admission must keep
-//! room for, and the latest runs follow the code as it grows. Disk is shared by every process on the volume, so a run
-//! that overlapped another heavy command counts only when no clean run is known; memory is the run's own tree and
-//! always counts.
+//! fell below where it started (its peak, less what the swap file grew meanwhile), how much it left taken (its growth)
+//! and its process tree's largest resident memory. A kind's cost is the largest peak of its latest runs from the last
+//! week. Disk is shared by every process on the volume, so a run that overlapped another heavy command counts only
+//! when no clean run is known; memory is the run's own tree and always counts.
+//!
+//! R-135, the largest and not a percentile: admission keeps room for one run's peak, and the run that fills the disk
+//! is the one at its peak; a p80 would leave one run in five without room. What keeps one bad sample from holding a
+//! kind out for good is that samples age out (`MAX_AGE`), that swap growth is not booked as the build's disk, and that
+//! a run alone on the machine is judged on the owner's limits only (`admission::admit`), so it runs and is measured
+//! again.
 
 use serde::{Deserialize, Serialize};
 
+use crate::clock::Ts;
+
 /// How many of a kind's latest runs its cost is taken from.
 const RECENT: usize = 5;
+/// Samples older than this are dropped: the code and its dependencies move in a week, and a sample taken while
+/// something else filled the disk must not hold a kind out for longer than that.
+pub const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// One finished heavy run's measurements.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +32,9 @@ pub struct Sample {
     pub memory_peak: u64,
     /// Another heavy command ran meanwhile, so the disk numbers include its share.
     pub overlapped: bool,
+    /// When the run ended (its event's time); None counts as now.
+    #[serde(skip)]
+    pub at: Option<Ts>,
 }
 
 /// Where a cost comes from, so every number loom shows says how it knows it.
@@ -75,12 +88,14 @@ pub fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
 }
 
-/// The cost of `kind` from `samples`, newest first.
-pub fn estimate(samples: &[Sample], kind: &str) -> BuildCost {
-    if let Some(cost) = measured(samples, kind) {
+/// The cost of `kind` at `now` from `samples`, newest first; samples older than `MAX_AGE` count for nothing.
+pub fn estimate(samples: &[Sample], kind: &str, now: Ts) -> BuildCost {
+    let oldest = now.minus(MAX_AGE);
+    let fresh: Vec<Sample> = samples.iter().filter(|s| s.at.is_none_or(|at| at >= oldest)).cloned().collect();
+    if let Some(cost) = measured(&fresh, kind) {
         return cost;
     }
-    largest(samples, kind).unwrap_or_else(|| BuildCost::unknown(kind))
+    largest(&fresh, kind).unwrap_or_else(|| BuildCost::unknown(kind))
 }
 
 fn measured(samples: &[Sample], kind: &str) -> Option<BuildCost> {
@@ -124,9 +139,29 @@ mod tests {
 
     const GB: u64 = 1 << 30;
 
+    fn now() -> Ts {
+        "2026-12-19T12:00:00Z".parse().unwrap()
+    }
+
+    fn estimate(samples: &[Sample], kind: &str) -> BuildCost {
+        super::estimate(samples, kind, now())
+    }
+
     fn sample(kind: &str, disk_peak: f64, growth: f64, memory: f64, overlapped: bool) -> Sample {
         let b = |g: f64| (g * GB as f64) as u64;
-        Sample { kind: kind.into(), disk_peak: b(disk_peak), disk_growth: b(growth), memory_peak: b(memory), overlapped }
+        Sample { kind: kind.into(), disk_peak: b(disk_peak), disk_growth: b(growth), memory_peak: b(memory), overlapped, at: None }
+    }
+
+    /// C3 (review r1): one bad sample (the swap file grew during the run, Docker pulled an image) must not hold a kind
+    /// out for good. Past `MAX_AGE` it counts for nothing, and the kind falls back to its newer runs or to none.
+    #[test]
+    fn a_sample_past_its_age_counts_for_nothing() {
+        let day = |d: u64| Some(now().minus(std::time::Duration::from_secs(d * 24 * 3600)));
+        let old = Sample { at: day(8), ..sample("k", 9.0, 9.0, 9.0, false) };
+        let recent = Sample { at: day(1), ..sample("k", 1.0, 0.2, 1.0, false) };
+        let c = estimate(&[recent, old.clone()], "k");
+        assert_eq!((c.disk_peak, c.basis), (GB, Basis::Measured { runs: 1 }), "only the run of a day ago");
+        assert!(!estimate(&[old], "k").is_known(), "a kind with only stale runs is unmeasured again");
     }
 
     #[test]

@@ -9,39 +9,53 @@ use serde::{Deserialize, Serialize};
 use super::build_cost::{BuildCost, gb};
 use super::health::{Facts, GuardConfig, Need, Verdict, admit_needing};
 
-/// A heavy run going now: its kind's measured cost and what it has taken so far.
+/// A heavy run admitted and not ended: its kind's measured cost, the free disk when it was admitted, and its process
+/// tree's memory now (0 before its command started). Listed earliest first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Running {
     pub cost: BuildCost,
-    /// Free disk the run has taken since it started.
-    pub disk_used: u64,
-    /// Its process tree's resident memory now.
+    pub disk_free_start: u64,
     pub memory_used: u64,
 }
 
-impl Running {
-    fn disk_left(&self) -> u64 {
-        self.cost.disk_peak.saturating_sub(self.disk_used)
-    }
-
-    fn memory_left(&self) -> u64 {
-        self.cost.memory_peak.saturating_sub(self.memory_used)
-    }
-}
-
-/// What the running builds have yet to take on top of what the machine shows now.
-fn still_needed(running: &[Running]) -> Need {
+/// What the running builds have yet to take on top of what the machine shows now (C2 of review r1). Disk is one
+/// volume, so the drop is counted once for all of them: their peaks together, less how far free disk fell since the
+/// earliest of them was admitted. Crediting each run with the whole drop since its own start counted every run's
+/// bytes once per run and let the next one in with room for less than it needs. Memory is per process group, so each
+/// run's own tree counts against its own peak.
+fn still_needed(running: &[Running], free_now: Option<u64>) -> Need {
+    let peaks: u64 = running.iter().map(|r| r.cost.disk_peak).sum();
+    let fell = match (running.first(), free_now) {
+        (Some(first), Some(free)) => first.disk_free_start.saturating_sub(free),
+        _ => 0,
+    };
     Need {
-        disk: running.iter().map(Running::disk_left).sum(),
-        memory: running.iter().map(Running::memory_left).sum(),
+        disk: peaks.saturating_sub(fell),
+        memory: running.iter().map(|r| r.cost.memory_peak.saturating_sub(r.memory_used)).sum(),
     }
 }
 
-/// Whether a heavy run of `cost` may start while `running` go.
+/// Whether a heavy run of `cost` may start while `running` go. A run alone on the machine is judged on the owner's
+/// limits only, as before CER-919 (C3 of review r1): its measured cost may be stale or inflated by something else that
+/// filled the disk meanwhile, and a run that never starts is never measured again, so the kind would wait for good.
+/// It goes, and the verdict's note says what its cost would have refused.
 pub fn admit(f: &Facts, g: &GuardConfig, running: &[Running], cost: &BuildCost) -> Verdict {
-    let left = still_needed(running);
+    let left = still_needed(running, f.disk_free_bytes);
     let need = Need { disk: left.disk + cost.disk_peak, memory: left.memory + cost.memory_peak };
     let mut v = admit_needing(f, g, running.len() as u32, need);
+    if !v.ok && running.is_empty() {
+        let alone = admit_needing(f, g, 0, Need::default());
+        if alone.ok {
+            let note = format!(
+                "alone on the machine, so it starts on the owner's limits although its measured cost does not fit ({}; {}); \
+                 this run measures the kind again",
+                v.why,
+                cost.describe()
+            );
+            return Verdict { note: Some(note), ..alone };
+        }
+        v = alone;
+    }
     if !v.ok {
         v.why = format!("{}; {}", v.why, cost.describe());
     }
@@ -72,7 +86,7 @@ pub fn builder_room(
         let why = format!("{machine_waiters} heavy run(s) already wait for the machine; another builder only queues behind them");
         return Some(BuilderRoom { extra: 0, why });
     }
-    let left = still_needed(running);
+    let left = still_needed(running, f.disk_free_bytes);
     let limits = admit_needing(f, g, 0, Need::default());
     if !limits.ok {
         return Some(BuilderRoom { extra: 0, why: limits.why });

@@ -88,33 +88,34 @@ fn owner_state(r: &dyn Reader, path: &str) -> crate::error::Result<Owner> {
     Ok(if super::branch_done(r, &branch)? { Owner::Merged } else { Owner::Live })
 }
 
-/// One target folder's scan, with the open files it was made against.
+/// One target folder's scan.
 pub(in crate::cli::core) struct TargetScan {
     pub target: PathBuf,
     pub scan: Scan,
-    open: BTreeSet<PathBuf>,
 }
 
-/// Scans every target folder. A folder whose open files can't be listed is skipped: nothing in it is provably unused.
+/// Scans every target folder against one reading of the machine's open files (C8 of review r1: one `lsof` per scan,
+/// not one per folder). Nothing is scanned when the open files can't be listed: nothing is provably unused then.
 pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<TargetScan>> {
     let targets = app.read(|r, ctx| targets(r, ctx.cfg))?;
     let worktrees: BTreeSet<String> = targets.iter().flat_map(|t| units::ledger(t).into_values()).collect();
     let states: BTreeMap<String, Owner> = app.read(|r, _| {
         worktrees.iter().map(|w| Ok((w.clone(), owner_state(r, w)?))).collect::<crate::error::Result<_>>()
     })?;
-    let mut out = Vec::new();
-    for target in targets {
-        let open = match crate::host::usage::open_under(&target) {
-            Ok(open) => open,
-            Err(why) => {
-                eprintln!("loom: {} is not scanned for reclaimable builds: {why}", target.display());
-                continue;
-            }
-        };
-        let scan = units::scan(&target, &open, &|w| states.get(w).copied().unwrap_or(Owner::Live));
-        out.push(TargetScan { target, scan, open });
-    }
-    Ok(out)
+    let open = match crate::host::usage::open_files() {
+        Ok(open) => open,
+        Err(why) => {
+            eprintln!("loom: build folders are not scanned for reclaimable builds: {why}");
+            return Ok(Vec::new());
+        }
+    };
+    Ok(targets
+        .into_iter()
+        .map(|target| {
+            let scan = units::scan(&target, &open.under(&target), &|w| states.get(w).copied().unwrap_or(Owner::Live));
+            TargetScan { target, scan }
+        })
+        .collect())
 }
 
 /// What was freed: bytes and the units, and what stays.
@@ -127,23 +128,40 @@ pub(in crate::cli::core) struct Freed {
 /// `u64::MAX`), and records the scan for `loom capacity`. Nothing while another process cleans.
 pub(in crate::cli::core) fn reclaim(app: &mut App, enough: u64) -> crate::error::Result<Freed> {
     let scans = scan_all(app)?;
-    let walked = under_lease(app, || {
-        let mut freed = Freed { bytes: 0, units: Vec::new() };
-        for t in &scans {
-            let left = enough.saturating_sub(freed.bytes);
-            if left == 0 {
-                break;
-            }
-            let (units, bytes) = units::free(&t.target, &t.scan.reclaimable, &t.open, left);
-            freed.bytes += bytes;
-            freed.units.extend(units.into_iter().map(|u| format!("{}/{u}", t.target.display())));
-        }
-        freed
-    })?;
+    let walked = under_lease(app, || free_scanned(&scans, enough, &crate::host::usage::open_files))?;
     let freed = walked.unwrap_or(Freed { bytes: 0, units: Vec::new() });
     let after = scan_all(app)?;
     record(app, &after)?;
     Ok(freed)
+}
+
+/// The walk under the cleanup lease. The lease stops new heavy runs, not the ones already going, so what they hold
+/// open is read again here, at delete time (C6 of review r1: the scan's list was read before the lease and can be
+/// stale), and in a target a heavy run holds (`heavy::target_in_use`) only units of gone or merged worktrees go.
+fn free_scanned(
+    scans: &[TargetScan],
+    enough: u64,
+    open_now: &dyn Fn() -> Result<crate::host::usage::OpenFiles, String>,
+) -> Freed {
+    let mut freed = Freed { bytes: 0, units: Vec::new() };
+    let open = match open_now() {
+        Ok(open) => open,
+        Err(why) => {
+            eprintln!("loom: nothing is freed: {why}");
+            return freed;
+        }
+    };
+    for t in scans {
+        let left = enough.saturating_sub(freed.bytes);
+        if left == 0 {
+            break;
+        }
+        let in_use = super::super::heavy::target_in_use(&t.target);
+        let (units, bytes) = units::free(&t.target, &t.scan.reclaimable, &open.under(&t.target), in_use, left);
+        freed.bytes += bytes;
+        freed.units.extend(units.into_iter().map(|u| format!("{}/{u}", t.target.display())));
+    }
+    freed
 }
 
 /// Records the latest scan for `loom capacity` and the board.
@@ -163,6 +181,33 @@ pub(in crate::cli::core) fn record(app: &mut App, scans: &[TargetScan]) -> crate
 mod tests {
     use super::*;
     use crate::domain::ops::lock;
+
+    /// C6 (review r1): the scan's open files were read before the cleanup lease; a run already going can open a unit's
+    /// file after that. What is open is read again under the lease, at delete time, and that unit stays.
+    #[test]
+    fn open_files_are_read_again_at_delete_time() {
+        let target = std::env::temp_dir().join(format!("loom-cargo-reread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        let unit = "loom-1111111111111111";
+        let fp = target.join("debug/.fingerprint").join(unit);
+        std::fs::create_dir_all(&fp).unwrap();
+        std::fs::write(fp.join("test-lib-loom"), "fp").unwrap();
+        std::fs::write(fp.join("invoked.timestamp"), "").unwrap();
+        std::fs::create_dir_all(target.join("debug/deps")).unwrap();
+        let binary = target.join("debug/deps").join(unit);
+        std::fs::write(&binary, vec![0u8; 1000]).unwrap();
+        std::fs::write(target.join(".loom-units"), format!("debug\t{unit}\t/w/gone\n")).unwrap();
+        let scan = units::scan(&target, &BTreeSet::new(), &|_| Owner::Gone);
+        assert_eq!(scan.reclaimable.len(), 1, "nothing was open when it was scanned");
+        let scans = [TargetScan { target: target.clone(), scan }];
+        let opened_since = || Ok(crate::host::usage::OpenFiles::of([binary.clone()]));
+        let freed = free_scanned(&scans, u64::MAX, &opened_since);
+        assert!(freed.units.is_empty() && binary.exists(), "a test binary opened after the scan stays");
+        let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
+        assert_eq!(free_scanned(&scans, u64::MAX, &nothing_open).units.len(), 1);
+        assert!(!binary.exists());
+        let _ = std::fs::remove_dir_all(target);
+    }
 
     /// The walk runs after the lease's transaction commits, so another writer is not locked out while it reads the
     /// disk, and the lease is already visible to it; once the walk ends the lease is gone.

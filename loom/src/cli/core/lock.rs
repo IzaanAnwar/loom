@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -111,17 +110,25 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
             let started = Instant::now();
             let mut cmd = Command::new(&command[0]);
             cmd.args(&command[1..]);
+            let given = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+            let mut loom_target = None;
             if domain == HEAVY
-                && std::env::var_os("CARGO_TARGET_DIR").is_none()
+                && given.is_none()
                 && let Some((dir, top)) = app.read(|r, ctx| build_dir(r, ctx))?
             {
                 eprintln!("loom: this worktree builds into {}", dir.display());
                 if let Err(e) = super::clean::note_builder(&dir, &top) {
                     eprintln!("loom: could not note this worktree in {}: {e}", dir.display());
                 }
-                cmd.env("CARGO_TARGET_DIR", dir);
+                cmd.env("CARGO_TARGET_DIR", &dir);
+                loom_target = Some(dir);
             }
-            let code = hold(app, &domain, ttl, wait, release, &command.join(" "), cmd, &command)?;
+            let build = (domain == HEAVY).then(|| {
+                let here = std::env::current_dir().unwrap_or_default();
+                let top = git(&["rev-parse", "--show-toplevel"], None);
+                super::heavy::Build::new(command.clone(), here, top, given.or(loom_target), None)
+            });
+            let code = hold(app, &domain, ttl, wait, release, &command.join(" "), cmd, build)?;
             if code == 0
                 && let Some(k) = key
             {
@@ -198,7 +205,9 @@ fn docker_down() -> Option<String> {
     }
 }
 
-/// Runs `cmd` (shown as `text`) once `domain` admits it, holding the lease while it runs; its exit code.
+/// Runs `cmd` (shown as `text`) once `domain` admits it, holding the lease while it runs; its exit code. A heavy run
+/// says where it builds (`build`), so the machine admits it by its kind's measured cost.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hold(
     app: &mut App,
     domain: &str,
@@ -207,32 +216,30 @@ pub(crate) fn hold(
     release: bool,
     text: &str,
     mut cmd: Command,
-    command: &[String],
+    build: Option<super::heavy::Build>,
 ) -> Result<i32> {
     let pid = std::process::id() as i64;
     let host = hostname();
     let claim = Claim { domain, ttl, pid, host: &host, command: text };
     let started = Instant::now();
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
-    let build = if domain == HEAVY { Some(heavy_build(app)?) } else { None };
+    let build = if domain == HEAVY { build } else { None };
     let cost = match &build {
         Some(b) => {
-            let kind = super::heavy::kind_of(&app.cfg, command, b);
-            app.read(|r, _| crate::domain::ops::heavy::cost(r, &kind))?
+            let kind = super::heavy::kind_of(&app.cfg, b);
+            app.read(|r, ctx| crate::domain::ops::heavy::cost(r, &kind, ctx.now))?
         }
         None => crate::domain::build_cost::BuildCost::unknown(""),
     };
-    let target_hold = match build.as_ref().and_then(|b| b.target.as_deref().map(|t| (t, b))) {
-        Some((target, b)) => wait_for_target(app, target, b, wait.map(|w| w.saturating_sub(started.elapsed())))?,
-        None => None,
-    };
     let mut said = None;
+    let mut target_hold;
     'admitted: loop {
-        if domain == HEAVY {
+        target_hold = None;
+        if let Some(b) = &build {
             let left = wait.map(|w| w.saturating_sub(started.elapsed()));
-            let waited = wait_for_machine(app, left, pid, &host, &cost, text);
+            let waited = wait_for_machine(app, left, pid, &host, &cost, text, b);
             let _ = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::stop_waiting(tx, pid, &host));
-            waited?;
+            target_hold = waited?;
         }
         let mut said_cleanup = false;
         loop {
@@ -292,11 +299,20 @@ pub(crate) fn hold(
                 }
             }
         }
-        // The machine can fill up again while a run waits in the queue: a slot is only kept when it can start now.
-        if domain != HEAVY || super::heavy::verdict(app, &cost, pid)?.1.ok {
+        // The machine can fill up again while a run waits in the queue: a slot is only kept when it can start now. The
+        // last check and the reservation of the run's cost are one transaction, so two waiters that both see room can't
+        // both take it (C2 of review r1).
+        if build.is_none() {
             break 'admitted;
         }
-        eprintln!("loom: the machine filled up while this run waited for a slot; the slot goes back until it has room");
+        let v = super::heavy::admit_and_reserve(app, &cost, pid, &host)?;
+        if v.ok {
+            if let Some(note) = &v.note {
+                eprintln!("loom: {note}");
+            }
+            break 'admitted;
+        }
+        eprintln!("loom: the machine filled up while this run waited for a slot ({}); the slot goes back until it has room", v.why);
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
     }
     forward_signals();
@@ -310,8 +326,8 @@ pub(crate) fn hold(
         if let Err(e) = app.write(Source::Cli, |tx, _| lock::set_child(tx, domain, pid, &host, child_pid)) {
             eprintln!("loom: could not record the {domain} command's pid: {e}");
         }
-        if domain == HEAVY {
-            measured = start_measuring(app, pid, &host, child_pid, &cost, build.as_ref());
+        if let Some(b) = &build {
+            measured = start_measuring(app, pid, &host, child_pid, b);
         }
     }
     let (stop, stopped) = mpsc::channel::<()>();
@@ -331,7 +347,7 @@ pub(crate) fn hold(
     let _ = renewer.join();
     let usage = measured.and_then(|m| finish_measuring(app, m, &cost, pid, &host));
     if let Some(b) = build.as_ref() {
-        note_units(b, since);
+        b.note_units(since);
     }
     app.write(Source::Cli, |tx, ctx| {
         crate::domain::ops::heavy::stop_running(tx, pid, &host)?;
@@ -341,49 +357,6 @@ pub(crate) fn hold(
     Ok(code)
 }
 
-/// Waits until no other worktree's run uses this run's Cargo target folder (`heavy::hold_target`), up to `wait`
-/// (default `[guard] wait`); exit 3 after. It waits before the machine and the slot, so a run blocked on its folder
-/// holds neither.
-fn wait_for_target(
-    app: &App,
-    target: &Path,
-    build: &super::heavy::Build,
-    wait: Option<Duration>,
-) -> Result<Option<super::heavy::TargetHold>> {
-    let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
-    let started = Instant::now();
-    let worktree = build.worktree.as_deref().unwrap_or("no worktree");
-    let mut said = false;
-    loop {
-        match super::heavy::hold_target(target, worktree) {
-            Ok(hold) => {
-                if said {
-                    eprintln!("loom: {} is free; going on", target.display());
-                }
-                return Ok(hold);
-            }
-            Err(why) => {
-                if !said {
-                    eprintln!("loom: waiting before this heavy run: {why} (up to {}s)", limit.as_secs());
-                    said = true;
-                }
-                let left = limit.saturating_sub(started.elapsed());
-                if left.is_zero() {
-                    return Err(Error::new(ErrorCode::Timeout, why).with_details(serde_json::json!({"limit": "target"})));
-                }
-                std::thread::sleep(POLL.min(left));
-            }
-        }
-    }
-}
-
-/// Where this heavy run builds: the worktree, and the target folder `CARGO_TARGET_DIR` or loom's build root names.
-fn heavy_build(app: &mut App) -> Result<super::heavy::Build> {
-    let top = git(&["rev-parse", "--show-toplevel"], None);
-    let loom_target = app.read(|r, ctx| build_dir(r, ctx))?.map(|(dir, _)| dir);
-    Ok(super::heavy::Build::new(top, loom_target))
-}
-
 /// A heavy command being measured: its sampler, and whether another heavy command was going when it started.
 struct Measuring {
     sampler: crate::host::usage::Sampler,
@@ -391,21 +364,12 @@ struct Measuring {
     started: crate::clock::Ts,
 }
 
-/// Records the run as going (its cost and the free disk it starts from) and starts sampling it.
-fn start_measuring(
-    app: &mut App,
-    pid: i64,
-    host: &str,
-    child_pid: i64,
-    cost: &crate::domain::build_cost::BuildCost,
-    build: Option<&super::heavy::Build>,
-) -> Option<Measuring> {
+/// Notes the run's command as started (its reservation was written when it was admitted) and starts sampling it.
+fn start_measuring(app: &mut App, pid: i64, host: &str, child_pid: i64, build: &super::heavy::Build) -> Option<Measuring> {
     let sampler = crate::host::usage::Sampler::start(super::heavy::disk(app), child_pid as u32)?;
-    let disk_free_start = crate::host::usage::disk_free(&super::heavy::disk(app)).unwrap_or(0);
-    let run = crate::domain::ops::heavy::RunningRun { pid, host: host.to_string(), child_pid, cost: cost.clone(), disk_free_start };
-    let target = build.and_then(|b| b.target.as_ref()).map(|t| t.display().to_string());
+    let target = build.target.as_ref().map(|t| t.display().to_string());
     let noted = app.write(Source::Cli, |tx, ctx| {
-        crate::domain::ops::heavy::start_running(tx, &run)?;
+        crate::domain::ops::heavy::started(tx, pid, host, child_pid)?;
         if let Some(t) = &target {
             crate::domain::ops::heavy::note_target(tx, t)?;
         }
@@ -451,22 +415,14 @@ fn finish_measuring(
         disk_growth: usage.disk_growth(),
         memory_peak: usage.memory_peak,
         overlapped,
+        at: None,
     };
     let mut v = serde_json::to_value(&sample).ok()?;
     v["disk_free_start"] = usage.disk_free_start.into();
     v["disk_free_min"] = usage.disk_free_min.into();
     v["disk_free_end"] = usage.disk_free_end.into();
+    v["swap_grew"] = usage.swap_grew.into();
     Some(v)
-}
-
-/// After the run, the units it built for this worktree go into its target folder's ledger, so reclaim knows whose
-/// they are.
-fn note_units(build: &super::heavy::Build, since: std::time::SystemTime) {
-    let (Some(worktree), Some(target)) = (&build.worktree, &build.target) else { return };
-    let crates = super::clean::units::workspace_crates(Path::new(worktree));
-    if let Err(e) = super::clean::units::note_built(target, worktree, &crates, since) {
-        eprintln!("loom: could not note the built units in {}: {e}", target.display());
-    }
 }
 
 /// A heavy slot's turn: none while another process prunes the shared Cargo targets (its cleanup lease), else the
@@ -500,10 +456,13 @@ const RECLAIM_EVERY: Duration = Duration::from_secs(60);
 const WAITING_EVERY: Duration = Duration::from_secs(20);
 
 /// Waits, before taking a heavy slot, until the machine has room for this run's measured cost on top of what the
-/// running ones still need, inside the owner's memory, swap, disk and load limits (`domain::admission`). When the disk
-/// is what holds it, loom frees the builds it can prove unused, as much as the run needs, and measures again. A run
-/// waiting on the machine holds no slot, so it never jams the queue for runs that could start, but it is recorded with
-/// the measurement that holds it. Exit 3 once `wait` (default `[guard] wait`) runs out.
+/// running ones still need, inside the owner's memory, swap, disk and load limits (`domain::admission`), and, for a
+/// Cargo command, until no other worktree's run uses its target folder. When the disk is what holds it, loom frees the
+/// builds it can prove unused, as much as the run needs, and measures again. A run waiting here holds no slot and no
+/// target, so it never jams the queue for runs that could start (C4 of review r1: the target is tried, never waited
+/// on, only once the machine has room), and it is recorded with what holds it, a busy target included, for `loom
+/// coord` and `loom capacity`. Exit 3 once `wait` (default `[guard] wait`) runs out. Returns the run's share of its
+/// target folder.
 fn wait_for_machine(
     app: &mut App,
     wait: Option<Duration>,
@@ -511,7 +470,8 @@ fn wait_for_machine(
     host: &str,
     cost: &crate::domain::build_cost::BuildCost,
     command: &str,
-) -> Result<()> {
+    build: &super::heavy::Build,
+) -> Result<Option<super::heavy::TargetHold>> {
     let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
     let started = Instant::now();
     let since = app.clock.now();
@@ -531,10 +491,15 @@ fn wait_for_machine(
             }
         }
         if v.ok {
-            if !said.is_empty() {
-                eprintln!("loom: the machine has room again; starting");
+            match build.take_target() {
+                Ok(hold) => {
+                    if !said.is_empty() {
+                        eprintln!("loom: the machine has room again; starting");
+                    }
+                    return Ok(hold);
+                }
+                Err(why) => v = super::heavy::target_busy(why),
             }
-            return Ok(());
         }
         if said != v.why {
             eprintln!("{}", machine_wait_message(&v, limit));
@@ -558,11 +523,10 @@ fn wait_for_machine(
         }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
-            return Err(Error::new(
-                ErrorCode::Timeout,
-                format!("the machine is still past its limits: {}. Free memory or disk first, or wait", v.why),
-            )
-            .with_details(serde_json::json!({"limit": "machine", "verdict": v})));
+            let what = if v.checks.iter().any(|c| c.name == "target") { "target" } else { "machine" };
+            let advice = if what == "target" { "Wait for that run, or give this worktree its own CARGO_TARGET_DIR" } else { "Free memory or disk first, or wait" };
+            return Err(Error::new(ErrorCode::Timeout, format!("the {what} is still not free for this run: {}. {advice}", v.why))
+                .with_details(serde_json::json!({"limit": what, "verdict": v})));
         }
         std::thread::sleep(GUARD_POLL.min(left));
     }

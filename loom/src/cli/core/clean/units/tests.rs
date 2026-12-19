@@ -32,6 +32,12 @@ impl Target {
         files.to_vec()
     }
 
+    /// The fingerprint's `<kind>.json`, as Cargo writes it: its features and profile.
+    fn config(&self, id: &str, kind: &str, features: &str) {
+        let json = serde_json::json!({"rustc": 1, "features": features, "profile": 42, "target": 7});
+        fs::write(self.0.join("debug/.fingerprint").join(id).join(format!("{kind}.json")), json.to_string()).unwrap();
+    }
+
     fn ledger(&self, lines: &[(&str, &str)]) {
         let text: String = lines.iter().map(|(unit, wt)| format!("debug\t{unit}\t{wt}\n")).collect();
         fs::write(self.0.join(LEDGER), text).unwrap();
@@ -69,7 +75,7 @@ fn a_live_worktrees_superseded_unit_goes_and_its_current_one_stays() {
     assert_eq!(units_of(&scan), vec![OLD]);
     assert_eq!(scan.reclaimable[0].why, format!("superseded by {NEW}"));
     assert_eq!(scan.owner_unknown, 0, "a dependency is no one's to count");
-    let (removed, freed) = free(&t.0, &scan.reclaimable, &BTreeSet::new(), u64::MAX);
+    let (removed, freed) = free(&t.0, &scan.reclaimable, &BTreeSet::new(), false, u64::MAX);
     assert_eq!(removed, vec![format!("debug/{OLD}")]);
     assert!(freed >= 3000, "{freed}");
     assert!(current.iter().all(|f| f.exists()) && dep.iter().all(|f| f.exists()));
@@ -86,6 +92,43 @@ fn a_different_kind_of_the_same_crate_is_not_superseded() {
     t.unit(NEW, "test-integration-test-links", 20);
     t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a")]);
     assert!(scan(&t.0, &BTreeSet::new(), &live).reclaimable.is_empty());
+}
+
+/// C6 (review r1): a crate built with two feature sets (`--features test-fault` and the plain build) has two current
+/// units; neither supersedes the other. A newer build of the same features still supersedes the older one.
+#[test]
+fn two_feature_sets_of_one_crate_are_both_current() {
+    const NEWER: &str = "loom-4444444444444444";
+    let t = Target::new("features");
+    t.unit(OLD, "test-lib-loom", 10);
+    t.config(OLD, "test-lib-loom", "[]");
+    t.unit(NEW, "test-lib-loom", 20);
+    t.config(NEW, "test-lib-loom", "[\"test-fault\"]");
+    t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a")]);
+    assert!(scan(&t.0, &BTreeSet::new(), &live).reclaimable.is_empty(), "both feature sets are current");
+    t.unit(NEWER, "test-lib-loom", 30);
+    t.config(NEWER, "test-lib-loom", "[]");
+    t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a"), (NEWER, "/w/a")]);
+    let s = scan(&t.0, &BTreeSet::new(), &live);
+    assert_eq!(units_of(&s), vec![OLD], "the plain build's newer unit supersedes its older one: {s:?}");
+    assert!(s.reclaimable[0].superseded);
+}
+
+/// C6 (review r1): while a heavy run holds the target, a superseded unit stays (the run may still start a binary it
+/// built and hasn't opened); a gone worktree's units still go.
+#[test]
+fn a_superseded_unit_stays_while_a_run_holds_the_target() {
+    let t = Target::new("in-use");
+    t.unit(OLD, "test-lib-loom", 10);
+    t.unit(NEW, "test-lib-loom", 20);
+    t.unit("loom-5555555555555555", "test-lib-loom", 5);
+    t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a"), ("loom-5555555555555555", "/w/gone")]);
+    let owner = |w: &str| if w == "/w/gone" { Owner::Gone } else { Owner::Live };
+    let s = scan(&t.0, &BTreeSet::new(), &owner);
+    assert_eq!(s.reclaimable.len(), 2, "{s:?}");
+    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), true, u64::MAX);
+    assert_eq!(removed, vec!["debug/loom-5555555555555555".to_string()]);
+    assert!(t.0.join("debug/deps").join(OLD).exists());
 }
 
 /// A gone or merged worktree's units all go, its newest too.
@@ -112,7 +155,7 @@ fn a_unit_no_ledger_names_stays_and_is_counted() {
     let scan = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
     assert_eq!(units_of(&scan), vec![OLD]);
     assert!(scan.owner_unknown >= 3000, "{}", scan.owner_unknown);
-    free(&t.0, &scan.reclaimable, &BTreeSet::new(), u64::MAX);
+    free(&t.0, &scan.reclaimable, &BTreeSet::new(), false, u64::MAX);
     assert!(kept.iter().all(|f| f.exists()));
 }
 
@@ -127,7 +170,7 @@ fn a_unit_with_an_open_file_is_never_removed() {
     let s = scan(&t.0, &open, &|_| Owner::Gone);
     assert!(s.reclaimable.is_empty() && s.in_use >= 3000, "{s:?}");
     let listed = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
-    let (removed, _) = free(&t.0, &listed.reclaimable, &open, u64::MAX);
+    let (removed, _) = free(&t.0, &listed.reclaimable, &open, false, u64::MAX);
     assert!(removed.is_empty());
     assert!(files.iter().all(|f| f.exists()));
 }
@@ -158,7 +201,7 @@ fn nothing_goes_while_cargo_holds_the_profile() {
     cargo.lock().unwrap();
     assert!(building(&t.0));
     let s = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
-    let (removed, freed) = free(&t.0, &s.reclaimable, &BTreeSet::new(), u64::MAX);
+    let (removed, freed) = free(&t.0, &s.reclaimable, &BTreeSet::new(), false, u64::MAX);
     assert_eq!((removed.len(), freed), (0, 0));
     assert!(files.iter().all(|f| f.exists()));
     cargo.unlock().unwrap();
@@ -173,7 +216,7 @@ fn freeing_stops_at_enough() {
     t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a")]);
     let s = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
-    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), 1);
+    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), false, 1);
     assert_eq!(removed.len(), 1);
 }
 
@@ -196,8 +239,32 @@ fn a_run_notes_only_its_own_crates_it_built() {
 #[test]
 fn workspace_crates_come_from_cargo_metadata() {
     let meta = serde_json::json!({"packages": [
-        {"name": "loom", "targets": [{"name": "loom"}, {"name": "links"}]},
-        {"name": "owner-proof", "targets": [{"name": "owner_proof"}]}
+        {"name": "loom", "targets": [{"name": "loom"}, {"name": "links"}], "manifest_path": "/r/loom/Cargo.toml"},
+        {"name": "owner-proof", "targets": [{"name": "owner_proof"}], "manifest_path": "/r/loom/owner-proof/Cargo.toml"}
     ]});
     assert_eq!(crates_in(&meta), vec!["links", "loom", "owner-proof", "owner_proof"]);
+    assert_eq!(manifests_in(&meta), vec![PathBuf::from("/r/loom/Cargo.toml"), PathBuf::from("/r/loom/owner-proof/Cargo.toml")]);
+}
+
+/// C1 (review r1): two workspaces in one repo, neither at its root, both found; a member of the first isn't asked
+/// again. A real `git` and a real `cargo metadata`.
+#[test]
+fn every_workspace_in_a_repo_is_found() {
+    let root = std::env::temp_dir().join(format!("loom-units-ws-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let krate = |dir: &str, name: &str, extra: &str| {
+        fs::create_dir_all(root.join(dir).join("src")).unwrap();
+        let toml = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{extra}");
+        fs::write(root.join(dir).join("Cargo.toml"), toml).unwrap();
+        fs::write(root.join(dir).join("src/lib.rs"), "").unwrap();
+    };
+    krate("app", "app-core", "[workspace]\nmembers = [\"ffi\"]\n");
+    krate("app/ffi", "app-ffi", "");
+    krate("tools/gen", "gen-tool", "");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&root).status().unwrap().success());
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    let crates = workspace_crates(&root, &root);
+    assert_eq!(crates, vec!["app-core", "app-ffi", "app_core", "app_ffi", "gen-tool", "gen_tool"]);
+    let _ = fs::remove_dir_all(root);
 }

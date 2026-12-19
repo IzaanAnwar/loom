@@ -125,6 +125,9 @@ pub struct Verdict {
     pub checks: Vec<Check>,
     /// The crossed limits as one line, empty when ok.
     pub why: String,
+    /// Said alongside an admission that went against a measured cost (a run alone on the machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 fn one(f: f64) -> String {
@@ -185,7 +188,7 @@ fn checks(f: &Facts, g: &GuardConfig, joining: bool, need: Need) -> Verdict {
         checks.push(memory_for_builds(f.memory_free_bytes(), need.memory));
     }
     let why = checks.iter().filter(|c| !c.ok).map(|c| c.text.clone()).collect::<Vec<_>>().join(", ");
-    Verdict { ok: checks.iter().all(|c| c.ok), checks, why }
+    Verdict { ok: checks.iter().all(|c| c.ok), checks, why, note: None }
 }
 
 /// The owner's disk floor is what must stay free once the builds took their measured peak, not what is free now: the

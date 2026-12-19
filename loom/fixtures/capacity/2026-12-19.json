@@ -1,8 +1,7 @@
 {
- "note": "19 Dec 2026, rebuilt from the day's reported numbers, not the live database: free disk 6.8-10 GB (the swap file grew into it), swap 7-8 GB, five loom test runs waiting 1-2 h each. Free memory percent is a reconstruction (the day kept no samples); it is low in the morning, when Chrome, a Microsoft app and a Go test held memory (D-1818).",
+ "note": "19 Dec 2026, rebuilt from the day's reported numbers, not the live database. Every cost in history is reconstructed (assumed), none measured; the old and new rules run at the same floor, the owner's 8 GB: free disk 6.8-10 GB (the swap file grew into it), swap 7-8 GB, five loom test runs waiting 1-2 h each. Free memory percent is a reconstruction (the day kept no samples); it is low in the morning, when Chrome, a Microsoft app and a Go test held memory (D-1818).",
  "memory_total_gb": 16,
- "old_floor_gb": 10,
- "new_floor_gb": 8,
+ "floor_gb": 8,
  "max_swap_gb": 6,
  "swap_counts_below_free_pct": 30,
  "heavy_holders": 2,

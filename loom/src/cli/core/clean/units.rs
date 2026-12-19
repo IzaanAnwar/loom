@@ -28,6 +28,9 @@ pub struct Unit {
     pub name: String,
     /// The fingerprint's files (`test-lib-loom`, `bin-loom`): what was built.
     pub kinds: Vec<String>,
+    /// The fingerprint's features and profile hash: two feature sets of one crate (`--features test-fault` and the
+    /// plain build) are both current builds, so neither supersedes the other (C6 of review r1).
+    pub config: String,
     /// When Cargo last built it (`invoked.timestamp`).
     pub built: SystemTime,
 }
@@ -53,6 +56,8 @@ pub struct Reclaimable {
     pub worktree: String,
     pub why: String,
     pub bytes: u64,
+    /// Freed because a newer unit of its live worktree replaced it, not because the worktree is done with it.
+    pub superseded: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -98,15 +103,22 @@ pub fn units(target: &Path) -> Vec<Unit> {
             let Some((name, _)) = split_id(&id) else { continue };
             let files = children(&dir);
             let built = fs::metadata(dir.join("invoked.timestamp")).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-            let kinds = files
+            let kinds: Vec<String> = files
                 .iter()
                 .map(|(_, n)| n.clone())
                 .filter(|n| n != "invoked.timestamp" && !n.starts_with("dep-") && !n.starts_with("output-") && !n.ends_with(".json"))
                 .collect();
-            out.push(Unit { profile: profile.clone(), id: id.clone(), name: name.to_string(), kinds, built });
+            let config = kinds.iter().find_map(|k| config_of(&dir.join(format!("{k}.json")))).unwrap_or_default();
+            out.push(Unit { profile: profile.clone(), id: id.clone(), name: name.to_string(), kinds, config, built });
         }
     }
     out
+}
+
+/// A fingerprint's `features` and `profile` (Cargo's `<kind>.json`), as one key; None when it can't be read.
+fn config_of(json: &Path) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(json).ok()?).ok()?;
+    Some(format!("{} profile {}", v.get("features")?.as_str().unwrap_or_default(), v.get("profile")?))
 }
 
 /// The files and folders Cargo wrote for `unit`: entries of the profile's unit folders named `…-<hash>` (followed by
@@ -161,19 +173,68 @@ pub fn note_built(target: &Path, worktree: &str, members: &[String], since: Syst
     Ok(built.len())
 }
 
-/// The crates of the workspace at `worktree` (`cargo metadata`): only their units are a worktree's own.
-pub fn workspace_crates(worktree: &Path) -> Vec<String> {
-    let out = std::process::Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1", "--offline"])
+/// The crates of every Cargo workspace in `worktree`: only their units are a worktree's own. A workspace need not sit
+/// at the git root (loom's is in `loom/`, C1 of review r1), and a repo can hold several, so each `Cargo.toml` git
+/// tracks is asked (`cargo metadata --manifest-path`), shallowest first, skipping the members of a workspace already
+/// read; `dir`'s nearest manifest is asked too, for a crate git doesn't track yet.
+pub fn workspace_crates(worktree: &Path, dir: &Path) -> Vec<String> {
+    let mut manifests = tracked_manifests(worktree);
+    manifests.sort_by_key(|m| (m.components().count(), m.clone()));
+    if let Some(near) = dir.ancestors().take_while(|d| d.starts_with(worktree)).map(|d| d.join("Cargo.toml")).find(|m| m.is_file()) {
+        manifests.push(near);
+    }
+    let mut known: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for manifest in manifests {
+        let real = fs::canonicalize(&manifest).unwrap_or(manifest);
+        if known.contains(&real) {
+            continue;
+        }
+        known.insert(real.clone());
+        let Some(json) = cargo_metadata(&real) else { continue };
+        out.extend(crates_in(&json));
+        known.extend(manifests_in(&json));
+    }
+    out.into_iter().collect()
+}
+
+/// Every `Cargo.toml` git tracks in `worktree`.
+fn tracked_manifests(worktree: &Path) -> Vec<PathBuf> {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z", "--", ":(glob)**/Cargo.toml"])
         .current_dir(worktree)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output();
-    let Some(json) = out.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-    else {
-        return Vec::new();
-    };
-    crates_in(&json)
+    let Some(out) = out.ok().filter(|o| o.status.success()) else { return Vec::new() };
+    out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| worktree.join(String::from_utf8_lossy(p).as_ref())).collect()
+}
+
+/// Cargo for loom's own calls: the one that runs loom's build when set (`CARGO`), else `cargo` on PATH, else rustup's.
+fn cargo_programs() -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> = std::env::var_os("CARGO").into_iter().collect();
+    out.push("cargo".into());
+    if let Some(home) = std::env::var_os("HOME") {
+        out.push(Path::new(&home).join(".cargo/bin/cargo").into_os_string());
+    }
+    out
+}
+
+fn cargo_metadata(manifest: &Path) -> Option<serde_json::Value> {
+    for cargo in cargo_programs() {
+        let out = std::process::Command::new(&cargo)
+            .args(["metadata", "--no-deps", "--format-version", "1", "--offline", "--manifest-path"])
+            .arg(manifest)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        match out {
+            Ok(o) if o.status.success() => return serde_json::from_slice(&o.stdout).ok(),
+            Ok(_) => return None,
+            Err(_) => continue,
+        }
+    }
+    None
 }
 
 fn crates_in(metadata: &serde_json::Value) -> Vec<String> {
@@ -188,10 +249,19 @@ fn crates_in(metadata: &serde_json::Value) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// The manifests of a workspace's members, so they aren't asked again.
+fn manifests_in(metadata: &serde_json::Value) -> Vec<PathBuf> {
+    let packages = metadata["packages"].as_array().cloned().unwrap_or_default();
+    packages.iter().filter_map(|p| p["manifest_path"].as_str()).map(|m| fs::canonicalize(m).unwrap_or_else(|_| PathBuf::from(m))).collect()
+}
+
 /// Whether the worktree at `path` built into `target` before (the ledger names it): its next build is warm.
 pub fn built_before(target: &Path, worktree: &str) -> bool {
     ledger(target).values().any(|w| w == worktree)
 }
+
+/// Units that can supersede each other: worktree, profile, crate, fingerprint kinds, and features with profile hash.
+type KindKey = (String, String, String, Vec<String>, String);
 
 /// What in `target` loom can prove unused. `open` is every path held open under it; `owner` says how a worktree
 /// stands.
@@ -200,10 +270,13 @@ pub fn scan(target: &Path, open: &BTreeSet<PathBuf>, owner: &dyn Fn(&str) -> Own
     let all = units(target);
     let ours: BTreeSet<String> = ledger.keys().filter_map(|(_, u)| split_id(u).map(|(n, _)| crate_key(n))).collect();
     let mut scan = Scan::default();
-    let mut by_kind: BTreeMap<(String, String, String, Vec<String>), Vec<&Unit>> = BTreeMap::new();
+    let mut by_kind: BTreeMap<KindKey, Vec<&Unit>> = BTreeMap::new();
     for u in &all {
         match ledger.get(&(u.profile.clone(), u.id.clone())) {
-            Some(w) => by_kind.entry((w.clone(), u.profile.clone(), crate_key(&u.name), u.kinds.clone())).or_default().push(u),
+            Some(w) => by_kind
+                .entry((w.clone(), u.profile.clone(), crate_key(&u.name), u.kinds.clone(), u.config.clone()))
+                .or_default()
+                .push(u),
             None if ours.contains(&crate_key(&u.name)) => {
                 scan.owner_unknown += unit_paths(target, u).iter().map(|p| bytes(p)).sum::<u64>();
             }
@@ -227,12 +300,14 @@ pub fn scan(target: &Path, open: &BTreeSet<PathBuf>, owner: &dyn Fn(&str) -> Own
                 scan.in_use += size;
                 continue;
             }
-            let item = Reclaimable { profile: u.profile.clone(), unit: u.id.clone(), worktree: worktree.clone(), why, bytes: size };
+            let superseded = state == Owner::Live;
+            let item =
+                Reclaimable { profile: u.profile.clone(), unit: u.id.clone(), worktree: worktree.clone(), why, bytes: size, superseded };
             scan.reclaimable.push(item);
         }
     }
     // A worktree that is gone or merged first: none of its units are needed again.
-    scan.reclaimable.sort_by_key(|r| (r.why.starts_with("superseded"), std::cmp::Reverse(r.bytes)));
+    scan.reclaimable.sort_by_key(|r| (r.superseded, std::cmp::Reverse(r.bytes)));
     scan
 }
 
@@ -261,9 +336,10 @@ pub fn building(target: &Path) -> bool {
 }
 
 /// Removes `items` from `target`, at most until `enough` bytes are freed, each only while its profile's Cargo locks
-/// are free and none of its files is open (`open`, read just before); returns the units removed and the bytes freed.
-/// The ledger loses their lines.
-pub fn free(target: &Path, items: &[Reclaimable], open: &BTreeSet<PathBuf>, enough: u64) -> (Vec<String>, u64) {
+/// are free and none of its files is open (`open`, which the caller reads under the cleanup lease, right before);
+/// returns the units removed and the bytes freed. With `in_use` (a heavy run holds the target), superseded units stay:
+/// that run may start a test binary it built and hasn't opened yet, which lsof can't see. The ledger loses their lines.
+pub fn free(target: &Path, items: &[Reclaimable], open: &BTreeSet<PathBuf>, in_use: bool, enough: u64) -> (Vec<String>, u64) {
     let mut freed = 0;
     let mut removed = Vec::new();
     let mut locks: BTreeMap<String, Option<Vec<File>>> = BTreeMap::new();
@@ -271,6 +347,9 @@ pub fn free(target: &Path, items: &[Reclaimable], open: &BTreeSet<PathBuf>, enou
     for item in items {
         if freed >= enough {
             break;
+        }
+        if in_use && item.superseded {
+            continue;
         }
         let held = locks.entry(item.profile.clone()).or_insert_with(|| lock_profile(&target.join(&item.profile)));
         let Some(unit) = held.as_ref().and(all.iter().find(|u| u.profile == item.profile && u.id == item.unit)) else {

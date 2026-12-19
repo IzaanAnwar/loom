@@ -35,8 +35,9 @@ fn cost(disk_gb: f64, memory_gb: f64) -> BuildCost {
     }
 }
 
-fn running(disk_peak: f64, memory_peak: f64, disk_used: f64, memory_used: f64) -> Running {
-    Running { cost: cost(disk_peak, memory_peak), disk_used: gbs(disk_used), memory_used: gbs(memory_used) }
+/// A run admitted when `disk_free_start` GB were free, whose tree holds `memory_used` GB now.
+fn running(disk_peak: f64, memory_peak: f64, disk_free_start: f64, memory_used: f64) -> Running {
+    Running { cost: cost(disk_peak, memory_peak), disk_free_start: gbs(disk_free_start), memory_used: gbs(memory_used) }
 }
 
 fn failed(v: &Verdict) -> Vec<&str> {
@@ -54,17 +55,34 @@ fn admission_table() {
     let g = guard();
     let rows: Vec<AdmitRow> = vec![
         ("room for the build's peak above the floor", machine(50.0, 1.0, 12.0), vec![], cost(1.5, 3.3), vec![]),
-        ("disk free now is over the floor, but not after the build's peak", machine(50.0, 1.0, 9.0), vec![], cost(1.5, 3.3), vec!["disk"]),
-        ("exactly the floor left after the peak is fine", machine(50.0, 1.0, 9.5), vec![], cost(1.5, 3.3), vec![]),
+        ("alone, over the floor now but not after its peak: it starts on the owner's limits", machine(50.0, 1.0, 9.0), vec![], cost(1.5, 3.3), vec![]),
+        ("beside another run, the peak must fit above the floor", machine(50.0, 1.0, 10.0), vec![running(1.0, 1.0, 10.0, 1.0)], cost(1.5, 1.0), vec!["disk"]),
+        ("exactly the floor left after the peaks is fine", machine(50.0, 1.0, 10.5), vec![running(1.0, 1.0, 10.5, 1.0)], cost(1.5, 1.0), vec![]),
         ("cost unknown: today's rule, the floor on free disk now", machine(50.0, 1.0, 9.0), vec![], BuildCost::unknown("k"), vec![]),
         ("cost unknown under the floor", machine(50.0, 1.0, 7.5), vec![], BuildCost::unknown("k"), vec!["disk"]),
-        ("a running build's remaining peak counts", machine(50.0, 1.0, 10.5), vec![running(2.0, 2.0, 0.5, 2.0)], cost(1.5, 1.0), vec!["disk"]),
-        ("a running build past its peak needs no more", machine(50.0, 1.0, 11.0), vec![running(2.0, 2.0, 2.0, 2.0)], cost(1.5, 1.0), vec![]),
-        ("free memory must cover the build's memory peak", machine(18.0, 1.0, 20.0), vec![], cost(1.0, 3.3), vec!["memory_room"]),
-        ("and the running builds' remaining memory too", machine(35.0, 1.0, 20.0), vec![running(1.0, 5.0, 1.0, 2.0)], cost(1.0, 3.3), vec!["memory_room"]),
+        ("alone under the floor: the owner's limit still holds", machine(50.0, 1.0, 7.5), vec![], cost(1.0, 1.0), vec!["disk"]),
+        ("a running build's remaining peak counts", machine(50.0, 1.0, 10.5), vec![running(2.0, 2.0, 11.0, 2.0)], cost(1.5, 1.0), vec!["disk"]),
+        ("a running build past its peak needs no more", machine(50.0, 1.0, 11.0), vec![running(2.0, 2.0, 13.0, 2.0)], cost(1.5, 1.0), vec![]),
+        (
+            "two runs admitted at 20 GB, 3 GB written between them: the drop counts once, 7 GB still to come",
+            machine(80.0, 1.0, 17.0),
+            vec![running(5.0, 1.0, 20.0, 0.0), running(5.0, 1.0, 20.0, 0.0)],
+            cost(4.0, 1.0),
+            vec!["disk"],
+        ),
+        (
+            "the same with a run that fits in the 2 GB left above the floor",
+            machine(80.0, 1.0, 17.0),
+            vec![running(5.0, 1.0, 20.0, 0.0), running(5.0, 1.0, 20.0, 0.0)],
+            cost(2.0, 1.0),
+            vec![],
+        ),
+        ("free memory must cover the build's memory peak", machine(18.0, 1.0, 20.0), vec![running(0.5, 1.0, 20.0, 1.0)], cost(1.0, 3.3), vec!["memory_room"]),
+        ("and the running builds' remaining memory too", machine(35.0, 1.0, 20.0), vec![running(1.0, 5.0, 20.0, 2.0)], cost(1.0, 3.3), vec!["memory_room"]),
+        ("a run admitted but not started yet counts its whole peak", machine(80.0, 1.0, 12.0), vec![running(2.0, 1.0, 12.0, 0.0)], cost(2.5, 1.0), vec!["disk"]),
         ("swap over the owner's limit with memory low", machine(20.0, 7.5, 20.0), vec![], cost(1.0, 1.0), vec!["swap"]),
         ("swap over the limit with memory free counts only for a second run", machine(40.0, 7.5, 20.0), vec![], cost(1.0, 1.0), vec![]),
-        ("a second run needs swap under the limit", machine(40.0, 7.5, 20.0), vec![running(1.0, 1.0, 1.0, 1.0)], cost(1.0, 1.0), vec!["swap"]),
+        ("a second run needs swap under the limit", machine(40.0, 7.5, 20.0), vec![running(1.0, 1.0, 20.0, 1.0)], cost(1.0, 1.0), vec!["swap"]),
     ];
     for (name, f, run, c, refused) in rows {
         let v = admit(&f, &g, &run, &c);
@@ -76,11 +94,25 @@ fn admission_table() {
 /// A refusal names the measurements behind it, so the owner sees why a build waits (R-136).
 #[test]
 fn a_refusal_says_the_numbers() {
-    let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &[], &cost(1.5, 3.3));
+    let other = [running(0.0, 0.0, 9.0, 0.0)];
+    let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &other, &cost(1.5, 3.3));
     assert!(v.why.contains("free disk 9 GB less 1.5 GB for builds leaves 7.5 GB (needs 8 GB)"), "{}", v.why);
     assert!(v.why.contains("loom cargo test warm: 1.5 GB disk, 3.3 GB memory (5 runs)"), "{}", v.why);
-    let v = admit(&machine(18.0, 1.0, 20.0), &guard(), &[], &cost(1.0, 3.3));
+    let other = [running(0.0, 0.0, 20.0, 0.0)];
+    let v = admit(&machine(18.0, 1.0, 20.0), &guard(), &other, &cost(1.0, 3.3));
     assert!(v.why.contains("free memory 2.9 GB (builds need 3.3 GB)"), "{}", v.why);
+}
+
+/// C3 (review r1): a run alone on the machine whose measured cost does not fit still starts on the owner's limits, and
+/// says so; otherwise a kind with one inflated sample waits out `[guard] wait` every time and is never measured again.
+#[test]
+fn a_lone_run_starts_on_the_owners_limits_and_says_its_cost_did_not_fit() {
+    let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &[], &cost(4.0, 3.3));
+    assert!(v.ok, "{v:?}");
+    let note = v.note.as_deref().unwrap_or_default();
+    assert!(note.starts_with("alone on the machine, so it starts on the owner's limits"), "{note}");
+    assert!(note.contains("leaves 5 GB (needs 8 GB)") && note.contains("4.0 GB disk"), "{note}");
+    assert!(admit(&machine(50.0, 1.0, 12.0), &guard(), &[], &cost(1.0, 1.0)).note.is_none(), "a run that fits says nothing");
 }
 
 /// An unread fact never refuses, as before.
@@ -99,7 +131,7 @@ fn builder_room_table() {
         ("no build measured yet: the owner's ceiling alone", machine(50.0, 1.0, 20.0), vec![], 0, BuildCost::unknown("k"), None),
         ("disk above the floor divided by a build's peak", machine(80.0, 1.0, 14.0), vec![], 0, cost(1.5, 1.0), Some(4)),
         ("memory is the tighter one", machine(30.0, 1.0, 40.0), vec![], 0, cost(1.0, 1.5), Some(3)),
-        ("the running builds' remaining peaks come off first", machine(80.0, 1.0, 14.0), vec![running(3.0, 1.0, 0.0, 1.0)], 0, cost(1.5, 1.0), Some(2)),
+        ("the running builds' remaining peaks come off first", machine(80.0, 1.0, 14.0), vec![running(3.0, 1.0, 14.0, 1.0)], 0, cost(1.5, 1.0), Some(2)),
         ("under the floor: none", machine(80.0, 1.0, 7.0), vec![], 0, cost(1.5, 1.0), Some(0)),
         ("swap over the limit with memory low: none", machine(20.0, 7.5, 40.0), vec![], 0, cost(1.0, 1.0), Some(0)),
         ("a heavy run already waits for the machine: none", machine(80.0, 1.0, 40.0), vec![], 1, cost(1.0, 1.0), Some(0)),

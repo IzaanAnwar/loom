@@ -61,7 +61,7 @@ fn parse_memory_pressure(t: &str) -> Option<f64> {
     line.rsplit(':').next()?.trim().trim_end_matches('%').trim().parse().ok()
 }
 
-fn swap_used() -> Option<u64> {
+pub(crate) fn swap_used() -> Option<u64> {
     if let Some(t) = run("sysctl", &["-n", "vm.swapusage"]) {
         return parse_swapusage(&t);
     }

@@ -94,7 +94,12 @@ fn run_one(
     let text = format!("loom pr prove {}#{}: {}", pr.repo, pr.number, check.argv.join(" "));
     eprintln!("loom: {}", check.argv.join(" "));
     let started = Instant::now();
-    let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd, &check.argv)?;
+    // The check builds in a fresh export: its kind is the repo's, cold, and only a CARGO_TARGET_DIR the check is given
+    // is a target it could share with anyone.
+    let target = env.get("CARGO_TARGET_DIR").filter(|t| !t.is_empty()).map(std::path::PathBuf::from);
+    let repo = pr.repo.rsplit('/').next().map(str::to_string);
+    let build = crate::cli::core::heavy::Build::new(check.argv.clone(), dir.clone(), Some(export.dir.display().to_string()), target, repo);
+    let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd, Some(build))?;
     let ms = started.elapsed().as_millis() as i64;
     let changed = !export.unchanged()?;
     if changed {

@@ -63,8 +63,9 @@ lost_after = "15m"
 
 # Checked by `run start` and `next`; shown on the board strip as load against the limit.
 # Builders follow the machine (CER-919): as many as free disk above `[guard] min_disk_gb` and free memory hold builds
-# of the size loom measured. `builders = N` here (or `loom capacity set builders N`, dropped with `loom capacity unset
-# builders`) is a ceiling on top, never a default.
+# of the size loom measured. Until a heavy run was measured (or where loom can't read the machine), one builder per
+# heavy slot (`[domain.heavy] holders`). `builders = N` here (or `loom capacity set builders N`, dropped with `loom
+# capacity unset builders`) is a ceiling on top, never a default.
 [capacity]
 review.owner = 6
 review.team = 8

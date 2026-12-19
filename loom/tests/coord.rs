@@ -1693,7 +1693,8 @@ fn review_two_waiting_heavy_runs_do_not_block_each_other() {
 
 /// 19 Dec: in a `CARGO_TARGET_DIR` shared by worktrees, one worktree's build replaced `target/debug/loom` while
 /// another worktree's run tested it. Worktrees sharing a target folder take turns, with a heavy slot free; runs of the
-/// same worktree share it, and a run in another folder starts.
+/// same worktree share it, and a run in another folder starts. C4 (review r1): a run waiting on the target holds no
+/// heavy slot and is listed in `loom coord` with what holds it, and only Cargo commands take turns.
 #[cfg(unix)] // Unix commands in the fixture
 #[test]
 fn worktrees_sharing_a_cargo_target_take_turns() {
@@ -1706,28 +1707,48 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
         std::fs::canonicalize(dir).unwrap()
     };
     let (one, two) = (repo("wt-one"), repo("wt-two"));
+    // A stand-in `cargo` that sleeps for its first argument: a Cargo command without building anything.
+    let bin = b.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, "#!/bin/sh\nsleep \"${1:-0}\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cargo = cargo.display().to_string();
     let shared = b.dir.join("shared-target").display().to_string();
     let run = |dir: &PathBuf, target: &str, args: &[&str]| {
         let mut c = b.cmd(args, &[("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", target)]);
         c.current_dir(dir);
         c
     };
-    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--", "sleep", "4"]).spawn().unwrap();
-    until("the first run's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--", &cargo, "5"]).spawn().unwrap();
+    until("the first run's slot", 5, || held(&b) == 1);
 
-    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "true"]).output().unwrap();
+    let waiter = run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", &cargo, "0"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("the waiter in coord", 5, || {
+        let coord = b.json(&["coord"], &[]).1;
+        coord["machine_waits"].as_array().is_some_and(|w| w.iter().any(|w| w["why"].as_str().unwrap_or("").contains("in use by a heavy run")))
+    });
+    assert_eq!(held(&b), 1, "a run waiting on the target holds no heavy slot");
+    let out = waiter.wait_with_output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "another worktree in the same target waits though a slot is free: {err}");
     assert!(err.contains(&format!("in use by a heavy run of {}", one.display())), "it names the worktree: {err}");
 
-    let out = run(&one, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "true"]).output().unwrap();
+    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "true"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "a command that isn't Cargo doesn't take turns: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run(&one, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", &cargo, "0"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "the same worktree shares it: {}", String::from_utf8_lossy(&out.stderr));
     let other = b.dir.join("other-target").display().to_string();
-    let out = run(&two, &other, &["lock", "run", "heavy", "--wait", "1s", "--", "true"]).output().unwrap();
+    let out = run(&two, &other, &["lock", "run", "heavy", "--wait", "1s", "--", &cargo, "0"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "another folder starts: {}", String::from_utf8_lossy(&out.stderr));
 
     assert!(first.wait().unwrap().success());
-    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", "true"]).output().unwrap();
+    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", &cargo, "0"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "the folder is free once its run ends: {}", String::from_utf8_lossy(&out.stderr));
 }
 

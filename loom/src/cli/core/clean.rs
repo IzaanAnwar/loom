@@ -279,7 +279,7 @@ fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
     let mut groups: std::collections::BTreeMap<(String, String, bool), (u64, usize)> = Default::default();
     for t in scans {
         for r in &t.scan.reclaimable {
-            let superseded = r.why.starts_with("superseded");
+            let superseded = r.superseded;
             let why = if superseded { "superseded by a newer build".to_string() } else { r.why.clone() };
             let e = groups.entry((format!("{} in {}", r.worktree, t.target.display()), why, superseded)).or_default();
             e.0 += r.bytes;

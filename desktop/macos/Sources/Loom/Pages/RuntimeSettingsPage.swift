@@ -30,19 +30,31 @@ struct RuntimeSettingsPage: View {
                         .pagePanel()
                         PageHeading(title: "Capacity")
                         VStack(alignment: .leading, spacing: 8) {
-                            Stepper(builderLabel(value["capacity"]), value: $builders, in: 1...16)
+                            // CER-919 review r1 (C12): the stepper only shows while a ceiling is set (1 to 16); the toggle
+                            // drops it, as the board's "Follow the machine" does.
+                            Toggle("Follow the machine (no builder ceiling)", isOn: Binding(
+                                get: { builders == 0 },
+                                set: { builders = $0 ? 0 : (value["capacity"]["builders"].int ?? 2) }
+                            ))
+                            if builders > 0 {
+                                Stepper(builderLabel(value["capacity"]), value: $builders, in: 1...16)
+                            } else {
+                                Text(builderLabel(value["capacity"])).foregroundStyle(.secondary)
+                            }
                             Stepper("Heavy runs at once: \(heavy) (default \(value["capacity"]["heavy_default"].text))", value: $heavy, in: 1...8)
                             HStack {
                                 TextField("Why", text: $why)
                                 Button("Apply") {
+                                    let current = value["capacity"]["builders"].int
                                     let args = JSON.args([
-                                        "builders": builders == 0 || builders == value["capacity"]["builders"].int ? nil : .number(Double(builders)),
+                                        "builders": builders == 0 || builders == current ? nil : .number(Double(builders)),
+                                        "clear_builders": builders == 0 && current != nil ? .bool(true) : nil,
                                         "heavy": heavy == value["capacity"]["heavy"].int ? nil : .number(Double(heavy)),
                                         "why": Optional(why).json,
                                     ])
                                     Task { if await info.act(model, "capacity.set", args, done: "Capacity set") { why = "" } }
                                 }
-                                .disabled(info.acting || ((builders == 0 || builders == value["capacity"]["builders"].int) && heavy == value["capacity"]["heavy"].int))
+                                .disabled(info.acting || (builders == (value["capacity"]["builders"].int ?? 0) && heavy == value["capacity"]["heavy"].int))
                             }
                             if let error = info.error { Text(error).foregroundStyle(.orange) }
                         }

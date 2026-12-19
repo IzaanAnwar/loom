@@ -37,49 +37,97 @@ pub fn samples(r: &dyn Reader) -> Result<Vec<Sample>> {
         limit: Some(HISTORY),
         ..Default::default()
     };
-    Ok(r.events(&q)?.into_iter().filter_map(|e| serde_json::from_value(e.data.get("usage")?.clone()).ok()).collect())
+    Ok(r.events(&q)?
+        .into_iter()
+        .filter_map(|e| {
+            let s: Sample = serde_json::from_value(e.data.get("usage")?.clone()).ok()?;
+            Some(Sample { at: Some(e.ts), ..s })
+        })
+        .collect())
 }
 
-pub fn cost(r: &dyn Reader, kind: &str) -> Result<BuildCost> {
-    Ok(estimate(&samples(r)?, kind))
+pub fn cost(r: &dyn Reader, kind: &str, now: Ts) -> Result<BuildCost> {
+    Ok(estimate(&samples(r)?, kind, now))
 }
 
-/// What one more builder's build is taken to cost: the largest measured kind, since a new builder's repo and command
-/// aren't known when it starts.
-pub fn per_builder(r: &dyn Reader) -> Result<BuildCost> {
-    Ok(estimate(&samples(r)?, "a builder's build"))
+/// What one more builder's build is taken to cost: the largest measured kind of any repo, cold ones included. The
+/// plan said the largest warm kind; a new builder usually works in a new worktree whose first build is cold, so the
+/// cold peak is the one it meets (conservative by design, C10 of review r1).
+pub fn per_builder(r: &dyn Reader, now: Ts) -> Result<BuildCost> {
+    Ok(estimate(&samples(r)?, "a builder's build", now))
 }
 
 fn key(prefix: &str, pid: i64, host: &str) -> String {
     format!("{prefix}{pid}@{host}")
 }
 
-/// A heavy command going now: its kind's cost and the free disk it started from.
+/// A heavy run admitted: its kind's cost, reserved from the moment it is admitted (C2 of review r1: written in the
+/// transaction that admits it, so the next waiter's admission already counts it, before its command even starts), and
+/// the free disk then.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunningRun {
     pub pid: i64,
     pub host: String,
+    /// The command's process group; 0 until it started.
     pub child_pid: i64,
     pub cost: BuildCost,
     pub disk_free_start: u64,
+    /// When it was admitted. Old records have none and count as the earliest.
+    #[serde(default)]
+    pub since: Option<Ts>,
 }
 
 pub fn start_running(tx: &mut dyn Tx, run: &RunningRun) -> Result<()> {
     tx.set_meta(&key(RUNNING, run.pid, &run.host), &serde_json::to_string(run)?)
 }
 
+/// The run's command started as process group `child_pid`.
+pub fn started(tx: &mut dyn Tx, pid: i64, host: &str, child_pid: i64) -> Result<()> {
+    let k = key(RUNNING, pid, host);
+    let Some(mut run) = tx.meta(&k)?.and_then(|v| serde_json::from_str::<RunningRun>(&v).ok()) else { return Ok(()) };
+    run.child_pid = child_pid;
+    tx.set_meta(&k, &serde_json::to_string(&run)?)
+}
+
 pub fn stop_running(tx: &mut dyn Tx, pid: i64, host: &str) -> Result<()> {
     tx.delete_meta(&key(RUNNING, pid, host))
 }
 
-/// The heavy commands going now: only those whose lease is still held, so one whose loom died counts no longer.
+/// The heavy runs admitted and not ended, earliest first: only those whose lease is still held, so one whose loom died
+/// counts no longer.
 pub fn running(r: &dyn Reader, now: Ts) -> Result<Vec<RunningRun>> {
     let held = super::lock::held(r, "heavy", now)?;
-    Ok(r.meta_prefix(RUNNING)?
+    let mut out: Vec<RunningRun> = r
+        .meta_prefix(RUNNING)?
         .into_iter()
         .filter_map(|(_, v)| serde_json::from_str::<RunningRun>(&v).ok())
         .filter(|run| held.iter().any(|l| l.pid == run.pid && l.host == run.host))
-        .collect())
+        .collect();
+    out.sort_by_key(|run| run.since);
+    Ok(out)
+}
+
+/// Deletes the records a killed loom left (C11 of review r1): admitted runs whose lease is no longer held, and machine
+/// waiters quiet for longer than `WAIT_STALE`. Reads skip them already; this keeps them from piling up.
+pub fn sweep(tx: &mut dyn Tx, now: Ts) -> Result<usize> {
+    let held = super::lock::held(&*tx, "heavy", now)?;
+    let mut gone = Vec::new();
+    for (k, v) in tx.meta_prefix(RUNNING)? {
+        let live = serde_json::from_str::<RunningRun>(&v)
+            .is_ok_and(|run| held.iter().any(|l| l.pid == run.pid && l.host == run.host));
+        if !live {
+            gone.push(k);
+        }
+    }
+    for (k, v) in tx.meta_prefix(WAITING)? {
+        if serde_json::from_str::<MachineWait>(&v).map_or(true, |w| w.seen_at < now.minus(WAIT_STALE)) {
+            gone.push(k);
+        }
+    }
+    for k in &gone {
+        tx.delete_meta(k)?;
+    }
+    Ok(gone.len())
 }
 
 /// A heavy run waiting for the machine, and the measurement that holds it.
@@ -184,6 +232,41 @@ pub fn targets(r: &dyn Reader) -> Result<Vec<String>> {
 mod tests {
     use super::*;
     use crate::domain::build_cost::Basis;
+
+    /// C11 (review r1): the records a killed loom left are deleted, not only skipped; a live waiter's stays.
+    #[test]
+    fn a_killed_looms_records_are_swept() {
+        use crate::store::Store;
+        let dir = std::env::temp_dir().join(format!("loom-heavy-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = crate::store::Db::open(&dir.join("loom.db")).unwrap();
+        let now: Ts = "2026-12-19T09:00:00Z".parse().unwrap();
+        let cost = BuildCost::unknown("k");
+        let run = RunningRun { pid: 7, host: "h".into(), child_pid: 8, cost: cost.clone(), disk_free_start: 1, since: Some(now) };
+        let wait = |pid: i64, seen_at: Ts| MachineWait {
+            pid,
+            host: "h".into(),
+            command: "cargo test".into(),
+            cost: cost.clone(),
+            why: "disk".into(),
+            since: seen_at,
+            seen_at,
+        };
+        let swept = db
+            .write(|tx| {
+                start_running(tx, &run)?;
+                wait_on_machine(tx, &wait(1, now.minus(Duration::from_secs(600))))?;
+                wait_on_machine(tx, &wait(2, now))?;
+                sweep(tx, now)
+            })
+            .unwrap();
+        assert_eq!(swept, 2, "the run with no lease and the quiet waiter");
+        let left = db.read(|r| r.meta_prefix("heavy.")).unwrap();
+        assert_eq!(left.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["heavy.waiting.2@h"]);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_room_counts_the_builders_live_when_it_was_measured() {
