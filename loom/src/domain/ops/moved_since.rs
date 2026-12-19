@@ -13,7 +13,7 @@ use crate::clock::{self, DAY_MS, HOUR_MS, Ts};
 use crate::domain::event::ty;
 use crate::domain::model::{BlockReason, CiState, Pr, PrState, Stage, Work, WorkState};
 use crate::error::Result;
-use crate::store::{EventQuery, PrQuery, Reader, WorkQuery};
+use crate::store::{PrQuery, Reader, WorkQuery};
 
 /// CI failing this long on an item's open PR makes it stuck.
 const FAILING_MS: i64 = 2 * HOUR_MS;
@@ -72,13 +72,8 @@ pub fn read(r: &dyn Reader, ctx: &Ctx, since: Ts) -> Result<SinceLooked> {
         .map(|change| Change::of(change, ctx.now))
         .collect();
     let failing = failing_since(&r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })?);
-    let signs = EventQuery {
-        kinds: SIGNS.iter().map(|kind| kind.to_string()).collect(),
-        since: Some(Ts::from_unix_ms(ctx.now.unix_ms() - SILENT_MS)),
-        ..Default::default()
-    };
-    let signed: BTreeSet<String> = r.events(&signs)?.into_iter().filter_map(|event| event.work_id).collect();
-    Ok(SinceLooked { since, moved, stuck: stuck(&open, &failing, &signed, ctx.now) })
+    let silent = silent(r, &open, ctx.now)?;
+    Ok(SinceLooked { since, moved, stuck: stuck(&open, &failing, &silent, ctx.now) })
 }
 
 impl Change {
@@ -115,10 +110,25 @@ fn failed(check: &Value) -> bool {
     check.get("conclusion").and_then(Value::as_str).is_some_and(|c| !matches!(c, "success" | "neutral" | "skipped"))
 }
 
-/// The open items that are stuck: CI failing over two hours, built with no commit or message for a day, or waiting
-/// on an item stuck itself. The first reason that holds is the one given.
-fn stuck(open: &[Work], failing: &BTreeMap<String, Ts>, signed: &BTreeSet<String>, now: Ts) -> Vec<Stuck> {
-    let mut stuck: Vec<Stuck> = open.iter().filter_map(|work| direct(work, failing, signed, now)).collect();
+/// The items being built for a day or more with no commit, push or message about them in the last day. Only those
+/// built a day are read, each by its newest sign alone.
+fn silent(r: &dyn Reader, open: &[Work], now: Ts) -> Result<BTreeSet<String>> {
+    let day_ago = Ts::from_unix_ms(now.unix_ms() - SILENT_MS);
+    let mut silent = BTreeSet::new();
+    let built_a_day =
+        open.iter().filter(|work| work.stage == Stage::Building && work.stage_since.is_some_and(|at| at <= day_ago));
+    for work in built_a_day {
+        if r.newest_at(&work.id, SIGNS)?.is_none_or(|at| at < day_ago) {
+            silent.insert(work.id.clone());
+        }
+    }
+    Ok(silent)
+}
+
+/// The open items that are stuck: CI failing over two hours, built a day with no commit or message, or waiting on
+/// an item stuck itself. The first reason that holds is the one given.
+fn stuck(open: &[Work], failing: &BTreeMap<String, Ts>, silent: &BTreeSet<String>, now: Ts) -> Vec<Stuck> {
+    let mut stuck: Vec<Stuck> = open.iter().filter_map(|work| direct(work, failing, silent, now)).collect();
     let mut found: BTreeSet<String> = stuck.iter().map(|item| item.id.clone()).collect();
     loop {
         let waiting: Vec<Stuck> = open
@@ -143,13 +153,12 @@ fn stuck(open: &[Work], failing: &BTreeMap<String, Ts>, signed: &BTreeSet<String
 }
 
 /// A reason of the item's own to be stuck.
-fn direct(work: &Work, failing: &BTreeMap<String, Ts>, signed: &BTreeSet<String>, now: Ts) -> Option<Stuck> {
+fn direct(work: &Work, failing: &BTreeMap<String, Ts>, silent: &BTreeSet<String>, now: Ts) -> Option<Stuck> {
     let stuck = |reason, line| Some(Stuck { id: work.id.clone(), reason, on: None, line });
     if let Some(at) = failing.get(&work.id).filter(|at| now.unix_ms() - at.unix_ms() > FAILING_MS) {
         return stuck(Reason::ChecksFailing, format!("CI failing for {}", clock::span(now.unix_ms() - at.unix_ms())));
     }
-    let built_a_day = work.stage_since.is_some_and(|at| now.unix_ms() - at.unix_ms() >= SILENT_MS);
-    if work.stage == Stage::Building && built_a_day && !signed.contains(&work.id) {
+    if silent.contains(&work.id) {
         return stuck(Reason::Silent, "No commit or message in a day".to_owned());
     }
     None

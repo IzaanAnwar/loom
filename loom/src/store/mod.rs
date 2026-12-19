@@ -304,6 +304,9 @@ pub trait Reader {
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
     /// Each work item's newest event time.
     fn work_touched(&self) -> Result<std::collections::BTreeMap<String, Ts>>;
+    /// When an item's newest event of these kinds happened, read from the (work, kind) index and that event's time
+    /// alone, never its data.
+    fn newest_at(&self, work_id: &str, kinds: &[&str]) -> Result<Option<Ts>>;
     /// Each item's newest fact's seq (`truth::FACT_KINDS` less echoes), from the `work_activity` rollup.
     fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>>;
     /// Each work item's newest act by an agent or a person (seq, time): no sync, import, usage, claim or

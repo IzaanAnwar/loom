@@ -226,3 +226,22 @@ fn ci_is_failing_from_its_first_failed_check() {
         read(&mut env, red_at).stuck.into_iter().map(|s| (s.id, s.reason, s.line)).collect();
     assert_eq!(stuck, [(billing, Reason::ChecksFailing, "CI failing for 3h".to_owned())]);
 }
+
+/// Only a sign from the last day keeps a built item from being silent, and the read takes the item's newest sign
+/// time alone.
+#[test]
+fn a_sign_older_than_a_day_leaves_a_built_item_silent() {
+    let mut env = Env::new("work-since-silent");
+    let index = env.work("Index");
+    env.builder("s1", &index).unwrap();
+    env.emit(&session("s1"), Source::Hook, |ctx| {
+        ctx.event(ty::GIT_COMMIT).work(Some(index.as_str())).subject("abc1234")
+    });
+    let committed = env.now();
+    env.advance(24 * HOUR + 1);
+
+    let newest = env.db_read(|r| r.newest_at(&index, &[ty::GIT_COMMIT, ty::MSG_SENT]));
+    assert_eq!(newest, Some(committed));
+    let stuck: Vec<(String, Reason)> = read(&mut env, committed).stuck.into_iter().map(|s| (s.id, s.reason)).collect();
+    assert_eq!(stuck, [(index, Reason::Silent)]);
+}

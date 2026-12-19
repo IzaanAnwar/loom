@@ -2258,6 +2258,18 @@ impl Reader for SqliteTx<'_> {
         Ok(rows.into_iter().collect())
     }
 
+    fn newest_at(&self, work_id: &str, kinds: &[&str]) -> Result<Option<Ts>> {
+        if kinds.is_empty() {
+            return Ok(None);
+        }
+        let marks = vec!["?"; kinds.len()].join(", ");
+        let sql = format!(
+            "SELECT ts FROM event WHERE seq = (SELECT max(seq) FROM event WHERE work_id = ? AND type IN ({marks}))"
+        );
+        let args = std::iter::once(work_id).chain(kinds.iter().copied());
+        Ok(self.many(&sql, params_from_iter(args), |r| r.get::<_, Ts>(0))?.pop())
+    }
+
     fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>> {
         let rows = self.many(
             "SELECT work_id, fact_seq FROM work_activity WHERE fact_seq IS NOT NULL",
