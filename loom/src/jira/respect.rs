@@ -32,7 +32,7 @@ pub enum Verdict {
 }
 
 /// The three-way comparison of one field: `loom` the card's value, `jira` the issue's. With no record, a card loom made
-/// pushes (before CER-744 loom wrote both fields every sync, so a difference there is loom's change not written yet:
+/// pushes (before LOOM-744 loom wrote both fields every sync, so a difference there is loom's change not written yet:
 /// a rename or stage move since the last sync, a card held by `max_writes`, a failed sign-in); a linked issue someone
 /// else made keeps Jira's value as the baseline. Either way the record exists from then on, and every later change in
 /// Jira is respected.
@@ -318,7 +318,8 @@ fn keep_one(tx: &mut dyn Tx, ctx: &Ctx, d: &Drift, side: Keep) -> Result<String>
 /// `work jira keep <id> --jira|--loom`: settles the item's Jira differences (conflicts, and a respected status loom
 /// should put back).
 pub fn keep(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, side: Keep) -> Result<Vec<String>> {
-    ops::need_work(&*tx, work_id)?;
+    let work = ops::need_work(&*tx, work_id)?;
+    let work_id = work.id.as_str();
     let drifts: Vec<Drift> = map::sides(&*tx)?.of_work(work_id).into_iter().cloned().collect();
     if drifts.is_empty() {
         return Err(Error::usage(format!(

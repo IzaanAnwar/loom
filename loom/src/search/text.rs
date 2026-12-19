@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::domain::item_key::ItemKeys;
+
 pub const CHUNK_TARGET: usize = 800;
 const CHUNK_MAX: usize = 1100;
 pub const SNIPPET_MAX: usize = 240;
@@ -143,30 +145,24 @@ fn hard_split(text: &str, s: usize, e: usize) -> Vec<(usize, usize)> {
     out
 }
 
-/// The ids a text names: `CER-n`, `D-n`, `M-n`, `MK-n`, `REL-n`, `repo#n` and PR URLs (as `repo#n`), upper-cased
-/// ids and lower-case repo names. `work_prefix` is `[work] prefix`.
-pub fn refs(text: &str, work_prefix: &str) -> BTreeSet<String> {
+/// The ids a text names: items (`ITEM-n`, or `ITEM n` with an item key), `D-n`, `M-n`, `MK-n`, `REL-n`, `repo#n` and
+/// PR URLs (as `repo#n`), ids in their key's spelling and lower-case repo names.
+pub fn refs(text: &str, keys: &ItemKeys) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let prefixes = [work_prefix, "D", "M", "MK", "REL"];
+    let others = ItemKeys::new(["D", "M", "MK", "REL"]);
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
         let boundary = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'-' || b[i - 1] == b'_');
         if boundary && b[i].is_ascii_alphabetic() {
-            let word_end = i + b[i..].iter().take_while(|c| c.is_ascii_alphabetic()).count();
-            let word = &text[i..word_end];
-            let sep = b.get(word_end).copied();
-            if let Some(p) = prefixes.iter().find(|p| p.eq_ignore_ascii_case(word))
-                && matches!(sep, Some(b'-') | Some(b' '))
-                && (sep == Some(b'-') || p.eq_ignore_ascii_case(work_prefix))
+            let spaced = spaced_id(&text[i..], keys);
+            let found = keys.id_at(&text[i..]).or_else(|| others.id_at(&text[i..]));
+            if let Some((id, len)) = found.or(spaced)
+                && b.get(i + len) != Some(&b'-')
             {
-                let digits = b[word_end + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
-                let after = b.get(word_end + 1 + digits).copied();
-                if digits > 0 && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'-') {
-                    out.insert(format!("{}-{}", p.to_ascii_uppercase(), &text[word_end + 1..word_end + 1 + digits]));
-                    i = word_end + 1 + digits;
-                    continue;
-                }
+                out.insert(id);
+                i += len;
+                continue;
             }
         }
         i += 1;
@@ -175,6 +171,16 @@ pub fn refs(text: &str, work_prefix: &str) -> BTreeSet<String> {
         out.insert(format!("{repo}#{n}"));
     }
     out
+}
+
+/// An item id written with a space (`item 12`), and the bytes it takes.
+fn spaced_id(s: &str, keys: &ItemKeys) -> Option<(String, usize)> {
+    let (word, rest) = s.split_once(' ')?;
+    let key = keys.canonical(word)?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let end = word.len() + 1 + digits;
+    (digits > 0 && !s.as_bytes().get(end).is_some_and(u8::is_ascii_alphanumeric))
+        .then(|| (format!("{key}-{}", &rest[..digits]), end))
 }
 
 /// `repo#n` and `github.com/<owner>/<repo>/pull/<n>`, as (repo, n): the repo as written.
@@ -292,8 +298,8 @@ mod tests {
 
     #[test]
     fn words_fold_case_and_split_like_unicode61() {
-        let w: Vec<String> = words("CER-158: Café tld_scope").into_iter().map(|(_, _, w)| w).collect();
-        assert_eq!(w, ["cer", "158", "cafe", "tld", "scope"]);
+        let w: Vec<String> = words("ITEM-158: Café tld_scope").into_iter().map(|(_, _, w)| w).collect();
+        assert_eq!(w, ["item", "158", "cafe", "tld", "scope"]);
         assert!(term_matches("scop", "scope") && !term_matches("sc", "scope") && term_matches("sc", "sc"));
     }
 
@@ -317,11 +323,11 @@ mod tests {
     #[test]
     fn refs_find_ids_and_prs() {
         let r = refs(
-            "see–CER-35, cer 36, D-60 and M-46735; MK-9 REL-7 domains#832 and \
-             https://github.com/acme/acme-landing/pull/113 not ABCER-1 or CER-1x",
-            "CER",
+            "see–ITEM-35, item 36, D-60 and M-46735; MK-9 REL-7 domains#832 and \
+             https://github.com/acme/acme-landing/pull/113 not ABCER-1 or ITEM-1x",
+            &ItemKeys::new(["ITEM"]),
         );
-        let want = ["CER-35", "CER-36", "D-60", "M-46735", "MK-9", "REL-7", "acme-landing#113", "domains#832"];
+        let want = ["D-60", "ITEM-35", "ITEM-36", "M-46735", "MK-9", "REL-7", "acme-landing#113", "domains#832"];
         assert_eq!(r.into_iter().collect::<Vec<_>>(), want);
     }
 

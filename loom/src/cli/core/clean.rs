@@ -133,7 +133,7 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
             let heads: Vec<String> =
                 prs.iter().filter(|p| p.state == PrState::Merged).filter_map(|p| p.head_sha.clone()).collect();
             if let Some(why) = keeps_work(&dir, &heads) {
-                eprintln!("loom clean: keeps {} ({branch} merged, but {why})", dir.display());
+                crate::errln!("loom clean: keeps {} ({branch} merged, but {why})", dir.display());
                 continue;
             }
             {
@@ -172,7 +172,10 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
             }
             if !quiet_for(&dir, idle) {
                 if worktrees_too {
-                    eprintln!("loom clean: keeps {} (orphaned, but written within clean.build_idle)", dir.display());
+                    crate::errln!(
+                        "loom clean: keeps {} (orphaned, but written within clean.build_idle)",
+                        dir.display()
+                    );
                 }
                 continue;
             }
@@ -279,7 +282,8 @@ fn builders(build: &Path) -> Vec<PathBuf> {
 /// whose directory is gone, never a main clone's, which has no worktree event. A path with a shell variable left in
 /// it names no real directory.
 fn gone_worktrees(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> {
-    let q = crate::store::EventQuery { kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()], ..Default::default() };
+    let q =
+        crate::store::EventQuery { kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()], ..Default::default() };
     Ok(r.events(&q)?
         .into_iter()
         .filter_map(|e| e.subject)
@@ -291,7 +295,8 @@ fn gone_worktrees(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> 
 /// Nothing under `dir` (three levels down, where cargo writes while it builds) changed within `idle`.
 fn quiet_for(dir: &Path, idle: std::time::Duration) -> bool {
     let mins = (idle.as_secs() / 60).max(1).to_string();
-    let recent = run(None, "find", &[&dir.to_string_lossy(), "-maxdepth", "3", "-mmin", &format!("-{mins}"), "-print", "-quit"]);
+    let recent =
+        run(None, "find", &[&dir.to_string_lossy(), "-maxdepth", "3", "-mmin", &format!("-{mins}"), "-print", "-quit"]);
     recent.is_some_and(|out| out.trim().is_empty())
 }
 
@@ -349,7 +354,7 @@ pub fn tell_room(app: &mut App, r: &Report) {
     if let Err(e) = app.write(Source::Cli, |tx, ctx| {
         ops::msg::post(tx, &ops::Ctx { session_id: None, run_id: None, ..ctx.clone() }, &p)
     }) {
-        eprintln!("loom: could not tell the room what was freed: {e}");
+        crate::errln!("loom: could not tell the room what was freed: {e}");
     }
 }
 
@@ -363,13 +368,13 @@ pub fn auto(app: &mut App, disk_free: Option<u64>) -> bool {
     }
     match clean_with(app, true, false) {
         Ok(r) if r.items.iter().any(|i| i.error.is_none()) => {
-            eprintln!("loom: free disk was low; {}", text(&r).lines().last().unwrap_or_default());
+            crate::errln!("loom: free disk was low; {}", text(&r).lines().last().unwrap_or_default());
             tell_room(app, &r);
             true
         }
         Ok(_) => false,
         Err(e) => {
-            eprintln!("loom: the automatic clean failed: {e}");
+            crate::errln!("loom: the automatic clean failed: {e}");
             false
         }
     }

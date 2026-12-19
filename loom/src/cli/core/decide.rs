@@ -44,13 +44,13 @@ pub enum DecideCmd {
     /// on the board with a Copy button, and it is answered Sent, Done or Not now. A file without sections (and a
     /// task's) is the ask: with <WHAT> <UNBLOCKS> it is the ask, with <WHAT> <ASK> <UNBLOCKS> it follows the ask.
     #[command(after_help = "Examples:
-  loom decide ask \"Retry limit for card payments (CER-12)\" \"How many retries before a card payment fails?\" \\
-    \"CER-12 ships the retry loop\" --situation \"Payments fail on the first network error today\" \\
+  loom decide ask \"Retry limit for card payments (ITEM-12)\" \"How many retries before a card payment fails?\" \\
+    \"ITEM-12 ships the retry loop\" --situation \"Payments fail on the first network error today\" \\
     --option \"3 retries\" --does \"fails after about 10 s\" --option \"5 retries\" --does \"fails after about 30 s\" \\
-    --work CER-12
-  loom decide ask \"Merge app#41 (CER-12)\" \"Approve the screenshots?\" \"the merge\" --kind approval --gate merge \\
-    --situation \"PR open, CI green\" --work CER-12
-  loom decide ask \"Set the DNS record (CER-9)\" --kind task --body-file dns.md --field \"name=_acme\" --work CER-9")]
+    --work ITEM-12
+  loom decide ask \"Merge app#41 (ITEM-12)\" \"Approve the screenshots?\" \"the merge\" --kind approval --gate merge \\
+    --situation \"PR open, CI green\" --work ITEM-12
+  loom decide ask \"Set the DNS record (ITEM-9)\" --kind task --body-file dns.md --field \"name=_acme\" --work ITEM-9")]
     Ask {
         /// What it is and where it comes from: its item, PR or \"from <session>\" (or --work).
         what: Option<String>,
@@ -82,7 +82,7 @@ pub enum DecideCmd {
         /// What the owner is asked for.
         #[arg(long, default_value = "decision")]
         kind: DecisionKind,
-        /// The work item it belongs to (CER-n).
+        /// The work item it belongs to (ITEM-n).
         #[arg(long)]
         work: Option<String>,
         /// A task's body (Markdown), or a decision's labelled sections, read from this file.

@@ -414,6 +414,9 @@ pub struct HandoffDetail {
     /// On a teammate's hand-over of an item this board doesn't have, their id for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_work: Option<String>,
+    /// And the label they show it with, when `loom work rekey` moved it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_work_label: Option<String>,
 }
 
 /// One message to post.
@@ -552,7 +555,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         None => None,
     };
     if p.kind == Kind::Handoff && work.is_none() && p.team.is_none() {
-        return Err(Error::usage("a handoff names its work item (--work CER-n)"));
+        return Err(Error::usage("a handoff names its work item (--work ITEM-n)"));
     }
     let from = me(&*tx, ctx)?;
     let mut team_reply: Option<String> = None;

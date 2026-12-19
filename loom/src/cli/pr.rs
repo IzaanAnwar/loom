@@ -146,7 +146,7 @@ fn merge(app: &mut App, pr: &str, handover: Option<&str>, args: &[String]) -> Re
             false => Some(proven::Proven::by(confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
         };
         app.write(Source::Cli, |tx, ctx| merge::hand_over(tx, ctx, &url, words, &confirmation, proven.as_ref()))?;
-        eprintln!("Recorded the owner's word: {url} merges once ready.");
+        crate::errln!("Recorded the owner's word: {url} merges once ready.");
     }
     let (owner, name, n) = crate::gh::parse_pr_url(&url)?;
     let (refusal, warnings) = app.read(|r, ctx| {
@@ -157,7 +157,7 @@ fn merge(app: &mut App, pr: &str, handover: Option<&str>, args: &[String]) -> Re
         return Err(Error { exit: 5, ..Error::refused(reason) });
     }
     for warning in warnings {
-        eprintln!("{warning}");
+        crate::errln!("{warning}");
     }
     let status = std::process::Command::new("bash")
         .arg("-c")

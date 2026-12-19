@@ -2,8 +2,8 @@
   import type { Reach } from '../../lib/types';
   import { sessionPath, link } from '../../lib/router.svelte';
 
-  /** CER-311: sessions loom can't reach and sessions not answering, each with why and the fix. Renders nothing when all are reachable. */
-  /** `folded` (CER-579): one line that opens to the list, for pages whose own work comes first. */
+  /** LOOM-311: sessions loom can't reach and sessions not answering, each with why and the fix. Renders nothing when all are reachable. */
+  /** `folded` (LOOM-579): one line that opens to the list, for pages whose own work comes first. */
   let { reach, folded = false }: { reach: Reach | undefined; folded?: boolean } = $props();
   const count = $derived((reach?.unreachable.length ?? 0) + (reach?.not_answering.length ?? 0));
 

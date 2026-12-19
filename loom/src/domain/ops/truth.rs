@@ -97,6 +97,7 @@ pub fn is_fact(kind: &str) -> bool {
                 | ty::WORK_HANDOFF_DRAFT
                 | ty::RELEASE_UNCHECKED
                 | ty::RELEASE_KEY_RENAMED
+                | ty::WORK_REKEYED
         )
 }
 

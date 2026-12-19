@@ -1,4 +1,4 @@
-// Shared pieces of loom's native pages (CER-789): a JSON value for the page operations' answers, a loader that keeps
+// Shared pieces of loom's native pages (LOOM-789): a JSON value for the page operations' answers, a loader that keeps
 // a page fresh, and the small views every page uses. Layout follows OpenBoard's calm, dense lists (MIT); see
 // THIRD_PARTY_NOTICES.md.
 import SwiftUI

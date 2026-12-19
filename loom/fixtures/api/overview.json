@@ -29,7 +29,7 @@
         "gates_open": 0,
         "gates_waiting": 0,
         "horizon": "now",
-        "id": "CER-1",
+        "id": "ITEM-1",
         "overridden": false,
         "parent_id": null,
         "priority": "high",
@@ -102,7 +102,7 @@
       "to_session": null,
       "ts": "2026-11-03T10:00:00.000Z",
       "type": "work.state_changed",
-      "work_id": "CER-2"
+      "work_id": "ITEM-2"
     },
     {
       "actor_id": "agent:main",
@@ -125,7 +125,7 @@
       "to_session": null,
       "ts": "2026-11-03T10:00:00.000Z",
       "type": "work.created",
-      "work_id": "CER-3"
+      "work_id": "ITEM-3"
     },
     {
       "actor_id": "agent:main",
@@ -148,7 +148,7 @@
       "to_session": null,
       "ts": "2026-11-03T10:00:00.000Z",
       "type": "work.created",
-      "work_id": "CER-2"
+      "work_id": "ITEM-2"
     },
     {
       "actor_id": "agent:main",
@@ -171,7 +171,7 @@
       "to_session": null,
       "ts": "2026-11-03T10:00:00.000Z",
       "type": "work.created",
-      "work_id": "CER-1"
+      "work_id": "ITEM-1"
     }
   ],
   "seq": 9,
@@ -192,7 +192,7 @@
               "author_id": "owner",
               "awaiting": "none",
               "base": "release",
-              "branch": "cer-2-reminders",
+              "branch": "item-2-reminders",
               "checks": [],
               "ci": "success",
               "head_sha": "4f1c2ab",
@@ -207,10 +207,10 @@
               "synced_at": "2026-11-03T10:00:00.000Z",
               "title": "Reminder schedule",
               "url": "https://github.com/acme/acme-cert-manager/pull/212",
-              "work_id": "CER-2"
+              "work_id": "ITEM-2"
             },
             "work": {
-              "id": "CER-2",
+              "id": "ITEM-2",
               "stage": "planned",
               "state": "in_progress",
               "title": "Reminder schedule in cert-manager"
@@ -222,20 +222,20 @@
     ]
   },
   "works": {
-    "CER-1": {
-      "id": "CER-1",
+    "ITEM-1": {
+      "id": "ITEM-1",
       "stage": "planned",
       "state": "todo",
       "title": "Certificate renewal reminders"
     },
-    "CER-2": {
-      "id": "CER-2",
+    "ITEM-2": {
+      "id": "ITEM-2",
       "stage": "planned",
       "state": "in_progress",
       "title": "Reminder schedule in cert-manager"
     },
-    "CER-3": {
-      "id": "CER-3",
+    "ITEM-3": {
+      "id": "ITEM-3",
       "stage": "planned",
       "state": "todo",
       "title": "Reminder email template"

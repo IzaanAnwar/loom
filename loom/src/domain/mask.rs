@@ -591,9 +591,9 @@ mod tests {
             "password: <ask the owner>",
             "token=$GH_TOKEN in the env",
             "tokens: 12.4M this week",
-            "send me the final heads for cer-137-loom-room",
+            "send me the final heads for item-137-loom-room",
             "main -> release -> rel",
-            "CER-158 -> merged",
+            "ITEM-158 -> merged",
             "admin merged acme-engineering#52 today",
             "user code@example.com asked for it",
             "admin -> /Users/owner/Work/acme/briefs",
@@ -608,8 +608,8 @@ mod tests {
             "bypass = Allowed1 for the hook",
             "tests passed: 12/12",
             "pin = 4",
-            "PASS: /Users/x/reports/cer-1.md",
-            "PASS: cer-158-search all green",
+            "PASS: /Users/x/reports/item-1.md",
+            "PASS: item-158-search all green",
         ] {
             assert_eq!(credential_in(text), None, "{text}");
         }

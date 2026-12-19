@@ -194,7 +194,7 @@ fn private_words(cfg: &Config) -> Vec<String> {
     }
     out.push(cfg.gh.owner.clone());
     out.extend(repo_names(cfg));
-    // loom's own name, and its item ids' placeholders (`CER-123`), say nothing private.
+    // loom's own name, and its item ids' placeholders (`ITEM-123`), say nothing private.
     out.retain(|w| w.len() >= 3 && w != crate::skills::ship::LOOM_PLUGIN);
     out.sort();
     out.dedup();

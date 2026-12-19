@@ -8,7 +8,7 @@
   import PageHeader from '../../shell/PageHeader.svelte';
   import MarkdownField from '../board/MarkdownField.svelte';
 
-  /** CER-233: how each repo is reviewed. A reviewer gets `loom review brief <pr>`: this profile cut to the PR's
+  /** LOOM-233: how each repo is reviewed. A reviewer gets `loom review brief <pr>`: this profile cut to the PR's
    *  tier and the paths it changes. Every line shows its layer; the owner edits the board layer here. */
   let all = $state<ReviewProfile[] | null>(null);
   let error = $state<string | null>(null);

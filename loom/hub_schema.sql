@@ -1,4 +1,4 @@
--- loom hub (CER-561): the team layer's own database. It holds only shared copies of what laptops chose to send, so it
+-- loom hub (LOOM-561): the team layer's own database. It holds only shared copies of what laptops chose to send, so it
 -- can be rebuilt from them; each laptop's loom.db stays the source of truth. Never transcripts, code or secrets.
 
 -- People sign in with an OpenID Connect provider; `issuer` + `subject` is who they are there.
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS fact (
 CREATE INDEX IF NOT EXISTS fact_outcome ON fact (outcome_id, seq);
 CREATE INDEX IF NOT EXISTS fact_kind_at ON fact (kind, at);
 CREATE INDEX IF NOT EXISTS fact_person_at ON fact (person_id, at);
--- CER-632: a teammate's waits on an item look up its facts by person and item.
+-- LOOM-632: a teammate's waits on an item look up its facts by person and item.
 CREATE INDEX IF NOT EXISTS fact_person_work ON fact (person_id, work_id);
 
 -- F-69, F-74, F-75: the current state each outcome rolls up from, kept as facts arrive and rebuilt from `fact` on
@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS reservation (
 );
 CREATE INDEX IF NOT EXISTS reservation_person ON reservation (person_id);
 
--- CER-632: each laptop's X25519 public key, beside its token, and whether that laptop takes secrets and files now
+-- LOOM-632: each laptop's X25519 public key, beside its token, and whether that laptop takes secrets and files now
 -- (its owner's switches). A revoked token's key is never handed out.
 CREATE TABLE IF NOT EXISTS laptop_key (
   token_id     TEXT PRIMARY KEY REFERENCES laptop_token (id),
@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS laptop_key (
 );
 CREATE INDEX IF NOT EXISTS laptop_key_person ON laptop_key (person_id);
 
--- CER-632: secrets and files sent end to end: one row per recipient laptop, ciphertext only (sealed on the sender's
+-- LOOM-632: secrets and files sent end to end: one row per recipient laptop, ciphertext only (sealed on the sender's
 -- laptop for that laptop's key). Taking one copy deletes every copy of the send; anything untaken goes after 24h.
 CREATE TABLE IF NOT EXISTS sealed (
   send_id      TEXT NOT NULL,
@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS sealed (
 CREATE INDEX IF NOT EXISTS sealed_to ON sealed (to_token, created_at);
 CREATE INDEX IF NOT EXISTS sealed_expiry ON sealed (expires_at);
 
--- CER-632: who sent what label to whom and when, and when it was taken or expired; never a value or a file.
+-- LOOM-632: who sent what label to whom and when, and when it was taken or expired; never a value or a file.
 CREATE TABLE IF NOT EXISTS sealed_audit (
   send_id      TEXT PRIMARY KEY,
   kind         TEXT NOT NULL,
@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS sealed_audit (
 );
 CREATE INDEX IF NOT EXISTS sealed_audit_sent ON sealed_audit (sent_at);
 
--- CER-632: each laptop's live claims (a session's item, branch, PR or repo area), replaced whole on every link pass,
+-- LOOM-632: each laptop's live claims (a session's item, branch, PR or repo area), replaced whole on every link pass,
 -- so teammates' agents see them; a laptop that stops passing drops out after the claim TTL.
 CREATE TABLE IF NOT EXISTS team_claim (
   token_id     TEXT NOT NULL,
@@ -190,7 +190,7 @@ CREATE TABLE IF NOT EXISTS team_claim (
 CREATE INDEX IF NOT EXISTS team_claim_token ON team_claim (token_id);
 CREATE INDEX IF NOT EXISTS team_claim_put ON team_claim (put_at);
 
--- CER-632: how far each envelope got on its recipient's laptop, as that laptop reports it; read by its sender.
+-- LOOM-632: how far each envelope got on its recipient's laptop, as that laptop reports it; read by its sender.
 CREATE TABLE IF NOT EXISTS envelope_receipt (
   id           TEXT PRIMARY KEY REFERENCES envelope (id),
   from_person  TEXT NOT NULL,
@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS envelope_receipt (
   at           TEXT NOT NULL
 );
 
--- CER-638: the hub's own fields of a card (an outcome): its feature, words, priority, date, release notes and what
+-- LOOM-638: the hub's own fields of a card (an outcome): its feature, words, priority, date, release notes and what
 -- it is paused for. The outcome row keeps id, title, repo, assignee and Jira; this row only adds to it.
 CREATE TABLE IF NOT EXISTS card (
   id            TEXT PRIMARY KEY REFERENCES outcome (id),
@@ -209,7 +209,7 @@ CREATE TABLE IF NOT EXISTS card (
   target_date   TEXT,
   release_notes TEXT NOT NULL DEFAULT '',
   pause         TEXT,                     -- JSON: kind, ref, until, text, since, by
-  -- CER-646 (added by `SqliteHub::open` on older hubs): a size, and the card's Jira story as the hub keeps it:
+  -- LOOM-646 (added by `SqliteHub::open` on older hubs): a size, and the card's Jira story as the hub keeps it:
   -- asked for (the sync makes it), made by the hub, the cross-link text last written to the fenced hub section
   -- of its description (the hub never touches the rest), and its back-off after Jira failures.
   estimate      TEXT,
@@ -221,14 +221,14 @@ CREATE TABLE IF NOT EXISTS card (
 );
 CREATE INDEX IF NOT EXISTS card_parent ON card (parent_id);
 
--- CER-646: a card's labels (lowercase), filtered on the board.
+-- LOOM-646: a card's labels (lowercase), filtered on the board.
 CREATE TABLE IF NOT EXISTS card_label (
   card_id      TEXT NOT NULL,
   label        TEXT NOT NULL,
   PRIMARY KEY (card_id, label)
 );
 
--- CER-646: comments on a card. Only their author edits or deletes one; a deleted one keeps its row, without words.
+-- LOOM-646: comments on a card. Only their author edits or deletes one; a deleted one keeps its row, without words.
 CREATE TABLE IF NOT EXISTS card_comment (
   id           TEXT PRIMARY KEY,          -- CC-<ulid>
   card_id      TEXT NOT NULL,
@@ -240,7 +240,7 @@ CREATE TABLE IF NOT EXISTS card_comment (
 );
 CREATE INDEX IF NOT EXISTS card_comment_card ON card_comment (card_id, at);
 
--- CER-646: links between cards, shown on both: `from_id` blocks `to_id`, or the two relate (stored once per pair).
+-- LOOM-646: links between cards, shown on both: `from_id` blocks `to_id`, or the two relate (stored once per pair).
 CREATE TABLE IF NOT EXISTS card_link (
   from_id      TEXT NOT NULL,
   to_id        TEXT NOT NULL,
@@ -251,7 +251,7 @@ CREATE TABLE IF NOT EXISTS card_link (
 );
 CREATE INDEX IF NOT EXISTS card_link_to ON card_link (to_id);
 
--- CER-638: what people did to a card on the hub (created, assigned, edited, split, paused, resumed), for its history.
+-- LOOM-638: what people did to a card on the hub (created, assigned, edited, split, paused, resumed), for its history.
 CREATE TABLE IF NOT EXISTS card_event (
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
   card_id      TEXT NOT NULL,
@@ -262,7 +262,7 @@ CREATE TABLE IF NOT EXISTS card_event (
 );
 CREATE INDEX IF NOT EXISTS card_event_card ON card_event (card_id, seq);
 
--- CER-638: projections rebuilt from `fact` like `outcome_item`. Each laptop item's newest stage under a card or
+-- LOOM-638: projections rebuilt from `fact` like `outcome_item`. Each laptop item's newest stage under a card or
 -- under none (other work keeps its title), each owner question's text and times, and each laptop's newest
 -- snapshot of one thing (a card's forecast and waits, its sessions, a repo's CI, a day's usage per model).
 CREATE TABLE IF NOT EXISTS person_item (
@@ -314,9 +314,10 @@ CREATE TABLE IF NOT EXISTS desktop_item (
 
 CREATE TABLE IF NOT EXISTS desktop_part (
   token_id    TEXT NOT NULL REFERENCES laptop_token (id),
-  local_id    TEXT NOT NULL,
+  local_id    TEXT NOT NULL,              -- the item's first id on its laptop
   item_id     TEXT NOT NULL REFERENCES desktop_item (id),
   stage       TEXT NOT NULL,
+  label       TEXT,                       -- what its laptop shows it as after `loom work rekey`; added to older hubs
   PRIMARY KEY (token_id, local_id)
 );
 CREATE INDEX IF NOT EXISTS desktop_part_item ON desktop_part (item_id);

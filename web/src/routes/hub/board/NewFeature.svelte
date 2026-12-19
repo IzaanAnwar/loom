@@ -23,7 +23,7 @@
   const form = $state({ title: '', description: '', priority: 'medium' as Priority, target_date: '', assignee: '', repo: '', jira_key: '', release_notes: '' });
   const blankMod = (): Mod => ({ key: next++, title: '', assignee: '', repo: parent?.repo ?? form.repo });
   let modules = $state<Mod[]>([]);
-  /** CER-646: Jira is optional: a story for the feature, and one per module, only when asked. */
+  /** LOOM-646: Jira is optional: a story for the feature, and one per module, only when asked. */
   const jiraProject = $derived(hub.board?.jira_project ?? null);
   let featureStory = $state(false);
   const named = $derived(modules.filter((m) => m.title.trim()).length);

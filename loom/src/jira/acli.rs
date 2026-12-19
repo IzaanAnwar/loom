@@ -261,7 +261,7 @@ pub fn create(c: &Create, deadline: Duration) -> Result<String, String> {
     if let Some(a) = &c.assignee
         && let Err(e) = edit(&Edit { key: key.clone(), assignee: Some(a.clone()), ..Default::default() }, deadline)
     {
-        eprintln!("loom: {key} was created but not assigned yet: {e}");
+        crate::errln!("loom: {key} was created but not assigned yet: {e}");
     }
     Ok(key)
 }
@@ -366,14 +366,22 @@ mod tests {
 #[test]
 fn a_slow_read_retries_once_with_backoff() {
     let mut calls = 0;
-    let result = retry_read_timeout(true, || {
-        calls += 1;
-        if calls == 1 { Err(Failure::Timeout(MIN_DEADLINE)) } else { Ok("ABC-42") }
-    }, |delay| assert_eq!(delay, READ_RETRY_BACKOFF));
+    let result = retry_read_timeout(
+        true,
+        || {
+            calls += 1;
+            if calls == 1 { Err(Failure::Timeout(MIN_DEADLINE)) } else { Ok("ABC-42") }
+        },
+        |delay| assert_eq!(delay, READ_RETRY_BACKOFF),
+    );
     assert_eq!(result, Ok("ABC-42"));
     assert_eq!(calls, 2);
-    let result = retry_read_timeout::<()>(false, || Err(Failure::Timeout(MIN_DEADLINE)), |_| {
-        panic!("a timed-out write cannot be retried safely");
-    });
+    let result = retry_read_timeout::<()>(
+        false,
+        || Err(Failure::Timeout(MIN_DEADLINE)),
+        |_| {
+            panic!("a timed-out write cannot be retried safely");
+        },
+    );
     assert_eq!(result, Err(Failure::Timeout(MIN_DEADLINE)));
 }

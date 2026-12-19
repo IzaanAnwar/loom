@@ -261,7 +261,7 @@ mod tests {
     fn work(n: usize, days_ago: i64) -> Work {
         let now: Ts = "2026-11-10T12:00:00Z".parse().unwrap();
         let mut w: Work = serde_json::from_str(include_str!("../../../fixtures/cli/work.json")).unwrap();
-        w.id = format!("CER-{n}");
+        w.id = format!("ITEM-{n}");
         w.state_since = None;
         w.stage_since = Some(now.minus(Duration::from_secs(days_ago as u64 * 86_400)));
         w
@@ -271,11 +271,11 @@ mod tests {
     #[test]
     fn the_items_in_play_are_chosen_from_a_bounded_set() {
         let works: Vec<Work> = (1..=60).map(|n| work(n, n as i64)).collect();
-        let live = BTreeSet::from(["CER-59".to_string()]);
+        let live = BTreeSet::from(["ITEM-59".to_string()]);
         let picked = candidates(works, &live);
         assert_eq!(picked.len(), CANDIDATES_MAX);
-        assert_eq!(picked[0].id, "CER-59", "a live run's item comes first, however old");
-        assert_eq!(picked[1].id, "CER-1", "then the most recently moved");
-        assert!(!picked.iter().any(|w| w.id == "CER-60"));
+        assert_eq!(picked[0].id, "ITEM-59", "a live run's item comes first, however old");
+        assert_eq!(picked[1].id, "ITEM-1", "then the most recently moved");
+        assert!(!picked.iter().any(|w| w.id == "ITEM-60"));
     }
 }

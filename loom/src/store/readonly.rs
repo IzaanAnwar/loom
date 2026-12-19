@@ -261,7 +261,7 @@ pub fn query_as_agent(path: &Path, sql: &str, hidden: &Hidden, limit: usize) -> 
     ))
     .map_err(internal)?;
     conn.pragma_update(None, "query_only", true).map_err(internal)?;
-    // CER-561 review r2/r3 (F-44, F-79): the filter is enforced by SQLite as each statement is prepared, whatever
+    // LOOM-561 review r2/r3 (F-44, F-79): the filter is enforced by SQLite as each statement is prepared, whatever
     // its spelling (`"MAIN".event`, `[main].[event]`, a comment, a CTE or subquery, one named `event`): the raw event,
     // mailbox, feed and search tables are never read; the filtered copy (`temp.event`), the other tables, the
     // schema pragmas, and nothing but reading.

@@ -11,6 +11,7 @@ use super::model::Kind;
 use super::sources::Repos;
 use super::text::{self, fold};
 use crate::clock::Ts;
+use crate::domain::item_key::ItemKeys;
 
 const FILLER: [&str; 34] = [
     "what", "did", "we", "about", "the", "a", "an", "is", "was", "were", "are", "of", "to", "for", "how", "where",
@@ -26,6 +27,9 @@ pub struct Names {
     /// (lower-case name, session id)
     pub sessions: Vec<(String, String)>,
     pub repos: Repos,
+    /// The keys item ids are read with.
+    pub keys: ItemKeys,
+    /// The key a bare number (`535`) is read with: `[work] prefix`.
     pub work_prefix: String,
 }
 
@@ -201,7 +205,7 @@ pub fn since_value(v: &str, now: Ts) -> Option<Ts> {
     format!("{v}T00:00:00Z").parse().ok().or_else(|| v.parse().ok())
 }
 
-/// The id `w` is exactly: `CER-35` (also `cer 35`, `cer35`), `D-60`, `M-46735`, `MK-35`, `REL-7`, `repo#n`, a PR
+/// The id `w` is exactly: `ITEM-35` (also `item 35`, `item35`), `D-60`, `M-46735`, `MK-35`, `REL-7`, `repo#n`, a PR
 /// URL, a sha of 7+ hex characters.
 pub fn exact_id(w: &str, names: &Names) -> Option<String> {
     id_of(w, names, 1)
@@ -216,13 +220,14 @@ const DASHLESS_DIGITS_IN_TEXT: usize = 3;
 fn id_of(w: &str, names: &Names, dashless_digits: usize) -> Option<String> {
     let w = w.trim().trim_end_matches(['.', ',', '?']);
     let upper = w.to_ascii_uppercase();
-    let prefix = names.work_prefix.to_ascii_uppercase();
     let compact: String = upper.split_whitespace().collect::<Vec<_>>().join("-");
-    if let Some(n) = compact.strip_prefix(&prefix).map(|r| r.trim_start_matches('-'))
-        && !n.is_empty()
-        && n.chars().all(|c| c.is_ascii_digit())
-    {
-        return Some(format!("{prefix}-{n}"));
+    for key in names.keys.keys() {
+        if let Some(n) = compact.strip_prefix(&key.to_ascii_uppercase()).map(|r| r.trim_start_matches('-'))
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(format!("{key}-{n}"));
+        }
     }
     for p in ["MK", "REL", "D", "M"] {
         if let Some(n) = compact.strip_prefix(&format!("{p}-"))
@@ -266,7 +271,7 @@ pub fn parse(q: &str, now: Ts, names: &Names) -> Parsed {
     if !q.is_empty() && q.len() <= 6 && q.chars().all(|c| c.is_ascii_digit()) {
         let n = q.trim_start_matches('0');
         let n = if n.is_empty() { "0" } else { n };
-        let (decision, item) = (format!("D-{n}"), format!("{}-{n}", names.work_prefix.to_ascii_uppercase()));
+        let (decision, item) = (format!("D-{n}"), format!("{}-{n}", names.work_prefix));
         p.ids = vec![decision.clone(), item.clone()];
         p.jump = Some(decision);
         p.alt_jump = Some(item);
@@ -435,7 +440,8 @@ mod tests {
             people: vec![("cy".into(), "cy".into(), "Cy".into())],
             sessions: vec![("sora".into(), "522a6d20-b0f6".into())],
             repos: Repos::new(&cfg),
-            work_prefix: "CER".into(),
+            keys: ItemKeys::new(["ITEM"]),
+            work_prefix: "ITEM".into(),
         }
     }
 
@@ -447,9 +453,9 @@ mod tests {
     fn ids_jump() {
         let n = names();
         for (q, want) in [
-            ("CER-35", "CER-35"),
-            ("cer 35", "CER-35"),
-            ("cer35", "CER-35"),
+            ("ITEM-35", "ITEM-35"),
+            ("item 35", "ITEM-35"),
+            ("item35", "ITEM-35"),
             ("D-60", "D-60"),
             ("m-46735", "M-46735"),
             ("MK-35", "MK-35"),
@@ -485,7 +491,7 @@ mod tests {
     #[test]
     fn a_bare_number_is_an_id_and_a_word() {
         let p = parse("0404", now(), &names());
-        assert_eq!((p.jump.as_deref(), p.alt_jump.as_deref()), (Some("D-404"), Some("CER-404")));
+        assert_eq!((p.jump.as_deref(), p.alt_jump.as_deref()), (Some("D-404"), Some("ITEM-404")));
         assert_eq!(p.terms, ["0404"]);
         assert_eq!(parse("2026", now(), &names()).terms, ["2026"]);
     }
@@ -508,10 +514,10 @@ mod tests {
         assert_eq!(p.since.unwrap().to_string(), "2026-10-31T10:00:00.000Z");
         assert_eq!(p.fts().unwrap(), "\"persubscriptionperhourlimitexceeded\"");
 
-        let p = parse("CER-35 handoff on landing", now(), &n);
+        let p = parse("ITEM-35 handoff on landing", now(), &n);
         assert_eq!(
             (p.ids.as_slice(), p.terms.as_slice()),
-            (&["CER-35".to_string()][..], &["handoff".to_string(), "on".into(), "land".into()][..])
+            (&["ITEM-35".to_string()][..], &["handoff".to_string(), "on".into(), "land".into()][..])
         );
         assert_eq!(p.fts().unwrap(), "\"handoff\"* AND \"on\" AND \"land\"*");
         assert_eq!(parse("yesterday", now(), &n).terms, ["yesterday"], "alone, a time word is a word");

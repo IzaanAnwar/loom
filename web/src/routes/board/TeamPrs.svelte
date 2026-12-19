@@ -5,7 +5,7 @@
   import SyncedAt from '../shared/SyncedAt.svelte';
 
   let { prs: all, synced }: { prs: Pr[]; synced: string | null } = $props();
-  /** CER-493: teammates' PRs idle past 30 days fold away by default. */
+  /** LOOM-493: teammates' PRs idle past 30 days fold away by default. */
   const IDLE_MS = 30 * 86_400_000;
   let showOld = $state(false);
   const fresh = (p: Pr) => clock.now - Date.parse(p.detail?.updated_at ?? p.opened_at ?? '') < IDLE_MS;

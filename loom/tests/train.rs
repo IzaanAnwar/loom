@@ -775,12 +775,12 @@ impl AppClone {
 fn a_review_carries_over_a_merge_that_only_brings_the_base_in() {
     let mut env = Env::new("train-carry");
     let c = AppClone::new(&env);
-    c.checkout(&["-b", "cer-1-x"]);
+    c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "one\nTWO\nthree\n", "the change");
     c.checkout(&["release"]);
     c.commit("c.ts", "elsewhere\n", "another PR on release");
-    c.checkout(&["cer-1-x"]);
-    let updated = c.merge("release", "Merge branch 'release' into cer-1-x");
+    c.checkout(&["item-1-x"]);
+    let updated = c.merge("release", "Merge branch 'release' into item-1-x");
     c.push();
 
     let w = env.work("Carry");
@@ -819,12 +819,12 @@ fn qa_verified_takes_a_short_commit_id_and_records_the_full_one() {
 fn fails_without_fix_carries_over_a_merge_that_only_brings_the_base_in() {
     let mut env = Env::new("train-carry-flag");
     let c = AppClone::new(&env);
-    c.checkout(&["-b", "cer-1-x"]);
+    c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "one\nTWO\nthree\n", "the fix");
     c.checkout(&["release"]);
     c.commit("c.ts", "elsewhere\n", "another PR on release");
-    c.checkout(&["cer-1-x"]);
-    let updated = c.merge("release", "Merge branch 'release' into cer-1-x");
+    c.checkout(&["item-1-x"]);
+    let updated = c.merge("release", "Merge branch 'release' into item-1-x");
     c.push();
 
     let bug = env.work_with(WorkCreate { title: "Refund bug".into(), kind: Some(WorkType::Bug), ..Default::default() });
@@ -851,15 +851,15 @@ fn fails_without_fix_carries_over_a_merge_that_only_brings_the_base_in() {
 fn a_merge_that_changes_the_prs_own_lines_does_not_carry_the_review() {
     let mut env = Env::new("train-carry-evil");
     let c = AppClone::new(&env);
-    c.checkout(&["-b", "cer-1-x"]);
+    c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "one\nTWO\nthree\n", "the change");
     c.checkout(&["release"]);
     c.commit("c.ts", "elsewhere\n", "another PR on release");
-    c.checkout(&["cer-1-x"]);
+    c.checkout(&["item-1-x"]);
     git(&c.dir, &["merge", "-q", "--no-ff", "--no-commit", "release"], None);
     std::fs::write(c.dir.join("a.ts"), "one\nTWO\nthree\nsneaked in\n").unwrap();
     git(&c.dir, &["add", "a.ts"], None);
-    git(&c.dir, &["commit", "-q", "-m", "Merge branch 'release' into cer-1-x"], None);
+    git(&c.dir, &["commit", "-q", "-m", "Merge branch 'release' into item-1-x"], None);
     let updated = c.head();
     c.push();
 
@@ -879,10 +879,10 @@ fn a_pr_carrying_another_shared_branch_is_not_the_items_change() {
     c.checkout(&["-b", "patch-release"]);
     c.commit("p.ts", "hotfix\n", "a patch-release fix");
     c.checkout(&["release"]);
-    c.checkout(&["-b", "cer-1-x"]);
+    c.checkout(&["-b", "item-1-x"]);
     let own = c.commit("a.ts", "one\nTWO\nthree\n", "the change");
     c.checkout(&["release"]);
-    let on_release = c.merge("cer-1-x", "Merge pull request #506 from acme/cer-1-x");
+    let on_release = c.merge("item-1-x", "Merge pull request #506 from acme/item-1-x");
     c.checkout(&["-b", "patch-release-v0.3.34"]);
     let carried = c.merge("patch-release", "Merge branch 'patch-release' into patch-release-v0.3.34");
     c.checkout(&["patch-release"]);
@@ -911,7 +911,7 @@ fn a_pr_carrying_another_shared_branch_is_not_the_items_change() {
     assert!(app.items.iter().all(|i| i.prs.iter().all(|p| p.label != "app#507")), "{:?}", app.items);
 
     let mut feature = carrier.clone();
-    feature.branch = Some("cer-1-follow-up".into());
+    feature.branch = Some("item-1-follow-up".into());
     env.as_(&gh(), |tx, _| tx.upsert_pr(&feature));
     let m = matrix(&mut env, &w);
     let ci = mark(&m, proof::CellKey::Ci);
@@ -999,12 +999,12 @@ fn a_pr_stays_ready_over_an_update_branch_merge() {
     let mut env = Env::new("train-gate-carry");
     env.cfg.council.check.clear();
     let c = AppClone::new(&env);
-    c.checkout(&["-b", "cer-1-x"]);
+    c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("src/lib/payments/a.ts", "one\n", "the change");
     c.checkout(&["release"]);
     c.commit("c.ts", "elsewhere\n", "another PR on release");
-    c.checkout(&["cer-1-x"]);
-    let updated = c.merge("release", "Merge branch 'release' into cer-1-x");
+    c.checkout(&["item-1-x"]);
+    let updated = c.merge("release", "Merge branch 'release' into item-1-x");
     c.push();
     let w = env.work("Carry");
     open_pr(&mut env, APP, 519, &w, &reviewed, "SUCCESS", &["src/lib/payments/a.ts"]);
@@ -1123,15 +1123,15 @@ fn a_migration_below_the_targets_highest_fails() {
 fn a_merge_that_respaces_the_prs_own_lines_does_not_carry_the_review() {
     let mut env = Env::new("train-carry-space");
     let c = AppClone::new(&env);
-    c.checkout(&["-b", "cer-1-x"]);
+    c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "one\nif (a && b) ok()\nthree\n", "the change");
     c.checkout(&["release"]);
     c.commit("c.ts", "elsewhere\n", "another PR on release");
-    c.checkout(&["cer-1-x"]);
+    c.checkout(&["item-1-x"]);
     git(&c.dir, &["merge", "-q", "--no-ff", "--no-commit", "release"], None);
     std::fs::write(c.dir.join("a.ts"), "one\nif (a &&b) ok()\nthree\n").unwrap();
     git(&c.dir, &["add", "a.ts"], None);
-    git(&c.dir, &["commit", "-q", "-m", "Merge branch 'release' into cer-1-x"], None);
+    git(&c.dir, &["commit", "-q", "-m", "Merge branch 'release' into item-1-x"], None);
     let updated = c.head();
     c.push();
 
@@ -1211,15 +1211,15 @@ fn a_merge_that_moves_the_reviewed_edit_does_not_carry_the_review() {
     };
     c.commit("pay.rs", &block(false, false), "two checks");
     c.push();
-    c.checkout(&["-b", "cer-1-x"]);
+    c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("pay.rs", &block(true, false), "authorize checks strictly");
     c.checkout(&["release"]);
     c.commit("c.ts", "elsewhere\n", "another PR on release");
-    c.checkout(&["cer-1-x"]);
+    c.checkout(&["item-1-x"]);
     git(&c.dir, &["merge", "-q", "--no-ff", "--no-commit", "release"], None);
     std::fs::write(c.dir.join("pay.rs"), block(false, true)).unwrap();
     git(&c.dir, &["add", "pay.rs"], None);
-    git(&c.dir, &["commit", "-q", "-m", "Merge branch 'release' into cer-1-x"], None);
+    git(&c.dir, &["commit", "-q", "-m", "Merge branch 'release' into item-1-x"], None);
     let updated = c.head();
     c.push();
 
@@ -1267,7 +1267,7 @@ fn a_review_is_for_the_head_it_names_never_the_current_one() {
 fn a_review_carries_over_an_empty_retrigger_commit() {
     let mut env = Env::new("train-carry-empty");
     let c = AppClone::new(&env);
-    c.checkout(&["-b", "cer-1-x"]);
+    c.checkout(&["-b", "item-1-x"]);
     let reviewed = c.commit("a.ts", "change\n", "the change");
     git(&c.dir, &["commit", "-q", "--allow-empty", "-m", "Retrigger CI"], None);
     let updated = c.head();

@@ -160,16 +160,16 @@ mod tests {
     #[test]
     fn an_item_ships_once_however_often_it_moves() {
         let events = [
-            change(1, "CER-1", "2026-11-02T10:00:00Z", "merged", "in_prod"),
-            change(2, "CER-1", "2026-11-03T10:00:00Z", "in_prod", "in_pr"),
-            change(3, "CER-1", "2026-11-04T10:00:00Z", "merged", "in_prod"),
-            change(4, "CER-2", "2026-11-05T10:00:00Z", "qa_verified", "in_prod"),
-            change(5, "CER-3", "2026-11-05T10:00:00Z", "planned", "in_prod"),
+            change(1, "ITEM-1", "2026-11-02T10:00:00Z", "merged", "in_prod"),
+            change(2, "ITEM-1", "2026-11-03T10:00:00Z", "in_prod", "in_pr"),
+            change(3, "ITEM-1", "2026-11-04T10:00:00Z", "merged", "in_prod"),
+            change(4, "ITEM-2", "2026-11-05T10:00:00Z", "qa_verified", "in_prod"),
+            change(5, "ITEM-3", "2026-11-05T10:00:00Z", "planned", "in_prod"),
         ];
         let c = stage_changes(&events);
         let s = shipped(&c);
-        assert_eq!(s.len(), 2, "CER-3 went straight from planned: a clean-up");
-        assert_eq!(s["CER-1"].to_string(), "2026-11-02T10:00:00.000Z");
+        assert_eq!(s.len(), 2, "ITEM-3 went straight from planned: a clean-up");
+        assert_eq!(s["ITEM-1"].to_string(), "2026-11-02T10:00:00.000Z");
         let since: Ts = "2026-11-03T00:00:00Z".parse().unwrap();
         assert_eq!(count_in(s.values(), since, "2026-11-09T00:00:00Z".parse().unwrap()), 1);
     }

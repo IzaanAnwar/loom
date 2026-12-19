@@ -1,4 +1,4 @@
-//! CER-200's commands: topic claims, reservations, the machine's health and one read of everything sessions share.
+//! LOOM-200's commands: topic claims, reservations, the machine's health and one read of everything sessions share.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,7 +15,7 @@ use crate::server::machine;
 
 #[derive(Debug, Subcommand)]
 pub enum ClaimCmd {
-    /// Claim what you are on ("CER-88 audit"): a second session starting the same audit or fix is warned.
+    /// Claim what you are on ("ITEM-88 audit"): a second session starting the same audit or fix is warned.
     Topic {
         text: String,
         #[arg(long)]
@@ -139,7 +139,7 @@ pub fn claim(app: &mut App, cmd: ClaimCmd) -> Result<Out> {
             })?;
             let mut lines = vec![format!("{} claimed: \"{}\"", c.hold.id, c.hold.value)];
             if let Some(w) = topic::warning(&c.hold.value, &c.clashes) {
-                eprintln!("{w}");
+                crate::errln!("{w}");
                 lines.push(w);
             }
             Out::new(&c, lines.join("\n"))
@@ -345,7 +345,11 @@ pub fn health(app: &mut App, _: HealthArgs) -> Result<Out> {
 pub fn coord(app: &mut App, a: CoordArgs) -> Result<Out> {
     if let Some(CoordCmd::Ack { repo, a: x, b: y, why }) = &a.cmd {
         let fresh = app.write(Source::Cli, |tx, ctx| crate::domain::ops::overlap::ack(tx, ctx, repo, x, y, why))?;
-        let text = if fresh { format!("Settled: {x} and {y} in {repo}") } else { format!("{x} and {y} in {repo} were already settled") };
+        let text = if fresh {
+            format!("Settled: {x} and {y} in {repo}")
+        } else {
+            format!("{x} and {y} in {repo} were already settled")
+        };
         return Out::new(&serde_json::json!({"acked": fresh}), text);
     }
     if let Some(CoordCmd::Drop { run }) = a.cmd {

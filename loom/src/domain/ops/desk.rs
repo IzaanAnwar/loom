@@ -35,7 +35,7 @@ fn from_owner(owner: &str, e: &Event) -> bool {
 }
 
 /// The desk thread a message is in, if any: the one it was posted to, a session's words to the owner, the owner's
-/// words to one session or to all (messages from before CER-316 carry no `desk`), or its parent's thread for a reply.
+/// words to one session or to all (messages from before LOOM-316 carry no `desk`), or its parent's thread for a reply.
 pub fn thread_of(cfg: &Config, e: &Event, parents: &BTreeMap<String, String>) -> Option<String> {
     thread_by(&cfg.me.id, e, parents)
 }

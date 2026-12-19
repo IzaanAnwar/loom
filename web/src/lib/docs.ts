@@ -1,4 +1,4 @@
-/** CER-351: what the doc reader adds in the browser to the server's sanitised HTML: highlighted code and mermaid
+/** LOOM-351: what the doc reader adds in the browser to the server's sanitised HTML: highlighted code and mermaid
  *  diagrams. Both libraries load only when a document needs them, so the board's own bundle stays small. */
 
 const MERMAID = 'language-mermaid';

@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn pushes_prs_and_merges_are_touches() {
-        let t = touches("cd ../app && git push -u origin cer-1-x", "/w/landing");
+        let t = touches("cd ../app && git push -u origin item-1-x", "/w/landing");
         assert_eq!(t, vec![Touch { what: "push", repo: None, dir: Some("/w/landing/../app".into()), pr: None }]);
         let t = touches("gh pr create -R acme/acme-landing --fill", "/w");
         assert_eq!(t[0].repo.as_deref(), Some("acme/acme-landing"));

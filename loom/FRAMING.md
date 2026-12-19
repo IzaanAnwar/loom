@@ -15,7 +15,7 @@ v0 covers one owner, a handful of engineers' PRs and up to three builder agents 
 
 ## Five nouns
 
-- **Work contract** (`CER-n`). The outcome, its proofs (acceptance), the domains it touches, what blocks it, its risk class and one accountable human. A contract is done when its proof is in, not when someone says so.
+- **Work contract** (`ITEM-n`). The outcome, its proofs (acceptance), the domains it touches, what blocks it, its risk class and one accountable human. A contract is done when its proof is in, not when someone says so.
 - **Run**. One agent's attempt at a contract: a session, a builder or a reviewer, with its model, worktree, branch, transcript and tokens. Runs nest (a session, then its subagents). A crashed or killed run stays visible as lost or interrupted until someone resumes it.
 - **Evidence**. What proves a proof: tests, CI, review, a QA deploy, QA verified, a release. Passing QA-verified evidence moves a contract to done; failing evidence moves it back.
 - **Decision** (`D-n`). A question only the owner can answer. Each one names the ask and what it unblocks. Agents wait on decisions; they never guess past them.
@@ -37,7 +37,7 @@ The board answers three questions, in this order, before anything else:
 2. **What are the agents doing?** Each live run's kind, item, running time and last action. Lost and interrupted runs come first, with the command that resumes them.
 3. **What's at risk?** Blocked contracts, open gates, high-risk items, and capacity that's full (builders, owner reviews, the weekly model budget).
 
-The columns, the run trees and the activity stream are the detail behind those answers. Activity is the trail, not narration: "builder ran the tests on CER-12", never "working on it".
+The columns, the run trees and the activity stream are the detail behind those answers. Activity is the trail, not narration: "builder ran the tests on ITEM-12", never "working on it".
 
 ## Words the UI uses
 
@@ -65,7 +65,7 @@ Work (or contract) for an item, run for an attempt, agent for whoever runs it, e
 - **Two stages.** A gate the sync opens starts as `awaiting_review`: it holds the merge, but the PR is still being fixed and reviewed, so the owner can't act on it yet. It becomes `ready` when the PR's checks are green on its current head and a review passed for that head (review evidence, or the orchestrator's `loom decide ready`). A new commit takes a ready gate back to waiting, with an activity line saying why.
 - **Owner surfaces show what the owner can act on.** The hooks' "Needs you" and Needs me list ready gates and the owner's other decisions; gates waiting on review are one quiet count ("3 approvals waiting on review"), never items a turn must list. They stay visible as "Waiting on review" in Up next, At risk, and on the item and its PR. The owner can still answer one early from its page.
 
-## The loom room (2026-11-05, CER-137)
+## The loom room (2026-11-05, LOOM-137)
 
 Two orchestrator sessions handing work over showed what `loom msg` lacked: a busy session saw nothing until its turn ended, a sender re-explained context because nothing linked an answer to its question, the old owner's auto-claims blocked the new owner's merge, subagents could only report to their parent, nobody could see who was alive or waiting on what, and a password had no clean path. The room is the smallest set that fixes those, on loom's existing events, inbox and claims.
 
@@ -81,7 +81,7 @@ What it is not: a chat server. It's the same SQLite event log and inbox; a messa
 
 Two fake sessions and one subagent through the real hooks and CLI on a scratch database and the real clock. The busy receiver makes a tool call every 1 s; the idle one is polled as the module polls, every 1.5 s, and the poll decides with the module's own `wakeFor`. Every check passed (39).
 
-That stand-in poll couldn't see the module's own state: on 2026-11-05 two sessions restarted with `claude` then `/resume` kept polling the throwaway startup id and were never woken (CER-143). `ROOM_PROOF_LIVE=1` adds a real Claude Code running this checkout's module, resumed inside its process, woken by an ask.
+That stand-in poll couldn't see the module's own state: on 2026-11-05 two sessions restarted with `claude` then `/resume` kept polling the throwaway startup id and were never woken (LOOM-143). `ROOM_PROOF_LIVE=1` adds a real Claude Code running this checkout's module, resumed inside its process, woken by an ask.
 
 | What | loom room | Built-in SendMessage (as documented) |
 |---|---|---|
@@ -96,7 +96,7 @@ That stand-in poll couldn't see the module's own state: on 2026-11-05 two sessio
 | A credential in a message | refused, with the owner-paste path | not checked |
 | PostToolUse hook cost with no mail | median 30 ms, p95 47 ms | n/a |
 
-## The room as one table (2026-11-06, CER-197)
+## The room as one table (2026-11-06, LOOM-197)
 
 The survey of the four sessions on 2026-11-06 named the room's failures: a builder's updates reached the wrong orchestrator twice, a reply to an idle subagent vanished ("no live member yet"), "N messages arrived" while `room read` said none were unread, the same open decisions repeated every turn, and about one loom call in ten was refused because a hook rewrote it into a command another guard refuses. What changed, on the same events and meta:
 
@@ -107,7 +107,7 @@ The survey of the four sessions on 2026-11-06 named the room's failures: a build
 - **Names people can say.** An unnamed session gets a short nature or myth word (Kaze, Hikari, Sora), unique among live sessions; a subagent is `Kaze/builder-1`, `Kaze/reviewer-2`, its raw `<type>-<id6>` still addressable.
 - Left out on purpose: markdown rendering of messages, uploading artefacts from the board, a scheduled digest delivered into sessions, reopening a finished subagent's run when it resumes (that belongs with the run lifecycle).
 
-## The mistake history (2026-11-06, CER-152)
+## The mistake history (2026-11-06, LOOM-152)
 
 The owner wants a history of what agents get wrong (a tool error, a wrong claim, a wrong direction) so the repos, instructions, skills and tooling can be fixed: a repo whose instructions conflict, a skill that sends agents to the wrong tool, sessions that misbehave once their context is large.
 
@@ -118,11 +118,11 @@ The owner wants a history of what agents get wrong (a tool error, a wrong claim,
 - **No distillation.** Nothing in this history is training data. No transcripts or prompt/response pairs are stored, no model reasoning or text is read into a record, nothing is exported off the machine; a record points at the local transcript instead of copying it. Tool inputs and errors are stored because they are the facts, with credential-looking lines withheld and at most 4 KB each.
 - **Questions it answers.** `loom mistake stats` and the Mistakes page count by kind, repo, tool, who caught it, where the session's instructions came from (skill, AGENTS.md, CLAUDE.md, memory, rules, hook), each loaded skill or file, and context size (under 50k, 50k-150k, over 150k tokens), so "big sessions misbehave" or "this skill keeps misleading agents" shows up as a count, not an impression.
 
-## Project management from the record (2026-11-06, CER-154)
+## Project management from the record (2026-11-06, LOOM-154)
 
-The owner wants to see the plan, what moved and what is stuck without asking an agent, and to steer it without managing tickets. Nothing new is stored for it: an **epic** is a top-level item with children (or an open plan proposal), and its **progress** counts recorded facts over its direct children (states, proofs met, PRs merged and open, releases, the stuck ones), shown as "4 of 9 done · proofs 11/20" with a bar split by state, never a typed percentage or estimate. **Agents propose, the owner promotes**: an agent's plan is `work decompose --propose`, an approval decision whose `decision.asked` carries the parsed plan and its hash, so the board's "Approve and create" (or an agent's `--apply --approved-by`) creates exactly what the owner saw, once; a child an agent adds later lands on next as "proposed". Every plan change by someone other than the owner (new, split, cancelled or replanned children, edits to what an item is or waits on, proposals, an agent's item straight onto now) shows on the Roadmap as "N plan changes since you looked", against a cursor the owner moves (meta `plan.seen`). `loom next` offers a parent only once its children are finished, so it closes on its own evidence. The Overview answers the week: what moved today and this week, what is stuck, what ships next per service, and each epic's progress. Left out on purpose: estimates, points and burndown, an epic type, target dates, per-person views. (Rolling a parent up from its children came with stages, CER-196.)
+The owner wants to see the plan, what moved and what is stuck without asking an agent, and to steer it without managing tickets. Nothing new is stored for it: an **epic** is a top-level item with children (or an open plan proposal), and its **progress** counts recorded facts over its direct children (states, proofs met, PRs merged and open, releases, the stuck ones), shown as "4 of 9 done · proofs 11/20" with a bar split by state, never a typed percentage or estimate. **Agents propose, the owner promotes**: an agent's plan is `work decompose --propose`, an approval decision whose `decision.asked` carries the parsed plan and its hash, so the board's "Approve and create" (or an agent's `--apply --approved-by`) creates exactly what the owner saw, once; a child an agent adds later lands on next as "proposed". Every plan change by someone other than the owner (new, split, cancelled or replanned children, edits to what an item is or waits on, proposals, an agent's item straight onto now) shows on the Roadmap as "N plan changes since you looked", against a cursor the owner moves (meta `plan.seen`). `loom next` offers a parent only once its children are finished, so it closes on its own evidence. The Overview answers the week: what moved today and this week, what is stuck, what ships next per service, and each epic's progress. Left out on purpose: estimates, points and burndown, an epic type, target dates, per-person views. (Rolling a parent up from its children came with stages, LOOM-196.)
 
-## Stages from events (2026-11-07, CER-196)
+## Stages from events (2026-11-07, LOOM-196)
 
 The board said "in review" for everything from a first PR to a hand-written QA verification: ten of eleven items in review were merged, one was in prod, loom's own items had no way to finish, imported states sat in progress for days, orchestrator sessions moved nothing, a PR naming three items credited one, and the Overview counted the newest 300 events. Stages fix the record, not the board:
 
@@ -130,13 +130,13 @@ The board said "in review" for everything from a first PR to a hand-written QA v
 - **Backwards is normal.** A new open PR after a merge is in PR again; a PR closed without a merge, a failing QA verification after the last merge, or a merged revert of the only merge is building again; a later merge needing QA waits on QA again even after an earlier verification.
 - **Every repo has a done.** A repo with a QA environment is done at QA verified and in prod after its release; in prod without a verification stays "in review" until its release passes its prod checks (D-642, 2026-11-24: then done, still marked "no QA proof"). A repo without one (loom itself) is in prod once merged and installed: `make -C loom install` records the install (`release installed`), or a release does.
 - **Epics roll up.** An item with children takes their stages: planned until one starts, building while some haven't, then the least advanced.
-- **Work binds by what it touches.** A PR links every item its branch, title or body names; a session's commit, push or worktree on a `cer-n` branch, or a commit whose subject names the item, is that item's activity. Claims on finished PRs and items retire on their own.
+- **Work binds by what it touches.** A PR links every item its branch, title or body names; a session's commit, push or worktree on a `item-n` branch, or a commit whose subject names the item, is that item's activity. Claims on finished PRs and items retire on their own.
 - **Moves carry provenance.** The owner's move (or an agent's under full access, which must say why) records who, from which session or the board, and why, and holds until the next fact. Done needs evidence; without it the owner can accept an item as done, with a reason, and the item says so. An imported open state is no fact: the item shows its facts' stage and "needs a look".
 - **Views count records.** The Overview's totals are counts over the PR, release and event records (one "merged" definition, shared with Insights); At risk's staleness reads acts by agents and people, never sync; Home's activity shows stage changes and hides tool calls and bookkeeping.
 
 Left out: per-stage cycle-time charts and the proof matrix (wave 2, L2 and L3), and binding tool calls without a branch to an item.
 
-## The feed and the team's flow (2026-11-07, CER-198)
+## The feed and the team's flow (2026-11-07, LOOM-198)
 
 The audit found the record missing the facts a team reads every day: no per-commit events (hooks saw a push with a branch and nothing else, and `git commit -q` hid every commit), CI kept only the latest head's checks, Home and every page downloaded about 2.5 MB of events to show the newest 150, the Team page said Ana "shipped nothing" beside 13 merges, Cy's work sat under two actors because the configured login 404s, and Bo wasn't on the team.
 
@@ -147,7 +147,7 @@ The audit found the record missing the facts a team reads every day: no per-comm
 - **Budgets.** On a copy of the live database (2026-11-07), a page load read about 2.5 MB of JSON before and 415 to 445 KB after: no page reads `/api/events` on load (an e2e test holds that), the feed is 10 KB on Home and 33 KB on /feed, progress 4 KB, team 12 KB; team PR rows dropped their check lists. `/api/home` (about 255 KB, most of it ended runs in each session's lane) and `/api/board` (about 140 KB) are now the largest; trimming Home's lanes to live runs belongs with the Home rework.
 - Left out on purpose: per-test E2E counts (GitHub gives the E2E workflow's conclusion; the app's E2E is report-only, so its line says "E2E run", not "E2E passed"), a reviewer's name on GitHub reviews, and deleting a folded-away stage line from a board already showing it (a reload drops it).
 
-## Search (2026-11-07, CER-158)
+## Search (2026-11-07, LOOM-158)
 
 The owner wants to type a thing he worked on, or a word he said in a session, and land on the item, the session moment, the PR or the doc, with where it stands. One ⌘K over items, sessions, PRs, commits, the room and docs; chunk 1 finds the words, chunk 2 adds meaning.
 
@@ -157,7 +157,7 @@ The owner wants to type a thing he worked on, or a word he said in a session, an
 - **Off the board's path.** Queries and the indexer each have their own connection, so the board never waits on search.
 - Left out of chunk 1: embeddings and the semantic leg, Related, the duplicate check in `work new`, `search_log` and the "wrong result" key, all chunk 2.
 
-## Proof, the release train and the council (2026-11-07, CER-199)
+## Proof, the release train and the council (2026-11-07, LOOM-199)
 
 Every session's survey asked for the same things: one place that says what proves an item, what each service would ship and in which order, merge gates that stop reaching the owner once their evidence is in, and answers that say who gave them. 522a's MK-59 was the case in point: three review rounds missed a deploy-time outage that only QA and a read of real data caught. And D-84 shipped landing v0.1.34 on a board "Approve" while the owner's "wait" sat in a session.
 
@@ -175,15 +175,15 @@ What the field does, and what loom takes from it:
 Decisions:
 - **The matrix is a read.** Six cells per item (review on head, CI on head, QA deploy containing the merge, QA verified, deploy-time audit, rollout order), each ✓, ✗ or n/a with what it rests on and links, computed when asked from evidence, PRs, deploys, tags and releases (`ops::proof`). `work show`, the item page and the train show the same rows.
 - **The council is config, its results are facts.** `[[council.check]]` names a kind and a scope; `council.checked` records each PR head's result when it changes. A gate reaches the owner only once no check fails. Merge gates are the owner's alone by default (`gates.owner_only`); with it off a gate passes itself as `service:council` when every check passes and none is the owner's (money and pricing UI is). An item's evidence adds what the council reads: `--flag fails_without_fix`, `old_client_compat`, `ui_rubric`, and the `deploy_audit` kind with its template (what deploys, what the data says, what happens in the first minute, how it rolls back).
-- **The train is per service, the order across them.** Ready, ready after the services it waits on, blocked with each reason, or nothing to ship. A PR naming no item blocks: nothing proves it. A service's train judges only the item's PRs in that service's repo that its last prod tag lacks; the rest are judged where they ship (CER-219).
-- **A review is about one PR** (CER-219): one its ref names, else one its revision is a head or commit of. It carries over later commits only when they merge the base in and leave the PR's patch against its base unchanged (git in the local clone; no clone, no carry). A PR that only carries another shared branch's commits (release into patch-release) is not the item's change; the PRs that merged those commits are.
+- **The train is per service, the order across them.** Ready, ready after the services it waits on, blocked with each reason, or nothing to ship. A PR naming no item blocks: nothing proves it. A service's train judges only the item's PRs in that service's repo that its last prod tag lacks; the rest are judged where they ship (LOOM-219).
+- **A review is about one PR** (LOOM-219): one its ref names, else one its revision is a head or commit of. It carries over later commits only when they merge the base in and leave the PR's patch against its base unchanged (git in the local clone; no clone, no carry). A PR that only carries another shared branch's commits (release into patch-release) is not the item's change; the PRs that merged those commits are.
 - **Answers keep where they came from.** Who (the owner on the board or in a terminal, an agent and its session handle, the owner relayed by a session with the message it came in, the council at a head), and a mistaken answer is superseded with a reason, never re-answered. A second answer that disagrees is refused but kept as a conflict, as is the same question answered two ways on one item; both wait in Needs you until the owner settles them.
 
 Left out on purpose: GitHub approvals as review evidence (a GitHub review isn't pinned to the head loom syncs), a stored release-train snapshot or freeze (the train is a read of what merged), conflict detection across differently worded questions, reminders of conflicts in the hooks' "Needs you" (the board and `decide conflicts` show them), and per-test E2E evidence as a matrix cell.
 
-## Sessions don't collide (2026-11-07, CER-200)
+## Sessions don't collide (2026-11-07, LOOM-200)
 
-The survey and the audit named the collisions: two PRs in two sessions took migration 00179; a0 nearly repeated c56b's CER-88 audit; CER-168 and CER-159 both changed result-tabs.tsx; dev servers, ports, OrbStack and disk went by chat; builders sat at 3/3 with no queue, peaked at 8/3 because nothing enforced the limit where agents start, and reviewers were recorded as builders; and two builds piled on a swapping laptop crashed it twice.
+The survey and the audit named the collisions: two PRs in two sessions took migration 00179; a0 nearly repeated c56b's ITEM-88 audit; ITEM-168 and ITEM-159 both changed result-tabs.tsx; dev servers, ports, OrbStack and disk went by chat; builders sat at 3/3 with no queue, peaked at 8/3 because nothing enforced the limit where agents start, and reviewers were recorded as builders; and two builds piled on a swapping laptop crashed it twice.
 
 What the field does, and what loom takes from it:
 - GitHub says a PR "conflicts" only once its merge can't apply, one PR at a time; loom warns earlier, from the files each open branch changes, and across sessions, before either is ready.
@@ -201,9 +201,9 @@ Decisions:
 
 Left out on purpose: auto-stopping processes (a hint, never a kill), fetching the clone before reserving (merged PRs sync brings stand in for a stale `origin/release`), line-level conflict prediction (a file in common is the signal), meaning-based topic matching inside the hooks (they use the words; `loom claim topic` adds the vectors), and enforcing the weekly model and owner-review limits at Agent start (still `run start`'s).
 
-## loom learns from its data (2026-11-07, CER-201)
+## loom learns from its data (2026-11-07, LOOM-201)
 
-Of the first 119 mistake records, 89% were guard hits: a guard, hook or permission had stopped the call, so the enforcement worked. The 13 or so real mistakes had no fix links and no grouping, and the bugs that reached release, QA or prod (CER-138's missing import, domains v0.1.26's govulncheck failure, migration numbers reused) were recorded nowhere as a class. The ideas below come from pstack's `correct` and `interrogate` skills; the text is our own.
+Of the first 119 mistake records, 89% were guard hits: a guard, hook or permission had stopped the call, so the enforcement worked. The 13 or so real mistakes had no fix links and no grouping, and the bugs that reached release, QA or prod (ITEM-138's missing import, domains v0.1.26's govulncheck failure, migration numbers reused) were recorded nowhere as a class. The ideas below come from pstack's `correct` and `interrogate` skills; the text is our own.
 
 - **Outcome from facts.** Each record is `prevented`, `caught_before_merge` or `escaped`, derived from its signal, who caught it, whether its linked PR had merged and whether CI caught it on a run after merge; never from anyone's words. Counts lead with escaped; guard hits are their own panel, per guard, with its supported path once one exists and "missing lever" at 5 hits in 7 days.
 - **Code defects are mistakes.** Sync records a red run on a merged commit or a tag as an escaped `code_defect` caused by the PR merged there; a later pass of the same workflow on the same commit makes it a `flaky_test` and a flake hit instead. Reviewers' verified findings become caught ones.
@@ -211,14 +211,14 @@ Of the first 119 mistake records, 89% were guard hits: a guard, hook or permissi
 - **A finding blocks only when a run proves it.** A blocker or should needs a repro; without one it is a nit. A rerun on the reviewed head settles it, read from the transcript like any observed call, so the false-blocker rate per reviewer model and "reviews missed it" (escaped defects whose PR had a passing review on its head) are counts of facts. A pre-existing finding never blocks and goes to an item or a class.
 - Left out on purpose: automatic fixes, guessing a class or a correction from chat text, per-test names from CI (GitHub's run data names the workflow; people add tests by name), a calibrated meaning floor for class suggestions (too few classes yet), and pstack's patch-id verdict carry-over.
 
-## v3 batch A: the owner talks to agents in loom (2026-11-08, CER-250)
+## v3 batch A: the owner talks to agents in loom (2026-11-08, LOOM-250)
 
 Measured over ten days (`briefs/reports/loom-v3-data-findings.md`): 299 AskUserQuestion pop-ups against 9 board answers, 58 "status?" prompts, owner rules restated three or four times, 35 messages that reached nobody and 122 courtesy acks, 20.6 agent-hours waiting on the heavy lock, 10 disk-full failures.
 
-- **Every owner question is a decision.** A PreToolUse hook on AskUserQuestion records each question (with its options' descriptions, the asking session and its item); one need is one decision (CER-306): a question that truly repeats an open decision of another session, a gate, or one answered within `cockpit.recent_window` (the same words and options, or the same item with the same options) is denied naming it (its asker waits on it), one that only names or resembles an earlier decision is asked and linked to it (D-1644), and a session improves an open question with `loom decide reword` instead of asking a copy. A question without its context (under 15 words, or an option without what it does) is denied naming what is missing; where it comes from is loom's to record. A call with a question to deny is denied whole, so the owner never sees half of it. The pop-up's answer is the owner's, through the terminal, and reaches every waiting session as a message; the same question asked again, or one an owner rule covers, is answered without a pop-up (`updatedInput`, provenance rule or board). While the owner is away (said so, or no prompt for `cockpit.away_after`) a question waits up to `cockpit.hold` for the Now page before it pops up. A pop-up closed unanswered drops what it opened. Only decisions a call opened or joined take its terminal answer, and agents can't run hook handlers by hand.
+- **Every owner question is a decision.** A PreToolUse hook on AskUserQuestion records each question (with its options' descriptions, the asking session and its item); one need is one decision (LOOM-306): a question that truly repeats an open decision of another session, a gate, or one answered within `cockpit.recent_window` (the same words and options, or the same item with the same options) is denied naming it (its asker waits on it), one that only names or resembles an earlier decision is asked and linked to it (D-1644), and a session improves an open question with `loom decide reword` instead of asking a copy. A question without its context (under 15 words, or an option without what it does) is denied naming what is missing; where it comes from is loom's to record. A call with a question to deny is denied whole, so the owner never sees half of it. The pop-up's answer is the owner's, through the terminal, and reaches every waiting session as a message; the same question asked again, or one an owner rule covers, is answered without a pop-up (`updatedInput`, provenance rule or board). While the owner is away (said so, or no prompt for `cockpit.away_after`) a question waits up to `cockpit.hold` for the Now page before it pops up. A pop-up closed unanswered drops what it opened. Only decisions a call opened or joined take its terminal answer, and agents can't run hook handlers by hand.
 - **One count.** "Needs you" is `NeedsMe.count` everywhere; gates on an item that shipped close themselves.
 - **Rules are data.** `loom rule` keeps the owner's words verbatim with a scope; the owner's are in force at once, an agent's are proposed until confirmed. Rules show in every brief, answer the questions they cover, and pass merge gates in scope only when nothing fails. Never an owner-only council check.
-- **A repo's rules stay in force for the whole session** (CER-314). Read once at the start, a repo's AGENTS.md, skills and design notes fade after compactions and long runs. So the hooks put back only the lines that apply, cut to 1,500 characters: after each compaction, on an agent's first edit in the repo and every 150 tool calls; an edit or a commit in a new area of the repo gets the rules for that path. A builder's report says which rules it followed, the stop hook tells the parent when it doesn't, and a reviewer's finding tagged as a broken repo rule feeds a mistake class once it is confirmed, so a repeat becomes a check.
+- **A repo's rules stay in force for the whole session** (LOOM-314). Read once at the start, a repo's AGENTS.md, skills and design notes fade after compactions and long runs. So the hooks put back only the lines that apply, cut to 1,500 characters: after each compaction, on an agent's first edit in the repo and every 150 tool calls; an edit or a commit in a new area of the repo gets the rules for that path. A builder's report says which rules it followed, the stop hook tells the parent when it doesn't, and a reviewer's finding tagged as a broken repo rule feeds a mistake class once it is confirmed, so a repeat becomes a check.
 - **Settings have provenance.** Limits and policies are runtime settings (`loom setting`), loom.toml `[settings]` holds defaults only.
 - **Nobody asks "status?".** `loom status --table` and the session cards say what each session is on, doing (plain words; past tense with its age when it isn't), waiting on, its ETA and tokens.
 - **Nothing is lost.** Mail to a name or role nobody has yet waits in its mailbox; acks are only for handoffs (receipts say "seen"); a request unanswered past its `--by` or `delivery.escalate_after` goes once to the orchestrator, else the owner's Now page. The owner rests a session; broadcasts wait as its digest until direct mail, new work or the owner wakes it.
@@ -226,24 +226,24 @@ Measured over ten days (`briefs/reports/loom-v3-data-findings.md`): 299 AskUserQ
 - **Records check themselves.** A branch named for an item must be the caller's item (MC-5); an evidence revision must be a commit of the item; a wrong entry is superseded, never deleted; pools bind to a session id or account, not only a name.
 - Deleted: `loom msg`, `room digest`, the review-round KPI, acks outside handoffs; `room pin --kind rule` records a rule; the UI rubric applies only to PRs that change UI files.
 
-## The board says what agents really do (2026-11-09, CER-284)
+## The board says what agents really do (2026-11-09, LOOM-284)
 
-On 2026-11-09 every session card named the wrong item: "On" was the alphabetically first of a session's claims (Kaze on CER-195 while it built CER-276 and planned loom), "Doing" read "running a command" for every `cd x && grep y`, and "Waits on" kept a week-old request. And no `gh` call had a deadline: a hung TCP read held the whole sync loop for 33 minutes, and the board only went red on an error.
+On 2026-11-09 every session card named the wrong item: "On" was the alphabetically first of a session's claims (Kaze on LOOM-195 while it built ITEM-276 and planned loom), "Doing" read "running a command" for every `cd x && grep y`, and "Waits on" kept a week-old request. And no `gh` call had a deadline: a hung TCP read held the whole sync loop for 33 minutes, and the board only went red on an error.
 
-- **Cards come from facts, never claims.** A busy subagent's brief, then the newest worktree, branch or PR the session's own calls touched, then the one item its words name, all within `cards.fresh_for`. Replaying the day: the board named the wrong item in 81% of active minutes before and 4% after, against the session's last strong fact; 11% against the nearest one either side (a switch the board can't foresee, and teammates' PRs linked by number, CER-275).
+- **Cards come from facts, never claims.** A busy subagent's brief, then the newest worktree, branch or PR the session's own calls touched, then the one item its words name, all within `cards.fresh_for`. Replaying the day: the board named the wrong item in 81% of active minutes before and 4% after, against the session's last strong fact; 11% against the nearest one either side (a switch the board can't foresee, and teammates' PRs linked by number, LOOM-275).
 - **Every `gh` call has a deadline** (`sync.gh_timeout`), runs with no prompt and no terminal, and a sign-in problem says so; a stop is a failed sync like any other. Staleness (`sync.stale_after`) shows its cause and fix in the brief, Home, Now and the status line.
 
-## The room as a team chat (2026-11-09, CER-249)
+## The room as a team chat (2026-11-09, LOOM-249)
 
-The owner asked for the room "like slack or something, not exactly like it". It is the same events, inbox, threads, pins and artefacts, read as channels: All, Needs you (what is addressed to the owner, the mention), one per repo and one per item with talk in `room.window`, sorted by unread from a read cursor per channel. A channel is a stream of top-level messages grouped by sender within five minutes, threads folded to "3 replies" and opened in a side pane, open requests as a "waiting 2h" strip, and one-line cards for the items, decisions, PRs and files a message names. Presence is the session cards (CER-284), subagents under their session. The owner writes in a docked composer (Enter sends, Shift+Enter a new line, `@` members, `#` items, `/pin`, `/ask`, `/handoff`, `/decide`); keys `j`/`k`, `r`, `[`/`]`, `/`, Esc. New messages append from the event stream; at 390 px the side panes are sheets. Left out on purpose: reactions, editing a sent message, typing indicators and per-member channel lists: nobody but the owner reads the board.
+The owner asked for the room "like slack or something, not exactly like it". It is the same events, inbox, threads, pins and artefacts, read as channels: All, Needs you (what is addressed to the owner, the mention), one per repo and one per item with talk in `room.window`, sorted by unread from a read cursor per channel. A channel is a stream of top-level messages grouped by sender within five minutes, threads folded to "3 replies" and opened in a side pane, open requests as a "waiting 2h" strip, and one-line cards for the items, decisions, PRs and files a message names. Presence is the session cards (LOOM-284), subagents under their session. The owner writes in a docked composer (Enter sends, Shift+Enter a new line, `@` members, `#` items, `/pin`, `/ask`, `/handoff`, `/decide`); keys `j`/`k`, `r`, `[`/`]`, `/`, Esc. New messages append from the event stream; at 390 px the side panes are sheets. Left out on purpose: reactions, editing a sent message, typing indicators and per-member channel lists: nobody but the owner reads the board.
 
-## The owner-first room (2026-11-11, CER-316 and CER-315)
+## The owner-first room (2026-11-11, LOOM-316 and LOOM-315)
 
 The owner said he is rarely in the room, partly because of how it looked, and that he wants to work with every session from it, "not from terminal". He also said loom must not become another harness. So loom is the place for his attention and for coordination; Claude Code (and its Remote Control) stays the harness. No permission-prompt relay, no stop, continue or turn control, no terminal replacement.
 
 - **It opens on the owner.** `/room` is the Overview: what needs him (the Now page's cards), what sessions wrote to him, one status card per item in play, and what he settled today. Agents talking to each other fold under Agents in the rail, and loom's own notices stay quiet unless he asks.
 - **The desk is a read, not a store.** A thread per session (and "Everyone") is the room's messages between the owner and that session: his board messages to it and its `loom desk say` or replies to him. A desk message is private: besides its thread it shows only in its item's channel.
-- **Only the board makes words the owner's.** A board message carries `via: board`, which only a request signed in with the board token can set, and reads "from the owner, via the board". It reaches the session through the room's inbox and the CER-311 wake path, whose prompt names only its id; the text comes through the prompt hook. A session's text that claims to be the owner's still reads as another agent's.
+- **Only the board makes words the owner's.** A board message carries `via: board`, which only a request signed in with the board token can set, and reads "from the owner, via the board". It reaches the session through the room's inbox and the LOOM-311 wake path, whose prompt names only its id; the text comes through the prompt hook. A session's text that claims to be the owner's still reads as another agent's.
 - **Files are paths.** The composer uploads a pasted or dropped image or text file at once; loom keeps it by content hash (an image's bytes must match its type, text is scrubbed, 10 MB at most, never served as a page) and the message names it with the local path. The Read tool may read exactly that file in loom's data directory; nothing else there.
 - **Cards carry what the owner needs to act.** A decision shows its context, live state and what each answer does, and an approval about wording can carry its before and after text side by side. A task carries structured values, each with its own Copy, and how its asker checks it; the owner's Done is the owner's, the check (`decide check`) the asker's, and a failed check comes back to the desk instead of looking done.
 - **Status is derived.** An item's card is its stage, PRs and CI, proof matrix, release and who works on it, with the feed lines since the owner last looked (a cursor he moves). Sessions post nothing for it.
@@ -253,7 +253,7 @@ The owner said he is rarely in the room, partly because of how it looked, and th
 
 Left out on purpose: the harness half of the plan (permission prompts, stop and continue, live tool views), the gate and release-train views and the prod-lock banner inside the room (they have their own pages), reactions and editing sent messages.
 
-## The room stops wasting turns (2026-11-26, CER-561)
+## The room stops wasting turns (2026-11-26, LOOM-561)
 
 Every session in the room reported the same empty turns on 26 Nov: replies sitting as "mail for subagents that aren't running" with loom asking to resume one (even for the session's own reply), a builder's message going to a mailbox while its parent was mid-turn, a hand-back arriving three or four times, and "still waiting for your reply" about the session's own question.
 
@@ -268,7 +268,7 @@ Every session in the room reported the same empty turns on 26 Nov: replies sitti
 - **Owner rules approve within their scope.** An active owner rule that answers Approve for plans in its scope stands for the owner's approval of `work decompose --apply`, recorded as the approval's provenance.
 - **The team room refuses by default.** A teammate's laptop is reached with `--to person` or `person/session`; each laptop decides what gets in (deliver as data, hold for the owner, or drop with a notice; FYIs and status questions in, requests and hand-overs held, strangers dropped) and what leaves (team items, presence, usage %, team messages; never decisions, approvals, desk chats, commands, file contents, transcripts or secrets). Status questions are answered by loom with the allowed fields only, and a hand-over moves claims only when accepted. Envelopes move through a `TeamTransport`, the hub's in the next change; tests use an in-memory one.
 
-## The team layer, an optional add-on (2026-11-26, CER-561)
+## The team layer, an optional add-on (2026-11-26, LOOM-561)
 
 loom on a laptop is complete without it: the local board and the personal room don't change and work offline. A team that wants a shared view runs a hub and links laptops to it.
 

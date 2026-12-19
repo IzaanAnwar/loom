@@ -26,6 +26,7 @@ use crate::cli::app::{App, Caller, Out};
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::input::RunStart;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::mask::mask_command;
 use crate::domain::model::*;
 use crate::domain::ops::{self, Ctx};
@@ -128,7 +129,7 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
         }
     };
     Ok(done.unwrap_or_else(|e| {
-        eprintln!("loom hook: {}", e.message);
+        crate::errln!("loom hook: {}", e.message);
         silent()
     }))
 }
@@ -177,13 +178,15 @@ fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input, runtime: Runtime) {
     let via = std::env::var("LOOM_FOUND_VIA").ok();
     let name = hook_name(cmd);
     // A read first: the write transaction is taken only when the mark is due (once a minute per hook).
-    let due = app.read(|r, ctx| crate::cli::core::setup::due(r, &folder, name, via.as_deref(), ctx.now)).unwrap_or(true);
+    let due =
+        app.read(|r, ctx| crate::cli::core::setup::due(r, &folder, name, via.as_deref(), ctx.now)).unwrap_or(true);
     if !due {
         return;
     }
-    let r = app.write(Source::Hook, |tx, ctx| crate::cli::core::setup::mark(tx, &folder, name, via.as_deref(), ctx.now));
+    let r =
+        app.write(Source::Hook, |tx, ctx| crate::cli::core::setup::mark(tx, &folder, name, via.as_deref(), ctx.now));
     if let Err(e) = r {
-        eprintln!("loom hook: mark: {}", e.message);
+        crate::errln!("loom hook: mark: {}", e.message);
     }
 }
 
@@ -214,11 +217,11 @@ pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
 }
 
 fn silent() -> Out {
-    Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
+    Out { json: Value::Null, text: String::new(), exit: 0, raw: false, as_written: false }
 }
 
 fn reply(v: Value) -> Out {
-    Out { text: v.to_string(), json: v, exit: 0, raw: false }
+    Out { text: v.to_string(), json: v, exit: 0, raw: false, as_written: false }
 }
 
 fn added_context(input: &Input, default_event: &str, text: String) -> Out {
@@ -509,7 +512,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         };
         if let (None, Some(p)) = (&input.agent_id, input.prompt.as_deref())
             && !ops::cockpit::is_loom_prompt(p)
-            && crate::domain::planning::states_outcome(p, &ctx.cfg.work.prefix)
+            && crate::domain::planning::states_outcome(p, &ItemKeys::load(ctx.cfg, &*tx)?)
         {
             let note = "loom: this reads like a new outcome to plan. Plan it with the plan-work skill: a plan file, \
                         `loom work decompose <parent> --plan <file> --check` until no BLOCK remains, then --propose.";
@@ -608,7 +611,8 @@ fn named_items(r: &dyn Reader, prompt: &str) -> Result<String> {
                 lines.push(format!("- {id} ({}): {}{answer}", d.state.as_str(), flat(&d.what)));
             }
         } else if let Some(w) = r.work(&id)? {
-            lines.push(format!("- {id} ({}): {}", w.stage.as_str(), flat(&w.title)));
+            let moved = if w.id == id { String::new() } else { format!(", now {}", w.id) };
+            lines.push(format!("- {id} ({}{moved}): {}", w.stage.as_str(), flat(&w.title)));
         }
     }
     if lines.is_empty() {
@@ -760,7 +764,7 @@ const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 /// A rules hook that failed adds nothing; the call goes on.
 fn log_rules(e: crate::error::Error) -> Option<String> {
-    eprintln!("loom hook: rules: {}", e.message);
+    crate::errln!("loom hook: rules: {}", e.message);
     None
 }
 
@@ -773,9 +777,9 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
     let (Some(sid), Some(tool_use)) = (input.session_id.clone(), input.tool_use_id.clone()) else {
         return Ok(silent());
     };
-    let prefix = app.cfg.work.prefix.clone();
-    let kind = crate::domain::kind::classify_with(prompt, agent_type.as_deref(), &prefix, &brief_start);
-    let work = crate::domain::kind::work_ref(prompt, &prefix);
+    let keys = app.item_keys()?;
+    let kind = crate::domain::kind::classify_with(prompt, agent_type.as_deref(), &keys, &brief_start);
+    let work = crate::domain::kind::work_ref(prompt, &keys);
     let headline = crate::domain::kind::headline(prompt);
     let topic = headline.as_deref().map(|h| topic_text(work.as_deref(), h));
     let spawn = ops::queue::Spawn {
@@ -789,11 +793,12 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
         reserved: false,
     };
     let admitted = app.write(Source::Hook, |tx, ctx| {
-        let known = match &spawn.work_id {
-            Some(w) => tx.work(w)?.is_some(),
-            None => true,
+        // The item its `Work:` line names, as its id now (an id `loom work rekey` moved names its item).
+        let work_id = match &spawn.work_id {
+            Some(w) => crate::domain::item_key::resolve(&*tx, w)?,
+            None => None,
         };
-        let spawn = ops::queue::Spawn { work_id: spawn.work_id.clone().filter(|_| known), ..spawn.clone() };
+        let spawn = ops::queue::Spawn { work_id, ..spawn.clone() };
         ops::queue::admit(tx, ctx, &tool_use, &spawn)
     })?;
     if let ops::queue::Admit::Queued(place) = admitted {
@@ -875,8 +880,10 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let mut notes =
-        vec![format!("loom recorded this as {}; the owner can also answer it on the board's Now page.", ids.join(", "))];
+    let mut notes = vec![format!(
+        "loom recorded this as {}; the owner can also answer it on the board's Now page.",
+        ids.join(", ")
+    )];
     notes.extend(questions.iter().filter_map(|q| ops::question::pop_up_warning(min, q)));
     notes.extend(asked.iter().filter_map(|a| match a {
         ops::cockpit::Asked::Opened { note: Some(n), decision } => Some(format!("{decision}: {n}")),
@@ -948,14 +955,14 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             ops::emit(tx, ctx, ctx.event(ty::POLL_REFUSED).subject(mask_command(command)).data(data)).map(drop)
         };
         if let Err(e) = app.write(Source::Hook, refused) {
-            eprintln!("loom hook: poll record: {}", e.message);
+            crate::errln!("loom hook: poll record: {}", e.message);
         }
         return Ok(guard_block(app, input, poll::refusal(poll)));
     }
-    let prefix = cfg.work.prefix.clone();
     // The branches the line creates, read as the shell reads it; a claim run and
-    // succeeded first in an `&&` chain covers its branch, anything else is checked.
-    for (branch, id) in policy::branches_to_check(command, &prefix) {
+    // succeeded first in an `&&` chain covers its branch, anything else is checked. Only git makes branches.
+    let branches = if command.contains("git") { policy::branches_to_check(command, &app.item_keys()?) } else { vec![] };
+    for (branch, id) in branches {
         if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
             return Ok(guard_block(app, input, reason));
         }
@@ -975,13 +982,13 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             at: app.clock.now(),
         };
         if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
-            eprintln!("loom hook: call record: {}", e.message);
+            crate::errln!("loom hook: call record: {}", e.message);
         }
         match commit_watch::start(app, id, command, &cwd) {
             Ok(stale) => {
                 commit_watch::scan(app, stale);
             }
-            Err(e) => eprintln!("loom hook: commit watch: {}", e.message),
+            Err(e) => crate::errln!("loom hook: commit watch: {}", e.message),
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
@@ -1108,7 +1115,7 @@ fn branch_refusal(r: &dyn Reader, ctx: &Ctx, branch: &str, id: &str) -> Result<O
 }
 
 /// The files a merged PR changes as the last sync read them (GitHub's diff against the merge base, so a branch
-/// update that merged the base in adds none: CER-308), when the list is whole.
+/// update that merged the base in adds none: LOOM-308), when the list is whole.
 fn merged_files(r: &dyn Reader, url: &str) -> Result<Option<Vec<String>>> {
     let whole = |p: &Pr| {
         !p.detail.files.is_empty() && p.detail.changed_files.is_none_or(|n| n as usize <= p.detail.files.len())
@@ -1234,7 +1241,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             (field(&["to", "agent_id", "recipient"]), field(&["message", "content", "text"]))
             && let Err(e) = app.write(Source::Hook, |tx, ctx| ops::run::rebind_on_message(tx, ctx, &to, &text))
         {
-            eprintln!("loom hook: moving a resumed run to its new item: {}", e.message);
+            crate::errln!("loom hook: moving a resumed run to its new item: {}", e.message);
         }
     }
     let failure = (input.hook_event_name.as_deref() == Some("PostToolUseFailure"))
@@ -1350,14 +1357,14 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             ops::overlap::warn(tx, ctx)
         });
         if let Err(e) = warned {
-            eprintln!("loom hook: overlaps: {}", e.message);
+            crate::errln!("loom hook: overlaps: {}", e.message);
         }
     }
     let weakened_notes = commit_watch::scan(app, watch);
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
     // the facts above, and it never blocks the call.
     let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
-        eprintln!("loom hook: room delivery: {}", e.message);
+        crate::errln!("loom hook: room delivery: {}", e.message);
         String::new()
     });
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
@@ -1381,7 +1388,7 @@ fn start_sync(app: &mut App) {
     if let Err(e) = started {
         let error = format!("could not start the GitHub sync: {e}");
         if let Err(e) = app.write(Source::Hook, |tx, ctx| crate::gh::pipeline::record_failure(tx, ctx, &error)) {
-            eprintln!("loom hook: {error}; recording it failed too: {}", e.message);
+            crate::errln!("loom hook: {error}; recording it failed too: {}", e.message);
         }
     }
 }
@@ -1439,7 +1446,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     app.caller.agent_id = None;
     app.caller.actor_id = Some(format!("agent:{}", input.agent_type.as_deref().unwrap_or("subagent")));
     let transcript = input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, &agent));
-    let prefix = app.cfg.work.prefix.clone();
+    let keys = app.item_keys()?;
     app.write(Source::Hook, |tx, ctx| {
         if let Some(known) = tx.run_by_agent(&agent)? {
             return ops::run::resumed(tx, ctx, &known, input.agent_pid, host_pid);
@@ -1450,7 +1457,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         };
         let kind = match &spawn {
             Some(s) if s.kind != RunKind::Other => s.kind,
-            _ => crate::domain::kind::classify("", input.agent_type.as_deref(), &prefix),
+            _ => crate::domain::kind::classify("", input.agent_type.as_deref(), &keys),
         };
         let start = RunStart {
             kind,
@@ -1478,7 +1485,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(topic) = spawn.and_then(|s| s.headline) {
             let ctx = Ctx { session_id: input.session_id.clone(), run_id: Some(run.id.clone()), ..ctx.clone() };
             if let Err(e) = ops::topic::claim(tx, &ctx, &topic, run.work_id.as_deref(), Some(&run.id), &|_, _| None) {
-                eprintln!("loom hook: topic: {}", e.message);
+                crate::errln!("loom hook: topic: {}", e.message);
             }
         }
         Ok(())
@@ -1536,7 +1543,8 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
         .clone()
         .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
     let handback = transcript.as_deref().and_then(system::last_handback);
-    let final_report = rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
+    let final_report =
+        rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
     let report = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
     // A builder that ends a turn with a progress note isn't done: its window and its check wait for the hand-back.
     if !final_report {
@@ -1565,7 +1573,7 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
         ops::msg::send(tx, ctx, sid, &text).map(|_| ())
     });
     if let Err(e) = done {
-        eprintln!("loom hook: report check: {}", e.message);
+        crate::errln!("loom hook: report check: {}", e.message);
     }
 }
 
@@ -1591,7 +1599,7 @@ fn count_usage(app: &mut App, session: &str, only: Option<&str>) {
     let picked: Vec<&Run> =
         all.iter().filter(|r| r.exec_state.is_ended() && only.map_or(!r.tokens_exact, |id| r.id == id)).collect();
     if let Err(e) = crate::cli::core::usage::count(app, &picked, &all, Source::Hook) {
-        eprintln!("loom hook: usage count: {}", e.message);
+        crate::errln!("loom hook: usage count: {}", e.message);
     }
 }
 
@@ -1739,7 +1747,7 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let reason = input.reason.as_deref().unwrap_or("other");
     if let Err(e) = draft_handoffs(app, input, "the session's end") {
-        eprintln!("loom hook: handoff drafts: {}", e.message);
+        crate::errln!("loom hook: handoff drafts: {}", e.message);
     }
     let mut unpolled = Vec::new();
     app.write(Source::Hook, |tx, ctx| {
@@ -1788,8 +1796,8 @@ mod tests {
 
     #[test]
     fn a_topic_leads_with_its_item() {
-        assert_eq!(topic_text(Some("CER-88"), "Audit email security"), "CER-88: Audit email security");
-        assert_eq!(topic_text(Some("CER-88"), "Audit CER-88 in prod"), "Audit CER-88 in prod");
+        assert_eq!(topic_text(Some("ITEM-88"), "Audit email security"), "ITEM-88: Audit email security");
+        assert_eq!(topic_text(Some("ITEM-88"), "Audit ITEM-88 in prod"), "Audit ITEM-88 in prod");
         assert_eq!(topic_text(None, "Find the gate"), "Find the gate");
     }
 

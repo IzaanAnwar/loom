@@ -202,7 +202,7 @@ mod tests {
 
     fn note(body: &str) -> Handoff {
         Handoff {
-            work_id: "CER-1".into(),
+            work_id: "ITEM-1".into(),
             body_md: body.into(),
             updated_at: Ts::from_unix_ms(0),
             updated_by: "a".into(),

@@ -204,9 +204,9 @@ export const api = {
   overview: () => call<Overview>('GET', '/api/overview'),
   today: () => call<Today>('GET', '/api/today'),
   now: () => call<Now>('GET', '/api/now'),
-  /** CER-645: one ask as every page shows it. */
+  /** LOOM-645: one ask as every page shows it. */
   card: (id: string) => call<NowCard>('GET', `/api/decisions/${enc(id)}/card`),
-  /** CER-645: "Explain more": the asker is asked to reword it plainly; it stays open. */
+  /** LOOM-645: "Explain more": the asker is asked to reword it plainly; it stays open. */
   explain: (id: string, note?: string) => call<Decision>('POST', `/api/decisions/${enc(id)}/explain`, note ? { note } : {}),
   presence: (awayFor: string | null) => call<Now>('POST', '/api/now/presence', awayFor ? { away_for: awayFor } : {}),
   cards: () => call<SessionCard[]>('GET', '/api/cards'),

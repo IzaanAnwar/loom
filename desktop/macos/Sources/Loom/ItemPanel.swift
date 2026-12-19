@@ -257,7 +257,7 @@ private struct LinksGroup: View {
                 ForEach(Array(card.parts.enumerated()), id: \.offset) { entry in
                     let part = entry.element
                     if !local.contains(part.link.localID) {
-                        Label("\(part.link.localID) · \(part.stage.words) · another laptop", systemImage: "cpu")
+                        Label("\(part.link.shown) · \(part.stage.words) · another laptop", systemImage: "cpu")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }

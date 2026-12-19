@@ -29,7 +29,7 @@ pub fn start(path: PathBuf, cfg: Config, files: bool) -> Result<SearchHandle> {
     let db_path_for_writes = path.clone();
     let embedder = Arc::new(Embedder::new(models_dir(&path)));
     if let Err(e) = super::embed::listen(&crate::search::sock::path(&path), embedder.clone()) {
-        eprintln!("loom serve: search.sock: {e}; `loom search` stays lexical");
+        crate::errln!("loom serve: search.sock: {e}; `loom search` stays lexical");
     }
     let backfill = embedder.clone();
     let (db_path, qcfg) = (path.clone(), cfg.clone());
@@ -37,26 +37,26 @@ pub fn start(path: PathBuf, cfg: Config, files: bool) -> Result<SearchHandle> {
         let db = match SearchDb::open(&db_path, true) {
             Ok(db) => db,
             Err(e) => {
-                eprintln!("loom serve: search: {}", e.message);
+                crate::errln!("loom serve: search: {}", e.message);
                 return;
             }
         };
         let clock = match clock::from_env() {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("loom serve: search: {}", e.message);
+                crate::errln!("loom serve: search: {}", e.message);
                 return;
             }
         };
         for job in rx {
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&db, &qcfg, clock.now()))).is_err() {
-                eprintln!("loom serve: a search panicked");
+                crate::errln!("loom serve: a search panicked");
             }
         }
     })?;
     std::thread::Builder::new().name("loom-search-index".into()).spawn(move || match clock::from_env() {
         Ok(c) => crate::search::index::run(path, cfg, files, c, Some(backfill)),
-        Err(e) => eprintln!("loom serve: search index: {}", e.message),
+        Err(e) => crate::errln!("loom serve: search index: {}", e.message),
     })?;
     Ok(SearchHandle { tx, path: db_path_for_writes, embedder })
 }

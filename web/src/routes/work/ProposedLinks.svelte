@@ -4,7 +4,7 @@
   import { live } from '../../lib/live.svelte';
   import { repoName } from '../home/words';
 
-  /** PRs that name this item but whose author isn't on it (CER-275): shown for the owner to link or dismiss. */
+  /** PRs that name this item but whose author isn't on it (LOOM-275): shown for the owner to link or dismiss. */
   let { id, links }: { id: string; links: ProposedLink[] } = $props();
   let busy = $state<string | null>(null);
 

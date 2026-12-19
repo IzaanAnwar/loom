@@ -2,5 +2,5 @@ retry: 2000
 
 id: 501
 event: decision.answered
-data: {"seq":501,"id":"01JBXK3Q7Z0000000000000501","ts":"2026-11-03T11:20:00.000Z","type":"decision.answered","actor_id":"owner","session_id":null,"run_id":null,"work_id":"CER-131","decision_id":"D-7","subject":null,"outcome":"ok","data":{"answer":"Approve"},"source":"ui","notify":true,"to_session":"5f0c8a2e-1111-4c2b-9d3e-000000000001","delivered_at":"2026-11-03T11:20:03.100Z","dedupe":null}
+data: {"seq":501,"id":"01JBXK3Q7Z0000000000000501","ts":"2026-11-03T11:20:00.000Z","type":"decision.answered","actor_id":"owner","session_id":null,"run_id":null,"work_id":"ITEM-131","decision_id":"D-7","subject":null,"outcome":"ok","data":{"answer":"Approve"},"source":"ui","notify":true,"to_session":"5f0c8a2e-1111-4c2b-9d3e-000000000001","delivered_at":"2026-11-03T11:20:03.100Z","dedupe":null}
 

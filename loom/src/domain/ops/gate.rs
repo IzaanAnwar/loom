@@ -7,7 +7,7 @@ use crate::store::{DecisionQuery, Reader, Tx};
 
 use super::{Ctx, need_work};
 
-/// The PR URL a decision names at the end of its `unblocks` ("CER-1 merge (<url>)"): on github.com or a GitHub
+/// The PR URL a decision names at the end of its `unblocks` ("ITEM-1 merge (<url>)"): on github.com or a GitHub
 /// Enterprise Server, read by the shared PR URL parser.
 pub fn pr_of(unblocks: &str) -> Option<&str> {
     let inner = unblocks.trim_end().strip_suffix(')')?;
@@ -62,7 +62,7 @@ pub fn hub_ctx<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
     Ok(Ctx { actor, session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() })
 }
 
-/// A gate whose PR is closed without merging: moot, whatever its state says (gates from before CER-583).
+/// A gate whose PR is closed without merging: moot, whatever its state says (gates from before LOOM-583).
 pub fn on_closed_pr(r: &dyn Reader, d: &Decision) -> Result<bool> {
     let Some(url) = pr_of(&d.unblocks) else { return Ok(false) };
     Ok(r.pr(url)?.is_some_and(|p| p.state == PrState::Closed))

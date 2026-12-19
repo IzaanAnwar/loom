@@ -35,7 +35,16 @@ pub fn session_live(r: &dyn Reader, id: &str, now: Ts) -> Result<Option<Session>
 }
 
 /// The live owner of `target`. A PR is also owned through its head branch's claim.
+/// A work claim's target as the item's first id, whichever label names it; any other target as given.
+fn target_of(r: &dyn Reader, kind: ClaimKind, target: &str) -> Result<String> {
+    Ok(match kind {
+        ClaimKind::Work => r.resolve_work_id(target)?.unwrap_or_else(|| target.to_string()),
+        _ => target.to_string(),
+    })
+}
+
 pub fn owner(r: &dyn Reader, now: Ts, kind: ClaimKind, target: &str) -> Result<Option<Owner>> {
+    let target = &target_of(r, kind, target)?;
     let mut candidates = vec![r.claim(kind, target)?];
     if kind == ClaimKind::Pr
         && let Some(branch) = r.pr(target)?.and_then(|p| p.branch)
@@ -60,7 +69,8 @@ pub fn claim(
     how: ClaimHow,
     session: Option<&str>,
 ) -> Result<Option<Claim>> {
-    if kind == ClaimKind::Branch && SHARED_BRANCHES.contains(&target) {
+    let target = &target_of(&*tx, kind, target)?;
+    if kind == ClaimKind::Branch && SHARED_BRANCHES.contains(&target.as_str()) {
         return Ok(None);
     }
     let Some(session) = session.or(ctx.session_id.as_deref()) else {
@@ -99,6 +109,7 @@ pub fn claim(
 
 /// Drops a claim: its own session, or the owner, may.
 pub fn release(tx: &mut dyn Tx, ctx: &Ctx, kind: ClaimKind, target: &str) -> Result<bool> {
+    let target = &target_of(&*tx, kind, target)?;
     let Some(held) = tx.claim(kind, target)? else { return Ok(false) };
     if !ctx.is_human() && ctx.session_id.as_deref() != Some(held.session_id.as_str()) {
         return Err(Error::refused(format!(

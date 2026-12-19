@@ -179,10 +179,7 @@ fn refusals() -> &'static Mutex<BTreeMap<String, (String, std::time::Instant)>> 
 /// The refusal still standing for this secret: the same account and `under`, within `REFUSED_FOR`.
 fn refused(s: &Secret) -> Option<Error> {
     let refusals = refusals().lock().ok()?;
-    refusals
-        .get(&s.account)
-        .filter(|(under, at)| *under == s.under && at.elapsed() < REFUSED_FOR)
-        .map(|_| denial(s))
+    refusals.get(&s.account).filter(|(under, at)| *under == s.under && at.elapsed() < REFUSED_FOR).map(|_| denial(s))
 }
 
 /// The store's refusal, with the secret's name in it.
@@ -320,7 +317,7 @@ pub fn delete(store: Option<&dyn Store>, s: &Secret) -> Result<bool> {
 pub fn warn_file(s: &Secret) {
     static WARNED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
     if WARNED.lock().map(|mut w| w.insert(s.what)).unwrap_or(true) {
-        eprintln!(
+        crate::errln!(
             "loom: the system's credential store can't be used here, so {} stays in {} (0600)",
             s.what,
             s.file.display()
@@ -487,7 +484,7 @@ mod keychain {
             std::fs::write(&secret.file, &old).unwrap();
 
             let Some(first) = load_or_create(&System, &secret, || Ok("cd".repeat(32))).unwrap() else {
-                eprintln!("no usable Keychain here; skipping");
+                crate::errln!("no usable Keychain here; skipping");
                 return;
             };
             assert_eq!(first, old, "the file's token moved into the Keychain");
@@ -887,7 +884,9 @@ mod tests {
         std::thread::scope(|threads| {
             threads.spawn(|| load(&store, &Secret::new(&db, "team.key", "the team key", hex)).unwrap());
             was_asked.recv().unwrap();
-            threads.spawn(|| got.send(load(&store, &Secret::board(&db, "serve.token", "the board's token", hex)).unwrap()));
+            threads.spawn(|| {
+                got.send(load(&store, &Secret::board(&db, "serve.token", "the board's token", hex)).unwrap())
+            });
             let board = read.recv_timeout(std::time::Duration::from_secs(10));
             person.send(()).unwrap();
             assert_eq!(board.expect("the board token waits for no other secret"), Held::Value("ab".repeat(32)));
@@ -941,7 +940,11 @@ mod tests {
         }
         store.denies.set(false);
         store.put(&token, &"ab".repeat(32));
-        assert_eq!(load(&store, &token).unwrap(), Held::Value("ab".repeat(32)), "a refused write is not a refused read");
+        assert_eq!(
+            load(&store, &token).unwrap(),
+            Held::Value("ab".repeat(32)),
+            "a refused write is not a refused read"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

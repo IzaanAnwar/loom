@@ -2,7 +2,7 @@
   import ChartFrame from './ChartFrame.svelte';
   import { dayTicks, duration, durationTicks, linear, quantile, shortDay } from './scale';
 
-  /** CER-574: one dot per item, when it finished (x) against how long it took (y, hours), with the 50th and 85th
+  /** LOOM-574: one dot per item, when it finished (x) against how long it took (y, hours), with the 50th and 85th
    *  percentile lines; a dot opens its item (`onpick`). The cycle-time scatter of flow planning. */
   type Point = { id: string; label: string; at: string; hours: number };
   let {

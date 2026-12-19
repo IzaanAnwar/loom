@@ -109,7 +109,7 @@ fn a_reply_to_ones_own_idle_subagent_waits_for_it_and_says_how_to_wake_it() {
     let run = env.subagent("s1", "ag-11bb22cc", &w);
     let asked = ask(&mut env, &agent("s1", "ag-11bb22cc"), "parent", "which branch?");
     env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &run.id, RunOutcome::Completed, None));
-    let reply = Post { kind: Kind::Reply, reply_to: Some(asked), text: "cer-1-x".into(), ..Default::default() };
+    let reply = Post { kind: Kind::Reply, reply_to: Some(asked), text: "item-1-x".into(), ..Default::default() };
     let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &reply));
     assert_eq!(sent.recipients, vec!["s1/ag-11bb22cc".to_string()], "not lost: it waits for the subagent");
     assert!(sent.note.as_deref().unwrap().contains("SendMessage"), "{:?}", sent.note);
@@ -297,7 +297,7 @@ fn a_supervisor_takes_the_owners_questions_while_the_owner_is_away() {
         kind: DecisionKind::Decision,
         what: "Ship the cm fix first?".into(),
         ask: "yes or no".into(),
-        unblocks: "CER-9".into(),
+        unblocks: "ITEM-9".into(),
         options: vec![],
         gate_for: None,
         work_id: None,
@@ -321,16 +321,16 @@ fn an_accepted_handoff_moves_every_claim_once() {
     let w = env.work("handed over");
     for (kind, target) in [
         (ClaimKind::Work, w.as_str()),
-        (ClaimKind::Branch, "cer-1-room"),
+        (ClaimKind::Branch, "item-1-room"),
         (ClaimKind::Pr, "https://github.com/a/b/pull/9"),
     ] {
         env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, kind, target, ClaimHow::Auto, None));
     }
     env.as_(&session("s3"), |tx, ctx| {
-        ops::claim::claim(tx, ctx, ClaimKind::Branch, "cer-1-other", ClaimHow::Auto, None)
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, "item-1-other", ClaimHow::Auto, None)
     });
     let detail = HandoffDetail {
-        branches: vec!["cer-1-room".into(), "cer-1-other".into(), "main".into()],
+        branches: vec!["item-1-room".into(), "item-1-other".into(), "main".into()],
         prs: vec!["https://github.com/a/b/pull/9".into()],
         ledger: Some("/tmp/ledger.md".into()),
         ..Default::default()
@@ -354,7 +354,7 @@ fn an_accepted_handoff_moves_every_claim_once() {
     assert_eq!(acked.sent.recipients, vec!["s1".to_string()]);
     for (kind, target) in [
         (ClaimKind::Work, w.as_str()),
-        (ClaimKind::Branch, "cer-1-room"),
+        (ClaimKind::Branch, "item-1-room"),
         (ClaimKind::Pr, "https://github.com/a/b/pull/9"),
     ] {
         let owner = read(&mut env, |r, ctx| ops::claim::owner(r, ctx.now, kind, target)).unwrap();
@@ -442,7 +442,7 @@ fn a_handoff_leaves_a_pr_another_session_holds_through_its_branch() {
         repo: "acme/acme-app".into(),
         number: 9,
         author_id: None,
-        branch: Some("cer-1-third".into()),
+        branch: Some("item-1-third".into()),
         base: Some("main".into()),
         work_id: None,
         title: Some("Third".into()),
@@ -461,7 +461,7 @@ fn a_handoff_leaves_a_pr_another_session_holds_through_its_branch() {
     };
     env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
     env.as_(&session("s3"), |tx, ctx| {
-        ops::claim::claim(tx, ctx, ClaimKind::Branch, "cer-1-third", ClaimHow::Auto, None)
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, "item-1-third", ClaimHow::Auto, None)
     });
     env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
     let detail = HandoffDetail { prs: vec![url.clone()], ..Default::default() };
@@ -881,7 +881,7 @@ fn search_keeps_a_desk_thread_to_its_session_and_the_owner() {
     }
 }
 
-// CER-316, the same class as review r3 S7: an item's channel, its thread and `room show` give a session another
+// LOOM-316, the same class as review r3 S7: an item's channel, its thread and `room show` give a session another
 // session's desk words never, the owner always.
 #[test]
 fn an_items_stream_thread_and_show_keep_a_desk_message_private() {
@@ -1088,7 +1088,7 @@ fn a_message_to_an_ended_session_waits_and_a_reply_to_a_notice_is_refused() {
         })
     });
     let loom_ctx = loom::cli::app::Caller { actor_id: Some("service:loom".into()), ..Default::default() };
-    let notice = env.as_(&loom_ctx, |tx, ctx| msg::send(tx, ctx, "acme-12", "overlap: ux-integration and cer-9"));
+    let notice = env.as_(&loom_ctx, |tx, ctx| msg::send(tx, ctx, "acme-12", "overlap: ux-integration and item-9"));
     let reply = Post {
         kind: Kind::Reply,
         reply_to: Some(notice.id.clone()),
@@ -1122,7 +1122,7 @@ fn review_reply_to_an_ended_named_session_reaches_its_successor() {
     env.as_(&session("s3"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
     let q = ask(&mut env, &session("s3"), "acme-12", "which branch?");
     env.as_(&session("s3"), |tx, ctx| ops::session::end(tx, ctx, "s3", "usage limit", None));
-    let reply = Post { kind: Kind::Reply, reply_to: Some(q), text: "cer-9".into(), ..Default::default() };
+    let reply = Post { kind: Kind::Reply, reply_to: Some(q), text: "item-9".into(), ..Default::default() };
     let sent = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &reply));
     env.start_session("s4");
     env.as_(&session("s4"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Umi"));
@@ -1136,7 +1136,7 @@ fn inbox(env: &mut Env, sid: &str) -> Vec<loom::domain::model::InboxItem> {
 }
 
 #[test]
-fn cer_561_a_reply_to_a_finished_subagents_question_reaches_its_session_with_no_resume_prompt() {
+fn item_561_a_reply_to_a_finished_subagents_question_reaches_its_session_with_no_resume_prompt() {
     let mut env = two_sessions("room-561-reply");
     let w = env.work("room");
     let run = env.subagent("s1", "ag-aa11cc22", &w);
@@ -1155,7 +1155,7 @@ fn cer_561_a_reply_to_a_finished_subagents_question_reaches_its_session_with_no_
 
     // The session's own reply to its finished subagent stays the subagent's and never wakes the session.
     let q2 = ask(&mut env, &agent("s1", "ag-aa11cc22"), "parent", "which branch?");
-    let own = Post { kind: Kind::Reply, reply_to: Some(q2), text: "cer-1-x".into(), ..Default::default() };
+    let own = Post { kind: Kind::Reply, reply_to: Some(q2), text: "item-1-x".into(), ..Default::default() };
     let own = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &own));
     assert_eq!(own.recipients, vec!["s1/ag-aa11cc22".to_string()]);
     let items = inbox(&mut env, "s1");
@@ -1166,7 +1166,7 @@ fn cer_561_a_reply_to_a_finished_subagents_question_reaches_its_session_with_no_
 }
 
 #[test]
-fn cer_561_mail_that_reached_a_subagent_before_it_finished_wakes_its_session_as_mail() {
+fn item_561_mail_that_reached_a_subagent_before_it_finished_wakes_its_session_as_mail() {
     let mut env = two_sessions("room-561-late");
     let w = env.work("room");
     let run = env.subagent("s2", "ag-77aa88bb", &w);
@@ -1180,7 +1180,7 @@ fn cer_561_mail_that_reached_a_subagent_before_it_finished_wakes_its_session_as_
 }
 
 #[test]
-fn cer_561_nobody_is_reminded_of_their_own_request() {
+fn item_561_nobody_is_reminded_of_their_own_request() {
     let mut env = two_sessions("room-561-own");
     let w = env.work("room");
     let run = env.subagent("s1", "ag-11bb22cc", &w);
@@ -1200,7 +1200,7 @@ fn cer_561_nobody_is_reminded_of_their_own_request() {
 }
 
 #[test]
-fn cer_561_a_mid_turn_parent_gets_its_builders_message() {
+fn item_561_a_mid_turn_parent_gets_its_builders_message() {
     let mut env = two_sessions("room-561-midturn");
     let w = env.work("room");
     env.subagent("s2", "ag-55dd66ee", &w);
@@ -1213,7 +1213,7 @@ fn cer_561_a_mid_turn_parent_gets_its_builders_message() {
 }
 
 #[test]
-fn cer_561_the_same_hand_back_is_delivered_once() {
+fn item_561_the_same_hand_back_is_delivered_once() {
     let mut env = two_sessions("room-561-once");
     let w = env.work("room");
     env.subagent("s2", "ag-55dd66ee", &w);
@@ -1239,7 +1239,7 @@ fn status_of(env: &mut Env, id: &str) -> Option<loom::domain::ops::request::Stat
 }
 
 #[test]
-fn cer_561_a_request_moves_open_accepted_running_done_and_reminders_stop_once_accepted() {
+fn item_561_a_request_moves_open_accepted_running_done_and_reminders_stop_once_accepted() {
     use loom::domain::ops::request::{self, Status};
     let mut env = two_sessions("room-561-status");
     let id = ask(&mut env, &session("s1"), "acme-a0", "run the qa check on the new head");
@@ -1271,7 +1271,7 @@ fn cer_561_a_request_moves_open_accepted_running_done_and_reminders_stop_once_ac
 }
 
 #[test]
-fn cer_561_cancel_and_reroute_tell_the_receiver() {
+fn item_561_cancel_and_reroute_tell_the_receiver() {
     use loom::domain::ops::request::{self, Status};
     let mut env = two_sessions("room-561-cancel");
     env.start_session("s3");
@@ -1297,7 +1297,7 @@ fn cer_561_cancel_and_reroute_tell_the_receiver() {
 }
 
 #[test]
-fn cer_561_room_inbox_lists_unread_owed_asked_and_stuck_owner_questions() {
+fn item_561_room_inbox_lists_unread_owed_asked_and_stuck_owner_questions() {
     use loom::domain::ops::request;
     let mut env = two_sessions("room-561-inbox");
     let d = env.as_(&human(), |tx, ctx| {
@@ -1335,7 +1335,7 @@ fn cer_561_room_inbox_lists_unread_owed_asked_and_stuck_owner_questions() {
 }
 
 #[test]
-fn cer_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
+fn item_561_an_owner_question_open_over_an_hour_is_shown_to_its_asker_once() {
     use loom::domain::ops::request;
     let mut env = two_sessions("room-561-stuck");
     let d = env.as_(&session("s2"), |tx, ctx| {

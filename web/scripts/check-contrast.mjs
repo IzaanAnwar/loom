@@ -1,10 +1,10 @@
-// CER-202: every text colour token reads at 4.5:1 or more on every surface it sits on, in light and dark (WCAG AA).
+// LOOM-202: every text colour token reads at 4.5:1 or more on every surface it sits on, in light and dark (WCAG AA).
 import { readFileSync } from 'node:fs';
 
 const css = readFileSync(new URL('../src/styles/tokens.css', import.meta.url), 'utf8');
 const TEXT = ['--text', '--text-2', '--text-3', '--accent', '--accent-ink', '--red-ink', '--amber-ink', '--green-ink', '--waiting-ink'];
 const SURFACES = ['--g0', '--g1', '--g2', '--g3', '--g4', '--surface-overlay'];
-/** CER-646: status marks (icons, the parts bar) read at 3:1 on the surfaces they sit on: cards, columns, panels. */
+/** LOOM-646: status marks (icons, the parts bar) read at 3:1 on the surfaces they sit on: cards, columns, panels. */
 const MARKS = ['--status-building', '--status-waiting', '--status-pr', '--teal', '--green', '--bar-idle'];
 const MARK_SURFACES = ['--g0', '--g1', '--g2', '--surface-overlay'];
 

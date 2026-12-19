@@ -1,4 +1,4 @@
-//! File overlaps across open branches. CER-168 and CER-159 both changed result-tabs.tsx in two sessions and
+//! File overlaps across open branches. ITEM-168 and ITEM-159 both changed result-tabs.tsx in two sessions and
 //! nobody knew until the second rebase. GitHub says "conflicts" only once a merge can't apply, per PR; Graphite
 //! stacks a branch on another so their overlap is expected. loom warns earlier and across sessions: two open branches
 //! of one repo changing the same file (from the PR files sync stores, and from a worktree's own diff once the hooks
@@ -209,6 +209,7 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
         };
         by_repo.entry(short_repo(&pr.repo).to_string()).or_default().insert(branch, side);
     }
+    let keys = crate::domain::item_key::ItemKeys::load(ctx.cfg, r)?;
     for (_, v) in r.meta_prefix(LOCAL)? {
         let Ok(l) = serde_json::from_str::<LocalBranch>(&v) else { continue };
         if ctx.now.secs_since(l.at) >= CLAIM_TTL.as_secs() as i64 {
@@ -236,7 +237,7 @@ pub fn sides(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<Side>>> {
                 }
             }
             None => {
-                let work_id = crate::gh::link::work_from_branch(&l.branch, &ctx.cfg.work.prefix);
+                let work_id = keys.from_branch(&l.branch);
                 let side = Side {
                     branch: l.branch.clone(),
                     base: l.base.clone(),
@@ -553,18 +554,18 @@ mod tests {
 
     #[test]
     fn a_stack_is_not_an_overlap_and_the_text_names_both() {
-        assert!(stacked(&side("cer-2-b", "cer-1-a", "Kaze"), &side("cer-1-a", "release", "Kaze")));
-        assert!(!stacked(&side("cer-2-b", "release", "Kaze"), &side("cer-1-a", "release", "Hikari")));
+        assert!(stacked(&side("item-2-b", "item-1-a", "Kaze"), &side("item-1-a", "release", "Kaze")));
+        assert!(!stacked(&side("item-2-b", "release", "Kaze"), &side("item-1-a", "release", "Hikari")));
         let teammate = |b: &str, who: &str| Side { session_id: None, ..side(b, "release", who) };
         assert!(same_holder(&teammate("feat/mail-1", "Cy"), &teammate("feat/mail-2", "Cy")), "her own series");
         assert!(!same_holder(&teammate("feat/mail-1", "Cy"), &teammate("feat/rdds", "Ana")));
-        assert!(same_holder(&side("cer-1-a", "release", "Kaze"), &side("cer-2-b", "release", "Kaze")));
+        assert!(same_holder(&side("item-1-a", "release", "Kaze"), &side("item-2-b", "release", "Kaze")));
         assert!(
-            !same_holder(&teammate("feat/x", "Kaze"), &side("cer-2-b", "release", "Kaze")),
+            !same_holder(&teammate("feat/x", "Kaze"), &side("item-2-b", "release", "Kaze")),
             "a session and a person"
         );
         let files: Vec<String> = ["a.tsx", "b.ts", "c.ts", "d.ts"].iter().map(|s| s.to_string()).collect();
-        let (a, b) = (side("cer-168-tabs", "release", "Kaze"), side("cer-159-tabs", "release", "Hikari"));
+        let (a, b) = (side("item-168-tabs", "release", "Kaze"), side("item-159-tabs", "release", "Hikari"));
         let o = Overlap {
             acked: false,
             repo: "acme-app".into(),
@@ -576,7 +577,7 @@ mod tests {
         };
         let t = text(&o, &a, &b);
         assert!(
-            t.contains("your branch cer-168-tabs and Hikari's cer-159-tabs conflict in a.tsx, b.ts, c.ts (+1 more)"),
+            t.contains("your branch item-168-tabs and Hikari's item-159-tabs conflict in a.tsx, b.ts, c.ts (+1 more)"),
             "{t}"
         );
         assert!(t.contains("loom room say --to Hikari"), "{t}");

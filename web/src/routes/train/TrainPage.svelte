@@ -60,7 +60,7 @@
   const cell = (s: ServiceTrain, id: string, key: ProofKey) => s.items.find((i) => i.id === id)?.matrix.cells.find((c) => c.key === key);
   let open = $state<Record<string, boolean>>({});
   const SHOWN = 4;
-  /** CER-582: the service blocks shown, by the overview's filter. */
+  /** LOOM-582: the service blocks shown, by the overview's filter. */
   let filter = $state<'all' | 'blocked' | 'ready'>('all');
   const shown = $derived(
     shipping.filter((s) => filter === 'all' || (filter === 'blocked' ? s.state === 'blocked' : s.state === 'ready' || s.state === 'ready_after')),

@@ -25,22 +25,22 @@ pub async fn sync_github(db: DbHandle, interval: Duration) {
         if due {
             last = Some(Instant::now());
             if let Err(e) = sync_once(&db).await {
-                eprintln!("loom serve: GitHub sync: {e}");
+                crate::errln!("loom serve: GitHub sync: {e}");
             }
         }
         if let Err(e) = post_mirrors(&db).await {
-            eprintln!("loom serve: posting comments to GitHub: {e}");
+            crate::errln!("loom serve: posting comments to GitHub: {e}");
         }
         if due || checked.is_none_or(|t: Instant| t.elapsed() >= TRUTH_EVERY) {
             checked = Some(Instant::now());
             if let Err(e) = db.write_as(ACTOR, Source::Sync, |tx, ctx| ops::truth::sweep(tx, ctx, true)).await {
-                eprintln!("loom serve: keeping the board true: {}", e.message);
+                crate::errln!("loom serve: keeping the board true: {}", e.message);
             }
         }
         if escalated.is_none_or(|t| t.elapsed() >= ESCALATE_EVERY) {
             escalated = Some(Instant::now());
             if let Err(e) = db.write_as(ACTOR, Source::Sync, |tx, ctx| ops::reach::sweep(tx, ctx)).await {
-                eprintln!("loom serve: chasing unanswered requests and unreachable sessions: {}", e.message);
+                crate::errln!("loom serve: chasing unanswered requests and unreachable sessions: {}", e.message);
             }
         }
         tokio::time::sleep(POLL).await;
@@ -113,7 +113,9 @@ async fn sync_once(db: &DbHandle) -> Result<(), String> {
     for n in notes {
         let result = {
             let n = n.clone();
-            tokio::task::spawn_blocking(move || crate::gh::jira_note::perform(&n, t)).await.map_err(|e| e.to_string())?
+            tokio::task::spawn_blocking(move || crate::gh::jira_note::perform(&n, t))
+                .await
+                .map_err(|e| e.to_string())?
         };
         db.write_as(ACTOR, Source::Sync, move |tx, ctx| crate::gh::jira_note::record(tx, ctx, &n, &result))
             .await
@@ -128,7 +130,7 @@ pub async fn sync_jira(db: DbHandle, interval: Duration) {
     tokio::time::sleep(FIRST_AFTER).await;
     loop {
         if let Err(e) = jira_once(&db).await {
-            eprintln!("loom serve: Jira sync: {e}");
+            crate::errln!("loom serve: Jira sync: {e}");
         }
         tokio::time::sleep(interval).await;
     }
@@ -192,7 +194,7 @@ pub async fn settle_waits(db: &DbHandle) -> Result<(), String> {
                 let apply = move |tx: &mut dyn crate::store::Tx, ctx: &ops::Ctx| crate::gh::sync::apply_pr(tx, ctx, &f);
                 db.write_as(ACTOR, Source::Sync, apply).await.map_err(|e| e.message)?;
             }
-            Err(e) => eprintln!("loom serve: a wait's PR: {}", e.message),
+            Err(e) => crate::errln!("loom serve: a wait's PR: {}", e.message),
         }
     }
     let at = now(db).await?;

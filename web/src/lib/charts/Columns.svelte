@@ -2,7 +2,7 @@
   import ChartFrame from './ChartFrame.svelte';
   import { SERIES, compact, linear, ticks } from './scale';
 
-  /** CER-574: columns per period (weeks, days), one or up to three series side by side or stacked. Hovering a
+  /** LOOM-574: columns per period (weeks, days), one or up to three series side by side or stacked. Hovering a
    *  column shows its numbers; clicking it (or Enter on it) asks for the list behind it (`onpick`). */
   type Series = { key: string; label: string; values: number[] };
   let {

@@ -1,5 +1,5 @@
 //! The one next step on an item and who owns it, read from its open decisions, what blocks it and its proof
-//! matrix: "next: QA verify (Kaze): loom evidence add …", "waits on D-135 (owner)", "waits on CER-201 merging".
+//! matrix: "next: QA verify (Kaze): loom evidence add …", "waits on D-135 (owner)", "waits on LOOM-201 merging".
 //! `loom brief`, `work show` and the train print it, so an agent never has to work out what moves an item.
 
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ impl NextStep {
     }
 }
 
-/// What a blocker in this stage is still doing, as "waits on CER-n <doing>" says it.
+/// What a blocker in this stage is still doing, as "waits on ITEM-n <doing>" says it.
 fn doing(stage: Stage) -> &'static str {
     match stage {
         Stage::Planned => "starting",
@@ -99,7 +99,7 @@ pub fn derive(
     }
     open = live;
     if let Some(d) = open.first() {
-        // The question as the owner sees it, not its "From X, CER-n" lead.
+        // The question as the owner sees it, not its "From X, ITEM-n" lead.
         let what = format!("waits on {}: {}", d.id, clip(&super::ask_card::headline(&d.what, &d.ask).0, 80));
         return Ok(NextStep::new(what, Owes::Owner).run(format!("loom decide wait {}", d.id)));
     }
@@ -236,12 +236,12 @@ mod tests {
     #[test]
     fn a_line_names_the_step_its_owner_and_the_command() {
         let s = NextStep { who: Some("Kaze".into()), ..NextStep::new("QA verify", Owes::Agent) }
-            .run("loom evidence add --work CER-1 --kind qa_verified -f verification.md");
+            .run("loom evidence add --work ITEM-1 --kind qa_verified -f verification.md");
         assert_eq!(
             s.line(),
-            "next: QA verify (Kaze): `loom evidence add --work CER-1 --kind qa_verified -f verification.md`"
+            "next: QA verify (Kaze): `loom evidence add --work ITEM-1 --kind qa_verified -f verification.md`"
         );
         assert_eq!(NextStep::new("waits on D-4: Approve", Owes::Owner).line(), "waits on D-4: Approve (owner)");
-        assert_eq!(NextStep::new("waits on CER-2 merging", Owes::Waits).line(), "waits on CER-2 merging");
+        assert_eq!(NextStep::new("waits on ITEM-2 merging", Owes::Waits).line(), "waits on ITEM-2 merging");
     }
 }

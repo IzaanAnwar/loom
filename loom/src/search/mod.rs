@@ -1,4 +1,4 @@
-//! CER-158 search. One index (schema v12 `search_*`) over loom's rows, the owner's prompts, the agents' final answers
+//! LOOM-158 search. One index (schema v12 `search_*`) over loom's rows, the owner's prompts, the agents' final answers
 //! and reports, and the Markdown docs. "Find the words": FTS5 with query understanding, snippets that say where they
 //! matched, and an eval harness. "Find the meaning": embeddings in `search_chunk.emb` (`embed`, kept by `loom serve`),
 //! a meaning leg fused with the words, Related and the duplicate check (`related`).

@@ -37,7 +37,7 @@ export const PREVIEWED: SearchKind[] = ['prompt', 'answer', 'report', 'doc'];
  * section in the drawer. */
 export function openRow(r: Opened, terms: string[] = []) {
   remember(r);
-  // CER-655: the owner's message or an agent's reply opens its conversation at that moment, not a preview.
+  // LOOM-655: the owner's message or an agent's reply opens its conversation at that moment, not a preview.
   const chatAt = new URLSearchParams(r.target.split('?')[1] ?? '').get('at');
   if (PREVIEWED.includes(r.kind) && !chatAt) {
     ui.preview = { id: r.id, terms };
@@ -83,10 +83,10 @@ export function openRow(r: Opened, terms: string[] = []) {
   }
 }
 
-/** The item a session moment led to, for its "→ CER-n" chip and ⌥⏎. */
+/** The item a session moment led to, for its "→ ITEM-n" chip and ⌥⏎. */
 export function ledTo(r: SearchRow): string | null {
   if (r.kind !== 'prompt' && r.kind !== 'answer' && r.kind !== 'report') return null;
-  return r.refs.find((x) => /^[A-Z]+-\d+$/.test(x) && !/^(D|M|MK|REL)-/.test(x)) ?? null;
+  return r.refs.find((x) => /^[A-Z][A-Z0-9]*-\d+$/.test(x) && !/^(D|M|MK|REL)-/.test(x)) ?? null;
 }
 
 /** The snippet cut into plain and matched runs. */

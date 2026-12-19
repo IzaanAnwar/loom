@@ -64,7 +64,7 @@ pub fn watch(token: String) -> std::io::Result<()> {
             std::thread::sleep(CHECK_EVERY);
             let now = stamp(&exe);
             if settled_change(started, last, now) {
-                eprintln!("loom serve: {} was replaced; restarting on it", exe.display());
+                crate::errln!("loom serve: {} was replaced; restarting on it", exe.display());
                 let mut cmd = Command::new(&exe);
                 cmd.args(std::env::args_os().skip(1));
                 let fd = super::token::handoff(&token).ok();
@@ -75,7 +75,7 @@ pub fn watch(token: String) -> std::io::Result<()> {
                 if let Some(fd) = fd {
                     unsafe { libc::close(fd) };
                 }
-                eprintln!("loom serve: restart failed ({err}); still running the old binary");
+                crate::errln!("loom serve: restart failed ({err}); still running the old binary");
                 started = now;
             }
             last = now;

@@ -16,9 +16,9 @@ pub enum MistakeCmd {
     /// Record a mistake. With --tool-use, the record is that call as the transcript holds it (observed); without,
     /// it is your note: human from the owner, agent_claim from an agent.
     #[command(after_help = "Examples:
-  loom mistake add --kind process_skip --tool-use toolu_01AbC --work CER-12 --fix app#44
-  loom mistake add --kind code_defect --repo app --work CER-12 -m \"null title crashed the list\" --caused-by app#40
-  loom mistake add --kind hallucination --work CER-12 -m \"claimed tests passed before running them\" --class MC-3")]
+  loom mistake add --kind process_skip --tool-use toolu_01AbC --work ITEM-12 --fix app#44
+  loom mistake add --kind code_defect --repo app --work ITEM-12 -m \"null title crashed the list\" --caused-by app#40
+  loom mistake add --kind hallucination --work ITEM-12 -m \"claimed tests passed before running them\" --class MC-3")]
     Add(AddArgs),
     /// Add a note or a checkable field (--detected-by, --fix, --impact, --kind) to MK-n.
     Note {
@@ -110,7 +110,7 @@ pub struct AddArgs {
     /// The repo it happened in (a `[gh.repos]` key or repo name).
     #[arg(long)]
     pub repo: Option<String>,
-    /// The work item it happened on (CER-n).
+    /// The work item it happened on (ITEM-n).
     #[arg(long)]
     pub work: Option<String>,
     /// When it happened (RFC 3339), for a mistake recorded later; default now.
@@ -138,7 +138,7 @@ pub struct Fields {
     /// What changed so it can't happen again: a commit, a PR (repo#N or URL) or a file.
     #[arg(long)]
     pub fix: Option<String>,
-    /// What shows the cost: a run or evidence id, a PR, REL-n, CER-n, D-n, a commit or a URL.
+    /// What shows the cost: a run or evidence id, a PR, REL-n, ITEM-n, D-n, a commit or a URL.
     #[arg(long)]
     pub impact: Option<String>,
     /// A note, stored as yours: human from the owner or a reviewer at a terminal, agent_claim from an agent.

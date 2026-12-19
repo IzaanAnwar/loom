@@ -9,14 +9,15 @@ use loom::contract::{
     SharedId, SharedItem, Space,
 };
 use loom::domain::input::WorkEdit;
+use loom::domain::item_key::Labels;
+use loom::domain::model::{Event, Source};
+use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
+use loom::domain::ops::{today, today_board, work};
+use loom::error::{Error, Result};
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
 use loom::link::desktop;
-use loom::domain::model::{Event, Source};
-use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
-use loom::domain::ops::{today, today_board, work};
-use loom::error::{Error, Result};
 use loom::store::{Db, EventQuery, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -51,7 +52,9 @@ impl Paths {
         let given = |path: Option<String>| path.filter(|path| !path.trim().is_empty()).map(PathBuf::from);
         match (given(config), given(database)) {
             (None, None) => Self::discover(),
-            (Some(_), None) => Err(Error::usage("pass --db with --config, so a scratch config never opens the live database")),
+            (Some(_), None) => {
+                Err(Error::usage("pass --db with --config, so a scratch config never opens the live database"))
+            }
             (config, Some(database)) => {
                 if config.as_ref().is_some_and(|path| !path.is_file()) {
                     return Err(Error::usage("the --config file does not exist"));
@@ -94,9 +97,16 @@ impl Paths {
     }
 
     fn config(&self) -> Result<Config> {
-        for path in [Some(&self.database), Some(&self.repo), self.config.as_ref(), self.gh.as_ref(), self.git.as_ref(), self.acli.as_ref()]
-            .into_iter()
-            .flatten()
+        for path in [
+            Some(&self.database),
+            Some(&self.repo),
+            self.config.as_ref(),
+            self.gh.as_ref(),
+            self.git.as_ref(),
+            self.acli.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
         {
             if !path.is_absolute() {
                 return Err(Error::usage("the desktop instance requires absolute paths"));
@@ -160,9 +170,21 @@ impl Runtime {
         Ok(Self { app, poller, live_link, config_file, sign_in: None })
     }
 
+    /// One call from the apps. Whatever names an item in its arguments is read as one where it is looked up; the
+    /// answer names each moved item by its label now, so the apps show ids as given (`item_key::Labels`).
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
         let operation = Operation::parse(name).ok_or_else(|| Error::usage("unknown desktop operation"))?;
         let args = decode::<Value>(raw)?;
+        let labels = self.app.db.read(|r| Labels::load(r))?;
+        let mut answer = self.run(operation, args).map_err(|mut e| {
+            e.message = labels.text(&e.message).into_owned();
+            e
+        })?;
+        labels.json(&mut answer);
+        Ok(answer)
+    }
+
+    fn run(&mut self, operation: Operation, args: Value) -> Result<Value> {
         if crate::pages::handles(operation) {
             return crate::pages::dispatch(&mut self.app, operation, args)
                 .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));
@@ -186,7 +208,8 @@ impl Runtime {
                     let detail = work::show(r, &args.id)?;
                     let shared_id = today_board::linked_id(r, &detail.work.id)?;
                     // Every change the item ever had, not only the newest events `work show` keeps.
-                    let events = r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
+                    let events =
+                        r.events(&EventQuery { work_id: Some(detail.work.id.clone()), ..Default::default() })?;
                     let history = item_history(&events);
                     let handoff = loom::domain::ops::handoff::get(r, &detail.work.id)?;
                     Ok(json!({"detail": detail, "shared_id": shared_id, "history": history, "handoff": handoff}))
@@ -272,7 +295,9 @@ impl Runtime {
                 let (ep, code) = self.sign_in.as_mut().ok_or_else(|| Error::usage("start Connect GitHub first"))?;
                 let polled = github_api::device_poll(ep, self.app.cfg.gh.client_id.trim(), &code.device_code);
                 let poll = match polled {
-                    Ok(Poll::Pending) => GithubPoll { state: "pending".into(), login: None, interval: code.interval.max(1) },
+                    Ok(Poll::Pending) => {
+                        GithubPoll { state: "pending".into(), login: None, interval: code.interval.max(1) }
+                    }
                     Ok(Poll::SlowDown(n)) => {
                         code.interval = if n > code.interval { n } else { code.interval + 5 };
                         GithubPoll { state: "pending".into(), login: None, interval: code.interval }
@@ -329,7 +354,8 @@ impl Runtime {
 
 impl Runtime {
     fn hub(&mut self) -> Result<loom::link::HttpTransport> {
-        loom::link::linked_hub(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
+        loom::link::linked_hub(&mut self.app)?
+            .ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
     }
 
     /// The hub's answer goes into this laptop's copy of the board at once, so the app shows the change before
@@ -347,11 +373,15 @@ struct SharedLinksArgs {
 
 /// Each configured repo is a space, by its key.
 fn spaces(cfg: &Config) -> Vec<Space> {
-    cfg.gh.repos.iter().map(|(key, entry)| Space {
-        key: key.clone(),
-        repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
-        name: loom::gh::GhConfig::repo_name(entry).to_owned(),
-    }).collect()
+    cfg.gh
+        .repos
+        .iter()
+        .map(|(key, entry)| Space {
+            key: key.clone(),
+            repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
+            name: loom::gh::GhConfig::repo_name(entry).to_owned(),
+        })
+        .collect()
 }
 
 pub(crate) fn require_owner(ctx: &Ctx) -> Result<()> {
@@ -443,26 +473,37 @@ fn item_history(events: &[Event]) -> Vec<HistoryEntry> {
                 before.extend(fields.clone());
             }
         } else if event.kind == ty::WORK_EDITED {
-            let fields = event.data.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+            let fields =
+                event.data.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
             for field in fields {
                 let change = &event.data["changes"][field];
                 if let Some(new) = change.get("new").or_else(|| event.data.get(field)) {
                     let prior = before.insert(field.to_owned(), new.clone()).unwrap_or_default();
                     let old = change.get("old").cloned().unwrap_or(prior);
                     history.push(HistoryEntry {
-                        field: field.to_owned(), old, new: new.clone(), actor: event.actor_id.clone(), at: event.ts,
+                        field: field.to_owned(),
+                        old,
+                        new: new.clone(),
+                        actor: event.actor_id.clone(),
+                        at: event.ts,
                     });
                 }
             }
         } else if event.kind == ty::WORK_PLANNED && event.data["from"] != event.data["to"] {
             history.push(HistoryEntry {
-                field: "plan".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
-                actor: event.actor_id.clone(), at: event.ts,
+                field: "plan".into(),
+                old: event.data["from"].clone(),
+                new: event.data["to"].clone(),
+                actor: event.actor_id.clone(),
+                at: event.ts,
             });
         } else if event.kind == ty::WORK_STAGE_CHANGED {
             history.push(HistoryEntry {
-                field: "stage".into(), old: event.data["from"].clone(), new: event.data["to"].clone(),
-                actor: event.actor_id.clone(), at: event.ts,
+                field: "stage".into(),
+                old: event.data["from"].clone(),
+                new: event.data["to"].clone(),
+                actor: event.actor_id.clone(),
+                at: event.ts,
             });
         }
     }
@@ -502,7 +543,8 @@ impl ChangePoller {
             return Ok(ChangesPage { next_seq: args.after_seq, events: vec![], changed: false, has_more: false });
         }
         let page = self.db.read(|r| {
-            let query = EventQuery { after_seq: Some(args.after_seq), limit: Some(args.limit + 1), ..Default::default() };
+            let query =
+                EventQuery { after_seq: Some(args.after_seq), limit: Some(args.limit + 1), ..Default::default() };
             let mut events = r.events(&query)?;
             let has_more = events.len() > args.limit;
             events.truncate(args.limit);
@@ -551,7 +593,9 @@ mod tests {
     /// Each configured repo is a space, named by its key, its bare name and its owner/name slug.
     #[test]
     fn each_configured_repo_is_a_space() {
-        let cfg = Config::layered("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"app\"\ntools = \"other/tools\"\n", "test").unwrap();
+        let cfg =
+            Config::layered("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"app\"\ntools = \"other/tools\"\n", "test")
+                .unwrap();
         let shown: Vec<(String, String, String)> = spaces(&cfg).into_iter().map(|s| (s.key, s.repo, s.name)).collect();
         let row = |k: &str, r: &str, n: &str| (k.to_string(), r.to_string(), n.to_string());
         assert_eq!(shown, [row("app", "acme/app", "app"), row("tools", "other/tools", "tools")]);
@@ -563,7 +607,13 @@ mod tests {
     fn a_pinned_launch_keeps_the_keychain_closed() {
         let dir = scratch("pinned-keychain");
         let database = dir.join("loom.db");
-        let mut app = App::open_embedded(Config::layered("", "test").unwrap(), &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let mut app = App::open_embedded(
+            Config::layered("", "test").unwrap(),
+            &database,
+            Caller::default(),
+            Box::new(SystemClock),
+        )
+        .unwrap();
         app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
         drop(app);
         let paths = Paths::launch(None, Some(database.display().to_string())).unwrap();
@@ -584,7 +634,13 @@ mod tests {
     fn a_refused_secret_appearing_or_clearing_is_a_change() {
         let dir = scratch("refusal-poll");
         let database = dir.join("loom.db");
-        let app = App::open_embedded(Config::layered("", "test").unwrap(), &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let app = App::open_embedded(
+            Config::layered("", "test").unwrap(),
+            &database,
+            Caller::default(),
+            Box::new(SystemClock),
+        )
+        .unwrap();
         let mut poller = ChangePoller::new(&app, &database).unwrap();
         let args = |after_seq| ChangesArgs { after_seq, limit: 10 };
         let start = poller.poll(args(-1), None).unwrap().next_seq;
@@ -593,6 +649,90 @@ mod tests {
         assert!(poller.poll(args(start), refused()).unwrap().changed, "the refusal appeared");
         assert!(!poller.poll(args(start), refused()).unwrap().changed, "shown once");
         assert!(poller.poll(args(start), None).unwrap().changed, "the refusal cleared");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// After `loom work rekey` the apps see each moved item by its label: in lists, in its detail (its first id only
+    /// as "also known as") and in what changed; any label names it, and only item fields read labels.
+    #[test]
+    fn the_apps_see_labels_and_send_them_back() {
+        use loom::domain::input::WorkCreate;
+        use loom::domain::model::WorkType;
+        use loom::domain::ops::rekey::{Rekey, rekey};
+        let dir = scratch("labels");
+        let database = dir.join("loom.db");
+        let config = dir.join("loom.toml");
+        let toml = "[work]\nprefix = \"ITEM\"\n\n[work.projects.ops]\nkey = \"OPS\"\nrepos = [\"infra\"]\n";
+        std::fs::write(&config, toml).unwrap();
+        let cfg = Config::layered(toml, "test").unwrap();
+        let mut app = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let ids: Vec<String> = ["Alpha", "Beta"]
+            .into_iter()
+            .map(|title| {
+                let input = WorkCreate {
+                    title: title.into(),
+                    kind: Some(WorkType::Feature),
+                    repo: Some("app".into()),
+                    ..Default::default()
+                };
+                app.write(Source::Cli, |tx, ctx| work::create(tx, ctx, &input)).unwrap().work.id
+            })
+            .collect();
+        assert_eq!(ids, ["ITEM-1", "ITEM-2"]);
+        let post = loom::domain::ops::msg::Post {
+            kind: loom::domain::ops::msg::Kind::Fyi,
+            to: Some("all".into()),
+            text: "where the first one stands".into(),
+            work: Some(ids[0].clone()),
+            ..Default::default()
+        };
+        app.write(Source::Cli, |tx, ctx| loom::domain::ops::msg::post(tx, ctx, &post)).unwrap();
+        let moved = vec![ids[0].clone()];
+        app.write(Source::Cli, |tx, ctx| rekey(tx, ctx, Rekey::Items(&moved), "OPS", false)).unwrap();
+        drop(app);
+
+        let paths = Paths::launch(Some(config.display().to_string()), Some(database.display().to_string())).unwrap();
+        let mut runtime = Runtime::open(paths).unwrap();
+        let mut call = |name: &str, args: Value| runtime.dispatch(name, &args.to_string()).unwrap();
+        fn drop_aka(v: &mut Value) {
+            match v {
+                Value::Object(m) => {
+                    m.remove("also_known_as");
+                    m.values_mut().for_each(drop_aka);
+                }
+                Value::Array(a) => a.iter_mut().for_each(drop_aka),
+                _ => {}
+            }
+        }
+        let first_ids = |v: &Value| {
+            let mut v = v.clone();
+            drop_aka(&mut v);
+            v.to_string().contains("ITEM-1")
+        };
+        for (name, args) in [
+            ("agent.list", json!({})),
+            ("today.get", json!({})),
+            ("board.get", json!({})),
+            ("changes.poll", json!({"after_seq": -1, "limit": 100})),
+        ] {
+            let answer = call(name, args);
+            assert!(!first_ids(&answer), "{name}: {answer}");
+        }
+        for name in ["OPS-1", "ops-1", "ITEM-1"] {
+            let detail = call("agent.get", json!({"id": name}));
+            assert_eq!(detail["detail"]["work"]["id"], "OPS-1", "{name}");
+            assert_eq!(detail["detail"]["also_known_as"], json!(["ITEM-1"]), "{name}");
+            assert!(!first_ids(&detail), "{name}: {detail}");
+        }
+        let posts = |v: &Value| v["posts"].as_array().map_or(0, Vec::len);
+        let by_label = call("room.stream", json!({"channel": "OPS-1"}));
+        assert_eq!(posts(&by_label), 1, "the item's stream by its label: {by_label}");
+        assert!(!first_ids(&by_label), "{by_label}");
+        let channels = call("room.channels", json!({}));
+        assert!(!first_ids(&channels), "{channels}");
+        let edited = call("agent.edit", json!({"id": "OPS-1", "title": "OPS-1"}));
+        assert_eq!((&edited["id"], &edited["title"]), (&json!("OPS-1"), &json!("OPS-1")), "a title is text");
+        drop(runtime);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -611,7 +751,8 @@ mod tests {
         assert_eq!(paths.picker_file(), None, "the repo picker never writes the user's config either");
         assert_eq!((paths.config, paths.database), (None, database.clone()));
 
-        let refused = |config: Option<String>, database: Option<String>| Paths::launch(config, database).unwrap_err().message;
+        let refused =
+            |config: Option<String>, database: Option<String>| Paths::launch(config, database).unwrap_err().message;
         assert!(refused(text(&config), None).contains("--db"));
         assert!(refused(text(&dir.join("missing.toml")), text(&database)).contains("--config"));
         assert!(refused(None, Some("relative/loom.db".into())).contains("absolute"));

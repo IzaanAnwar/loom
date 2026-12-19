@@ -72,7 +72,7 @@ fn set_pr(env: &mut Env, head: &str, ci: CiState, checks: Vec<Value>, synced_at:
         repo: "acme/acme-app".into(),
         number: 77,
         author_id: None,
-        branch: Some("cer-1-invoices".into()),
+        branch: Some("item-1-invoices".into()),
         base: Some("main".into()),
         work_id: None,
         title: Some("Invoices".into()),

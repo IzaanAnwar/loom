@@ -11,35 +11,37 @@ use super::engine::{Row, detail, item_row, names, row_key};
 use super::model::DocRow;
 use super::query::Parsed;
 use crate::config::Config;
+use crate::domain::item_key::ItemKeys;
 use crate::error::Result;
-use crate::store::search::{Scope, SearchDb};
+use crate::store::search::{Exists, Scope, SearchDb};
 
 /// Related shows at most this many rows.
 pub const RELATED_MAX: usize = 5;
 /// How far a chunk must stand above the row's own baseline (standard deviations of the cosines between the row's
-/// mean vector and every chunk) to be related: the meaning leg's floor, calibrated on nonsense queries (CER-158 report).
+/// mean vector and every chunk) to be related: the meaning leg's floor, calibrated on nonsense queries (LOOM-158 report).
 pub const RELATED_FLOOR: f32 = super::engine::SEMANTIC_FLOOR;
 /// The cosine between a new item's text and an existing item for "Possible duplicate". Calibrated on the live DB copy
-/// (CER-158 report): the known pair CER-151/CER-150 is 0.915, the nearest item to any of 10 random items at most 0.844.
+/// (LOOM-158 report): the known pair ITEM-151/ITEM-150 is 0.915, the nearest item to any of 10 random items at most 0.844.
 pub const DUPLICATE_AT: f32 = 0.88;
 const POOL: usize = 300;
 
-/// The row an id names: `CER-n` is its item, `D-n`, `MK-n`, `M-n` their docs, anything else a doc key.
-pub fn row_of(id: &str, cfg: &Config) -> String {
-    let prefix = format!("{}-", cfg.work.prefix);
-    if id.contains(':') {
+/// The row an id names: an item id is its item (an id `loom work rekey` moved, the item it moved to), `D-n`,
+/// `MK-n`, `M-n` their docs, anything else a doc key.
+pub fn row_of(db: &SearchDb, id: &str, cfg: &Config) -> Result<String> {
+    Ok(if id.contains(':') {
         id.to_string()
-    } else if id.starts_with(&prefix) {
-        format!("work:{id}")
     } else if id.starts_with("D-") {
         format!("decision:{id}")
     } else if id.starts_with("MK-") {
         format!("mistake:{id}")
     } else if id.starts_with("M-") {
         format!("msg:{id}")
+    } else if ItemKeys::with(cfg, &db.item_keys()?).parse(id).is_some() {
+        let now = db.exists(Exists::Work, id)?.map_or_else(|| id.to_string(), |(now, _)| now);
+        format!("work:{now}")
     } else {
         id.to_string()
-    }
+    })
 }
 
 /// The mean of a row's own doc's chunk vectors (an item's title and body, not its comments and evidence, which would

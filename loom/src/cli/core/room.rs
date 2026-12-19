@@ -52,15 +52,15 @@ pub enum RoomCmd {
     },
     /// Ask a member something that needs a reply; --wait blocks until it arrives.
     #[command(after_help = "Examples:
-  loom room ask --to Kaze \"Is CER-12 still yours? I would take its PR review.\"
-  loom room ask --to Kaze --work CER-12 --wait 10m \"Which branch has the fix?\"
+  loom room ask --to Kaze \"Is ITEM-12 still yours? I would take its PR review.\"
+  loom room ask --to Kaze --work ITEM-12 --wait 10m \"Which branch has the fix?\"
   loom room ask \"Done with the tests; shall I push?\"   (a subagent: reaches its parent)
   loom room reply --to M-41 \"yes, push\"   (the answer side)")]
     Ask {
         /// As for `say`; a subagent without it asks its parent session.
         #[arg(long, conflicts_with = "about")]
         to: Option<String>,
-        /// Ask whoever knows about this item or decision (CER-n, D-n): the live session that holds it, else the last
+        /// Ask whoever knows about this item or decision (ITEM-n, D-n): the live session that holds it, else the last
         /// session that wrote its handoff, else the owner.
         #[arg(long)]
         about: Option<String>,

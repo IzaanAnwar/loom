@@ -4,17 +4,17 @@
 
 pub mod area;
 pub mod artefact;
+pub mod ask_card;
 pub mod bind;
 pub mod brief;
 pub mod briefing;
 pub mod call;
 pub mod capacity;
+pub mod card_truth;
 pub mod cards;
 pub mod channel;
 pub mod claim;
 pub mod claim_check;
-pub mod ask_card;
-pub mod card_truth;
 pub mod cockpit;
 pub mod comment;
 pub mod coord;
@@ -25,8 +25,8 @@ pub mod desk;
 pub mod digest;
 pub mod directory;
 pub mod doc;
-pub mod evidence;
 pub mod epic_rows;
+pub mod evidence;
 pub mod feed;
 pub mod finding;
 pub mod flake;
@@ -63,17 +63,18 @@ pub mod plan_facts;
 pub mod process;
 pub mod progress;
 pub mod prompt_answer;
-pub mod proven;
 pub mod proof;
 pub mod proposal;
+pub mod proven;
 pub mod question;
 pub mod queue;
 pub mod reach;
 pub mod reask;
-pub mod request;
 pub mod rebuild;
+pub mod rekey;
 pub mod repo_rules;
 pub mod report;
+pub mod request;
 pub mod reserve;
 pub mod review;
 pub mod reviewer;
@@ -228,6 +229,11 @@ pub fn emit(tx: &mut dyn Tx, ctx: &Ctx, mut ev: NewEvent) -> Result<Option<Event
     }
     if ev.work_id.is_none() {
         ev.work_id = bind::git_work(tx, ctx.cfg, &ev)?;
+    } else if let Some(w) = ev.work_id.as_deref()
+        && let Some(created) = tx.resolve_work_id(w)?
+    {
+        // The log names an item by the id it was created with, whichever label the caller had.
+        ev.work_id = Some(created);
     }
     let Some(event) = tx.insert_event(&ev, &new_id(ctx.now), ctx.now)? else { return Ok(None) };
     // Projections read the whole log, whoever wrote the event.

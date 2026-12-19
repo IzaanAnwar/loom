@@ -12,6 +12,7 @@ use serde_json::json;
 use super::{GhConfig, link};
 use crate::clock::Ts;
 use crate::domain::event::ty;
+use crate::domain::item_key::{self, ItemKeys};
 use crate::domain::model::{Pr, PrState, Release, Rollback};
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
@@ -408,30 +409,28 @@ fn range_prs(r: &dyn Reader, web: &str, repo: &str, range: &Range) -> Result<Vec
     Ok(urls.into_iter().collect())
 }
 
-/// Work items the range links to that exist, in id order.
-pub fn shipped_work(r: &dyn Reader, prefix: &str, prs: &[String], range: &Range) -> Result<Vec<String>> {
+/// Work items the range links to that exist, as their ids now, by key and number.
+pub fn shipped_work(r: &dyn Reader, keys: &ItemKeys, prs: &[String], range: &Range) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     let mut rejected = BTreeSet::new();
     for url in prs {
         let Some(pr) = r.pr(url)? else { continue };
         let linked: Vec<_> = pr.work_id.into_iter().chain(pr.also_work).collect();
         let named = pr.detail.named.into_iter()
-            .chain(link::work_from_title(pr.title.as_deref().unwrap_or_default(), prefix))
-            .chain(pr.branch.as_deref().and_then(|branch| link::work_from_branch(branch, prefix)));
+            .chain(link::work_from_title(pr.title.as_deref().unwrap_or_default(), keys))
+            .chain(pr.branch.as_deref().and_then(|branch| keys.from_branch(branch)));
         // A release must respect the PR sync's link decision, even when the merge copied the same foreign id.
-        rejected.extend(named.filter(|id| !linked.contains(id)));
+        rejected.extend(item_key::resolve_all(r, named)?.into_iter().filter(|id| !linked.contains(id)));
         ids.extend(linked);
     }
-    let inferred = range.branches.iter().filter_map(|branch| link::work_from_branch(branch, prefix))
-        .chain(link::work_from_text(&range.text, prefix, link::SHIPPED_KEYWORDS));
-    ids.extend(inferred.filter(|id| !rejected.contains(id)));
-    let mut out = Vec::new();
-    for id in ids {
-        if !out.contains(&id) && r.work(&id)?.is_some() {
-            out.push(id);
-        }
-    }
-    out.sort_by_key(|id: &String| id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()));
+    let inferred = range.branches.iter().filter_map(|branch| keys.from_branch(branch))
+        .chain(link::work_from_text(&range.text, keys, link::SHIPPED_KEYWORDS));
+    ids.extend(item_key::resolve_all(r, inferred)?.into_iter().filter(|id| !rejected.contains(id)));
+    let mut out = item_key::resolve_all(r, ids)?;
+    out.sort_by_key(|id: &String| {
+        let (key, n) = id.rsplit_once('-').unwrap_or((id.as_str(), ""));
+        (key.to_string(), n.parse::<u64>().ok())
+    });
     Ok(out)
 }
 
@@ -539,7 +538,7 @@ fn record_one(tx: &mut dyn Tx, ctx: &Ctx, mut shipped: Vec<Shipped>, ranges: &[R
         // branch or a "fixes" line can't be checked against the paths, so it would bring back what was left out.
         let checked = Range::default();
         let range = if line_globs(ctx.cfg, &s.key, &s.tag).is_empty() { range } else { &checked };
-        s.work_ids = shipped_work(tx, &ctx.cfg.work.prefix, &urls, range)?;
+        s.work_ids = shipped_work(tx, &ItemKeys::load(ctx.cfg, &*tx)?, &urls, range)?;
         prs.extend(urls);
     }
     prs.sort();
@@ -1077,14 +1076,14 @@ mod tests {
 
     #[test]
     fn log_records_name_prs_branches_and_lines() {
-        let log = "a1\x1fMerge pull request #19 from acme/cer-110-loom-contract\x1fContract\x1e\n\
-                   b2\x1ffeat: thing (#21)\x1fCloses CER-7\x1e\nc3\x1fchore: tidy\x1f\x1e";
+        let log = "a1\x1fMerge pull request #19 from acme/item-110-loom-contract\x1fContract\x1e\n\
+                   b2\x1ffeat: thing (#21)\x1fCloses ITEM-7\x1e\nc3\x1fchore: tidy\x1f\x1e";
         let r = parse_log(log);
         assert_eq!(r.commits, 3);
         assert_eq!(r.shas, vec!["a1", "b2", "c3"]);
         assert_eq!(r.prs, vec![19, 21]);
-        assert_eq!(r.branches, vec!["cer-110-loom-contract"]);
-        assert!(r.text.contains("Closes CER-7"));
+        assert_eq!(r.branches, vec!["item-110-loom-contract"]);
+        assert!(r.text.contains("Closes ITEM-7"));
     }
 
     /// A later checked release of the same service and tag family covers an earlier one; another family,

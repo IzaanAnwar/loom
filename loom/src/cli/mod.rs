@@ -16,6 +16,7 @@ pub mod transcript;
 
 use clap::{Parser, Subcommand};
 
+use crate::domain::item_key::Labels;
 use crate::error::Result;
 use crate::server;
 use app::{App, Out};
@@ -23,19 +24,19 @@ use app::{App, Out};
 /// What an agent most often types instead, and the command it meant: (parent, word, did you mean).
 const SYNONYMS: &[(&str, &str, &str)] = &[
     ("", "ls", "did you mean `loom work list`?"),
-    ("", "show", "did you mean `loom work show CER-n`?"),
+    ("", "show", "did you mean `loom work show ITEM-n`?"),
     ("", "new", "did you mean `loom work new \"<title>\" --repo R --type T`?"),
     ("", "create", "did you mean `loom work new \"<title>\" --repo R --type T`?"),
     ("", "releases", "did you mean `loom release list`?"),
     ("work", "create", "did you mean `loom work new`?"),
     ("work", "add", "did you mean `loom work new`?"),
-    ("work", "view", "did you mean `loom work show CER-n`?"),
-    ("work", "get", "did you mean `loom work show CER-n`?"),
-    ("work", "update", "did you mean `loom work edit CER-n`?"),
-    ("work", "set", "did you mean `loom work edit CER-n`?"),
-    ("work", "close", "did you mean `loom work cancel CER-n --reason \"why\"`?"),
+    ("work", "view", "did you mean `loom work show ITEM-n`?"),
+    ("work", "get", "did you mean `loom work show ITEM-n`?"),
+    ("work", "update", "did you mean `loom work edit ITEM-n`?"),
+    ("work", "set", "did you mean `loom work edit ITEM-n`?"),
+    ("work", "close", "did you mean `loom work cancel ITEM-n --reason \"why\"`?"),
     ("work", "ls", "did you mean `loom work list`?"),
-    ("work", "after", "did you mean `loom work order CER-a --after CER-b`?"),
+    ("work", "after", "did you mean `loom work order ITEM-a --after ITEM-b`?"),
     ("release", "ls", "did you mean `loom release list`?"),
     ("pr", "ls", "did you mean `loom pr list`?"),
     ("decide", "get", "did you mean `loom decide show D-n`?"),
@@ -112,14 +113,18 @@ pub fn flag_hint(args: &[String], e: &clap::Error) -> Option<String> {
     if path.len() == 1 {
         return None;
     }
-    let longs: Vec<String> =
-        at.get_arguments().filter_map(|a| a.get_long().map(str::to_string)).filter(|l| l != "help" && l != "json").collect();
+    let longs: Vec<String> = at
+        .get_arguments()
+        .filter_map(|a| a.get_long().map(str::to_string))
+        .filter(|l| l != "help" && l != "json")
+        .collect();
     let bad = match e.get(ContextKind::InvalidArg) {
         Some(ContextValue::String(s)) => s.split('=').next().unwrap_or_default().trim_start_matches('-').to_string(),
         _ => String::new(),
     };
     let like: Vec<String> = if e.kind() == K::UnknownArgument && !bad.is_empty() {
-        let synonyms: &[(&str, &str)] = &[("body", "message"), ("text", "message"), ("msg", "message"), ("m", "message"), ("f", "file")];
+        let synonyms: &[(&str, &str)] =
+            &[("body", "message"), ("text", "message"), ("msg", "message"), ("m", "message"), ("f", "file")];
         longs
             .iter()
             .filter(|l| {
@@ -157,19 +162,19 @@ pub fn usage_hint(args: &[String], kind: clap::error::ErrorKind) -> Option<&'sta
         }
     }
     if has("work", "cancel") {
-        Some("loom work cancel CER-n --reason \"why it is cancelled\"")
+        Some("loom work cancel ITEM-n --reason \"why it is cancelled\"")
     } else if has("work", "plan") {
-        Some("loom work plan CER-n --horizon now|next|later [--rank 1]")
+        Some("loom work plan ITEM-n --horizon now|next|later [--rank 1]")
     } else if has("work", "block") {
-        Some("loom work block CER-n --reason \"what it waits on\"")
+        Some("loom work block ITEM-n --reason \"what it waits on\"")
     } else if has("work", "unlink") {
-        Some("loom work unlink CER-n <owner/repo#n|key#n|PR URL> --reason \"why the PR doesn't deliver it\"")
+        Some("loom work unlink ITEM-n <owner/repo#n|key#n|PR URL> --reason \"why the PR doesn't deliver it\"")
     } else if has("work", "link") {
-        Some("loom work link CER-n https://github.com/<owner>/<repo>/pull/<n>")
+        Some("loom work link ITEM-n https://github.com/<owner>/<repo>/pull/<n>")
     } else if has("room", "say") || has("room", "ask") {
         Some("loom room say --to <name>|all|repo:NAME \"...\" (a subagent may leave out --to: it reaches its parent)")
     } else if has("claim", "topic") {
-        Some("loom claim topic \"CER-88 audit\" [--work CER-88]")
+        Some("loom claim topic \"ITEM-88 audit\" [--work ITEM-88]")
     } else if has("reserve", "migration") {
         Some("loom reserve migration <repo key or name> [--branch B]")
     } else if has("room", "reply") {
@@ -236,7 +241,7 @@ pub enum Command {
     /// Full access for agents: the owner grants, revokes, anyone reads it.
     #[command(subcommand)]
     Grant(core::grant::GrantCmd),
-    /// Claim a topic you are on ("CER-88 audit"), list topics, drop a hold: `loom claim topic "<text>"`.
+    /// Claim a topic you are on ("ITEM-88 audit"), list topics, drop a hold: `loom claim topic "<text>"`.
     #[command(subcommand)]
     Claim(core::coord::ClaimCmd),
     /// Shared numbers handed out once: the next migration number of a repo, a free port.
@@ -244,7 +249,7 @@ pub enum Command {
     Reserve(core::coord::ReserveCmd),
     /// Free memory, swap, disk and load against the heavy-run limits, and the long-lived processes.
     Health(core::coord::HealthArgs),
-    /// The management report of an approved plan: `loom report plan CER-n [--out F.md] [--pdf F.pdf]`.
+    /// The management report of an approved plan: `loom report plan ITEM-n [--out F.md] [--pdf F.pdf]`.
     Report {
         #[arg(value_parser = ["plan"])]
         what: String,
@@ -282,7 +287,7 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Plans: `loom plan show CER-n` (an approved plan, live), `loom plan eval` (the planner's score).
+    /// Plans: `loom plan show ITEM-n` (an approved plan, live), `loom plan eval` (the planner's score).
     #[command(subcommand)]
     Plan(core::planning::PlanCmd),
     /// The secrets vault: the owner puts and grants, a granted session runs one command with a secret.
@@ -413,6 +418,16 @@ pub enum DocCmd {
     Open(server::DocOpenArgs),
 }
 
+/// The labels this process shows moved items with: installed for every line it prints (`item_key::shown`) and
+/// returned for its answer (`Out::labeled`). Arguments are never rewritten: whatever names an item is read as one
+/// where it is looked up (`store::label::resolve`).
+pub fn item_labels(app: &mut App) -> Result<Labels> {
+    use crate::store::Store;
+    let labels = app.db.read(|r| Labels::load(r))?;
+    crate::domain::item_key::install(labels.clone());
+    Ok(labels)
+}
+
 pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
     use Command as C;
     match cmd {
@@ -505,7 +520,9 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Where { id } => core::work::where_cmd(app, &id),
         C::Digest => core::work::digest_cmd(app),
         C::Doctor => core::status::doctor(app),
-        C::Hub(crate::hub::HubCmd::Cards { column, person }) => crate::link::cards(app, column.as_deref(), person.as_deref()),
+        C::Hub(crate::hub::HubCmd::Cards { column, person }) => {
+            crate::link::cards(app, column.as_deref(), person.as_deref())
+        }
         C::Bench(_) | C::Hub(_) | C::Replay(_) => {
             Err(crate::error::Error::internal("this command runs before the database opens"))
         }
@@ -559,15 +576,22 @@ mod tests {
             let e = Cli::try_parse_from(&full).unwrap_err();
             flag_hint(&args, &e)
         };
-        let comment = hint(&["comment", "CER-1", "--text", "hi"]).unwrap();
+        let comment = hint(&["comment", "ITEM-1", "--text", "hi"]).unwrap();
         assert!(comment.starts_with("did you mean --message?"), "{comment}");
         assert!(comment.contains("`loom comment` takes:") && comment.contains("--file"), "{comment}");
-        let unlink = hint(&["work", "unlink", "CER-1", "acme/app#4"]).unwrap();
+        let unlink = hint(&["work", "unlink", "ITEM-1", "acme/app#4"]).unwrap();
         assert!(unlink.contains("--reason"), "a missing flag lists what the command takes: {unlink}");
-        let evidence = hint(&["evidence", "add", "--work", "CER-1", "--kind", "qa_verified", "--pass", "--fil", "x"]).unwrap();
+        let evidence =
+            hint(&["evidence", "add", "--work", "ITEM-1", "--kind", "qa_verified", "--pass", "--fil", "x"]).unwrap();
         assert!(evidence.starts_with("did you mean --file?"), "{evidence}");
-        assert!(Cli::try_parse_from(["loom", "comment", "CER-1", "--body", "hi"]).is_ok(), "--body is the message, as gh spells it");
-        assert!(Cli::try_parse_from(["loom", "evidence", "add", "--work", "CER-1", "--kind", "qa_verified", "-f", "x"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["loom", "comment", "ITEM-1", "--body", "hi"]).is_ok(),
+            "--body is the message, as gh spells it"
+        );
+        assert!(
+            Cli::try_parse_from(["loom", "evidence", "add", "--work", "ITEM-1", "--kind", "qa_verified", "-f", "x"])
+                .is_ok()
+        );
     }
 
     #[test]
@@ -576,7 +600,7 @@ mod tests {
             let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
             usage_hint(&args, clap::error::ErrorKind::InvalidSubcommand)
         };
-        assert_eq!(hint(&["work", "view", "CER-1"]), Some("did you mean `loom work show CER-n`?"));
+        assert_eq!(hint(&["work", "view", "ITEM-1"]), Some("did you mean `loom work show ITEM-n`?"));
         assert_eq!(hint(&["--json", "release", "ls"]), Some("did you mean `loom release list`?"));
         assert_eq!(hint(&["ls"]), Some("did you mean `loom work list`?"));
         assert_eq!(hint(&["work", "frobnicate"]), None);
@@ -594,7 +618,7 @@ mod tests {
         for a in [["room", "log"], ["room", "tail"]] {
             assert!(matches!(parse(&a), Ok(Command::Room(RoomCmd::Read { .. }))), "{a:?}");
         }
-        assert!(matches!(parse(&["room", "history", "CER-1"]), Ok(Command::Room(RoomCmd::Thread { .. }))));
+        assert!(matches!(parse(&["room", "history", "ITEM-1"]), Ok(Command::Room(RoomCmd::Thread { .. }))));
         assert!(matches!(parse(&["room", "list"]), Ok(Command::Room(RoomCmd::Who { .. }))));
         assert!(matches!(parse(&["work", "search", "login"]), Ok(Command::Work(WorkCmd::Find { .. }))));
         assert!(matches!(parse(&["decision", "list"]), Ok(Command::Decide(_))));

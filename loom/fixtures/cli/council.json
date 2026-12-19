@@ -11,7 +11,7 @@
         "kind": "review_on_head",
         "mark": "pass",
         "why": "reviewed at ccccccc by agent:main",
-        "link": "/work/CER-2#evidence-01M6GDQHE06N0MSXHK5P1W400J"
+        "link": "/work/ITEM-2#evidence-01M6GDQHE06N0MSXHK5P1W400J"
       },
       {
         "id": "ci",
@@ -27,7 +27,7 @@
         "kind": "evidence_flag",
         "mark": "pass",
         "why": "ui_rubric: screenshot evidence by agent:main",
-        "link": "/work/CER-2#evidence-01M6GDQHE0Z759ASQY6D7FYAYD"
+        "link": "/work/ITEM-2#evidence-01M6GDQHE0Z759ASQY6D7FYAYD"
       },
       {
         "id": "money-ui",

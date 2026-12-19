@@ -131,7 +131,8 @@ fn ref_kind(v: &str) -> Option<RefKind> {
         return Some(RefKind::Commit);
     }
     if let Some((prefix, n)) = v.split_once('-')
-        && ["CER", "REL", "D", "MK", "M"].contains(&prefix)
+        && crate::domain::item_key::key_shaped(prefix)
+        && !prefix.bytes().any(|b| b.is_ascii_lowercase())
         && !n.is_empty()
         && n.chars().all(|c| c.is_ascii_digit())
     {
@@ -177,7 +178,7 @@ pub fn impact_ref(v: &str) -> Result<String> {
         "--impact",
         v,
         &[RefKind::Url, RefKind::Pr, RefKind::Commit, RefKind::LoomId, RefKind::Ulid],
-        "a run or evidence id, a PR (repo#N or its URL), REL-n, CER-n, D-n, M-n, a commit or a URL",
+        "a run or evidence id, a PR (repo#N or its URL), REL-n, ITEM-n, D-n, M-n, a commit or a URL",
     )
 }
 
@@ -839,7 +840,7 @@ pub fn add(
             if note.is_none() || (!ctx.is_human() && a.impact.is_none()) {
                 return Err(Error::usage(
                     "without --tool-use the record is a note: pass -m \"<what was wrong>\" and --impact <link that shows \
-                     it> (the M-n or D-n where it was said, a PR as repo#N, CER-n, a commit or a URL), e.g. `loom \
+                     it> (the M-n or D-n where it was said, a PR as repo#N, ITEM-n, a commit or a URL), e.g. `loom \
                      mistake add --kind hallucination -m \"reported a deploy that never ran\" --impact M-123 \
                      --detected-by owner`. It is stored as yours (human, or agent_claim from an agent)",
                 ));
@@ -1202,7 +1203,7 @@ mod tests {
         assert!(fix_ref("REL-3").is_err(), "a release is impact, not a fix");
         assert!(impact_ref("REL-3").is_ok());
         assert!(impact_ref("01JC0000000000000000000000").is_ok());
-        assert!(impact_ref("CER-138").is_ok());
+        assert!(impact_ref("ITEM-138").is_ok());
         assert!(impact_ref("lost an hour").is_err());
     }
 

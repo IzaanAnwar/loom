@@ -23,7 +23,7 @@
   import ThreadPane from './ThreadPane.svelte';
   import { channelPath, continues, deskPath, isOwner, sameDay, seqOf, sender, shownBefore, viewOf, waited, type Draft, type Place } from './room';
 
-  /** The room opens on the owner's view (CER-316): Overview (what needs you, your desk, items in play and what
+  /** The room opens on the owner's view (LOOM-316): Overview (what needs you, your desk, items in play and what
    *  changed since you looked), Needs you, a private desk thread per session, item channels with a status card,
    *  and the agents' own channels folded under Agents, quiet about loom's notices unless asked. Each section loads
    *  on its own; new messages and facts arrive from the event stream. */
@@ -381,7 +381,7 @@
     e.stopPropagation();
     fn();
   }
-  /** CER-580: the stream narrowed to what is for the owner: requests and hand-overs, or messages that name them. */
+  /** LOOM-580: the stream narrowed to what is for the owner: requests and hand-overs, or messages that name them. */
   let filter = $state<'all' | 'requests' | 'me'>('all');
   /** The server says which posts name the owner (the same rule as the channel's mention count). */
   const forMe = (p: { to: string; for_owner?: boolean }) => p.to === 'owner' || p.for_owner === true;

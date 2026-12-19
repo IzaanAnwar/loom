@@ -21,7 +21,7 @@
      "conflict": false}
   ],
   "queued": [
-    {"run_id": "01JBXK3Q7Z0000000000000020", "work_id": "CER-140", "kind": "builder",
+    {"run_id": "01JBXK3Q7Z0000000000000020", "work_id": "ITEM-140", "kind": "builder",
      "since": "2026-11-03T11:50:00.000Z"}
   ],
   "line": "builders 3/3 · heavy 1/1 · qa 0/1 · owner reviews 4/6 · team reviews 2/8 · ci 2 · 7d 72%/85%"

@@ -72,7 +72,7 @@
             "status": "enforced",
             "title": "a missing import that only the prod build catches",
             "updated_at": "2026-11-07T09:00:00.000Z",
-            "work_id": "CER-2"
+            "work_id": "ITEM-2"
         },
         {
             "caught": 0,
@@ -155,7 +155,7 @@
             "repo": "acme-app",
             "status": "fixed",
             "test": "Playwright E2E",
-            "work_id": "CER-175"
+            "work_id": "ITEM-175"
         }
     ],
     "guards": [

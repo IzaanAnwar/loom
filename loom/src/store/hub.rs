@@ -272,6 +272,9 @@ fn add_columns(c: &Connection) -> Result<()> {
             c.execute_batch(&format!("ALTER TABLE outcome ADD COLUMN {col} TEXT"))?;
         }
     }
+    if !columns("desktop_part")?.iter().any(|h| h == "label") {
+        c.execute_batch("ALTER TABLE desktop_part ADD COLUMN label TEXT")?;
+    }
     let have = columns("card")?;
     for (col, ty) in CARD {
         if !have.iter().any(|h| h == col) {

@@ -1,7 +1,7 @@
 [
   {
     "id": "01JBXK3Q7Z0000000000000011",
-    "work_id": "CER-133",
+    "work_id": "ITEM-133",
     "parent_run_id": "01JBXK3Q7Z0000000000000001",
     "resumes_run_id": null,
     "session_id": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
@@ -10,8 +10,8 @@
     "kind": "builder",
     "model": "claude-opus-5-5",
     "cc_version": "2.4.1",
-    "cwd": "/Users/owner/Work/acme/.worktrees/cer-133-dns-retry",
-    "branch": "cer-133-dns-retry",
+    "cwd": "/Users/owner/Work/acme/.worktrees/item-133-dns-retry",
+    "branch": "item-133-dns-retry",
     "transcript_path": "/Users/owner/.claude/projects/x/5f0c8a2e/subagents/e5f6a7b8.jsonl",
     "started_at": "2026-11-03T08:00:00.000Z",
     "last_seen_at": "2026-11-03T08:20:00.000Z",

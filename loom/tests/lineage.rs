@@ -26,7 +26,7 @@ fn merged_pr(work: &str, at: Ts) -> Pr {
         repo: "acme/acme-app".into(),
         number: 9,
         author_id: Some("owner".into()),
-        branch: Some("cer-1-alerts".into()),
+        branch: Some("item-1-alerts".into()),
         base: Some("release".into()),
         work_id: Some(work.into()),
         title: Some("Alerts".into()),
@@ -131,7 +131,7 @@ fn commit(dir: &Path, msg: &str) -> String {
 }
 
 /// A clone of acme-app under `root` where #10's merge contains #9's and #11 is on a side branch; works
-/// CER-1..3 hold the merged PRs #9..#11.
+/// ITEM-1..3 hold the merged PRs #9..#11.
 fn three_merges(env: &mut Env, root: &Path) -> [(String, String); 3] {
     let clone = root.join("acme-app");
     std::fs::create_dir_all(&clone).unwrap();
@@ -346,7 +346,7 @@ fn sessions_claim_their_work_and_another_session_cannot_merge_their_pr() {
     assert!(auto.is_none(), "an automatic claim never takes a live session's");
 
     env.as_(&human(), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Pr, url));
-    env.as_(&human(), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Branch, "cer-1-alerts"));
+    env.as_(&human(), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Branch, "item-1-alerts"));
     let after = env
         .try_as(&session("s2"), Source::Cli, |tx, ctx| ops::gate::check(&*tx, ctx, None, Some(url), GateFor::Merge))
         .unwrap();
@@ -400,7 +400,7 @@ fn home_puts_lost_runs_first_groups_sessions_and_says_why_work_waits() {
 fn a_pr_synced_before_its_item_existed_is_linked_once_the_item_does() {
     let mut env = Env::new("lineage-relink");
     let at = env.now();
-    let pr = Pr { work_id: None, ..merged_pr("CER-1", at) };
+    let pr = Pr { work_id: None, ..merged_pr("ITEM-1", at) };
     env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
     let empty: node::Response = serde_json::from_str(r#"{"data": {"open": {"nodes": []}}}"#).unwrap();
     let sync_empty = |env: &mut Env| {
@@ -411,12 +411,12 @@ fn a_pr_synced_before_its_item_existed_is_linked_once_the_item_does() {
     assert_eq!(sync_empty(&mut env).events, 0, "nothing to link to yet");
 
     let w = env.work("Alerts");
-    assert_eq!(w, "CER-1");
+    assert_eq!(w, "ITEM-1");
     assert_eq!(env.state(&w).state, WorkState::Todo);
     let report = sync_empty(&mut env);
     assert_eq!(report.events, 2, "opened and merged, as a first sight emits them");
     let linked = env.db.read(|r| r.pr(&pr.url)).unwrap().unwrap();
-    assert_eq!(linked.work_id.as_deref(), Some("CER-1"));
+    assert_eq!(linked.work_id.as_deref(), Some("ITEM-1"));
     assert_eq!(linked.synced_at, pr.synced_at, "linking is not a fetch");
     assert_eq!(env.state(&w).state, WorkState::InReview);
     assert_eq!(sync_empty(&mut env).events, 0);
@@ -954,7 +954,7 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
     git(&work, &["add", "."]);
     commit(&work, "base");
     git(&work, &["push", "-q", "origin", "release"]);
-    git(&work, &["checkout", "-q", "-b", "cer-1-x"]);
+    git(&work, &["checkout", "-q", "-b", "item-1-x"]);
     std::fs::write(work.join("b.txt"), "change\n").unwrap();
     git(&work, &["add", "."]);
     let reviewed = commit(&work, "the change");
@@ -970,7 +970,7 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
         merged_at: None,
         head_sha: Some(head.into()),
         base: Some("release".into()),
-        ..merged_pr("CER-1", env.now())
+        ..merged_pr("ITEM-1", env.now())
     };
     // The first look fetches the PR's head once.
     assert!(loom::gh::heads::PrClone::open(&cfg.gh, &pr(&reviewed)).is_some_and(|c| c.carries(&reviewed)));
@@ -981,7 +981,7 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
         git(&work, &["add", "."]);
         commit(&work, "base moves");
         git(&work, &["push", "-q", "origin", "release"]);
-        git(&work, &["checkout", "-q", "cer-1-x"]);
+        git(&work, &["checkout", "-q", "item-1-x"]);
         git(&work, &["merge", "-q", "--no-edit", "release"]);
         let head = git(&work, &["rev-parse", "HEAD"]);
         git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/9/head"]);

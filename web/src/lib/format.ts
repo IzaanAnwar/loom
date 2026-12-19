@@ -338,7 +338,7 @@ export function action(e: Event): { byActor: boolean; text: string } {
   }
 }
 
-/** One line per event, in the style "builder started on CER-1". */
+/** One line per event, in the style "builder started on ITEM-1". */
 export function describe(e: Event, runKinds?: ReadonlyMap<string, string>): string {
   const a = action(e);
   return a.byActor ? `${actorName(e, runKinds)} ${a.text}` : a.text;

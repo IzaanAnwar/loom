@@ -9,7 +9,7 @@ import { WORK_STATES, type AgentRow, type Board, type Home, type Event, type Run
 
 const BOARD_EVERY_MS = 500;
 const DETAIL_EVERY_MS = 300;
-/** Busy sessions send several events a second; what they change on these reads can wait this long (CER-566). */
+/** Busy sessions send several events a second; what they change on these reads can wait this long (LOOM-566). */
 const AGENTS_EVERY_MS = 2000;
 const HOME_EVERY_MS = 2000;
 /** Data ages, the machine strip and sync health change without events; the home re-reads on this beat. */
@@ -52,7 +52,7 @@ class Live {
   /** Needs me, live now, up next, sync health and the machine strip (`/api/home`). */
   home = $state<Home | null>(null);
   homeError = $state<string | null>(null);
-  /** The server serves a newer board than this tab runs (CER-503): offer a reload. */
+  /** The server serves a newer board than this tab runs (LOOM-503): offer a reload. */
   updated = $state(false);
   /** Run id to its kind, so event lines can say "builder" instead of a run id. */
   runKinds = new SvelteMap<string, string>();
@@ -94,7 +94,7 @@ class Live {
 
   async #start() {
     try {
-      // All four at once, as the page's own reads go: the server reads them side by side (CER-566).
+      // All four at once, as the page's own reads go: the server reads them side by side (LOOM-566).
       void api
         .directory()
         .then((d) => (this.directory = d))
@@ -111,12 +111,12 @@ class Live {
         onSignedOut: () => (this.signedOut = true),
       });
       // The agents and home reads may predate the board's seq, and the stream replays only after it: read both once
-      // more, now that the stream covers everything later (CER-566 review: home waited up to its 30 s poll).
+      // more, now that the stream covers everything later (LOOM-566 review: home waited up to its 30 s poll).
       void this.loadAgents();
       void this.loadHome();
     } catch (e) {
       this.#failed(e);
-      // CER-611: a first load that failed (the server restarting after an install) left the tab with no stream and
+      // LOOM-611: a first load that failed (the server restarting after an install) left the tab with no stream and
       // no poll, so nothing it showed ever changed again; it tries again until it is in.
       if (!this.signedOut) {
         this.#started = undefined;

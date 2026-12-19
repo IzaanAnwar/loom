@@ -6,6 +6,7 @@ use crate::clock::Ts;
 use crate::domain::derive;
 use crate::domain::event::ty;
 use crate::domain::input::{MoveRequest, PlanFile, WorkCreate, WorkEdit};
+use crate::domain::item_key::{self, ItemKeys};
 use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx, WorkQuery};
@@ -52,12 +53,9 @@ fn create_as(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate, fixed: Option<(Stri
         Some(f) => f,
         None => new_work_id(tx, ctx, input)?,
     };
-    if let Some(p) = &input.parent_id {
-        need_work(tx, p)?;
-    }
-    for b in &input.blocked_by {
-        need_work(tx, b)?;
-    }
+    // Stored as the items' created ids whichever label names them (`item_key::Labels`).
+    let parent_id = input.parent_id.as_deref().map(|p| need_work(tx, p).map(|w| w.id)).transpose()?;
+    let blocked_by = input.blocked_by.iter().map(|b| need_work(tx, b).map(|w| w.id)).collect::<Result<Vec<_>>>()?;
     let accountable = match (&input.accountable_id, input.unassigned) {
         (Some(_), true) => return Err(Error::usage("an item is accountable to someone or unassigned, not both")),
         (Some(a), false) => Some(a.clone()),
@@ -78,7 +76,7 @@ fn create_as(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate, fixed: Option<(Stri
         areas: input.areas.clone(),
         priority: input.priority.unwrap_or(Priority::None),
         risk: input.risk.unwrap_or(Risk::Medium),
-        parent_id: input.parent_id.clone(),
+        parent_id,
         accountable_id: accountable,
         created_by: ctx.actor.id.clone(),
         created_at: ctx.now,
@@ -99,7 +97,7 @@ fn create_as(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate, fixed: Option<(Stri
         plan_rank: None,
     };
     tx.insert_work(&w, num)?;
-    tx.set_deps(&id, &input.blocked_by)?;
+    tx.set_deps(&id, &blocked_by)?;
     tx.set_work_domains(&id, &input.domains)?;
     for p in &input.proofs {
         tx.add_proof(&id, p)?;
@@ -115,22 +113,23 @@ fn create_as(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate, fixed: Option<(Stri
     Ok(WorkCreated { work: need_work(tx, &id)?, similar })
 }
 
-/// A Linear import keeps its CER-n; everything else continues the numbering.
+/// A Linear import keeps its id; everything else takes its repo's key (`item_key::key_for_repo`) and the next number
+/// under it that no item's id or label ever held. `num` is the creation order across keys.
 fn new_work_id(r: &dyn Reader, ctx: &Ctx, input: &WorkCreate) -> Result<(String, i64)> {
-    let prefix = &ctx.cfg.work.prefix;
-    if let (Some(ExtSource::Linear), Some(ext)) = (input.ext_source, input.ext_ref.as_deref()) {
-        let num = ext
-            .strip_prefix(prefix.as_str())
-            .and_then(|s| s.strip_prefix('-'))
-            .and_then(|n| n.parse::<i64>().ok())
-            .ok_or_else(|| Error::usage(format!("Linear ref {ext} is not {prefix}-<n>")))?;
-        if r.work(ext)?.is_some() {
-            return Err(Error::usage(format!("{ext} already exists")));
-        }
-        return Ok((ext.to_string(), num));
-    }
     let num = r.max_work_num()? + 1;
-    Ok((format!("{prefix}-{num}"), num))
+    if let (Some(ExtSource::Linear), Some(ext)) = (input.ext_source, input.ext_ref.as_deref()) {
+        let id = ItemKeys::of(ctx.cfg)
+            .parse(ext)
+            .ok_or_else(|| Error::usage(format!("Linear ref {ext} is not <key>-<n> under a configured key")))?;
+        super::team::refuse_hub_key(r, item_key::key_of(&id))?;
+        if r.resolve_work_id(&id)?.is_some() {
+            return Err(Error::usage(format!("{id} already names an item")));
+        }
+        return Ok((id, num));
+    }
+    let key = item_key::key_for_repo(ctx.cfg, input.repo.as_deref()).to_ascii_uppercase();
+    super::team::refuse_hub_key(r, &key)?;
+    Ok((format!("{key}-{}", r.max_item_number(&key)? + 1), num))
 }
 
 fn need_actor(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
@@ -184,6 +183,8 @@ fn similar(r: &dyn Reader, title: &str, except: Option<&str>) -> Result<Vec<Simi
 
 pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Work> {
     let mut w = need_work(tx, id)?;
+    let id = w.id.clone();
+    let id = id.as_str();
     let previous = serde_json::to_value(&w)?;
     let old_parent = w.parent_id.clone();
     let mut fields = Vec::new();
@@ -202,12 +203,14 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Wo
     set!(areas, "areas", input.areas.clone());
     set!(priority, "priority", input.priority);
     set!(risk, "risk", input.risk);
-    let parent = cleared(&input.parent_id);
-    if let Some(Some(p)) = &parent {
-        if p == id {
-            return Err(Error::usage("a work item can't be its own parent"));
-        }
-        need_work(tx, p)?;
+    let parent = match cleared(&input.parent_id) {
+        Some(Some(p)) => Some(Some(need_work(tx, &p)?.id)),
+        other => other,
+    };
+    if let Some(Some(p)) = &parent
+        && p == id
+    {
+        return Err(Error::usage("a work item can't be its own parent"));
     }
     set!(parent_id, "parent_id", parent);
     let accountable = cleared(&input.accountable_id);
@@ -217,13 +220,13 @@ pub fn edit(tx: &mut dyn Tx, ctx: &Ctx, id: &str, input: &WorkEdit) -> Result<Wo
     set!(accountable_id, "accountable_id", accountable);
     tx.update_work(&w)?;
     if let Some(deps) = &input.blocked_by {
-        for b in deps {
-            need_work(tx, b)?;
+        let deps = deps.iter().map(|b| need_work(tx, b).map(|w| w.id)).collect::<Result<Vec<_>>>()?;
+        for b in &deps {
             if b == id || reaches(tx, b, id)? {
                 return Err(Error::usage(format!("{id} blocked by {b} would make a cycle")));
             }
         }
-        tx.set_deps(id, deps)?;
+        tx.set_deps(id, &deps)?;
         fields.push("blocked_by");
     }
     if let Some(d) = &input.domains {
@@ -397,6 +400,8 @@ fn refs(r: &dyn Reader, ids: &[String]) -> Result<Vec<WorkRef>> {
 
 pub fn show(r: &dyn Reader, id: &str) -> Result<WorkDetail> {
     let work = need_work(r, id)?;
+    let id = work.id.clone();
+    let id = id.as_str();
     let children: Vec<String> = r
         .works(&WorkQuery { parent_id: Some(id.to_string()), ..Default::default() })?
         .into_iter()
@@ -435,6 +440,7 @@ pub fn show(r: &dyn Reader, id: &str) -> Result<WorkDetail> {
         events,
         standing: super::standing::plain(r, &work)?,
         proposed_prs: crate::gh::sync::proposed_links(r, Some(id))?,
+        also_known_as: r.earlier_labels(id)?,
         work,
         matrix: None,
         next: None,
@@ -615,13 +621,19 @@ pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFi
         return Err(Error::usage("the plan has no [[item]]"));
     }
     let mut ids = BTreeMap::new();
-    let mut next = r.max_work_num()? + 1;
+    // The number each key gives next, counted on as the plan's new items take them in order (as `create` will).
+    let mut next: BTreeMap<&str, u64> = BTreeMap::new();
     for item in &plan.items {
         let id = match &item.existing {
             Some(id) => existing_child(r, parent, &item.key, id, &ids)?,
             None => {
-                next += 1;
-                format!("{}-{}", ctx.cfg.work.prefix, next - 1)
+                let key = item_key::key_for_repo(ctx.cfg, item.repo.as_deref().or(parent.repo.as_deref()));
+                let n = match next.get(key) {
+                    Some(n) => *n,
+                    None => r.max_item_number(key)? + 1,
+                };
+                next.insert(key, n + 1);
+                format!("{key}-{n}")
             }
         };
         if ids.insert(item.key.clone(), id).is_some() {
@@ -635,10 +647,10 @@ pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFi
             match ids.get(b) {
                 Some(id) => blocked_by.push(id.clone()),
                 None => {
-                    need_work(r, b).map_err(|_| {
+                    let w = need_work(r, b).map_err(|_| {
                         Error::usage(format!("{}: blocked_by {b} is neither a plan key nor a work item", item.key))
                     })?;
-                    blocked_by.push(b.clone());
+                    blocked_by.push(w.id);
                 }
             }
         }
@@ -832,7 +844,7 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
     board_with(r, ctx, done_since, working)
 }
 
-/// Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR. CER-574:
+/// Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR. LOOM-574:
 /// `loom serve` reads it beside the rest of the board (`board_with`), on a read connection of its own.
 pub fn working(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<String>>> {
     Ok(working_of(&super::cards::cards(r, ctx)?))
@@ -903,7 +915,7 @@ pub fn board_with(
         }
         c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
         c.blocked_why = super::standing::blocked_why(r, ctx.cfg, ctx.now, &c.work)?;
-        // The item's last fact is read once per card, for its words and the pause alike; CER-572:
+        // The item's last fact is read once per card, for its words and the pause alike; LOOM-572:
         // found by the `work_activity` rollup's seq, one row read instead of a walk of the item's log.
         let last = match fact_seqs.get(&c.work.id) {
             Some(seq) => r.event(*seq)?,
@@ -1000,14 +1012,16 @@ pub fn ordered_after(r: &dyn Reader, id: &str) -> Result<Option<String>> {
 
 /// Holds `id` until `after` merges ("hold until X"): a dependency that clears at merge, not at ship. None clears it.
 pub fn order(tx: &mut dyn Tx, ctx: &Ctx, id: &str, after: Option<&str>) -> Result<Work> {
-    need_work(tx, id)?;
+    let id = need_work(tx, id)?.id;
+    let id = id.as_str();
+    let after = after.map(|a| need_work(tx, a).map(|w| w.id)).transpose()?;
+    let after = after.as_deref();
     let current = ordered_after(tx, id)?;
     let mut deps = tx.deps(id)?;
     if let Some(prev) = current.as_deref() {
         deps.retain(|d| d != prev);
     }
     if let Some(a) = after {
-        need_work(tx, a)?;
         if a == id || reaches(tx, a, id)? {
             return Err(Error::usage(format!("{id} after {a} would make a cycle")));
         }

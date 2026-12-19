@@ -109,7 +109,7 @@ pub fn open(r: &dyn Reader) -> Result<Vec<Dep>> {
     Ok(out)
 }
 
-/// `loom work after CER-n --on TEAM-3|person:ID`: `work` waits on a teammate's item.
+/// `loom work after ITEM-n --on TEAM-3|person:ID`: `work` waits on a teammate's item.
 pub fn add(tx: &mut dyn Tx, ctx: &Ctx, work: &str, on: &str, until: Until) -> Result<Dep> {
     super::settings::need_flag(&*tx, ctx.cfg, DEPS, "waiting on a teammate's item")?;
     let work = super::need_work(&*tx, work)?.id;
@@ -119,7 +119,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, work: &str, on: &str, until: Until) -> Re
     Ok(d)
 }
 
-/// `loom work after CER-n --on X --remove`.
+/// `loom work after ITEM-n --on X --remove`.
 pub fn remove(tx: &mut dyn Tx, ctx: &Ctx, work: &str, on: &str) -> Result<Dep> {
     let work = super::need_work(&*tx, work)?.id;
     let on = parse_on(&*tx, ctx, on)?;

@@ -393,6 +393,8 @@ fn the_live_feed_keeps_the_board_and_only_wakes_the_room() {
         kind: TeamKind::Fyi,
         text: "Notes are ready.".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: None,

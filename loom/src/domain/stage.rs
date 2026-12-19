@@ -65,7 +65,7 @@ pub fn settle(f: &Facts) -> Settled {
         return own;
     }
     // A parent's own "building" from a past run or a push, with no PR of its own, is its children being
-    // built: it never holds the parent below them (CER-636 read Building while all its children were in PR). A failed
+    // built: it never holds the parent below them (LOOM-636 read Building while all its children were in PR). A failed
     // QA check or a run live on the parent itself is its own building, and still holds it.
     let qa_failed = f.qa.last().is_some_and(|(_, ok)| !ok);
     let children_only = own.stage == Stage::Building && f.prs.is_empty() && !qa_failed && !f.live_run;

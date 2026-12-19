@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
 
-  /** CER-574: what every chart sits in: its title, a legend for two or more series, and a table view of the same
+  /** LOOM-574: what every chart sits in: its title, a legend for two or more series, and a table view of the same
    *  numbers (the accessible reading, and the one for colours that are hard to tell apart). */
   let {
     title,

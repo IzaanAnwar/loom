@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::domain::event::ty;
 use crate::domain::input::DecisionAsk;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
@@ -59,7 +60,7 @@ pub fn ask_with(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: serde_js
     let work_id = match &input.work_id {
         Some(w) => Some(w.clone()),
         None if input.gate_for.is_none() => {
-            super::ask_card::sole_item(&*tx, &ctx.cfg.work.prefix, &format!("{} {}", input.what, input.ask))?
+            super::ask_card::sole_item(&*tx, &ItemKeys::load(ctx.cfg, &*tx)?, &format!("{} {}", input.what, input.ask))?
         }
         None => None,
     };
@@ -218,7 +219,7 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             does: extra.does.clone(),
             work: input.work_id.clone(),
         };
-        let gaps = super::question::gaps(&ctx.cfg.work.prefix, &parts);
+        let gaps = super::question::gaps(&ItemKeys::load(ctx.cfg, &*tx)?, &parts);
         if !gaps.is_empty() {
             return Err(Error::usage(super::question::missing_text(&gaps)));
         }
@@ -394,7 +395,7 @@ pub fn polarity(answer: &str) -> Option<bool> {
     }
 }
 
-/// The owner asked a question back instead of answering ("what is cer 469?"): the whole answer is one sentence that
+/// The owner asked a question back instead of answering ("what is item 469?"): the whole answer is one sentence that
 /// starts with a question word and ends in a question mark, says no yes or no and names none of the options. An
 /// answer that states a choice and then asks something ("Sectigo, it is cheaper. Any objection?") is an answer.
 /// Never recorded as the answer (D-622's answer was a question).
@@ -673,7 +674,7 @@ fn pick(options: &[String], answer: &str) -> Option<usize> {
 }
 
 /// Answers an open decision. A second answer to one already answered is the same answer (nothing changes), the same
-/// answer in other words or the standing answer and more (a `decision.noted` note, CER-584, F-S1), or a conflict:
+/// answer in other words or the standing answer and more (a `decision.noted` note, LOOM-584, F-S1), or a conflict:
 /// recorded as a `decision.conflict` fact whoever gives it, and refused with the supersede command.
 pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How) -> Result<Outcome<Decision>> {
     let d = need_decision(tx, id)?;
@@ -706,7 +707,7 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         if same_answer_to(&d.options, &standing, answer) && worded_alike {
             return Ok(Ok(d));
         }
-        // CER-584, final review F-S1: a note only when the answers clearly agree: the same answer (or option) in other
+        // LOOM-584, final review F-S1: a note only when the answers clearly agree: the same answer (or option) in other
         // words, or the new one saying the standing answer and more. Free text that merely names no other option is
         // a conflict for the owner to settle, not a note filed quietly.
         let says_standing = {
@@ -1335,7 +1336,7 @@ mod tests {
     #[test]
     fn a_question_back_is_not_an_answer() {
         let opts = vec!["Ship now (Recommended)".to_string(), "Wait".to_string()];
-        assert!(is_question_back(&opts, "what is cer 469?"));
+        assert!(is_question_back(&opts, "what is item 469?"));
         assert!(is_question_back(&[], "Which tag does it go out with?"));
         assert!(!is_question_back(&opts, "ok, ship it?"), "a yes with a question mark is still a yes");
         assert!(!is_question_back(&opts, "Ship now?"), "it names an option");

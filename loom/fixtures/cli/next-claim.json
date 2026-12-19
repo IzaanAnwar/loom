@@ -4,7 +4,7 @@
     "how": "explicit",
     "kind": "work",
     "session_id": "s1",
-    "target": "CER-1"
+    "target": "ITEM-1"
   },
   "free_slots": 3,
   "held_by": null,
@@ -17,7 +17,7 @@
       "run_id": null,
       "state": "todo",
       "title": "Expiry alerts",
-      "work_id": "CER-1"
+      "work_id": "ITEM-1"
     }
   ]
 }

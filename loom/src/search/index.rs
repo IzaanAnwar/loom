@@ -55,8 +55,10 @@ impl std::ops::AddAssign for Pass {
 pub fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
         // Windows names the home folder USERPROFILE.
-        Some(rest) => PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default())
-            .join(rest),
+        Some(rest) => {
+            PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default())
+                .join(rest)
+        }
         None => PathBuf::from(p),
     }
 }
@@ -78,7 +80,9 @@ pub fn account_dirs(pattern: &str) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| glob_match(&name, &n.to_string_lossy())) && p.join("projects").is_dir())
+        .filter(|p| {
+            p.file_name().is_some_and(|n| glob_match(&name, &n.to_string_lossy())) && p.join("projects").is_dir()
+        })
         .collect();
     out.sort();
     out
@@ -152,7 +156,8 @@ impl<'a> Indexer<'a> {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        Ok(Indexer { db, ctx: Ctx::new(cfg), deny })
+        let keys = crate::domain::item_key::ItemKeys::with(cfg, &db.item_keys()?);
+        Ok(Indexer { db, ctx: Ctx::new(cfg, keys), deny })
     }
 
     /// Left out by `[search] exclude`, and always the files beside loom's database (the board's token) and the
@@ -351,7 +356,7 @@ impl<'a> Indexer<'a> {
         let scan = match transcript::scan(&self.ctx, &src) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("loom search: {s}: {e}");
+                crate::errln!("loom search: {s}: {e}");
                 return Ok(Pass::default());
             }
         };
@@ -428,6 +433,10 @@ impl Dirty {
         match e.kind.split('.').next().unwrap_or("") {
             "decision" if subject.starts_with("D-") => {
                 self.decisions.insert(subject);
+            }
+            // A moved item's docs title it by its label: rebuilding them shows the label now.
+            "work" if e.kind == crate::domain::event::ty::WORK_REKEYED => {
+                self.work.insert(subject);
             }
             "mistake" if subject.starts_with("MK-") => {
                 self.mistakes.insert(subject);
@@ -508,14 +517,14 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
     let db = match SearchDb::open(&path, false) {
         Ok(db) => db,
         Err(e) => {
-            eprintln!("loom serve: search index: {}", e.message);
+            crate::errln!("loom serve: search index: {}", e.message);
             return;
         }
     };
     let mut ix = match Indexer::new(db, &cfg) {
         Ok(ix) => ix,
         Err(e) => {
-            eprintln!("loom serve: search index: {}", e.message);
+            crate::errln!("loom serve: search index: {}", e.message);
             return;
         }
     };
@@ -532,7 +541,7 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
                 ix.loom_pass().and_then(|p| ix.mark(now).map(|_| p))
             };
             if let Err(e) = r {
-                eprintln!("loom serve: search index: {}", e.message);
+                crate::errln!("loom serve: search index: {}", e.message);
             }
             tick += 1;
         }
@@ -544,7 +553,7 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
                     embed_error = None;
                 }
                 Err(err) if embed_error.as_deref() != Some(err.message.as_str()) => {
-                    eprintln!("loom serve: meaning search: {}", err.message);
+                    crate::errln!("loom serve: meaning search: {}", err.message);
                     embed_error = Some(err.message);
                 }
                 Err(_) => {}

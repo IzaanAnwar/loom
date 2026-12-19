@@ -1,11 +1,11 @@
 ## Linked work
-Work: CER-a, CER-b (every item the PR delivers; part of an item: Part of <PREFIX>-123; a repo with GitHub issues also: Closes #<number>)
+Work: ITEM-a, ITEM-b (every item the PR delivers; part of an item: Part of <PREFIX>-123; a repo with GitHub issues also: Closes #<number>)
 
 ## Outcome and approach
-### CER-a: <outcome>
+### ITEM-a: <outcome>
 <what changes and why>
 
-### CER-b: <outcome>
+### ITEM-b: <outcome>
 <what changes and why>
 
 ## Review layers

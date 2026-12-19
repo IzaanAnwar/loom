@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::model::{Kind, NewChunk, NewDoc};
 use super::text;
 use crate::config::Config;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::mask::withhold_lines;
 use crate::error::Result;
 use crate::store::search::{SearchDb, WorkSrc};
@@ -42,20 +43,21 @@ impl Repos {
     }
 }
 
-/// What builds docs: the config's work prefix, the repos and who `[self]` is.
+/// What builds docs: the config, the repos and the keys item ids are read with.
 pub struct Ctx<'a> {
     pub cfg: &'a Config,
     pub repos: Repos,
+    pub keys: ItemKeys,
 }
 
 impl<'a> Ctx<'a> {
-    pub fn new(cfg: &'a Config) -> Ctx<'a> {
-        Ctx { cfg, repos: Repos::new(cfg) }
+    pub fn new(cfg: &'a Config, keys: ItemKeys) -> Ctx<'a> {
+        Ctx { cfg, repos: Repos::new(cfg), keys }
     }
 
     /// The text's refs, PR refs as `<repo name>#n`.
     pub fn refs(&self, text: &str) -> Vec<String> {
-        text::refs(text, &self.cfg.work.prefix)
+        text::refs(text, &self.keys)
             .into_iter()
             .map(|r| match r.split_once('#') {
                 Some((repo, n)) => format!("{}#{n}", self.repos.name(repo).unwrap_or_else(|| repo.to_string())),
@@ -120,7 +122,7 @@ fn doc(
 }
 
 fn item_title(w: &WorkSrc) -> String {
-    format!("{} {}", w.id, w.title)
+    format!("{} {}", w.label, w.title)
 }
 
 /// An item and its handoff, comments and evidence; the keys of its deleted comments.

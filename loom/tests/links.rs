@@ -197,7 +197,7 @@ fn unlinking_the_only_shipped_pr_drops_the_stage_to_the_other_facts() {
         .unwrap();
     assert_eq!((env.state(&w).stage, env.state(&w).state), (Stage::InProd, WorkState::Done));
 
-    unlink(&mut env, &human(), &w, &url(ENG, 62), "engineering#62 is CER-230's PR").unwrap();
+    unlink(&mut env, &human(), &w, &url(ENG, 62), "engineering#62 is ITEM-230's PR").unwrap();
     let after = env.state(&w);
     assert_eq!((after.stage, after.state), (Stage::Building, WorkState::InProgress), "its run is all that is left");
     assert_eq!(after.stage_cause.map(|c| c.kind).as_deref(), Some(ty::PR_UNLINKED));
@@ -236,7 +236,7 @@ fn proposed(env: &mut Env, work: &str) -> Vec<String> {
     env.db.read(|r| loom::gh::sync::proposed_links(r, Some(work))).unwrap().into_iter().map(|l| l.url).collect()
 }
 
-/// A teammate's PR naming an item by number (their branch `cer-5-…`, their body's `Work: CER-19`) is
+/// A teammate's PR naming an item by number (their branch `item-5-…`, their body's `Work: ITEM-19`) is
 /// proposed, not linked, unless they are on the item; an earlier auto link of that kind comes off, and `work unlink`
 /// keeps a pair unlinked.
 #[test]
@@ -275,7 +275,17 @@ fn a_teammates_pr_naming_an_item_by_number_is_proposed_not_linked() {
         text: format!("Work: {unrelated}"),
         ..Default::default()
     };
-    let shipped = env.db.read(|r| loom::gh::release::shipped_work(r, "CER", &[url(ENG, 31)], &range)).unwrap();
+    let shipped = env
+        .db
+        .read(|r| {
+            loom::gh::release::shipped_work(
+                r,
+                &loom::domain::item_key::ItemKeys::new(["ITEM"]),
+                &[url(ENG, 31)],
+                &range,
+            )
+        })
+        .unwrap();
     assert!(!shipped.contains(&unrelated), "the release does not attach the foreign PR's id: {shipped:?}");
 
     let own = n(28, format!("{}-x", theirs.to_lowercase()), "");
@@ -333,8 +343,8 @@ fn a_teammates_pr_naming_an_item_by_number_is_proposed_not_linked() {
     assert!(links(&mut env, &url(ENG, 31)).is_empty(), "the dismissed pair stays unlinked");
 }
 
-/// A QA deploy counts for every item a PR links, also one linked after the deploy was recorded (CER-147
-/// and CER-140 joined CER-146's PRs a day after their QA deploy and said "no QA deploy yet").
+/// A QA deploy counts for every item a PR links, also one linked after the deploy was recorded (ITEM-147
+/// and ITEM-140 joined ITEM-146's PRs a day after their QA deploy and said "no QA deploy yet").
 #[test]
 fn an_item_linked_after_the_qa_deploy_shares_it() {
     let mut env = Env::new("links-share-deploy");

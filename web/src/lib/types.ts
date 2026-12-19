@@ -1,7 +1,7 @@
 // The JSON shapes of loom's /api (Rust: src/domain/model.rs, src/domain/input.rs; examples in fixtures/api).
 
 export type WorkState = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled';
-/** Where an item really is, derived from runs, PRs, deploys, evidence, releases and installs (CER-196). */
+/** Where an item really is, derived from runs, PRs, deploys, evidence, releases and installs (LOOM-196). */
 export type Stage = 'planned' | 'building' | 'in_pr' | 'merged' | 'on_qa' | 'qa_verified' | 'in_prod' | 'cancelled';
 export const STAGES: Stage[] = ['planned', 'building', 'in_pr', 'merged', 'on_qa', 'qa_verified', 'in_prod'];
 export type Source = 'cli' | 'hook' | 'ui' | 'sync' | 'import';
@@ -121,11 +121,11 @@ export interface WorkCard extends Work {
   acted_at?: string;
   /** Hours since its newest fact, when the truth check found it stale: the one staleness rule. */
   stale_hours?: number;
-  /** CER-585: a report said the tests pass with no passing test run recorded since: its words. */
+  /** LOOM-585: a report said the tests pass with no passing test run recorded since: its words. */
   claimed_unproven?: string;
-  /** CER-585: a commit deleted assertions or skipped tests in a test file: the first finding. */
+  /** LOOM-585: a commit deleted assertions or skipped tests in a test file: the first finding. */
   tests_weakened?: string;
-  /** CER-447: branches pushed for it that no PR carries yet. */
+  /** LOOM-447: branches pushed for it that no PR carries yet. */
   pushed?: { branch: string; repo: string | null; at: string; commits: number }[];
   /** In PR: its review rounds. */
   round?: number;
@@ -137,15 +137,15 @@ export interface WorkCard extends Work {
   frozen?: WorkState;
   /** What blocks it, in the words every surface prints (board only). */
   blocked_why?: string;
-  /** CER-645: how a finished item ended: "Done · in prod (REL-3)", "In prod · awaiting verification". */
+  /** LOOM-645: how a finished item ended: "Done · in prod (REL-3)", "In prod · awaiting verification". */
   finish?: string;
-  /** CER-645: what carried a finished item: "by app#12", "no PR of its own: done under CER-9". */
+  /** LOOM-645: what carried a finished item: "by app#12", "no PR of its own: done under ITEM-9". */
   carried_by?: string;
-  /** CER-645: its newest fact in words and when (board only). */
+  /** LOOM-645: its newest fact in words and when (board only). */
   last_fact?: { text: string; at: string };
-  /** CER-645: quiet as Home counts it (Now horizon, unfinished, nothing running, no fact for 3 days): board only. */
+  /** LOOM-645: quiet as Home counts it (Now horizon, unfinished, nothing running, no fact for 3 days): board only. */
   quiet?: boolean;
-  /** CER-645: a parent's children's PRs, apart from its own `prs` so none counts twice (board only). */
+  /** LOOM-645: a parent's children's PRs, apart from its own `prs` so none counts twice (board only). */
   child_prs?: PrChip[];
 }
 
@@ -356,7 +356,7 @@ export interface Lineage {
 export interface DecisionRow extends Decision {
   work: WorkRef | null;
   session_name: string | null;
-  /** A plan approval an agent answered relaying the owner: it never counts, so it waits for the owner's own Approve and create (CER-637). */
+  /** A plan approval an agent answered relaying the owner: it never counts, so it waits for the owner's own Approve and create (LOOM-637). */
   owner_confirms?: boolean;
 }
 
@@ -380,7 +380,7 @@ export interface Teammate {
   gh_login: string | null;
   prs: Pr[];
   issues: GhIssue[];
-  /** CER-480: their open Jira issues. */
+  /** LOOM-480: their open Jira issues. */
   jira?: JiraExternal[];
 }
 
@@ -430,7 +430,7 @@ export interface Verdict {
 
 export type HoldKind = 'topic' | 'migration' | 'port' | 'process';
 
-/** What a session holds besides PRs, items and branches (CER-200). */
+/** What a session holds besides PRs, items and branches (LOOM-200). */
 export interface HoldView {
   id: string;
   kind: HoldKind;
@@ -516,16 +516,16 @@ export interface Coord {
   builders: number;
   builders_limit: number;
   typical_builder_secs: number | null;
-  /** CER-232: who holds the shared QA slot, and for which PR when it is lent. */
+  /** LOOM-232: who holds the shared QA slot, and for which PR when it is lent. */
   qa: QaSlot | null;
   facts: HostFacts;
   health: Verdict;
   guard: { min_free_memory_pct: number; max_swap_gb: number; min_disk_gb: number; max_load_1m: number; wait: string };
-  /** CER-480: teammates' open Jira issues on a repo or area of work under way here. */
+  /** LOOM-480: teammates' open Jira issues on a repo or area of work under way here. */
   external?: ExternalOverlap[];
 }
 
-/** CER-480: a Jira issue no loom board of ours owns, read back by `loom sync jira`. */
+/** LOOM-480: a Jira issue no loom board of ours owns, read back by `loom sync jira`. */
 export interface JiraExternal {
   key: string;
   url: string;
@@ -546,7 +546,7 @@ export interface ExternalOverlap {
   shared: string[];
 }
 
-/** CER-311: a session loom can't reach, with the cause and the fix. */
+/** LOOM-311: a session loom can't reach, with the cause and the fix. */
 export interface Unreachable {
   session_id: string;
   name: string;
@@ -556,7 +556,7 @@ export interface Unreachable {
   fix: string;
   resets_at?: string;
 }
-/** CER-311: a request sent again and escalated that its recipient still hasn't answered. */
+/** LOOM-311: a request sent again and escalated that its recipient still hasn't answered. */
 export interface NotAnswering {
   session_id: string;
   name: string;
@@ -585,7 +585,7 @@ export interface Home {
   demo?: boolean;
   /** The board build the server serves (its entry script); another one than this tab's means loom was updated. */
   build?: string;
-  /** CER-645: "33 items quiet 3+ days · 2 corrected today", from the last truth check. */
+  /** LOOM-645: "33 items quiet 3+ days · 2 corrected today", from the last truth check. */
   truth?: string;
   /** When the truth check last ran. */
   truth_at?: string;
@@ -594,11 +594,11 @@ export interface Home {
   /** Each approved plan not done: status by rule, why, and its dates. */
   /** Open epics on now as progress rows, at risk first. */
   epics?: EpicRow[];
-  /** CER-503: who carries what, per person and per live session. */
+  /** LOOM-503: who carries what, per person and per live session. */
   load?: TeamLoad;
 }
 
-/** CER-491: a plan's management report (GET reads it; POST records it as sent). */
+/** LOOM-491: a plan's management report (GET reads it; POST records it as sent). */
 export interface PlanReport {
   work_id: string;
   status: string;
@@ -631,7 +631,7 @@ export interface TeamLoad {
   max_items: number;
 }
 
-/** CER-503: one open epic as one progress row (`GET /api/epics`, Home's `epics`): the same view everywhere. */
+/** LOOM-503: one open epic as one progress row (`GET /api/epics`, Home's `epics`): the same view everywhere. */
 export interface EpicRow {
   work: WorkRef;
   horizon: Horizon;
@@ -810,7 +810,7 @@ export interface ServiceTrain {
   rollback: TrainRollback;
 }
 
-/** CER-224: the steps back to the tag in prod, and the items a plain revert can't undo. */
+/** LOOM-224: the steps back to the tag in prod, and the items a plain revert can't undo. */
 export interface TrainRollback {
   to: string | null;
   steps: string[];
@@ -917,7 +917,7 @@ export interface WorkView {
   thread?: ThreadEntry[];
   /** Its children's progress (`GET /api/work/:id`); null for an item with none. */
   progress?: Progress | null;
-  /** CER-493: commits, files, areas, overlaps, mistakes, room, Jira card and freshness. */
+  /** LOOM-493: commits, files, areas, overlaps, mistakes, room, Jira card and freshness. */
   facts?: ItemFacts | null;
   /** The proof matrix, from facts. */
   matrix?: ProofMatrix;
@@ -925,7 +925,7 @@ export interface WorkView {
   standing?: { stage: Stage; paused?: boolean; unverified?: boolean; parts?: Parts; waits?: string[]; failing?: string[] };
   /** The next step and who owns it. */
   next?: NextStep;
-  /** PRs naming the item whose author isn't on it: proposed, not linked (CER-275). */
+  /** PRs naming the item whose author isn't on it: proposed, not linked (LOOM-275). */
   proposed_prs?: ProposedLink[];
 }
 
@@ -1060,9 +1060,9 @@ export interface ReleaseRow {
   verified_at: string | null;
   work_ids: string[];
   work: WorkRef[];
-  /** CER-224: per service, the tag this release replaced and the steps back to it. */
+  /** LOOM-224: per service, the tag this release replaced and the steps back to it. */
   rollback?: Record<string, { prev: string; steps: string[] }>;
-  /** CER-506: the sync recorded it from its tag's passing prod deploy. */
+  /** LOOM-506: the sync recorded it from its tag's passing prod deploy. */
   detected: boolean;
   /** It passed its prod checks, or a later checked release of its services covers it. */
   checked: boolean;
@@ -1272,7 +1272,7 @@ export interface Planned {
   issues_synced_at: string | null;
 }
 
-/** CER-503: an epic's parts (its children and its own work once it has a PR), the one progress measure every
+/** LOOM-503: an epic's parts (its children and its own work once it has a PR), the one progress measure every
  *  surface shows: live in prod, tested and waiting to go live, being built, of all. */
 export interface Parts {
   live: number;
@@ -1413,7 +1413,7 @@ export interface Message {
   recipients?: string[];
   seq?: number;
   acked_at?: string;
-  /** Files sent with it (CER-316), each with the local path the receiving session reads. */
+  /** Files sent with it (LOOM-316), each with the local path the receiving session reads. */
   files?: MsgFile[];
   /** `board` when the owner wrote it on the board. */
   via?: string;
@@ -1526,7 +1526,7 @@ export interface Channel {
   stage?: Stage;
   messages: number;
   unread: number;
-  /** CER-580: unread messages that name the owner or are addressed to them. */
+  /** LOOM-580: unread messages that name the owner or are addressed to them. */
   mentions: number;
   open: number;
   last_at?: string;
@@ -1540,7 +1540,7 @@ export interface StreamPost extends Message {
   open: boolean;
   /** The sender in plain words ("Kaze builder"). */
   who: string;
-  /** The post names the owner, by the rule the channel's mention count uses (CER-580). */
+  /** The post names the owner, by the rule the channel's mention count uses (LOOM-580). */
   for_owner?: boolean;
 }
 
@@ -1721,7 +1721,7 @@ export interface SessionView {
   messages: Message[];
 }
 
-// The mistake history (CER-152): `GET /api/mistakes`.
+// The mistake history (LOOM-152): `GET /api/mistakes`.
 export type MistakeKind =
   | 'tool_error'
   | 'wrong_tool'
@@ -1745,7 +1745,7 @@ export const MISTAKE_KINDS: MistakeKind[] = [
   'flaky_test',
   'other',
 ];
-/** CER-201: from the facts. `prevented` records are guard hits, shown per guard. */
+/** LOOM-201: from the facts. `prevented` records are guard hits, shown per guard. */
 export type Outcome = 'prevented' | 'caught_before_merge' | 'escaped';
 export type Provenance = 'observed' | 'human' | 'agent_claim';
 export type DetectedBy = 'owner' | 'reviewer' | 'ci' | 'hook' | 'self';
@@ -1826,7 +1826,7 @@ export interface Mistakes {
   stats: MistakeStats;
 }
 
-// What loom learns from its data (CER-201): `GET /api/learning`.
+// What loom learns from its data (LOOM-201): `GET /api/learning`.
 export type EnforceLevel = 'architecture' | 'type' | 'lint' | 'test' | 'hook' | 'skill' | 'doc' | 'none';
 export interface Guard {
   key: string;
@@ -2013,7 +2013,7 @@ export interface FlowProgress {
   stages_from: string | null;
   /** When loom's own record starts: weeks before it are unknown, not zero. */
   record_from: string | null;
-  /** CER-222: review quality and owner time from loom's own review evidence, findings, defects and decisions. */
+  /** LOOM-222: review quality and owner time from loom's own review evidence, findings, defects and decisions. */
   review: ReviewFlow;
 }
 
@@ -2060,7 +2060,7 @@ export interface Team {
   sessions?: TeamSession[];
 }
 
-/** CER-158 search (`/api/search`, `loom search --json`). */
+/** LOOM-158 search (`/api/search`, `loom search --json`). */
 export type SearchKind =
   | 'item'
   | 'handoff'
@@ -2098,11 +2098,11 @@ export interface SearchRow {
   refs: string[];
   source?: 'owner_words' | 'agent_words';
   more: number;
-  /** CER-655: on the owner's own message, the start of the agent's reply right after it. */
+  /** LOOM-655: on the owner's own message, the start of the agent's reply right after it. */
   reply?: string;
 }
 
-/** CER-655: `GET /api/search/chat`: the conversation around a message. */
+/** LOOM-655: `GET /api/search/chat`: the conversation around a message. */
 export interface ChatView {
   session_id: string;
   session: string | null;
@@ -2158,7 +2158,7 @@ export interface SearchPreview {
   html: string;
 }
 
-/** CER-233: review profiles (`/api/review`), each line with the layer it came from. */
+/** LOOM-233: review profiles (`/api/review`), each line with the layer it came from. */
 export type ReviewTier = 'low' | 'medium' | 'high';
 export type ReviewLayer = 'default' | 'repo' | 'board' | 'pointer';
 export interface ReviewLine {
@@ -2190,7 +2190,7 @@ export interface ReviewProfile {
   editable: boolean;
 }
 
-/** CER-202: `GET /api/settings`, read-only. */
+/** LOOM-202: `GET /api/settings`, read-only. */
 export interface Settings {
   config: string;
   user_config: string | null;
@@ -2243,7 +2243,7 @@ export interface PlanFit {
 /** v3 `/api/now`: the owner cockpit's queue. */
 export interface NowCard extends DecisionRow {
   descriptions: string[];
-  /** The situation now, in the asker's words (CER-306); a pop-up's question carries its own. */
+  /** The situation now, in the asker's words (LOOM-306); a pop-up's question carries its own. */
   situation?: string;
   /** Why it matters: what breaks or waits. */
   why: string;
@@ -2252,17 +2252,17 @@ export interface NowCard extends DecisionRow {
   from_pop_up: boolean;
   also_waiting: string[];
   context: string;
-  /** A task's values, each with its own Copy (CER-316). */
+  /** A task's values, each with its own Copy (LOOM-316). */
   fields?: { name: string; value: string }[];
   /** The text before and after the change it is about. */
   diff?: { before: string; after: string };
   /** How the asker checks the task once the owner says Done. */
   verify?: string;
-  /** CER-645: the asker gave a real why; false when loom filled it in from the item. */
+  /** LOOM-645: the asker gave a real why; false when loom filled it in from the item. */
   why_given: boolean;
-  /** CER-645: the question as a headline: its topic and the sentence that asks. */
+  /** LOOM-645: the question as a headline: its topic and the sentence that asks. */
   headline: string;
-  /** CER-645: where it comes from, out of the headline ("From Nami, CER-607 landing planning"). */
+  /** LOOM-645: where it comes from, out of the headline ("From Nami, ITEM-607 landing planning"). */
   origin?: string;
   /** The ask without loom commands (those are in `for_agents`). */
   ask_plain: string;
@@ -2276,7 +2276,7 @@ export interface NowCard extends DecisionRow {
   explain_asked?: string;
   /** The owner's earlier answers on the same item, or to a decision it names. */
   earlier?: { id: string; what: string; answer: string; at?: string | null }[];
-  /** "Its asker ended 30 Nov; the answer still reaches CER-525". */
+  /** "Its asker ended 30 Nov; the answer still reaches ITEM-525". */
   liveness?: string;
   /** Open three days or more: still needed? Never a gate. */
   still_needed: boolean;
@@ -2363,7 +2363,7 @@ export interface RuntimeSetting {
   why?: string;
 }
 
-/** CER-351: the doc reader. */
+/** LOOM-351: the doc reader. */
 export type DocKind = 'markdown' | 'text' | 'code' | 'csv' | 'tsv' | 'image' | 'pdf' | 'html';
 
 export interface DocView {
@@ -2396,7 +2396,7 @@ export interface DocsRecent {
   docs: DocOpened[];
 }
 
-/** CER-489: an approved plan, live (`GET /api/plans/{id}`). */
+/** LOOM-489: an approved plan, live (`GET /api/plans/{id}`). */
 export interface PlanFinding {
   id: string;
   check: string;
@@ -2422,7 +2422,7 @@ export interface LivePlan {
   slip: number | null;
 }
 
-/** CER-493: the rest of an item's page (`work show --full`). */
+/** LOOM-493: the rest of an item's page (`work show --full`). */
 export interface ItemFacts {
   commits: { repo: string; sha: string; message: string; at: string | null; by: string | null }[];
   files: string[];
@@ -2430,7 +2430,7 @@ export interface ItemFacts {
   overlaps: Overlap[];
   mistakes: { id: string; kind: string; outcome: string; at: string }[];
   room: Message[];
-  /** CER-744: `differs` lists what the card says that loom left as it is, or a conflict waiting for an answer. */
+  /** LOOM-744: `differs` lists what the card says that loom left as it is, or a conflict waiting for an answer. */
   jira: { key: string; url: string; differs?: string[] } | null;
   last_fact_at: string | null;
   stale_hours: number | null;
@@ -2444,7 +2444,7 @@ export interface ItemFacts {
 }
 
 
-/** CER-574: one route's timings as the server measured them (`GET /api/perf`). */
+/** LOOM-574: one route's timings as the server measured them (`GET /api/perf`). */
 export interface RouteTiming {
   route: string;
   count: number;
@@ -2458,7 +2458,7 @@ export interface PerfSnapshot {
   at?: string;
 }
 
-/** CER-589: flow from the stage facts (`GET /api/flow`). */
+/** LOOM-589: flow from the stage facts (`GET /api/flow`). */
 export interface FlowWeek {
   start: string;
   merged: string[];
@@ -2502,7 +2502,7 @@ export interface FlowView {
   cost: { id: string; title: string; tokens: number; failed_tokens: number; runs: number; failed_runs: number }[];
 }
 
-/** CER-581/583: the facts behind an item's stage (`GET /api/work/{id}/why`, `loom work why`). */
+/** LOOM-581/583: the facts behind an item's stage (`GET /api/work/{id}/why`, `loom work why`). */
 export interface WhyView {
   id: string;
   title: string;
@@ -2514,7 +2514,7 @@ export interface WhyView {
   warnings: string[];
 }
 
-/** CER-589: the owner's daily digest from facts (`GET /api/digest`, `loom digest`). */
+/** LOOM-589: the owner's daily digest from facts (`GET /api/digest`, `loom digest`). */
 export interface DigestLine {
   id: string;
   title: string;
@@ -2535,7 +2535,7 @@ export interface BurnUp {
   done: number[];
 }
 
-/** CER-632: a secret or file a teammate sent the person, waiting to be opened once; never its value. */
+/** LOOM-632: a secret or file a teammate sent the person, waiting to be opened once; never its value. */
 export interface TeammateSend {
   id: string;
   kind: 'secret' | 'file' | 'attachment';
@@ -2547,7 +2547,7 @@ export interface TeammateSend {
   expires_at: string;
 }
 
-/** CER-632: a teammate's secret, opened once. */
+/** LOOM-632: a teammate's secret, opened once. */
 export interface OpenedSecret {
   id: string;
   label: string;

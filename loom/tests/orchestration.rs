@@ -311,7 +311,7 @@ fn a_brief_says_what_changed_since_the_session_last_looked() {
     env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "app builder"));
     let w = env.work("Alerts");
     let run = env.builder("s1", &w).unwrap();
-    env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, "Next: open the PR from cer-1-alerts.", false));
+    env.as_(&session("s1"), |tx, ctx| ops::handoff::write(tx, ctx, &w, "Next: open the PR from item-1-alerts.", false));
     let first = env.as_(&session("s1"), |tx, ctx| ops::briefing::brief(tx, ctx, None, true));
     assert!(first.since_seq.is_none());
     assert_eq!(first.items[0].id, w);
@@ -567,8 +567,8 @@ fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
         );
         d["id"].as_str().unwrap().to_string()
     };
-    ask("s2", "From s2, CER-8: approve the landing copy", "Is the landing copy right?");
-    let first = ask("s1", "From s1, CER-7: approve the pricing table", "Is the pricing table right?");
+    ask("s2", "From s2, ITEM-8: approve the landing copy", "Is the landing copy right?");
+    let first = ask("s1", "From s1, ITEM-7: approve the pricing table", "Is the pricing table right?");
     let prompt = || {
         context_of(&b.hook(
             "context",
@@ -594,7 +594,7 @@ fn needs_you_is_asked_for_only_when_the_owner_list_changed() {
     assert_eq!(stop("done"), Value::Null, "the same list again needs no block");
     b.json(&["decide", "answer", &first, "Yes"], &[]);
     assert_eq!(stop("done"), Value::Null, "nothing left to present");
-    ask("s1", "From s1, CER-9: choose the footer links", "Should the footer link the status page?");
+    ask("s1", "From s1, ITEM-9: choose the footer links", "Should the footer link the status page?");
     assert_eq!(stop("done")["decision"], "block", "a new item changes the list");
     let start = context_of(&b.hook(
         "session-start",
@@ -609,7 +609,7 @@ fn commit_on(b: &Bin, sid: &str, work: &str, sha: &str) {
     let cfg = loom::config::Config::parse(TEST_CONFIG, "test").unwrap();
     db.write(|tx| {
         let ctx = session(sid).resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Hook)?;
-        let ev = ctx.event(ty::GIT_COMMIT).work(Some(work)).subject(sha).data(json!({"branch": "cer-1-pricing"}));
+        let ev = ctx.event(ty::GIT_COMMIT).work(Some(work)).subject(sha).data(json!({"branch": "item-1-pricing"}));
         ops::emit(tx, &ctx, ev).map(|_| ())
     })
     .unwrap();
@@ -658,11 +658,11 @@ fn a_stale_handoff_gets_a_draft_and_one_nudge() {
     );
     assert_eq!(drafts["rows"][0]["n"], 1, "one draft per stale commit: {drafts}");
     let body = b.json(&["db", "query", "select data from event where type = 'work.handoff_draft'"], &[]);
-    assert!(body.to_string().contains("Branch: cer-1-pricing"), "{body}");
+    assert!(body.to_string().contains("Branch: item-1-pricing"), "{body}");
     assert!(!body.to_string().contains("lhub_secret_in_reply"), "no transcript text in the draft: {body}");
     let shown = b.json(&["brief", "--session", "s1"], &[]);
     assert!(shown.to_string().contains("draft by loom, newer than the note"), "{shown}");
-    assert!(shown.to_string().contains("Branch: cer-1-pricing"), "{shown}");
+    assert!(shown.to_string().contains("Branch: item-1-pricing"), "{shown}");
     assert!(!shown.to_string().contains("lhub_secret_in_reply"), "no transcript text in the draft: {shown}");
 
     b.json(&["work", "handoff", &id, "-m", "Table done; next: tests."], &s1);
@@ -738,7 +738,7 @@ fn hooks_brief_at_start_deliver_messages_once_and_warn_in_claimed_areas() {
     b.json(&["session", "name", "landing blog"], &[("LOOM_SESSION", "s1")]);
     b.json(&["session", "claim", "repo:acme-landing"], &[("LOOM_SESSION", "s1")]);
 
-    let push = b.bash("s2", &landing, "git push -u origin cer-9-footer");
+    let push = b.bash("s2", &landing, "git push -u origin item-9-footer");
     let warning = context_of(&push);
     assert!(warning.contains("repo:acme-landing is claimed by session \"landing blog\""), "{push}");
     assert!(warning.contains("loom room say --to \"landing blog\""));
@@ -1019,7 +1019,7 @@ fn a_proposal_carries_its_plan_and_only_the_owners_approve_creates_it() {
 
 /// The owner picks "Approve (Recommended)" in a pop-up; that answer approves the plan.
 #[test]
-fn cer_576_approve_recommended_from_a_pop_up_approves_the_plan() {
+fn item_576_approve_recommended_from_a_pop_up_approves_the_plan() {
     let mut env = Env::new("orch-approve-recommended");
     env.start_session("s1");
     let parent = env.work("Expiry alerts");
@@ -1182,7 +1182,7 @@ fn stale_untriaged_issues_are_marked_and_parked_in_one_go() {
     assert_eq!(planned(&mut env).issues.len(), 2, "a parked issue that changes on GitHub comes back");
 }
 
-/// CER-258, proven on MK-127 (`cer-226-freed` named before its item existed) and MK-147 (`cer-251-swap`, another
+/// LOOM-258, proven on MK-127 (`item-226-freed` named before its item existed) and MK-147 (`item-251-swap`, another
 /// session's number): a branch named for an item is refused unless the item exists and is this session's.
 #[test]
 fn a_branch_named_for_an_item_must_be_the_callers_item() {
@@ -1200,7 +1200,7 @@ fn a_branch_named_for_an_item_must_be_the_callers_item() {
     };
     let theirs = b.bash("s2", &repo, &format!("git checkout -b {id}-swap"));
     assert!(deny(&theirs).contains("isn't this session's item"), "MK-147: {theirs}");
-    let missing = b.bash("s2", &repo, "git worktree add -b cer-9999-freed ../w origin/main");
+    let missing = b.bash("s2", &repo, "git worktree add -b item-9999-freed ../w origin/main");
     assert!(deny(&missing).contains("doesn't exist") && deny(&missing).contains("loom work new"), "MK-127: {missing}");
     assert!(deny(&b.bash("s1", &repo, &format!("git switch -c {id}-mine"))).is_empty(), "the creator's own item");
     b.json(&["session", "claim", "work", &id.to_uppercase()], &[("LOOM_SESSION", "s2")]);
@@ -1225,7 +1225,7 @@ fn a_merge_warns_only_when_its_own_diff_lands_in_a_path_claim() {
             repo: "acme/acme-landing".into(),
             number: n,
             author_id: Some("owner".into()),
-            branch: Some(format!("cer-9-x{n}")),
+            branch: Some(format!("item-9-x{n}")),
             base: Some("main".into()),
             work_id: None,
             also_work: vec![],
@@ -1323,7 +1323,7 @@ fn a_repo_claim_warns_only_about_changes_to_the_claimers_files() {
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "base"]);
     git(&["update-ref", "refs/remotes/origin/release", "HEAD"]);
-    git(&["checkout", "-q", "-b", "cer-9-footer"]);
+    git(&["checkout", "-q", "-b", "item-9-footer"]);
     std::fs::write(landing.join("footer.ts"), "b\n").unwrap();
     git(&["commit", "-qam", "footer"]);
     b.start("s1", &landing);
@@ -1333,7 +1333,7 @@ fn a_repo_claim_warns_only_about_changes_to_the_claimers_files() {
     let record = |files: &[&str]| {
         let l = ops::overlap::LocalBranch {
             repo: "acme-landing".into(),
-            branch: "cer-8-blog".into(),
+            branch: "item-8-blog".into(),
             base: Some("release".into()),
             files: files.iter().map(|f| f.to_string()).collect(),
             session_id: Some("s1".into()),
@@ -1346,9 +1346,9 @@ fn a_repo_claim_warns_only_about_changes_to_the_claimers_files() {
             .unwrap();
     };
     record(&["blog/post.ts"]);
-    assert!(b.bash("s2", &landing, "git push -u origin cer-9-footer").is_null(), "unrelated files: no warning");
+    assert!(b.bash("s2", &landing, "git push -u origin item-9-footer").is_null(), "unrelated files: no warning");
     record(&["blog/post.ts", "footer.ts"]);
-    let warning = context_of(&b.bash("s2", &landing, "git push -u origin cer-9-footer"));
+    let warning = context_of(&b.bash("s2", &landing, "git push -u origin item-9-footer"));
     assert!(warning.contains("repo:acme-landing is claimed by session \"landing blog\""), "{warning}");
 }
 
@@ -1714,7 +1714,7 @@ fn next_offers_the_callers_repo_and_a_teammates_own_items() {
 }
 
 /// Nobody could say who was overloaded (Hoshi held ten items, found by counting `room who`), and "waits on
-/// CER-442" named an item, not who holds it. Load per session and person, flagged over `load.max_items`, and the
+/// ITEM-442" named an item, not who holds it. Load per session and person, flagged over `load.max_items`, and the
 /// blocked line names the holder.
 #[test]
 fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
@@ -1749,7 +1749,7 @@ fn load_per_session_and_person_flags_overload_and_blocked_names_who() {
     let say = |q: ops::today::Question| today.answers.iter().find(|a| a.question == q).unwrap().text.clone();
     let load = say(ops::today::Question::Load);
     assert!(load.contains("Hoshi (AI agent session) works on 7 open items"), "{load}");
-    assert!(load.contains("Owner (person) 1"), "CER-507: humans count, each name labelled: {load}");
+    assert!(load.contains("Owner (person) 1"), "ITEM-507: humans count, each name labelled: {load}");
     let blocked = say(ops::today::Question::Blocked);
     let names = format!("\"Waits on Hoshi's\" ({waiting}) waits on \"Item 0\" ({})", held[0]);
     assert!(blocked.contains(&names) && blocked.contains("held by Hoshi"), "{blocked}");

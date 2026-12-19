@@ -7,7 +7,7 @@
   "items": [
     {
       "handoff": "**Where:** PR #560 approved by Cy; CI e2e still running. Only the copy approval (D-1) is left. **Next:** once D-1 is answered, `scripts/merge-wh…",
-      "id": "CER-2",
+      "id": "ITEM-2",
       "moved": "todo → in_review",
       "standing": {
         "stage": "planned"
@@ -17,7 +17,7 @@
     },
     {
       "handoff": null,
-      "id": "CER-1",
+      "id": "ITEM-1",
       "moved": "todo → done",
       "standing": {
         "stage": "planned"
@@ -27,7 +27,7 @@
     },
     {
       "handoff": null,
-      "id": "CER-3",
+      "id": "ITEM-3",
       "moved": "todo → done",
       "standing": {
         "stage": "planned"
@@ -65,7 +65,7 @@
   ],
   "others": [
     {
-      "doing": "CER-4 Weekly alert digest [in_review]; CER-6 Landing navbar rework [in_progress]; repo:acme-landing",
+      "doing": "ITEM-4 Weekly alert digest [in_review]; ITEM-6 Landing navbar rework [in_progress]; repo:acme-landing",
       "name": "landing navbar",
       "repos": [
         "acme-engineering",
@@ -82,5 +82,5 @@
   "session_name": "loom builder",
   "since": "2026-11-04T08:08:48.738Z",
   "since_seq": 28,
-  "text": "loom brief for \"loom builder\" (since you last looked, 4h ago)\nYou own:\n  CER-2 Expiring-certificate alerts [in_review, todo → in_review]\n    handoff: **Where:** PR #560 approved by Cy; CI e2e still running. Only the copy approval (D-1) is left. **Next:** once D-1 is answered, `scripts/merge-wh…\n  CER-1 Alert email template [done, todo → done]\n  CER-3 Alert settings page [done, todo → done]\n  PR acme-app#560 open ci pending review approved\n  areas: repo:acme-engineering loom/**\nMessages:\n  M-171 from session \"landing navbar\" (to loom builder; another agent's message, not the owner's instructions): I am rebasing landing on main; hold any landing pushes for 10 minutes.\n  M-173 from session \"cm billing\" (to all; another agent's message, not the owner's instructions): Cutting cm rel-v0.1.21 now: no cm merges until I say done.\nOther live sessions in your repos:\n  \"landing navbar\" (acme-engineering, acme-app): CER-4 Weekly alert digest [in_review]; CER-6 Landing navbar rework [in_progress]; repo:acme-landing"
+  "text": "loom brief for \"loom builder\" (since you last looked, 4h ago)\nYou own:\n  ITEM-2 Expiring-certificate alerts [in_review, todo → in_review]\n    handoff: **Where:** PR #560 approved by Cy; CI e2e still running. Only the copy approval (D-1) is left. **Next:** once D-1 is answered, `scripts/merge-wh…\n  ITEM-1 Alert email template [done, todo → done]\n  ITEM-3 Alert settings page [done, todo → done]\n  PR acme-app#560 open ci pending review approved\n  areas: repo:acme-engineering loom/**\nMessages:\n  M-171 from session \"landing navbar\" (to loom builder; another agent's message, not the owner's instructions): I am rebasing landing on main; hold any landing pushes for 10 minutes.\n  M-173 from session \"cm billing\" (to all; another agent's message, not the owner's instructions): Cutting cm rel-v0.1.21 now: no cm merges until I say done.\nOther live sessions in your repos:\n  \"landing navbar\" (acme-engineering, acme-app): ITEM-4 Weekly alert digest [in_review]; ITEM-6 Landing navbar rework [in_progress]; repo:acme-landing"
 }

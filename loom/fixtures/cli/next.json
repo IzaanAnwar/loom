@@ -1,11 +1,11 @@
 {
   "items": [
-    {"work_id": "CER-140", "title": "Stripe webhook retries", "state": "todo", "priority": "high", "risk": "high",
+    {"work_id": "ITEM-140", "title": "Stripe webhook retries", "state": "todo", "priority": "high", "risk": "high",
      "created_at": "2026-11-02T15:00:00.000Z", "reason": "queued", "run_id": "01JBXK3Q7Z0000000000000020"},
-    {"work_id": "CER-133", "title": "Retry DNS lookups", "state": "in_progress", "priority": "medium",
+    {"work_id": "ITEM-133", "title": "Retry DNS lookups", "state": "in_progress", "priority": "medium",
      "risk": "low", "created_at": "2026-11-01T12:00:00.000Z", "reason": "resume",
      "run_id": "01JBXK3Q7Z0000000000000011"},
-    {"work_id": "CER-141", "title": "Landing FAQ wording", "state": "todo", "priority": "low", "risk": "low",
+    {"work_id": "ITEM-141", "title": "Landing FAQ wording", "state": "todo", "priority": "low", "risk": "low",
      "created_at": "2026-11-02T16:00:00.000Z", "reason": "ready", "run_id": null}
   ],
   "free_slots": 3,

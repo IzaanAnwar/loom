@@ -1,7 +1,7 @@
 [
   {
     "id": "01JBXK3Q7Z0000000000000030",
-    "work_id": "CER-131",
+    "work_id": "ITEM-131",
     "run_id": "01JBXK3Q7Z0000000000000010",
     "proof_n": 2,
     "kind": "qa_verified",
@@ -14,7 +14,7 @@
   },
   {
     "id": "01JBXK3Q7Z0000000000000031",
-    "work_id": "CER-131",
+    "work_id": "ITEM-131",
     "run_id": "01JBXK3Q7Z0000000000000010",
     "proof_n": null,
     "kind": "test",

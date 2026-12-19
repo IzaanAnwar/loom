@@ -1,13 +1,13 @@
 [
   {
-    "id": "CER-131",
+    "id": "ITEM-131",
     "title": "Expiring-certificate alerts",
     "type": "feature",
     "repo": "acme-app",
     "areas": ["notifications"],
     "priority": "high",
     "risk": "medium",
-    "parent_id": "CER-130",
+    "parent_id": "ITEM-130",
     "accountable_id": "owner",
     "created_by": "agent:main",
     "created_at": "2026-11-03T09:00:00.000Z",

@@ -58,10 +58,12 @@ pub fn run(cmd: GithubCmd) -> Result<Out> {
     match cmd {
         GithubCmd::Connect => {
             if !is_human(&cfg) {
-                return Err(Error::refused("signing loom in to GitHub is the owner's: run `loom github connect` yourself"));
+                return Err(Error::refused(
+                    "signing loom in to GitHub is the owner's: run `loom github connect` yourself",
+                ));
             }
             let (ep, code) = host::connect_start(&cfg.gh)?;
-            eprintln!(
+            crate::errln!(
                 "Open {} and enter the code {} (it expires in {} minutes).",
                 code.verification_uri,
                 code.user_code,
@@ -79,7 +81,9 @@ pub fn run(cmd: GithubCmd) -> Result<Out> {
             let s = host::status(&cfg.gh);
             let how = match (s.via.as_str(), &s.login) {
                 ("api", Some(l)) => format!("{} through its API, signed in as {l}", s.host),
-                ("gh", Some(l)) => format!("{} through the gh CLI as {l}; `loom github connect` to sign loom in", s.host),
+                ("gh", Some(l)) => {
+                    format!("{} through the gh CLI as {l}; `loom github connect` to sign loom in", s.host)
+                }
                 _ => format!("{} is not reached: {}", s.host, s.error.clone().unwrap_or_default()),
             };
             Out::new(&s, how)
@@ -114,7 +118,9 @@ pub fn run(cmd: GithubCmd) -> Result<Out> {
         }
         GithubCmd::Disconnect => {
             if !is_human(&cfg) {
-                return Err(Error::refused("signing loom out of GitHub is the owner's: run `loom github disconnect` yourself"));
+                return Err(Error::refused(
+                    "signing loom out of GitHub is the owner's: run `loom github disconnect` yourself",
+                ));
             }
             let removed = host::disconnect(&cfg.gh)?;
             Out::new(

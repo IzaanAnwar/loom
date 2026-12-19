@@ -1370,7 +1370,7 @@ fn missing(c: &GateCheck) -> String {
 /// What GitHub reports when it refused to start the PR's jobs `build` and `lint`.
 const REFUSED: Pull = Pull { rollup: "FAILURE", refused: &["build", "lint"], ..Pull::DEFAULT };
 
-/// CER-918: where the owner allows it and GitHub refused to start the PR's jobs, its agent merges once `loom pr
+/// LOOM-918: where the owner allows it and GitHub refused to start the PR's jobs, its agent merges once `loom pr
 /// prove` recorded the repo's check passing on the head's exact tree; a failing run, a run on another tree, folder or
 /// argv (to the byte and the argument boundary), or no grant is no proof.
 #[test]

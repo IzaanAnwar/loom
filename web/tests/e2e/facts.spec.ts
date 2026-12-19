@@ -9,7 +9,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto(signIn());
 });
 
-// CER-284: staleness says its cause and fix on Home and on Now.
+// LOOM-284: staleness says its cause and fix on Home and on Now.
 test('a stale sync shows its cause and fix on Home and Now', async ({ page }) => {
   await page.route('**/api/home', async (route) => {
     const home = await (await route.fetch()).json();
@@ -22,7 +22,7 @@ test('a stale sync shows its cause and fix on Home and Now', async ({ page }) =>
   });
   await page.goto('/');
   await expect(page.locator('[data-sync="stalled"]').first()).toContainText('Cause: a gh call hung');
-  // CER-306: what the cards don't show is counted once, in words ("27 more" under no cards read as garbage).
+  // LOOM-306: what the cards don't show is counted once, in words ("27 more" under no cards read as garbage).
   await expect(page.locator('.needs [data-needs-rest]')).toHaveText(/^\d+ (more waiting on you|waiting on you: reviews, messages or answers that disagree)$/);
   await page.goto('/now');
   await expect(page.locator('[data-page="now"] [data-sync="stalled"]')).toContainText('Fix: check the network');
@@ -30,7 +30,7 @@ test('a stale sync shows its cause and fix on Home and Now', async ({ page }) =>
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-// CER-284: a session's subagents show under it with their own item, on Home and in the room.
+// LOOM-284: a session's subagents show under it with their own item, on Home and in the room.
 test('subagents show under their session with their item', async ({ page }) => {
   await page.route('**/api/cards', async (route) => {
     const cards = await (await route.fetch()).json();
@@ -59,7 +59,7 @@ test('subagents show under their session with their item', async ({ page }) => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-// CER-275: a teammate's PR that names the item by number is proposed, with Link and "Not this item".
+// LOOM-275: a teammate's PR that names the item by number is proposed, with Link and "Not this item".
 test('a proposed PR link waits on the item page for the owner', async ({ page }) => {
   const url = 'https://github.com/acme/rdap/pull/27';
   let linked = '';
@@ -81,7 +81,7 @@ test('a proposed PR link waits on the item page for the owner', async ({ page })
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-// CER-311: an unreachable session and one not answering show on Home and Now with the cause and the fix.
+// LOOM-311: an unreachable session and one not answering show on Home and Now with the cause and the fix.
 test('unreachable and not-answering sessions show their cause and fix on Home and Now', async ({ page }) => {
   const reach = {
     unreachable: [

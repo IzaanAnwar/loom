@@ -417,7 +417,7 @@ mod tests {
             kind,
             what: format!("what {id}"),
             ask: "ask".into(),
-            unblocks: "CER-1 merge".into(),
+            unblocks: "ITEM-1 merge".into(),
             options: vec!["Approve".into(), "Change".into()],
             gate_for: Some(GateFor::Merge),
             work_id: None,
@@ -447,7 +447,7 @@ mod tests {
         let text = decisions(&all);
         assert!(text.starts_with("These items need the owner (1 open)."));
         assert!(text.contains(
-            "\n1. [D-1] what D-1 | why it matters: CER-1 merge | ask: ask | options: Approve / Change | gate before \
+            "\n1. [D-1] what D-1 | why it matters: ITEM-1 merge | ask: ask | options: Approve / Change | gate before \
              merge | waiting since 2026-11-03T11:00:00.000Z"
         ));
         assert!(text.contains("- [D-2] what D-2: owner answered \"Approve\""));
