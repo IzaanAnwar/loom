@@ -23,8 +23,7 @@ struct WorkBoard: View {
     static func fits(height: CGFloat) -> Int { max(6, Int((height - top - bottom - heading) / card)) }
 
     var body: some View {
-        // What waits on you keeps its column when it is empty: an empty column there is the good news.
-        let shown = groups.filter { !$0.items.isEmpty || $0.lane != nil || $0.place == .needsYou }
+        let shown = groups.filter { !$0.items.isEmpty || $0.lane != nil }
         let room = (size.width - 44 - Self.gap * CGFloat(max(shown.count - 1, 0))) / CGFloat(max(shown.count, 1))
         let column = min(max(Metrics.boardColumn.lowerBound, room), Metrics.boardColumn.upperBound)
         // Both ways always: a board that only scrolled down would be as wide as its columns, so when the panel took
@@ -64,7 +63,7 @@ private struct BoardColumn: View {
     private var empty: String {
         if model.shell.hasFilters { return "No matching items" }
         if group.lane != nil { return "Drag an item here to plan it" }
-        return group.place == .needsYou ? "Nothing waits on you" : "Nothing here"
+        return "Nothing here"
     }
 
     var body: some View {
@@ -80,7 +79,7 @@ private struct BoardColumn: View {
             .accessibilityLabel("\(group.title), \(group.items.count) items")
             .accessibilityAddTraits(.isHeader)
             ForEach(isOpen ? group.items : Array(group.items.prefix(limit))) { item in
-                WorkCard(model: model, item: item, showsAsk: group.place != .needsYou, finished: group.isFinished,
+                WorkCard(model: model, item: item, finished: group.isFinished,
                          selected: model.selection == item.selection)
                     .plansDrop(model, on: group.lane, before: item.id)
                     .transition(.opacity.animation(Motion.swap))
@@ -115,14 +114,14 @@ private struct BoardColumn: View {
 private struct WorkCard: View {
     let model: TodayModel
     let item: BoardItem
-    /// False in the column named for what it waits on.
-    let showsAsk: Bool
     /// On the Finished grouping: the card says when it finished, not how long it was in its last step.
     let finished: Bool
     let selected: Bool
 
+    /// When it finished, or how long it has been in its step; an open ask says its own age in its chip instead.
     private var time: String {
-        finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } ?? "" : item.since.map { age($0) } ?? ""
+        if item.ask != nil && !finished { return "" }
+        return finished ? item.finishedAt.map { FinishedDay.when($0, now: .now, calendar: .current) } ?? "" : item.since.map { age($0) } ?? ""
     }
 
     var body: some View {
@@ -139,7 +138,7 @@ private struct WorkCard: View {
                         Text(model.repoNames[repo] ?? repo).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    if item.ask != nil || item.pr != nil { ItemFact(item: item, showsAsk: showsAsk) }
+                    if item.ask != nil { AskChip(since: model.oldestAskByItem[item.id]?.at) } else if let pr = item.pr { PullRequestMark(pr: pr) }
                     Text(time).foregroundStyle(Ink.tertiary).monospacedDigit()
                 }
                 .font(TextStyle.callout)
@@ -150,7 +149,7 @@ private struct WorkCard: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: "Open in New Window") { model.openWindow(item.selection) }
         .overlay(alignment: .leading) {
-            if let hue = item.exceptionHue(inAskColumn: !showsAsk) {
+            if let hue = item.exceptionHue {
                 Capsule().fill(hue).frame(width: 3).padding(.vertical, 9).padding(.leading, 3).allowsHitTesting(false)
             }
         }

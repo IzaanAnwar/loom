@@ -115,9 +115,13 @@ struct ClampedText: View {
                     _ = await MarkdownText.parsedApart(text)
                 }
             if isLong {
-                Button(isOpen ? "Show Less" : "Show More") { isOpen ? close() : open() }
+                Button { isOpen ? close() : open() } label: {
+                    HStack(spacing: 4) {
+                        Text(isOpen ? "Show Less" : "Show More")
+                        Image(systemName: isOpen ? "chevron.up" : "chevron.down").font(Glyph.popUp)
+                    }
+                }
                     .buttonStyle(.quietLink)
-                    .font(TextStyle.callout.weight(.medium))
                     .contentTransition(.identity)
                     .accessibilityHint(isOpen ? "Shows the first lines only" : "Shows the whole text")
             }

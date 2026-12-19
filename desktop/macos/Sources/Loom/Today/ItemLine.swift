@@ -37,8 +37,6 @@ struct ItemLine: View {
     let selected: Bool
     var renaming = false
     var finished = false
-    /// False in a group already named for what it waits on.
-    var showsAsk = true
     var showsAgent = true
     var narrow = false
     var note: WorkSince.Note?
@@ -46,7 +44,7 @@ struct ItemLine: View {
 
     var body: some View {
         Button { model.click(item.selection) } label: {
-            WorkRow(model: model, item: item, renaming: renaming, finished: finished, showsAsk: showsAsk, showsAgent: showsAgent,
+            WorkRow(model: model, item: item, renaming: renaming, finished: finished, showsAgent: showsAgent,
                     narrow: narrow, note: note, notesColumn: notesColumn)
                 .padding(.horizontal, 12)
                 .frame(height: 38)

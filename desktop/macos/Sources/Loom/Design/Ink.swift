@@ -29,7 +29,7 @@ nonisolated enum Ink {
     /// The page.
     static let window = Color(Swatch.window)
     /// The sidebar: opaque, one step off the page.
-    static let side = Color(light: 0xF3F3F4, dark: 0x202022)
+    static let side = Color(Swatch.sidebar)
     /// Raised surfaces: an open ask, a card, the palette.
     static let card = Color(light: 0xFFFFFF, dark: 0x29292C)
     /// A board column's lane under its cards.
@@ -89,4 +89,28 @@ nonisolated enum Swatch {
     static let accent: Pair = (0x007AFF, 0x0A84FF)
     static let states = [ask, ok, bad, merged, working]
     static let window: Pair = (0xFFFFFF, 0x171718)
+    static let sidebar: Pair = (0xF3F3F4, 0x202022)
+
+    /// How far apart two colours look: their distance in OKLab, times 100. About 2 is visible side by side; two
+    /// 24 pt discs need about 10 to read as two colours at a glance.
+    static func distance(_ a: UInt32, _ b: UInt32) -> Double {
+        let (p, q) = (oklab(a), oklab(b))
+        return 100 * ((p.0 - q.0) * (p.0 - q.0) + (p.1 - q.1) * (p.1 - q.1) + (p.2 - q.2) * (p.2 - q.2)).squareRoot()
+    }
+
+    private static func oklab(_ value: UInt32) -> (Double, Double, Double) {
+        let (r, g, b) = (linear(value >> 16 & 255), linear(value >> 8 & 255), linear(value & 255))
+        let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+        let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+        let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+        return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+    }
+
+    /// An sRGB channel as linear light.
+    static func linear(_ channel: UInt32) -> Double {
+        let c = Double(channel) / 255
+        return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+    }
 }

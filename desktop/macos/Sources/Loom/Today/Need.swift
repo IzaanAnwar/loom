@@ -60,15 +60,21 @@ struct Need: Identifiable {
         }
     }
 
-    /// When the oldest open need of each key was raised: by asker (`asker(_:)`), an agent waits on you
-    /// since then; by item, the item does. One read of Today's needs, so the sidebar, Work and Today give one age.
-    static func oldest(_ needs: [Need], by key: (Need) -> String?) -> [String: Date] {
-        var oldest: [String: Date] = [:]
+    /// The oldest open need of each key: by asker (`asker(_:)`), what an agent waits on you for and since when; by
+    /// item, what the item does. One read of Today's needs, so the sidebar, Work and Today give one title and one age.
+    static func oldest(_ needs: [Need], by key: (Need) -> String?) -> [String: Open] {
+        var oldest: [String: Open] = [:]
         for need in needs {
-            guard let key = key(need), let at = need.at else { continue }
-            oldest[key] = min(oldest[key] ?? at, at)
+            guard let key = key(need), let at = need.at, at < oldest[key]?.at ?? .distantFuture else { continue }
+            oldest[key] = Open(title: need.short, at: at)
         }
         return oldest
+    }
+
+    /// An open need as the sidebar and Work name it: its title, and when it was raised.
+    struct Open: Equatable {
+        let title: String
+        let at: Date
     }
 
     /// Everything waiting on the owner, the oldest first.

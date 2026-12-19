@@ -35,7 +35,7 @@ struct AgentPage: View {
         Group {
             if let session {
                 ScrollView {
-                    content(session).pageColumn()
+                    content(Who(session: session)).pageColumn()
                 }
                 .pageScroll()
                 // The page fades out over its last 24 pt above the message field.
@@ -56,8 +56,8 @@ struct AgentPage: View {
                     }
                     .background(Ink.window)
                 }
-            } else if let stopped = data.value?["session"], stopped["name"].string != nil {
-                ScrollView { stoppedContent(stopped).pageColumn() }.pageScroll()
+            } else if let record = data.value?["session"], record["name"].string != nil {
+                ScrollView { content(Who(record: record)).pageColumn() }.pageScroll()
             } else {
                 EmptyState(symbol: "person", title: "This agent has stopped",
                            detail: "It is no longer running and nothing of it waits on you.") {
@@ -71,24 +71,32 @@ struct AgentPage: View {
         .keepsFresh(data, model, every: 4, key: id)
     }
 
+    /// The page for a listed agent and for a stopped one alike: what it waits on you for, what it is or was on, and
+    /// what you said to each other; a stopped one ends with the last thing it said.
     @ViewBuilder
-    private func content(_ session: AgentBoard.LiveSession) -> some View {
-        let asks = model.snapshot.map(Need.all)?.filter { $0.isFrom(session.name) } ?? []
-        let items = model.agentItems.filter { $0.health?.session == session.name || $0.id == session.work?.id }
+    private func content(_ who: Who) -> some View {
+        let asks = model.snapshot.map(Need.all)?.filter { $0.isFrom(who.name) } ?? []
+        let items = model.agentItems.filter { $0.health?.session == who.name || $0.id == who.workID }
         VStack(alignment: .leading, spacing: 0) {
-            let stopped = session.endedAt?.loomDate
-            AgentByline(session: session, words: stopped.map { "stopped \(ago($0))" } ?? session.state.phrase(minutes: session.minutes))
-            PageHeadline(title: session.work?.title ?? session.line,
-                         lead: [items.isEmpty ? nil : plural(items.count, "item"), asks.isEmpty ? nil : "\(plural(asks.count, "ask")) for you"]
-                             .compactMap { $0 }.joined(separator: " · ").nilIfEmpty)
+            AgentByline(who: who)
+            let title = who.workShort ?? items.first?.short ?? asks.first?.short
+            PageHeadline(title: title ?? "Not on an item", lead: [items.isEmpty ? nil : plural(items.count, "item"),
+                                                                 asks.isEmpty ? nil : "\(plural(asks.count, "ask")) for you"]
+                             .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
+                         titleInk: title == nil ? Ink.tertiary : Ink.label, lines: 2)
             if !asks.isEmpty {
                 SectionLabel("Waits on you", top: 0)
-                NeedList(model: model, needs: asks, asker: session.name)
+                NeedList(model: model, needs: asks, asker: who.name)
             }
             if !items.isEmpty {
-                ItemSection(model: model, title: stopped == nil ? "Working on" : "Was working on", items: items, none: "", showsAgent: false)
+                ItemSection(model: model, title: who.stoppedAt == nil ? "Working on" : "Was working on", items: items, none: "",
+                            showsAgent: false)
             }
-            if !messages.isEmpty {
+            if who.isRecord, let last = lastWords(of: who) {
+                SectionLabel("Its last message")
+                RoomBubble(post: RoomPost(last), me: model.me)
+                if let ending = who.ending { Text(ending).font(TextStyle.detail).foregroundStyle(Ink.tertiary).padding(.top, 6) }
+            } else if !messages.isEmpty {
                 // Read after the click when nothing was read ahead: it comes in below the rest and moves nothing.
                 VStack(alignment: .leading, spacing: 0) {
                     SectionLabel("Messages")
@@ -99,21 +107,8 @@ struct AgentPage: View {
         }
     }
 
-    /// A stopped agent from its own record: who it was, when it was last heard, and what it last said.
-    @ViewBuilder
-    private func stoppedContent(_ record: JSON) -> some View {
-        let name = record["name"].text
-        let said = (data.value?["messages"].array ?? []).filter { $0["from_name"].string == name || $0["from_session"].string == id }
-        VStack(alignment: .leading, spacing: 0) {
-            let ended = record["ended_at"].date ?? record["last_seen_at"].date
-            let why = record["end_reason"].string.map { " (\($0.words))" } ?? ""
-            AgentHeadline(name: name, state: .gone, minutes: 0,
-                          words: ended.map { "\(name) stopped \(ago($0))\(why)." } ?? "\(name) has stopped.")
-            if let last = said.last {
-                SectionLabel("Its last message", top: 0)
-                RoomBubble(post: RoomPost(last), me: model.me)
-            }
-        }
+    private func lastWords(of who: Who) -> JSON? {
+        (data.value?["messages"].array ?? []).last { $0["from_name"].string == who.name || $0["from_session"].string == id }
     }
 
     /// Only what this agent said and what was said to it; the room's broadcasts stay in Room.
@@ -124,39 +119,56 @@ struct AgentPage: View {
     }
 }
 
-/// Over a live agent's headline: its small mark, its name and how it is doing, "Kaze · working".
-private struct AgentByline: View {
-    let session: AgentBoard.LiveSession
-    let words: String
-
-    var body: some View {
-        HStack(spacing: 7) {
-            AgentMark(name: session.name, state: session.state, minutes: session.minutes, size: 18, turns: true)
-                .opacity(session.endedAt == nil ? 1 : 0.5)
-            Text("\(Text(session.name).foregroundStyle(Ink.label)) · \(words)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(session.name), \(words)")
-        .accessibilityAddTraits(.isHeader)
-        .padding(.bottom, 8)
-    }
-}
-
-/// An agent's name over its page with its avatar, and how it is doing in words.
-private struct AgentHeadline: View {
+/// Who an agent page is about: the sidebar's session while loom lists it, else the session's own record.
+private struct Who {
     let name: String
     let state: SessionState
     let minutes: Int
-    let words: String
+    let stoppedAt: Date?
+    var workID: String?
+    var workShort: String?
+    /// From the record: a session loom no longer lists, so the page shows the last thing it said.
+    var isRecord = false
+    /// How its session ended, in words, when the record says.
+    var ending: String?
+
+    init(session: AgentBoard.LiveSession) {
+        (name, state, minutes, stoppedAt) = (session.name, session.state, session.minutes, session.endedAt?.loomDate)
+        (workID, workShort) = (session.work?.id, session.work?.short)
+    }
+
+    init(record: JSON) {
+        (name, state, minutes) = (record["name"].text, .gone, 0)
+        stoppedAt = record["ended_at"].date ?? record["last_seen_at"].date
+        isRecord = true
+        ending = record["end_reason"].string.map(Self.ending)
+    }
+
+    /// loom's end reasons as the web board says them.
+    static func ending(_ reason: String) -> String {
+        switch reason {
+        case "prompt_input_exit": "It closed its session."
+        case "clear": "Its session was cleared."
+        case "logout": "Its account logged out."
+        default: "Its session ended."
+        }
+    }
+}
+
+/// Over an agent's headline: its small mark, its name and how it is doing, "Kaze · working", "Kaminari · stopped 15h".
+private struct AgentByline: View {
+    let who: Who
+
+    private var words: String { who.stoppedAt.map { "stopped \(age($0))" } ?? who.state.phrase(minutes: who.minutes) }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            AgentMark(name: name, state: state, minutes: minutes, size: 32, turns: true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).displayStyle().foregroundStyle(Ink.label).accessibilityAddTraits(.isHeader)
-                Text(words).foregroundStyle(Ink.secondary)
-            }
+        HStack(spacing: 7) {
+            AgentMark(name: who.name, state: who.state, minutes: who.minutes, size: 18, turns: true, isStopped: who.stoppedAt != nil)
+            Text("\(Text(who.name).foregroundStyle(Ink.label)) · \(words)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
         }
-        .padding(.bottom, 22)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(who.name), \(words)")
+        .accessibilityAddTraits(.isHeader)
+        .padding(.bottom, 8)
     }
 }

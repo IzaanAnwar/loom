@@ -183,12 +183,17 @@ struct PageHeadline: View {
     let title: String
     var lead: String?
     var stakes: String?
+    var titleInk = Ink.label
+    /// At most this many lines, the rest cut at the end: for a headline made of a name someone else wrote.
+    var lines: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .displayStyle()
-                .foregroundStyle(Ink.label)
+                .foregroundStyle(titleInk)
+                .lineLimit(lines)
+                .truncationMode(.tail)
                 .contentTransition(.numericText())
                 .accessibilityAddTraits(.isHeader)
             if lead != nil || stakes != nil {

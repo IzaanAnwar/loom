@@ -45,11 +45,11 @@ pub struct Ask {
     pub ask_name: String,
 }
 
-/// Where an open item sits.
+/// Where an open item sits in its flow. An ask about it is a fact beside its place (its `ask`), not a place: the item
+/// stays where its work is, so the owner reads flow and asks at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
-    NeedsYou,
     WorkedOn,
     InReview,
     ReadyToShip,
@@ -186,7 +186,7 @@ impl Doing {
         self.asks.keys().chain(self.health.keys())
     }
 
-    /// Where an item sits; nothing for a planned or finished one no agent is on and nobody is asked about.
+    /// Where an item sits; nothing for a planned or finished one no agent is on.
     pub fn place(&self, work: &Work, pr: Option<&Pr>, now: Ts) -> Option<Place> {
         let moved = [work.stage_since, pr.and_then(|pr| pr.detail.updated_at), pr.and_then(|pr| pr.opened_at)]
             .into_iter()
@@ -195,7 +195,6 @@ impl Doing {
         let facts = PlaceFacts {
             state: work.state,
             stage: work.stage,
-            asked: self.asks.contains_key(&work.id),
             silent_minutes: self.health.get(&work.id).map(|health| health.minutes),
             moved,
         };
@@ -207,8 +206,6 @@ impl Doing {
 struct PlaceFacts {
     state: WorkState,
     stage: Stage,
-    /// An ask waits on the owner about it.
-    asked: bool,
     /// How long the session on it has been silent, when one is.
     silent_minutes: Option<i64>,
     /// When its stage or its PR last moved.
@@ -219,9 +216,6 @@ impl PlaceFacts {
     fn place(&self, now: Ts) -> Option<Place> {
         if matches!(self.state, WorkState::Done | WorkState::Cancelled) {
             return None;
-        }
-        if self.asked {
-            return Some(Place::NeedsYou);
         }
         if self.silent_minutes.is_some_and(|minutes| minutes < WORKED_ON_MINUTES) {
             return Some(Place::WorkedOn);
@@ -306,7 +300,7 @@ mod tests {
     }
 
     fn item(state: WorkState, stage: Stage) -> PlaceFacts {
-        PlaceFacts { state, stage, asked: false, silent_minutes: None, moved: None }
+        PlaceFacts { state, stage, silent_minutes: None, moved: None }
     }
 
     #[test]
@@ -318,11 +312,11 @@ mod tests {
     }
 
     #[test]
-    fn a_done_or_cancelled_item_sits_nowhere_even_when_asked_about() {
+    fn a_done_or_cancelled_item_sits_nowhere_even_while_worked_on() {
         let now = Ts::from_unix_ms(1_800_000_000_000);
         for state in [WorkState::Done, WorkState::Cancelled] {
-            let asked = PlaceFacts { asked: true, silent_minutes: Some(1), ..item(state, Stage::Merged) };
-            assert_eq!(asked.place(now), None, "{state:?}");
+            let worked = PlaceFacts { silent_minutes: Some(1), ..item(state, Stage::Merged) };
+            assert_eq!(worked.place(now), None, "{state:?}");
         }
     }
 

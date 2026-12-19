@@ -79,7 +79,7 @@ struct MarkdownText: View {
             .frame(maxWidth: MarkdownStyle.measure, alignment: .leading)
         case .heading(let level, let text):
             let style = MarkdownStyle.heading(level, inDocument: false)
-            Text(Markdown.inline(text)).font(MarkdownStyle.text(style.size, weight: style.weight))
+            Text(Markdown.inline(text)).font(MarkdownStyle.text(style.size, weight: style.weight)).foregroundStyle(Ink.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, style.above)
                 .accessibilityAddTraits(.isHeader)

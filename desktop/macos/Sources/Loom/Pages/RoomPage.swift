@@ -97,7 +97,8 @@ struct RoomPage: View {
         case .person, .teammateSession: RoomConversation(model: model, target: target, title: name(of: target), work: nil)
         case .session(let id): RoomSessionChat(model: model, id: id, name: name(of: target))
         case .secrets: RoomSecrets(model: model, waiting: waiting)
-        case .sessions: RoomSessions(sessions: list.sessions, live: model.liveSessions, work: list.work) { pick(.session($0)) }
+        case .sessions: RoomSessions(sessions: list.sessions, live: model.liveSessions, work: list.work,
+                                     asks: { model.askCount(from: $0.handle) }) { pick(.session($0)) }
         }
     }
 
@@ -289,7 +290,7 @@ private struct RoomList: View {
     }
 
     /// The sessions by group, as the list it opens files them.
-    private var sessionCounts: String { RoomSessions.counts(RoomSessions.states(list.sessions, live: model.liveSessions)) }
+    private var sessionCounts: String { RoomSessions.counts(RoomSessions.standings(list.sessions, live: model.liveSessions)) }
 
     private func isSession(_ target: RoomTarget) -> Bool {
         if case .session = target { return true }

@@ -420,8 +420,6 @@ private struct InsightsPullRequests: View {
     }
     /// The median time to merge over the same days, for the lead.
     @State private var kpis = PageData("kpi.get")
-    /// Each agent session's pull requests over the same days.
-    @State private var sessions = PageData("progress.get")
     @State private var open: String?
 
     /// One author's pull requests merged in the window.
@@ -446,14 +444,10 @@ private struct InsightsPullRequests: View {
                 if authors.isEmpty {
                     EmptyState(symbol: "arrow.triangle.pull", title: "No pull requests", detail: "None merged in this window.")
                 } else {
-                    ChartCard(title: "By person", note: "Pull requests each person merged, counted from GitHub.") {
+                    // Merged by person only: a count of what agents opened beside it would compare two measures, and
+                    // credit agents' work to whoever merged it.
+                    ChartCard(title: "By person", note: "Pull requests each person merged, counted from GitHub. Agent counts return when loom reports merged pull requests per agent.") {
                         CountBars(rows: people.map { (name(of: $0), Double($0.merged.count)) })
-                    }
-                    let agents = byAgent
-                    if !agents.isEmpty {
-                        ChartCard(title: "By agent", note: "Pull requests each agent opened in the last \(plural(Self.weeks(days), "week")).") {
-                            CountBars(rows: agents) { AvatarColors.hues[AvatarColors.look(of: $0, in: model.avatarHues).hue] }
-                        }
                     }
                     SectionLabel("People")
                     ForEach(people, id: \.id) { list($0) }
@@ -466,28 +460,15 @@ private struct InsightsPullRequests: View {
         }
         .onChange(of: days, initial: true) { _, value in
             kpis.args = ["window": .string("\(value)d")]
-            sessions.args = ["weeks": .number(Double(Self.weeks(value)))]
         }
         .keepsFresh(data, model, every: 30)
         .keepsFresh(kpis, model, every: 60, key: "\(days)")
-        .keepsFresh(sessions, model, every: 60, key: "\(days)")
     }
-
-    /// The weeks that cover `days`, as loom counts sessions' work by the week.
-    private static func weeks(_ days: Int) -> Int { max(1, (days + 6) / 7) }
 
     private func lead(open: Int) -> String {
         let merge = kpis.value?["kpis"].array.first { $0["id"].string == "lead_time_merged" }?["total"]["value"].double
         let still = "\(plural(open, "pull request")) still open."
         return merge.map { "Median time to merge \(hours($0 / 3600)). " + still } ?? still
-    }
-
-    /// Each agent's pull requests, its sessions together: an agent that started again is still one agent.
-    private var byAgent: [(name: String, count: Double)] {
-        let counts = (sessions.value?["sessions"].array ?? []).reduce(into: [String: Double]()) { counts, session in
-            counts[session["name"].text, default: 0] += session["prs"].double ?? 0
-        }
-        return counts.filter { $0.value > 0 }.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 || ($0.1 == $1.1 && $0.0 < $1.0) }
     }
 
     private func name(of author: Author) -> String {

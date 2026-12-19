@@ -271,40 +271,50 @@ struct RoomSessionChat: View {
     }
 }
 
-/// Every session of this Mac, working first, then quiet: the sidebar lists only those at work, this
-/// lists them all, each opening its chat. A session the sidebar shows takes the sidebar's state, so the two never
-/// disagree; the rest go by the room's word.
+/// Every session of this Mac, working first, then quiet, then stopped: the sidebar lists only those at work or waiting,
+/// this lists them all, each opening its chat. A session the sidebar shows takes the sidebar's state, stopped
+/// included, so the two never disagree; the rest go by the room's word.
 struct RoomSessions: View {
     let sessions: [RoomMember]
     let live: [AgentBoard.LiveSession]
     let work: (RoomMember) -> String?
+    /// How many of its asks wait on the owner.
+    let asks: (RoomMember) -> Int
     let open: (String) -> Void
 
-    static let groups = ["Working", "Quiet"]
+    static let groups = ["Working", "Quiet", "Stopped"]
 
-    /// Its state as the sidebar shows it: loom's, for a session the sidebar lists; else the room's word for it.
-    static func state(of member: RoomMember, live: [String: SessionState]) -> SessionState {
-        live[member.sessionId] ?? SessionState(member.status)
+    /// Where the list files a session and how its mark is drawn.
+    struct Standing: Equatable {
+        let state: SessionState
+        var stoppedAt: Date?
+
+        var group: String {
+            if stoppedAt != nil { return "Stopped" }
+            return switch state {
+            case .working, .waits: "Working"
+            case .quiet, .gone: "Quiet"
+            }
+        }
     }
 
-    /// Every session's state as the list files it, by session id.
-    static func states(_ sessions: [RoomMember], live: [AgentBoard.LiveSession]) -> [String: SessionState] {
-        let loom = Dictionary(live.map { ($0.id, $0.state) }) { first, _ in first }
-        return Dictionary(sessions.map { ($0.sessionId, state(of: $0, live: loom)) }) { first, _ in first }
+    /// Its standing as the sidebar shows it: loom's, for a session the sidebar lists; else the room's word for it.
+    static func standing(of member: RoomMember, live: [String: AgentBoard.LiveSession]) -> Standing {
+        guard let session = live[member.sessionId] else { return Standing(state: SessionState(member.status)) }
+        return Standing(state: session.state, stoppedAt: session.endedAt?.loomDate)
     }
 
-    /// "5 working, 9 quiet": only the groups some session is in.
-    static func counts(_ states: [String: SessionState]) -> String {
-        let groups = states.values.map(group(of:))
+    /// Every session's standing as the list files it, by session id.
+    static func standings(_ sessions: [RoomMember], live: [AgentBoard.LiveSession]) -> [String: Standing] {
+        let loom = Dictionary(live.map { ($0.id, $0) }) { first, _ in first }
+        return Dictionary(sessions.map { ($0.sessionId, standing(of: $0, live: loom)) }) { first, _ in first }
+    }
+
+    /// "5 working, 9 quiet, 1 stopped": only the groups some session is in.
+    static func counts(_ standings: [String: Standing]) -> String {
+        let groups = standings.values.map(\.group)
         return Self.groups.map { group in (groups.filter { $0 == group }.count, group.lowercased()) }
             .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
-    }
-
-    nonisolated static func group(of state: SessionState) -> String {
-        switch state {
-        case .working, .waits: "Working"
-        case .quiet, .gone: "Quiet"
-        }
     }
 
     var body: some View {
@@ -312,19 +322,19 @@ struct RoomSessions: View {
             VStack(alignment: .leading, spacing: 0) {
                 PageHeadline(title: "\(plural(sessions.count, "session")) on this Mac",
                              lead: "Open one to read what it said and to message it.")
-                let states = Self.states(sessions, live: live)
+                let standings = Self.standings(sessions, live: live)
                 ForEach(Self.groups, id: \.self) { group in
-                    let members = sessions.filter { states[$0.sessionId].map(Self.group) == group }
+                    let members = sessions.filter { standings[$0.sessionId]?.group == group }
                     if !members.isEmpty {
                         SectionLabel(group, top: group == Self.groups[0] ? 0 : 24)
                         ForEach(members, id: \.sessionId) { member in
-                            let state = states[member.sessionId, default: .working]
+                            let standing = standings[member.sessionId, default: Standing(state: .working)]
                             Button { open(member.sessionId) } label: {
                                 HStack(spacing: 12) {
                                     // A session never named has no colour of its own: a terminal, not two grey letters.
                                     if member.name == member.handle {
-                                        AgentMark(name: member.markName, state: state,
-                                                  minutes: 0, size: 28)
+                                        AgentMark(name: member.markName, state: standing.state, minutes: 0, size: 28,
+                                                  isStopped: standing.stoppedAt != nil)
                                     } else {
                                         Image(systemName: "apple.terminal").font(Glyph.session).foregroundStyle(Ink.tertiary)
                                             .frame(width: 28, height: 28)
@@ -335,7 +345,11 @@ struct RoomSessions: View {
                                     if member.unread > 0 {
                                         Text("\(member.unread) unread").font(TextStyle.detail).foregroundStyle(Ink.label).fixedSize()
                                     }
-                                    if group == Self.groups[0] {
+                                    if let stopped = standing.stoppedAt {
+                                        let count = asks(member)
+                                        if count > 0 { Text(plural(count, "ask")).font(TextStyle.detail).foregroundStyle(Ink.ask).fixedSize() }
+                                        Text("Stopped \(age(stopped))").font(TextStyle.caption).foregroundStyle(Ink.tertiary).fixedSize()
+                                    } else if group == Self.groups[0] {
                                         Text("now").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                                     } else {
                                         Ago(value: member.lastSeen)
@@ -346,7 +360,7 @@ struct RoomSessions: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.row())
-                            .accessibilityLabel([member.name, Self.group(of: state).lowercased(), work(member),
+                            .accessibilityLabel([member.name, standing.group.lowercased(), work(member),
                                                  member.unread > 0 ? "\(member.unread) unread" : nil].compactMap { $0 }.joined(separator: ", "))
                         }
                     }

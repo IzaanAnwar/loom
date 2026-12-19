@@ -3,7 +3,6 @@ import Observation
 
 /// Where an open item sits, as loom reads it from what is asked, what runs and what its PR does.
 nonisolated enum Place: String, Decodable, CaseIterable, Identifiable, Sendable {
-    case needsYou = "needs_you"
     case workedOn = "worked_on"
     case inReview = "in_review"
     case readyToShip = "ready_to_ship"
@@ -12,7 +11,6 @@ nonisolated enum Place: String, Decodable, CaseIterable, Identifiable, Sendable 
     var id: Self { self }
     var title: String {
         switch self {
-        case .needsYou: "Waits on you"
         case .workedOn: "Being worked on"
         case .inReview: "In review"
         case .readyToShip: "Ready to ship"
@@ -256,14 +254,19 @@ final class TodayModel {
     /// What finished since midnight here, each saying when: loom's list for its day, read against this Mac's clock.
     private(set) var finishedToday: [BoardItem] = []
 
-    /// When each agent's oldest open ask was raised, by `Need.asker(_:)`.
-    private(set) var oldestAsks: [String: Date] = [:]
+    /// Each agent's oldest open ask, by `Need.asker(_:)`.
+    private(set) var oldestAsks: [String: Need.Open] = [:]
     /// The sessions the sidebar lists, by `Need.asker(_:)`: who raised an ask, and whether it has stopped.
     private var sessionsByAsker: [String: AgentBoard.LiveSession] = [:]
-    /// When each item's oldest open ask was raised: Work says that age for an item that waits on you.
-    private(set) var oldestAskByItem: [String: Date] = [:]
+    /// Each item's oldest open ask: Work says its age for an item that waits on you.
+    private(set) var oldestAskByItem: [String: Need.Open] = [:]
 
-    func oldestAsk(from name: String) -> Date? { oldestAsks[Need.asker(name)] }
+    func oldestAsk(from name: String) -> Need.Open? { oldestAsks[Need.asker(name)] }
+
+    /// How many open asks each agent has, by `Need.asker(_:)`.
+    private(set) var askCounts: [String: Int] = [:]
+
+    func askCount(from name: String) -> Int { askCounts[Need.asker(name), default: 0] }
 
     /// The listed session an ask came from, by the name the ask carries.
     func session(named name: String?) -> AgentBoard.LiveSession? { name.flatMap { sessionsByAsker[Need.asker($0)] } }
@@ -425,13 +428,14 @@ final class TodayModel {
                 snapshot = today
                 let needs = Need.all(today)
                 oldestAsks = Need.oldest(needs) { $0.from.map(Need.asker) }
+                askCounts = needs.compactMap { $0.from.map(Need.asker) }.reduce(into: [:]) { $0[$1, default: 0] += 1 }
                 oldestAskByItem = Need.oldest(needs, by: \.work)
             }
             let finished = today.doneToday.map(BoardItem.init).filter { FinishedDay.isToday($0.finishedAt, now: .now, calendar: .current) }
             if finishedToday != finished { finishedToday = finished }
             if agents != board.items { agents = board.items }
             if agentsShown != filter { agentsShown = filter }
-            let sessions = AgentBoard.LiveSession.ordered(board.sessions) { self.oldestAsk(from: $0) }
+            let sessions = AgentBoard.LiveSession.ordered(board.sessions) { self.oldestAsk(from: $0)?.at }
             if liveSessions != sessions {
                 liveSessions = sessions
                 sessionsByAsker = AgentBoard.LiveSession.byAsker(sessions)

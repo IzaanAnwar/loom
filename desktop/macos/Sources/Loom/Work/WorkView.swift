@@ -67,6 +67,8 @@ struct WorkView: View {
         case .changes:
             if model.workSinceFailure != nil { return "Can’t read what moved" }
             let moved = groups.first { $0.id == WorkGroup.moved }?.items.count ?? 0
+            let stuck = groups.contains { $0.id.hasPrefix(WorkGroup.stuck) && !$0.items.isEmpty }
+            if moved == 0 && !stuck { return "Nothing moved since \(Clock.when(shell.lookedAt))" }
             return "\(moved) moved since you looked"
         case .plan: return "\(count) open"
         }
@@ -85,7 +87,8 @@ private struct WorkTools: View {
                 Button("Mark All Seen") { model.markWorkSeen() }
                     .buttonStyle(.secondary)
                     .help("Everything moved so far counts as seen")
-                    .off(model.workSinceFailure.map { _ in "loom couldn’t say what moved" })
+                    .off(model.workSinceFailure.map { _ in "loom couldn’t say what moved" }
+                        ?? (model.workSince?.moved.isEmpty ?? true ? "Nothing has moved since you looked" : nil))
             } else {
                 Segments(selection: $shell.layout, options: WorkLayout.allCases.map { ($0, $0.title) })
                     .help("List or board (⇧⌘L)")
@@ -126,7 +129,8 @@ struct WorkGroup: Identifiable {
     static let moved = "moved"
 
     /// On Since You Looked, the stuck items for one reason: folded to one line with its count.
-    static func stuck(_ reason: WorkSince.Reason) -> String { "stuck.\(reason.rawValue)" }
+    static func stuck(_ reason: WorkSince.Reason) -> String { "\(stuck)\(reason.rawValue)" }
+    static let stuck = "stuck."
 
     /// Whether the board shows it as a column: the list keeps finished items (unless finished is the grouping), what is
     /// not moving and what no one started.
@@ -135,16 +139,16 @@ struct WorkGroup: Identifiable {
     }
 }
 
-/// What he looks for when he comes back to Work: what needs him, what moved after he last looked, what is stuck by
-/// reason, and the rest out of the way. loom says what moved, in what order, and what is stuck (`work.since`); each
+/// What he looks for when he comes back to Work: what moved after he last looked, what is stuck by reason, and the rest
+/// out of the way; an item that asks him carries its chip wherever it sits. loom says what moved, in what order, and what is stuck (`work.since`); each
 /// open item goes to the first group that holds, a finished one to none. The rest are by how long they have been where
 /// they are.
 struct SinceYouLooked {
-    private(set) var needs: [BoardItem] = [], moved: [BoardItem] = [], rest: [BoardItem] = []
+    private(set) var moved: [BoardItem] = [], rest: [BoardItem] = []
     private(set) var stuck: [WorkSince.Reason: [BoardItem]] = [:]
 
     /// The report to show: only one read from the owner's current look by a read that worked. Under a failure, before
-    /// the first read, and between Mark All Seen and the next read, none: then only what needs you and the rest.
+    /// the first read, and between Mark All Seen and the next read, none: then only the open work.
     static func current(_ report: WorkSince?, failure: String?, lookedAt: Date) -> WorkSince? {
         guard failure == nil, let report, report.reads(from: lookedAt) else { return nil }
         return report
@@ -154,13 +158,12 @@ struct SinceYouLooked {
         let order = Dictionary(report?.moved.enumerated().map { ($1.id, $0) } ?? [], uniquingKeysWith: min)
         let reasons = Dictionary(report?.stuck.map { ($0.id, $0.reason) } ?? [], uniquingKeysWith: { first, _ in first })
         for item in items where !item.isDone {
-            if item.place == .needsYou { needs.append(item) }
-            else if order[item.id] != nil { moved.append(item) }
+            if order[item.id] != nil { moved.append(item) }
             else if let reason = reasons[item.id] { stuck[reason, default: []].append(item) }
             else { rest.append(item) }
         }
         let newest: (BoardItem, BoardItem) -> Bool = { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }
-        needs.sort(by: newest); rest.sort(by: newest)
+        rest.sort(by: newest)
         for reason in stuck.keys { stuck[reason]?.sort(by: newest) }
         moved.sort { order[$0.id] ?? .max < order[$1.id] ?? .max }
     }
@@ -176,15 +179,12 @@ extension TodayModel {
     /// Work's groups for its grouping, in the repo and filters picked.
     var workGroups: [WorkGroup] {
         let items = boardItems.filter(shell.matches)
-        // What waits on you says how long its oldest ask has waited, as Today and the sidebar do, not how long the
-        // item has sat in its step.
-        let asks = oldestAskByItem.mapValues { WorkSince.Note(line: "Asks you · \(age($0))", isBad: false) }
         switch shell.grouping {
         case .status:
             let started = Place.allCases.map { place in
                 WorkGroup(id: place.rawValue, title: place.title,
                           items: items.filter { $0.place == place }.sorted { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) },
-                          place: place, folds: true, notes: place == .needsYou ? asks : [:])
+                          place: place, folds: true)
             }
             let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
@@ -197,10 +197,7 @@ extension TodayModel {
                     WorkGroup(id: WorkGroup.stuck(reason), title: reason.title, items: $0, place: .notMoving, folds: true, notes: notes)
                 }
             }
-            return [
-                WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: split.needs, place: .needsYou, folds: true, notes: asks),
-                WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true, notes: notes),
-            ] + stuck + [WorkGroup(id: WorkGroup.unchanged, title: report == nil ? "Open work" : "No change", items: split.rest, folds: true)]
+            return [WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true, notes: notes)] + stuck + [WorkGroup(id: WorkGroup.unchanged, title: report == nil ? "Open work" : "No change", items: split.rest, folds: true)]
         case .plan, .shared:
             // A lane holds what is still to do; the team's finished items fold away at the end, out of the plan.
             let lanes = Lane.allCases.map { lane in

@@ -8,8 +8,6 @@ struct WorkRow: View {
     let item: BoardItem
     var renaming = false
     var finished = false
-    /// False in a group already named for what it waits on, so each line does not say it again.
-    var showsAsk = true
     /// False where every line is the same agent's.
     var showsAgent = true
     /// What loom says moved on it, or why it is stuck: said in place of how long it has been where it is.
@@ -18,15 +16,15 @@ struct WorkRow: View {
     var notesColumn = false
     @State private var compact: Bool
 
-    private static let gap: CGFloat = 16, fact: CGFloat = 108, repo: CGFloat = 110, noteWidth: CGFloat = 150
+    /// One grid on every line, from the trailing edge: its age, its repo, then its PR or checks; the name gives way first.
+    private static let gap: CGFloat = 16, fact: CGFloat = 140, repo: CGFloat = 120, noteWidth: CGFloat = 150, ageWidth: CGFloat = 44
 
-    init(model: TodayModel, item: BoardItem, renaming: Bool = false, finished: Bool = false, showsAsk: Bool = true,
-         showsAgent: Bool = true, narrow: Bool = false, note: WorkSince.Note? = nil, notesColumn: Bool = false) {
+    init(model: TodayModel, item: BoardItem, renaming: Bool = false, finished: Bool = false, showsAgent: Bool = true,
+         narrow: Bool = false, note: WorkSince.Note? = nil, notesColumn: Bool = false) {
         self.model = model
         self.item = item
         self.renaming = renaming
         self.finished = finished
-        self.showsAsk = showsAsk
         self.showsAgent = showsAgent
         self.note = note
         self.notesColumn = notesColumn
@@ -41,15 +39,20 @@ struct WorkRow: View {
                     if let title { Task { await model.rename(item.selection, to: title) } } else { model.shell.renaming = nil }
                 }
             } else {
-                // A narrow line, as in Today's side column, gives its name a second line before cutting it.
-                Text(item.short).foregroundStyle(Ink.label).lineLimit(compact ? 2 : 1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // A narrow line, as in Today's side column, gives its name a second line before cutting it. An open ask
+                // follows the name and never gives way.
+                HStack(spacing: 8) {
+                    Text(item.short).foregroundStyle(Ink.label).lineLimit(compact ? 2 : 1).truncationMode(.tail)
+                    if item.ask != nil { AskChip(since: model.oldestAskByItem[item.id]?.at).layoutPriority(1) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             // From the right, fixed columns, so a PR or a repo sits in the same place on every line of a list; a narrow
             // line gives the room to the name instead.
             HStack(spacing: Self.gap) {
                 // Once finished, its PR is history: the tooltip keeps it, the line gives the room to when it finished.
-                if !finished { ItemFact(item: item, showsAsk: showsAsk).frame(width: compact ? nil : Self.fact, alignment: .trailing) }
+                if !finished, let pr = item.pr { PullRequestMark(pr: pr).frame(width: compact ? nil : Self.fact, alignment: .trailing) }
+                else if !compact && !finished { Color.clear.frame(width: Self.fact, height: 1) }
                 if showsAgent && (item.health != nil || !compact) {
                     ZStack {
                         if let health = item.health { AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16) }
@@ -80,30 +83,31 @@ struct WorkRow: View {
             // A note never takes a narrow line's name: it gives way first, cut at the end.
             words.truncationMode(.tail).frame(maxWidth: Self.noteWidth, alignment: .trailing)
         } else {
-            words.fixedSize().frame(minWidth: 38, alignment: .trailing)
+            words.fixedSize().frame(minWidth: Self.ageWidth, alignment: .trailing)
         }
     }
 }
 
-/// What a line says after the name: what it waits for, else its PR and whether its checks failed.
-struct ItemFact: View {
-    let item: BoardItem
-    var showsAsk = true
+/// An item's open ask: "Asks you · 3d", aged by its oldest ask as Today and the sidebar age it, in the ask colour.
+struct AskChip: View {
+    let since: Date?
 
     var body: some View {
-        if item.ask != nil && showsAsk {
-            Text("Waits on you").font(TextStyle.callout).foregroundStyle(Ink.ask).lineLimit(1).fixedSize()
-        } else if let pr = item.pr {
-            PullRequestMark(pr: pr)
-        }
+        Text(since.map { "Asks you · \(age($0))" } ?? "Asks you")
+            .font(TextStyle.label)
+            .foregroundStyle(Ink.ask)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(Ink.askFill))
     }
 }
 
 extension BoardItem {
-    /// The colour of a card's edge: only for what is wrong or waits on you, and never what its column already says.
-    /// In the column named for what waits on you, only failed checks still mark it.
-    func exceptionHue(inAskColumn: Bool) -> Color? {
-        if !inAskColumn && (ask != nil || place == .needsYou) { return Ink.ask }
+    /// The colour of a card's edge: only for what waits on you or is wrong.
+    var exceptionHue: Color? {
+        if ask != nil { return Ink.ask }
         if pr?.isFailing == true { return Ink.bad }
         return nil
     }
@@ -196,6 +200,11 @@ nonisolated enum Clock {
     static func dayAndTime(_ date: Date, calendar: Calendar = .current) -> String {
         "\(day(date, calendar: calendar)), \(time(date, calendar: calendar))"
     }
+
+    /// The time alone today, else the day and the time.
+    static func when(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        calendar.isDate(date, inSameDayAs: now) ? time(date, calendar: calendar) : dayAndTime(date, calendar: calendar)
+    }
 }
 
 /// How long ago, in one short word: "7h", "30h", "37d". Every age the app shows is written this way, by loom's rule
@@ -268,7 +277,6 @@ struct StatusMark: View {
             // Each place in its own colour (`Place.hue`); grey for what does not move or has no place.
             let hue = place?.hue ?? Ink.tertiary
             switch place {
-            case .needsYou?: symbol("exclamationmark.circle", hue)
             case .workedOn?: slice(hue, to: 90)
             case .inReview?: slice(hue, to: 180)
             case .readyToShip?: symbol("checkmark.circle", hue)

@@ -22,25 +22,32 @@ import Testing
         #expect(unnamed.markName == other.markName)
     }
 
-    /// Room files each session where the sidebar does: loom's state when the sidebar lists it, else the room's word, where
-    /// between turns is still working.
-    @Test(arguments: [
-        ("busy", nil, "Working"), ("idle", nil, "Working"), ("live", nil, "Working"),
-        ("quiet", nil, "Quiet"), ("idle", SessionState.quiet, "Quiet"), ("quiet", SessionState.waits, "Working"),
-        ("busy", SessionState.gone, "Quiet"),
-    ] as [(String, SessionState?, String)])
-    func aSessionSitsUnderTheSidebarsState(_ status: String, _ live: SessionState?, _ group: String) {
-        let member = RoomMember(["handle": "Kaze", "session_id": "s1", "status": .string(status)])
-        let state = RoomSessions.state(of: member, live: live.map { ["s1": $0] } ?? [:])
-        #expect(RoomSessions.group(of: state) == group)
+    private static func live(_ state: String, ended: Bool = false) throws -> AgentBoard.LiveSession {
+        let end = ended ? #", "ended_at": "2026-12-18T10:00:00Z""# : ""
+        return try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(
+            #"{"id": "s1", "name": "Kaze", "state": "\#(state)", "minutes": 2, "line": "No item linked"\#(end)}"#.utf8))
     }
 
-    /// Room's count of its sessions files them as the list it opens does: a busy session the sidebar calls gone is quiet.
+    /// Room files each session where the sidebar does: loom's state when the sidebar lists it, stopped once its session
+    /// ended, else the room's word, where between turns is still working.
+    @Test(arguments: [
+        ("busy", nil, false, "Working"), ("idle", nil, false, "Working"), ("live", nil, false, "Working"),
+        ("quiet", nil, false, "Quiet"), ("idle", "quiet", false, "Quiet"), ("quiet", "waits", false, "Working"),
+        ("busy", "ended", false, "Quiet"), ("busy", "waits", true, "Stopped"),
+    ] as [(String, String?, Bool, String)])
+    func aSessionSitsUnderTheSidebarsState(_ status: String, _ live: String?, _ ended: Bool, _ group: String) throws {
+        let member = RoomMember(["handle": "Kaze", "session_id": "s1", "status": .string(status)])
+        let sidebar = try live.map { ["s1": try Self.live($0, ended: ended)] } ?? [:]
+        #expect(RoomSessions.standing(of: member, live: sidebar).group == group)
+    }
+
+    /// Room's count of its sessions files them as the list it opens does: a busy session the sidebar calls gone is
+    /// quiet, and one whose session ended with an ask open is stopped, never working.
     @Test func theSessionCountAgreesWithTheList() throws {
         let busy = RoomMember(["handle": "Kaze", "session_id": "s1", "status": .string("busy")])
         let idle = RoomMember(["handle": "Aki", "session_id": "s2", "status": .string("idle")])
-        let gone = try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(
-            #"{"id": "s1", "name": "Kaze", "state": "ended", "minutes": 2000, "line": "No item linked"}"#.utf8))
-        #expect(RoomSessions.counts(RoomSessions.states([busy, idle], live: [gone])) == "1 working, 1 quiet")
+        #expect(RoomSessions.counts(RoomSessions.standings([busy, idle], live: [try Self.live("ended")])) == "1 working, 1 quiet")
+        #expect(RoomSessions.counts(RoomSessions.standings([busy, idle], live: [try Self.live("waits", ended: true)]))
+                == "1 working, 1 stopped")
     }
 }

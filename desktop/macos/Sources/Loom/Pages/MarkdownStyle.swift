@@ -36,7 +36,8 @@ nonisolated enum MarkdownStyle {
     /// A heading's size and weight, and the room above it: a document has a larger title and section heads, a
     /// message keeps them close to its text.
     static func heading(_ level: Int, inDocument: Bool) -> (size: CGFloat, weight: NSFont.Weight, above: CGFloat) {
-        guard inDocument else { return (level <= 2 ? 15 : 13, .semibold, 6) }
+        // In an ask, a note or a message a heading only names a part: it never outranks the title above the text.
+        guard inDocument else { return (13, .semibold, 6) }
         switch level {
         case 1: return (22, .semibold, 4)
         case 2: return (17, .semibold, 14)

@@ -20,7 +20,7 @@ public sealed record AgentCard
     /// <summary>The item as people call it.</summary>
     public string Short { get; init; } = "";
     public string Stage { get; init; } = "";
-    /// <summary>Where it sits: needs_you, worked_on, in_review, ready_to_ship or not_moving; null when planned or finished.</summary>
+    /// <summary>Where it sits: worked_on, in_review, ready_to_ship or not_moving; null when planned or finished. An ask is beside it, in Ask.</summary>
     public string? Place { get; init; }
     public RowPr? Pr { get; init; }
     public string? On { get; init; }

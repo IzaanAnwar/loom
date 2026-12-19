@@ -6,10 +6,10 @@ import Testing
 /// goes back only when every one is held, and a name drawn by its spelling says letters that tell it from its siblings.
 @Suite struct AvatarColorTests {
     @Test func presentNamesNeverShareAColour() {
-        let names = ["Izaan", "Aki", "Asahi", "Kai", "Kaminari", "Kaze", "Umi", "Shiro"]
+        let names = ["Izaan", "Aki", "Asahi", "Kai", "Kaminari", "Kaze", "Umi"]
         let held = AvatarColors.assign([:], to: names)
-        #expect(held.count == 8)
-        #expect(Set(held.values).count == 8)
+        #expect(held.count == 7)
+        #expect(Set(held.values).count == 7)
     }
 
     @Test func aNameKeepsItsColourWhileOthersComeAndGo() {
@@ -28,36 +28,26 @@ import Testing
     }
 
     @Test func aColourGoesBackOnlyWhenEveryOneIsHeld() {
-        let eight = ["Izaan", "Aki", "Asahi", "Kai", "Kaminari", "Kaze", "Umi", "Shiro"]
-        let full = AvatarColors.assign([:], to: eight)
-        let after = AvatarColors.assign(full, to: Array(eight.dropFirst(2)) + ["Hikari"])
+        let seven = ["Izaan", "Aki", "Asahi", "Kai", "Kaminari", "Kaze", "Umi"]
+        let full = AvatarColors.assign([:], to: seven)
+        let after = AvatarColors.assign(full, to: Array(seven.dropFirst(2)) + ["Hikari"])
         #expect(after["hikari"] == full["izaan"])
         #expect(after["izaan"] == nil && after["aki"] == full["aki"])
         #expect(Set(after.values).count == after.count)
     }
 
-    @Test func aNinthNameIsDrawnByItsSpelling() {
-        let names = (1...9).map { "Kaze/builder-\($0)" }
+    @Test func anEighthNameIsDrawnByItsSpelling() {
+        let names = (1...8).map { "Kaze/builder-\($0)" }
         let held = AvatarColors.assign([:], to: names)
-        #expect(held.count == 8)
-        let ninth = AvatarColors.look(of: "Kaze/builder-9", in: held)
-        #expect(ninth.letters == "b9")
-        #expect(ninth.hue == AvatarColors.spelling("Kaze/builder-9"))
+        #expect(held.count == 7)
+        let eighth = AvatarColors.look(of: "Kaze/builder-8", in: held)
+        #expect(eighth.letters == "b8")
+        #expect(eighth.hue == AvatarColors.spelling("Kaze/builder-8"))
     }
 
     @Test(arguments: [("Kaze/builder-59", "b59"), ("Kaze/builder-159", "159"), ("Kaze/builder-60", "b60"), ("Hikari", "Hi"), ("", "–")])
     func lettersTellSiblingsApart(_ name: String, _ letters: String) {
         #expect(AvatarColors.letters(name) == letters)
-    }
-
-    /// Hue in degrees and lightness in points, from an sRGB value.
-    private static func hueAndLightness(_ value: UInt32) -> (hue: Double, lightness: Double) {
-        let (r, g, b) = (Double(value >> 16 & 255) / 255, Double(value >> 8 & 255) / 255, Double(value & 255) / 255)
-        let high = max(r, g, b), low = min(r, g, b), span = high - low
-        let lightness = (high + low) * 50
-        guard span > 0 else { return (0, lightness) }
-        let sector = high == r ? (g - b) / span : high == g ? (b - r) / span + 2 : (r - g) / span + 4
-        return ((sector * 60 + 360).truncatingRemainder(dividingBy: 360), lightness)
     }
 
     private static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
@@ -66,33 +56,33 @@ import Testing
     }
 
     private static func luminance(_ value: UInt32) -> Double {
-        let linear = [value >> 16 & 255, value >> 8 & 255, value & 255].map { channel -> Double in
-            let c = Double(channel) / 255
-            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        0.2126 * Swatch.linear(value >> 16 & 255) + 0.7152 * Swatch.linear(value >> 8 & 255) + 0.0722 * Swatch.linear(value & 255)
     }
 
-    private static func apart(_ a: Double, _ b: Double) -> Double { min(abs(a - b), 360 - abs(a - b)) }
-
     /// In each look, two present names never read as one colour nor as a state's dot, their initials stay legible and
-    /// the disc stands off the window.
+    /// the disc stands off the sidebar.
     @Test(arguments: [false, true])
     func everyColourStandsApartFromTheOthersAndFromEveryState(inDark: Bool) {
         let look = { (pair: Swatch.Pair) in inDark ? pair.dark : pair.light }
-        let values = AvatarColors.values.map(look), window = look(Swatch.window)
-        let avatars = values.map(Self.hueAndLightness)
-        let states = (Swatch.states + [Swatch.accent]).map { Self.hueAndLightness(look($0)) }
-        for (i, avatar) in avatars.enumerated() {
-            for other in avatars[(i + 1)...] { #expect(Self.apart(avatar.hue, other.hue) >= 30, "\(Int(avatar.hue))° and \(Int(other.hue))°") }
-            for state in states {
-                let hues = Self.apart(avatar.hue, state.hue)
-                #expect(hues >= 15, "\(Int(avatar.hue))° and a state at \(Int(state.hue))°")
-                if hues < 20 { #expect(abs(avatar.lightness - state.lightness) >= 10, "\(Int(avatar.hue))° as light as a state") }
-            }
-            #expect(Self.contrast(values[i], 0xFFFFFF) >= 4.5, "white initials on \(Int(avatar.hue))°")
-            #expect(Self.contrast(values[i], window) >= 3, "\(Int(avatar.hue))° on the window")
+        let values = AvatarColors.values.map(look)
+        let apart: [(Swatch.Pair, Double)] = [(Swatch.ask, 10), (Swatch.ok, 10), (Swatch.bad, 10), (Swatch.merged, 8),
+                                              (Swatch.working, 8), (Swatch.accent, 8)]
+        for (i, value) in values.enumerated() {
+            let name = String(value, radix: 16)
+            for other in values[(i + 1)...] { #expect(Swatch.distance(value, other) >= 10, "\(name) and \(String(other, radix: 16))") }
+            for (state, least) in apart { #expect(Swatch.distance(value, look(state)) >= least, "\(name) by a state") }
+            #expect(Self.contrast(value, 0xFFFFFF) >= 4.5, "white initials on \(name)")
+            #expect(Self.contrast(value, look(Swatch.sidebar)) >= 3, "\(name) on the sidebar")
         }
+    }
+
+    /// Kai, Kaze and Kaminari all say K: each takes the free colour farthest from the other K's, not the next one.
+    @Test func namesakesTakeColoursFarApart() {
+        let held = AvatarColors.assign([:], to: ["Izaan", "Aki", "Kai", "Kaze", "Kaminari"])
+        let ks = ["kai", "kaze", "kaminari"].compactMap { held[$0] }
+        let nearest = ks.indices.flatMap { i in ks[(i + 1)...].map { AvatarColors.distance(ks[i], $0) } }.min() ?? 0
+        let inOrder = [(2, 3), (2, 4), (3, 4)].map { AvatarColors.distance($0.0, $0.1) }.min() ?? 0
+        #expect(ks.count == 3 && nearest > inOrder, "\(ks): \(nearest) against \(inOrder) for the next free colours")
     }
 
     /// A teammate present now holds a colour as a session does, so the two never share one.

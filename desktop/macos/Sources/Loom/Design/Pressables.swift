@@ -138,10 +138,11 @@ private struct PressBody<Label: View>: View {
         case .plain:
             label.opacity(isEnabled ? 1 : 0.5)
         case .link:
+            // Grey, turning to the label's ink under the pointer: the accent stays for the one action that sends.
             label
-                .font(TextStyle.rowTitle)
-                .foregroundStyle(Ink.accent)
-                .opacity(isEnabled ? (isPressed ? 0.6 : isHovered ? 0.8 : 1) : 0.4)
+                .font(TextStyle.label)
+                .foregroundStyle(isHovered ? Ink.label : Ink.secondary)
+                .opacity(isEnabled ? (isPressed ? 0.6 : 1) : 0.4)
                 .contentShape(Rectangle())
         }
     }

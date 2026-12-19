@@ -278,7 +278,8 @@ struct ItemContext<Mark: View>: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Text("Open").font(TextStyle.label).foregroundStyle(Ink.accent)
+                // The whole card opens it; the mark says so, the accent stays for sending.
+                Image(systemName: "arrow.up.right.square").font(Glyph.place).foregroundStyle(Ink.secondary)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)

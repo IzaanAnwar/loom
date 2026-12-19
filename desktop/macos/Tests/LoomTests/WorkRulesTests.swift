@@ -65,18 +65,18 @@ import Testing
 
     // MARK: Since you looked
 
-    /// loom's answer: CER-12 merged, CER-14's CI failed and is red, CER-15 is quiet, CER-16 waits on CER-15.
+    /// loom's answer: CER-12 merged, CER-14's CI failed and is red, CER-15 is quiet, CER-16 waits on CER-15. CER-12 also
+    /// asks the owner: the ask is its chip, so it sits with what moved.
     @Test func eachOpenItemGoesToTheFirstGroupThatHolds() throws {
         let report = try JSONDecoder().decode(WorkSince.self, from: Data(contentsOf: Self.fixture("work-since.json")))
         let open = #""stage": "building", "place": "worked_on", "stage_since": "2026-12-18T05:00:00Z""#
         let items = try [
-            item(#""stage": "in_pr", "place": "needs_you", "stage_since": "2026-12-18T05:00:00Z""#, id: "CER-12"),
+            item(#""stage": "in_pr", "place": "in_review", "ask": "decision", "stage_since": "2026-12-18T05:00:00Z""#, id: "CER-12"),
             item(open, id: "CER-14"), item(open, id: "CER-15"), item(open, id: "CER-16"), item(open, id: "CER-17"),
             item(#""stage": "in_prod", "state": "done", "finished_at": "2026-12-19T09:00:00Z""#, id: "CER-18"),
         ]
         let split = SinceYouLooked(items, report: report)
-        #expect(split.needs.map(\.id) == ["CER-12"])
-        #expect(split.moved.map(\.id) == ["CER-14"])
+        #expect(split.moved.map(\.id) == ["CER-12", "CER-14"])
         #expect(split.stuck[.silent]?.map(\.id) == ["CER-15"])
         #expect(split.stuck[.waitingOn]?.map(\.id) == ["CER-16"])
         #expect(split.rest.map(\.id) == ["CER-17"])
@@ -121,14 +121,14 @@ import Testing
 
     // MARK: Marks and words
 
-    @Test func anEdgeMarksOnlyWhatItsColumnDoesNotSay() throws {
-        let ask = try item(#""stage": "in_pr", "place": "needs_you", "ask": "decision""#)
-        let failing = try item(#""stage": "in_pr", "place": "in_review", "ask": "merge_gate", "pr": {"number": 7, "url": "https://x/7", "state": "open", "ci": "failure"}"#)
+    /// A card's edge marks only what waits on you or is wrong: an ask first, then failed checks on an open PR.
+    @Test func anEdgeMarksOnlyAnAskOrAFailure() throws {
+        let ask = try item(#""stage": "in_pr", "place": "in_review", "ask": "decision", "pr": {"number": 7, "url": "https://x/7", "state": "open", "ci": "failure"}"#)
+        let failing = try item(#""stage": "in_pr", "place": "in_review", "pr": {"number": 7, "url": "https://x/7", "state": "open", "ci": "failure"}"#)
         let mergedFailed = try item(#""stage": "merged", "pr": {"number": 8, "url": "https://x/8", "state": "merged", "ci": "failure"}"#)
-        #expect(ask.exceptionHue(inAskColumn: false) == Ink.ask)
-        #expect(ask.exceptionHue(inAskColumn: true) == nil)
-        #expect(failing.exceptionHue(inAskColumn: true) == Ink.bad)
-        #expect(mergedFailed.exceptionHue(inAskColumn: false) == nil)
+        #expect(ask.exceptionHue == Ink.ask)
+        #expect(failing.exceptionHue == Ink.bad)
+        #expect(mergedFailed.exceptionHue == nil)
     }
 
     @Test func aTooltipSaysTheTitleThenWhatTheMarksStandFor() throws {
@@ -234,16 +234,18 @@ import Testing
         typealias Line = AgentBoard.LiveSession.SidebarLine
         let now = Self.date("2026-12-19T10:00:00Z")
         func line(_ session: AgentBoard.LiveSession, asked: String? = nil) -> Line {
-            session.sidebarLine(oldestAsk: asked.map(Self.date), now: now)
+            session.sidebarLine(oldestAsk: asked.map { Need.Open(title: "Run the restore drill?", at: Self.date($0)) }, now: now)
         }
         #expect(try line(Self.session("waits", 900, line: "Restore drill")) == Line(title: "Restore drill", age: "15h"))
-        #expect(try line(Self.session("waits", 2, line: "Restore drill"), asked: "2026-12-16T10:00:00Z") == Line(title: "Restore drill", age: "3d"),
-                "an open ask says its own age")
+        #expect(try line(Self.session("waits", 2, line: "Restore drill"), asked: "2026-12-16T10:00:00Z")
+                == Line(title: "Run the restore drill?", age: "3d"), "an open ask says its own title and age")
+        #expect(try line(Self.session("working", 2, work: "loom vcs"), asked: "2026-12-16T10:00:00Z")
+                == Line(title: "Run the restore drill?", age: "3d"), "an agent at work with an open ask names the ask")
         #expect(try line(Self.session("waits", 2, line: "Restore drill", ended: true), asked: "2026-12-16T10:00:00Z")
-                == Line(title: "Restore drill", age: "3d", isStopped: true), "a stopped agent's ask still waits, and says it stopped")
-        #expect(try line(Self.session("working", 2, work: "loom vcs")) == Line(title: "Working on loom vcs", age: nil))
+                == Line(title: "Run the restore drill?", age: "3d", isStopped: true), "a stopped agent's ask still waits, and says it stopped")
+        #expect(try line(Self.session("working", 2, work: "loom vcs")) == Line(title: "loom vcs", age: nil))
         #expect(try line(Self.session("working", 2)) == Line(title: "Working, no item linked", age: nil))
-        #expect(try line(Self.session("quiet", 38, work: "loom vcs")) == Line(title: "Quiet 38m on loom vcs", age: nil))
+        #expect(try line(Self.session("quiet", 900, work: "loom vcs")) == Line(title: "Quiet 15h", age: nil))
         #expect(Line(title: "Restore drill", age: "3d").spoken == "Restore drill, waiting 3d")
         let stopped = Line(title: "Restore drill", age: "3d", isStopped: true)
         #expect((stopped.shown, stopped.spoken) == ("Stopped · Restore drill", "Stopped, Restore drill, waiting 3d"))
@@ -259,9 +261,9 @@ import Testing
         }
         let needs = [ask("D-1", "Kai", "CER-1", "2026-12-18T10:00:00Z"), ask("D-2", "kai", "CER-2", "2026-12-16T10:00:00Z"),
                      ask("D-3", "Aki", "CER-1", nil)]
-        #expect(Need.oldest(needs) { $0.from.map(Need.asker) } == ["kai": Self.date("2026-12-16T10:00:00Z")])
+        #expect(Need.oldest(needs) { $0.from.map(Need.asker) } == ["kai": Need.Open(title: needs[1].short, at: Self.date("2026-12-16T10:00:00Z"))])
         #expect(needs[1].isFrom("Kai") && !needs[1].isFrom("Aki") && !needs[1].isFrom(nil), "an asker is matched in any case")
-        #expect(Need.oldest(needs, by: \.work) == ["CER-1": Self.date("2026-12-18T10:00:00Z"), "CER-2": Self.date("2026-12-16T10:00:00Z")])
+        #expect(Need.oldest(needs, by: \.work).mapValues(\.at) == ["CER-1": Self.date("2026-12-18T10:00:00Z"), "CER-2": Self.date("2026-12-16T10:00:00Z")])
     }
 
     /// An ask names its session as it was written: a stopped "Kai" is found by an ask from "kai".
@@ -270,10 +272,14 @@ import Testing
         #expect(AgentBoard.LiveSession.byAsker([kai])[Need.asker("kai")]?.endedAt != nil)
     }
 
+    /// Need order: waits by oldest ask, then at work, then quiet, each the most recently active first, then stopped.
     @Test func agentsThatWaitComeFirstLongestWaitingAtTheTop() throws {
         let asked = ["Moss": Self.date("2026-12-18T10:00:00Z"), "Kai": Self.date("2026-12-16T10:00:00Z")]
-        let sessions = try ["Aki", "Kai", "Kaze", "Moss"].map { try Self.session("working", 2, name: $0) }
-        #expect(AgentBoard.LiveSession.ordered(sessions) { asked[$0] }.map(\.name) == ["Kai", "Moss", "Aki", "Kaze"])
+        let sessions = try [Self.session("quiet", 900, name: "Aki"), Self.session("working", 2, name: "Kai"),
+                            Self.session("quiet", 60, name: "Asahi"), Self.session("working", 9, name: "Kaze"),
+                            Self.session("waits", 2, name: "Rin", ended: true), Self.session("working", 3, name: "Umi"),
+                            Self.session("working", 2, name: "Moss")]
+        #expect(AgentBoard.LiveSession.ordered(sessions) { asked[$0] }.map(\.name) == ["Kai", "Moss", "Umi", "Kaze", "Asahi", "Aki", "Rin"])
     }
 
     /// The board's columns: what moves. Finished items stay in the list, except when finished is the grouping, and so do

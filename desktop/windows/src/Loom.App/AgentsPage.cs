@@ -116,10 +116,10 @@ public sealed class AgentsPage : Page
         // Where each item sits comes from the core, the same for both apps: an item is worked on only while a session is on it.
         (string Title, List<AgentCard> Cards)[] columns =
         [
-            ("Needs you", items.Where(c => c.Place == "needs_you").ToList()),
-            ("Being worked on", items.Where(c => c.Place == "worked_on").ToList()),
-            ("In review", items.Where(c => c.Place == "in_review").ToList()),
-            ("Ready to ship", items.Where(c => c.Place == "ready_to_ship").ToList()),
+            ("Needs you", items.Where(c => c.Ask != null).ToList()),
+            ("Being worked on", items.Where(c => c.Ask == null && c.Place == "worked_on").ToList()),
+            ("In review", items.Where(c => c.Ask == null && c.Place == "in_review").ToList()),
+            ("Ready to ship", items.Where(c => c.Ask == null && c.Place == "ready_to_ship").ToList()),
         ];
         var grid = new Grid { ColumnSpacing = 14 };
         for (var index = 0; index < columns.Length; index++)

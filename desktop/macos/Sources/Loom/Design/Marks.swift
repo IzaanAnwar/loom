@@ -94,39 +94,48 @@ struct Avatar: View {
     }
 }
 
-/// Each name's colour. The names present now (the owner and the live sessions) each hold one of eight colours, kept
+/// Each name's colour. The names present now (the owner and the live sessions) each hold one of seven colours, kept
 /// while they stay and freed when they leave, so no two present names ever share one. Any other name, as an old
 /// message's sender, takes a colour from its spelling and says two letters, so it never passes for a present one.
-/// In each look, each is at least 30° of hue from the others and 15° from every state's colour and the accent (`Swatch`); one
-/// within 20° of a state's hue sits at least 10 points of lightness from it. White initials read at 4.5:1 or better and
-/// the disc at 3:1 on the window. Fourteen hues 30° apart would need 420°, and eight 30° apart with 20° to every state
-/// do not fit the arcs the states leave (seven do), hence the narrower gap and the lightness. Each look has its own value
-/// because one value cannot hold white initials at 4.5:1 and the disc at 3:1 on both windows while keeping that
-/// lightness from both looks' states. None is grey: a grey bar reads as people and a grey avatar as idle.
+/// Distances are OKLab (`Swatch.distance`), in each look: the colours sit 10 or more apart, 10 from the waits, done and
+/// failed colours and 8 from merged, working and the accent; white initials read at 4.5:1 and the disc at 3:1 on the
+/// sidebar. Eight colours do not fit those rules in either look; seven do. Each look has its own values, since the
+/// contrast rules need darker discs on white than on the dark sidebar.
 nonisolated enum AvatarColors {
     static let values: [Swatch.Pair] = [
-        (0x3D45B6, 0x6067CA), (0xC14672, 0xAF3A64), (0x447F2F, 0x3A7226), (0x723399, 0x9043C0),
-        (0x645325, 0x7F682A), (0xBF40AE, 0xA83899), (0x67782F, 0x5C6D24), (0x165826, 0x27753A),
+        (0x941B47, 0xBA3A68), (0x7E7614, 0x91721E), (0x2B6312, 0x3E7F2B), (0x275293, 0x0E7F88),
+        (0x5E70AC, 0x0A73C0), (0x774190, 0x7267D8), (0xB14788, 0x9E60A1),
     ]
     static let hues: [Color] = values.map { Color($0) }
 
     /// The colours for the names present now. A name keeps the colour it was given for as long as it holds one, through
-    /// a refresh that lists nobody; a new name takes the lowest free colour, and only when none is free takes one back
-    /// from a name no longer present, whose session ended. A name that still finds none goes without and is drawn by
-    /// its spelling.
+    /// a refresh that lists nobody. A new name takes a free colour, or else one back from a name no longer present.
+    /// Names that start alike show the same initial, so a new name takes, of those, the colour farthest from the ones
+    /// its namesakes hold; otherwise the first. A name that still finds none goes without and is drawn by its spelling.
     static func assign(_ held: [String: Int], to present: [String]) -> [String: Int] {
         let names = present.map { $0.lowercased() }
         var kept = held.filter { hues.indices.contains($0.value) }
         for name in names where kept[name] == nil {
-            if let free = hues.indices.first(where: { !kept.values.contains($0) }) {
-                kept[name] = free
-                continue
-            }
-            guard let gone = kept.filter({ !names.contains($0.key) }).min(by: { $0.value < $1.value }) else { break }
-            kept[gone.key] = nil
-            kept[name] = gone.value
+            let free = hues.indices.filter { !kept.values.contains($0) }
+            let candidates = free.isEmpty ? kept.filter { !names.contains($0.key) }.values.sorted() : free
+            let namesakes = kept.filter { $0.key.first == name.first }.map(\.value)
+            guard let slot = farthest(candidates, from: namesakes) else { break }
+            kept = kept.filter { $0.value != slot }
+            kept[name] = slot
         }
         return kept
+    }
+
+    /// Of `slots`, the one whose nearest taken colour is farthest; the first when nothing is taken.
+    private static func farthest(_ slots: [Int], from taken: [Int]) -> Int? {
+        guard !taken.isEmpty else { return slots.first }
+        let nearest = { (slot: Int) in taken.map { distance(slot, $0) }.min() ?? .infinity }
+        return slots.max { nearest($0) < nearest($1) }
+    }
+
+    /// How alike two colours look, in the look where they are closer.
+    static func distance(_ a: Int, _ b: Int) -> Double {
+        min(Swatch.distance(values[a].light, values[b].light), Swatch.distance(values[a].dark, values[b].dark))
     }
 
     /// How a name is drawn: its own colour and initial when it holds one, else a colour from its spelling and the
@@ -180,7 +189,6 @@ extension Place {
     /// is not moving: grey says that.
     var hue: Color? {
         switch self {
-        case .needsYou: Ink.ask
         case .workedOn: Ink.working
         case .inReview: Ink.merged
         case .readyToShip: Ink.ok
@@ -200,13 +208,16 @@ struct AgentMark: View {
     var size: CGFloat = 18
     /// Turns while it works: for the few places that show agents, not for every line of a list.
     var turns = false
+    /// Its session ended: drawn at half strength with an empty ring, the one mark that says an agent is not there.
+    var isStopped = false
     @Environment(\.avatarHues) private var hues
 
     var body: some View {
         let look = AvatarColors.look(of: name, in: hues)
+        let isGone = isStopped || state == .gone
         Canvas { context, box in
             let hue = AvatarColors.hues[look.hue]
-            context.opacity = state == .gone ? 0.45 : state == .quiet ? 0.7 : 1
+            context.opacity = isGone ? 0.5 : 1
             context.fill(Circle().path(in: CGRect(origin: .zero, size: box)), with: .color(hue))
             context.draw(Text(look.letters).font(Glyph.avatar(size)).foregroundStyle(.white), at: CGPoint(x: box.width / 2, y: box.height / 2))
             context.opacity = 1
@@ -221,6 +232,9 @@ struct AgentMark: View {
             if let dot {
                 context.fill(Circle().path(in: corner), with: .color(Ink.window))
                 context.fill(Circle().path(in: corner.insetBy(dx: 1.5, dy: 1.5)), with: .color(dot))
+            } else if isGone {
+                context.fill(Circle().path(in: corner), with: .color(Ink.window))
+                context.stroke(Circle().path(in: corner.insetBy(dx: 2.25, dy: 2.25)), with: .color(Ink.tertiary), lineWidth: 1.5)
             }
         }
         .frame(width: size, height: size)

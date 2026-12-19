@@ -172,7 +172,7 @@ fn an_item_is_worked_on_only_while_a_session_is_on_it() {
     };
     env.as_(&session("s1"), |tx, ctx| ops::decide::ask(tx, ctx, &question));
     let (here, ask, sessions) = place(&mut env, true, &export);
-    assert_eq!((here, ask.as_deref()), (Some(Place::NeedsYou), Some("Keep hidden columns out?")));
+    assert_eq!((here, ask.as_deref()), (Some(Place::WorkedOn), Some("Keep hidden columns out?")), "the ask sits beside its place");
     assert_eq!(lines(sessions)[0], ("s1".to_owned(), State::Waits, "Keep hidden columns out?".to_owned()));
     let (here, ask, sessions) = place(&mut env, false, &export);
     assert_eq!((here, ask, sessions[0].state), (Some(Place::WorkedOn), None, State::Working), "an agent never sees the owner's asks");
