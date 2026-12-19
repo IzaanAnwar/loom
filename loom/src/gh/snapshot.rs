@@ -133,6 +133,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         mergeable: lower(&n.mergeable),
         merge_state: lower(&n.merge_state_status),
         updated_at: n.updated_at,
+        closed_at: n.closed_at,
         issues: n
             .closing_issues_references
             .iter()
@@ -153,7 +154,9 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         named: Vec::new(),
         head_tree: commit.and_then(|c| c.tree.as_ref()).map(|t| t.oid.clone()),
         more_checks: rollup.is_some_and(|r| r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)),
-        unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())
+        unrelated_check_urls: rollup
+            .into_iter()
+            .flat_map(|r| r.contexts.checks.iter())
             .filter(|check| unrelated_push(check, &n.head_ref_name))
             .filter_map(|check| check.details_url.clone())
             .collect(),
@@ -222,8 +225,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
 /// GitHub's commit rollup can include deployment runs on a tag or branch other than the PR's head ref.
 fn pr_checks<'a>(rollup: Option<&'a super::node::Rollup>, head_ref: &str) -> (CiState, Vec<&'a CheckContext>) {
     let Some(rollup) = rollup else { return (CiState::None, Vec::new()) };
-    let contexts: Vec<_> =
-        rollup.contexts.checks.iter().filter(|check| !unrelated_push(check, head_ref)).collect();
+    let contexts: Vec<_> = rollup.contexts.checks.iter().filter(|check| !unrelated_push(check, head_ref)).collect();
     let state = match rollup.state.as_str() {
         "SUCCESS" => CiState::Success,
         "FAILURE" | "ERROR" => CiState::Failure,
@@ -455,7 +457,8 @@ fn a_tag_deploy_failure_does_not_count_as_pr_ci() {
             "name": "Deploy", "status": "COMPLETED", "conclusion": "FAILURE",
             "checkSuite": {"branch": {"name": "v1.2.3"}, "workflowRun": {"event": "push"}}
         }]}
-    })).unwrap();
+    }))
+    .unwrap();
     let (state, checks) = pr_checks(Some(&rollup), "feature");
     assert_eq!(state, CiState::None);
     assert!(checks.is_empty());

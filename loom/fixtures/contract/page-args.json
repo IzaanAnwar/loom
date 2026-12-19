@@ -13,6 +13,7 @@
   "plan.approve": {"id": "ACME-7", "decision": "D-13"},
   "presence.set": {"away_for": "12h"},
   "room.who": {},
+  "room.now": {},
   "room.channels": {},
   "room.stream": {"channel": "all", "before": 120, "notices": false},
   "room.read": {"channel": "all", "upto": 140},

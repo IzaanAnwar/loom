@@ -42,6 +42,14 @@ pub fn presence(r: &dyn Reader, session: &str) -> Result<Option<(String, Ts)>> {
     }))
 }
 
+/// What a member waits on, by kind and id: an owner decision (`D-n`), a reply to its message (`M-n`), a lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    Owner(String),
+    Reply(String),
+    Lock(String),
+}
+
 /// One member as `loom room who` and the board's Room page show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RoomMember {
@@ -74,6 +82,9 @@ pub struct RoomMember {
     pub running: Option<Running>,
     /// Its open owner decisions and its requests nobody answered yet.
     pub waiting_on: Vec<String>,
+    /// The same, typed and by id only, for views that must not repeat an ask's words (`room.now`).
+    #[serde(skip)]
+    pub waiting: Vec<Waiting>,
     /// The lease it is queued for ("the heavy lock"); its place in the queue is in `waiting_on`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<String>,
@@ -289,6 +300,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             doing: session_act.and_then(doing),
             running: running(&calls, &main, ctx.now, session_act.and_then(|a| a.action_at)),
             waiting_on: Vec::new(),
+            waiting: Vec::new(),
             queued: None,
             owes: Vec::new(),
             unread: msg::unread_of(r, &main, &inbox),
@@ -328,6 +340,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 doing: act.and_then(doing),
                 running: running(&calls, &m, ctx.now, act.and_then(|a| a.action_at)),
                 waiting_on: Vec::new(),
+                waiting: Vec::new(),
                 queued: None,
                 owes: Vec::new(),
                 unread: msg::unread_of(r, &m, &inbox),
@@ -450,6 +463,7 @@ impl Waits {
                 || self.waited.iter().any(|(s, r, id)| *id == d.id && mine(Some(s), r.as_deref()));
             if waits {
                 row.waiting_on.push(format!("{} (owner): {}", d.id, d.what));
+                row.waiting.push(Waiting::Owner(d.id.clone()));
             }
         }
         let blocked = row.running.as_ref().is_some_and(|x| awaits_reply(&x.command));
@@ -461,6 +475,7 @@ impl Waits {
             };
             if o.from.as_ref() == Some(m) && current {
                 row.waiting_on.push(format!("reply to {} from {}{status}{}", o.id, o.to_label, due(o.by, self.now)));
+                row.waiting.push(Waiting::Reply(o.id.clone()));
             }
             if o.to.contains(&m.key()) {
                 row.owes.push(format!("{} from {}{status}{}", o.id, o.from_label, due(o.by, self.now)));
@@ -471,6 +486,7 @@ impl Waits {
         {
             let lock = format!("the {} lock", w.domain);
             row.waiting_on.push(format!("{lock} ({at} of {of} in the queue)"));
+            row.waiting.push(Waiting::Lock(lock.clone()));
             row.queued = Some(lock);
         }
     }

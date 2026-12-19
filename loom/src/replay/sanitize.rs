@@ -36,6 +36,10 @@ pub const KINDS: &[&str] = &[
     ty::DECISION_JOINED,
     ty::DECISION_WAITING,
     ty::OVERLAP_FOUND,
+    ty::CLAIM_TAKE,
+    ty::CLAIM_REFUSED,
+    ty::CLAIM_HELD,
+    ty::GIT_COMMIT,
 ];
 
 /// `e` cut down to what the measures read.
@@ -60,6 +64,21 @@ pub fn event(e: &Event, known: &Known) -> Event {
         ty::DECISION_JOINED => (None, json!({"question_key": words(e, known), "call": call(e)})),
         ty::DECISION_ANSWERED | ty::DECISION_SUPERSEDED => (None, answer(d)),
         ty::OVERLAP_FOUND => (None, overlap(d)),
+        ty::CLAIM_TAKE => {
+            let mut data = json!({ "by": d.get("by"), "call": tool_call(d) });
+            if let Some(k) = branch_key(d, "branch_key", d) {
+                data["branch_key"] = json!(k);
+            }
+            if let Some(k) = commit_key(text(d, "commit"), d) {
+                data["commit_key"] = json!(k);
+            }
+            (None, data)
+        }
+        ty::CLAIM_CONFLICT => (None, json!({"commit_key": commit_key(text(d, "commit"), d)})),
+        ty::CLAIM_REFUSED => (None, json!({"by": d.get("by"), "reason": d.get("reason"), "call": tool_call(d)})),
+        ty::CLAIM_HELD => (None, json!({"commit_key": commit_key(text(d, "commit"), d)})),
+        ty::FILE_CHANGED => (None, json!({"call": tool_call(d)})),
+        ty::GIT_COMMIT => (None, json!({"commit_key": commit_key(e.subject.clone(), d)})),
         ty::WAIT_FIRE => (None, text(d, "on").map_or(json!({}), |on| json!({"on": on}))),
         _ => (None, json!({})),
     };
@@ -74,7 +93,8 @@ pub fn event(e: &Event, known: &Known) -> Event {
         work_id: None,
         decision_id: e.decision_id.clone(),
         subject,
-        outcome: None,
+        // Whether a change was made at all: M9 counts only those that were.
+        outcome: matches!(e.kind.as_str(), ty::FILE_CHANGED | ty::GIT_COMMIT).then(|| e.outcome.clone()).flatten(),
         data,
         source: e.source,
         notify: e.notify,
@@ -93,6 +113,17 @@ fn words(e: &Event, known: &Known) -> Option<String> {
 
 /// The question-box call an ask or a join was shown in, as a key; `None` for one asked on the command line. A call
 /// without its tool use id is the decision's own.
+/// The tool call that made a change or claimed it, as a key: `call` once sanitized, else its `tool_use`.
+fn tool_call(d: &Value) -> Option<String> {
+    text(d, "call").or_else(|| text(d, "tool_use").map(|id| key(&id)))
+}
+
+/// A commit as a key on its first seven hex digits, the shortest form git prints (`git commit`'s own line), so the
+/// commit a change made and the one the guard landed match: `commit_key` once sanitized, else the sha given.
+fn commit_key(sha: Option<String>, d: &Value) -> Option<String> {
+    text(d, "commit_key").or_else(|| sha.filter(|s| s.len() >= 7).map(|s| key(&s[..7])))
+}
+
 fn call(e: &Event) -> Option<String> {
     if let Some(call) = text(&e.data, "call") {
         return Some(call);
@@ -157,11 +188,21 @@ fn pushed(d: &Value) -> Value {
 
 /// How many of the two branches a session held.
 fn overlap(d: &Value) -> Value {
-    if let Some(held) = d.get("held") {
-        return json!({"held": held});
-    }
     let held = |side: &str| d.get(side).and_then(|s| s.get("session")).is_some_and(Value::is_string);
-    json!({"held": u8::from(held("a")) + u8::from(held("b"))})
+    let held = d.get("held").cloned().unwrap_or_else(|| json!(u8::from(held("a")) + u8::from(held("b"))));
+    let mut out = json!({ "held": held });
+    for side in ["a", "b"] {
+        let name = format!("{side}_key");
+        if let Some(k) = branch_key(d.get(side).unwrap_or(&Value::Null), &name, d) {
+            out[name] = json!(k);
+        }
+    }
+    out
+}
+
+/// A branch as a key that tells branches apart without naming them: kept when `d` is already cut down (`key`).
+fn branch_key(side: &Value, key_name: &str, d: &Value) -> Option<String> {
+    text(d, key_name).or_else(|| side.get("branch").and_then(Value::as_str).map(key))
 }
 
 fn text(d: &Value, k: &str) -> Option<String> {

@@ -88,6 +88,33 @@
       ],
       "type": "string"
     },
+    "MemberFacts": {
+      "additionalProperties": false,
+      "description": "A member's waits and files that name no item.",
+      "properties": {
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "holder": {
+          "type": "string"
+        },
+        "waits": {
+          "items": {
+            "$ref": "#/$defs/WaitLine"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "holder",
+        "waits",
+        "files"
+      ],
+      "type": "object"
+    },
     "Outcome": {
       "additionalProperties": false,
       "properties": {
@@ -153,6 +180,20 @@
   "additionalProperties": false,
   "description": "`room.now`: every outcome in flight and its lanes, worked out from claims, checks, waits and stage facts.",
   "properties": {
+    "late": {
+      "description": "Repos with commits loom has yet to judge (made outside any agent's command, or a branch moved with no\nentry): judged late against the reserved files.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "members": {
+      "description": "Facts that name no item, from members on several items (or none): shown once, for the member, never copied\ninto each of its lanes.",
+      "items": {
+        "$ref": "#/$defs/MemberFacts"
+      },
+      "type": "array"
+    },
     "outcomes": {
       "items": {
         "$ref": "#/$defs/Outcome"

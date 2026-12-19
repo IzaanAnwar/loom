@@ -4,6 +4,7 @@
 //! goes to the board and the asker's "Needs you" block, which the log cannot see being read: its delivery is
 //! unknown, so a repeat involving one is shown apart, never counted. Each presentation is keyed by the words it had
 //! then, so a later reword changes nothing. No time apart makes a showing new: the owner sees the same words again.
+//! The decision events are read in time order, so the count is the same whatever order the log wrote them in.
 
 use std::collections::{HashMap, HashSet};
 
@@ -41,8 +42,49 @@ struct Call {
     questions: Vec<(String, String)>,
 }
 
+/// M4's events, read in time order whatever order the log wrote them in: a write can land after a later event, and
+/// an answer stamped in its question's instant must still count as given in it.
 #[derive(Default)]
 pub struct Repeats {
+    events: Vec<(Event, bool)>,
+}
+
+impl Repeats {
+    /// Keeps `e` when M4 reads its kind; it is counted only when `counts` (it is in the window).
+    pub fn see(&mut self, e: &Event, counts: bool) {
+        if READS.contains(&e.kind.as_str()) {
+            self.events.push((e.clone(), counts));
+        }
+    }
+
+    pub fn row(mut self) -> Row {
+        self.events.sort_by(|(a, _), (b, _)| {
+            let rank = |e: &Event| READS.iter().position(|k| *k == e.kind).unwrap_or(READS.len());
+            (a.ts, rank(a), &a.decision_id, a.seq).cmp(&(b.ts, rank(b), &b.decision_id, b.seq))
+        });
+        let mut shown = Shown::default();
+        for (e, counts) in &self.events {
+            shown.see(e, *counts);
+        }
+        shown.row()
+    }
+}
+
+/// The kinds M4 reads, in the order it reads those of one instant: a question settled in an instant is settled
+/// before anything else of that instant is read.
+const READS: &[&str] = &[
+    ty::DECISION_ANSWERED,
+    ty::DECISION_SUPERSEDED,
+    ty::DECISION_DONE,
+    ty::DECISION_DROPPED,
+    ty::DECISION_ASKED,
+    ty::DECISION_JOINED,
+    ty::DECISION_WAITING,
+];
+
+/// The showings so far, read in time order.
+#[derive(Default)]
+struct Shown {
     /// Decisions answered, done or dropped.
     settled: HashSet<String>,
     calls: HashMap<String, Call>,
@@ -56,9 +98,9 @@ pub struct Repeats {
     refused_copies: u64,
 }
 
-impl Repeats {
+impl Shown {
     /// Reads `e`; a showing is counted only when `counts` (it is in the window), but every showing is remembered.
-    pub fn see(&mut self, e: &Event, counts: bool) {
+    fn see(&mut self, e: &Event, counts: bool) {
         self.close_calls(Some(e.ts));
         let decision = e.decision_id.clone();
         match e.kind.as_str() {
@@ -123,7 +165,7 @@ impl Repeats {
         last.insert(key, decision);
     }
 
-    pub fn row(mut self) -> Row {
+    fn row(mut self) -> Row {
         self.close_calls(None);
         Row::of(M4, self.while_waiting + self.after_answer)
             .part("while_waiting", self.while_waiting)

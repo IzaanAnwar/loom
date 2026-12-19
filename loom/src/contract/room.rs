@@ -101,6 +101,23 @@ pub struct RoomNow {
     /// "No two agents hold the same files. 3 waits armed, 0 model calls spent on them."
     pub summary: String,
     pub outcomes: Vec<Outcome>,
+    /// Repos with commits loom has yet to judge (made outside any agent's command, or a branch moved with no
+    /// entry): judged late against the reserved files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub late: Vec<String>,
+    /// Facts that name no item, from members on several items (or none): shown once, for the member, never copied
+    /// into each of its lanes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<MemberFacts>,
+}
+
+/// A member's waits and files that name no item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemberFacts {
+    pub holder: String,
+    pub waits: Vec<WaitLine>,
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
