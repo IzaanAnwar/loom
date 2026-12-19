@@ -25,7 +25,7 @@ struct AgentPage: View {
     /// When a message reaches the agent, as its state says: a quiet one promises no minute it can't keep.
     static func readsIt(_ session: AgentBoard.LiveSession) -> String {
         if session.endedAt != nil { return "\(session.name) has stopped: it reads this when it starts again." }
-        if session.state == .quiet { return "\(session.name) is quiet. It reads this when it next runs." }
+        if session.state == .quiet || session.state == .gone { return "\(session.name) is quiet. It reads this when it next runs." }
         return "\(session.name) reads it after its next step, usually within a minute."
     }
 

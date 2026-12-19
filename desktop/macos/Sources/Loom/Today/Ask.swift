@@ -30,23 +30,22 @@ struct Ask: Identifiable {
     var prURL: URL? { merge?["pr_url"].string.flatMap(URL.init(string:)) }
     /// A merge line's PR: "Ready to merge", or the owner's look before its agent merges it.
     var merge: JSON? { card["merge"].isNull ? nil : card["merge"] }
-    /// A ready PR the owner merges himself: loom closes the line when it sees the merge.
-    var isReadyToMerge: Bool { merge.map { !$0["look"].bool } ?? false }
+    /// A "Ready to merge" line, which the owner merges himself (loom's `line`, not `look`: he may look at its
+    /// screenshots first on either line); loom closes it when it sees the merge.
+    var isReadyToMerge: Bool { merge?["line"].string == "ready" }
 
-    /// What a command ask has the owner run: its backticked span when the words around it only lead in to it, else
-    /// the whole ask.
-    var command: String {
+    /// A command ask in its parts: the words that lead in to it and the command itself, its backticked span when it
+    /// has one, else the whole ask without its "! ".
+    private var commandParts: (leadIn: String?, command: String) {
         let text = ask.hasPrefix("! ") ? String(ask.dropFirst(2)) : ask
-        let spans = text.split(separator: "`", omittingEmptySubsequences: false)
-        guard spans.count == 3, !String(spans[1]).trimmed.isEmpty else { return text }
-        return String(spans[1]).trimmed
+        let spans = text.split(separator: "`", omittingEmptySubsequences: false).map(String.init)
+        guard spans.count == 3, !spans[1].trimmed.isEmpty else { return (nil, text) }
+        let words = (spans[0] + " " + spans[2]).trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmed
+        return (words.nilIfEmpty, spans[1].trimmed)
     }
-    /// The words around a command's backticked span, when there are any and no merge line's facts say them already.
-    var commandLeadIn: String? {
-        guard merge == nil, command != ask else { return nil }
-        let words = ask.replacingOccurrences(of: "`\(command)`", with: "").trimmed
-        return words.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmed.nilIfEmpty
-    }
+    var command: String { commandParts.command }
+    /// The words around a command, unless a merge line's facts say them already (its PR link).
+    var commandLeadIn: String? { merge == nil ? commandParts.leadIn : nil }
 
     /// What kind of ask it is, as its label says it.
     var kind: String {

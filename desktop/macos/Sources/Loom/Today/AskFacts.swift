@@ -68,7 +68,7 @@ struct AskFacts: View {
         fact(merge["review_ok"].bool ? "checkmark" : "circle.dashed", isPass: merge["review_ok"].bool,
              "Review: \(merge["review"].text)" + ((merge["rounds"].int ?? 0) > 0 ? " · \(plural(merge["rounds"].int ?? 0, "round"))" : ""))
         // A ready line's reason only repeats its checks; a look line's says what "looks good" lets happen.
-        if merge["look"].bool, let reason = merge["reason"].string?.nilIfEmpty { fact("info.circle", reason) }
+        if merge["line"].string == "look", let reason = merge["reason"].string?.nilIfEmpty { fact("info.circle", reason) }
         if let warning = merge["base_warning"].string?.nilIfEmpty { fact("exclamationmark.triangle", isFailure: true, warning) }
         if let files = merge["files_changed"].int {
             fact("doc.text", plural(files, "file") + " changed")

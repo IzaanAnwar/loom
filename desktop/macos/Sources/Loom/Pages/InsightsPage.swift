@@ -492,7 +492,8 @@ private struct InsightsPullRequests: View {
     /// and what is still open.
     private func lead(byPeople: Int, byAgents: Int, byOthers: Int, open: Int) -> String {
         let shares = [(byPeople, "by people"), (byAgents, "by agents"), (byOthers, "by others")].filter { $0.0 > 0 }
-        let split = shares.count > 1
+        // Named whenever more than one holds some, or others hold any: a total nothing on the page explains is a puzzle.
+        let split = shares.count > 1 || byOthers > 0
             ? shares.enumerated().map { i, share in i == 0 ? "\(share.0) opened \(share.1)" : "\(share.0) \(share.1)" }
                 .joined(separator: ", ") + ". "
             : ""

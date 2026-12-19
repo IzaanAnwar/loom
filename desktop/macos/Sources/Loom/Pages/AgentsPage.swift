@@ -205,10 +205,10 @@ struct AgentsCoord: View {
                     ForEach(Array(holds.enumerated()), id: \.offset) { _, hold in
                         // A topic held for an item goes by the item; the words it was held with (often a prompt) are in
                         // the tooltip.
-                        let words = (hold["value"].string ?? hold["topic"].string ?? hold["domain"].string ?? hold["name"].text).plainLine
+                        let words = (hold["label"].string.map { "\($0) \(hold["value"].text)" } ?? hold["value"].text).plainLine
                         ReportRow(title: hold["work_id"].string.map(model.named) ?? PlainWords.clipped(words),
-                                  detail: [(hold["holder"].string ?? hold["session_name"].string).map { PlainWords.session($0) }, hold["work_id"].string].compactMap { $0 }.joined(separator: " · ")) {
-                            Ago(value: hold["held_at"].isNull ? hold["since"] : hold["held_at"])
+                                  detail: [hold["holder"].string.map { PlainWords.session($0) }, hold["repo"].string].compactMap { $0 }.joined(separator: " · ")) {
+                            Ago(value: hold["held_at"])
                         }
                         .help(words)
                     }
@@ -217,14 +217,15 @@ struct AgentsCoord: View {
                 if !overlaps.isEmpty {
                     SectionLabel("Working on the same files")
                     ForEach(Array(overlaps.enumerated()), id: \.offset) { _, overlap in
-                        // The files both touch, then where and who: the two holders and their PRs.
+                        // The files both touch, then where and who: each holder with its PR.
                         let files = overlap["files"].array.compactMap(\.string)
-                        let holders = [overlap["a"], overlap["b"]].compactMap { $0["holder"].string }
-                        ReportRow(title: overlap["what"].string
-                                      ?? files.first.map { ($0 as NSString).lastPathComponent + (files.count > 1 ? " and \(files.count - 1) more" : "") }
+                        let sides = [overlap["a"], overlap["b"]].map { side in
+                            [side["holder"].string, side["pr_label"].string].compactMap { $0 }.joined(separator: " ")
+                        }
+                        ReportRow(title: files.first.map { ($0 as NSString).lastPathComponent + (files.count > 1 ? " and \(files.count - 1) more" : "") }
                                       ?? overlap["repo"].text,
-                                  detail: ([model.repoNames[overlap["repo"].text] ?? overlap["repo"].string] + [holders.isEmpty ? nil : holders.joined(separator: ", ")]
-                                           + overlap["items"].array.compactMap(\.string).map(model.named)).compactMap { $0 }.joined(separator: " · "))
+                                  detail: ([model.repoNames[overlap["repo"].text] ?? overlap["repo"].text] + sides.filter { !$0.isEmpty })
+                                      .joined(separator: " · "))
                         .help(files.joined(separator: "\n"))
                     }
                 }

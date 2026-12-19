@@ -139,7 +139,9 @@ private struct WorkCard: View {
                         Text(model.repoNames[repo] ?? repo).foregroundStyle(Ink.tertiary).lineLimit(1).layoutPriority(-1)
                     }
                     Spacer(minLength: 4)
-                    if let pr = item.pr { PullRequestMark(pr: pr) }
+                    if let pr = item.pr {
+                        ViewThatFits(in: .horizontal) { PullRequestMark(pr: pr); PullRequestMark(pr: pr, showsNumber: false) }
+                    }
                     if item.ask != nil { AskChip(since: model.oldestAskByItem[item.id]?.at).layoutPriority(1) }
                     if !time.isEmpty { Text(time).foregroundStyle(Ink.tertiary).monospacedDigit() }
                 }

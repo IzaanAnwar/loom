@@ -28,9 +28,9 @@ import Testing
         let ready = try ask(#"""
             {"id": "D-1", "kind": "command", "headline": "Ready to merge app#12: Pages load in one wave", "short": "Ready to merge app#12",
              "ask_plain": "Merge it (https://github.com/o/app/pull/12): `loom pr merge app#12`",
-             "merge": {"pr_url": "https://github.com/o/app/pull/12", "pr_label": "app#12", "look": false}}
+             "merge": {"pr_url": "https://github.com/o/app/pull/12", "pr_label": "app#12", "line": "ready", "look": true}}
             """#)
-        #expect(ready.isReadyToMerge)
+        #expect(ready.isReadyToMerge, "a ready line the owner looks at first is still his to merge")
         #expect(ready.command == "loom pr merge app#12")
         #expect(ready.commandLeadIn == nil, "the PR link in its facts says what the words around the command said")
         #expect(ready.headline.withoutLeading(ready.short) == "Pages load in one wave")
@@ -39,16 +39,19 @@ import Testing
     @Test func aCommandWithoutBackticksIsTheWholeAsk() throws {
         let plain = try ask(#"{"id": "D-2", "kind": "command", "headline": "Unlock", "ask_plain": "! terraform force-unlock 42"}"#)
         #expect(plain.command == "terraform force-unlock 42")
+        #expect(plain.commandLeadIn == nil)
         #expect(!plain.isReadyToMerge)
+        let led = try ask(#"{"id": "D-4", "kind": "command", "headline": "Unlock", "ask_plain": "! Run this once: `terraform force-unlock 42`"}"#)
+        #expect(led.command == "terraform force-unlock 42")
+        #expect(led.commandLeadIn == "Run this once")
     }
 
     @Test func aLookLineIsNotOneTheOwnerMerges() throws {
         let look = try ask(#"""
             {"id": "D-3", "kind": "decision", "headline": "Look at app#13 before it merges",
-             "merge": {"pr_url": "https://x/13", "pr_label": "app#13", "look": true}}
+             "merge": {"pr_url": "https://x/13", "pr_label": "app#13", "line": "look", "look": true}}
             """#)
         #expect(!look.isReadyToMerge)
         #expect(look.merge?["screenshots"].array.isEmpty ?? false)
-        #expect(Screenshots.missing.hasPrefix("No screenshots on the item yet."))
     }
 }

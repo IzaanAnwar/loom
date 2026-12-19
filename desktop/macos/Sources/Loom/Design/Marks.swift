@@ -258,11 +258,14 @@ struct AgentMark: View {
 /// list what one text costs.
 struct PullRequestMark: View {
     let pr: AgentCard.PullRequest
+    /// Short of room the number goes first; "checks failed" never does.
+    var showsNumber = true
 
     var body: some View {
         let merge = pr.state == .merged ? Text("\(Image(systemName: "arrow.triangle.merge")) ").font(Glyph.fact) : Text(verbatim: "")
-        let number = Text("#\(String(pr.number))").monospacedDigit()
-        Text("\(merge)\(number)\(pr.isFailing ? " checks failed" : "")")
+        let number = showsNumber ? Text("#\(String(pr.number))").monospacedDigit() : Text(verbatim: "")
+        let failed = pr.isFailing ? (showsNumber ? " checks failed" : "Checks failed") : ""
+        Text("\(merge)\(number)\(failed)")
             .font(TextStyle.callout)
             .foregroundStyle(pr.isFailing ? Ink.bad : Ink.tertiary)
             .lineLimit(1)
