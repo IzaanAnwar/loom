@@ -36,7 +36,7 @@ fn sidecar(path: &Path, suffix: &str) -> std::path::PathBuf {
 /// loom has open is read through its log with the shared-memory index opened read-only (`readonly_shm=1`), so this
 /// reader writes no lock marks into it either. A live database without its index is refused: SQLite would create one.
 /// A link is followed once, first: the file opened and the sidecars checked are the real database's, and a sidecar
-/// beside the link's own name is refused (`link_sidecars`).
+/// beside the link's own name is refused (`linked_file`).
 pub fn untouched(path: &Path) -> Result<Connection> {
     let path = &linked_file(path)?;
     let live = live(path);
@@ -83,7 +83,7 @@ const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 fn open_uri(path: &Path, query: &str) -> Result<Connection> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let uri = file_uri(path.as_os_str().as_encoded_bytes(), cfg!(windows))?;
+    let uri = file_uri(path.as_os_str().as_encoded_bytes());
     let mut conn = Connection::open_with_flags(format!("{uri}?{query}"), flags).map_err(internal)?;
     conn.pragma_update(None, "query_only", true).map_err(internal)?;
     conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
@@ -153,68 +153,24 @@ pub fn real_file(path: &Path) -> Result<std::path::PathBuf> {
 }
 
 /// A path's bytes as the OS holds them (a Unix name that is not UTF-8 keeps its bytes) as the `file:` URI SQLite
-/// opens: an absolute path under an empty authority (`file:///...`; a UNC share `file:////server/share/...`, which
-/// SQLite hands Windows as `//server/share/...`), since SQLite refuses a host there and reads `file:name` as relative.
-/// On Windows a verbatim path (`\\?\...`) loses its prefix, so Windows normalizes what SQLite opens; one that
-/// normalizing would change is refused (`rewritten`).
-fn file_uri(bytes: &[u8], windows: bool) -> Result<String> {
-    if let Some(why) = windows.then(|| bytes.strip_prefix(br"\\?\")).flatten().and_then(rewritten) {
-        return Err(Error::usage(format!(
-            "{}: Windows would open another file under this name ({why}); rename it or open it by another path",
-            String::from_utf8_lossy(bytes)
-        )));
-    }
-    let path = encode_uri_path(bytes, windows);
-    Ok(match path.starts_with('/') {
+/// opens, one rule on every OS: an absolute Unix path under an empty authority (`file:///...`), since SQLite refuses a
+/// host there; anything else right after `file:`. A Windows path stays verbatim (`\\?\C:\...`, as `canonicalize`
+/// gives it): SQLite decodes it back to these bytes and Windows opens them unnormalized, so a trailing dot, a `..` or a
+/// device name like `NUL` is the file's own name, the very file `linked_file` checked.
+fn file_uri(bytes: &[u8]) -> String {
+    let path = encode_uri_path(bytes);
+    match path.starts_with('/') {
         true => format!("file://{path}"),
         false => format!("file:{path}"),
-    })
+    }
 }
 
-/// What Windows' path normalization would change in a verbatim path's rest (`C:\...` or `UNC\server\...`), if
-/// anything: a component ending in a dot or space (trimmed), a `.` or `..` component (folded), or a device name
-/// (`NUL`, `COM1`, with or without an extension: the device opens instead).
-fn rewritten(rest: &[u8]) -> Option<&'static str> {
-    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
-    for part in rest.split(|&b| b == b'\\' || b == b'/') {
-        if part == b"." || part == b".." {
-            return Some("a . or .. folder is folded");
-        }
-        if matches!(part.last(), Some(b'.' | b' ')) {
-            return Some("a trailing dot or space is trimmed");
-        }
-        let stem = part.split(|&b| b == b'.').next().unwrap_or_default().to_ascii_uppercase();
-        let numbered = |prefix: &[u8]| stem.len() == 4 && stem.starts_with(prefix) && (b'1'..=b'9').contains(&stem[3]);
-        if DEVICES.iter().any(|d| stem == d.as_bytes()) || numbered(b"COM") || numbered(b"LPT") {
-            return Some("a device name opens the device");
-        }
-    }
-    None
-}
-
-/// A path's bytes as a `file:` URI's path: every byte but letters, digits and `/-._~:` percent-encoded, so `?`, `#`
-/// and `%` stay part of the name. On Windows the verbatim prefix goes (`\\?\C:\...` is `C:\...`, `\\?\UNC\server\...`
-/// is `\\server\...`), backslashes become `/`, and a drive path gains a leading `/` (`/C:/...`); on Unix a backslash is a
-/// character and stays one.
-fn encode_uri_path(bytes: &[u8], windows: bool) -> String {
-    let share;
-    let bytes = match windows.then(|| bytes.strip_prefix(br"\\?\")).flatten() {
-        Some(rest) => match rest.strip_prefix(br"UNC\") {
-            Some(unc) => {
-                share = [br"\\".as_slice(), unc].concat();
-                share.as_slice()
-            }
-            None => rest,
-        },
-        None => bytes,
-    };
-    let mut out = String::with_capacity(bytes.len() + 1);
-    if windows && bytes.get(1) == Some(&b':') {
-        out.push('/');
-    }
+/// A path's bytes as a `file:` URI's path: every byte but letters, digits and `/-._~:` percent-encoded, so `?`, `#`,
+/// `%` and a backslash stay part of the name.
+fn encode_uri_path(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
         match b {
-            b'\\' if windows => out.push('/'),
             b if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) => out.push(b as char),
             b => out.push_str(&format!("%{b:02X}")),
         }
@@ -442,9 +398,21 @@ pub fn backup(path: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A path's bytes become the whole `file:` URI SQLite opens: an absolute path under an empty authority
-    /// (`file:///...`), so a UNC share keeps its two leading slashes (`file:////server/share/...`) and never reads as
-    /// an authority SQLite refuses or as a path relative to the working directory.
+    /// Verbatim Windows paths (`\\?\`) whose names Windows' path normalization would change: a superscript device
+    /// name, a trailing dot, a device, a device-named share folder, a `..` and URI characters. Kept verbatim, each
+    /// names exactly the file checked.
+    const VERBATIM: [(&str, &str); 5] = [
+        ("\\\\?\\C:\\d\\COM\u{b9}.db", "file:%5C%5C%3F%5CC:%5Cd%5CCOM%C2%B9.db"),
+        (r"\\?\C:\d\loom.db.", "file:%5C%5C%3F%5CC:%5Cd%5Cloom.db."),
+        (r"\\?\C:\d\NUL", "file:%5C%5C%3F%5CC:%5Cd%5CNUL"),
+        (r"\\?\UNC\server\NUL\loom.db", "file:%5C%5C%3F%5CUNC%5Cserver%5CNUL%5Cloom.db"),
+        ("\\\\?\\C:\\d\\..\\a b#c%d?\u{e9}.db", "file:%5C%5C%3F%5CC:%5Cd%5C..%5Ca%20b%23c%25d%3F%C3%A9.db"),
+    ];
+
+    /// A path's bytes become the whole `file:` URI SQLite opens, by one rule on every OS: an absolute Unix path under
+    /// an empty authority (`file:///...`), so a leading `//` never reads as an authority SQLite refuses or as a
+    /// relative path, and a verbatim Windows path with its prefix and backslashes percent-encoded, so SQLite hands
+    /// Windows the very bytes given.
     #[test]
     fn a_path_becomes_a_file_uri_byte_for_byte() {
         let unix: &[(&[u8], &str)] = &[
@@ -458,51 +426,64 @@ mod tests {
             (b"//d/loom.db", "file:////d/loom.db"),
             (b"rel/loom.db", "file:rel/loom.db"),
         ];
-        for (bytes, uri) in unix {
-            assert_eq!(file_uri(bytes, false).unwrap(), *uri, "unix {:?}", String::from_utf8_lossy(bytes));
-        }
-        let windows: &[(&str, &str)] = &[
-            (r"\\?\C:\Users\a b\loom.db", "file:///C:/Users/a%20b/loom.db"),
-            (r"C:\Users\loom.db", "file:///C:/Users/loom.db"),
-            (r"C:/Users/loom.db", "file:///C:/Users/loom.db"),
-            ("\\\\?\\D:\\caf\u{e9}\\a#b.db", "file:///D:/caf%C3%A9/a%23b.db"),
-            (r"\\?\UNC\server\share\a b\loom.db", "file:////server/share/a%20b/loom.db"),
-            (r"\\server\share\loom.db", "file:////server/share/loom.db"),
-            (r"rel\loom.db", "file:rel/loom.db"),
-        ];
-        for (path, uri) in windows {
-            assert_eq!(file_uri(path.as_bytes(), true).unwrap(), *uri, "windows {path:?}");
+        let verbatim = VERBATIM.map(|(path, uri)| (path.as_bytes(), uri));
+        for (bytes, uri) in unix.iter().chain(&verbatim) {
+            assert_eq!(file_uri(bytes), *uri, "{:?}", String::from_utf8_lossy(bytes));
         }
     }
 
-    /// SQLite hands Windows the path without its verbatim `\\?\` prefix, so Windows normalizes it: a verbatim path
-    /// that normalizing would change (a trailing dot or space trimmed, `.` or `..` folded, a device name) would open
-    /// another file than the one checked, and is refused. On Unix the same bytes are an ordinary name.
+    /// SQLite decodes each encoded verbatim path back to its exact bytes (its URI parser is the same code on every
+    /// OS) and names the database's journal and log by appending to them, prefix and all. On Unix a backslash is a
+    /// character, so each verbatim path is one file name here; reached by a relative path, its URI has the same
+    /// `file:` shape with no authority that a Windows path has.
+    #[cfg(unix)]
     #[test]
-    fn a_verbatim_path_windows_would_rewrite_is_refused() {
-        let refused = [
-            r"\\?\UNC\server\share\loom.db.",
-            r"\\?\UNC\server\share\loom.db ",
-            r"\\?\C:\data.\loom.db",
-            r"\\?\C:\data\..\loom.db",
-            r"\\?\C:\data\.\loom.db",
-            r"\\?\C:\data\NUL",
-            r"\\?\C:\data\com1.db",
-            r"\\?\C:\data\Lpt9",
-        ];
-        for path in refused {
-            let e = file_uri(path.as_bytes(), true).unwrap_err();
-            assert!(e.message.contains("Windows would open another file"), "{path:?}: {}", e.message);
-            assert!(file_uri(path.as_bytes(), false).is_ok(), "on Unix {path:?} is a name");
+    fn sqlite_reads_a_verbatim_path_back_byte_for_byte() {
+        use rusqlite::ffi;
+        let dir = std::env::temp_dir().join(format!("loom-db-verbatim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let relative = Path::new(&"../".repeat(cwd.components().count() - 1)).join(dir.strip_prefix("/").unwrap());
+        let folder = encode_uri_path(relative.as_os_str().as_encoded_bytes());
+        for (name, uri) in VERBATIM {
+            let encoded = file_uri(relative.join(name).as_os_str().as_encoded_bytes());
+            assert_eq!(encoded, format!("file:{folder}/{}", uri.strip_prefix("file:").unwrap()));
+            let conn = Connection::open(&encoded).unwrap();
+            conn.execute_batch("create table t (a integer)").unwrap();
+            let path = dir.join(name);
+            let full = path.to_str().unwrap();
+            assert_eq!(conn.path(), Some(full));
+            // SAFETY: the connection is open, `main` exists, and SQLite owns the names it returns while it stays open.
+            let [journal, wal] = unsafe {
+                let main = ffi::sqlite3_db_filename(conn.handle(), c"main".as_ptr());
+                [ffi::sqlite3_filename_journal(main), ffi::sqlite3_filename_wal(main)]
+                    .map(|n| std::ffi::CStr::from_ptr(n).to_str().unwrap().to_owned())
+            };
+            assert_eq!([journal, wal], [format!("{full}-journal"), format!("{full}-wal")]);
+            drop(conn);
+            assert!(path.is_file(), "{name:?}");
         }
-        for kept in [r"\\?\UNC\server\share\loom.db", r"\\?\C:\data\console.db", r"\\?\C:\a.b\c.db"] {
-            assert!(file_uri(kept.as_bytes(), true).is_ok(), "{kept:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The `-wal`, `-shm` and `-journal` names loom checks beside a verbatim path are that path with the suffix, the
+    /// names SQLite opens beside it, and stay verbatim in the URI too.
+    #[test]
+    fn the_sidecars_of_a_verbatim_path_stay_verbatim() {
+        for (path, uri) in VERBATIM {
+            for suffix in SIDECARS {
+                let beside = sidecar(Path::new(path), suffix);
+                assert_eq!(beside.as_os_str(), format!("{path}{suffix}").as_str());
+                assert_eq!(file_uri(beside.as_os_str().as_encoded_bytes()), format!("{uri}{suffix}"));
+            }
         }
     }
 
     /// SQLite's own reading of the shapes `file_uri` writes (its URI parser is the same on every OS): an empty
-    /// authority opens the path after it, two leading slashes kept (a UNC share on Windows, the same directory on
-    /// Unix), while a host in the authority is refused, never read as a relative path.
+    /// authority opens the path after it, two leading slashes kept (the same directory on Unix), while a host in the
+    /// authority is refused, never read as a relative path.
     #[cfg(unix)] // `//dir` names `/dir` only on Unix; on Windows it is a share
     #[test]
     fn sqlite_opens_an_empty_authority_and_refuses_a_host() {
@@ -516,11 +497,11 @@ mod tests {
             .execute_batch("create table t (a integer); insert into t values (7);")
             .unwrap();
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-        let unc_shaped = format!("file:///{}", encode_uri_path(path.as_os_str().as_encoded_bytes(), false));
+        let unc_shaped = format!("file:///{}", encode_uri_path(path.as_os_str().as_encoded_bytes()));
         assert!(unc_shaped.starts_with("file:////"), "{unc_shaped}");
         let conn = Connection::open_with_flags(&unc_shaped, flags).unwrap();
         assert_eq!(conn.query_row("select a from t", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
-        let encoded = encode_uri_path(path.as_os_str().as_encoded_bytes(), false);
+        let encoded = encode_uri_path(path.as_os_str().as_encoded_bytes());
         let host = Connection::open_with_flags(format!("file://server{encoded}"), flags).unwrap_err();
         assert!(host.to_string().contains("authority"), "{host}");
         let _ = std::fs::remove_dir_all(&dir);
