@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::Ctx;
 use super::moved_today::{self, Moved};
@@ -87,21 +88,31 @@ impl Change {
     }
 }
 
-/// When each item's open PR started failing CI on its current head: the newest check to finish. An item with a PR
-/// whose checks carry no times has no failure to date.
+/// When each item's open PR went red on its current head. An item on several failing PRs keeps the earliest.
 fn failing_since(prs: &[Pr]) -> BTreeMap<String, Ts> {
     let mut failing = BTreeMap::new();
     for pr in prs.iter().filter(|pr| pr.ci == CiState::Failure) {
-        let finished = pr.checks.as_array().into_iter().flatten().filter_map(|check| {
-            let at = check.get("completed_at").filter(|at| !at.is_null()).or_else(|| check.get("started_at"))?;
-            at.as_str()?.parse::<Ts>().ok()
-        });
-        let Some(at) = finished.max() else { continue };
+        let Some(at) = went_red(&pr.checks) else { continue };
         for work in pr.work_id.iter().chain(&pr.also_work) {
             failing.entry(work.clone()).and_modify(|kept: &mut Ts| *kept = (*kept).min(at)).or_insert(at);
         }
     }
     failing
+}
+
+/// When a head's checks went red: the first failed check to finish (a status, which has no finish, when it was
+/// set). With no failed check dated, the newest check to finish or start; with no time at all, none.
+fn went_red(checks: &Value) -> Option<Ts> {
+    let checks = checks.as_array()?;
+    let at = |check: &Value, key: &str| check.get(key)?.as_str()?.parse::<Ts>().ok();
+    let finished = |check: &Value| at(check, "completed_at").or_else(|| at(check, "started_at"));
+    let failed = checks.iter().filter(|check| failed(check)).filter_map(finished).min();
+    failed.or_else(|| checks.iter().filter_map(finished).max())
+}
+
+/// A finished check that did not pass: any conclusion but success, neutral or skipped.
+fn failed(check: &Value) -> bool {
+    check.get("conclusion").and_then(Value::as_str).is_some_and(|c| !matches!(c, "success" | "neutral" | "skipped"))
 }
 
 /// The open items that are stuck: CI failing over two hours, built with no commit or message for a day, or waiting

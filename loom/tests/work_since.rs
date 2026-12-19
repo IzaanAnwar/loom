@@ -202,3 +202,27 @@ fn a_ci_failure_moves_every_item_on_its_pr() {
     want.sort();
     assert_eq!(moved, want);
 }
+
+/// A failure is dated from the first failed check to finish: a check that passed or ran later does not move it.
+#[test]
+fn ci_is_failing_from_its_first_failed_check() {
+    let mut env = Env::new("work-since-red");
+    let billing = env.work("Billing");
+    let red_at = env.now();
+    env.advance(150);
+    let passed_at = env.now();
+    failing_pr(
+        &mut env,
+        &[&billing],
+        json!([
+            {"name": "test", "conclusion": "failure", "started_at": null, "completed_at": red_at},
+            {"name": "e2e", "conclusion": "success", "started_at": null, "completed_at": passed_at},
+            {"name": "lint", "conclusion": null, "started_at": passed_at, "completed_at": null},
+        ]),
+    );
+    env.advance(30);
+
+    let stuck: Vec<(String, Reason, String)> =
+        read(&mut env, red_at).stuck.into_iter().map(|s| (s.id, s.reason, s.line)).collect();
+    assert_eq!(stuck, [(billing, Reason::ChecksFailing, "CI failing for 3h".to_owned())]);
+}
