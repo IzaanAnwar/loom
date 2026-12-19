@@ -16,6 +16,13 @@ import Testing
         #expect(SessionState.working.phrase(minutes: 0) == "working")
     }
 
+    /// A run's state: quiet when loom says so, else by its exec state.
+    @Test(arguments: [("running", false, SessionState.working), ("running", true, .quiet), ("validating", false, .working),
+                      ("awaiting_owner", false, .waits), ("stalled", false, .gone), ("completed", false, .gone)])
+    func aRunReadsAsLoomSaysIt(_ exec: String, _ quiet: Bool, _ state: SessionState) {
+        #expect(SessionState(run: ["exec_state": .string(exec), "quiet": .bool(quiet)]) == state)
+    }
+
     @Test func aPullRequestSaysWhereItIsAndOnlyAnOpenFailureIsFailing() throws {
         let json = #"[{"number": 1, "url": "https://x/1", "state": "merged", "ci": "failure"},"#
             + #"{"number": 2, "url": "https://x/2", "state": "open", "ci": "failure"},"#

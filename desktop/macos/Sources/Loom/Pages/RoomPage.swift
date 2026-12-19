@@ -290,12 +290,8 @@ private struct RoomList: View {
         }
     }
 
-    /// "5 working, 9 quiet": only the groups some session is in, as the sessions list files them.
-    private var sessionCounts: String {
-        let groups = list.sessions.map { RoomSessions.group(of: SessionState($0.status)) }
-        return RoomSessions.groups.map { group in (groups.filter { $0 == group }.count, group.lowercased()) }
-            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
-    }
+    /// The sessions by group, as the list it opens files them.
+    private var sessionCounts: String { RoomSessions.counts(RoomSessions.states(list.sessions, live: model.liveSessions)) }
 
     private func isSession(_ target: RoomTarget) -> Bool {
         if case .session = target { return true }

@@ -181,6 +181,16 @@ import Testing
         #expect(HandoffNote(body: "", updatedAt: "", updatedBy: "agent:main").byline == "A session")
     }
 
+    /// Since You Looked shows a report only when it reads from the current look and the last read worked.
+    @Test func onlyACurrentReportIsShown() {
+        let looked = Self.date("2026-12-19T09:00:00Z"), before = Self.date("2026-12-18T09:00:00Z")
+        let report = WorkSince(since: WorkSinceQuery(lookedAt: looked).since, moved: [], stuck: [])
+        #expect(SinceYouLooked.current(nil, failure: nil, lookedAt: looked) == nil)
+        #expect(SinceYouLooked.current(report, failure: "busy", lookedAt: looked) == nil)
+        #expect(SinceYouLooked.current(report, failure: nil, lookedAt: before) == nil, "asked before he looked again")
+        #expect(SinceYouLooked.current(report, failure: nil, lookedAt: looked) == report)
+    }
+
     /// The room's catch-up says where it starts by calendar days, not by 24-hour spans.
     @Test func aCatchUpStartsTodayYesterdayOnAWeekdayOrADate() {
         var calendar = Calendar(identifier: .gregorian)
@@ -254,6 +264,12 @@ import Testing
         #expect(Need.oldest(needs, by: \.work) == ["CER-1": Self.date("2026-12-18T10:00:00Z"), "CER-2": Self.date("2026-12-16T10:00:00Z")])
     }
 
+    /// An ask names its session as it was written: a stopped "Kai" is found by an ask from "kai".
+    @Test func anAskFindsItsSessionInAnyCase() throws {
+        let kai = try Self.session("waits", 2, name: "Kai", ended: true)
+        #expect(AgentBoard.LiveSession.byAsker([kai])[Need.asker("kai")]?.endedAt != nil)
+    }
+
     @Test func agentsThatWaitComeFirstLongestWaitingAtTheTop() throws {
         let asked = ["Moss": Self.date("2026-12-18T10:00:00Z"), "Kai": Self.date("2026-12-16T10:00:00Z")]
         let sessions = try ["Aki", "Kai", "Kaze", "Moss"].map { try Self.session("working", 2, name: $0) }
@@ -273,7 +289,11 @@ import Testing
     // MARK: Filters
 
     @Test func theFiltersSayWhatNarrowsThePage() {
-        let shell = Shell(defaults: UserDefaults(suiteName: "WorkRulesTests.filters")!)
+        let suite = "WorkRulesTests.filters"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let shell = Shell(defaults: defaults)
         #expect(shell.filterWords.isEmpty)
         shell.labelFilter = ["vcs"]
         shell.assigneeFilter = ["kai"]

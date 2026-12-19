@@ -78,6 +78,15 @@ import Testing
         #expect(Self.lead(log, past: 2000) == String(log.dropLast("After.".count)))
     }
 
+    /// The scan stops at its limit, within a line too: a cut past it is never reached, though the whole text has one.
+    @Test func aScanReadsNoFurtherThanItsLimit() {
+        let line = String(repeating: "x", count: 3000)
+        for text in ["\(line)\n\nAfter.", "\(line)\(line)\n\nAfter."] {
+            #expect(Array(Markdown.Cuts(text, upTo: 2000)).isEmpty)
+            #expect(Markdown.Cuts(text).first(where: { _ in true }) != nil)
+        }
+    }
+
     /// A cut is a slice of the text as written, so a lead of a Windows text is shorter than the text only when it is cut.
     @Test func aTextWithWindowsLineEndsIsCutAsWritten() {
         #expect(Self.lead("aaaa aaaa\r\n\r\nbbbb bbbb\r\n\r\ncccc", past: 5) == "aaaa aaaa\r\n\r\n")

@@ -34,4 +34,13 @@ import Testing
         let state = RoomSessions.state(of: member, live: live.map { ["s1": $0] } ?? [:])
         #expect(RoomSessions.group(of: state) == group)
     }
+
+    /// Room's count of its sessions files them as the list it opens does: a busy session the sidebar calls gone is quiet.
+    @Test func theSessionCountAgreesWithTheList() throws {
+        let busy = RoomMember(["handle": "Kaze", "session_id": "s1", "status": .string("busy")])
+        let idle = RoomMember(["handle": "Aki", "session_id": "s2", "status": .string("idle")])
+        let gone = try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(
+            #"{"id": "s1", "name": "Kaze", "state": "ended", "minutes": 2000, "line": "No item linked"}"#.utf8))
+        #expect(RoomSessions.counts(RoomSessions.states([busy, idle], live: [gone])) == "1 working, 1 quiet")
+    }
 }

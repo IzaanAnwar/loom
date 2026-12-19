@@ -287,6 +287,19 @@ struct RoomSessions: View {
         live[member.sessionId] ?? SessionState(member.status)
     }
 
+    /// Every session's state as the list files it, by session id.
+    static func states(_ sessions: [RoomMember], live: [AgentBoard.LiveSession]) -> [String: SessionState] {
+        let loom = Dictionary(live.map { ($0.id, $0.state) }) { first, _ in first }
+        return Dictionary(sessions.map { ($0.sessionId, state(of: $0, live: loom)) }) { first, _ in first }
+    }
+
+    /// "5 working, 9 quiet": only the groups some session is in.
+    static func counts(_ states: [String: SessionState]) -> String {
+        let groups = states.values.map(group(of:))
+        return Self.groups.map { group in (groups.filter { $0 == group }.count, group.lowercased()) }
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+    }
+
     nonisolated static func group(of state: SessionState) -> String {
         switch state {
         case .working, .waits: "Working"
@@ -299,8 +312,7 @@ struct RoomSessions: View {
             VStack(alignment: .leading, spacing: 0) {
                 PageHeadline(title: "\(plural(sessions.count, "session")) on this Mac",
                              lead: "Open one to read what it said and to message it.")
-                let loomStates = Dictionary(live.map { ($0.id, $0.state) }) { first, _ in first }
-                let states = Dictionary(sessions.map { ($0.sessionId, Self.state(of: $0, live: loomStates)) }) { first, _ in first }
+                let states = Self.states(sessions, live: live)
                 ForEach(Self.groups, id: \.self) { group in
                     let members = sessions.filter { states[$0.sessionId].map(Self.group) == group }
                     if !members.isEmpty {

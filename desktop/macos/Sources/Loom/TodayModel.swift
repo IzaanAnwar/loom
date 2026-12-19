@@ -119,6 +119,17 @@ nonisolated enum SessionState: Decodable, Hashable, Sendable {
         self.init(try decoder.singleValueContainer().decode(String?.self))
     }
 
+    /// A run's state as one reading of loom's: quiet when loom says so, else what its exec state means. A run's mark and
+    /// word come from it together, so they never disagree.
+    init(run: JSON) {
+        if run["quiet"].bool { self = .quiet; return }
+        switch run["exec_state"].string {
+        case "running", "validating": self = .working
+        case "awaiting_owner": self = .waits
+        default: self = .gone
+        }
+    }
+
     /// "working", "waits on you", "quiet for 38m".
     func phrase(minutes: Int) -> String {
         switch self {
@@ -423,7 +434,7 @@ final class TodayModel {
             let sessions = AgentBoard.LiveSession.ordered(board.sessions) { self.oldestAsk(from: $0) }
             if liveSessions != sessions {
                 liveSessions = sessions
-                sessionsByAsker = Dictionary(sessions.map { (Need.asker($0.name), $0) }) { first, _ in first }
+                sessionsByAsker = AgentBoard.LiveSession.byAsker(sessions)
             }
             let hues = AvatarColors.assign(avatarHues, to: [today.me.name] + board.sessions.map(\.name) + teammates.compactMap(\.name))
             if hues != avatarHues {

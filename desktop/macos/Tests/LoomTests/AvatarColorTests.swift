@@ -50,16 +50,17 @@ import Testing
         #expect(AvatarColors.letters(name) == letters)
     }
 
-    /// Hue in degrees and white's contrast on it, from an sRGB value.
-    private static func hue(_ value: Int) -> Double {
+    /// Hue in degrees and lightness in points, from an sRGB value.
+    private static func hueAndLightness(_ value: UInt32) -> (hue: Double, lightness: Double) {
         let (r, g, b) = (Double(value >> 16 & 255) / 255, Double(value >> 8 & 255) / 255, Double(value & 255) / 255)
         let high = max(r, g, b), low = min(r, g, b), span = high - low
-        guard span > 0 else { return 0 }
+        let lightness = (high + low) * 50
+        guard span > 0 else { return (0, lightness) }
         let sector = high == r ? (g - b) / span : high == g ? (b - r) / span + 2 : (r - g) / span + 4
-        return (sector * 60 + 360).truncatingRemainder(dividingBy: 360)
+        return ((sector * 60 + 360).truncatingRemainder(dividingBy: 360), lightness)
     }
 
-    private static func whiteContrast(_ value: Int) -> Double {
+    private static func whiteContrast(_ value: UInt32) -> Double {
         let linear = [value >> 16 & 255, value >> 8 & 255, value & 255].map { channel -> Double in
             let c = Double(channel) / 255
             return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
@@ -69,14 +70,18 @@ import Testing
 
     private static func apart(_ a: Double, _ b: Double) -> Double { min(abs(a - b), 360 - abs(a - b)) }
 
-    /// Two present names never read as one colour, nor as a state's dot, and their initials stay legible.
+    /// Two present names never read as one colour, nor as a state's dot in either look, and their initials stay legible.
     @Test func everyColourStandsApartFromTheOthersAndFromEveryState() {
-        let states = ["waits": 0xB4540A, "done": 0x23845A, "failed": 0xC2332B, "merged": 0x7A50C7, "working": 0x1E7F8F, "accent": 0x007AFF]
-        let hues = AvatarColors.values.map { Self.hue(Int($0)) }
-        for (i, a) in hues.enumerated() {
-            for b in hues[(i + 1)...] { #expect(Self.apart(a, b) >= 30, "\(Int(a))° and \(Int(b))°") }
-            for (state, value) in states { #expect(Self.apart(a, Self.hue(value)) >= 15, "\(Int(a))° and \(state)") }
-            #expect(Self.whiteContrast(Int(AvatarColors.values[i])) >= 4.5, "\(Int(a))°")
+        let avatars = AvatarColors.values.map(Self.hueAndLightness)
+        let states = StateColor.all.flatMap { [$0.light, $0.dark] }.map(Self.hueAndLightness)
+        for (i, avatar) in avatars.enumerated() {
+            for other in avatars[(i + 1)...] { #expect(Self.apart(avatar.hue, other.hue) >= 30, "\(Int(avatar.hue))° and \(Int(other.hue))°") }
+            for state in states {
+                let hues = Self.apart(avatar.hue, state.hue)
+                #expect(hues >= 15, "\(Int(avatar.hue))° and a state at \(Int(state.hue))°")
+                if hues < 20 { #expect(abs(avatar.lightness - state.lightness) >= 10, "\(Int(avatar.hue))° as light as a state") }
+            }
+            #expect(Self.whiteContrast(AvatarColors.values[i]) >= 4.5, "\(Int(avatar.hue))°")
         }
     }
 

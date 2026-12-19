@@ -388,10 +388,10 @@ private struct InsightsKpi: View {
         .keepsFresh(data, model, every: 60, key: "\(days)|\(by)")
     }
 
-    /// How many it is measured from, unless it is a count: a count of 12 "from 12" says nothing.
+    /// How many it is measured from, unless it counts them: a count's value is that number, and "from 12" says nothing.
     private static func detail(_ kpi: JSON) -> String? {
         guard kpi["shown"].bool else { return kpi["reason"].string ?? "Shown once there is enough" }
-        return kpi["unit"].string == "count" ? nil : "From \(kpi["total"]["n"].text)"
+        return kpi["stat"].string == "count" ? nil : "From \(kpi["total"]["n"].text)"
     }
 
     private func format(_ value: Double?, unit: String?) -> String {

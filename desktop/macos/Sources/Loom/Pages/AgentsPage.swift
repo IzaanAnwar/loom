@@ -19,7 +19,7 @@ struct AgentTree: View {
     var body: some View {
         PageBody(data: data, title: "Agents") { rows in
             let runs = rows.array
-            let working = runs.filter { RunRow.state(of: $0) == .working }
+            let working = runs.filter { SessionState(run: $0) == .working }
             let sessions = Dictionary(grouping: runs) { $0["session_id"].string ?? "" }
             let order = sessions.keys.sorted { name(sessions[$0] ?? []) < name(sessions[$1] ?? []) }
             InsightsColumn {
@@ -66,20 +66,9 @@ private struct RunRow: View {
     let isOpen: Bool
     let toggle: () -> Void
 
-    /// The run's state as one reading of loom's: quiet when loom says so, else what its exec state means. The mark and
-    /// the word come from it together, so they never disagree.
-    static func state(of run: JSON) -> SessionState {
-        if run["quiet"].bool { return .quiet }
-        switch run["exec_state"].string {
-        case "running", "validating": return .working
-        case "awaiting_owner": return .waits
-        default: return .gone
-        }
-    }
-
     var body: some View {
         let work = run["work"]["id"].string ?? run["work_id"].string
-        let state = Self.state(of: run)
+        let state = SessionState(run: run)
         FoldRow(isOpen: isOpen) {
             Button(action: toggle) {
                 HStack(spacing: 10) {
@@ -192,7 +181,7 @@ struct AgentsCoord: View {
                 PageHeadline(title: "\(Int(builders)) of \(Int(limit)) builders at work",
                              lead: (queue.isEmpty ? "Nothing waits in the queue." : "\(plural(queue.count, "builder")) waiting in the queue.")
                                  + (coord["typical_builder_secs"].double.map { " A build usually takes \(hours($0 / 3600))." } ?? ""))
-                Meter(load: builders, limit: limit, isFull: limit > 0 && builders >= limit).padding(.horizontal, 10).padding(.bottom, 8)
+                Meter(load: builders, limit: limit, isFull: coord["builders_full"].bool).padding(.horizontal, 10).padding(.bottom, 8)
                 if !queue.isEmpty {
                     SectionLabel("Queue")
                     ForEach(Array(queue.enumerated()), id: \.offset) { _, row in

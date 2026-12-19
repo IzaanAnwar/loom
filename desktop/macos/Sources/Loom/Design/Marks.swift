@@ -97,12 +97,12 @@ struct Avatar: View {
 /// Each name's colour. The names present now (the owner and the live sessions) each hold one of eight colours, kept
 /// while they stay and freed when they leave, so no two present names ever share one. Any other name, as an old
 /// message's sender, takes a colour from its spelling and says two letters, so it never passes for a present one.
-/// Each is at least 30° of hue from the others and 15° from every state's colour (waits orange, done green, failed red,
-/// merged purple, working blue-green, the accent): fourteen hues 30° apart would need 420°, so the states keep the
-/// narrower gap and their stronger saturation. None is grey: a grey bar reads as people and a grey avatar as idle.
-/// White initials read on each at 4.5:1 or better.
+/// Each is at least 30° of hue from the others and 15° from every state's colour in either look (`StateColor`); one
+/// within 20° of a state's hue sits at least 10 points of lightness from it. Fourteen hues 30° apart would need 420°,
+/// and eight 30° apart with 20° to every state do not fit the arcs the states leave, hence the narrower gap and the
+/// lightness. None is grey: a grey bar reads as people and a grey avatar as idle. White initials read at 4.5:1 or better.
 nonisolated enum AvatarColors {
-    static let values: [UInt32] = [0x3D45B6, 0xC14672, 0x3F7728, 0x9144C1, 0x896D2E, 0xBF40AE, 0x687828, 0x2C843F]
+    static let values: [UInt32] = [0x3D45B6, 0xC14672, 0x447F2F, 0x723399, 0x645325, 0xBF40AE, 0x67782F, 0x165826]
     static let hues: [Color] = values.map { Color(light: $0, dark: $0) }
 
     /// The colours for the names present now. A name keeps the colour it was given for as long as it holds one, through

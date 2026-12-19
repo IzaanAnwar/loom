@@ -60,11 +60,15 @@ nonisolated enum Markdown {
             let utf8 = source.utf8
             while position < utf8.endIndex, bytes <= limit {
                 let start = position
-                let newline = utf8[start...].firstIndex(of: UInt8(ascii: "\n"))
-                position = newline.map { utf8.index(after: $0) } ?? utf8.endIndex
-                // Scalars, not characters: "\r\n" is one character, and the line ends between its two scalars.
-                var line = Substring(source.unicodeScalars[start..<(newline ?? utf8.endIndex)])
-                if newline != nil, line.unicodeScalars.last == "\r" { line = Substring(line.unicodeScalars.dropLast()) }
+                // No cut falls past the limit, so a line running past it is read only that far: one long line of
+                // minified JSON costs what the budget costs.
+                let window = limit == .max ? utf8.endIndex
+                    : utf8.index(start, offsetBy: limit - bytes + 1, limitedBy: utf8.endIndex) ?? utf8.endIndex
+                let newline = utf8[start..<window].firstIndex(of: UInt8(ascii: "\n"))
+                position = newline.map { utf8.index(after: $0) } ?? window
+                // Bytes, not characters: "\r\n" is one character, and the line ends between its two bytes.
+                var line = utf8[start..<(newline ?? window)]
+                if newline != nil, line.last == UInt8(ascii: "\r") { line = line.dropLast() }
                 let cut = Cut(end: start, bytes: bytes)
                 let blank = Markdown.isBlank(line)
                 let isCut = !inCode && afterBlank && !blank
@@ -82,11 +86,11 @@ nonisolated enum Markdown {
         source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
     }
 
-    /// A line that opens or closes a code block.
-    private static func isFence(_ line: some StringProtocol) -> Bool { line.utf8.drop(while: isSpace).starts(with: "```".utf8) }
+    /// A line, as its UTF-8 bytes, that opens or closes a code block.
+    private static func isFence(_ line: some Sequence<UInt8>) -> Bool { line.drop(while: isSpace).starts(with: "```".utf8) }
 
     /// A line that ends a paragraph, a quote or a list item.
-    private static func isBlank(_ line: some StringProtocol) -> Bool { line.utf8.allSatisfy(isSpace) }
+    private static func isBlank(_ line: some Sequence<UInt8>) -> Bool { line.allSatisfy(isSpace) }
 
     /// A space or a tab: what may indent a fence or fill a blank line in Markdown, read as bytes so a long text is
     /// scanned without Foundation's trimming.
@@ -159,7 +163,7 @@ nonisolated enum Markdown {
             let line = lines[next]
             next += 1
             let bare = line.trimmingCharacters(in: .whitespaces)
-            if isFence(line) {
+            if isFence(line.utf8) {
                 if let open = code { out.append(.code(open.joined(separator: "\n"))); code = nil }
                 else { flush(); code = []; inItem = false }
                 continue
@@ -195,7 +199,7 @@ nonisolated enum Markdown {
                 if quote.isEmpty { flush() }
                 inItem = false
                 quote.append(bare.dropFirst().trimmingCharacters(in: .whitespaces))
-            } else if isBlank(line) {
+            } else if isBlank(line.utf8) {
                 flush()
                 inItem = false
             } else if inItem, case .item(let text, let marker, let level)? = out.last {

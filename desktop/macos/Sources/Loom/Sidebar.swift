@@ -193,6 +193,11 @@ extension AgentBoard.LiveSession {
     /// What it asks, in loom's words; "Waits on you" when the ask is not its own line.
     private var asks: String { state == .waits ? line : "Waits on you" }
 
+    /// The sessions by the name their asks carry (`Need.asker(_:)`).
+    static func byAsker(_ sessions: [Self]) -> [String: Self] {
+        Dictionary(sessions.map { (Need.asker($0.name), $0) }) { first, _ in first }
+    }
+
     /// Agents that wait on you first, the longest waiting at the top; the rest keep loom's order.
     static func ordered(_ sessions: [Self], oldestAsk: (String) -> Date?) -> [Self] {
         let waiting = sessions.compactMap { session in oldestAsk(session.name).map { (session, $0) } }

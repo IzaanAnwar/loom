@@ -143,6 +143,13 @@ struct SinceYouLooked {
     private(set) var needs: [BoardItem] = [], moved: [BoardItem] = [], rest: [BoardItem] = []
     private(set) var stuck: [WorkSince.Reason: [BoardItem]] = [:]
 
+    /// The report to show: only one read from the owner's current look by a read that worked. Under a failure, before
+    /// the first read, and between Mark All Seen and the next read, none: then only what needs you and the rest.
+    static func current(_ report: WorkSince?, failure: String?, lookedAt: Date) -> WorkSince? {
+        guard failure == nil, let report, report.reads(from: lookedAt) else { return nil }
+        return report
+    }
+
     init(_ items: [BoardItem], report: WorkSince?) {
         let order = Dictionary(report?.moved.enumerated().map { ($1.id, $0) } ?? [], uniquingKeysWith: min)
         let reasons = Dictionary(report?.stuck.map { ($0.id, $0.reason) } ?? [], uniquingKeysWith: { first, _ in first })
@@ -182,9 +189,7 @@ extension TodayModel {
             let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
         case .changes:
-            // A report the last read could not renew is not shown as current: under its failure, and before the first
-            // read, only what needs you and the rest of the open work.
-            let report = workSinceFailure == nil ? workSince : nil
+            let report = SinceYouLooked.current(workSince, failure: workSinceFailure, lookedAt: shell.lookedAt)
             let split = SinceYouLooked(items, report: report)
             let notes = report?.notes ?? [:]
             let stuck = WorkSince.Reason.allCases.compactMap { reason in
