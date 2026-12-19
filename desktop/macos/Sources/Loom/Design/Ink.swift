@@ -3,8 +3,10 @@ import AppKit
 import SwiftUI
 
 nonisolated extension Color {
-    /// A state's colour in each look.
-    init(_ pair: StateColor.Pair) { self.init(light: pair.light, dark: pair.dark) }
+    /// A palette colour in each look, solid or as a tint.
+    init(_ pair: Palette.Pair, lightAlpha: Double = 1, darkAlpha: Double = 1) {
+        self.init(light: pair.light, dark: pair.dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha)
+    }
 
     /// A colour with one value for light mode and one for dark, resolved by AppKit as the appearance changes.
     init(light: UInt32, dark: UInt32, lightAlpha: Double = 1, darkAlpha: Double = 1) {
@@ -25,7 +27,7 @@ nonisolated extension Color {
 /// better on the surface it sits on; marks 3:1.
 nonisolated enum Ink {
     /// The page.
-    static let window = Color(light: 0xFFFFFF, dark: 0x171718)
+    static let window = Color(Palette.window)
     /// The sidebar: opaque, one step off the page.
     static let side = Color(light: 0xF3F3F4, dark: 0x202022)
     /// Raised surfaces: an open ask, a card, the palette.
@@ -53,34 +55,38 @@ nonisolated enum Ink {
     static let accentFill = Color.accentColor.opacity(0.12)
 
     /// Needs you, and only that: asks, gates and agents waiting.
-    static let ask = Color(StateColor.ask)
-    static let askFill = Color(light: 0xD66E14, dark: 0xF0A35E, lightAlpha: 0.1, darkAlpha: 0.12)
-    static let askLine = Color(light: 0xD66E14, dark: 0xF0A35E, lightAlpha: 0.28, darkAlpha: 0.3)
+    static let ask = Color(Palette.ask)
+    static let askFill = Color(Palette.askTint, lightAlpha: 0.1, darkAlpha: 0.12)
+    static let askLine = Color(Palette.askTint, lightAlpha: 0.28, darkAlpha: 0.3)
 
-    static let ok = Color(StateColor.ok)
-    static let okFill = Color(light: 0x23845A, dark: 0x5CC491, lightAlpha: 0.1, darkAlpha: 0.12)
+    static let ok = Color(Palette.ok)
+    static let okFill = Color(Palette.ok, lightAlpha: 0.1, darkAlpha: 0.12)
     /// Failed, and nothing else.
-    static let bad = Color(StateColor.bad)
-    static let badFill = Color(light: 0xC2332B, dark: 0xF07B73, lightAlpha: 0.08, darkAlpha: 0.12)
+    static let bad = Color(Palette.bad)
+    static let badFill = Color(Palette.bad, lightAlpha: 0.08, darkAlpha: 0.12)
     /// In review.
-    static let merged = Color(StateColor.merged)
-    static let mergedFill = Color(light: 0x7A50C7, dark: 0xB397EE, lightAlpha: 0.1, darkAlpha: 0.14)
+    static let merged = Color(Palette.merged)
+    static let mergedFill = Color(Palette.merged, lightAlpha: 0.1, darkAlpha: 0.14)
 
     /// Being worked on: a blue-green at least 40° of hue from the ask's orange, the ready green and the review purple,
     /// and over 20° from the accent blue that rings a selected card, so no two read as one colour in either look.
-    static let working = Color(StateColor.working)
+    static let working = Color(Palette.working)
 }
 
-/// The state colours' values in each look, named once: Ink draws them, and the avatars keep their distance from each.
-nonisolated enum StateColor {
+/// The values in each look that other colours are measured against, named once: Ink draws them, and the avatars keep
+/// their distance from each state and their contrast on the window.
+nonisolated enum Palette {
     typealias Pair = (light: UInt32, dark: UInt32)
 
     static let ask: Pair = (0xB4540A, 0xF0A35E)
+    /// The ask's fill and line: a brighter orange in light, since a thin wash of the text orange reads brown.
+    static let askTint: Pair = (0xD66E14, 0xF0A35E)
     static let ok: Pair = (0x23845A, 0x5CC491)
     static let bad: Pair = (0xC2332B, 0xF07B73)
     static let merged: Pair = (0x7A50C7, 0xB397EE)
     static let working: Pair = (0x1E7F8F, 0x5AC8D8)
     /// The system accent as macOS ships it, which rings a selected card.
     static let accent: Pair = (0x007AFF, 0x0A84FF)
-    static let all = [ask, ok, bad, merged, working, accent]
+    static let states = [ask, ok, bad, merged, working, accent]
+    static let window: Pair = (0xFFFFFF, 0x171718)
 }

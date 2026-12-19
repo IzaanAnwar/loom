@@ -205,19 +205,21 @@ nonisolated func age(_ date: Date, now: Date = Date()) -> String {
 }
 
 nonisolated func age(minutes: Int) -> String {
-    let age = Age(minutes: minutes)
-    return "\(age.count)\(age.unit.letter)"
+    let span = Age(minutes: minutes)
+    return "\(span.count)\(span.unit.letter)"
 }
 
 /// An age as VoiceOver says it, by the same rule: "47 hours", where a sum in days would say "2 days".
 nonisolated func spokenAge(minutes: Int) -> String {
-    let age = Age(minutes: minutes)
-    return plural(age.count, age.unit.rawValue)
+    let span = Age(minutes: minutes)
+    return plural(span.count, span.unit.rawValue)
 }
 
 /// loom's span rule (`clock::span`), once: at least a minute, minutes under an hour, hours under two days, then days.
 nonisolated struct Age {
-    enum Unit: String { case minute, hour, day
+    enum Unit: String {
+        case minute, hour, day
+
         var letter: String { String(rawValue.prefix(1)) }
     }
 

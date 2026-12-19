@@ -97,13 +97,18 @@ struct Avatar: View {
 /// Each name's colour. The names present now (the owner and the live sessions) each hold one of eight colours, kept
 /// while they stay and freed when they leave, so no two present names ever share one. Any other name, as an old
 /// message's sender, takes a colour from its spelling and says two letters, so it never passes for a present one.
-/// Each is at least 30° of hue from the others and 15° from every state's colour in either look (`StateColor`); one
-/// within 20° of a state's hue sits at least 10 points of lightness from it. Fourteen hues 30° apart would need 420°,
-/// and eight 30° apart with 20° to every state do not fit the arcs the states leave, hence the narrower gap and the
-/// lightness. None is grey: a grey bar reads as people and a grey avatar as idle. White initials read at 4.5:1 or better.
+/// In each look, each is at least 30° of hue from the others and 15° from every state's colour (`Palette`); one
+/// within 20° of a state's hue sits at least 10 points of lightness from it. White initials read at 4.5:1 or better and
+/// the disc at 3:1 on the window. Fourteen hues 30° apart would need 420°, and eight 30° apart with 20° to every state
+/// do not fit the arcs the states leave (seven do), hence the narrower gap and the lightness. Lightness is why each look
+/// has its own value: in light, darker than the states' text colours; in dark, as light as white initials allow, and
+/// darker than the states' light dark-look values. None is grey: a grey bar reads as people and a grey avatar as idle.
 nonisolated enum AvatarColors {
-    static let values: [UInt32] = [0x3D45B6, 0xC14672, 0x447F2F, 0x723399, 0x645325, 0xBF40AE, 0x67782F, 0x165826]
-    static let hues: [Color] = values.map { Color(light: $0, dark: $0) }
+    static let values: [Palette.Pair] = [
+        (0x3D45B6, 0x6067CA), (0xC14672, 0xAF3A64), (0x447F2F, 0x3A7226), (0x723399, 0x9043C0),
+        (0x645325, 0x7F682A), (0xBF40AE, 0xA83899), (0x67782F, 0x5C6D24), (0x165826, 0x27753A),
+    ]
+    static let hues: [Color] = values.map { Color($0) }
 
     /// The colours for the names present now. A name keeps the colour it was given for as long as it holds one, through
     /// a refresh that lists nobody; a new name takes the lowest free colour, and only when none is free takes one back

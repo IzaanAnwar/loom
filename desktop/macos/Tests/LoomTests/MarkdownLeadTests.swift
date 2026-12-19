@@ -85,6 +85,9 @@ import Testing
             #expect(Array(Markdown.Cuts(text, upTo: 2000)).isEmpty)
             #expect(Markdown.Cuts(text).first(where: { _ in true }) != nil)
         }
+        let indented = String(repeating: "x", count: 1997) + "\n\n    - item"
+        #expect(Markdown.Cuts(indented, upTo: 2000).map(\.bytes) == [1999], "a line that starts within it, past its spaces")
+        #expect(Markdown.Cuts(String(repeating: "x", count: 1997) + "\n\n    ", upTo: 2000).map(\.bytes).isEmpty)
     }
 
     /// A cut is a slice of the text as written, so a lead of a Windows text is shorter than the text only when it is cut.

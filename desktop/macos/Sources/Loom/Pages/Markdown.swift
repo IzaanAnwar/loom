@@ -70,7 +70,10 @@ nonisolated enum Markdown {
                 var line = utf8[start..<(newline ?? window)]
                 if newline != nil, line.last == UInt8(ascii: "\r") { line = line.dropLast() }
                 let cut = Cut(end: start, bytes: bytes)
-                let blank = Markdown.isBlank(line)
+                // A line cut short by the window is blank only if what lies past it is spaces to its end: read on
+                // through those spaces alone.
+                let blank = Markdown.isBlank(line) && (newline != nil || utf8[window...].first { !Markdown.isSpace($0) }
+                    .map { $0 == UInt8(ascii: "\n") || $0 == UInt8(ascii: "\r") } ?? true)
                 let isCut = !inCode && afterBlank && !blank
                 bytes += utf8.distance(from: start, to: position)
                 if Markdown.isFence(line) { inCode.toggle() }

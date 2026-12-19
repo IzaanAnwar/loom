@@ -60,20 +60,29 @@ import Testing
         return ((sector * 60 + 360).truncatingRemainder(dividingBy: 360), lightness)
     }
 
-    private static func whiteContrast(_ value: UInt32) -> Double {
+    private static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        let (high, low) = (max(luminance(a), luminance(b)), min(luminance(a), luminance(b)))
+        return (high + 0.05) / (low + 0.05)
+    }
+
+    private static func luminance(_ value: UInt32) -> Double {
         let linear = [value >> 16 & 255, value >> 8 & 255, value & 255].map { channel -> Double in
             let c = Double(channel) / 255
             return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
-        return 1.05 / (0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2] + 0.05)
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
     }
 
     private static func apart(_ a: Double, _ b: Double) -> Double { min(abs(a - b), 360 - abs(a - b)) }
 
-    /// Two present names never read as one colour, nor as a state's dot in either look, and their initials stay legible.
-    @Test func everyColourStandsApartFromTheOthersAndFromEveryState() {
-        let avatars = AvatarColors.values.map(Self.hueAndLightness)
-        let states = StateColor.all.flatMap { [$0.light, $0.dark] }.map(Self.hueAndLightness)
+    /// In each look, two present names never read as one colour nor as a state's dot, their initials stay legible and
+    /// the disc stands off the window.
+    @Test(arguments: [false, true])
+    func everyColourStandsApartFromTheOthersAndFromEveryState(inDark: Bool) {
+        let look = { (pair: Palette.Pair) in inDark ? pair.dark : pair.light }
+        let values = AvatarColors.values.map(look), window = look(Palette.window)
+        let avatars = values.map(Self.hueAndLightness)
+        let states = Palette.states.map { Self.hueAndLightness(look($0)) }
         for (i, avatar) in avatars.enumerated() {
             for other in avatars[(i + 1)...] { #expect(Self.apart(avatar.hue, other.hue) >= 30, "\(Int(avatar.hue))° and \(Int(other.hue))°") }
             for state in states {
@@ -81,7 +90,8 @@ import Testing
                 #expect(hues >= 15, "\(Int(avatar.hue))° and a state at \(Int(state.hue))°")
                 if hues < 20 { #expect(abs(avatar.lightness - state.lightness) >= 10, "\(Int(avatar.hue))° as light as a state") }
             }
-            #expect(Self.whiteContrast(AvatarColors.values[i]) >= 4.5, "\(Int(avatar.hue))°")
+            #expect(Self.contrast(values[i], 0xFFFFFF) >= 4.5, "white initials on \(Int(avatar.hue))°")
+            #expect(Self.contrast(values[i], window) >= 3, "\(Int(avatar.hue))° on the window")
         }
     }
 
