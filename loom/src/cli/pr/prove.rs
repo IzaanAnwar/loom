@@ -135,8 +135,10 @@ fn recorded_env(check: &LocalCheck, mut env: BTreeMap<String, String>) -> BTreeM
 /// A git checkout of exactly the head commit in a folder made new for this run (never one left by another), removed
 /// when dropped. Its repo (`tree/.git`) is its own: made empty (no template, so no hooks), its HEAD detached at the
 /// commit, no refs or remotes, and the source repo's object folder as its only alternate, read and never written. Its
-/// `core.hooksPath` is `NO_HOOKS`, so neither a user's hooks nor the source repo's run for git in the check. The
-/// commit's files are read-only; its `.git` stays writable, as in any checkout.
+/// `core.hooksPath` is `NO_HOOKS`, so neither a user's hooks nor the source repo's run for git in the check. loom
+/// writes it with no system or global git config (`checkout_git`), so its files are the commit's bytes, and refuses a
+/// commit whose files it doesn't hold path for path (`holds_the_commit`). The commit's files are read-only; its `.git`
+/// stays writable, as in any checkout.
 ///
 /// Whether the check changed a file of the commit is judged without git, against what loom recorded in its own memory
 /// before the check ran (`written`): each file's bytes and executable bit, each link's target. No config, attributes,
@@ -155,16 +157,16 @@ impl Export {
         let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"])?);
         let objects =
             std::path::absolute(&objects).map_err(|e| Error::internal(format!("{}: {e}", objects.display())))?;
-        git(&base, &["init", "--quiet", "--template=", "tree"])?;
+        checkout_git(&base, &["init", "--quiet", "--template=", "tree"])?;
         let git_dir = export.dir.join(".git");
         let alternates = git_dir.join("objects/info/alternates");
         std::fs::create_dir_all(git_dir.join("objects/info"))
             .and_then(|()| std::fs::write(&alternates, format!("{}\n", objects.display())))
             .map_err(|e| Error::internal(format!("{}: {e}", alternates.display())))?;
-        git(&export.dir, &["config", "core.hooksPath", NO_HOOKS])?;
-        git(&export.dir, &["update-ref", "--no-deref", "HEAD", &plan.commit])?;
-        git(&export.dir, &["read-tree", "--reset", "-u", "HEAD"])?;
-        let tree = git(&export.dir, &["rev-parse", "HEAD^{tree}"])?;
+        checkout_git(&export.dir, &["config", "core.hooksPath", NO_HOOKS])?;
+        checkout_git(&export.dir, &["update-ref", "--no-deref", "HEAD", &plan.commit])?;
+        checkout_git(&export.dir, &["read-tree", "--reset", "-u", "HEAD"])?;
+        let tree = checkout_git(&export.dir, &["rev-parse", "HEAD^{tree}"])?;
         if tree != plan.tree {
             return Err(Error::internal(format!("the checkout of {} holds tree {tree}", short(&plan.commit))));
         }
@@ -173,7 +175,42 @@ impl Export {
         let mut written = BTreeMap::new();
         record(&export.dir, Path::new(""), &mut written).map_err(io)?;
         export.written = written;
+        export.holds_the_commit(&plan.commit)?;
         Ok(export)
+    }
+
+    /// The files and links loom recorded are exactly the commit's, by path, before any check runs. A submodule
+    /// (gitlink) is refused: its folder is left empty, so nothing would judge it. A path the disk can't hold as the
+    /// commit names it (two that differ only in case, on a case-insensitive disk) is refused too, since the checkout
+    /// would lack a file of the commit.
+    fn holds_the_commit(&self, commit: &str) -> Result<()> {
+        let listing = checkout_git(&self.dir, &["ls-tree", "-r", "-z", "--full-tree", "HEAD"])?;
+        let mut paths = BTreeSet::new();
+        for entry in listing.split('\0').filter(|e| !e.is_empty()) {
+            let (meta, path) = entry.split_once('\t').unwrap_or((entry, ""));
+            if meta.starts_with("160000 ") {
+                return Err(Error::refused(format!(
+                    "{} has a submodule at {path}: pr prove can't judge whether a check changed a submodule, so it \
+                     proves no commit that has one",
+                    short(commit)
+                )));
+            }
+            paths.insert(PathBuf::from(path));
+        }
+        let recorded: BTreeSet<&PathBuf> = self.written.keys().collect();
+        let missing: Vec<_> = paths.iter().filter(|p| !recorded.contains(p)).map(|p| p.display().to_string()).collect();
+        let extra = recorded.len() + missing.len() - paths.len();
+        match (missing.first(), extra) {
+            (None, 0) => Ok(()),
+            (first, _) => Err(Error::refused(format!(
+                "the checkout of {} doesn't hold the commit's files as it names them ({} missing, e.g. {}; {extra} \
+                 not in the commit), as on a disk that folds case: proving it here would prove a tree the checkout \
+                 doesn't hold",
+                short(commit),
+                missing.len(),
+                first.map_or("none", String::as_str),
+            ))),
+        }
     }
 
     /// Whether every file of the commit is still as loom wrote it: the same bytes, executable bit or link target, under
@@ -186,16 +223,16 @@ impl Export {
         };
         self.written.iter().all(|(rel, was)| {
             rel.ancestors().all(|a| a == rel.as_path() || is_real(self.dir.join(a)))
-                && written(&self.dir.join(rel)).ok().flatten().as_ref() == Some(was)
+                && still(&self.dir.join(rel), was).unwrap_or(false)
         })
     }
 }
 
-/// What loom wrote at one path of the commit: a file's bytes (by SHA-256) and whether it is executable, or a link's
-/// target.
+/// What loom wrote at one path of the commit: a file's size, bytes (by SHA-256) and whether it is executable, or a
+/// link's target.
 #[derive(Debug, PartialEq)]
 enum Written {
-    File { sha256: String, exec: bool },
+    File { len: u64, sha256: String, exec: bool },
     Link(PathBuf),
 }
 
@@ -206,9 +243,22 @@ fn written(path: &Path) -> std::io::Result<Option<Written>> {
     Ok(if kind.is_symlink() {
         Some(Written::Link(std::fs::read_link(path)?))
     } else if kind.is_file() {
-        Some(Written::File { sha256: sha256_file(path)?, exec: executable(&meta) })
+        Some(Written::File { len: meta.len(), sha256: sha256_file(path)?, exec: executable(&meta) })
     } else {
         None
+    })
+}
+
+/// Whether `path` is still `was`, never following a link: a file of another size or executable bit differs without
+/// being read.
+fn still(path: &Path, was: &Written) -> std::io::Result<bool> {
+    let meta = std::fs::symlink_metadata(path)?;
+    let kind = meta.file_type();
+    Ok(match was {
+        Written::Link(target) => kind.is_symlink() && std::fs::read_link(path)? == *target,
+        Written::File { len, sha256, exec } => {
+            kind.is_file() && meta.len() == *len && executable(&meta) == *exec && sha256_file(path)? == *sha256
+        }
     })
 }
 
@@ -245,7 +295,7 @@ fn executable(_: &std::fs::Metadata) -> bool {
 impl Drop for Export {
     fn drop(&mut self) {
         if let Some(base) = self.dir.parent() {
-            writable(&self.dir);
+            removable(base);
             let _ = std::fs::remove_dir_all(base);
         }
     }
@@ -269,13 +319,28 @@ fn read_only(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Windows won't delete a read-only file.
-#[cfg(windows)]
-fn writable(dir: &Path) {
+/// Everything under `dir` removable, links never followed: each folder writable and searchable (a check may leave
+/// one read-only, or unreadable), and on Windows each file writable, since Windows won't delete a read-only one.
+fn removable(dir: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
+    if !meta.file_type().is_dir() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(perms.mode() | 0o700);
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    let _ = std::fs::set_permissions(dir, perms);
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         match entry.file_type() {
-            Ok(k) if k.is_dir() => writable(&entry.path()),
+            Ok(k) if k.is_dir() => removable(&entry.path()),
+            #[cfg(windows)]
             Ok(k) if k.is_file() => {
                 if let Ok(m) = entry.metadata() {
                     let mut perms = m.permissions();
@@ -289,9 +354,6 @@ fn writable(dir: &Path) {
     }
 }
 
-#[cfg(not(windows))]
-fn writable(_: &Path) {}
-
 /// A repo here that has `commit`: this folder's, else the PR's clone; fetched from origin once when neither has it.
 fn repo_with(app: &App, pr: &Pr, commit: &str) -> Result<PathBuf> {
     let here = git(Path::new("."), &["rev-parse", "--show-toplevel"]).ok().map(PathBuf::from);
@@ -303,7 +365,9 @@ fn repo_with(app: &App, pr: &Pr, commit: &str) -> Result<PathBuf> {
         return Ok(dir.clone());
     }
     if let Some(dir) = repos.first() {
-        let _ = git(dir, &["fetch", "--quiet", "origin", &format!("refs/pull/{}/head", pr.number)]);
+        // No `git maintenance run --auto` (gc, commit-graph) in the source repo afterwards.
+        let head = format!("refs/pull/{}/head", pr.number);
+        let _ = git(dir, &["-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--quiet", "origin", &head]);
         if has(dir) {
             return Ok(dir.clone());
         }
@@ -350,6 +414,25 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     for name in GIT_REPO_ENV {
         c.env_remove(name);
     }
+    run_git(c, args)
+}
+
+/// git in the checkout loom makes: as `git`, and with no system or global config, so the user's settings
+/// (`core.autocrlf`, filters, sparse checkout, the object format) can't make the checkout's files differ from the
+/// commit's; only the commit's own `.gitattributes` applies, as in any checkout.
+fn checkout_git(dir: &Path, args: &[&str]) -> Result<String> {
+    let mut c = Command::new("git");
+    c.arg("-c").arg(format!("core.hooksPath={NO_HOOKS}")).args(["-c", "core.fsmonitor=false"]);
+    c.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"]);
+    c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
+    for name in GIT_REPO_ENV {
+        c.env_remove(name);
+    }
+    c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
+    run_git(c, args)
+}
+
+fn run_git(mut c: Command, args: &[&str]) -> Result<String> {
     let out = c.output().map_err(|e| Error::internal(format!("cannot run git: {e}")))?;
     match out.status.success() {
         true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
@@ -366,8 +449,19 @@ fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A file's SHA-256, read in chunks.
 fn sha256_file(path: &Path) -> std::io::Result<String> {
-    Ok(sha256(&std::fs::read(path)?))
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 16]);
+    loop {
+        match file.read(&mut buf)? {
+            0 => break,
+            n => hasher.update(&buf[..n]),
+        }
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn short(sha: &str) -> &str {

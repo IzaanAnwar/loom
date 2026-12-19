@@ -398,7 +398,7 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     assert!(e.data["checks"].as_str().is_some_and(|d| !d.is_empty()), "bound to the checks the owner allowed");
 }
 
-/// CER-918: whether a check changed the commit is judged on what loom wrote, kept outside anything the check can
+/// `pr prove`: whether a check changed the commit is judged on what loom wrote, kept outside anything the check can
 /// write. Git state the check controls in its export (config, attributes, filters, hooks, `.git` itself, a file next
 /// to the checkout) neither hides a change nor runs inside loom's verdict.
 #[cfg(unix)] // sh scripts
@@ -474,6 +474,11 @@ impl Proving {
     const URL: &'static str = "https://github.com/acme/acme-app/pull/7";
 
     fn new(name: &str) -> Proving {
+        Proving::new_with(name, &[])
+    }
+
+    /// REVIEW-R2: extra index entries (mode, path, content for a blob or a sha for a gitlink) in the commit.
+    fn new_with(name: &str, entries: &[(&str, &str, &str)]) -> Proving {
         use std::os::unix::fs::PermissionsExt;
         let cli = Cli::new(name);
         let repo = cli.dir.join("repo");
@@ -491,6 +496,16 @@ impl Proving {
         };
         git(&["init", "-q"]);
         git(&["add", "."]);
+        for (i, (mode, path, body)) in entries.iter().enumerate() {
+            let oid = if *mode == "160000" {
+                body.to_string()
+            } else {
+                let blob = cli.dir.join(format!("blob-{i}"));
+                std::fs::write(&blob, body).unwrap();
+                git(&["hash-object", "-w", &blob.to_string_lossy()])
+            };
+            git(&["update-index", "--add", "--cacheinfo", &format!("{mode},{oid},{path}")]);
+        }
         git(&["commit", "-qm", "one"]);
         let (tree, head) = (git(&["rev-parse", "HEAD^{tree}"]), git(&["rev-parse", "HEAD"]));
         // The working checkout moves on: neither change is in the commit.
@@ -566,6 +581,137 @@ impl Proving {
 #[cfg(unix)]
 fn sh_check(script: &str) -> String {
     format!("{{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {script:?}] }}")
+}
+
+/// REVIEW-R2: the verdict's semantics, case by case (what counts as a change and what doesn't).
+#[cfg(unix)]
+#[test]
+fn review_r2_semantics() {
+    let p = Proving::new("cli-r2-semantics");
+    let cases: Vec<(&str, &str, bool)> = vec![
+        ("delete a file", "rm -f main.rs", true),
+        ("folder -> link to a copy", "cd .. && cp -R app app2 && rm -rf app && ln -s app2 app", true),
+        ("file -> link to an identical copy", "cp main.rs ../../copy && rm main.rs && ln -s ../../copy main.rs", true),
+        ("write bit only", "chmod u+w main.rs", false),
+        ("untracked new files", "echo x > new.rs && mkdir -p ../.cargo && echo '[build]' > ../.cargo/config.toml", false),
+        (
+            "modify, then restore the bytes",
+            "cp main.rs ../../keep && chmod u+w main.rs && echo bad >> main.rs && cat ../../keep > main.rs",
+            false,
+        ),
+    ];
+    p.grant(&cases.iter().map(|(_, s, _)| sh_check(s)).collect::<Vec<_>>());
+    let out = p.prove().output().unwrap();
+    let got: Vec<_> = p.runs().iter().map(|r| (r.data["exit"].as_i64(), r.data["changed"].as_bool())).collect();
+    let want: Vec<_> = cases.iter().map(|c| (Some(0), Some(c.2))).collect();
+    let named = |v: &[(Option<i64>, Option<bool>)]| cases.iter().map(|c| c.0).zip(v.to_vec()).collect::<Vec<_>>();
+    assert_eq!(named(&got), named(&want), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// REVIEW-R2: a commit with two paths that differ only in case, on a case-insensitive disk (macOS APFS default).
+/// The checkout can hold only one; the run should not pass as a proof of that tree.
+#[cfg(unix)]
+#[test]
+fn review_r2_case_collision_is_not_a_pass() {
+    let p = Proving::new_with("cli-r2-case", &[("100644", "app/A.txt", "upper\n"), ("100644", "app/a.txt", "lower\n")]);
+    p.grant(&[sh_check("ls; true")]);
+    let out = p.prove().output().unwrap();
+    let ran = p.runs();
+    let passed = ran.iter().any(|r| r.data["exit"] == 0 && r.data["changed"] == false);
+    assert!(!passed, "loom passed a checkout that lacks a file of the commit: {:?} {}", ran.iter().map(|r| &r.data).collect::<Vec<_>>(), String::from_utf8_lossy(&out.stderr));
+}
+
+/// REVIEW-R2: a check that moves a submodule (gitlink) to another commit. loom can't judge a submodule (its folder
+/// is left empty), so a commit with one is refused before any check runs, saying why.
+#[cfg(unix)]
+#[test]
+fn review_r2_submodule_moved_is_a_change() {
+    let p = Proving::new_with("cli-r2-sub", &[("160000", "app/sub", "1111111111111111111111111111111111111111")]);
+    let moved = "cd sub && git init -q && git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
+                 commit -q --allow-empty -m other";
+    p.grant(&[sh_check(moved)]);
+    let out = p.prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "refused: {stderr}");
+    assert!(stderr.contains("app/sub") && stderr.contains("submodule"), "says which and why: {stderr}");
+    assert!(p.runs().is_empty(), "nothing ran");
+}
+
+/// REVIEW-R2: a global core.autocrlf (Git for Windows' system default) makes the checkout's bytes differ from the
+/// commit's; the snapshot is taken from disk, so nothing notices.
+#[cfg(unix)]
+#[test]
+fn review_r2_global_autocrlf_checkout_is_the_commit() {
+    let p = Proving::new("cli-r2-crlf");
+    let g = p.cli.dir.join("global.gitconfig");
+    let text = std::fs::read_to_string(&g).unwrap() + "\tautocrlf = true\n";
+    std::fs::write(&g, text).unwrap();
+    p.grant(&[sh_check("test \"$(wc -c < main.rs | tr -d ' ')\" = 13")]);
+    let out = p.prove().output().unwrap();
+    let ran = p.runs();
+    assert_eq!(ran.len(), 1, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(ran[0].data["exit"], 0, "main.rs is not the commit's 13 bytes in the checkout: {}", ran[0].data);
+}
+
+/// REVIEW-R2: a check that leaves a read-only folder behind (a test of permission errors, a Go module cache).
+#[cfg(unix)]
+#[test]
+fn review_r2_read_only_folder_is_cleaned_up() {
+    let p = Proving::new("cli-r2-leak");
+    let tmp = p.cli.dir.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    p.grant(&[sh_check("mkdir -p cache/x && chmod 555 cache")]);
+    let out = p.prove().env("TMPDIR", &tmp).output().unwrap();
+    let left: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().map(|e| e.file_name()).collect();
+    let _ = Command::new("chmod").args(["-R", "u+w"]).arg(&tmp).status();
+    assert_eq!(p.runs().len(), 1, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(left.is_empty(), "the export was left behind: {left:?}");
+}
+
+/// A check that grows a file of the commit to a huge (sparse) size is a change, found without reading the file:
+/// loom compares sizes first and hashes in chunks, so its memory never holds a whole file.
+#[cfg(unix)]
+#[test]
+fn pr_prove_never_reads_a_whole_file_into_memory() {
+    let p = Proving::new("cli-local-proof-huge");
+    p.grant(&[sh_check("chmod u+w main.rs && dd if=/dev/null of=main.rs bs=1048576 seek=1024 2>/dev/null")]);
+    let out = p.prove().output().unwrap();
+    let ran = p.runs();
+    assert_eq!(ran.len(), 1, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!((ran[0].data["exit"].as_i64(), ran[0].data["changed"].as_bool()), (Some(0), Some(true)));
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage) }, 0);
+    let peak = if cfg!(target_os = "macos") { usage.ru_maxrss as u64 } else { usage.ru_maxrss as u64 * 1024 };
+    assert!(peak < 512 << 20, "a child of this test peaked at {} MB: loom read the 1 GB file whole", peak >> 20);
+}
+
+/// When no repo here has the head, loom fetches `refs/pull/N/head` into the source repo once, and that fetch starts
+/// no `git maintenance run` (gc, commit-graph) there in the background.
+#[cfg(unix)]
+#[test]
+fn pr_prove_fetches_the_head_without_maintenance_in_the_source() {
+    let p = Proving::new("cli-local-proof-fetch");
+    let run = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    // GitHub's copy has the head as refs/pull/7/head; the working repo has none of its objects.
+    let upstream = p.cli.dir.join("upstream.git");
+    run(&p.cli.dir, &["clone", "-q", "--bare", &p.repo.to_string_lossy(), &upstream.to_string_lossy()]);
+    run(&upstream, &["update-ref", "refs/pull/7/head", &p.head]);
+    std::fs::remove_dir_all(p.repo.join(".git")).unwrap();
+    run(&p.repo, &["init", "-q"]);
+    run(&p.repo, &["remote", "add", "origin", &upstream.to_string_lossy()]);
+    p.grant(&[sh_check("test \"$(cat main.rs)\" = 'fn main() {}'")]);
+    let trace = p.cli.dir.join("trace2.json");
+    let out = p.prove().env("GIT_TRACE2_EVENT", &trace).output().unwrap();
+    let ran = p.runs();
+    assert_eq!(ran.len(), 1, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!((ran[0].data["exit"].as_i64(), ran[0].data["changed"].as_bool()), (Some(0), Some(false)));
+    let trace = std::fs::read_to_string(&trace).unwrap();
+    assert!(trace.contains("refs/pull/7/head"), "the head was fetched");
+    assert!(!trace.contains("\"maintenance\",\"run\""), "the fetch started maintenance in the source repo");
+    p.assert_nothing_hooked();
 }
 
 /// Every file under `dir` with its bytes.
