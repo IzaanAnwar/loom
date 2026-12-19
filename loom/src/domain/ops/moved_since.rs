@@ -52,7 +52,8 @@ pub struct Stuck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
     /// When the reason began to hold: the first failed check, the last commit or message, or, for `waiting_on`, the
-    /// later of when what it waits on became stuck and when this item entered its step.
+    /// later of when what it waits on became stuck (its reason held long enough to count) and when this item entered
+    /// its step.
     pub since: Ts,
     /// `bad` once the reason has held longer than `RED_AFTER_MS`, else `plain`: loom decides, the apps colour by it.
     pub tone: Tone,
@@ -74,6 +75,17 @@ impl Stuck {
             tone: if held > RED_AFTER_MS { Tone::Bad } else { Tone::Plain },
             line: format!("{what} for {}", clock::span(held)),
         }
+    }
+
+    /// When the item became stuck: its reason held long enough to count (CI red two hours, no sign for a day), or, when
+    /// it waits on a stuck item, when its wait began. An item waiting on it is stuck from then, not from `since`.
+    fn stuck_at(&self) -> Ts {
+        let after = match self.reason {
+            Reason::ChecksFailing => FAILING_MS,
+            Reason::Silent => SILENT_MS,
+            Reason::WaitingOn => 0,
+        };
+        Ts::from_unix_ms(self.since.unix_ms() + after)
     }
 }
 
@@ -171,7 +183,7 @@ fn quiet_since(r: &dyn Reader, active: &[&Work], now: Ts) -> Result<BTreeMap<Str
 /// waiting on an item stuck itself. The first reason that holds is the one given.
 fn stuck(active: &[&Work], red: &BTreeMap<String, Red>, quiet: &BTreeMap<String, Ts>, now: Ts) -> Vec<Stuck> {
     let mut stuck: Vec<Stuck> = active.iter().filter_map(|work| direct(work, red, quiet, now)).collect();
-    let mut found: BTreeMap<String, Ts> = stuck.iter().map(|item| (item.id.clone(), item.since)).collect();
+    let mut found: BTreeMap<String, Ts> = stuck.iter().map(|item| (item.id.clone(), item.stuck_at())).collect();
     loop {
         let waiting: Vec<Stuck> = active
             .iter()
@@ -185,7 +197,7 @@ fn stuck(active: &[&Work], red: &BTreeMap<String, Red>, quiet: &BTreeMap<String,
         if waiting.is_empty() {
             return stuck;
         }
-        found.extend(waiting.iter().map(|item| (item.id.clone(), item.since)));
+        found.extend(waiting.iter().map(|item| (item.id.clone(), item.stuck_at())));
         stuck.extend(waiting);
     }
 }

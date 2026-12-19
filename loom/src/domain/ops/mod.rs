@@ -327,6 +327,24 @@ pub(super) fn orchestrator_or_latest(r: &dyn Reader) -> Result<Option<String>> {
     Ok(live.iter().find(|s| s.is_orchestrator).or(live.first()).map(|s| s.id.clone()))
 }
 
+/// Silent past `runs.lost_after`: a session or run that is quiet, not at work. The room, the lanes, the session list
+/// and the agent rows all ask this one rule, and the apps show its answer rather than keeping a threshold of their own.
+#[derive(Clone, Copy)]
+pub struct Quiet {
+    after_ms: i64,
+}
+
+impl Quiet {
+    pub fn of(ctx: &Ctx) -> Result<Self> {
+        Ok(Self { after_ms: ctx.cfg.lost_after()?.as_millis() as i64 })
+    }
+
+    /// Whether something last seen at `last_seen` is quiet at `now`.
+    pub fn holds(self, now: Ts, last_seen: Ts) -> bool {
+        now.unix_ms() - last_seen.unix_ms() >= self.after_ms
+    }
+}
+
 /// The live runs, i.e. those holding a capacity slot.
 pub fn live_states() -> Vec<ExecState> {
     ExecState::ALL.iter().copied().filter(|s| s.is_live()).collect()

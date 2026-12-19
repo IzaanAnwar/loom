@@ -84,7 +84,7 @@
           <header>
             <Avatar who={s.session.name ?? s.session.id} kind="session" size={24} />
             <a class="sname" href={sessionPath(s.session.id)} onclick={link}><strong>{s.session.name ?? `session ${s.session.id.slice(0, 8)}`}</strong></a>
-            <span class="state {s.status}"><span class="dot"></span>{s.status === 'live' ? 'live' : 'idle'}</span>
+            <span class="state {s.status}"><span class="dot"></span>{s.status === 'live' ? 'live' : 'quiet'}</span>
             {#if s.session.is_orchestrator}<span class="chip">orchestrator</span>{/if}
             {#if s.unread}<a class="chip active" href={sessionPath(s.session.id)} onclick={link} title="Messages it has not read yet"><Icon name="comment" size={11} />{s.unread} unread</a>{/if}
           </header>
@@ -335,7 +335,7 @@
     font-size: var(--text-xs);
     color: var(--green-ink);
   }
-  .state.idle {
+  .state.quiet {
     color: var(--text-3);
   }
   .claims {

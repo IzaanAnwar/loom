@@ -97,7 +97,11 @@ fn each_stuck_item_says_why_and_for_how_long() {
     let backlog = env.work("Old invoices");
     let docs = env.work("Docs");
     let checkout = env.work("Checkout");
+    let ranking = env.work("Ranking");
     on(&mut env, "s1", &index);
+    on(&mut env, "s6", &ranking);
+    let waits_on_index = WorkEdit { blocked_by: Some(vec![index.clone()]), ..Default::default() };
+    env.as_(&human(), |tx, ctx| ops::work::edit(tx, ctx, &ranking, &waits_on_index));
     on(&mut env, "s2", &docs);
     on(&mut env, "s3", &billing);
     env.advance(HOUR);
@@ -117,10 +121,12 @@ fn each_stuck_item_says_why_and_for_how_long() {
     env.emit(&session("s3"), Source::Hook, |ctx| {
         ctx.event(ty::GIT_COMMIT).work(Some(billing.as_str())).subject("abc1235")
     });
+    env.emit(&session("s6"), Source::Hook, |ctx| {
+        ctx.event(ty::GIT_COMMIT).work(Some(ranking.as_str())).subject("abc1236")
+    });
     on(&mut env, "s4", &search);
     // A blocker found once building began: Search waits on Index.
-    let blocked = WorkEdit { blocked_by: Some(vec![index.clone()]), ..Default::default() };
-    env.as_(&human(), |tx, ctx| ops::work::edit(tx, ctx, &search, &blocked));
+    env.as_(&human(), |tx, ctx| ops::work::edit(tx, ctx, &search, &waits_on_index));
     let since = env.now();
     env.advance(10);
     on(&mut env, "s5", &checkout);
@@ -138,6 +144,9 @@ fn each_stuck_item_says_why_and_for_how_long() {
         (index.clone(), Reason::Silent, None, "No commit or message for 26h".to_owned()),
         // Search waits on Index, stuck 26h, but has waited only since it began building, an hour ago.
         (search.clone(), Reason::WaitingOn, Some(index.clone()), format!("Waiting on {index}, stuck for 1h")),
+        // Ranking has waited on Index since both began building, but Index has been stuck only since its silence
+        // reached a day, two hours ago.
+        (ranking.clone(), Reason::WaitingOn, Some(index.clone()), format!("Waiting on {index}, stuck for 2h")),
         (billing.clone(), Reason::ChecksFailing, None, "CI red on #9 for 25h".to_owned()),
     ];
     want.sort_by(|a, b| a.0.cmp(&b.0));

@@ -76,6 +76,31 @@ fn an_agent_card_says_when_it_finished() {
     assert_eq!(serde_json::to_value(&card).unwrap(), expected);
 }
 
+/// A session in the sidebar's list (`agent.list` and Today's `sessions`): one that stopped while its ask is open
+/// stays, with when it ended.
+#[test]
+fn a_stopped_asker_stays_listed_with_when_it_ended() {
+    use loom::domain::model::Stage;
+    use loom::domain::ops::doing::{Ask, Live, SessionWork, State};
+    let expected: Value = serde_json::from_str(include_str!("../fixtures/contract/live-session.json")).unwrap();
+    let session = Live {
+        id: "01JS0SESSION0000000000000".into(),
+        name: "Kaminari".into(),
+        state: State::Waits,
+        minutes: 120,
+        line: "Pick the plan page's look".into(),
+        ask: Some(Ask { ask_id: "D-1".into(), kind: "decision", ask_name: "Pick the plan page's look".into() }),
+        work: Some(SessionWork {
+            id: "CER-868".into(),
+            title: "loom vcs: a better git for agents".into(),
+            short: "loom vcs".into(),
+            stage: Stage::Building,
+        }),
+        ended_at: Some("2026-12-18T22:00:00Z".parse().unwrap()),
+    };
+    assert_eq!(serde_json::to_value(&session).unwrap(), expected);
+}
+
 /// Every page operation has an args fixture, and each fixture round-trips through its args type.
 #[test]
 fn page_operation_args_round_trip() {

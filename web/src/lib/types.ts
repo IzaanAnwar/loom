@@ -362,7 +362,7 @@ export interface DecisionRow extends Decision {
 
 export interface SessionLane {
   session: Session;
-  /** live, or idle (quiet past runs.lost_after). */
+  /** live, or quiet (silent past runs.lost_after). */
   status: string;
   runs: AgentRow[];
   claims: Claim[];

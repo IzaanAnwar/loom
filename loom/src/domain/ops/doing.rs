@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::{Ctx, ask_card, epic_rows, msg};
+use super::{Ctx, Quiet, ask_card, epic_rows, msg};
 use crate::clock::{DAY_MS, MINUTE_MS, Ts};
 use crate::domain::model::{Decision, DecisionKind, DecisionState, GateFor, Pr, Stage, Work, WorkState};
 use crate::error::Result;
@@ -127,15 +127,13 @@ impl Doing {
                 on.push((work, session, run.last_seen_at));
             }
         }
-        let silent = |at: Ts| (ctx.now.unix_ms() - at.unix_ms()).max(0) / MINUTE_MS;
-        // Quiet past `runs.lost_after`, as the room, the lanes and the inbox say: one threshold, and the apps show
-        // this state rather than deciding one of their own.
-        let quiet = ctx.cfg.lost_after()?.as_secs() as i64 / 60;
+        let quiet = Quiet::of(ctx)?;
         let mut sessions = Vec::new();
         for (id, seen) in seen {
             let Some(session) = r.session(&id)? else { continue };
-            let minutes = silent(seen.at.unwrap_or(session.last_seen_at));
-            let Some(state) = state(seen.ask.is_some(), minutes, quiet) else { continue };
+            let last_seen = seen.at.unwrap_or(session.last_seen_at);
+            let silent = Silent::since(last_seen, ctx.now, quiet);
+            let Some(state) = state(seen.ask.is_some(), silent) else { continue };
             let work = match seen.work {
                 Some(work) => r.work(&work)?.map(|w| SessionWork {
                     short: epic_rows::short_name(&w.title),
@@ -150,7 +148,7 @@ impl Doing {
                 line: line(state, seen.ask.as_ref(), work.as_ref()),
                 id,
                 state,
-                minutes,
+                minutes: silent.minutes,
                 ask: seen.ask,
                 work,
                 ended_at: session.ended_at,
@@ -159,9 +157,9 @@ impl Doing {
         let mut health = BTreeMap::new();
         for (work, session, at) in on {
             let Some(live) = sessions.iter().find(|live| live.id == session) else { continue };
-            let minutes = silent(at);
-            let Some(state) = state(live.ask.is_some(), minutes, quiet) else { continue };
-            let found = Health { session: live.name.clone(), state, minutes };
+            let silent = Silent::since(at, ctx.now, quiet);
+            let Some(state) = state(live.ask.is_some(), silent) else { continue };
+            let found = Health { session: live.name.clone(), state, minutes: silent.minutes };
             let kept = health.entry(work).or_insert_with(|| found.clone());
             if found.minutes < kept.minutes {
                 *kept = found;
@@ -253,12 +251,25 @@ impl Ask {
     }
 }
 
+/// How long a session has been silent, and whether that is past `runs.lost_after`.
+#[derive(Clone, Copy)]
+struct Silent {
+    minutes: i64,
+    quiet: bool,
+}
+
+impl Silent {
+    fn since(last_seen: Ts, now: Ts, quiet: Quiet) -> Self {
+        Self { minutes: (now.unix_ms() - last_seen.unix_ms()).max(0) / MINUTE_MS, quiet: quiet.holds(now, last_seen) }
+    }
+}
+
 /// How a session is doing, or nothing once it has been silent for a day and waits for no answer.
-fn state(waits: bool, minutes: i64, quiet: i64) -> Option<State> {
-    match minutes {
+fn state(waits: bool, silent: Silent) -> Option<State> {
+    match silent {
         _ if waits => Some(State::Waits),
-        _ if minutes < quiet => Some(State::Working),
-        ..GONE_MINUTES => Some(State::Quiet),
+        Silent { quiet: false, .. } => Some(State::Working),
+        Silent { minutes: ..GONE_MINUTES, .. } => Some(State::Quiet),
         _ => None,
     }
 }
@@ -278,10 +289,20 @@ mod tests {
 
     #[test]
     fn a_session_silent_for_a_day_is_gone_unless_it_waits_on_an_answer() {
-        assert_eq!(state(false, 14, 15), Some(State::Working));
-        assert_eq!(state(false, 15, 15), Some(State::Quiet));
-        assert_eq!(state(false, 23_978, 15), None);
-        assert_eq!(state(true, 23_978, 15), Some(State::Waits));
+        let silent = |minutes, quiet| Silent { minutes, quiet };
+        assert_eq!(state(false, silent(14, false)), Some(State::Working));
+        assert_eq!(state(false, silent(15, true)), Some(State::Quiet));
+        assert_eq!(state(false, silent(0, true)), Some(State::Quiet), "a lost_after under a minute");
+        assert_eq!(state(false, silent(23_978, true)), None);
+        assert_eq!(state(true, silent(23_978, true)), Some(State::Waits));
+    }
+
+    #[test]
+    fn quiet_starts_at_lost_after_to_the_millisecond() {
+        let quiet = Quiet { after_ms: 30_000 };
+        let now = Ts::from_unix_ms(1_800_000_000_000);
+        assert!(!quiet.holds(now, Ts::from_unix_ms(now.unix_ms() - 29_999)));
+        assert!(quiet.holds(now, Ts::from_unix_ms(now.unix_ms() - 30_000)));
     }
 
     fn item(state: WorkState, stage: Stage) -> PlaceFacts {
