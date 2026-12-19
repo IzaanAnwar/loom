@@ -580,3 +580,49 @@ fn a_hub_whose_key_local_items_use_is_refused_plainly() {
     let err = made.expect_err("refused");
     assert!(err.message.contains("team hub's key"), "{}", err.message);
 }
+
+/// S23: the taken-number check reads numbers, not strings. A Linear import `OPS-01` holds OPS's number 1, so a move
+/// to OPS takes the next number instead of a second item numbered 1.
+#[test]
+fn a_number_held_in_another_spelling_is_taken() {
+    let mut env = Env::new("rekey-spelling");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    let imported = env.work_with(WorkCreate {
+        title: "From Linear".into(),
+        ext_source: Some(ExtSource::Linear),
+        ext_ref: Some("OPS-01".into()),
+        ..Default::default()
+    });
+    let app = item(&mut env, "App", "acme-app");
+    assert_eq!((imported.as_str(), app.as_str()), ("OPS-01", "ITEM-1"));
+    assert_eq!(moves(&rekey(&mut env, &[&app], "OPS")), [("ITEM-1", "OPS-2")], "OPS-01 holds 1");
+    assert_eq!(named(&mut env, "OPS-1"), None, "no label OPS-1 was made");
+}
+
+/// S23: a move back to an item's own key returns it to its first id, whatever number its label had, and mints no
+/// label: `ITEM-01` comes back as `ITEM-01`, and an item that took OPS's next number comes back as its own id.
+#[test]
+fn a_move_back_home_returns_to_the_first_id() {
+    let mut env = Env::new("rekey-home");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    item(&mut env, "Infra", "acme-infra");
+    let imported = env.work_with(WorkCreate {
+        title: "From Linear".into(),
+        ext_source: Some(ExtSource::Linear),
+        ext_ref: Some("ITEM-01".into()),
+        ..Default::default()
+    });
+    let app = item(&mut env, "App", "acme-app");
+    assert_eq!(app, "ITEM-2");
+    let away = rekey(&mut env, &[&imported, &app], "OPS");
+    assert_eq!(moves(&away), [("ITEM-01", "OPS-3"), ("ITEM-2", "OPS-2")], "OPS-1 is the infra item's");
+
+    let back = rekey(&mut env, &["OPS-3", "OPS-2"], "ITEM");
+    assert_eq!(moves(&back), [("OPS-3", "ITEM-01"), ("OPS-2", "ITEM-2")], "home to each first id");
+    for id in [&imported, &app] {
+        assert_eq!((shown(&mut env, id), current_labels(&env, id)), (id.clone(), 0), "{id}");
+    }
+    let labels: Vec<String> = env.db_read(|r| r.work_labels()).into_iter().map(|l| l.label).collect();
+    assert_eq!(labels, ["OPS-2", "OPS-3"], "no ITEM label was made");
+    assert_eq!(env.as_(&human(), ops::rebuild::rebuild).changed, 0);
+}

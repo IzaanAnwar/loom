@@ -65,6 +65,7 @@ fn poll(app: &mut App, hub: &Hub, mut cursor: i64) {
             continue;
         }
         version = Some(v);
+        show_labels_now(&mut app.db);
         loop {
             let q = EventQuery { after_seq: Some(cursor), limit: Some(PAGE), ..Default::default() };
             let page = match app.db.read(|r| r.events(&q)) {
@@ -84,6 +85,15 @@ fn poll(app: &mut App, hub: &Hub, mut cursor: i64) {
                 break;
             }
         }
+    }
+}
+
+/// The labels this process's own lines name moved items by (`errln!`), read again on every change: a rekey made
+/// after `loom serve` started shows in its log as it does in its answers.
+fn show_labels_now(db: &mut crate::store::Db) {
+    match db.read(|r| Labels::load(r)) {
+        Ok(labels) => crate::domain::item_key::install(labels),
+        Err(e) => crate::errln!("loom serve: reading labels: {}", e.message),
     }
 }
 
@@ -173,5 +183,58 @@ mod tests {
         let line = serde_json::to_string(&ev).unwrap();
         assert_eq!(line, data);
         assert!(fixture.contains(&format!("id: {}\nevent: {}\ndata: {line}\n", ev.seq, ev.kind)));
+    }
+
+    /// S24: what `loom serve` prints names a moved item by its label now, after rekeys made while it runs. The only
+    /// test in this binary that installs labels for the process.
+    #[test]
+    fn the_server_reads_the_labels_again_after_a_rekey() {
+        use crate::cli::app::Caller;
+        use crate::config::{Config, ProjectConfig};
+        use crate::domain::input::WorkCreate;
+        use crate::domain::item_key::shown;
+        use crate::domain::model::Source;
+        use crate::domain::ops::{self, rekey::Rekey};
+
+        let dir = std::env::temp_dir().join(format!("loom-serve-labels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = crate::store::Db::open(&dir.join("loom.db")).unwrap();
+        let mut cfg = Config::parse(include_str!("../../fixtures/test-loom.toml"), "test").unwrap();
+        for (name, key) in [("ops", "OPS"), ("web", "WEB")] {
+            cfg.work
+                .projects
+                .insert(name.into(), ProjectConfig { key: key.into(), repos: vec![format!("{name}-repo")] });
+        }
+        let now: crate::clock::Ts = "2026-12-01T10:00:00Z".parse().unwrap();
+        let caller = Caller::default();
+        let input = WorkCreate {
+            title: "App".into(),
+            repo: Some("acme-app".into()),
+            kind: Some(crate::domain::model::WorkType::Feature),
+            ..Default::default()
+        };
+        let id = db
+            .write(|tx| {
+                let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;
+                ops::work::create(tx, &ctx, &input)
+            })
+            .unwrap()
+            .work
+            .id;
+        show_labels_now(&mut db);
+        let mut seen = vec![shown(&format!("{id} moved")).into_owned()];
+        for to in ["OPS", "WEB"] {
+            let ids = [id.clone()];
+            db.write(|tx| {
+                let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;
+                ops::rekey::rekey(tx, &ctx, Rekey::Items(&ids), to, false)
+            })
+            .unwrap();
+            show_labels_now(&mut db);
+            seen.push(shown(&format!("{id} moved")).into_owned());
+        }
+        assert_eq!(seen, ["ITEM-1 moved", "OPS-1 moved", "WEB-1 moved"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

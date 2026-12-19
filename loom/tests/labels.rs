@@ -274,6 +274,14 @@ fn every_surface_reads_a_label_as_its_item() {
     assert!(found("in:ITEM-1") > 0, "the fixture indexed the item's docs");
     assert_eq!(found("in:OPS-1"), found("in:ITEM-1"), "in: reads a label");
 
+    let children = |parent: &str| -> Vec<String> {
+        let list = fx.ok(&["work", "list", "--parent", parent]);
+        list.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect()
+    };
+    for parent in ["OPS-1", "ops-1", "ITEM-1"] {
+        assert_eq!(children(parent), ["OPS-2"], "S21: --parent {parent} lists the moved epic's child");
+    }
+
     fx.ok(&["work", "jira", "mark", "OPS-2", "--parent", "OPS-1"]);
     let marked =
         fx.column("SELECT work_id || ' ' || json_extract(data, '$.parent') FROM event WHERE type = 'jira.marked'");
@@ -405,6 +413,12 @@ fn the_board_shows_labels_and_reads_them_only_where_an_item_belongs() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["work"]["id"], "OPS-1");
     assert_eq!(v["also_known_as"], serde_json::json!(["ITEM-1"]));
+    for epic in ["OPS-1", "ITEM-1"] {
+        let (status, body) = get(&s, &format!("/api/plans/{epic}/burnup"));
+        assert_eq!(status, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["scope"].as_array().and_then(|s| s.last()), Some(&Value::from(1)), "S21: {epic}'s child: {body}");
+    }
     let (status, body) = get(&s, "/api/search/preview?id=work:OPS-1");
     assert_eq!(status, 200, "a doc key reads a label: {body}");
     let (status, body) = get(&s, "/api/room/stream?channel=OPS-1");

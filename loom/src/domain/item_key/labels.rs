@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use serde_json::Value;
 
@@ -28,16 +28,17 @@ pub struct Labels {
     shown: BTreeMap<String, String>,
 }
 
-static INSTALLED: OnceLock<Labels> = OnceLock::new();
+static INSTALLED: RwLock<Option<Labels>> = RwLock::new(None);
 
-/// The labels every line this process prints is shown with (`shown`); the CLI installs them once it opened the store.
+/// The labels every line this process prints is shown with (`shown`): the CLI installs them once it opened the store,
+/// and a long-running process (`loom serve`) again whenever the store changed.
 pub fn install(labels: Labels) {
-    let _ = INSTALLED.set(labels);
+    *INSTALLED.write().unwrap_or_else(|e| e.into_inner()) = Some(labels);
 }
 
 /// `s` as this process shows it: each moved item by its label, once labels are installed; as written before.
 pub fn shown(s: &str) -> Cow<'_, str> {
-    INSTALLED.get().map_or(Cow::Borrowed(s), |l| l.text(s))
+    INSTALLED.read().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(Cow::Borrowed(s), |l| l.text(s))
 }
 
 impl Labels {
@@ -51,6 +52,11 @@ impl Labels {
 
     pub fn is_empty(&self) -> bool {
         self.shown.is_empty()
+    }
+
+    /// Each moved item's created id and the label it is shown with.
+    pub fn moved(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.shown.iter().map(|(id, label)| (id.as_str(), label.as_str()))
     }
 
     /// The label `id` (an item's created id) is shown with.

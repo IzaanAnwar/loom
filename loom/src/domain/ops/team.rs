@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 
 use super::msg::{self, Kind, Member, Post, Sent};
 use super::{Ctx, emit};
+use crate::domain::item_key::Labels;
 use crate::domain::model::*;
 use crate::domain::team::rules::{Action, Inbound, ItemRow, PresenceRow, Share, StatusAnswer, UsageRow, Verdict};
-use crate::domain::team::{Address, Envelope, TeamKind, TeamTransport};
+use crate::domain::team::{ACCEPTS_ITEM_LABELS, Address, Envelope, TeamKind, TeamTransport};
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
@@ -95,6 +96,8 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         TeamKind::Handoff => super::team_handoff::context(&*tx, ctx, out.work.as_deref(), out.detail.clone())?,
         _ => out.detail.clone(),
     };
+    let labels = Labels::load(&*tx)?;
+    let asks_status = out.kind == TeamKind::Status && out.reply_to.is_none();
     let env = Envelope {
         id: super::new_id(ctx.now),
         from: Address { person: me(ctx), session: from_session },
@@ -102,6 +105,13 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         kind: out.kind,
         text: out.text.trim().to_string(),
         work: out.work.clone(),
+        work_label: out
+            .work
+            .as_deref()
+            .map(|w| labels.show(w))
+            .filter(|l| out.work.as_deref() != Some(*l))
+            .map(str::to_string),
+        accepts: if asks_status { vec![ACCEPTS_ITEM_LABELS.to_string()] } else { vec![] },
         covered_by: out.covered_by.clone(),
         reply_to: out.reply_to.clone(),
         detail,
@@ -547,28 +557,38 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
     {
         work = Some(w.clone());
     }
-    // A hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here.
+    let status = (env.kind == TeamKind::Status)
+        .then(|| env.detail.clone().and_then(|d| serde_json::from_value::<StatusAnswer>(d).ok()))
+        .flatten();
+    // A hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here. A status
+    // answer keeps only the shape this laptop reads, whatever a later one added.
     let detail = match (&kind, &work, &env.detail) {
         (Kind::Handoff, None, d) => {
             let mut d = d.clone().unwrap_or_else(|| json!({}));
             d["team_work"] = json!(env.work);
+            if let Some(label) = &env.work_label {
+                d["team_work_label"] = json!(label);
+            }
             Some(d)
         }
+        _ if env.kind == TeamKind::Status => status.as_ref().map(serde_json::to_value).transpose()?,
         (_, _, d) => d.clone(),
     };
     let text = match &env.covered_by {
         Some(d) => format!("{} (covered by {d} on {}'s board)", env.text, env.from.person),
         None => env.text.clone(),
     };
-    let status = (env.kind == TeamKind::Status)
-        .then(|| env.detail.clone().and_then(|d| serde_json::from_value::<StatusAnswer>(d).ok()))
-        .flatten();
     let text = match status {
         Some(a) if text.trim().is_empty() => a.text(&env.from.label()),
         _ if text.trim().is_empty() => format!("{} from {}", env.kind.as_str(), env.from.label()),
         _ => text,
     };
     let reply_to = local.filter(|_| kind == Kind::Reply);
+    let mut team = json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work,
+        "shared_work": env.shared_work, "reply_to": env.reply_to});
+    if let Some(label) = &env.work_label {
+        team["work_label"] = json!(label);
+    }
     let p = Post {
         kind: if reply_to.is_none() && kind == Kind::Reply { Kind::Fyi } else { kind },
         to: if reply_to.is_some() { None } else { Some(target(&*tx, loom, env)?) },
@@ -578,8 +598,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         follow_up: follow_up && reply_to.is_some(),
         reply_to,
         detail,
-        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work,
-            "shared_work": env.shared_work, "reply_to": env.reply_to})),
+        team: Some(team),
         ..Default::default()
     };
     msg::post(tx, loom, &p)
@@ -657,6 +676,7 @@ pub fn take_over(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     theirs: &str,
+    their_label: Option<&str>,
     from: &str,
     title: Option<&str>,
     note: &str,
@@ -670,10 +690,10 @@ pub fn take_over(
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("{from}'s {theirs}"));
+        .unwrap_or_else(|| format!("{from}'s {}", their_label.unwrap_or(theirs)));
     let input = crate::domain::input::WorkCreate {
         title,
-        body_md: format!("Handed over by {from} (their {theirs}).\n\n{note}"),
+        body_md: format!("Handed over by {from} (their {}).\n\n{note}", their_label.unwrap_or(theirs)),
         kind: Some(WorkType::Feature),
         horizon: Some(Horizon::Now),
         ..Default::default()
@@ -693,6 +713,7 @@ pub fn tell_owner(tx: &mut dyn Tx, ctx: &Ctx, text: &str) -> Result<()> {
 
 /// What this laptop can say about itself, before the outbound rules cut it.
 pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
+    let labels = Labels::load(r)?;
     let mut presence = Vec::new();
     let mut items = std::collections::BTreeMap::new();
     for s in r.live_sessions()?.into_iter().filter(|s| !s.is_guest()) {
@@ -715,7 +736,8 @@ pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
                 } else {
                     work.title
                 };
-                items.insert(w.clone(), ItemRow { id: w, title, stage: work.stage.as_str().to_string() });
+                let label = Some(labels.show(&w)).filter(|l| *l != w).map(str::to_string);
+                items.insert(w.clone(), ItemRow { id: w, label, title, stage: work.stage.as_str().to_string() });
             }
         }
     }
@@ -731,7 +753,10 @@ pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
 /// Answers a teammate's status question on its own, with only the fields the outbound rules allow.
 fn answer_status(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<()> {
     let share = Share::from_config(&ctx.cfg.team.share)?;
-    let answer = status_fields(&*tx)?.allowed(share);
+    let mut answer = status_fields(&*tx)?.allowed(share);
+    if !env.accepts.iter().any(|a| a == ACCEPTS_ITEM_LABELS) {
+        answer = answer.without_labels();
+    }
     let loom = service(tx, ctx)?;
     let out = Outgoing {
         kind: TeamKind::Status,

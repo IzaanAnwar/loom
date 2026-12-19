@@ -115,6 +115,8 @@ mod tests {
             kind: TeamKind::Fyi,
             text: "hello".into(),
             work: None,
+            work_label: None,
+            accepts: vec![],
             covered_by: None,
             reply_to: None,
             detail: None,

@@ -602,7 +602,8 @@ fn took_over(tx: &mut dyn Tx, ctx: &Ctx, orig: &Event) -> Result<String> {
         orig.data.get("detail").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     let theirs = detail.team_work.ok_or_else(|| Error::internal("a teammate's handoff without their item"))?;
     let note = orig.data.get("text").and_then(Value::as_str).unwrap_or_default();
-    super::team::take_over(tx, ctx, &theirs, &from.person, detail.title.as_deref(), note)
+    let label = detail.team_work_label.as_deref();
+    super::team::take_over(tx, ctx, &theirs, label, &from.person, detail.title.as_deref(), note)
 }
 
 fn accepted(m: &Message) -> bool {

@@ -321,7 +321,7 @@
                 if (e.metaKey || e.ctrlKey || e.shiftKey) return;
                 e.preventDefault();
                 hub.openItem(p.person, p.work_id);
-              }}>{p.work_id}</a><span>{STAGE_LABEL[p.stage]}</span><span class="faint">{ago(p.since, now)}</span>
+              }}>{p.label ?? p.work_id}</a><span>{STAGE_LABEL[p.stage]}</span><span class="faint">{ago(p.since, now)}</span>
             </li>
           {/each}
         </ul>

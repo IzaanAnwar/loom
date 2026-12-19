@@ -129,6 +129,9 @@ pub struct CardPr {
 pub struct Part {
     pub person: String,
     pub work_id: String,
+    /// What the person's laptop shows the item as, once `loom work rekey` moved it (`ItemLabels`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub repo: Option<String>,
     pub stage: Stage,
     pub since: Ts,
@@ -217,6 +220,8 @@ pub const META_JIRA_SITE: &str = "jira.site";
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct OtherWork {
     pub work_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub title: String,
     pub stage: Stage,
     pub since: Ts,
@@ -282,6 +287,8 @@ pub struct VerifiedPart {
     pub card: String,
     pub person: String,
     pub work_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub since: Ts,
     pub age_secs: i64,
 }
@@ -389,9 +396,63 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str)
 }
 
+/// What each person's laptops show their moved items as, from the `labels` their snapshots carry: a card snapshot
+/// for the card's parts, a person snapshot for their other work. The hub matches an item by its work id (the first
+/// id it had); only what people read takes the label.
+#[derive(Default)]
+pub struct ItemLabels {
+    /// (person, card, work id): from the person's snapshot of that card.
+    under: BTreeMap<(String, String, String), String>,
+    /// (person, work id): from the person's laptops' snapshots of themselves, the newest last.
+    other: BTreeMap<(String, String), String>,
+}
+
+impl ItemLabels {
+    pub fn read(db: &dyn HubStore) -> Result<ItemLabels> {
+        let mut out = ItemLabels::default();
+        for sn in db.snapshots(SNAP_CARD)? {
+            for (work, label) in labels_in(&sn.data) {
+                out.under.insert((sn.person_id.clone(), sn.key.clone(), work), label);
+            }
+        }
+        let mut people = db.snapshots(SNAP_PERSON)?;
+        people.sort_by_key(|x| x.at);
+        for sn in people {
+            for (work, label) in labels_in(&sn.data) {
+                out.other.insert((sn.person_id.clone(), work), label);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The label `person` shows `work` with: under `card` when it is a card's part, else as their other work.
+    pub fn of(&self, card: Option<&str>, person: &str, work: &str) -> Option<String> {
+        let under = card.and_then(|c| self.under.get(&(person.to_string(), c.to_string(), work.to_string())));
+        under.or_else(|| self.other.get(&(person.to_string(), work.to_string()))).cloned()
+    }
+
+    /// `work` as people read it: its label, else its id.
+    pub fn name(&self, card: Option<&str>, person: &str, work: &str) -> String {
+        self.of(card, person, work).unwrap_or_else(|| work.to_string())
+    }
+}
+
+/// A snapshot's `labels` ({work id: label}), each a well-formed item id.
+fn labels_in(data: &Value) -> impl Iterator<Item = (String, String)> + '_ {
+    let id = |s: &str| {
+        s.split_once('-').is_some_and(|(k, n)| !k.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    data.get("labels")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(move |(work, label)| Some((work.clone(), label.as_str().filter(|l| id(l))?.to_string())))
+}
+
 /// Everything the board reads, once per request.
 struct World {
     now: Ts,
+    labels: ItemLabels,
     outcomes: Vec<Outcome>,
     rows: BTreeMap<String, CardRow>,
     items: BTreeMap<String, Vec<ItemState>>,
@@ -434,6 +495,7 @@ impl World {
         Ok(World {
             story,
             now,
+            labels: ItemLabels::read(db)?,
             decisions: db.person_decisions(since)?,
             snaps,
             releases,
@@ -634,7 +696,7 @@ fn history(db: &dyn HubStore, w: &World, id: &str, facts: &[&Fact], closed: Opti
         .into_iter()
         .map(|e| HistoryEntry { at: e.at, kind: e.kind, by: e.by, text: e.text, link: None })
         .collect();
-    let mut from_facts = super::story::fact_history(id, facts, &w.releases, closed);
+    let mut from_facts = super::story::fact_history(id, facts, &w.releases, closed, &w.labels);
     from_facts.truncate(max);
     out.extend(from_facts);
     // Stable: entries at one time keep the order they were made in.
@@ -732,6 +794,7 @@ fn cards_of(db: &dyn HubStore, now: Ts, only: Option<&str>) -> Result<Vec<Card>>
             .filter_map(|(_, i)| {
                 Some(Part {
                     stage: i.stage.parse().ok()?,
+                    label: w.labels.of(Some(&i.outcome_id), &i.person_id, &i.work_id),
                     person: i.person_id,
                     work_id: i.work_id,
                     repo: i.repo,
@@ -948,6 +1011,7 @@ pub fn overview(db: &dyn HubStore, now: Ts) -> Result<Overview> {
                 card: c.id.clone(),
                 person: p.person.clone(),
                 work_id: p.work_id.clone(),
+                label: p.label.clone(),
                 since: p.since,
                 age_secs: now.secs_since(p.since).max(0),
             });
@@ -1009,6 +1073,7 @@ pub fn people(db: &dyn HubStore, now: Ts) -> Result<Vec<PersonView>> {
     let seen = db.last_seen()?;
     let sessions = db.snapshots(SNAP_PERSON)?;
     let items = db.person_items()?;
+    let labels = ItemLabels::read(db)?;
     let fresh = now.minus(SESSIONS_FRESH);
     let shipped_since = now.minus(std::time::Duration::from_secs(SHIPPED_DAYS * 86_400));
     let mut out = Vec::new();
@@ -1040,6 +1105,7 @@ pub fn people(db: &dyn HubStore, now: Ts) -> Result<Vec<PersonView>> {
                 let gone = stage == Stage::Cancelled || (stage == Stage::InProd && i.since < shipped_since);
                 (!gone).then(|| OtherWork {
                     work_id: i.work_id.clone(),
+                    label: labels.of(None, &p.id, &i.work_id),
                     title: i.title.clone().unwrap_or_default(),
                     stage,
                     since: i.since,

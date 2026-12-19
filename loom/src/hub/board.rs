@@ -27,6 +27,9 @@ pub const DECISION_ANSWERED: &str = "decision.answered";
 pub struct Child {
     pub person_id: String,
     pub work_id: String,
+    /// What the person's laptop shows the item as (`cards::ItemLabels`); the board sets it, the projection never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub repo: Option<String>,
     pub stage: Stage,
     pub since: Ts,
@@ -50,6 +53,8 @@ pub struct QaWait {
     pub outcome_id: String,
     pub person_id: String,
     pub work_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub repo: Option<String>,
     pub stage: Stage,
     pub age_secs: i64,
@@ -95,6 +100,7 @@ pub fn child_rows(items: Vec<ItemState>) -> Vec<Child> {
                 stage: i.stage.parse::<Stage>().ok()?,
                 person_id: i.person_id,
                 work_id: i.work_id,
+                label: None,
                 repo: i.repo,
                 since: i.since,
                 prs: i.prs,
@@ -144,8 +150,12 @@ pub fn board(db: &dyn HubStore, now: Ts) -> Result<TeamBoard> {
     let mut views = Vec::new();
     let mut lanes: BTreeMap<String, Lane> = BTreeMap::new();
     let mut qa = Vec::new();
+    let labels = super::cards::ItemLabels::read(db)?;
     for o in outcomes {
-        let kids = children(db, &o.id)?;
+        let mut kids = children(db, &o.id)?;
+        for c in &mut kids {
+            c.label = labels.of(Some(&o.id), &c.person_id, &c.work_id);
+        }
         let waiting = db.open_decisions(&o.id)?;
         if let Some(a) = &o.assignee_id {
             let lane = lanes.entry(a.clone()).or_insert_with(|| Lane { person_id: a.clone(), ..Default::default() });
@@ -165,6 +175,7 @@ pub fn board(db: &dyn HubStore, now: Ts) -> Result<TeamBoard> {
                         outcome_id: o.id.clone(),
                         person_id: c.person_id.clone(),
                         work_id: c.work_id.clone(),
+                        label: c.label.clone(),
                         repo: c.repo.clone(),
                         stage: c.stage,
                         age_secs: now.secs_since(c.since),
@@ -183,6 +194,7 @@ pub fn board(db: &dyn HubStore, now: Ts) -> Result<TeamBoard> {
                 outcome_id: v.outcome.id.clone(),
                 person_id: c.person_id.clone(),
                 work_id: c.work_id.clone(),
+                label: c.label.clone(),
                 repo: c.repo.clone(),
                 stage: c.stage,
                 age_secs: now.secs_since(c.since),
@@ -214,6 +226,7 @@ mod tests {
         Child {
             person_id: "acme-ana".into(),
             work_id: "ENG-1".into(),
+            label: None,
             repo: None,
             stage,
             since: "2026-11-01T00:00:00Z".parse().unwrap(),

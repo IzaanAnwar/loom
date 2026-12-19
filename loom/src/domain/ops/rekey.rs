@@ -8,6 +8,7 @@ use serde_json::json;
 
 use crate::domain::event::ty;
 use crate::domain::item_key::{self, ItemKeys, Labels};
+use crate::domain::model::Work;
 use crate::error::{Error, Result};
 use crate::store::{Tx, WorkQuery};
 
@@ -71,21 +72,40 @@ pub fn rekey(tx: &mut dyn Tx, ctx: &Ctx, what: Rekey, to: &str, dry_run: bool) -
         }
     };
     let shown: Vec<String> = items.iter().map(|w| labels.show(&w.id).to_string()).collect();
-    // Who holds a label, by the label it is shown with: an item's own earlier label is free to it.
+    // An item already under the key by its first id is home: a move there returns it to that id, never a new label.
+    let home = |w: &Work| item_key::key_of(&w.id).eq_ignore_ascii_case(key);
+    let away: Vec<String> =
+        items.iter().zip(&shown).filter(|(w, _)| !home(w)).map(|(_, label)| label.clone()).collect();
+    // Who holds a number under the key, in any spelling, by the label it is shown with: an item's own earlier label
+    // is free to it.
     let holder = |label: &str| -> Result<Option<String>> {
-        Ok(tx.resolve_work_id(label)?.map(|id| labels.show(&id).to_string()))
+        let Some(n) = item_key::number_of(label) else { return Ok(None) };
+        Ok(tx.number_holder(key, n)?.map(|id| labels.show(&id).to_string()))
     };
-    let planned = item_key::plan_ids(&shown, key, &holder, tx.max_item_number(key)? + 1)?;
-    let unchanged = shown.iter().filter(|id| !planned.iter().any(|(from, _)| from == *id)).cloned().collect();
+    let planned = item_key::plan_ids(&away, key, &holder, tx.max_item_number(key)? + 1)?;
     let mut moves = Vec::new();
-    for (from, to) in planned {
-        let w = &items[shown.iter().position(|s| *s == from).expect("plan_ids moves only the items it was given")];
+    let mut unchanged = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for (w, from) in items.iter().zip(&shown) {
+        if seen.contains(&w.id.as_str()) {
+            continue;
+        }
+        seen.push(&w.id);
+        let to = if home(w) {
+            (*from != w.id).then(|| w.id.clone())
+        } else {
+            planned.iter().find(|(f, _)| f == from).map(|(_, to)| to.clone())
+        };
+        let Some(to) = to else {
+            unchanged.push(from.clone());
+            continue;
+        };
         if !dry_run {
             let n = item_key::number_of(&to).ok_or_else(|| Error::internal(format!("{to} has no number")))?;
             let label = ctx.event(ty::WORK_REKEYED).work(Some(&w.id)).subject(w.id.clone());
             emit(tx, &ctx, label.data(json!({"label": to, "n": n})))?;
         }
-        moves.push(RekeyMove { from, to, title: w.title.clone() });
+        moves.push(RekeyMove { from: from.clone(), to, title: w.title.clone() });
     }
     Ok(RekeyReport { key: key.to_string(), dry_run, moves, unchanged })
 }

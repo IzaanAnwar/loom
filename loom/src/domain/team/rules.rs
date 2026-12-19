@@ -152,33 +152,32 @@ impl Share {
 
 /// A session as a status answer shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PresenceRow {
     pub session: String,
     pub status: String,
 }
 
-/// An item as a status answer shows it.
+/// An item as a status answer shows it: `id` is its first id, for matching; `label` what its owner sees after
+/// `loom work rekey`, sent only to a laptop that reads it (`ACCEPTS_ITEM_LABELS`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ItemRow {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub title: String,
     pub stage: String,
 }
 
 /// A usage window as a status answer shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct UsageRow {
     pub window: String,
     pub pct: f64,
 }
 
 /// The answer to a status question: only the fields the outbound rules allow, each from a fixed shape, so nothing
-/// else can ride along.
+/// else can ride along. A field a later laptop adds is read past, never kept: the receiver keeps this shape alone.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct StatusAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<Vec<PresenceRow>>,
@@ -196,6 +195,14 @@ impl StatusAnswer {
             items: self.items.filter(|_| share.items),
             usage: self.usage.filter(|_| share.usage),
         }
+    }
+
+    /// The rows in the first shape, for a laptop that predates item labels.
+    pub fn without_labels(mut self) -> StatusAnswer {
+        for row in self.items.iter_mut().flatten() {
+            row.label = None;
+        }
+        self
     }
 
     /// The answer as the asker reads it: who is live, what they work on, how much usage is left.
@@ -222,7 +229,9 @@ impl StatusAnswer {
             Some(i) if i.is_empty() => lines.push("working on: no item claimed".into()),
             Some(i) => {
                 lines.push("working on:".into());
-                lines.extend(i.iter().map(|r| format!("  {} {} [{}]", r.id, r.title, r.stage)));
+                lines.extend(
+                    i.iter().map(|r| format!("  {} {} [{}]", r.label.as_ref().unwrap_or(&r.id), r.title, r.stage)),
+                );
             }
         }
         match &self.usage {
@@ -272,6 +281,8 @@ mod tests {
             kind,
             text: "x".into(),
             work: None,
+            work_label: None,
+            accepts: vec![],
             covered_by: None,
             reply_to: None,
             detail: None,
@@ -316,7 +327,7 @@ mod tests {
         let share = Share { items: false, presence: true, usage: false, messages: true };
         let all = StatusAnswer {
             presence: Some(vec![]),
-            items: Some(vec![ItemRow { id: "ENG-1".into(), title: "t".into(), stage: "building".into() }]),
+            items: Some(vec![ItemRow { id: "ENG-1".into(), label: None, title: "t".into(), stage: "building".into() }]),
             usage: Some(vec![UsageRow { window: "seven_day".into(), pct: 51.0 }]),
         };
         let kept = all.allowed(share);

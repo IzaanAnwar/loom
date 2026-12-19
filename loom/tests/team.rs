@@ -411,6 +411,8 @@ fn review_f51_secrets_never_leave_through_detail() {
         kind: TeamKind::Fyi,
         text: "x".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: None,
@@ -472,6 +474,8 @@ fn review_f45_a_forged_or_refusing_ack_moves_no_claims() {
         kind: TeamKind::Ack,
         text: "accepted".into(),
         work: Some(wa.clone()),
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: Some(handoff.id.clone()),
         detail: Some(serde_json::json!({"accepted": accepted})),
@@ -627,6 +631,8 @@ fn review_r2_f51_headers_carry_no_credential() {
         kind: TeamKind::Fyi,
         text: "x".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: None,
@@ -653,6 +659,8 @@ fn review_r2_a_rejected_envelope_leaves_no_trace_of_its_content() {
         kind: TeamKind::Request,
         text: "please look".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: Some(serde_json::json!({"unexpected": "DROP_PRIVATE_MARKER"})),
@@ -769,6 +777,8 @@ fn final_an_undeliverable_envelope_never_blocks_the_inbox() {
         kind: TeamKind::Fyi,
         text: text.into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: None,
@@ -808,6 +818,8 @@ fn env_from_ana(
         kind,
         text: text.into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: reply_to.map(str::to_string),
         detail: None,
@@ -946,6 +958,8 @@ fn item632_a_teammates_message_never_answers_a_decision() {
         kind: TeamKind::Reply,
         text: "Approve".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: Some(d.id.clone()),
         detail: Some(serde_json::json!({"status": "done"})),
@@ -1204,4 +1218,112 @@ fn a_shared_items_thread_has_a_channel_on_both_laptops() {
     };
     assert!(in_channel(&mut a, &local), "the sender's item channel keeps it");
     assert!(in_channel(&mut b, &shared.to_string()), "the teammate reads it in the shared item's channel");
+}
+
+/// Bo's laptop with an item moved to OPS (`ITEM-1` shows as `OPS-1`), claimed by his session Sora.
+fn moved_on_bo(test: &str) -> (Env, Env, MemoryHub, String) {
+    let (a, mut b, hub) = two_laptops(test);
+    let ops_project = loom::config::ProjectConfig { key: "OPS".into(), repos: vec!["infra".into()] };
+    b.cfg.work.projects.insert("ops".into(), ops_project);
+    let id = b.work("Webhook retries");
+    let ids = [id.clone()];
+    b.as_(&human(), |tx, ctx| ops::rekey::rekey(tx, ctx, ops::rekey::Rekey::Items(&ids), "OPS", false));
+    b.as_(&session("b1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, "OPS-1", ClaimHow::Explicit, None));
+    (a, b, hub, id)
+}
+
+fn ask_status(a: &mut Env, to: &str) -> loom::domain::team::Envelope {
+    let out = team::Outgoing { kind: TeamKind::Status, ..Default::default() };
+    a.as_(&session("a1"), |tx, ctx| team::queue(tx, ctx, &Address::parse(to).unwrap(), &out))
+}
+
+/// S22: a teammate reads a moved item by the label its owner sees, in a status answer and in a hand-over it accepts.
+/// The status row and the envelope keep the item's first id, which every match on the way back uses.
+#[test]
+fn a_teammate_reads_a_moved_item_by_its_label() {
+    let (mut a, mut b, hub, first) = moved_on_bo("s22-label");
+    let q = ask_status(&mut a, "bo");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    let answer = inbox(&mut a, "a1").into_iter().find(|m| m.text.starts_with("bo's laptop:")).expect("answered");
+    assert!(answer.text.contains("OPS-1 Webhook retries"), "{}", answer.text);
+    assert!(!answer.text.contains(&first), "{}", answer.text);
+    let sent = hub.all().into_iter().find(|e| e.reply_to.as_deref() == Some(q.id.as_str())).expect("answered");
+    let row = &sent.detail.expect("rows")["items"][0];
+    assert_eq!((row["id"].as_str(), row["label"].as_str()), (Some(first.as_str()), Some("OPS-1")));
+
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("ana/Kaze".into()),
+        text: "yours from here".into(),
+        work: Some("OPS-1".into()),
+        ..Default::default()
+    };
+    b.as_(&session("b1"), |tx, ctx| msg::post(tx, ctx, &p));
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    let h = inbox(&mut a, "a1").into_iter().find(|m| m.kind == Kind::Handoff).expect("Kaze has the hand-over");
+    a.as_(&session("a1"), |tx, ctx| room::ack(tx, ctx, &h.id, None));
+    let made = a.db.read(|r| r.works(&Default::default())).unwrap();
+    let body = a.state(&made[0].id).body_md;
+    assert!(body.contains("(their OPS-1)") && !body.contains(&first), "{body}");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let ack = hub.all().into_iter().find(|e| e.kind == TeamKind::Ack).expect("acked");
+    assert_eq!(ack.work.as_deref(), Some(first.as_str()), "the answer matches the item by its first id");
+    assert!(b.db.read(|r| r.claims(None)).unwrap().is_empty(), "bo's laptop let go of the moved item");
+}
+
+/// S22 never breaks an older teammate. A status question from a laptop that predates labels (no `accepts`) gets rows
+/// of the old shape, which that laptop's fixed-shape reader takes; and this laptop reads an answer carrying fields it
+/// doesn't know, keeping only the shape it knows.
+#[test]
+fn an_older_teammate_still_reads_a_status_answer_about_a_moved_item() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct OldRow {
+        id: String,
+        title: String,
+        stage: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct OldAnswer {
+        presence: Option<serde_json::Value>,
+        items: Option<Vec<OldRow>>,
+        usage: Option<serde_json::Value>,
+    }
+    let (a, mut b, hub, first) = moved_on_bo("s22-old");
+    let mut link = hub.link();
+    let old_question = env_from_ana("old-q", TeamKind::Status, "", None, a.now());
+    loom::domain::team::TeamTransport::send(&mut link, &[old_question]).unwrap();
+    sync(&mut b, &hub);
+    let answer = hub.all().into_iter().find(|e| e.reply_to.as_deref() == Some("old-q")).expect("answered");
+    let old: OldAnswer = serde_json::from_value(answer.detail.expect("rows")).expect("the old shape");
+    assert_eq!(old.items.expect("items")[0].id, first, "rows of the old shape, by the first id");
+
+    let mut b_asks = ask_status_from_bo(&mut b);
+    b_asks.detail = Some(serde_json::json!({
+        "items": [{"id": "ITEM-9", "title": "Exports", "stage": "building", "label": "WEB-9", "later": "a field"}],
+        "presence": [{"session": "Kaze", "status": "busy", "mood": "fine"}],
+        "later": true,
+    }));
+    loom::domain::team::TeamTransport::send(&mut link, &[b_asks]).unwrap();
+    sync(&mut b, &hub);
+    let got = inbox(&mut b, "b1").into_iter().find(|m| m.text.starts_with("ana's laptop:")).expect("bo reads it");
+    assert!(got.text.contains("WEB-9 Exports [building]"), "{}", got.text);
+    let kept = serde_json::to_string(&got.detail).unwrap();
+    assert!(!kept.contains("later") && !kept.contains("mood"), "only the known shape is kept: {kept}");
+}
+
+/// Ana's answer to a status question Bo's laptop sent: its envelope with no rows yet.
+fn ask_status_from_bo(b: &mut Env) -> loom::domain::team::Envelope {
+    let out = team::Outgoing { kind: TeamKind::Status, ..Default::default() };
+    let q = b.as_(&session("b1"), |tx, ctx| team::queue(tx, ctx, &Address::parse("ana").unwrap(), &out));
+    let mut answer = env_from_ana("ana-answer", TeamKind::Status, "", Some(&q.id), b.now());
+    (answer.from, answer.to) = (Address::parse("ana").unwrap(), Address::parse("bo").unwrap());
+    answer
 }

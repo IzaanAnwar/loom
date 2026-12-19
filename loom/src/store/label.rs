@@ -63,6 +63,23 @@ pub(super) fn max_number(c: &Connection, key: &str) -> Result<u64> {
     Ok(n.max(0) as u64)
 }
 
+/// The item that holds number `n` under `key`, in any spelling: an id under the key (any case) whose digits are `n`
+/// (`OPS-1`, `OPS-01`), else a label. An id comes first, so an item's own earlier label never hides another item's id.
+pub(super) fn number_holder(c: &Connection, key: &str, n: i64) -> Result<Option<String>> {
+    Ok(c.query_row(
+        "SELECT id FROM ( \
+           SELECT id, 0 AS rank FROM work \
+             WHERE upper(substr(id, 1, length(?1) + 1)) = upper(?1) || '-' \
+               AND substr(id, length(?1) + 2) <> '' AND substr(id, length(?1) + 2) NOT GLOB '*[^0-9]*' \
+               AND CAST(substr(id, length(?1) + 2) AS INTEGER) = ?2 \
+           UNION ALL SELECT work_id, 1 FROM work_label WHERE key = upper(?1) AND n = ?2) \
+         ORDER BY rank, id LIMIT 1",
+        params![key, n],
+        |r| r.get(0),
+    )
+    .optional()?)
+}
+
 /// Shows local item `work_id` as `label` (`KEY-n`, its number `n`) from now on; its own id clears its label. A label
 /// another item has, or ever had, is refused: every label keeps naming one item. `work.rekeyed` is projected here,
 /// live and on a rebuild.

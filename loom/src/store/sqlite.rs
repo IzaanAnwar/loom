@@ -1682,6 +1682,10 @@ impl Reader for SqliteTx<'_> {
         super::label::max_number(self.c, key)
     }
 
+    fn number_holder(&self, key: &str, n: i64) -> Result<Option<String>> {
+        super::label::number_holder(self.c, key, n)
+    }
+
     fn work_by_ext(&self, source: ExtSource, ext_ref: &str) -> Result<Option<Work>> {
         self.one(
             &format!("SELECT {WORK_COLS} FROM work WHERE ext_source = ? AND ext_ref = ?"),
@@ -1700,7 +1704,8 @@ impl Reader for SqliteTx<'_> {
                 let horizons: Vec<&str> = q.horizons.iter().map(|h| h.as_str()).collect();
                 f.any_of("horizon", &horizons);
                 f.eq("repo", q.repo.as_deref());
-                f.eq("parent_id", q.parent_id.as_deref());
+                let parent = self.item_of(q.parent_id.as_deref())?;
+                f.eq("parent_id", parent.as_deref());
                 f.eq("accountable_id", q.accountable_id.as_deref());
                 if let Some(area) = &q.area {
                     f.raw(

@@ -130,7 +130,7 @@ class Hub {
     if (this.partCard(t) || !this.people) return null;
     const who = this.name(t.person);
     const other = this.people.find((p) => p.id === t.person)?.other_work.find((w) => w.work_id === t.id);
-    if (other) return `${who}'s ${t.id}, \u201c${other.title}\u201d, isn't under a card: it's their other work (${STAGE_LABEL[other.stage]}).`;
+    if (other) return `${who}'s ${other.label ?? t.id}, \u201c${other.title}\u201d, isn't under a card: it's their other work (${STAGE_LABEL[other.stage]}).`;
     return `${who}'s ${t.id} isn't on the hub (finished a while ago, or never sent from their laptop).`;
   }
 

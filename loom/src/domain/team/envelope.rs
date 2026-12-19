@@ -94,6 +94,14 @@ pub struct Envelope {
     /// The item it is about (`ITEM-n`): an id that means the same on both boards once the team board shares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
+    /// The label the sender shows `work` with after `loom work rekey` (`OPS-1` for `ITEM-1`), for people to read.
+    /// `work` stays the first id, which every match uses; a laptop that predates labels ignores this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_label: Option<String>,
+    /// What the sender reads in an answer beyond the first shape (`ACCEPTS_ITEM_LABELS`): a status answer carries
+    /// item labels only to a laptop that asked with it, so one that predates them is never sent a field it refuses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepts: Vec<String>,
     /// The sender's decision that covers it (`D-n`, its id only): "the owner approved this" as a checkable reference
     /// on the sender's board, never the decision's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +118,9 @@ pub struct Envelope {
     pub shared_work: Option<crate::contract::SharedId>,
     pub sent_at: Ts,
 }
+
+/// The capability a status question carries when its laptop reads item labels in the answer's rows.
+pub const ACCEPTS_ITEM_LABELS: &str = "item_labels";
 
 /// A team message's text is at most this long, as a room message is.
 pub const MAX_TEXT: usize = crate::domain::ops::msg::MAX_CHARS;
@@ -129,8 +140,10 @@ impl Envelope {
         // Every header is checked like the text; errors never repeat what was refused.
         let headers = [Some(&self.id), Some(&self.from.person), self.from.session.as_ref(), Some(&self.to.person)]
             .into_iter()
-            .chain([self.to.session.as_ref(), self.work.as_ref(), self.covered_by.as_ref(), self.reply_to.as_ref()])
-            .flatten();
+            .chain([self.to.session.as_ref(), self.work.as_ref(), self.work_label.as_ref()])
+            .chain([self.covered_by.as_ref(), self.reply_to.as_ref()])
+            .flatten()
+            .chain(&self.accepts);
         for h in headers {
             if let Some(what) = crate::domain::mask::credential_in(h) {
                 return Err(Error::refused(format!(
@@ -160,8 +173,19 @@ impl Envelope {
                 })
             })
         };
-        if !shaped(&self.work, "") || !shaped(&self.covered_by, "D") {
-            return Err(Error::usage("an envelope's work is an item id (ITEM-n) and covered_by a decision id (D-n)"));
+        if !shaped(&self.work, "") || !shaped(&self.work_label, "") || !shaped(&self.covered_by, "D") {
+            return Err(Error::usage(
+                "an envelope's work and work_label are item ids (ITEM-n) and covered_by a decision id (D-n)",
+            ));
+        }
+        if self.work_label.is_some() && self.work.is_none() {
+            return Err(Error::usage("an envelope's work_label is the label of its work"));
+        }
+        let word = |a: &String| {
+            !a.is_empty() && a.len() <= 32 && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        };
+        if self.accepts.len() > 8 || !self.accepts.iter().all(word) {
+            return Err(Error::usage("an envelope's accepts names at most 8 capabilities (snake_case words)"));
         }
         if self.reply_to.as_deref().is_some_and(|r| r.trim().is_empty() || r.len() > 64) {
             return Err(Error::usage("an envelope's reply_to is another envelope's id"));
@@ -267,6 +291,8 @@ mod tests {
             kind: TeamKind::Fyi,
             text: "heads-up: the qa lock is mine until noon".into(),
             work: Some("ENG-12".into()),
+            work_label: None,
+            accepts: vec![],
             covered_by: Some("D-4".into()),
             reply_to: None,
             detail: None,
@@ -303,5 +329,14 @@ mod tests {
         let mut e = env();
         e.work = Some("ENG-12 and more".into());
         assert!(e.check().is_err());
+        let mut e = env();
+        e.work_label = Some("OPS-12 ghp_abcdefghijklmnopqrstuvwxyz012345".into());
+        assert!(e.check().is_err());
+        let mut e = env();
+        e.accepts = vec!["Item Labels".into()];
+        assert!(e.check().is_err());
+        let mut e = env();
+        (e.work_label, e.accepts) = (Some("OPS-12".into()), vec![ACCEPTS_ITEM_LABELS.into()]);
+        e.check().unwrap();
     }
 }

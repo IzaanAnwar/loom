@@ -201,6 +201,8 @@ pub trait Reader {
     fn item_keys(&self) -> Result<Vec<String>>;
     /// The highest number under `key` that an item or an alias holds, 0 with none.
     fn max_item_number(&self, key: &str) -> Result<u64>;
+    /// The item whose id or label holds number `n` under `key`, however the number is spelled (`OPS-01` holds 1).
+    fn number_holder(&self, key: &str, n: i64) -> Result<Option<String>>;
     fn deps(&self, work_id: &str) -> Result<Vec<String>>;
     fn dependents(&self, work_id: &str) -> Result<Vec<String>>;
     fn work_domains(&self, work_id: &str) -> Result<Vec<String>>;

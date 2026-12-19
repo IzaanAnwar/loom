@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use crate::error::Result;
 
 /// The ids `items` get under `key`, in their order. Each keeps its number while that id is free: no other item
-/// holds it as its id or an alias (`holder` names who does) and no other item here keeps it. The rest take the next
+/// holds the number under the key, as an id or a label in any spelling (`holder` names who does), and no other item
+/// here keeps it. The rest take the next
 /// free numbers from `next`, in order, once every kept number is known. An item already under `key`, or named
 /// twice, moves once or not at all. Ids keep their number so whoever knew `OLD-850` finds `NEW-850`.
 pub fn plan_ids(

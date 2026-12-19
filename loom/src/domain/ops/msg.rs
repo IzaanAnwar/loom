@@ -414,6 +414,9 @@ pub struct HandoffDetail {
     /// On a teammate's hand-over of an item this board doesn't have, their id for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_work: Option<String>,
+    /// And the label they show it with, when `loom work rekey` moved it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_work_label: Option<String>,
 }
 
 /// One message to post.
