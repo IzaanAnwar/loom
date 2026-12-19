@@ -15,6 +15,22 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::store::Reader;
 
+/// The longest item id loom takes from another laptop or the hub (an envelope's `work`, a label a snapshot or a
+/// shared board part carries).
+pub const ID_MAX: usize = 64;
+
+/// `s` has an item id's shape as it travels between laptops: a key of ASCII letters or digits, `-`, then digits, at
+/// most `ID_MAX` in all. The one check for an id that arrives from elsewhere, before anything shows or keeps it.
+pub fn id_shaped(s: &str) -> bool {
+    s.len() <= ID_MAX
+        && s.split_once('-').is_some_and(|(key, n)| {
+            !key.is_empty()
+                && key.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
 /// The keys ids are read with, upper case, longest first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ItemKeys {

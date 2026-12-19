@@ -314,9 +314,10 @@ CREATE TABLE IF NOT EXISTS desktop_item (
 
 CREATE TABLE IF NOT EXISTS desktop_part (
   token_id    TEXT NOT NULL REFERENCES laptop_token (id),
-  local_id    TEXT NOT NULL,
+  local_id    TEXT NOT NULL,              -- the item's first id on its laptop
   item_id     TEXT NOT NULL REFERENCES desktop_item (id),
   stage       TEXT NOT NULL,
+  label       TEXT,                       -- what its laptop shows it as after `loom work rekey`; added to older hubs
   PRIMARY KEY (token_id, local_id)
 );
 CREATE INDEX IF NOT EXISTS desktop_part_item ON desktop_part (item_id);

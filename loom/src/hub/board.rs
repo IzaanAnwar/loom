@@ -150,7 +150,7 @@ pub fn board(db: &dyn HubStore, now: Ts) -> Result<TeamBoard> {
     let mut views = Vec::new();
     let mut lanes: BTreeMap<String, Lane> = BTreeMap::new();
     let mut qa = Vec::new();
-    let labels = super::cards::ItemLabels::read(db)?;
+    let labels = super::cards::ItemLabels::read(db, now)?;
     for o in outcomes {
         let mut kids = children(db, &o.id)?;
         for c in &mut kids {

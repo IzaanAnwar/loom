@@ -100,7 +100,9 @@ pub struct Envelope {
     pub work_label: Option<String>,
     /// What the sender reads in an answer beyond the first shape (`ACCEPTS_ITEM_LABELS`): a status answer carries
     /// item labels only to a laptop that asked with it, so one that predates them is never sent a field it refuses.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Read, it keeps only the capabilities this binary reads (`CAPABILITIES`): the hub passes on a question with
+    /// what it can check in the answer, so a capability newer than the hub never brings back a field it refuses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "known_capabilities")]
     pub accepts: Vec<String>,
     /// The sender's decision that covers it (`D-n`, its id only): "the owner approved this" as a checkable reference
     /// on the sender's board, never the decision's words.
@@ -121,6 +123,14 @@ pub struct Envelope {
 
 /// The capability a status question carries when its laptop reads item labels in the answer's rows.
 pub const ACCEPTS_ITEM_LABELS: &str = "item_labels";
+
+/// Every capability this binary reads in an answer.
+pub const CAPABILITIES: &[&str] = &[ACCEPTS_ITEM_LABELS];
+
+fn known_capabilities<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    let named = Vec::<String>::deserialize(d)?;
+    Ok(named.into_iter().filter(|c| CAPABILITIES.contains(&c.as_str())).collect())
+}
 
 /// A team message's text is at most this long, as a room message is.
 pub const MAX_TEXT: usize = crate::domain::ops::msg::MAX_CHARS;
@@ -164,18 +174,14 @@ impl Envelope {
         }
         let shaped = |v: &Option<String>, prefix: &str| {
             v.as_deref().is_none_or(|x| {
-                x.split_once('-').is_some_and(|(p, n)| {
-                    !p.is_empty()
-                        && (prefix.is_empty() || p == prefix)
-                        && p.chars().all(|c| c.is_ascii_alphanumeric())
-                        && !n.is_empty()
-                        && n.chars().all(|c| c.is_ascii_digit())
-                })
+                crate::domain::item_key::id_shaped(x)
+                    && (prefix.is_empty() || x.split_once('-').is_some_and(|(p, _)| p == prefix))
             })
         };
         if !shaped(&self.work, "") || !shaped(&self.work_label, "") || !shaped(&self.covered_by, "D") {
             return Err(Error::usage(
-                "an envelope's work and work_label are item ids (ITEM-n) and covered_by a decision id (D-n)",
+                "an envelope's work and work_label are item ids (ITEM-n) and covered_by a decision id (D-n), each at \
+                 most 64 characters",
             ));
         }
         if self.work_label.is_some() && self.work.is_none() {
@@ -338,5 +344,39 @@ mod tests {
         let mut e = env();
         (e.work_label, e.accepts) = (Some("OPS-12".into()), vec![ACCEPTS_ITEM_LABELS.into()]);
         e.check().unwrap();
+    }
+
+    /// S27: `accepts` is the one way an answer grows past its first shape, so every reader (a laptop, and the hub
+    /// that checks the answer on its way back) keeps only the capabilities it reads. A capability newer than the hub
+    /// is dropped from the question there, so no answer ever carries a field the hub would refuse.
+    #[test]
+    fn a_reader_keeps_only_the_capabilities_it_reads() {
+        let mut q = serde_json::to_value(Envelope { kind: TeamKind::Status, ..env() }).unwrap();
+        q["accepts"] = serde_json::json!(["later_thing", ACCEPTS_ITEM_LABELS, "Not A Word"]);
+        let read: Envelope = serde_json::from_value(q).unwrap();
+        assert_eq!(read.accepts, vec![ACCEPTS_ITEM_LABELS.to_string()]);
+        read.check().unwrap();
+    }
+
+    /// S27: a status answer has one fixed shape: a field the asker never accepted is refused, never read past.
+    #[test]
+    fn a_status_answer_with_a_field_nobody_asked_for_is_refused() {
+        let answer = |detail: Value| Envelope {
+            kind: TeamKind::Status,
+            reply_to: Some("q".into()),
+            detail: Some(detail),
+            ..env()
+        };
+        answer(serde_json::json!({"items": [{"id": "ITEM-1", "label": "OPS-1", "title": "t", "stage": "building"}]}))
+            .check()
+            .unwrap();
+        for extra in [
+            serde_json::json!({"items": [], "later": true}),
+            serde_json::json!({"items": [{"id": "ITEM-1", "title": "t", "stage": "building", "later": 1}]}),
+            serde_json::json!({"presence": [{"session": "Kaze", "status": "busy", "mood": "fine"}]}),
+            serde_json::json!({"usage": [{"window": "5h", "pct": 1.0, "reset": "soon"}]}),
+        ] {
+            assert!(answer(extra.clone()).check().is_err(), "{extra}");
+        }
     }
 }

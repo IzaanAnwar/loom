@@ -33,6 +33,7 @@
       "link": {
         "laptop": "example-laptop",
         "local_id": "ENG-42",
+        "label": "OPS-7",
         "shared_id": "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV"
       },
       "stage": "in_pr"

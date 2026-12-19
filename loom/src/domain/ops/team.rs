@@ -557,11 +557,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
     {
         work = Some(w.clone());
     }
-    let status = (env.kind == TeamKind::Status)
-        .then(|| env.detail.clone().and_then(|d| serde_json::from_value::<StatusAnswer>(d).ok()))
-        .flatten();
-    // A hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here. A status
-    // answer keeps only the shape this laptop reads, whatever a later one added.
+    // A hand-over of an item this board doesn't have stays a hand-over; accepting it makes the item here.
     let detail = match (&kind, &work, &env.detail) {
         (Kind::Handoff, None, d) => {
             let mut d = d.clone().unwrap_or_else(|| json!({}));
@@ -571,13 +567,15 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
             }
             Some(d)
         }
-        _ if env.kind == TeamKind::Status => status.as_ref().map(serde_json::to_value).transpose()?,
         (_, _, d) => d.clone(),
     };
     let text = match &env.covered_by {
         Some(d) => format!("{} (covered by {d} on {}'s board)", env.text, env.from.person),
         None => env.text.clone(),
     };
+    let status = (env.kind == TeamKind::Status)
+        .then(|| env.detail.clone().and_then(|d| serde_json::from_value::<StatusAnswer>(d).ok()))
+        .flatten();
     let text = match status {
         Some(a) if text.trim().is_empty() => a.text(&env.from.label()),
         _ if text.trim().is_empty() => format!("{} from {}", env.kind.as_str(), env.from.label()),

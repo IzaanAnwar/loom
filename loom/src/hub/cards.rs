@@ -408,9 +408,14 @@ pub struct ItemLabels {
 }
 
 impl ItemLabels {
-    pub fn read(db: &dyn HubStore) -> Result<ItemLabels> {
+    /// The labels at `now`: a card snapshot older than two weeks is set aside, as the board sets it aside (a laptop
+    /// unlinked since names nothing), and each kind is read oldest first, so the newest snapshot's label stands.
+    pub fn read(db: &dyn HubStore, now: Ts) -> Result<ItemLabels> {
         let mut out = ItemLabels::default();
-        for sn in db.snapshots(SNAP_CARD)? {
+        let fresh = now.minus(std::time::Duration::from_secs(SNAP_FRESH_DAYS * 86_400));
+        let mut cards: Vec<Snapshot> = db.snapshots(SNAP_CARD)?.into_iter().filter(|x| x.at >= fresh).collect();
+        cards.sort_by_key(|x| x.at);
+        for sn in cards {
             for (work, label) in labels_in(&sn.data) {
                 out.under.insert((sn.person_id.clone(), sn.key.clone(), work), label);
             }
@@ -437,16 +442,16 @@ impl ItemLabels {
     }
 }
 
-/// A snapshot's `labels` ({work id: label}), each a well-formed item id.
+/// A snapshot's `labels` ({work id: label}) whose id and label both have an item id's shape (`item_key::id_shaped`,
+/// as an envelope's `work` must): anything else never reaches a page or the daily report.
 fn labels_in(data: &Value) -> impl Iterator<Item = (String, String)> + '_ {
-    let id = |s: &str| {
-        s.split_once('-').is_some_and(|(k, n)| !k.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    };
+    use crate::domain::item_key::id_shaped;
     data.get("labels")
         .and_then(Value::as_object)
         .into_iter()
         .flatten()
-        .filter_map(move |(work, label)| Some((work.clone(), label.as_str().filter(|l| id(l))?.to_string())))
+        .filter(|(work, _)| id_shaped(work))
+        .filter_map(|(work, label)| Some((work.clone(), label.as_str().filter(|l| id_shaped(l))?.to_string())))
 }
 
 /// Everything the board reads, once per request.
@@ -495,7 +500,7 @@ impl World {
         Ok(World {
             story,
             now,
-            labels: ItemLabels::read(db)?,
+            labels: ItemLabels::read(db, now)?,
             decisions: db.person_decisions(since)?,
             snaps,
             releases,
@@ -1073,7 +1078,7 @@ pub fn people(db: &dyn HubStore, now: Ts) -> Result<Vec<PersonView>> {
     let seen = db.last_seen()?;
     let sessions = db.snapshots(SNAP_PERSON)?;
     let items = db.person_items()?;
-    let labels = ItemLabels::read(db)?;
+    let labels = ItemLabels::read(db, now)?;
     let fresh = now.minus(SESSIONS_FRESH);
     let shipped_since = now.minus(std::time::Duration::from_secs(SHIPPED_DAYS * 86_400));
     let mut out = Vec::new();
@@ -1764,6 +1769,23 @@ mod tests {
         assert_eq!(column(&[(InProd, false), (InProd, true)], false), Column::Verified, "prod checks not passing");
         assert_eq!(column(&[(InProd, true), (InProd, true)], true), Column::Shipped);
         assert_eq!(column(&[(InProd, true), (Building, true)], false), Column::Building);
+    }
+
+    /// S28: a snapshot's label is an item id of the envelope's shape (an ASCII letter-or-digit key, `-`, digits) and
+    /// at most 64 characters; anything else is left out, so it never reaches a page or the daily report.
+    #[test]
+    fn only_a_label_of_an_item_ids_shape_is_read() {
+        let long = format!("{}-1", "K".repeat(63));
+        let data = serde_json::json!({"labels": {
+            "ITEM-1": "OPS-1",
+            "ITEM-2": "<img src=x>-2",
+            "ITEM-3": "ÖPS-3",
+            "ITEM-4": long,
+            "ITEM-5": "OPS-5x",
+            "<b>-6": "OPS-6",
+        }});
+        let read: Vec<(String, String)> = labels_in(&data).collect();
+        assert_eq!(read, vec![("ITEM-1".to_string(), "OPS-1".to_string())]);
     }
 
     #[test]

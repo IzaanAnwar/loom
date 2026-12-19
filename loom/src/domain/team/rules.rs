@@ -152,6 +152,7 @@ impl Share {
 
 /// A session as a status answer shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PresenceRow {
     pub session: String,
     pub status: String,
@@ -160,6 +161,7 @@ pub struct PresenceRow {
 /// An item as a status answer shows it: `id` is its first id, for matching; `label` what its owner sees after
 /// `loom work rekey`, sent only to a laptop that reads it (`ACCEPTS_ITEM_LABELS`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ItemRow {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,14 +172,17 @@ pub struct ItemRow {
 
 /// A usage window as a status answer shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageRow {
     pub window: String,
     pub pct: f64,
 }
 
 /// The answer to a status question: only the fields the outbound rules allow, each from a fixed shape, so nothing
-/// else can ride along. A field a later laptop adds is read past, never kept: the receiver keeps this shape alone.
+/// else can ride along. A field added later travels only to a laptop whose question `accepts` it (as `label` does),
+/// so every reader keeps this shape strict and refuses anything else.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StatusAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<Vec<PresenceRow>>,

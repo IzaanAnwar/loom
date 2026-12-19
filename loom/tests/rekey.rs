@@ -626,3 +626,23 @@ fn a_move_back_home_returns_to_the_first_id() {
     assert_eq!(labels, ["OPS-2", "OPS-3"], "no ITEM label was made");
     assert_eq!(env.as_(&human(), ops::rebuild::rebuild).changed, 0);
 }
+
+/// S26: a part this laptop sends the shared board carries the label it shows the item with, beside the first id the
+/// hub matches it by, so another laptop's desktop board names it as this one does. An item never moved has none.
+#[test]
+fn a_shared_boards_part_carries_its_label() {
+    let mut env = Env::new("rekey-shared-part");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    env.link_hub("https://hub.example");
+    let moved = item(&mut env, "App", "acme-app");
+    let stays = item(&mut env, "Docs", "acme-app");
+    let shared: loom::contract::SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    for id in [&moved, &stays] {
+        env.as_(&human(), |tx, ctx| ops::today_board::link(tx, ctx, id, shared));
+    }
+    assert_eq!(moves(&rekey(&mut env, &[&moved], "OPS")), [("ITEM-1", "OPS-1")]);
+    let parts = env.as_(&human(), |tx, ctx| loom::link::desktop::outgoing_parts(&*tx, ctx));
+    let links: Vec<serde_json::Value> =
+        parts.iter().map(|p| serde_json::to_value(&p.link).unwrap()).map(|l| json!([l["local_id"], l["label"]])).collect();
+    assert_eq!(links, [json!([moved, "OPS-1"]), json!([stays, null])]);
+}

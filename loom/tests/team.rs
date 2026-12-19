@@ -1276,8 +1276,8 @@ fn a_teammate_reads_a_moved_item_by_its_label() {
 }
 
 /// S22 never breaks an older teammate. A status question from a laptop that predates labels (no `accepts`) gets rows
-/// of the old shape, which that laptop's fixed-shape reader takes; and this laptop reads an answer carrying fields it
-/// doesn't know, keeping only the shape it knows.
+/// of the old shape, which that laptop's fixed-shape reader takes. S27: `accepts` is the one way an answer grows, so
+/// every reader keeps its fixed shape: an answer with a field nobody asked for is refused, never read past.
 #[test]
 fn an_older_teammate_still_reads_a_status_answer_about_a_moved_item() {
     #[derive(serde::Deserialize)]
@@ -1306,17 +1306,22 @@ fn an_older_teammate_still_reads_a_status_answer_about_a_moved_item() {
     assert_eq!(old.items.expect("items")[0].id, first, "rows of the old shape, by the first id");
 
     let mut b_asks = ask_status_from_bo(&mut b);
-    b_asks.detail = Some(serde_json::json!({
-        "items": [{"id": "ITEM-9", "title": "Exports", "stage": "building", "label": "WEB-9", "later": "a field"}],
-        "presence": [{"session": "Kaze", "status": "busy", "mood": "fine"}],
-        "later": true,
-    }));
+    for extra in [
+        serde_json::json!({"items": [{"id": "ITEM-9", "title": "Exports", "stage": "building", "later": "a field"}]}),
+        serde_json::json!({"presence": [{"session": "Kaze", "status": "busy", "mood": "fine"}]}),
+        serde_json::json!({"usage": [{"window": "5h", "pct": 12.0, "reset": "soon"}]}),
+        serde_json::json!({"items": [], "later": true}),
+    ] {
+        b_asks.detail = Some(extra.clone());
+        let refused = loom::domain::team::TeamTransport::send(&mut link, std::slice::from_ref(&b_asks));
+        assert!(refused.is_err(), "a field nobody asked for is refused: {extra}");
+    }
+    b_asks.detail =
+        Some(serde_json::json!({"items": [{"id": "ITEM-9", "title": "Exports", "stage": "building", "label": "WEB-9"}]}));
     loom::domain::team::TeamTransport::send(&mut link, &[b_asks]).unwrap();
     sync(&mut b, &hub);
     let got = inbox(&mut b, "b1").into_iter().find(|m| m.text.starts_with("ana's laptop:")).expect("bo reads it");
     assert!(got.text.contains("WEB-9 Exports [building]"), "{}", got.text);
-    let kept = serde_json::to_string(&got.detail).unwrap();
-    assert!(!kept.contains("later") && !kept.contains("mood"), "only the known shape is kept: {kept}");
 }
 
 /// Ana's answer to a status question Bo's laptop sent: its envelope with no rows yet.

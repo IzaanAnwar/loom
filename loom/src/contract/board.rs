@@ -104,7 +104,12 @@ pub struct HistoryEntry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentItemLink {
     pub laptop: String,
+    /// The item's first id on its laptop, which the link matches by.
     pub local_id: String,
+    /// What its laptop shows it as after `loom work rekey`, for people to read; left out when it never moved (an
+    /// older laptop or hub sends or keeps none, and the item shows its id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub shared_id: SharedId,
 }
 

@@ -202,10 +202,11 @@ fn cards(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private, labels: &L
     Ok(out)
 }
 
-/// A snapshot cut to what the hub takes (`FACT_DATA_MAX`): a card's PRs go first, then its waits, then the parts not
-/// yet through their prod checks, then the labels of moved items, each from the end, so it is never set aside whole.
+/// A snapshot cut to what the hub takes (`FACT_DATA_MAX`): the labels of moved items go first (without one the hub
+/// shows the part's first id), then a card's PRs, then its waits, then the parts not yet through their prod checks,
+/// each from the end, so it is never set aside whole.
 fn fit(mut data: Value) -> Value {
-    for list in ["prs", "waits", "unchecked", "labels"] {
+    for list in ["labels", "prs", "waits", "unchecked"] {
         while data.to_string().len() > crate::hub::api::FACT_DATA_MAX {
             let cut = match data.get_mut(list) {
                 Some(Value::Array(items)) => items.pop().is_some(),
@@ -472,6 +473,29 @@ mod tests {
         assert_eq!(data["unchecked"], json!(["ENG-1"]), "the prod-check list goes last");
         assert!(data["prs"].as_array().unwrap().len() < 60, "PRs are cut first");
         assert_eq!(data["waits"].as_array().unwrap().len(), 20, "waits stay while cutting PRs is enough");
+    }
+
+    /// S25: a label is what the hub can best do without (the part shows its first id), so a card with many moved
+    /// parts loses labels before any PR or wait.
+    #[test]
+    fn a_card_snapshot_cuts_its_labels_before_its_prs_and_waits() {
+        let prs: Vec<_> = (0..10)
+            .map(|n| json!({"url": format!("https://github.com/acme/acme-app/pull/{n}"), "repo": "acme-app",
+                "number": n, "state": "open", "ci": "passing"}))
+            .collect();
+        let waits: Vec<_> = (0..5)
+            .map(|n| json!({"kind": "external", "who": "outside", "what": "w".repeat(120), "since": format!("{n}")}))
+            .collect();
+        let labels: serde_json::Map<String, serde_json::Value> =
+            (1..=200).map(|n| (format!("ITEM-{n}"), json!(format!("OPS-{n}")))).collect();
+        let data = fit(json!({"key": "TEAM-1", "forecast": null, "waits": waits, "prs": prs, "unchecked": ["ENG-1"],
+            "labels": labels}));
+        assert!(data.to_string().len() <= crate::hub::api::FACT_DATA_MAX);
+        assert_eq!(data["prs"].as_array().unwrap().len(), 10, "every PR stays");
+        assert_eq!(data["waits"].as_array().unwrap().len(), 5, "every wait stays");
+        assert_eq!(data["unchecked"], json!(["ENG-1"]));
+        let kept = data["labels"].as_object().unwrap().len();
+        assert!(kept > 0 && kept < 200, "only labels are cut, and only as many as needed: {kept}");
     }
 
     #[test]

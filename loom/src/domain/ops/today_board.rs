@@ -288,6 +288,7 @@ pub fn linked_id(r: &dyn Reader, id: &str) -> Result<Option<SharedId>> {
 
 /// The local items linked to shared items on the hub this laptop is linked to now.
 pub fn linked_parts(r: &dyn Reader, ctx: &Ctx, laptop: &str) -> Result<Vec<AgentPart>> {
+    let labels = crate::domain::item_key::Labels::load(r)?;
     let mut parts = Vec::new();
     for (key, shared) in r.meta_prefix(SHARED)? {
         let local_id = key[SHARED.len()..].to_owned();
@@ -296,7 +297,12 @@ pub fn linked_parts(r: &dyn Reader, ctx: &Ctx, laptop: &str) -> Result<Vec<Agent
         }
         let stage = project::own_stage(r, ctx.cfg, &local_id, ctx.now)?;
         parts.push(AgentPart {
-            link: AgentItemLink { laptop: laptop.to_owned(), local_id, shared_id: shared.parse()? },
+            link: AgentItemLink {
+                laptop: laptop.to_owned(),
+                label: Some(labels.show(&local_id).to_owned()).filter(|l| *l != local_id),
+                local_id,
+                shared_id: shared.parse()?,
+            },
             stage,
         });
     }

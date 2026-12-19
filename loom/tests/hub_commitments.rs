@@ -1848,3 +1848,34 @@ fn the_hub_names_a_moved_item_by_its_label() {
     let other = ana_view["other_work"].as_array().unwrap().iter().find(|w| w["work_id"] == loose.as_str()).unwrap();
     assert_eq!(other["label"], labels[1], "{ana_view}");
 }
+
+/// S29: a card snapshot the hub sets aside as stale (a laptop unlinked for two weeks) names no part by its label,
+/// on the card or on the team board, as it no longer holds the card in Waiting.
+#[test]
+fn a_stale_card_snapshot_gives_no_label() {
+    let h = start_hub("cmt-stale-labels");
+    let ana = person(&h, "ana");
+    cards::create(&*h.db, "TEAM", "lead", CardInput { assignee: Some("ana".into()), ..input("Exports") }, now())
+        .unwrap();
+    let mut a = laptop(&h, "a", "ana", (&[], &[]));
+    sync(&mut a, &ana, &h);
+    let part = work(&mut a, "Export the invoices", Some("TEAM-1"), "acme-app", &[]);
+    let app = loom::config::ProjectConfig { key: "OPS".into(), repos: vec!["acme-app".into()] };
+    a.cfg.work.projects.insert("app".into(), app);
+    let ids = [part.clone()];
+    let moved =
+        a.write(Source::Cli, |tx, ctx| ops::rekey::rekey(tx, ctx, ops::rekey::Rekey::Items(&ids), "OPS", false)).unwrap();
+    let label = moved.moves[0].to.clone();
+    sync(&mut a, &ana, &h);
+
+    let shown = |t: Ts| {
+        let c = serde_json::to_value(cards::card(&*h.db, "TEAM-1", t).unwrap()).unwrap();
+        let on_card = c["parts"].as_array().unwrap().iter().find(|p| p["work_id"] == part.as_str()).unwrap()["label"].clone();
+        let board = hub::board::board(&*h.db, t).unwrap();
+        let child = board.outcomes.iter().flat_map(|o| &o.children).find(|c| c.work_id == part).cloned().unwrap();
+        (on_card, child.label)
+    };
+    assert_eq!(shown(at(600)), (json!(label), Some(label.clone())), "a fresh snapshot names the part");
+    let stale = at(15 * 24 * 60);
+    assert_eq!(shown(stale), (Value::Null, None), "a snapshot older than two weeks names nothing");
+}
