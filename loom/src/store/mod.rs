@@ -139,6 +139,8 @@ pub struct EventQuery {
     pub reply_to: Vec<String>,
     /// Only room messages that open a thread (a request or a hand-over) or reply to one.
     pub threaded: bool,
+    /// `data.on` is one of these: the ends of waits on these kinds of trigger (an empty list doesn't filter).
+    pub on: Vec<String>,
     /// Newest first, then `limit` (a tail); otherwise oldest first.
     pub newest_first: bool,
     pub limit: Option<usize>,

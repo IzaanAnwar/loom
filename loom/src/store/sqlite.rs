@@ -891,8 +891,10 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
     let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
     // With a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
     // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
-    // A session's events of some kinds use the (session, type, seq) index, so the type stays on it.
-    let narrow = q.run_id.is_some()
+    // A session's events of some kinds use the (session, type, seq) index, so the type stays on it, a run named
+    // too: walking the run's index would pass every other event of the run.
+    let by_session_type = q.session_id.is_some() && !kinds.is_empty();
+    let narrow = (q.run_id.is_some() && !by_session_type)
         || (q.session_id.is_some() && kinds.is_empty())
         || q.decision_id.is_some()
         || q.inbox_for.is_some()
@@ -951,6 +953,8 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
     }
     let replies: Vec<&str> = q.reply_to.iter().map(String::as_str).collect();
     f.any_of("json_extract(data, '$.reply_to')", &replies);
+    let on: Vec<&str> = q.on.iter().map(String::as_str).collect();
+    f.any_of("json_extract(data, '$.on')", &on);
     if q.threaded {
         f.raw(
             "(json_extract(data, '$.kind') IN ('request', 'handoff') OR json_extract(data, '$.reply_to') IS NOT NULL)",
@@ -1010,6 +1014,7 @@ fn only_work_and_kinds(q: &EventQuery) -> bool {
         && q.text.is_none()
         && q.reply_to.is_empty()
         && !q.threaded
+        && q.on.is_empty()
 }
 
 fn limit(n: Option<usize>) -> String {
@@ -3515,20 +3520,12 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 mod tests {
     use super::*;
 
-    /// Replies to one message are found by their target (`event_reply_to`), not by walking every message since it:
-    /// the read `room wait` and `loom wait reply` repeat for as long as they wait.
-    #[test]
-    fn replies_to_a_message_are_read_by_their_target() {
-        let dir = std::env::temp_dir().join(format!("loom-reply-plan-{}", std::process::id()));
+    /// How SQLite reads `q`'s events, step by step, on a fresh schema.
+    fn plan_of(name: &str, q: &EventQuery) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("loom-{name}-plan-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = SqliteStore::open(&dir.join("plan.db")).unwrap();
-        let q = EventQuery {
-            kinds: vec!["msg.sent".into()],
-            after_seq: Some(1),
-            reply_to: vec!["M-1".into()],
-            ..Default::default()
-        };
-        let (sql, args) = event_sql(&q);
+        let (sql, args) = event_sql(q);
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -3537,8 +3534,32 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert!(plan.iter().any(|p| p.contains("USING INDEX event_reply_to")), "{plan:?}");
         let _ = std::fs::remove_dir_all(dir);
+        plan
+    }
+
+    /// Replies to one message are found by their target (`event_reply_to`), not by walking every message since it:
+    /// the read `room wait` and `loom wait reply` repeat for as long as they wait.
+    #[test]
+    fn replies_to_a_message_are_read_by_their_target() {
+        let q = EventQuery {
+            kinds: vec!["msg.sent".into()],
+            after_seq: Some(1),
+            reply_to: vec!["M-1".into()],
+            ..Default::default()
+        };
+        let plan = plan_of("reply", &q);
+        assert!(plan.iter().any(|p| p.contains("USING INDEX event_reply_to")), "{plan:?}");
+    }
+
+    /// Review S68: the pre-bash guard's read of a run's last CI or head wait walks only its session's wait fires,
+    /// newest first (`event_session_type`), never the run's other events, on every Bash call.
+    #[test]
+    fn the_guards_last_state_wait_walks_the_sessions_wait_fires() {
+        let plan = plan_of("guard", &crate::cli::hook::poll::last_state_wait("s1", "r1"));
+        let read = plan.join(" | ");
+        assert!(read.contains("USING INDEX event_session_type (session_id=? AND type=?)"), "{read}");
+        assert!(!read.contains("TEMP B-TREE"), "newest first by the index, no sort: {read}");
     }
 
     /// A meta value reads on an older schema (one awaiting migration) without migrating

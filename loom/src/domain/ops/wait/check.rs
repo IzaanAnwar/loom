@@ -3,16 +3,16 @@
 
 use serde_json::Value;
 
-use super::own::{self, same};
 use super::settle::Probes;
-use super::{Found, Trigger, Wait, short};
+use super::{Found, HEAD_SETTLE, PinnedBy, Trigger, Wait, same, short};
 use crate::clock::Ts;
 use crate::config::Config;
+use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::domain::ops::{desk, msg, room};
 use crate::error::Result;
 use crate::gh::snapshot::stored_state;
-use crate::store::Reader;
+use crate::store::{EventQuery, Reader};
 
 /// A trigger that happened: what it found, and when.
 pub(super) struct Happened {
@@ -51,35 +51,52 @@ pub(super) fn happened(r: &dyn Reader, cfg: &Config, w: &Wait, probes: &Probes, 
 }
 
 /// The PR's row, when loom synced it at or after the wait's `fresh_from`.
-fn fresh_pr(r: &dyn Reader, w: &Wait, url: &str) -> Result<Option<Pr>> {
+pub(super) fn fresh_pr(r: &dyn Reader, w: &Wait, url: &str) -> Result<Option<Pr>> {
     Ok(r.pr(url)?.filter(|p| w.fresh_from.is_none_or(|from| p.synced_at >= from)))
 }
 
-/// What a CI or head wait's PR shows, seen at its sync. A merge, a close or someone else's move of the head ends
-/// it. The head it expects is the waiter's own newest push of the branch since it armed, else the one it pinned: the
-/// waiter's own push is never a move. A head the waiter itself pushed from or to (GitHub not yet showing its push) is
-/// no look at that head. On the expected head, a CI wait ends when CI does.
-fn on_pr(r: &dyn Reader, w: &Wait, url: &str, head: &str, ci: bool) -> Result<Option<Happened>> {
+/// What a CI or head wait's PR shows, seen at its sync. A merge or a close ends it. On the pinned commit a CI wait
+/// ends when that commit's CI does. Any other head is a move, whoever pushed it, once GitHub has shown the pin
+/// (`sighted`) or on a row synced `HEAD_SETTLE` after the arm; before that it may be GitHub not yet showing a push.
+fn on_pr(r: &dyn Reader, w: &Wait, url: &str, pin: &str, ci: bool) -> Result<Option<Happened>> {
     let Some(p) = fresh_pr(r, w, url)? else { return Ok(None) };
     match p.state {
         PrState::Merged => return Ok(Happened::new("merged", format!("{} merged", p.url), p.synced_at)),
         PrState::Closed => return Ok(Happened::new("closed", format!("{} closed", p.url), p.synced_at)),
         _ => {}
     }
-    let Some(now) = p.head_sha.as_deref() else { return Ok(None) };
-    let moves: Vec<own::Move> = own::moves(r, w.session.as_deref(), &p)?
-        .into_iter()
-        .filter(|m| m.at >= w.armed_at || same(&m.to, head))
-        .collect();
-    let expected = moves.iter().rev().find(|m| m.at >= w.armed_at).map_or(head, |m| m.to.as_str());
-    if same(now, expected) {
+    let Some(head) = p.head_sha.as_deref() else { return Ok(None) };
+    if same(head, pin) {
         return Ok(if ci { ci_finished(&p) } else { None });
     }
-    if moves.iter().any(|m| same(now, &m.from) || same(now, &m.to)) {
+    let settled = p.synced_at >= w.armed_at.plus(HEAD_SETTLE);
+    if !settled && !sighted(r, w, &p)? {
         return Ok(None);
     }
-    let detail = format!("{} moved from {} to {}", p.url, short(expected), short(now));
+    let detail = format!("{} moved from {} to {}", p.url, short(pin), short(head));
     Ok(Happened::new("moved", detail, p.synced_at))
+}
+
+/// Whether GitHub has shown `w`'s pinned commit since the wait was armed: the pin was GitHub's own read, a settle saw
+/// it as the head (`wait.seen`), or the sync recorded it among the PR's commits (`commit.seen`, whenever: a commit
+/// GitHub lists on the PR is one the branch has had; found by its full sha, so a short `--head` is sighted only as
+/// the head).
+fn sighted(r: &dyn Reader, w: &Wait, p: &Pr) -> Result<bool> {
+    let Some(pin) = w.trigger.head() else { return Ok(false) };
+    if w.pinned_by == Some(PinnedBy::Github) {
+        return Ok(true);
+    }
+    let seen = |kind: &str, subject: String| EventQuery {
+        kinds: vec![kind.to_string()],
+        subject: Some(subject),
+        limit: Some(1),
+        ..Default::default()
+    };
+    if !r.events(&seen(ty::WAIT_SEEN, w.id.clone()))?.is_empty() {
+        return Ok(true);
+    }
+    let listed = r.events(&seen(ty::COMMIT_SEEN, format!("{}@{pin}", p.repo)))?;
+    Ok(listed.iter().any(|e| e.data.get("pr").and_then(Value::as_str) == Some(p.url.as_str())))
 }
 
 /// CI on the PR's head, once every check on it has an outcome (`gh::snapshot::check_state`, as stored) and its

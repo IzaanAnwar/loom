@@ -126,16 +126,22 @@ and its fire or timeout is an inbox item that wakes the session. Processes and p
 wait fires only for a trigger that happened by its deadline: at loom's recorded time (an answer, a reply, a timer, the
 last check's completion) or, for what is only sampled (a process, a port, a PR's head), at the sample. A PR wait arms
 only on a fresh read from GitHub (else nothing is armed, exit 3) and is judged only on PR rows synced at or after it
-(`fresh_from`). Its head is `--head`, else GitHub's, or the caller's own newer push of the branch that GitHub does not
-show yet (`wait::pinned_head`, from the push's `moves`). CI finishes when every check on the head has an outcome and
-the rollup is not pending; a wait whose PR merged, closed or moved to a head the waiter's session did not push fires
-as that, and one its session pushed is the head it then waits on. A reply wait takes the reply `room wait` takes (`room::answer_in`: not the asker's, not only
+(`fresh_from`). It waits on one commit, pinned as it is armed (`wait::pin`, `pinned_by`): `--head`; else this clone's
+push of the PR's head branch, when GitHub's fresh read does not show it yet and it was made within 2 min before the
+arm (the remote-tracking ref of a remote naming the head repository, the fork for a fork's PR, whose newest reflog
+entry is `update by push`: from any worktree, a detached HEAD, a push without `-u` or a remote not named `origin`;
+`gh::pushed`); else GitHub's head. A CI wait judges only the pinned commit's checks: CI finishes when every check on
+it has an outcome and the rollup is not pending. A PR that merged or closed fires as that. Any other head is a move,
+whoever pushed it, once GitHub has shown the pin (the pin was GitHub's read, a settle saw it as the head and recorded
+`wait.seen`, or the sync recorded it among the PR's commits as `commit.seen`) or on a row synced 2 min
+(`HEAD_SETTLE`) after the arm, dated at that row's `synced_at`; so a wait with `--for` under 2 min and no sighting can
+only time out. A reply wait takes the reply `room wait` takes (`room::answer_in`: not the asker's, not only
 accepted or running) among those the waiter's session may read, and is refused on a message it may not read. A
 trigger that already happened fires as the wait is armed. `wait list|show|cancel` read and end them; a wait with no end
 stays listed and swept however old. The pre-bash guard refuses `sleep`, CI watches and a read of state the run read before, with
-nothing pushed, no `gh` write of its own and no CI or head wait of its ended since (`cli/hook/poll.rs`, from the
-run's Bash calls since its last such wait ended and everyone's pushes that moved a ref), names the wait instead, and
-records `poll.refused`.
+nothing pushed, no `gh` write of its own and no CI or head wait of its fired since (`cli/hook/poll.rs`, from the
+run's Bash calls since its last such fire, read on the session's wait fires alone, and everyone's pushes that moved a
+ref), names the wait instead, and records `poll.refused`.
 
 ## Files and ownership
 
@@ -579,7 +585,7 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `commit.seen` | work; subject `owner/name@sha`; `{repo, sha, branch, pr, number, message, login, name, person, at}` (v11); dedupe `commit.seen:<repo>:<sha>` | none: a commit GitHub has on a PR head (the last 10 of each PR whose head moved), or one pushed straight to a branch PRs merged into in the last 14 days (no associated PR, `pr` null; the lineage call's branch histories since the last sync), whoever pushed it; `person` is the configured person of its login |
 | `tool.bash` | run; subject command (masked); `{exit, dir?, cwd?, poll_guard?}` (`cwd` where the call started, which names the repository of a `gh` read without `-R`; `dir` where its `cd`s left it; `poll_guard` true when the pre-bash polling guard judged the call: a session's call with a run) | none (heartbeat only) |
 | `file.changed`, `test.ran` | run; subject path or command (masked) | none (heartbeat only) |
-| `git.commit`, `git.push`, `worktree.added` | run, work?; subject sha or branch; `{branch, message?, refs?, repo?}` (`repo` as `owner/name` from the directory the command ran in, v11; a push's `refs` only from git's own ref lines, and `changed` whether a ref moved: false for a dry run, a push whose every ref line is rejected or up to date, or "Everything up-to-date"; true for a push that printed no ref line, such as `--quiet`; records before `changed` count as moved; a push's `moves` [{branch, from, to}] the short shas of each fast-forward or forced ref line, none for a dry run, which a PR wait reads so the waiter's own push is not a move) | `emit` binds one with no item to the item its `cer-n-…` branch names, or (a commit) its subject line's leading or parenthesised list or `Work:` line (`ops::bind`), so session work counts; with an item: activity (planned → building) |
+| `git.commit`, `git.push`, `worktree.added` | run, work?; subject sha or branch; `{branch, message?, refs?, repo?}` (`repo` as `owner/name` from the directory the command ran in, v11; a push's `refs` only from git's own ref lines, and `changed` whether a ref moved: false for a dry run, a push whose every ref line is rejected or up to date, or "Everything up-to-date"; true for a push that printed no ref line, such as `--quiet`; records before `changed` count as moved) | `emit` binds one with no item to the item its `cer-n-…` branch names, or (a commit) its subject line's leading or parenthesised list or `Work:` line (`ops::bind`), so session work counts; with an item: activity (planned → building) |
 | `job.started` / `job.ended` | run; subject background task id; `{command}` / `{how}` | none (`Agent.jobs_open`: a quiet live run with open jobs or live subagents is waiting on them) |
 | `deploy.finished` | work?; subject run URL; outcome ok\|fail; `{repo, sha, workflow, branch, conclusion, pr}` | none |
 | `sync.failed` / `sync.recovered` | `{error}` | none (health is in `meta`) |
@@ -595,7 +601,8 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `doc.opened` | work?; subject the document's real path; `{kind}` (CER-351, `doc open`) | none (the board's Docs page lists them) |
 | `hold.set`, `hold.released` | session, work?; subject `H-n`; `{kind, repo, value, label, branch}` / `{kind, value, why, by}` | none (rows written by the op) |
 | `overlap.found` | actor `service:loom`; subject the repo; `{a, b: {branch, pr, work, session}, files}`, dedupe `overlap:<repo>:<branch>\|<branch>:<files hash>` | none; each session side gets a room message (`msg.sent`/`msg.received` from `service:loom`) |
-| `wait.arm` | session, run, work?; subject what it waits for; `{trigger: {on: ci\|head\|ask\|reply\|process\|port\|timer, ...}, deadline, fresh_from, detached, then}` | none; its id is `W-<seq>` |
+| `wait.arm` | session, run, work?; subject what it waits for; `{trigger: {on: ci\|head\|ask\|reply\|process\|port\|timer, ...}, deadline, fresh_from, pinned_by: flag\|push\|github (a PR wait's), detached, then}` | none; its id is `W-<seq>` |
+| `wait.seen` | the waiter's session and run; subject the W-n; `{head}` | none: a settle saw a PR wait's pinned commit as the PR's head, once per wait, so any other head after it is a move |
 | `wait.fire` / `wait.timeout` / `wait.cancel` | the waiter's session and run, whoever settled it; subject the W-n; `{wait, on}` (`on` the trigger's kind: a `ci` or `head` fire is what makes the run's next read of that state a first look), and a fire's `{outcome, detail, at}` (`at` when the trigger happened); dedupe `wait-end:<W-n>` | the wait ends; a detached wait's fire or timeout is an inbox item for its session, which wakes it |
 | `poll.refused` | session, run; subject the masked command; `{poll: sleep\|watch\|reread}` | none (counted in M1 by `loom replay measure`) |
 | `session.named`, `claim.set`, `claim.released` | session; subject name or target; `{kind, how}` / `{kind, by}` | none (rows written by the op) |

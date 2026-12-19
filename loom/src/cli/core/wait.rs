@@ -11,7 +11,7 @@ use super::run::Heartbeat;
 use crate::cli::app::{App, Out};
 use crate::clock::{Ts, parse_duration};
 use crate::domain::model::{RunKind, Source};
-use crate::domain::ops::wait::{self, Arm, Probes, ThisMachine, Trigger, Wait, WaitState};
+use crate::domain::ops::wait::{self, Arm, PinnedBy, Probes, ThisMachine, Trigger, Wait, WaitState};
 use crate::error::{Error, Result};
 use crate::gh;
 
@@ -25,16 +25,16 @@ pub enum WaitCmd {
     /// CI finishing on the PR's current head: `loom wait ci app#728`.
     Ci {
         pr: String,
-        /// The commit to wait on; else GitHub's head, or your own newer push of the branch.
+        /// The commit to wait on; else this clone's push GitHub does not show yet, else GitHub's head.
         #[arg(long)]
         head: Option<String>,
         #[command(flatten)]
         opts: ArmOpts,
     },
-    /// The PR's head changing, or the PR merging or closing; your own pushes are not a change.
+    /// The PR's head moving from one commit, whoever moves it, or the PR merging or closing.
     Head {
         pr: String,
-        /// The commit it moves from; else GitHub's head, or your own newer push of the branch.
+        /// The commit it moves from; else this clone's push GitHub does not show yet, else GitHub's head.
         #[arg(long)]
         head: Option<String>,
         #[command(flatten)]
@@ -94,8 +94,22 @@ pub struct ArmOpts {
     pub then: Option<String>,
 }
 
+/// A wait to arm, as the command gave it: a PR wait also with its fetch's time and where its commit came from.
+struct Armed {
+    trigger: Trigger,
+    fetched_at: Option<Ts>,
+    pinned_by: Option<PinnedBy>,
+    opts: ArmOpts,
+}
+
+impl Armed {
+    fn on(trigger: Trigger, opts: ArmOpts) -> Armed {
+        Armed { trigger, fetched_at: None, pinned_by: None, opts }
+    }
+}
+
 pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
-    let (trigger, fetched_at, opts) = match cmd {
+    let Armed { trigger, fetched_at, pinned_by, opts } = match cmd {
         WaitCmd::List => {
             let waits = app.read(|r, ctx| wait::unsettled(r, ctx.session_id.as_deref()))?;
             let lines: Vec<String> = waits.iter().map(line).collect();
@@ -111,18 +125,18 @@ pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
         }
         WaitCmd::Ci { pr, head, opts } => pr_trigger(app, &pr, true, head, opts)?,
         WaitCmd::Head { pr, head, opts } => pr_trigger(app, &pr, false, head, opts)?,
-        WaitCmd::Ask { decision, opts } => (Trigger::Ask { decision }, None, opts),
-        WaitCmd::Reply { message, opts } => (Trigger::Reply { message }, None, opts),
-        WaitCmd::Pid { pid, opts } => (Trigger::Process { pid }, None, opts),
-        WaitCmd::Port { port, opts } => (Trigger::Port { port }, None, opts),
+        WaitCmd::Ask { decision, opts } => Armed::on(Trigger::Ask { decision }, opts),
+        WaitCmd::Reply { message, opts } => Armed::on(Trigger::Reply { message }, opts),
+        WaitCmd::Pid { pid, opts } => Armed::on(Trigger::Process { pid }, opts),
+        WaitCmd::Port { port, opts } => Armed::on(Trigger::Port { port }, opts),
         WaitCmd::Timer { after, opts } => {
-            (Trigger::Timer { at: app.clock.now().plus(parse_duration(&after)?) }, None, opts)
+            Armed::on(Trigger::Timer { at: app.clock.now().plus(parse_duration(&after)?) }, opts)
         }
     };
     if opts.detach {
         refuse_detached_subagent(app)?;
     }
-    let a = Arm { trigger, deadline: opts.deadline.0, detached: opts.detach, then: opts.then, fetched_at };
+    let a = Arm { trigger, deadline: opts.deadline.0, detached: opts.detach, then: opts.then, fetched_at, pinned_by };
     let probes = Probes::take([&a.trigger], &ThisMachine, app.clock.now());
     let armed = app.write(Source::Cli, |tx, ctx| wait::arm(tx, ctx, a, &probes))?;
     let ended = match armed.detached {
@@ -132,38 +146,31 @@ pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
     Out::new(&ended, shown(&ended))
 }
 
-/// A CI or head trigger on the PR as GitHub has it now, and when it was fetched. It is never armed on loom's stored
-/// row, which may name a head the branch has left: when GitHub can't be read, nothing is armed. The head is `head`
-/// when given, else `wait::pinned_head` (GitHub's, or the caller's own push GitHub does not show yet).
-fn pr_trigger(
-    app: &mut App,
-    spec: &str,
-    ci: bool,
-    head: Option<String>,
-    opts: ArmOpts,
-) -> Result<(Trigger, Option<Ts>, ArmOpts)> {
+/// A CI or head trigger on the PR, pinned on one commit (`wait::pin`): `head` when given, else this clone's push GitHub
+/// does not show yet, else GitHub's head as fetched now. It is never armed on loom's stored row, which may name a head
+/// the branch has left: when GitHub can't be read, nothing is armed.
+fn pr_trigger(app: &mut App, spec: &str, ci: bool, head: Option<String>, opts: ArmOpts) -> Result<Armed> {
     let pr = app.cfg.gh.pr_url(spec)?;
     let is_sha = |h: &str| (7..=40).contains(&h.len()) && h.chars().all(|c| c.is_ascii_hexdigit());
     if let Some(h) = head.as_deref().filter(|h| !is_sha(h)) {
         return Err(Error::usage(format!("--head takes a commit sha (7 to 40 hex digits), not {h:?}")));
     }
-    let fetched_at = refresh(app, &pr, None).map_err(|e| {
+    let fetched = refresh(app, &pr, None).map_err(|e| {
         Error::refused(format!(
             "could not read {pr} from GitHub ({}), so nothing is armed: arm it again, or wait on something else",
             e.message
         ))
     })?;
-    let head = match head {
-        Some(h) => h,
-        None => app
-            .read(|r, ctx| match r.pr(&pr)? {
-                Some(p) => wait::pinned_head(r, ctx.session_id.as_deref(), &p),
-                None => Ok(None),
-            })?
-            .ok_or_else(|| Error::not_found("PR head", &pr))?,
+    let github = fetched.head().ok_or_else(|| Error::not_found("PR head", &pr))?;
+    let pushed = match head {
+        Some(_) => None,
+        None => {
+            std::env::current_dir().ok().and_then(|dir| gh::pushed::recent_push(&dir, &github.repo, &github.branch))
+        }
     };
+    let (head, pinned_by) = wait::pin(head.as_deref(), &github.sha, pushed.as_ref(), app.clock.now());
     let trigger = if ci { Trigger::Ci { pr, head } } else { Trigger::Head { pr, head } };
-    Ok((trigger, Some(fetched_at), opts))
+    Ok(Armed { trigger, fetched_at: Some(fetched.at()), pinned_by: Some(pinned_by), opts })
 }
 
 /// A wait's span as `--for` takes it ("90s", "15m", "24h", "7d"), shown in its largest whole unit.
@@ -189,13 +196,12 @@ impl std::fmt::Display for Span {
 
 /// Fetches the PR from GitHub, waiting no longer than `budget` (and the configured GitHub timeout), and writes it;
 /// the fetch's time is what a PR wait's freshness compares with.
-fn refresh(app: &mut App, pr: &str, budget: Option<Duration>) -> Result<Ts> {
+fn refresh(app: &mut App, pr: &str, budget: Option<Duration>) -> Result<gh::sync::PrFetch> {
     let timeout = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
     let timeout = budget.map_or(timeout, |b| b.min(timeout));
-    let at = app.clock.now();
-    let fetched = gh::sync::fetch_pr(&app.cfg, pr, timeout, at)?;
+    let fetched = gh::sync::fetch_pr(&app.cfg, pr, timeout, app.clock.now())?;
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))?;
-    Ok(at)
+    Ok(fetched)
 }
 
 /// A subagent's turn cannot be resumed once it ends, so its waits block (in the background).

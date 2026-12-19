@@ -14,6 +14,7 @@ pub mod mirror;
 pub mod node;
 pub mod pipeline;
 pub mod prod_tag;
+pub mod pushed;
 pub mod release;
 pub mod renames;
 pub mod snapshot;

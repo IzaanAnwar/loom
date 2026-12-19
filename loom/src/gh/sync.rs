@@ -59,6 +59,31 @@ pub struct PrFetch {
     at: Ts,
 }
 
+/// A PR's head as one fetch read it: the repository and branch it lives on, and its commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchedHead {
+    /// `owner/name`: the fork, for a fork's PR.
+    pub repo: String,
+    pub branch: String,
+    pub sha: String,
+}
+
+impl PrFetch {
+    /// When it was fetched: its row's `synced_at`.
+    pub fn at(&self) -> Ts {
+        self.at
+    }
+
+    /// The fetched PR's head; `None` when GitHub named no head commit. A head repository GitHub no longer has is
+    /// taken as the PR's own.
+    pub fn head(&self) -> Option<FetchedHead> {
+        let r0 = self.resp.data.as_ref()?.r0.as_ref()?;
+        let pr = r0.pull_request.as_ref()?;
+        let repo = pr.head_repository.as_ref().map_or(&r0.name_with_owner, |h| &h.name_with_owner);
+        Some(FetchedHead { repo: repo.clone(), branch: pr.head_ref_name.clone(), sha: pr.head_ref_oid.clone()? })
+    }
+}
+
 /// Fetches the one PR at `url` (a full PR URL), waiting at most `timeout` for GitHub.
 pub fn fetch_pr(cfg: &crate::config::Config, url: &str, timeout: Duration, at: Ts) -> Result<PrFetch> {
     let (owner, name, number) = cfg.gh.own_pr(url)?;

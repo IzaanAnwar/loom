@@ -17,6 +17,7 @@ use sha2::Digest;
 use super::shell;
 use crate::domain::event::ty;
 use crate::domain::model::Event;
+use crate::store::EventQuery;
 
 /// `gh` subcommands that change state a read sees: a PR's state, head, base or review, or the runs of a repository.
 const STATE_WRITES: &[(&str, &[&str])] = &[
@@ -143,9 +144,26 @@ impl Looks {
     }
 }
 
-/// Whether `e` is the end of a wait on a PR's state (`ci`, `head`): the only end that moves state a read sees.
+/// The waits on a PR's state: the only ones whose end moves state a read sees.
+pub const STATE_WAITS: [&str; 2] = ["ci", "head"];
+
+/// Whether `e` is the end of a wait on a PR's state (`STATE_WAITS`).
 pub fn is_state_wait(e: &Event) -> bool {
-    matches!(e.data.get("on").and_then(Value::as_str), Some("ci" | "head"))
+    e.data.get("on").and_then(Value::as_str).is_some_and(|on| STATE_WAITS.contains(&on))
+}
+
+/// The newest fire of a state wait of `run` in `session`: read on the session's (session, type, seq) index, so it
+/// walks only the session's wait fires, newest first, and stops at the first.
+pub fn last_state_wait(session: &str, run: &str) -> EventQuery {
+    EventQuery {
+        kinds: vec![ty::WAIT_FIRE.into()],
+        session_id: Some(session.into()),
+        run_id: Some(run.into()),
+        on: STATE_WAITS.map(String::from).to_vec(),
+        newest_first: true,
+        limit: Some(1),
+        ..Default::default()
+    }
 }
 
 /// Each program the shell runs for `command`, without its loop keywords, and the repository a `gh` call in it

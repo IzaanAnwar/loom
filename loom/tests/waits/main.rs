@@ -1,6 +1,7 @@
 //! Waits: armed once, checked against loom's facts or the machine, fired once with no model call, never for a
 //! trigger after their deadline; a detached wait's end reaches its session's inbox, which wakes it.
 
+mod clone;
 #[path = "../common/mod.rs"]
 mod common;
 mod heads;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use common::{Env, human, session};
 use loom::clock::Ts;
 use loom::domain::model::*;
-use loom::domain::ops::wait::{self, Arm, Machine, Probes, Trigger, Wait, WaitState};
+use loom::domain::ops::wait::{self, Arm, Machine, PinnedBy, Probes, Trigger, Wait, WaitState};
 use serde_json::{Value, json};
 
 const PR: &str = "https://github.com/acme/acme-app/pull/77";
@@ -41,6 +42,7 @@ fn arm(trigger: Trigger) -> Arm {
         detached: false,
         then: Some("rebase and push".into()),
         fetched_at: None,
+        pinned_by: None,
     }
 }
 
@@ -90,8 +92,14 @@ fn set_pr(env: &mut Env, head: &str, ci: CiState, checks: Vec<Value>, synced_at:
     env.as_(&human(), |tx, _| tx.upsert_pr(&p));
 }
 
+/// A CI wait on `head`, GitHub's head as fetched at `fetched_at`.
 fn ci_wait(head: &str, fetched_at: Ts) -> Arm {
-    Arm { fetched_at: Some(fetched_at), ..arm(Trigger::Ci { pr: PR.into(), head: head.into() }) }
+    pinned(Trigger::Ci { pr: PR.into(), head: head.into() }, fetched_at, PinnedBy::Github)
+}
+
+/// A PR wait armed on a fetch at `fetched_at`, its commit pinned `by`.
+fn pinned(trigger: Trigger, fetched_at: Ts, by: PinnedBy) -> Arm {
+    Arm { fetched_at: Some(fetched_at), pinned_by: Some(by), ..arm(trigger) }
 }
 
 /// CI finishes when every check on the head has an outcome: a failed lint while integration still runs is no end,
@@ -128,8 +136,13 @@ fn a_wait_fires_at_once_when_its_trigger_already_happened_and_a_moved_head_ends_
     let w = arm_as(&mut env, "s1", ci_wait("aaaaaaa1", now), &fake);
     assert_eq!((w.state, w.found.unwrap().outcome.as_str()), (WaitState::Fired, "success"));
 
-    let moved = arm_as(&mut env, "s1", ci_wait("0000000", now), &fake);
-    assert_eq!(moved.found.unwrap().outcome, "moved", "green CI on another head is not this head's");
+    let other = pinned(Trigger::Ci { pr: PR.into(), head: "0000000".into() }, now, PinnedBy::Flag);
+    let moved = arm_as(&mut env, "s1", other, &fake);
+    assert_eq!(moved.state, WaitState::Armed, "green CI on another head is not this head's");
+    env.clock.advance(wait::HEAD_SETTLE);
+    let settled = env.now();
+    set_pr(&mut env, "aaaaaaa1", CiState::Success, vec![check("test", "success", Some(now))], settled);
+    assert_eq!(settle(&mut env, "s1", &moved.id, &fake).found.unwrap().outcome, "moved");
 }
 
 /// A PR wait never arms without a fresh read from GitHub (review S56): loom's stored row may name a head the branch

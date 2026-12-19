@@ -1009,18 +1009,15 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
 /// them, whoever pushed. A call that names no `gh` neither reads nor moves state, so it is passed over unparsed: on a
 /// long run that keeps the hook cheap.
 fn polling(r: &dyn Reader, ctx: &Ctx, command: &str, cwd: Option<&str>) -> Result<Option<poll::Poll>> {
-    let Some(run) = &ctx.run_id else { return Ok(None) };
-    let of_run = |kinds: &[&str], after_seq: Option<i64>, newest_first: bool, limit: Option<usize>| EventQuery {
+    let (Some(session), Some(run)) = (&ctx.session_id, &ctx.run_id) else { return Ok(None) };
+    let of_run = |kinds: &[&str], after_seq: Option<i64>| EventQuery {
         kinds: kinds.iter().map(|k| k.to_string()).collect(),
         run_id: Some(run.clone()),
         after_seq,
-        newest_first,
-        limit,
         ..Default::default()
     };
-    let fires = r.events(&of_run(&[ty::WAIT_FIRE], None, true, None))?;
-    let waited = fires.iter().find(|e| poll::is_state_wait(e));
-    let calls = r.events(&of_run(&[ty::TOOL_BASH], waited.map(|e| e.seq), false, None))?;
+    let waited = r.events(&poll::last_state_wait(session, run))?;
+    let calls = r.events(&of_run(&[ty::TOOL_BASH], waited.first().map(|e| e.seq)))?;
     let mut looks = poll::Looks::default();
     let Some(first) = calls.iter().find(|e| e.subject.as_deref().is_some_and(|c| c.contains("gh"))) else {
         return Ok(looks.see(command, cwd));

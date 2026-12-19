@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::check::happened;
-use super::{Trigger, Wait, WaitState, end, get, unsettled};
+use super::check::{fresh_pr, happened};
+use super::{PinnedBy, Trigger, Wait, WaitState, end, get, same, unsettled};
 use crate::clock::Ts;
 use crate::domain::event::ty;
-use crate::domain::ops::Ctx;
+use crate::domain::ops::{Ctx, emit};
 use crate::error::Result;
 use crate::store::{Reader, Tx};
 
@@ -85,6 +85,7 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, id: &str, probes: &Probes) -> Result<W
     if wait.state != WaitState::Armed {
         return Ok(wait);
     }
+    record_sighting(tx, ctx, &wait)?;
     let (kind, data) = match happened(&*tx, ctx.cfg, &wait, probes, ctx.now)? {
         Some(h) if h.at <= wait.deadline => {
             (ty::WAIT_FIRE, json!({"outcome": h.found.outcome, "detail": h.found.detail, "at": h.at}))
@@ -94,6 +95,28 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, id: &str, probes: &Probes) -> Result<W
     };
     end(tx, ctx, &wait, kind, data)?;
     get(&*tx, &wait.id)
+}
+
+/// Records, once per wait, that the PR's fresh row shows the wait's pinned commit as its head (`wait.seen`): rows are
+/// overwritten by the next sync, so the sighting is kept where every process that settles the wait reads it. A pin
+/// read from GitHub was sighted as it was armed.
+fn record_sighting(tx: &mut dyn Tx, ctx: &Ctx, wait: &Wait) -> Result<()> {
+    let (Some(url), Some(pin)) = (wait.trigger.pr(), wait.trigger.head()) else { return Ok(()) };
+    if wait.pinned_by == Some(PinnedBy::Github) {
+        return Ok(());
+    }
+    let shown = fresh_pr(&*tx, wait, url)?.and_then(|p| p.head_sha).filter(|head| same(head, pin));
+    let Some(head) = shown else { return Ok(()) };
+    let event = ctx
+        .event(ty::WAIT_SEEN)
+        .subject(wait.id.clone())
+        .data(json!({"head": head}))
+        .work(wait.work.as_deref())
+        .session(wait.session.as_deref())
+        .run(wait.run.as_deref())
+        .dedupe(format!("wait-seen:{}", wait.id));
+    emit(tx, ctx, event)?;
+    Ok(())
 }
 
 /// Settles every detached wait the session armed; the inbox read that follows delivers what ended.

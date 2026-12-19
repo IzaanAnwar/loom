@@ -218,8 +218,7 @@ fn command_facts(
                 let dry_run = args.iter().any(|a| a == "--dry-run" || a == "-n");
                 let changed = !dry_run && moved_a_ref(output);
                 if let Some(b) = branch {
-                    let moves: Vec<Value> = if dry_run { Vec::new() } else { pushed_moves(output) };
-                    let data = json!({"refs": refs, "repo": repo, "dir": dir, "changed": changed, "moves": moves});
+                    let data = json!({"refs": refs, "repo": repo, "dir": dir, "changed": changed});
                     out.push(Fact::new(ty::GIT_PUSH, b, data).outcome(true));
                 }
             }
@@ -309,31 +308,6 @@ fn moved_a_ref(output: &str) -> bool {
 /// The remote refs a push named on its ref lines.
 fn pushed_refs(output: &str) -> Vec<String> {
     output.lines().filter_map(ref_line).filter_map(|(_, to)| to).collect()
-}
-
-/// Each branch a push moved from one commit to another, as git names them (short shas): `{branch, from, to}`. A
-/// wait on that branch's PR reads them, so the pusher's own push is never taken for someone else's move.
-fn pushed_moves(output: &str) -> Vec<Value> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let (flag, branch) = ref_line(line)?;
-            let (from, to) = sha_range(line).filter(|_| matches!(flag, ' ' | '+'))?;
-            Some(json!({"branch": branch?, "from": from, "to": to}))
-        })
-        .collect()
-}
-
-/// The commits a fast-forward or forced ref line moved between: `a1b2c3d..e4f5a6b` (`...` when forced), the first
-/// word of a line git writes for people, or a porcelain line's summary.
-fn sha_range(line: &str) -> Option<(String, String)> {
-    let range = match line.split('\t').nth(2) {
-        Some(summary) => summary.split_whitespace().next()?,
-        None => line.split_whitespace().find(|w| w.contains(".."))?,
-    };
-    let (from, to) = range.split_once("...").or_else(|| range.split_once(".."))?;
-    let is_sha = |s: &str| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit());
-    (is_sha(from) && is_sha(to)).then(|| (from.to_string(), to.to_string()))
 }
 
 fn flag_value(args: &[String], flags: &[&str]) -> Option<String> {
@@ -497,31 +471,6 @@ mod tests {
         ];
         for (name, output, moved) in cases {
             assert_eq!(moved_a_ref(output), moved, "{name}");
-        }
-        for (name, output, moves) in [
-            ("fast-forward", "   1a2b3c4..5d6e7f8  cer-1 -> cer-1\n", json!([["cer-1", "1a2b3c4", "5d6e7f8"]])),
-            (
-                "forced",
-                " + 1a2b3c4...5d6e7f8 cer-1 -> cer-1 (forced update)\n",
-                json!([["cer-1", "1a2b3c4", "5d6e7f8"]]),
-            ),
-            (
-                "porcelain",
-                " \trefs/heads/cer-1:refs/heads/cer-1\t1a2b3c4..5d6e7f8\nDone\n",
-                json!([["cer-1", "1a2b3c4", "5d6e7f8"]]),
-            ),
-            ("new branch", " * [new branch]      cer-1 -> cer-1\n", json!([])),
-            ("rejected", " ! [rejected]        cer-1 -> cer-1 (fetch first)\n", json!([])),
-        ] {
-            let facts = bash("git push origin cer-1", output, None);
-            let push = facts.into_iter().find(|f| f.kind == ty::GIT_PUSH).expect("a push fact");
-            let got: Vec<Value> = push.data["moves"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|m| json!([m["branch"], m["from"], m["to"]]))
-                .collect();
-            assert_eq!(Value::Array(got), moves, "{name}");
         }
         for dry in ["git push --dry-run origin cer-1", "git push -n origin cer-1"] {
             let facts = bash(dry, " * [new branch]      cer-1 -> cer-1\n", None);

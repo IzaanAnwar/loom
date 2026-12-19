@@ -205,6 +205,9 @@ pub mod ty {
     pub const WAIT_ARM: &str = "wait.arm";
     /// A wait's trigger happened (subject its W-n; data `{outcome, detail}`); a detached one's reaches its session.
     pub const WAIT_FIRE: &str = "wait.fire";
+    /// A settle saw a PR wait's pinned commit as the PR's head (subject its W-n; data `{head}`), once per wait: GitHub
+    /// has shown the pin, so any other head after it is a move.
+    pub const WAIT_SEEN: &str = "wait.seen";
     /// A wait reached its deadline first (subject its W-n); a detached one's reaches its session.
     pub const WAIT_TIMEOUT: &str = "wait.timeout";
     pub const WAIT_CANCEL: &str = "wait.cancel";

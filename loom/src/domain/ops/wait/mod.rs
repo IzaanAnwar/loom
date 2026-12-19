@@ -8,9 +8,12 @@
 //! (an answer, a reply, a timer, the last check of a CI run); what is only sampled (a process, a port, a PR's head)
 //! happens at the sample, so a sample taken after the deadline is a timeout whatever it shows. A PR is judged only on
 //! a row loom synced at or after the wait's `fresh_from`: the fetch made as it was armed, or a later one.
+//!
+//! A PR wait waits on one commit, pinned as it is armed (`pin`), and never asks who moved the branch: any head other
+//! than the pin is a move once GitHub has shown the pin (`wait.seen`, or the pin among the PR's `commit.seen`), or on
+//! a row synced `HEAD_SETTLE` after the arm, so GitHub's lag right after a push is never taken for one.
 
 mod check;
-mod own;
 mod settle;
 
 use std::time::Duration;
@@ -25,11 +28,55 @@ use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
 
-pub use own::pinned_head;
 pub use settle::{Machine, Probes, ThisMachine, pr_targets, settle, settle_session, sweep};
 
 pub const DEADLINE_DEFAULT: Duration = Duration::from_secs(24 * 3600);
 pub const DEADLINE_MAX: Duration = Duration::from_secs(7 * 86_400);
+/// How long GitHub may take to show a push: a head other than the pin, on a row synced this long after the arm, is a
+/// move even when GitHub never showed the pin. GitHub normally shows a push within seconds; this bounds how late a
+/// real move is reported when it doesn't.
+pub const HEAD_SETTLE: Duration = Duration::from_secs(120);
+
+/// Where a PR wait's commit came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinnedBy {
+    /// `--head`.
+    Flag,
+    /// This clone's own push, which GitHub did not show yet.
+    Push,
+    /// GitHub's fresh read as the wait was armed: a sighting of the pin.
+    Github,
+}
+
+/// This clone's newest push to a PR's branch: the commit it left on the remote-tracking ref, and when (`gh::pushed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalPush {
+    pub sha: String,
+    pub at: Ts,
+}
+
+/// The commit a PR wait waits on: `--head` when given; else this clone's push when GitHub's fresh read does not show
+/// it yet and it was made within `HEAD_SETTLE` before `now` (an older one says nothing about the branch now: someone
+/// may have pushed since); else GitHub's head.
+pub fn pin(flag: Option<&str>, github: &str, pushed: Option<&LocalPush>, now: Ts) -> (String, PinnedBy) {
+    if let Some(head) = flag {
+        return (head.to_string(), PinnedBy::Flag);
+    }
+    let settle_ms = HEAD_SETTLE.as_millis() as i64;
+    match pushed {
+        Some(p) if !same(&p.sha, github) && p.at.unix_ms() >= now.unix_ms() - settle_ms => {
+            (p.sha.clone(), PinnedBy::Push)
+        }
+        _ => (github.to_string(), PinnedBy::Github),
+    }
+}
+
+/// Whether two shas name one commit: the shorter, of at least 7 hex digits, begins the longer.
+pub(crate) fn same(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    short.len() >= 7 && long.to_ascii_lowercase().starts_with(&short.to_ascii_lowercase())
+}
 
 /// What a wait waits for. A field this loom doesn't know is ignored, and a kind it doesn't know (one a newer loom
 /// armed) is `Unknown`: listed, cancellable and timed out at its deadline, never fired here.
@@ -104,6 +151,14 @@ impl Trigger {
             _ => None,
         }
     }
+
+    /// The commit a CI or head wait is pinned on.
+    pub fn head(&self) -> Option<&str> {
+        match self {
+            Trigger::Ci { head, .. } | Trigger::Head { head, .. } => Some(head),
+            _ => None,
+        }
+    }
 }
 
 fn short(sha: &str) -> &str {
@@ -136,6 +191,9 @@ pub struct Wait {
     /// A PR wait is judged only on a PR row synced at or after this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_from: Option<Ts>,
+    /// Where a PR wait's commit came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<PinnedBy>,
     pub session: Option<String>,
     pub run: Option<String>,
     pub work: Option<String>,
@@ -160,6 +218,8 @@ pub struct Arm {
     /// For a PR wait: when loom fetched the PR from GitHub just before arming. A PR wait never arms without it: a
     /// stored row may name a head the branch has left.
     pub fetched_at: Option<Ts>,
+    /// For a PR wait: where its commit came from (`pin`). Left out, it claims no sighting, as `Flag`.
+    pub pinned_by: Option<PinnedBy>,
 }
 
 /// Arms a wait and settles it at once against `probes`, so a trigger that already happened fires now (Weft WT2).
@@ -180,9 +240,10 @@ pub fn arm(tx: &mut dyn Tx, ctx: &Ctx, a: Arm, probes: &Probes) -> Result<Wait> 
         (Some(_), at) => at,
         (None, _) => None,
     };
+    let pinned_by = trigger.pr().map(|_| a.pinned_by.unwrap_or(PinnedBy::Flag));
     let deadline = ctx.now.plus(a.deadline);
-    let data = json!({"trigger": trigger, "deadline": deadline, "fresh_from": fresh_from, "detached": a.detached,
-        "then": a.then});
+    let data = json!({"trigger": trigger, "deadline": deadline, "fresh_from": fresh_from, "pinned_by": pinned_by,
+        "detached": a.detached, "then": a.then});
     let event = ctx.event(ty::WAIT_ARM).subject(trigger.describe()).data(data);
     let armed = emit(tx, ctx, event)?.ok_or_else(|| Error::internal("wait.arm was not written"))?;
     settle(tx, ctx, &format!("W-{}", armed.seq), probes)
@@ -292,6 +353,7 @@ fn fold(armed: &Event, end: Option<&Event>) -> Result<Wait> {
         armed_at: armed.ts,
         deadline: serde_json::from_value(field("deadline"))?,
         fresh_from: serde_json::from_value(field("fresh_from"))?,
+        pinned_by: serde_json::from_value(field("pinned_by")).ok().flatten(),
         session: armed.session_id.clone(),
         run: armed.run_id.clone(),
         work: armed.work_id.clone(),
