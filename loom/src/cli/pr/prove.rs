@@ -3,7 +3,7 @@
 //!
 //! The run never touches a working checkout: git writes the head commit's tree into a fresh folder from its own
 //! index, the files are made read-only, and each check runs there under the heavy lock with only the environment it
-//! names. A run that changed a file of the commit is recorded as no proof of anything.
+//! names. A run that changed a file of the commit is recorded as failed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use crate::cli::core::lock::{HEAVY, hold, hostname};
 use crate::domain::model::{Pr, Source};
 use crate::domain::ops::local_proof::{self, LocalCheck, Plan, Ran};
 use crate::error::{Error, Result};
+use crate::server::random_hex;
 
 /// How long a check's heavy lease lasts unless renewed; it renews while the check runs.
 const LEASE: Duration = Duration::from_secs(30 * 60);
@@ -36,24 +37,29 @@ pub fn prove(app: &mut App, url: &str, wait: Option<Duration>) -> Result<Out> {
             repo.display()
         )));
     }
+    let inherited = |k: &str| std::env::var(k).ok();
+    let envs: Vec<_> = plan.checks.iter().map(|c| c.environment(inherited)).collect::<Result<_>>()?;
     let export = Export::new(&repo, &plan)?;
     let mut runs = Vec::new();
-    for check in &plan.checks {
-        let ran = run_one(app, &pr, &plan, &export, check, wait)?;
-        let Some(ran) = ran else { continue };
+    for (check, env) in plan.checks.iter().zip(envs) {
+        let ran = run_one(app, &pr, &plan, &export, check, env, wait)?;
         app.write(Source::Cli, |tx, ctx| local_proof::record(tx, ctx, &ran))?;
         runs.push(ran);
     }
-    let failed = runs.iter().any(|r| r.exit != 0) || runs.len() != plan.checks.len();
+    let failed = !runs.iter().all(Ran::passed);
     let text = runs
         .iter()
         .map(|r| {
-            let verdict = if r.exit == 0 { "passed".to_string() } else { format!("failed (exit {})", r.exit) };
+            let verdict = match (r.changed, r.exit) {
+                (true, _) => "changed files of the commit".to_string(),
+                (false, 0) => "passed".to_string(),
+                (false, exit) => format!("failed (exit {exit})"),
+            };
             format!("{} in {}/: {verdict} in {}s", r.argv.join(" "), r.dir, r.ms / 1000)
         })
         .chain(std::iter::once(format!(
             "{} of {} checks passed on tree {} ({}, {})",
-            runs.iter().filter(|r| r.exit == 0).count(),
+            runs.iter().filter(|r| r.passed()).count(),
             plan.checks.len(),
             short(&plan.tree),
             plan.repo,
@@ -64,15 +70,16 @@ pub fn prove(app: &mut App, url: &str, wait: Option<Duration>) -> Result<Out> {
     Ok(Out::new(&runs, text)?.exit(if failed { 1 } else { 0 }))
 }
 
-/// Runs `check` in the export under the heavy lock; None when the run changed a file of the commit.
+/// Runs `check` in the export with `env` under the heavy lock.
 fn run_one(
     app: &mut App,
     pr: &Pr,
     plan: &Plan,
     export: &Export,
     check: &LocalCheck,
+    env: BTreeMap<String, String>,
     wait: Option<Duration>,
-) -> Result<Option<Ran>> {
+) -> Result<Ran> {
     let program = &check.argv[0];
     let unreadable = |e: std::io::Error| Error::refused(format!("cannot read the check's program {program}: {e}"));
     let resolved = std::fs::canonicalize(program).map_err(unreadable)?;
@@ -81,7 +88,6 @@ fn run_one(
     if !dir.is_dir() {
         return Err(Error::refused(format!("{} has no folder {}/", short(&plan.commit), check.folder())));
     }
-    let env = check.environment(|k| std::env::var(k).ok());
     let mut cmd = Command::new(program);
     cmd.args(&check.argv[1..]).current_dir(&dir).env_clear().envs(&env);
     let text = format!("loom pr prove {}#{}: {}", pr.repo, pr.number, check.argv.join(" "));
@@ -89,26 +95,28 @@ fn run_one(
     let started = Instant::now();
     let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd)?;
     let ms = started.elapsed().as_millis() as i64;
-    if !export.unchanged()? {
-        eprintln!("loom: {} changed files of the commit while it ran, so it proves nothing", check.argv.join(" "));
-        return Ok(None);
+    let changed = !export.unchanged()?;
+    if changed {
+        eprintln!("loom: {} changed files of the commit while it ran, so it failed", check.argv.join(" "));
     }
-    Ok(Some(Ran {
+    Ok(Ran {
         repo: plan.repo.clone(),
         commit: plan.commit.clone(),
         tree: plan.tree.clone(),
         checks: plan.digest.clone(),
+        check: check.identity(),
         dir: check.folder().to_string(),
         argv: check.argv.clone(),
         env: recorded_env(check, env),
         program: resolved.to_string_lossy().into_owned(),
         program_sha256,
         exit,
+        changed,
         ms,
         machine: hostname(),
         os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         at: None,
-    }))
+    })
 }
 
 /// The environment as recorded: values the check names (`env`, `BASE_ENV`) as they were; those it takes from loom's
@@ -122,7 +130,8 @@ fn recorded_env(check: &LocalCheck, mut env: BTreeMap<String, String>) -> BTreeM
     env
 }
 
-/// The head commit's tree written into a fresh folder from a private index, read-only; removed when dropped.
+/// The head commit's tree written into a folder made new for this run (never one left by another), from a private
+/// index, read-only; removed when dropped.
 struct Export {
     repo: PathBuf,
     dir: PathBuf,
@@ -131,9 +140,10 @@ struct Export {
 
 impl Export {
     fn new(repo: &Path, plan: &Plan) -> Result<Export> {
-        let base = std::env::temp_dir().join(format!("loom-prove-{}-{}", short(&plan.tree), std::process::id()));
+        let base = std::env::temp_dir().join(format!("loom-prove-{}-{}", short(&plan.tree), random_hex(8)?));
+        std::fs::create_dir(&base).map_err(|e| Error::internal(format!("{}: {e}", base.display())))?;
         let export = Export { repo: repo.to_path_buf(), dir: base.join("tree"), index: base.join("index") };
-        std::fs::create_dir_all(&export.dir).map_err(|e| Error::internal(format!("{}: {e}", base.display())))?;
+        std::fs::create_dir(&export.dir).map_err(|e| Error::internal(format!("{}: {e}", export.dir.display())))?;
         git(repo, &["read-tree", &plan.commit], Some(&export.index))?;
         let prefix = format!("--prefix={}/", export.dir.display());
         git(repo, &["checkout-index", "--all", "--force", &prefix], Some(&export.index))?;

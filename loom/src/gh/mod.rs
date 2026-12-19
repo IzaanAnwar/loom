@@ -319,6 +319,10 @@ pub struct SyncReport {
     pub stale: u32,
     /// `--pr`: the PR as stored, with whether the self actor wrote it.
     pub pr: Option<SyncedPr>,
+    /// `--pr` on a PR merged on local proof: the proof its merge gate passed on, for the head that merged
+    /// (`local_proof::authorized`), so the merge script can say on the PR which checks ran where, even on a re-run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_on_local_proof: Option<crate::domain::ops::local_proof::LocalProof>,
     /// Repos GitHub could not read; the others were still synced.
     pub errors: Vec<String>,
 }

@@ -8,17 +8,23 @@ cat >"$t/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "gh $*" >>"$FAKE_LOG"
 case "$*" in
-  "pr view"*"state,isDraft"*) echo "OPEN false CLEAN release abc123";;
+  "pr view"*"state,isDraft"*) echo "${FAKE_STATE:-OPEN} false CLEAN release abc123";;
   "pr view"*"--json headRefName --jq"*) echo cer-131-alerts;;
   "api repos/acme/w -q"*) [[ -n "${FAKE_METHODS:-}" ]] || exit 1; printf '%s\n' "$FAKE_METHODS";;
   "api repos/"*"/compare/release..."*"--jq .status") echo "${FAKE_BASE_COMPARE:-diverged}";;
   "api repos/"*"/compare/"*"--jq .status") echo "${FAKE_COMPARE:-diverged}";;
-  "api repos/"*"/compare/"*) echo 0;;
+  "api repos/"*"/compare/"*) echo "${FAKE_BEHIND:-0}";;
   "api repos/"*"/commits/m3rg3d --jq"*) echo "${FAKE_PARENTS:-p4r3nt abc123}";;
   "api repos/"*"/commits/"*) echo 2020-01-01T00:00:00Z;;
   "api --paginate repos/acme/w/pulls?state=open&per_page=100"*) printf '%s' "${FAKE_OPEN:-}";;
   "api graphql"*) echo "${FAKE_LATER:-false false}";;
-  "pr view"*"state,mergeCommit"*) echo "${FAKE_MERGED:-MERGED m3rg3d}";;
+  "pr view"*"state,mergeCommit"*)
+    # FAKE_MERGED_LATE: GitHub shows the merge only from that many reads on.
+    if [[ -f "$FAKE_DIR/late" ]]; then
+      n="$(cat "$FAKE_DIR/late")"; echo $((n - 1)) >"$FAKE_DIR/late"; (( n <= 1 )) || { echo "OPEN "; exit 0; }
+    fi
+    echo "${FAKE_MERGED:-MERGED m3rg3d}";;
+  "api --paginate repos/acme/w/issues/42/comments"*) echo "${FAKE_COMMENTS:-[]}";;
   "pr checks"*) green='[{"name":"build","bucket":"pass"}]'; echo "${FAKE_CHECKS:-$green}";;
   "pr merge"*) echo merged;;
   "pr comment"*) ;;
@@ -35,7 +41,10 @@ cat >"$t/bin/loom" <<'LOOM'
 #!/usr/bin/env bash
 echo "loom $*" >>"$FAKE_LOG"
 case "$*" in
-  "--json sync gh --pr "*) echo "{\"pr\":{\"own\":$FAKE_OWN,\"author_id\":\"$FAKE_AUTHOR\",\"work_id\":${FAKE_WORK:-\"CER-7\"},\"head_sha\":\"abc123\",\"base\":\"release\"}}";;
+  "--json sync gh --pr "*)
+    proof=null
+    [[ -z "${FAKE_PROOF:-}" ]] || proof="{\"summary\":\"$FAKE_PROOF\"}"
+    echo "{\"pr\":{\"own\":$FAKE_OWN,\"author_id\":\"$FAKE_AUTHOR\",\"work_id\":${FAKE_WORK:-\"CER-7\"},\"head_sha\":\"abc123\",\"base\":\"release\"},\"merged_on_local_proof\":$proof}";;
   "sync gh --pr "*) ;;
   "--json gate check --pr "*)
     if [[ -n "${FAKE_CLAIM:-}" ]]; then echo "{\"ok\":false,\"claimed_by\":{\"session_id\":\"$FAKE_CLAIM\",\"session_name\":\"landing navbar\"}}"
@@ -93,7 +102,8 @@ chk "a ready PR merges" "$code" 0
 chk "merges once" "$(grep -c 'gh pr merge' "$t/log")" 1
 chk "loom judges exactly the head and base it merges" "$(grep -c 'gate check --pr https://github.com/acme/w/pull/42 --before merge --head abc123 --base release' "$t/log")" 2
 chk "readiness is checked again just before the merge" "$(grep -c 'loom --json gate check --pr https://github.com/acme/w/pull/42 --before merge' "$t/log")" 2
-chk "the merge is recorded after it" "$(grep -n '' "$t/log" | grep -E 'gh pr merge|loom sync gh --pr https' | tail -1 | cut -d' ' -f2-4)" "sync gh --pr"
+chk "the merge is recorded after it" "$(grep -E 'gh pr merge|sync gh --pr https' "$t/log" | tail -1 | cut -d' ' -f2-5)" "--json sync gh --pr"
+chk "once" "$(sed -n '/gh pr merge/,$p' "$t/log" | grep -c 'sync gh --pr https')" 1
 grep -q 'Linear issue' "$t/out" && bad "still prints the Linear line" || ok "no Linear line"
 grep -q 'Merged acme/w#42 into release as m3rg3d.' "$t/out" && ok "prints the merge" || bad "merge line"
 
@@ -146,11 +156,31 @@ grep -q 'auto-merge' "$t/err" && ok "says auto-merge is why" || bad "auto-merge 
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_MERGED='OPEN ' mwg
 chk "a merge GitHub only queued exits 1" "$code" 1
 grep -q 'has not merged' "$t/err" && ok "says GitHub has not merged it" || bad "queued message: $(cat "$t/err")"
-chk "and nothing is recorded as merged" "$(grep -c 'loom sync gh --pr https' "$t/log" || true)" 0
+chk "and nothing is recorded as merged" "$(sed -n '/gh pr merge/,$p' "$t/log" | grep -c 'sync gh --pr https' || true)" 0
 FAKE_CHECKS="$refused" FAKE_PARENTS='p4r3nt' proved mwg
 chk "a merge commit GitHub made otherwise exits 1" "$code" 1
 grep -q 'not with --merge as asked' "$t/err" && ok "says how it merged" || bad "method message: $(cat "$t/err")"
 chk "and posts no proof" "$(grep -c 'gh pr comment' "$t/log" || true)" 0
+
+# Behind its base on local proof: updating the branch makes a new head that needs its own proof and review, so it stops.
+FAKE_CHECKS="$refused" FAKE_BEHIND=1 proved mwg
+chk "a PR behind its base on local proof exits 1" "$code" 1
+chk "without updating the branch" "$(grep -c 'gh pr update-branch' "$t/log" || true)" 0
+grep -q 'behind release: update it, then prove and review the new head' "$t/err" && ok "says what the new head needs" \
+  || bad "behind message: $(cat "$t/err")"
+
+# GitHub may show the merge a moment late: the script reads again, then finishes and says which checks ran where.
+echo 2 >"$t/late"
+FAKE_CHECKS="$refused" proved mwg
+rm -f "$t/late"
+chk "a merge GitHub shows late still finishes" "$code" 0
+chk "and says on the PR which checks ran where" "$(grep -c 'gh pr comment 42 -R acme/w --body Merged on local proof' "$t/log")" 1
+# A re-run on the merged PR says it, from loom's record of the proof the merge stood on, unless the PR already does.
+FAKE_STATE=MERGED proved mwg
+chk "a re-run on a PR merged on local proof exits 0" "$code" 0
+chk "and says which checks ran where" "$(grep -c 'gh pr comment 42 -R acme/w --body Merged on local proof' "$t/log")" 1
+FAKE_STATE=MERGED FAKE_COMMENTS='["Merged on local proof: cargo test passed"]' proved mwg
+chk "but not twice" "$(grep -c 'gh pr comment' "$t/log" || true)" 0
 
 # A stacked PR is never squashed or rebased: both rewrite the commits the next PR builds on.
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'true\ttrue\ttrue' FAKE_OPEN=$'43 def456 cer-131-alerts\n' mwg

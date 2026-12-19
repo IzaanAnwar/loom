@@ -10,7 +10,10 @@
 //!   merges). What he confirms binds a digest of exactly those checks and the repo's GitHub id, since an agent can
 //!   write a config file: a check changed afterwards counts for nothing until he confirms again.
 //! - `loom pr prove` runs them (`plan`, then `record` per check): in a fresh read-only export of the head commit, never
-//!   a working checkout, with only the environment the check names, each under the heavy lock.
+//!   a working checkout, with only the environment the check names, each under the heavy lock. The program is named by
+//!   full path; what it starts in turn is found on the check's own PATH (`LocalCheck::path`), which the digest binds.
+//!   HOME and the other `BASE_ENV` variables still come from loom's environment, recorded with each run, so a tool's
+//!   own config there (`~/.cargo/config.toml`) is the agent's.
 //! - A PR passes CI on local proof (`ci_on`) only when every check GitHub left red is one it refused to start, in its
 //!   own words (`NOT_STARTED`), and every confirmed check's latest run on the head's tree passed. A check that ran
 //!   and failed, one still running, no checks at all, or more checks than the sync reads all still block.
@@ -45,16 +48,21 @@ const ACTIONS: &str = "github-actions";
 /// locked account): "The job was not started because ...". The sync keeps it as the check's `not_started`.
 pub const NOT_STARTED: &str = "The job was not started because";
 
-/// Variables every check gets from loom's environment: who and where it runs, its locale and the search path.
-pub const BASE_ENV: &[&str] =
-    &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE"];
+/// Variables every check gets from loom's environment where set: who and where it runs, and its locale.
+pub const BASE_ENV: &[&str] = &["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE"];
+
+/// The system's own program folders, after the check's program's folder on a PATH the check doesn't name.
+#[cfg(not(windows))]
+const SYSTEM_PATH: &[&str] = &["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+#[cfg(windows)]
+const SYSTEM_PATH: &[&str] = &[r"C:\Windows\System32", r"C:\Windows"];
 
 /// The most the owner is asked to read in one confirmation of the checks.
 const WORDS_MAX: usize = 2000;
 
 /// A check a repo's PRs need from a machine when GitHub refuses to run their CI: `argv` (the program by its full path,
-/// then each argument exactly) run in `dir`, a folder of the repo ("" for its top), with `BASE_ENV`, the variables
-/// `pass_env` names as loom's environment has them, and `env` exactly.
+/// then each argument exactly) run in `dir`, a folder of the repo ("" for its top), with `BASE_ENV`, its own PATH
+/// (`path`), the variables `pass_env` names as loom's environment has them (each must be set), and `env` exactly.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalCheck {
@@ -86,12 +94,48 @@ impl LocalCheck {
         self.dir.trim_matches('/')
     }
 
-    /// The environment it runs with, from `inherited` (loom's own): `BASE_ENV` and `pass_env` where set, then `env`.
-    pub fn environment(&self, inherited: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
-        let names = BASE_ENV.iter().copied().chain(self.pass_env.iter().map(String::as_str));
-        let mut out: BTreeMap<String, String> = names.filter_map(|n| Some((n.to_string(), inherited(n)?))).collect();
+    /// The PATH its program's children are found on: `env`'s when it names one, else the program's own folder, then
+    /// the system's (`SYSTEM_PATH`). Never loom's own, which differs from one agent to the next.
+    pub fn path(&self) -> String {
+        if let Some(path) = self.env.get("PATH") {
+            return path.clone();
+        }
+        let program = self.argv.first().map(std::path::Path::new);
+        let own = program.and_then(std::path::Path::parent).map(|d| d.to_string_lossy().into_owned());
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        own.into_iter().chain(SYSTEM_PATH.iter().map(|d| d.to_string())).collect::<Vec<_>>().join(sep)
+    }
+
+    /// The environment it runs with, from `inherited` (loom's own): `BASE_ENV` where set, its PATH, each `pass_env`
+    /// variable, then `env`. Refused when a `pass_env` variable isn't set: a suite that skips its tests without one
+    /// would pass and prove nothing.
+    pub fn environment(&self, inherited: impl Fn(&str) -> Option<String>) -> Result<BTreeMap<String, String>> {
+        let mut out: BTreeMap<String, String> =
+            BASE_ENV.iter().filter_map(|n| Some((n.to_string(), inherited(n)?))).collect();
+        out.insert("PATH".into(), self.path());
+        for name in self.pass_env.iter().filter(|n| !self.env.contains_key(*n)) {
+            let value = inherited(name).ok_or_else(|| {
+                Error::refused(format!(
+                    "{} takes {name} from the environment, which doesn't set it: set it, or the owner drops it from \
+                     the check's pass_env",
+                    self.shown()
+                ))
+            })?;
+            out.insert(name.clone(), value);
+        }
         out.extend(self.env.clone());
-        out
+        Ok(out)
+    }
+
+    /// What makes it this check and no other: its folder, argv, `env`, `pass_env` names and PATH. Two checks with the
+    /// same identity are one check named twice.
+    pub fn identity(&self) -> String {
+        let mut pass = self.pass_env.clone();
+        pass.sort();
+        pass.dedup();
+        let exact =
+            json!({"dir": self.folder(), "argv": self.argv, "env": self.env, "pass_env": pass, "path": self.path()});
+        sha256_hex(exact.to_string().as_bytes())
     }
 
     /// Every value as it is, controls and invisible characters written out, for the owner's confirmation.
@@ -99,6 +143,9 @@ impl LocalCheck {
         let q = |s: &str| super::proven::shown(&format!("{s:?}"));
         let argv: Vec<String> = self.argv.iter().map(|a| q(a)).collect();
         let mut out = format!("[{}] in {}", argv.join(", "), q(&format!("{}/", self.folder())));
+        if !self.env.contains_key("PATH") {
+            out.push_str(&format!(" on PATH {}", q(&self.path())));
+        }
         if !self.env.is_empty() {
             let env: Vec<String> = self.env.iter().map(|(k, v)| format!("{}={}", q(k), q(v))).collect();
             out.push_str(&format!(" with {}", env.join(", ")));
@@ -130,6 +177,8 @@ pub struct Ran {
     pub tree: String,
     /// The digest of the confirmed checks it ran as one of (`fingerprint`).
     pub checks: String,
+    /// Which of them it ran as (`LocalCheck::identity`).
+    pub check: String,
     pub dir: String,
     pub argv: Vec<String>,
     /// The whole environment it ran with.
@@ -138,6 +187,9 @@ pub struct Ran {
     pub program: String,
     pub program_sha256: String,
     pub exit: i32,
+    /// It changed a file of the commit while it ran: a failure, whatever its exit.
+    #[serde(default)]
+    pub changed: bool,
     pub ms: i64,
     pub machine: String,
     pub os: String,
@@ -148,7 +200,12 @@ pub struct Ran {
 
 impl Ran {
     fn is(&self, check: &LocalCheck) -> bool {
-        self.dir == check.folder() && self.argv == check.argv
+        self.check == check.identity()
+    }
+
+    /// It ran as its check and left the commit as it was.
+    pub fn passed(&self) -> bool {
+        self.exit == 0 && !self.changed
     }
 
     fn shown(&self) -> String {
@@ -303,7 +360,10 @@ pub fn ci_on_as_of(r: &dyn Reader, cfg: &Config, pr: &Pr, as_of: Option<Ts>) -> 
     let (mut runs, mut missing) = (Vec::new(), Vec::new());
     for check in &checks_for(cfg, &pr.repo) {
         match ran.iter().find(|x| x.is(check)) {
-            Some(x) if x.exit == 0 => runs.push(x.clone()),
+            Some(x) if x.passed() => runs.push(x.clone()),
+            Some(x) if x.changed => {
+                missing.push(format!("{} changed files of the commit on tree {}", check.shown(), short(&tree)))
+            }
             Some(x) => missing.push(format!("{} failed (exit {}) on tree {}", check.shown(), x.exit, short(&tree))),
             None => missing.push(format!("{} hasn't run on tree {}", check.shown(), short(&tree))),
         }
@@ -383,11 +443,17 @@ fn how_to_name(key: &str) -> String {
     format!("`[local_proof] {key} = [{{ dir = \"...\", argv = [\"/full/path/to/program\", \"...\"] }}]` in loom.toml")
 }
 
-/// The digest the owner's confirmation binds: the repo, its GitHub id and its checks, each value exactly.
+/// The digest the owner's confirmation binds: the repo, its GitHub id and its checks, each value exactly, with the
+/// PATH each runs on.
 fn fingerprint(full: &str, id: i64, checks: &[LocalCheck]) -> String {
+    let paths: Vec<String> = checks.iter().map(LocalCheck::path).collect();
+    let exact = json!({"repo": full.to_ascii_lowercase(), "id": id, "checks": checks, "paths": paths});
+    sha256_hex(exact.to_string().as_bytes())[..32].to_string()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    let exact = json!({"repo": full.to_ascii_lowercase(), "id": id, "checks": checks});
-    Sha256::digest(exact.to_string().as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The grant as loom stores it once the owner confirms `repos` (`merge::canonical_repos`): each `owner/name@id` with
@@ -408,6 +474,10 @@ pub fn stored_grant(cfg: &Config, repos: &str) -> Result<String> {
         }
         if let Some(problem) = checks.iter().find_map(LocalCheck::problem) {
             return Err(Error::usage(format!("{full}'s [local_proof]: {problem}")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(twice) = checks.iter().find(|c| !seen.insert(c.identity())) {
+            return Err(Error::usage(format!("{full}'s [local_proof] names {} twice", twice.shown())));
         }
         Ok(format!("{e}#{}", fingerprint(full, id, &checks)))
     };
@@ -673,18 +743,48 @@ mod tests {
         let c = LocalCheck {
             env: BTreeMap::from([("RUST_TEST_THREADS".into(), "2".into())]),
             pass_env: vec!["CARGO_TARGET_DIR".into()],
-            ..check("loom", &["/bin/cargo", "test"])
+            ..check("loom", &["/opt/rust/bin/cargo", "test"])
         };
         let mine =
-            BTreeMap::from([("PATH", "/bin"), ("CARGO_TARGET_DIR", "/t"), ("RUSTFLAGS", "-C x"), ("HOME", "/h")]);
-        let env = c.environment(|k| mine.get(k).map(|v| v.to_string()));
+            BTreeMap::from([("PATH", "/agent/bin"), ("CARGO_TARGET_DIR", "/t"), ("RUSTFLAGS", "-C x"), ("HOME", "/h")]);
+        let inherited = |k: &str| mine.get(k).map(|v| v.to_string());
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let path = format!("/opt/rust/bin{sep}{}", SYSTEM_PATH.join(sep));
         let want = BTreeMap::from([
             ("CARGO_TARGET_DIR".to_string(), "/t".to_string()),
             ("HOME".into(), "/h".into()),
-            ("PATH".into(), "/bin".into()),
+            ("PATH".into(), path),
             ("RUST_TEST_THREADS".into(), "2".into()),
         ]);
-        assert_eq!(env, want, "RUSTFLAGS isn't named, so it doesn't reach the check");
+        assert_eq!(c.environment(inherited).unwrap(), want, "RUSTFLAGS isn't named, and PATH is the check's own");
+        let pinned = LocalCheck { env: BTreeMap::from([("PATH".into(), "/only".into())]), ..c.clone() };
+        assert_eq!(pinned.environment(inherited).unwrap()["PATH"], "/only", "a PATH the check names");
+
+        let unset = LocalCheck { pass_env: vec!["DATABASE_URL".into()], ..c };
+        let e = unset.environment(inherited).unwrap_err();
+        assert!(e.message.contains("takes DATABASE_URL from the environment, which doesn't set it"), "{}", e.message);
+    }
+
+    /// A check's identity is everything it runs with: its environment and PATH too, so two alike but for those are
+    /// two checks; the order of `pass_env` and a folder's slashes are not.
+    #[test]
+    fn a_checks_identity_is_everything_it_runs_with() {
+        let base =
+            LocalCheck { dir: "loom".into(), argv: vec!["/bin/cargo".into(), "test".into()], ..Default::default() };
+        let differs = [
+            LocalCheck { env: BTreeMap::from([("FEATURES".into(), "x".into())]), ..base.clone() },
+            LocalCheck { env: BTreeMap::from([("PATH".into(), "/bin".into())]), ..base.clone() },
+            LocalCheck { pass_env: vec!["DATABASE_URL".into()], ..base.clone() },
+            LocalCheck { argv: vec!["/usr/bin/cargo".into(), "test".into()], ..base.clone() },
+        ];
+        for other in differs {
+            assert_ne!(other.identity(), base.identity(), "{other:?}");
+        }
+        let same = LocalCheck { dir: "/loom/".into(), ..base.clone() };
+        assert_eq!(same.identity(), base.identity());
+        let ab = LocalCheck { pass_env: vec!["A".into(), "B".into()], ..base.clone() };
+        let ba = LocalCheck { pass_env: vec!["B".into(), "A".into()], ..base };
+        assert_eq!(ab.identity(), ba.identity());
     }
 
     /// The digest changes with any byte of any value, an argument's spaces and boundaries included, and with the

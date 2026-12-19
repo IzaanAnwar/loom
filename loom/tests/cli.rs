@@ -360,10 +360,10 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     std::fs::write(repo.join("app/extra.txt"), "not committed\n").unwrap();
 
     let exact = "test \"$(cat main.rs)\" = 'fn main() {}' && test ! -e extra.txt && test -z \"$LEAK\" \
-                 && test \"$KEEP\" = yes && ! (echo x >> main.rs) 2>/dev/null";
+                 && test \"$KEEP\" = yes && test \"$PROVE_TOKEN\" = t && ! (echo x >> main.rs) 2>/dev/null";
     let local_proof = format!(
         "\n[local_proof]\n\"acme/acme-app\" = [\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {exact:?}], env = {{ KEEP = \
-         \"yes\" }} }},\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", \"chmod u+w main.rs && echo more >> main.rs\"] }},\n]\n"
+         \"yes\" }}, pass_env = [\"PROVE_TOKEN\"] }},\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", \"chmod u+w main.rs && echo more >> main.rs\"] }},\n]\n"
     );
     let text = std::fs::read_to_string(cli.config()).unwrap() + &local_proof;
     std::fs::write(cli.config(), &text).unwrap();
@@ -390,16 +390,33 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     })
     .unwrap();
 
-    let out = cli.cmd(T0, &["pr", "prove", url]).current_dir(repo.join("app")).env("LEAK", "1").output().unwrap();
+    let q = EventQuery { kinds: vec![ty::CHECK_RAN_LOCALLY.into()], ..Default::default() };
+    let prove = || {
+        let mut c = cli.cmd(T0, &["pr", "prove", url]);
+        c.current_dir(repo.join("app")).env("LEAK", "1").env_remove("PROVE_TOKEN");
+        c
+    };
+    let out = prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "PROVE_TOKEN isn't set: {stderr}");
+    assert!(stderr.contains("takes PROVE_TOKEN from the environment, which doesn't set it"), "{stderr}");
+    assert!(db.read(|r| r.events(&q)).unwrap().is_empty(), "nothing ran");
+
+    let out = prove().env("PROVE_TOKEN", "t").output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "one check changed the commit's files: {stderr}");
-    assert!(stderr.contains("changed files of the commit while it ran, so it proves nothing"), "{stderr}");
+    assert!(stderr.contains("changed files of the commit while it ran, so it failed"), "{stderr}");
     assert_eq!(std::fs::read_to_string(repo.join("app/main.rs")).unwrap(), "fn main() { broken }\n", "untouched");
 
-    let q = EventQuery { kinds: vec![ty::CHECK_RAN_LOCALLY.into()], ..Default::default() };
-    let ran = db.read(|r| r.events(&q)).unwrap();
-    assert_eq!(ran.len(), 1, "only the check that left the commit as it was: {ran:?}");
+    let mut ran = db.read(|r| r.events(&q)).unwrap();
+    ran.sort_by_key(|e| e.seq);
+    assert_eq!(ran.len(), 2, "both runs, the one that changed the commit as failed: {ran:?}");
+    assert_eq!((ran[1].data["exit"].as_i64(), ran[1].data["changed"].as_bool()), (Some(0), Some(true)));
+    assert_ne!(ran[0].data["check"], ran[1].data["check"], "each run names the check it ran as");
     let e = &ran[0];
+    assert_eq!(e.data["changed"], false);
+    assert_eq!(e.data["env"]["PATH"], "/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "its own PATH, not loom's");
+    assert!(e.data["env"]["PROVE_TOKEN"].as_str().is_some_and(|v| v.starts_with("sha256:")), "{}", e.data);
     assert_eq!(e.subject.as_deref(), Some(format!("tree:{tree}").as_str()));
     assert_eq!(e.data["exit"], 0, "it ran on the commit, not the checkout, with only its environment: {}", e.data);
     assert_eq!((e.data["tree"].as_str(), e.data["commit"].as_str()), (Some(tree.as_str()), Some(head.as_str())));

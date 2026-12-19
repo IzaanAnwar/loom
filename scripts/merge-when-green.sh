@@ -27,7 +27,8 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     own words, on each job), loom's check passes on the repo's [local_proof] checks that `loom pr prove` ran on the
     head's exact tree. The script then merges over exactly the jobs loom names as refused, at once and never through
     a merge queue or auto-merge, and says on the PR which checks ran where. Any other failed check still blocks, and
-    so does a PR with no checks at all.
+    so does a PR with no checks at all. A PR behind its base exits 1 instead of being updated: the new head needs its
+    own proof and review.
   - --ignore-check NAME: a known-unrelated check that is neither awaited nor blocking (repeatable).
   - --owner-skip-ci: the owner's own merge before CI finishes, run by him: it asks nothing and merges over the
     checks still running or failed when loom checks the head it pins. loom refuses it from an agent (exit 5), which
@@ -42,7 +43,8 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     fork's branch, or the base of another open PR. The reason a branch is kept is printed.
   - Gives up after MWG_TIMEOUT_MIN minutes (default 90, or MWG_TIMEOUT_SEC seconds); re-run to keep waiting.
     Polls every MWG_POLL_SEC seconds (default 30).
-Safe to re-run: an already merged PR exits 0 after finishing any missing branch delete or issue close.
+Safe to re-run: an already merged PR exits 0 after finishing any missing branch delete, issue close or local-proof
+note.
 Exit codes: 0 merged · 1 failing check, conflict, blocked, draft, closed, timeout, gh/API or loom error
   · 2 bad arguments · 3 no CI without --no-ci · 4 another author's PR · 5 not ready at the timeout, or not
   the caller's to merge.
@@ -133,10 +135,14 @@ merges_later() {
 # GitHub merged the PR at once, by the method asked: a merge commit has the head as its second parent; a squash or
 # rebase leaves one parent.
 merged_as_asked() {
-  local method=$1 info state sha parents
-  info="$(gh pr view "$pr" -R "$repo" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid // "")"')" || return 1
-  read -r state sha <<<"$info"
-  [[ "$state" == MERGED && -n "$sha" ]] || { echo "GitHub has not merged $repo#$pr (it may have queued it)." >&2; return 1; }
+  local method=$1 info state='' sha='' parents tries=3
+  while :; do
+    info="$(gh pr view "$pr" -R "$repo" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid // "")"')" \
+      && read -r state sha <<<"$info"
+    [[ "$state" == MERGED && -n "$sha" ]] && break
+    (( --tries > 0 )) || { echo "GitHub has not merged $repo#$pr (it may have queued it); re-run once it has." >&2; return 1; }
+    sleep 2
+  done
   parents="$(gh api "repos/$repo/commits/$sha" --jq '[.parents[].sha] | join(" ")')" || return 1
   case "$method" in
     --merge) [[ "$parents" == *" $head" ]];;
@@ -241,7 +247,11 @@ finish() {
     --jq '"\(.baseRefName) \(.mergeCommit.oid) \(.isCrossRepository) \(.headRefOid) \(.headRefName)"')"
   read -r base sha fork merged_head branch <<<"$info"
   delete_branch "$branch" "$fork" "$merged_head"
-  loom sync gh --pr "$url" >/dev/null || echo "loom could not record the merge yet; the next sync will." >&2
+  if synced="$(loom --json sync gh --pr "$url")"; then
+    say_local_proof "$(jq -r '.merged_on_local_proof.summary // empty' <<<"$synced")"
+  else
+    echo "loom could not record the merge yet; the next sync will." >&2
+  fi
   if [[ -z "$issue" ]]; then
     echo "Merged $repo#$pr into $base as $sha."
     return
@@ -250,6 +260,20 @@ finish() {
     gh issue close "$issue" -c "Merged in $repo#$pr ($sha) into $base." >/dev/null
   fi
   echo "Merged $repo#$pr into $base as $sha; $issue is closed."
+}
+
+# A merge on local proof says on the PR which checks ran where, from loom's record of the proof its gate passed on:
+# once, so a re-run on the merged PR says it only when the first run could not.
+say_local_proof() {
+  local summary=$1 said
+  [[ -n "$summary" ]] || return 0
+  if ! said="$(gh api --paginate "repos/$repo/issues/$pr/comments" --jq '[.[].body]' | jq -s --arg s "$summary" 'add // [] | index($s) != null')"; then
+    echo "Could not read $repo#$pr's comments; re-run to say on it which checks ran where (loom recorded it on its items)." >&2
+    return 0
+  fi
+  [[ "$said" == false ]] || return 0
+  gh pr comment "$pr" -R "$repo" --body "$summary" >/dev/null \
+    || echo "Could not say on $repo#$pr which checks ran where; loom recorded it on the PR's items." >&2
 }
 
 # Filter external-ref checks by their links, never by a possibly shared job name.
@@ -300,6 +324,10 @@ while (( $(date +%s) < deadline )); do
   if $gate_open; then sleep "$poll"; continue; fi
 
   check_behind
+  if (( behind > 0 )) && [[ -n "$local_proof" ]]; then
+    echo "$repo#$pr is behind $base: update it, then prove and review the new head (local proof holds for $head only); not merging." >&2
+    exit 1
+  fi
   if (( behind > 0 )); then
     echo "Behind $base; updating the branch and waiting for checks on the new head."
     gh pr update-branch "$pr" -R "$repo" >/dev/null || { echo "Could not update $repo#$pr from $base (a conflict?); not merging." >&2; exit 1; }
@@ -348,10 +376,6 @@ while (( $(date +%s) < deadline )); do
   if [[ -n "$local_proof" ]] && merges_later; then exit 1; fi
   gh pr merge "$pr" -R "$repo" "$method" --match-head-commit "$head" >/dev/null
   merged_as_asked "$method" || exit 1
-  if [[ -n "$local_proof" ]]; then
-    gh pr comment "$pr" -R "$repo" --body "$(jq -r .summary <<<"$local_proof")" >/dev/null \
-      || echo "Could not say on $repo#$pr which checks ran where; loom recorded it on the PR's items." >&2
-  fi
   finish; exit 0
 done
 if $gate_open; then
