@@ -19,12 +19,14 @@
       "id": "CER-14",
       "reason": "checks_failing",
       "since": "2026-12-19T08:00:00.000Z",
+      "tone": "plain",
       "line": "CI red on #728 for 2h"
     },
     {
       "id": "CER-15",
       "reason": "silent",
       "since": "2026-12-18T08:00:00.000Z",
+      "tone": "plain",
       "line": "No commit or message for 26h"
     },
     {
@@ -32,6 +34,7 @@
       "reason": "waiting_on",
       "on": "CER-15",
       "since": "2026-12-18T08:00:00.000Z",
+      "tone": "plain",
       "line": "Waiting on CER-15, stuck for 26h"
     }
   ]

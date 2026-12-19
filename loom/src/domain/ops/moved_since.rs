@@ -51,10 +51,30 @@ pub struct Stuck {
     /// The stuck item it waits on, for `waiting_on`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
-    /// When the reason began to hold: the first failed check, the last commit or message, or when what it waits on
-    /// became stuck.
+    /// When the reason began to hold: the first failed check, the last commit or message, or, for `waiting_on`, the
+    /// later of when what it waits on became stuck and when this item entered its step.
     pub since: Ts,
+    /// `bad` once the reason has held longer than `RED_AFTER_MS`, else `plain`: loom decides, the apps colour by it.
+    pub tone: Tone,
     pub line: String,
+}
+
+/// A stuck line turns bad once its reason has held this long.
+pub const RED_AFTER_MS: i64 = 3 * DAY_MS;
+
+impl Stuck {
+    /// `what` is the reason in words; the line adds how long it has held: "CI red on #728 for 3h".
+    fn new(work: &Work, reason: Reason, on: Option<&str>, since: Ts, now: Ts, what: &str) -> Self {
+        let held = now.unix_ms() - since.unix_ms();
+        Self {
+            id: work.id.clone(),
+            reason,
+            on: on.map(str::to_owned),
+            since,
+            tone: if held > RED_AFTER_MS { Tone::Bad } else { Tone::Plain },
+            line: format!("{what} for {}", clock::span(held)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,13 +178,8 @@ fn stuck(active: &[&Work], red: &BTreeMap<String, Red>, quiet: &BTreeMap<String,
             .filter(|work| !found.contains_key(&work.id))
             .filter_map(|work| {
                 let (on, since) = waits_on(work).find_map(|dep| Some((dep, *found.get(dep)?)))?;
-                Some(Stuck {
-                    id: work.id.clone(),
-                    reason: Reason::WaitingOn,
-                    line: format!("Waiting on {on}, stuck for {}", clock::span(now.unix_ms() - since.unix_ms())),
-                    on: Some(on.to_owned()),
-                    since,
-                })
+                let since = work.stage_since.map_or(since, |entered| entered.max(since));
+                Some(Stuck::new(work, Reason::WaitingOn, Some(on), since, now, &format!("Waiting on {on}, stuck")))
             })
             .collect();
         if waiting.is_empty() {
@@ -177,15 +192,11 @@ fn stuck(active: &[&Work], red: &BTreeMap<String, Red>, quiet: &BTreeMap<String,
 
 /// A reason of the item's own to be stuck, worded with how long it has held.
 fn direct(work: &Work, red: &BTreeMap<String, Red>, quiet: &BTreeMap<String, Ts>, now: Ts) -> Option<Stuck> {
-    let held = |since: Ts| clock::span(now.unix_ms() - since.unix_ms());
-    let stuck = |reason, since, line| Some(Stuck { id: work.id.clone(), reason, on: None, since, line });
     if let Some(red) = red.get(&work.id).filter(|red| now.unix_ms() - red.at.unix_ms() > FAILING_MS) {
-        return stuck(Reason::ChecksFailing, red.at, format!("CI red on #{} for {}", red.number, held(red.at)));
+        return Some(Stuck::new(work, Reason::ChecksFailing, None, red.at, now, &format!("CI red on #{}", red.number)));
     }
-    if let Some(&since) = quiet.get(&work.id) {
-        return stuck(Reason::Silent, since, format!("No commit or message for {}", held(since)));
-    }
-    None
+    let since = *quiet.get(&work.id)?;
+    Some(Stuck::new(work, Reason::Silent, None, since, now, "No commit or message"))
 }
 
 /// The open items this one waits on.

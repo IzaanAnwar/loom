@@ -122,6 +122,9 @@ pub struct Agent {
     pub children_live: u32,
     /// Quiet while its own background jobs or subagents run.
     pub waiting_on_background: bool,
+    /// Live, but silent past `runs.lost_after`: quiet, as the sidebar and the room say, not at work.
+    #[serde(default)]
+    pub quiet: bool,
     pub resume_command: Option<String>,
     pub session_name: Option<String>,
     /// `Kaze`, or `Kaze/builder-1` for a subagent (`names::run_name`).
@@ -536,6 +539,8 @@ pub fn agent_with(r: &dyn Reader, ctx: &Ctx, run: Run, facts: &RunFacts) -> Resu
         jobs_open: open.len() as u32,
         children_live,
         waiting_on_background: run.exec_state.is_live() && quiet && (!open.is_empty() || children_live > 0),
+        quiet: run.exec_state.is_live()
+            && ctx.now.secs_since(run.last_seen_at) >= ctx.cfg.lost_after()?.as_secs() as i64,
         resume_command,
         session_name: session.and_then(|s| s.name),
         run,

@@ -11,8 +11,6 @@ use crate::domain::model::{Decision, DecisionKind, DecisionState, GateFor, Pr, S
 use crate::error::Result;
 use crate::store::{DecisionQuery, Reader, RunQuery};
 
-/// A session silent this long reads as quiet.
-const QUIET_MINUTES: i64 = 10;
 /// Its item counts as worked on until it has been silent this long: a build or a long answer takes a while.
 const WORKED_ON_MINUTES: i64 = 60;
 /// A session silent this long is gone, whatever its run says.
@@ -79,6 +77,10 @@ pub struct Live {
     pub ask: Option<Ask>,
     /// The item its newest run is on.
     pub work: Option<SessionWork>,
+    /// When the session ended, for one still listed because an ask of its waits: the answer has no reader until it
+    /// is started again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<Ts>,
 }
 
 /// The open asks and the live runs, read once for every row that needs them.
@@ -126,11 +128,14 @@ impl Doing {
             }
         }
         let silent = |at: Ts| (ctx.now.unix_ms() - at.unix_ms()).max(0) / MINUTE_MS;
+        // Quiet past `runs.lost_after`, as the room, the lanes and the inbox say: one threshold, and the apps show
+        // this state rather than deciding one of their own.
+        let quiet = ctx.cfg.lost_after()?.as_secs() as i64 / 60;
         let mut sessions = Vec::new();
         for (id, seen) in seen {
             let Some(session) = r.session(&id)? else { continue };
             let minutes = silent(seen.at.unwrap_or(session.last_seen_at));
-            let Some(state) = state(seen.ask.is_some(), minutes) else { continue };
+            let Some(state) = state(seen.ask.is_some(), minutes, quiet) else { continue };
             let work = match seen.work {
                 Some(work) => r.work(&work)?.map(|w| SessionWork {
                     short: epic_rows::short_name(&w.title),
@@ -148,13 +153,14 @@ impl Doing {
                 minutes,
                 ask: seen.ask,
                 work,
+                ended_at: session.ended_at,
             });
         }
         let mut health = BTreeMap::new();
         for (work, session, at) in on {
             let Some(live) = sessions.iter().find(|live| live.id == session) else { continue };
             let minutes = silent(at);
-            let Some(state) = state(live.ask.is_some(), minutes) else { continue };
+            let Some(state) = state(live.ask.is_some(), minutes, quiet) else { continue };
             let found = Health { session: live.name.clone(), state, minutes };
             let kept = health.entry(work).or_insert_with(|| found.clone());
             if found.minutes < kept.minutes {
@@ -248,11 +254,11 @@ impl Ask {
 }
 
 /// How a session is doing, or nothing once it has been silent for a day and waits for no answer.
-fn state(waits: bool, minutes: i64) -> Option<State> {
+fn state(waits: bool, minutes: i64, quiet: i64) -> Option<State> {
     match minutes {
         _ if waits => Some(State::Waits),
-        ..QUIET_MINUTES => Some(State::Working),
-        QUIET_MINUTES..GONE_MINUTES => Some(State::Quiet),
+        _ if minutes < quiet => Some(State::Working),
+        ..GONE_MINUTES => Some(State::Quiet),
         _ => None,
     }
 }
@@ -272,10 +278,10 @@ mod tests {
 
     #[test]
     fn a_session_silent_for_a_day_is_gone_unless_it_waits_on_an_answer() {
-        assert_eq!(state(false, 3), Some(State::Working));
-        assert_eq!(state(false, 38), Some(State::Quiet));
-        assert_eq!(state(false, 23_978), None);
-        assert_eq!(state(true, 23_978), Some(State::Waits));
+        assert_eq!(state(false, 14, 15), Some(State::Working));
+        assert_eq!(state(false, 15, 15), Some(State::Quiet));
+        assert_eq!(state(false, 23_978, 15), None);
+        assert_eq!(state(true, 23_978, 15), Some(State::Waits));
     }
 
     fn item(state: WorkState, stage: Stage) -> PlaceFacts {

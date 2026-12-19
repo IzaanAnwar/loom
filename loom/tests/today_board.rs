@@ -185,6 +185,34 @@ fn an_item_is_worked_on_only_while_a_session_is_on_it() {
     let (here, _, sessions) = place(&mut env, true, &idle);
     assert_eq!(here, Some(Place::NotMoving), "nobody touched its PR for three days");
     assert_eq!(sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["s1"], "a session silent for a day is gone, one that waits is not");
+    assert_eq!(sessions[0].ended_at, None);
+
+    env.as_(&session("s1"), |tx, ctx| ops::session::end(tx, ctx, "s1", "other", None));
+    let (_, _, sessions) = place(&mut env, true, &export);
+    let s1 = sessions.iter().find(|s| s.name == "s1").expect("an ask keeps its asker listed after it stops");
+    assert_eq!((s1.state, s1.ended_at.is_some()), (State::Waits, true));
+}
+
+/// A run is at work only while it is heard from: silent past `runs.lost_after`, the agents list calls it quiet, as the
+/// sidebar and the room do.
+#[test]
+fn a_run_silent_past_the_lost_after_is_quiet() {
+    let mut env = Env::new("agents-quiet");
+    env.start_session("s1");
+    let w = env.work("Export to CSV");
+    let run = env.builder("s1", &w).unwrap();
+    let quiet = |env: &mut Env| {
+        let (cfg, now) = (env.cfg.clone(), env.now());
+        env.db
+            .read(|r| ops::home::agents(r, &human().resolve(r, &cfg, now, Source::Ui)?))
+            .unwrap()
+            .into_iter()
+            .find(|a| a.run.id == run.id)
+            .map(|a| a.quiet)
+    };
+    assert_eq!(quiet(&mut env), Some(false));
+    env.advance(env.cfg.lost_after().unwrap().as_secs() / 60);
+    assert_eq!(quiet(&mut env), Some(true));
 }
 
 /// A linked item under a private repo (here through its parent) never publishes its part.

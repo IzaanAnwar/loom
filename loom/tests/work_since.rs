@@ -11,8 +11,10 @@ use loom::domain::model::*;
 use loom::domain::ops;
 use loom::domain::ops::feed::PAGE_MAX;
 use loom::domain::ops::moved_since::{self, Reason, SinceLooked};
+use loom::domain::ops::timeline::Tone;
 use loom::store::{FeedQuery, Store};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const HOUR: u64 = 60;
 
@@ -134,11 +136,17 @@ fn each_stuck_item_says_why_and_for_how_long() {
     // and Filters and Old invoices are planned, with nobody on them, whatever they wait on or however red their PR.
     let mut want = vec![
         (index.clone(), Reason::Silent, None, "No commit or message for 26h".to_owned()),
-        (search.clone(), Reason::WaitingOn, Some(index.clone()), format!("Waiting on {index}, stuck for 26h")),
+        // Search waits on Index, stuck 26h, but has waited only since it began building, an hour ago.
+        (search.clone(), Reason::WaitingOn, Some(index.clone()), format!("Waiting on {index}, stuck for 1h")),
         (billing.clone(), Reason::ChecksFailing, None, "CI red on #9 for 25h".to_owned()),
     ];
     want.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(stuck, want);
+
+    // Bad once a reason has held over three days: Index's silence has, Search's wait has not.
+    env.advance(2 * 24 * HOUR);
+    let tones: BTreeMap<String, Tone> = read(&mut env, since).stuck.into_iter().map(|s| (s.id, s.tone)).collect();
+    assert_eq!((tones[&index], tones[&search]), (Tone::Bad, Tone::Plain));
 }
 
 /// More moves than one feed page holds are all read, newest first: the read pages back to the time, it does not stop
