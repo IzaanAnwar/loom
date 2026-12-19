@@ -10,7 +10,7 @@ import Testing
 
     @Test func aSessionReadsTheWordsLoomUses() throws {
         #expect(try decode([SessionState].self, #"["working", "busy", "waits", "idle", "quiet", "ended", null]"#)
-            == [.working, .working, .waits, .quiet, .quiet, .gone, .gone])
+            == [.working, .working, .waits, .working, .quiet, .gone, .gone], "idle is between turns, still at work")
         #expect(SessionState.waits.words("Aki", minutes: 3) == "Aki waits on you")
         #expect(SessionState.quiet.words("Moss", minutes: 38) == "Moss is quiet for 38m")
         #expect(SessionState.working.phrase(minutes: 0) == "working")

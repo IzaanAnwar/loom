@@ -79,7 +79,6 @@ nonisolated struct AgentCard: Decodable, Identifiable, Hashable, Sendable {
         case finished = "finished_at"
     }
 
-    /// Finished: done, or shipped to prod while its state still says review.
     /// Done, or shipped as loom counts it (verified on QA or in prod): it has a finish time.
     var isDone: Bool { state == "done" || finishedAt != nil }
     var finishedAt: Date? { finished?.loomDate }
@@ -108,9 +107,10 @@ nonisolated enum SessionState: Decodable, Hashable, Sendable {
 
     init(_ word: String?) {
         switch word {
-        case "working", "busy", "running", "live": self = .working
+        // "idle" is the room's word for between turns: at work until loom calls it quiet.
+        case "working", "busy", "running", "live", "idle": self = .working
         case "waits": self = .waits
-        case "quiet", "idle": self = .quiet
+        case "quiet": self = .quiet
         default: self = .gone
         }
     }
@@ -245,12 +245,17 @@ final class TodayModel {
     /// What finished since midnight here, each saying when: loom's list for its day, read against this Mac's clock.
     private(set) var finishedToday: [BoardItem] = []
 
-    /// When each agent's oldest open ask was raised, by name in lower case.
+    /// When each agent's oldest open ask was raised, by `Need.asker(_:)`.
     private(set) var oldestAsks: [String: Date] = [:]
+    /// The sessions the sidebar lists, by `Need.asker(_:)`: who raised an ask, and whether it has stopped.
+    private var sessionsByAsker: [String: AgentBoard.LiveSession] = [:]
     /// When each item's oldest open ask was raised: Work says that age for an item that waits on you.
     private(set) var oldestAskByItem: [String: Date] = [:]
 
-    func oldestAsk(from name: String) -> Date? { oldestAsks[name.lowercased()] }
+    func oldestAsk(from name: String) -> Date? { oldestAsks[Need.asker(name)] }
+
+    /// The listed session an ask came from, by the name the ask carries.
+    func session(named name: String?) -> AgentBoard.LiveSession? { name.flatMap { sessionsByAsker[Need.asker($0)] } }
 
     /// What moved on Work since the owner last looked, and what is stuck.
     private(set) var workSince: WorkSince?
@@ -408,7 +413,7 @@ final class TodayModel {
             if snapshot != today {
                 snapshot = today
                 let needs = Need.all(today)
-                oldestAsks = Need.oldest(needs) { $0.from?.lowercased() }
+                oldestAsks = Need.oldest(needs) { $0.from.map(Need.asker) }
                 oldestAskByItem = Need.oldest(needs, by: \.work)
             }
             let finished = today.doneToday.map(BoardItem.init).filter { FinishedDay.isToday($0.finishedAt, now: .now, calendar: .current) }
@@ -416,7 +421,10 @@ final class TodayModel {
             if agents != board.items { agents = board.items }
             if agentsShown != filter { agentsShown = filter }
             let sessions = AgentBoard.LiveSession.ordered(board.sessions) { self.oldestAsk(from: $0) }
-            if liveSessions != sessions { liveSessions = sessions }
+            if liveSessions != sessions {
+                liveSessions = sessions
+                sessionsByAsker = Dictionary(sessions.map { (Need.asker($0.name), $0) }) { first, _ in first }
+            }
             let hues = AvatarColors.assign(avatarHues, to: [today.me.name] + board.sessions.map(\.name) + teammates.compactMap(\.name))
             if hues != avatarHues {
                 avatarHues = hues

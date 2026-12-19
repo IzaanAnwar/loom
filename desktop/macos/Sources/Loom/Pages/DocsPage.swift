@@ -353,6 +353,7 @@ private final class SheetView: NSTableView, NSTableViewDataSource, NSTableViewDe
     }
 
     @objc func copy(_ sender: Any?) {
+        guard !selectedRowIndexes.isEmpty else { return }
         let lines = selectedRowIndexes.map { sheet.rows[$0].joined(separator: "\t") }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)

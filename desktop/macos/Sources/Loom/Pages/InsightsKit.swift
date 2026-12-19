@@ -239,27 +239,30 @@ struct CountBars: View {
     }
 }
 
-/// How full a limit is: a grey track with its load, in the waits orange from four fifths and "Full" at the limit, red
-/// only past it. The accent stays for what the owner can press.
+/// How full a limit is: a grey track with its load, in the waits orange with "Full" once loom holds more back, red
+/// only past the limit. The accent stays for what the owner can press.
 struct Meter: View {
     let load: Double
     let limit: Double
-
-    static let nearlyFull = 0.8
+    /// Whether loom holds more back: it decides, by its own limits, and the meter only shows it.
+    let isFull: Bool
+    /// What a full meter says: "Full", or "Stopped" for an account loom no longer starts work on.
+    var word = "Full"
 
     var body: some View {
         let share = limit > 0 ? load / limit : 0
+        let isOver = share > 1
         HStack(spacing: 8) {
             GeometryReader { box in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Ink.fill)
-                    Capsule().fill(share > 1 ? Series.failed : share >= Self.nearlyFull ? Ink.ask : Series.neutral)
+                    Capsule().fill(isOver ? Series.failed : isFull ? Ink.ask : Series.neutral)
                         .frame(width: box.size.width * min(1, share))
                 }
             }
             .frame(height: 6)
             .accessibilityHidden(true)
-            if share >= 1 { Text("Full").font(TextStyle.caption).foregroundStyle(share > 1 ? Ink.bad : Ink.ask) }
+            if isFull || isOver { Text(word).font(TextStyle.caption).foregroundStyle(isOver ? Ink.bad : Ink.ask) }
         }
     }
 }

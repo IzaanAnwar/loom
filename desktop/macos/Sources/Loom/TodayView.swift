@@ -38,6 +38,8 @@ struct TodayView: View {
                 .pageScroll()
                 .onGeometryChange(for: Bool.self) { [wideFrom = Self.wideFrom] in $0.size.width >= wideFrom } action: { wide = $0 }
                 .onChange(of: board.needsYouCount > 0) { had, has in asksLeaving = had && !has }
+                // With no list of asks in this window, none is left to say it has gone.
+                .onChange(of: board.owner) { _, owner in if !owner { asksLeaving = false } }
                 .onChange(of: model.wantedAsk, initial: true) { _, wanted in
                     guard let wanted else { return }
                     let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }

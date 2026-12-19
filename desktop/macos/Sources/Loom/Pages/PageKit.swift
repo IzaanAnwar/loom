@@ -154,9 +154,12 @@ final class PageData {
     static func readAhead(_ model: TodayModel, _ operation: String, args: JSON, limit: Duration = .milliseconds(500)) async -> JSON? {
         let key = key(operation, args)
         guard model.answers[key] == nil, let client = model.client else { return model.answers[key] }
-        let reading = Task { @MainActor in
+        // A pointer passing the same row again joins the read already under way rather than sending a second.
+        let reading = Self.readsAhead[key] ?? Task { @MainActor in
             if let answer: JSON = try? await client.call(operation, arguments: args) { model.answers[key] = answer }
+            Self.readsAhead[key] = nil
         }
+        Self.readsAhead[key] = reading
         let waiting = Task { try? await Task.sleep(for: limit) }
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await reading.value }
@@ -176,6 +179,9 @@ final class PageData {
     }
 
     private static func key(_ operation: String, _ args: JSON) -> JSON { ["operation": .string(operation), "args": args] }
+
+    /// The reads ahead under way, by what they read.
+    private static var readsAhead: [JSON: Task<Void, Never>] = [:]
 
     func load(_ model: TodayModel) async {
         guard let client = model.client else { return }

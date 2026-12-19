@@ -35,6 +35,7 @@ import Testing
         ("2026-12-13T12:00:00+05:30", "Sunday", "12:00"),
         ("2026-12-12T23:59:00+05:30", "Earlier", "12 Dec"),
         ("2026-12-19T15:00:00+05:30", "Today", "15:00"),
+        ("2026-12-20T09:00:00+05:30", "Today", "09:00"),
     ])
     func aFinishedItemSitsUnderItsDayAndSaysWhen(_ at: String, _ day: String, _ when: String) {
         let date = Self.date(at)
@@ -163,7 +164,7 @@ import Testing
         #expect(spoken.hasPrefix("Short, ") && spoken.contains("finished ") && !spoken.contains("in this step"))
     }
 
-    @Test(arguments: [("planned", 0), ("building", 1), ("in_pr", 2), ("merged", 3), ("qa_verified", 3), ("in_prod", 4), ("unknown", 0)])
+    @Test(arguments: [("planned", 0), ("building", 1), ("in_pr", 2), ("merged", 3), ("qa_verified", 4), ("in_prod", 4), ("unknown", 0)])
     func aStageIsOneOfFiveSteps(_ stage: String, _ step: Int) {
         #expect(Steps.step(stage) == step)
     }
@@ -172,6 +173,27 @@ import Testing
     @Test(arguments: [(0, "1m"), (59, "59m"), (60, "1h"), (2879, "47h"), (2880, "2d"), (53_280, "37d")])
     func anAgeReadsAsLoomWritesIt(_ minutes: Int, _ words: String) {
         #expect(age(minutes: minutes) == words)
+    }
+
+    /// A handoff note's byline names its writer as a person reads them, and leaves out a time it cannot read.
+    @Test func aHandoffBylineSaysWhoWroteIt() {
+        #expect(HandoffNote(body: "", updatedAt: "not a time", updatedBy: "izaan").byline == "Izaan")
+        #expect(HandoffNote(body: "", updatedAt: "", updatedBy: "agent:main").byline == "A session")
+    }
+
+    /// The room's catch-up says where it starts by calendar days, not by 24-hour spans.
+    @Test func aCatchUpStartsTodayYesterdayOnAWeekdayOrADate() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        calendar.locale = Locale(identifier: "en_GB")
+        let now = Self.date("2026-12-19T08:00:00Z")
+        let starts = ["2026-12-19T07:30:00Z", "2026-12-18T23:30:00Z", "2026-12-14T09:00:00Z", "2026-12-01T09:00:00Z"]
+            .map { RoomCatchUp.start(Self.date($0), now: now, calendar: calendar) }
+        #expect(starts == ["07:30", "yesterday at 23:30", "Monday at 09:00", "1 Dec"])
+    }
+
+    @Test func anAgeIsSpokenByTheSameRule() {
+        #expect([0, 59, 2879, 2880].map { spokenAge(minutes: $0) } == ["1 minute", "59 minutes", "47 hours", "2 days"])
     }
 
     /// A board column shows as many cards as the window is tall, and never fewer than six.
@@ -190,6 +212,13 @@ import Testing
         return try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(json.utf8))
     }
 
+    /// loom's session as the sidebar reads it, from the contract's own fixture.
+    @Test func aStoppedAskerDecodesWithWhenItEnded() throws {
+        let session = try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(contentsOf: Self.fixture("live-session.json")))
+        #expect((session.state, session.askID, session.work?.short) == (.waits, "D-1", "loom vcs"))
+        #expect(session.endedAt?.loomDate == Self.date("2026-12-18T22:00:00Z"))
+    }
+
     /// What it waits for and for how long, apart, so agents that all wait read differently; quiet is loom's state.
     @Test func anAgentsSidebarLineSaysWhatItWaitsForAndHowLong() throws {
         typealias Line = AgentBoard.LiveSession.SidebarLine
@@ -201,11 +230,13 @@ import Testing
         #expect(try line(Self.session("waits", 2, line: "Restore drill"), asked: "2026-12-16T10:00:00Z") == Line(title: "Restore drill", age: "3d"),
                 "an open ask says its own age")
         #expect(try line(Self.session("waits", 2, line: "Restore drill", ended: true), asked: "2026-12-16T10:00:00Z")
-                == Line(title: "Stopped · Restore drill", age: "3d"), "a stopped agent's ask still waits, and says it stopped")
+                == Line(title: "Restore drill", age: "3d", isStopped: true), "a stopped agent's ask still waits, and says it stopped")
         #expect(try line(Self.session("working", 2, work: "loom vcs")) == Line(title: "Working on loom vcs", age: nil))
         #expect(try line(Self.session("working", 2)) == Line(title: "Working, no item linked", age: nil))
         #expect(try line(Self.session("quiet", 38, work: "loom vcs")) == Line(title: "Quiet 38m on loom vcs", age: nil))
         #expect(Line(title: "Restore drill", age: "3d").spoken == "Restore drill, waiting 3d")
+        let stopped = Line(title: "Restore drill", age: "3d", isStopped: true)
+        #expect((stopped.shown, stopped.spoken) == ("Stopped · Restore drill", "Stopped, Restore drill, waiting 3d"))
     }
 
     /// One read of the open asks gives each asker's and each item's oldest: two asks from one asker in mixed case
@@ -218,7 +249,8 @@ import Testing
         }
         let needs = [ask("D-1", "Kai", "CER-1", "2026-12-18T10:00:00Z"), ask("D-2", "kai", "CER-2", "2026-12-16T10:00:00Z"),
                      ask("D-3", "Aki", "CER-1", nil)]
-        #expect(Need.oldest(needs) { $0.from?.lowercased() } == ["kai": Self.date("2026-12-16T10:00:00Z")])
+        #expect(Need.oldest(needs) { $0.from.map(Need.asker) } == ["kai": Self.date("2026-12-16T10:00:00Z")])
+        #expect(needs[1].isFrom("Kai") && !needs[1].isFrom("Aki") && !needs[1].isFrom(nil), "an asker is matched in any case")
         #expect(Need.oldest(needs, by: \.work) == ["CER-1": Self.date("2026-12-18T10:00:00Z"), "CER-2": Self.date("2026-12-16T10:00:00Z")])
     }
 
@@ -228,10 +260,20 @@ import Testing
         #expect(AgentBoard.LiveSession.ordered(sessions) { asked[$0] }.map(\.name) == ["Kai", "Moss", "Aki", "Kaze"])
     }
 
+    /// The board's columns: what moves. Finished items stay in the list, except when finished is the grouping, and so do
+    /// what is not moving and what no one started.
+    @Test func theBoardShowsOnlyWhatMoves() {
+        func group(_ id: String, finished: Bool = false) -> Loom.WorkGroup { Loom.WorkGroup(id: id, title: id, items: [], isFinished: finished) }
+        #expect(group(Place.inReview.rawValue).isOnBoard(.status))
+        #expect(!group(Loom.WorkGroup.sharedDone, finished: true).isOnBoard(.shared))
+        #expect(group("Today", finished: true).isOnBoard(.finished))
+        #expect(!group(Place.notMoving.rawValue).isOnBoard(.status) && !group(Loom.WorkGroup.notStarted).isOnBoard(.status))
+    }
+
     // MARK: Filters
 
     @Test func theFiltersSayWhatNarrowsThePage() {
-        let shell = Shell()
+        let shell = Shell(defaults: UserDefaults(suiteName: "WorkRulesTests.filters")!)
         #expect(shell.filterWords.isEmpty)
         shell.labelFilter = ["vcs"]
         shell.assigneeFilter = ["kai"]

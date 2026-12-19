@@ -11,8 +11,6 @@ struct WorkspaceView: View {
     @AppStorage(SettingKey.panelWidth) private var panelWidth = Metrics.panel
     /// Set a moment after the window opens: from then on a new page rises into place.
     @State private var settled = false
-    /// Whether the sidebar is on screen now, which a narrow window with the panel open can differ from the setting.
-    @State private var sidebarShown = true
 
     private var shell: Shell { model.shell }
     private var panelShown: Bool { model.selection != nil || model.shownPlan != nil }
@@ -26,13 +24,14 @@ struct WorkspaceView: View {
     var body: some View {
         // The window's own width, whatever the columns would like: it decides whether the panel floats.
         GeometryReader { window in
-            columns(sidebar: sidebarHere(in: window.size.width), floating: panelFloats(in: window.size.width))
+            // Whether the sidebar is on screen now, which a narrow window with the panel open can differ from the
+            // setting: the controls read the same answer as the columns, in the same pass.
+            let sidebar = sidebarHere(in: window.size.width)
+            columns(sidebar: sidebar, floating: panelFloats(in: window.size.width))
                 .frame(width: window.size.width, height: window.size.height)
+                .overlay(alignment: .topLeading) { WindowControls(model: model, sidebarShown: sidebar, lead: controlsLead) }
         }
         .background(Ink.window)
-        .overlay(alignment: .topLeading) {
-            WindowControls(model: model, sidebarShown: sidebarShown, lead: controlsLead)
-        }
         .overlay { SearchPalette(model: model) }
         .overlay(alignment: .bottom) { ActionResult(model: model) }
         .background(WindowChrome(shell: shell))
@@ -81,7 +80,6 @@ struct WorkspaceView: View {
             if panelShown && floating { panel.compositingGroup().elevation(.floating) }
         }
         .motion(sidebar ? Motion.sidebar : Motion.exit, value: sidebar)
-        .onChange(of: sidebar, initial: true) { _, shown in sidebarShown = shown }
     }
 
     /// Where the window's controls start: after the traffic lights, or at the edge in full screen.

@@ -100,7 +100,6 @@ enum PlainWords {
         return counts.sorted { $0.1 > $1.1 }.map { "\($0.0) (\($0.1))" }.joined(separator: ", ")
     }
 
-    /// A session's name, or "Unnamed session" for the id loom gives one nobody named.
     /// A session by its name, or one never named by the day it started: "Session from Mon 15 Dec".
     static func session(_ handle: String, started: Date? = nil) -> String {
         guard handle.range(of: #"^[0-9a-f]{8}$"#, options: .regularExpression) != nil else { return handle }

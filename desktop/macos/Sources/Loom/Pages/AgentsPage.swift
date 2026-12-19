@@ -19,7 +19,7 @@ struct AgentTree: View {
     var body: some View {
         PageBody(data: data, title: "Agents") { rows in
             let runs = rows.array
-            let working = runs.filter { ["running", "validating"].contains($0["exec_state"].string ?? "") && !$0["quiet"].bool }
+            let working = runs.filter { RunRow.state(of: $0) == .working }
             let sessions = Dictionary(grouping: runs) { $0["session_id"].string ?? "" }
             let order = sessions.keys.sorted { name(sessions[$0] ?? []) < name(sessions[$1] ?? []) }
             InsightsColumn {
@@ -66,25 +66,36 @@ private struct RunRow: View {
     let isOpen: Bool
     let toggle: () -> Void
 
+    /// The run's state as one reading of loom's: quiet when loom says so, else what its exec state means. The mark and
+    /// the word come from it together, so they never disagree.
+    static func state(of run: JSON) -> SessionState {
+        if run["quiet"].bool { return .quiet }
+        switch run["exec_state"].string {
+        case "running", "validating": return .working
+        case "awaiting_owner": return .waits
+        default: return .gone
+        }
+    }
+
     var body: some View {
         let work = run["work"]["id"].string ?? run["work_id"].string
+        let state = Self.state(of: run)
         FoldRow(isOpen: isOpen) {
             Button(action: toggle) {
                 HStack(spacing: 10) {
                     Image(systemName: "chevron.right").font(Glyph.fold).foregroundStyle(Ink.tertiary)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    Heartbeat(at: run["last_seen_at"])
+                    HealthDot(state).frame(width: 12).help(run["last_seen_at"].date.map { "Last heard \(ago($0))" } ?? "Never heard")
                     VStack(alignment: .leading, spacing: 2) {
                         Text(work.flatMap { id in model.agents.first { $0.id == id }?.short } ?? run["work"]["title"].string ?? work ?? run["kind"].text.sentence)
                             .font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
                         Text(detail(work)).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    // loom says when a live run has gone quiet; it is then not "Running", however its state reads.
-                    if run["quiet"].bool, let heard = run["last_seen_at"].date {
-                        Text("Quiet \(age(heard))").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-                    } else if let state = StateWord(state: run["exec_state"].string) {
-                        state
+                    if state == .quiet {
+                        StateWord(run["last_seen_at"].date.map { "Quiet \(age($0))" } ?? "Quiet")
+                    } else if let word = StateWord(state: run["exec_state"].string) {
+                        word
                     }
                 }
                 .padding(.leading, 10 + CGFloat(depth) * 18)
@@ -105,20 +116,6 @@ extension RunRow {
     fileprivate func detail(_ work: String?) -> String {
         [run["kind"].string?.sentence, run["branch"].string, run["started_at"].date.map { "started \(Calendar.current.isDateInToday($0) ? Clock.time($0) : Clock.dayAndTime($0))" },
          work].compactMap { $0 }.joined(separator: " · ")
-    }
-}
-
-/// A run's heartbeat: a turning ring while it reported in the last two minutes, then an empty one.
-private struct Heartbeat: View {
-    let at: JSON
-
-    var body: some View {
-        let age = at.date.map { Date().timeIntervalSince($0) } ?? .infinity
-        Group {
-            if age < 120 { Spinner(size: 11, color: Ink.secondary) } else { HealthDot(.gone) }
-        }
-        .frame(width: 12)
-        .help(at.date.map { "Last heard \(ago($0))" } ?? "Never heard")
     }
 }
 
@@ -195,7 +192,7 @@ struct AgentsCoord: View {
                 PageHeadline(title: "\(Int(builders)) of \(Int(limit)) builders at work",
                              lead: (queue.isEmpty ? "Nothing waits in the queue." : "\(plural(queue.count, "builder")) waiting in the queue.")
                                  + (coord["typical_builder_secs"].double.map { " A build usually takes \(hours($0 / 3600))." } ?? ""))
-                Meter(load: builders, limit: limit).padding(.horizontal, 10).padding(.bottom, 8)
+                Meter(load: builders, limit: limit, isFull: limit > 0 && builders >= limit).padding(.horizontal, 10).padding(.bottom, 8)
                 if !queue.isEmpty {
                     SectionLabel("Queue")
                     ForEach(Array(queue.enumerated()), id: \.offset) { _, row in
@@ -274,7 +271,7 @@ struct AgentsCapacity: View {
                             Text(limit["limit"].isNull ? "\(limit["load"].text), no limit" : "\(limit["load"].text) of \(limit["limit"].text)")
                                 .monospacedDigit().foregroundStyle(limit["status"].string == "full" ? Ink.label : Ink.secondary)
                         }
-                        if let total = limit["limit"].double, total > 0 { Meter(load: limit["load"].double ?? 0, limit: total) }
+                        if let total = limit["limit"].double, total > 0 { Meter(load: limit["load"].double ?? 0, limit: total, isFull: ["full", "warn"].contains(limit["status"].string ?? "")) }
                         if let note = PlainWords.limitNote(limit["name"].text, limit["detail"].string, load: limit["load"].double, limit: limit["limit"].double) {
                             Text(note).font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                         }
@@ -294,12 +291,12 @@ struct AgentsCapacity: View {
                                 Spacer()
                                 Text("\(Int(account["pct"].double ?? 0))% used").monospacedDigit().foregroundStyle(Ink.secondary)
                                 if let resets = account["resets_at"].date, resets > Date() {
-                                    Text("starts again \(resets.formatted(.relative(presentation: .named)))").foregroundStyle(Ink.tertiary)
+                                    Text("starts again \(Clock.dayAndTime(resets))").foregroundStyle(Ink.tertiary)
                                 } else if let read = account["at"].date, !account["fresh"].bool {
                                     Text("last read \(ago(read))").foregroundStyle(Ink.tertiary)
                                 }
                             }
-                            Meter(load: account["pct"].double ?? 0, limit: 100)
+                            Meter(load: account["pct"].double ?? 0, limit: 100, isFull: account["stopped"].bool, word: "Stopped")
                         }
                         .font(TextStyle.body)
                         .padding(.horizontal, 10)

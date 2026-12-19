@@ -372,10 +372,15 @@ private nonisolated struct ReaderSource: Equatable, Sendable {
         }
     }
 
-    /// The build for this document, finished or not; the reader owns it from here.
+    /// The build for this document at this width, finished or not; the reader owns it from here.
     fileprivate static func take(_ document: ReaderSource, width: CGFloat) -> Build? {
-        guard let building, building.document == document, building.width == width else { return nil }
+        guard let building, building.document == document else { return nil }
         self.building = nil
+        // Built for another width, it is of no use to anyone: the reader builds its own.
+        guard building.width == width else {
+            building.task.cancel()
+            return nil
+        }
         return building
     }
 }

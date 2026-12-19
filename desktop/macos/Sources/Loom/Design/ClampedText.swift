@@ -18,6 +18,7 @@ struct ClampedText: View {
     @State private var blocks: [MarkdownBlockFrame] = []
     /// How much of the text the lead holds, in bytes; it grows while the lead is too short to fill the fold.
     @State private var budget = Self.firstBudget
+    @State private var lead = Lead()
 
     private static let fade: CGFloat = 18
     /// More than the fold's six lines of prose at the widest column: most leads are laid out once.
@@ -29,7 +30,7 @@ struct ClampedText: View {
     }
 
     /// Where the lead ends while folded; nil once open, or when the lead is the whole text.
-    private var leadEnd: String.Index? { showsWhole ? nil : Markdown.leadEnd(of: text, past: budget) }
+    private var leadEnd: String.Index? { showsWhole ? nil : lead.end(of: text, past: budget) }
     /// The room the fold needs: its lines and the two a fold must hide to be worth a click.
     private var foldRoom: CGFloat { CGFloat(lines + 2) * lineHeight + 1 }
 
@@ -121,6 +122,19 @@ struct ClampedText: View {
                     .accessibilityHint(isOpen ? "Shows the first lines only" : "Shows the whole text")
             }
         }
+    }
+}
+
+/// Where a text's lead ends, found once per text and budget: a text with no cut is read to its end to learn that, and a
+/// view's body runs on every redraw.
+private final class Lead {
+    private var found: (text: String, budget: Int, end: String.Index?)?
+
+    func end(of text: String, past budget: Int) -> String.Index? {
+        if let found, found.budget == budget, found.text == text { return found.end }
+        let end = Markdown.leadEnd(of: text, past: budget)
+        found = (text, budget, end)
+        return end
     }
 }
 

@@ -53,8 +53,9 @@ struct Steps: View {
         case "planned": 0
         case "building": 1
         case "in_pr": 2
-        case "merged", "on_qa", "qa_verified": 3
-        case "in_prod": 4
+        case "merged", "on_qa": 3
+        // Verified on QA counts as shipped, as loom's finish time does: a finished item's steps are all done.
+        case "qa_verified", "in_prod": 4
         default: 0
         }
     }

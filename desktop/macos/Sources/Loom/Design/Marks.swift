@@ -39,7 +39,7 @@ struct StageTrack: View {
 }
 
 /// A session at a glance, the same everywhere: a turning ring while it works, an orange dot while it waits on you, a
-/// grey dot while idle, an empty ring once quiet or gone.
+/// grey dot once quiet, an empty ring once gone.
 struct HealthDot: View {
     let state: SessionState
     var size: CGFloat = 7
@@ -97,11 +97,13 @@ struct Avatar: View {
 /// Each name's colour. The names present now (the owner and the live sessions) each hold one of eight colours, kept
 /// while they stay and freed when they leave, so no two present names ever share one. Any other name, as an old
 /// message's sender, takes a colour from its spelling and says two letters, so it never passes for a present one.
-/// None is a state's colour (orange, green, purple, blue-green, red), so a state's dot always reads against them, and
-/// none is grey: a grey bar reads as people and a grey avatar as idle.
+/// Each is at least 30° of hue from the others and 15° from every state's colour (waits orange, done green, failed red,
+/// merged purple, working blue-green, the accent): fourteen hues 30° apart would need 420°, so the states keep the
+/// narrower gap and their stronger saturation. None is grey: a grey bar reads as people and a grey avatar as idle.
+/// White initials read on each at 4.5:1 or better.
 nonisolated enum AvatarColors {
-    static let hues: [Color] = [0x3D7BC3, 0x5A5FC8, 0xC04A78, 0x8B5E3C, 0x5E8A2E, 0x7A7A2E, 0x9A4FA0, 0xA8448A]
-        .map { Color(light: $0, dark: $0) }
+    static let values: [UInt32] = [0x3D45B6, 0xC14672, 0x3F7728, 0x9144C1, 0x896D2E, 0xBF40AE, 0x687828, 0x2C843F]
+    static let hues: [Color] = values.map { Color(light: $0, dark: $0) }
 
     /// The colours for the names present now. A name keeps the colour it was given for as long as it holds one, through
     /// a refresh that lists nobody; a new name takes the lowest free colour, and only when none is free takes one back

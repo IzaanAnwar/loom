@@ -178,7 +178,7 @@ struct RoomChannel: Identifiable, Hashable {
 struct RoomMember: Hashable {
     let sessionId: String
     let handle: String
-    /// "busy", "working", "running", "waits", "idle" or "quiet".
+    /// The room's word: "busy" or "idle" (between turns), "live", "quiet" past `runs.lost_after`, or a run state.
     let status: String
     /// The items it worked on, the latest last.
     let work: [String]
@@ -205,6 +205,4 @@ struct RoomMember: Hashable {
     /// The name its mark is drawn for: the session it helps, or one shared mark for every session never named, so
     /// they don't each take a colour of their own.
     var markName: String { name == handle ? SpeakerMark.family(handle) : "Session" }
-
-    var isWorking: Bool { ["busy", "working", "running"].contains(status) }
 }

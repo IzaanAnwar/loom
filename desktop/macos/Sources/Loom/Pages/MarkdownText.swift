@@ -41,7 +41,9 @@ struct MarkdownText: View {
     /// the main thread.
     private static func shownAtOnce(_ source: String) -> [Markdown.Block] {
         guard source.utf8.count > parsedAtOnce, !Markdown.isParsed(source) else { return Markdown.blocks(source) }
-        guard let end = Markdown.leadEnd(of: source, within: parsedAtOnce) else { return Markdown.blocks(String(source.prefix(parsedAtOnce))) }
+        guard let end = Markdown.leadEnd(of: source, within: parsedAtOnce) else {
+            return Markdown.blocks(String(source[..<source.utf8.index(source.startIndex, offsetBy: parsedAtOnce)]))
+        }
         return Markdown.blocks(String(source[..<end]))
     }
 

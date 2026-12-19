@@ -28,8 +28,7 @@ struct WorkView: View {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
             } else if shell.layout == .board && shell.grouping != .changes {
-                WorkBoard(model: model, groups: groups.filter { !$0.isFinished || shell.grouping == .finished }
-                    .filter { ![Place.notMoving.rawValue, WorkGroup.notStarted].contains($0.id) })
+                WorkBoard(model: model, groups: groups.filter { $0.isOnBoard(shell.grouping) })
                     .transition(.pageEnter)
             } else {
                 VStack(spacing: 0) {
@@ -128,6 +127,12 @@ struct WorkGroup: Identifiable {
 
     /// On Since You Looked, the stuck items for one reason: folded to one line with its count.
     static func stuck(_ reason: WorkSince.Reason) -> String { "stuck.\(reason.rawValue)" }
+
+    /// Whether the board shows it as a column: the list keeps finished items (unless finished is the grouping), what is
+    /// not moving and what no one started.
+    func isOnBoard(_ grouping: Shell.Grouping) -> Bool {
+        (!isFinished || grouping == .finished) && ![Place.notMoving.rawValue, Self.notStarted].contains(id)
+    }
 }
 
 /// What he looks for when he comes back to Work: what needs him, what moved after he last looked, what is stuck by
@@ -177,8 +182,11 @@ extension TodayModel {
             let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
         case .changes:
-            let split = SinceYouLooked(items, report: workSince)
-            let notes = workSince?.notes ?? [:]
+            // A report the last read could not renew is not shown as current: under its failure, and before the first
+            // read, only what needs you and the rest of the open work.
+            let report = workSinceFailure == nil ? workSince : nil
+            let split = SinceYouLooked(items, report: report)
+            let notes = report?.notes ?? [:]
             let stuck = WorkSince.Reason.allCases.compactMap { reason in
                 split.stuck[reason].map {
                     WorkGroup(id: WorkGroup.stuck(reason), title: reason.title, items: $0, place: .notMoving, folds: true, notes: notes)
@@ -187,7 +195,7 @@ extension TodayModel {
             return [
                 WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: split.needs, place: .needsYou, folds: true, notes: asks),
                 WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true, notes: notes),
-            ] + stuck + [WorkGroup(id: WorkGroup.unchanged, title: "No change", items: split.rest, folds: true)]
+            ] + stuck + [WorkGroup(id: WorkGroup.unchanged, title: report == nil ? "Open work" : "No change", items: split.rest, folds: true)]
         case .plan, .shared:
             // A lane holds what is still to do; the team's finished items fold away at the end, out of the plan.
             let lanes = Lane.allCases.map { lane in

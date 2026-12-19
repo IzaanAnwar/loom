@@ -73,7 +73,7 @@ struct AgentPage: View {
 
     @ViewBuilder
     private func content(_ session: AgentBoard.LiveSession) -> some View {
-        let asks = model.snapshot.map(Need.all)?.filter { $0.from == session.name } ?? []
+        let asks = model.snapshot.map(Need.all)?.filter { $0.isFrom(session.name) } ?? []
         let items = model.agentItems.filter { $0.health?.session == session.name || $0.id == session.work?.id }
         VStack(alignment: .leading, spacing: 0) {
             let stopped = session.endedAt?.loomDate
@@ -135,6 +135,9 @@ private struct AgentByline: View {
                 .opacity(session.endedAt == nil ? 1 : 0.5)
             Text("\(Text(session.name).foregroundStyle(Ink.label)) · \(words)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(session.name), \(words)")
+        .accessibilityAddTraits(.isHeader)
         .padding(.bottom, 8)
     }
 }

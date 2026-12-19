@@ -290,13 +290,11 @@ private struct RoomList: View {
         }
     }
 
-    /// "1 working, 4 idle, 9 quiet": only the states some session is in.
+    /// "5 working, 9 quiet": only the groups some session is in, as the sessions list files them.
     private var sessionCounts: String {
-        let states = list.sessions.map(\.status)
-        let working = states.filter { ["busy", "working", "running"].contains($0) }.count
-        let idle = states.filter { $0 == "idle" }.count
-        let parts = [(working, "working"), (idle, "idle"), (states.count - working - idle, "quiet")].filter { $0.0 > 0 }
-        return parts.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+        let groups = list.sessions.map { RoomSessions.group(of: SessionState($0.status)) }
+        return RoomSessions.groups.map { group in (groups.filter { $0 == group }.count, group.lowercased()) }
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
     }
 
     private func isSession(_ target: RoomTarget) -> Bool {

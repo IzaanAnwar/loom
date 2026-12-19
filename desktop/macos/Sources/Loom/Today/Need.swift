@@ -34,6 +34,15 @@ struct Need: Identifiable {
         }
     }
 
+    /// A name as asks are matched by: an ask carries its session's name as it was written then, in any case.
+    static func asker(_ name: String) -> String { name.lowercased() }
+
+    /// Whether the agent named `name` raised it.
+    func isFrom(_ name: String?) -> Bool {
+        guard let from, let name else { return false }
+        return Self.asker(from) == Self.asker(name)
+    }
+
     var at: Date? {
         switch kind {
         case .ask(let ask): ask.openedAt
@@ -51,7 +60,7 @@ struct Need: Identifiable {
         }
     }
 
-    /// When the oldest open need of each key was raised: by asker (its name in lower case), an agent waits on you
+    /// When the oldest open need of each key was raised: by asker (`asker(_:)`), an agent waits on you
     /// since then; by item, the item does. One read of Today's needs, so the sidebar, Work and Today give one age.
     static func oldest(_ needs: [Need], by key: (Need) -> String?) -> [String: Date] {
         var oldest: [String: Date] = [:]

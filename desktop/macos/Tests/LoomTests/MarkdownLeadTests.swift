@@ -71,6 +71,13 @@ import Testing
         #expect(Self.lead(table, past: 3) == "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n")
     }
 
+    /// A long log in one code block has no cut: the first screen asks only as far as its budget, and learns so there.
+    @Test func aTextWithNoCutHasNoLeadWithinItsBudget() {
+        let log = "```\n" + String(repeating: "a log line with no blank line after it\n", count: 5000) + "```\n\nAfter."
+        #expect(Markdown.leadEnd(of: log, within: 2000) == nil)
+        #expect(Self.lead(log, past: 2000) == String(log.dropLast("After.".count)))
+    }
+
     /// A cut is a slice of the text as written, so a lead of a Windows text is shorter than the text only when it is cut.
     @Test func aTextWithWindowsLineEndsIsCutAsWritten() {
         #expect(Self.lead("aaaa aaaa\r\n\r\nbbbb bbbb\r\n\r\ncccc", past: 5) == "aaaa aaaa\r\n\r\n")

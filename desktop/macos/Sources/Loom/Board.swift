@@ -129,14 +129,16 @@ struct BoardItem: Identifiable, Hashable {
 @MainActor
 @Observable
 final class Shell {
+    /// Where its choices are kept: the app's defaults, or a test's own.
+    private let defaults: UserDefaults
     var spaces: [Space] = []
     /// The space the boards and pages show; nil is every space.
     var spaceKey: String? {
-        didSet { UserDefaults.standard.set(spaceKey, forKey: SettingKey.lastSpace) }
+        didSet { defaults.set(spaceKey, forKey: SettingKey.lastSpace) }
     }
     /// Whether the sidebar shows; ⌃⌘S and the bar's button hide and show it.
-    var sidebarShown = UserDefaults.standard.object(forKey: SettingKey.sidebarShown) as? Bool ?? true {
-        didSet { UserDefaults.standard.set(sidebarShown, forKey: SettingKey.sidebarShown) }
+    var sidebarShown = true {
+        didSet { defaults.set(sidebarShown, forKey: SettingKey.sidebarShown) }
     }
     /// The window fills the screen: the traffic lights are gone, so nothing makes room for them.
     var fullScreen = false
@@ -145,10 +147,10 @@ final class Shell {
     /// How Work groups its items, and whether as a list or as columns. It opens on what changed since he looked:
     /// agents move the work, so what he needs is what needs him, what moved and what is stuck.
     var grouping: Grouping = .changes {
-        didSet { UserDefaults.standard.set(grouping.rawValue, forKey: SettingKey.workGrouping) }
+        didSet { defaults.set(grouping.rawValue, forKey: SettingKey.workGrouping) }
     }
     var layout: WorkLayout = .list {
-        didSet { UserDefaults.standard.set(layout.rawValue, forKey: SettingKey.workLayout) }
+        didSet { defaults.set(layout.rawValue, forKey: SettingKey.workLayout) }
     }
     /// The status groups folded shut on Work, by id: what moves stays open.
     var folded: Set<String> = Set([Place.notMoving.rawValue, WorkGroup.notStarted, WorkGroup.unchanged, WorkGroup.sharedDone] + WorkSince.Reason.allCases.map { WorkGroup.stuck($0) })
@@ -159,7 +161,7 @@ final class Shell {
     /// Marks everything up to now as seen.
     func leftWork() {
         lookedAt = .now
-        UserDefaults.standard.set(lookedAt, forKey: SettingKey.workLookedAt)
+        defaults.set(lookedAt, forKey: SettingKey.workLookedAt)
     }
 
     /// The item whose title is being edited in place.
@@ -172,8 +174,8 @@ final class Shell {
     /// The board shows archived items only, instead of the open ones.
     var showsArchived = false
 
-    init() {
-        let defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         if let looked = defaults.object(forKey: SettingKey.workLookedAt) as? Date {
             lookedAt = looked
         } else {
@@ -181,6 +183,7 @@ final class Shell {
             defaults.set(lookedAt, forKey: SettingKey.workLookedAt)
         }
         spaceKey = defaults.string(forKey: SettingKey.lastSpace)
+        sidebarShown = defaults.object(forKey: SettingKey.sidebarShown) as? Bool ?? true
         grouping = defaults.choice(SettingKey.workGrouping, default: Grouping.changes)
         layout = defaults.choice(SettingKey.workLayout, default: WorkLayout.list)
     }

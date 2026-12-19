@@ -31,9 +31,9 @@ nonisolated enum Markdown {
         return Cuts(source).first { $0.bytes >= budget }?.end
     }
 
-    /// The last cut at or within `budget` bytes, or nil when the text has none that early.
+    /// The last cut at or within `budget` bytes, or nil when the text has none that early. It reads no further.
     static func leadEnd(of source: String, within budget: Int) -> String.Index? {
-        Cuts(source).prefix { $0.bytes <= budget }.last?.end
+        Cuts(source, upTo: budget).prefix { $0.bytes <= budget }.last?.end
     }
 
     /// The places a text may be cut so its start parses to the same first blocks as the whole: before each line that
@@ -43,19 +43,22 @@ nonisolated enum Markdown {
         struct Cut { let end: String.Index; let bytes: Int }
 
         private let source: String
+        /// How many bytes it reads at most.
+        private let limit: Int
         private var position: String.Index
         private var bytes = 0
         private var inCode = false
         private var afterBlank = false
 
-        init(_ source: String) {
+        init(_ source: String, upTo limit: Int = .max) {
             self.source = source
+            self.limit = limit
             position = source.utf8.startIndex
         }
 
         mutating func next() -> Cut? {
             let utf8 = source.utf8
-            while position < utf8.endIndex {
+            while position < utf8.endIndex, bytes <= limit {
                 let start = position
                 let newline = utf8[start...].firstIndex(of: UInt8(ascii: "\n"))
                 position = newline.map { utf8.index(after: $0) } ?? utf8.endIndex
@@ -80,10 +83,14 @@ nonisolated enum Markdown {
     }
 
     /// A line that opens or closes a code block.
-    private static func isFence(_ line: some StringProtocol) -> Bool { line.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
+    private static func isFence(_ line: some StringProtocol) -> Bool { line.utf8.drop(while: isSpace).starts(with: "```".utf8) }
 
     /// A line that ends a paragraph, a quote or a list item.
-    private static func isBlank(_ line: some StringProtocol) -> Bool { line.trimmingCharacters(in: .whitespaces).isEmpty }
+    private static func isBlank(_ line: some StringProtocol) -> Bool { line.utf8.allSatisfy(isSpace) }
+
+    /// A space or a tab: what may indent a fence or fill a blank line in Markdown, read as bytes so a long text is
+    /// scanned without Foundation's trimming.
+    private static func isSpace(_ byte: UInt8) -> Bool { byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") }
 
     /// A block's inline markdown (bold, italics, code, links) as styled text, parsed once.
     static func inline(_ text: String) -> AttributedString {

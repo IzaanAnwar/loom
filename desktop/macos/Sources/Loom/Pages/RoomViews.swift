@@ -103,15 +103,17 @@ struct RoomCatchUp: View {
     }
 
     /// Where the window starts, as a person says it: "09:30", "yesterday at 09:30", "Monday at 09:30", "12 Dec".
-    private static func start(_ date: Date) -> String {
-        let calendar = Calendar.current
-        let time = Clock.time(date)
-        if calendar.isDateInToday(date) { return time }
-        if calendar.isDateInYesterday(date) { return "yesterday at \(time)" }
-        if let days = calendar.dateComponents([.day], from: date, to: .now).day, days < 7 {
-            return "\(date.formatted(.dateTime.weekday(.wide))) at \(time)"
+    static func start(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        let time = Clock.time(date, calendar: calendar)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        if days == 0 { return time }
+        if days == 1 { return "yesterday at \(time)" }
+        if days < 7 {
+            let weekday = Date.VerbatimFormatStyle(format: "\(weekday: .wide)", locale: calendar.locale ?? .current,
+                                                   timeZone: calendar.timeZone, calendar: calendar)
+            return "\(date.formatted(weekday)) at \(time)"
         }
-        return Clock.day(date)
+        return Clock.day(date, calendar: calendar)
     }
 
     private func lead(_ digest: JSON) -> String {
@@ -269,7 +271,7 @@ struct RoomSessionChat: View {
     }
 }
 
-/// Every session of this Mac, working first, then idle, then quiet: the sidebar lists only those at work, this
+/// Every session of this Mac, working first, then quiet: the sidebar lists only those at work, this
 /// lists them all, each opening its chat. A session the sidebar shows takes the sidebar's state, so the two never
 /// disagree; the rest go by the room's word.
 struct RoomSessions: View {
@@ -278,17 +280,11 @@ struct RoomSessions: View {
     let work: (RoomMember) -> String?
     let open: (String) -> Void
 
-    private static let groups = ["Working", "Quiet"]
+    static let groups = ["Working", "Quiet"]
 
-    /// Its state as the sidebar shows it: loom's, for a session the sidebar lists; else the room's word for it. Between
-    /// turns ("idle") is working until loom calls it quiet, past the same `runs.lost_after` the sidebar's state uses.
+    /// Its state as the sidebar shows it: loom's, for a session the sidebar lists; else the room's word for it.
     static func state(of member: RoomMember, live: [String: SessionState]) -> SessionState {
-        if let state = live[member.sessionId] { return state }
-        switch member.status {
-        case "waits": return .waits
-        case "quiet": return .quiet
-        default: return .working
-        }
+        live[member.sessionId] ?? SessionState(member.status)
     }
 
     nonisolated static func group(of state: SessionState) -> String {
@@ -310,11 +306,12 @@ struct RoomSessions: View {
                     if !members.isEmpty {
                         SectionLabel(group, top: group == Self.groups[0] ? 0 : 24)
                         ForEach(members, id: \.sessionId) { member in
+                            let state = states[member.sessionId, default: .working]
                             Button { open(member.sessionId) } label: {
                                 HStack(spacing: 12) {
                                     // A session never named has no colour of its own: a terminal, not two grey letters.
                                     if member.name == member.handle {
-                                        AgentMark(name: member.markName, state: states[member.sessionId] ?? .gone,
+                                        AgentMark(name: member.markName, state: state,
                                                   minutes: 0, size: 28)
                                     } else {
                                         Image(systemName: "apple.terminal").font(Glyph.session).foregroundStyle(Ink.tertiary)
@@ -337,7 +334,8 @@ struct RoomSessions: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.row())
-                            .accessibilityLabel([member.name, work(member)].compactMap { $0 }.joined(separator: ", "))
+                            .accessibilityLabel([member.name, Self.group(of: state).lowercased(), work(member),
+                                                 member.unread > 0 ? "\(member.unread) unread" : nil].compactMap { $0 }.joined(separator: ", "))
                         }
                     }
                 }

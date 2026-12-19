@@ -136,8 +136,7 @@ extension BoardItem {
         if finished, let finishedAt {
             parts.append("finished \(Clock.dayAndTime(finishedAt))")
         } else if !finished, let since {
-            let span = Duration.seconds(max(0, now.timeIntervalSince(since)))
-            parts.append("in this step for " + span.formatted(.units(allowed: [.days, .hours, .minutes], width: .wide, maximumUnitCount: 1)))
+            parts.append("in this step for \(spokenAge(minutes: Int(now.timeIntervalSince(since) / 60)))")
         }
         return parts.joined(separator: ", ")
     }
@@ -210,6 +209,15 @@ nonisolated func age(minutes: Int) -> String {
     case let minutes where minutes < 60: "\(minutes)m"
     case let minutes where minutes < 2880: "\(minutes / 60)h"
     case let minutes: "\(minutes / 1440)d"
+    }
+}
+
+/// An age as VoiceOver says it, by the same rule: "47 hours", where a sum in days would say "2 days".
+nonisolated func spokenAge(minutes: Int) -> String {
+    switch max(1, minutes) {
+    case let minutes where minutes < 60: plural(minutes, "minute")
+    case let minutes where minutes < 2880: plural(minutes / 60, "hour")
+    case let minutes: plural(minutes / 1440, "day")
     }
 }
 

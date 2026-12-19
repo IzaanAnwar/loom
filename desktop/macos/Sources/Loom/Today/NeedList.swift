@@ -19,7 +19,7 @@ struct NeedList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(shown) { need in
-                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id, showsAsker: need.from?.lowercased() != asker?.lowercased())
+                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id, showsAsker: !need.isFrom(asker))
                     .opacity(fading.contains(need.id) ? 0 : 1)
                     .frame(height: closing.contains(need.id) ? 0 : nil, alignment: .top)
                     .clipped()
@@ -96,7 +96,7 @@ private struct NeedRow: View {
 
     private var isOpen: Bool { model.openNeed == need.id }
     private var hasStopped: Bool {
-        need.from.map { from in model.liveSessions.contains { $0.name.lowercased() == from.lowercased() && $0.endedAt != nil } } ?? false
+        model.session(named: need.from)?.endedAt != nil
     }
 
     var body: some View {

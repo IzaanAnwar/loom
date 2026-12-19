@@ -38,8 +38,8 @@ struct AskCard: View {
             } else {
                 let isCommand = ask.card["kind"].string == "command"
                 if let body = body(isCommand: isCommand) { ClampedText(body).foregroundStyle(Ink.secondary) }
-                // Context, not more instruction: lighter than the body, and never folded away.
-                if let why = ask.why { Text("Why now: \(why)").foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true) }
+                // Context, not more instruction: lighter than the body, in its own short fold.
+                if let why = ask.why { ClampedText("Why now: \(why)", lines: 3).foregroundStyle(Ink.tertiary) }
                 if isCommand { CommandBlock(command: ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask) }
             }
             AskFacts(card: ask.card)
@@ -136,7 +136,7 @@ struct AskCard: View {
                         Task { await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation") }
                     }
                 }
-                if let asker = ask.asker, let session = model.liveSessions.first(where: { $0.name == asker }) {
+                if let asker = ask.asker, let session = model.session(named: asker) {
                     Button("Open \(asker)’s Page") { model.showAgent(session.id) }
                 }
                 if ask.gate == nil && !ask.isChore { Button("Already Done") { Task { await finish() } } }
@@ -174,7 +174,7 @@ struct AskCard: View {
     }
 
     private var askerStopped: Bool {
-        ask.asker.map { asker in model.liveSessions.contains { $0.name == asker && $0.endedAt != nil } } ?? false
+        model.session(named: ask.asker)?.endedAt != nil
     }
 
     private func finish() async {

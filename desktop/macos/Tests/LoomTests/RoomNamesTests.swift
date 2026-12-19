@@ -25,7 +25,7 @@ import Testing
     /// Room files each session where the sidebar does: loom's state when the sidebar lists it, else the room's word, where
     /// between turns is still working.
     @Test(arguments: [
-        ("busy", nil, "Working"), ("idle", nil, "Working"), ("live", nil, "Working"), ("waits", nil, "Working"),
+        ("busy", nil, "Working"), ("idle", nil, "Working"), ("live", nil, "Working"),
         ("quiet", nil, "Quiet"), ("idle", SessionState.quiet, "Quiet"), ("quiet", SessionState.waits, "Working"),
         ("busy", SessionState.gone, "Quiet"),
     ] as [(String, SessionState?, String)])

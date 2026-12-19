@@ -94,13 +94,14 @@ private struct AgentRow: View {
     }
 
     var body: some View {
+        let line = session.sidebarLine(oldestAsk: model.oldestAsk(from: session.name), now: .now)
         Button { model.go(toAgent: session.id) } label: {
             HStack(spacing: 9) {
                 AgentMark(name: session.name, state: session.state, minutes: session.minutes, turns: true)
                     .opacity(session.endedAt == nil ? 1 : 0.5)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
-                    lineText.font(TextStyle.detail).fadesOut()
+                    lineText(line).font(TextStyle.detail).fadesOut()
                 }
             }
             .padding(.horizontal, 8)
@@ -128,12 +129,10 @@ private struct AgentRow: View {
         .transition(.opacity)
     }
 
-    private var line: AgentBoard.LiveSession.SidebarLine { session.sidebarLine(oldestAsk: model.oldestAsk(from: session.name), now: .now) }
-
     /// What it waits for in secondary and how long in the ask colour, so five waiting agents read apart; any other
     /// line stays grey.
-    private var lineText: Text {
-        let title = Text(line.title).foregroundStyle(line.age == nil && !isCurrent ? Ink.tertiary : Ink.secondary)
+    private func lineText(_ line: AgentBoard.LiveSession.SidebarLine) -> Text {
+        let title = Text(line.shown).foregroundStyle(line.age == nil && !isCurrent ? Ink.tertiary : Ink.secondary)
         guard let age = line.age else { return title }
         return Text("\(title) · \(Text(age).foregroundStyle(Ink.ask))")
     }
@@ -169,18 +168,23 @@ extension AgentBoard.LiveSession {
     struct SidebarLine: Equatable {
         let title: String
         let age: String?
+        /// The agent stopped with this ask still open: it reads the answer when it starts again.
+        var isStopped = false
+
+        /// The line as the row shows it.
+        var shown: String { isStopped ? "Stopped · \(title)" : title }
 
         /// The line as one phrase, for the tooltip and VoiceOver.
-        var spoken: String { age.map { "\(title), waiting \($0)" } ?? title }
+        var spoken: String { [isStopped ? "Stopped" : nil, title, age.map { "waiting \($0)" }].compactMap { $0 }.joined(separator: ", ") }
     }
 
     /// Its sidebar line. `oldestAsk` comes from the asks Today shows, so the two agree; quiet is loom's state, never a
     /// threshold of the app's own.
     func sidebarLine(oldestAsk: Date?, now: Date) -> SidebarLine {
-        let stopped = endedAt == nil ? "" : "Stopped · "
-        if let oldestAsk { return SidebarLine(title: stopped + asks, age: age(oldestAsk, now: now)) }
+        let stopped = endedAt != nil
+        if let oldestAsk { return SidebarLine(title: asks, age: age(oldestAsk, now: now), isStopped: stopped) }
         switch state {
-        case .waits: return SidebarLine(title: stopped + asks, age: age(minutes: minutes))
+        case .waits: return SidebarLine(title: asks, age: age(minutes: minutes), isStopped: stopped)
         case .working: return SidebarLine(title: work.map { "Working on \($0.short)" } ?? line, age: nil)
         case .quiet, .gone: return SidebarLine(title: "Quiet \(age(minutes: minutes))" + (work.map { " on \($0.short)" } ?? ""), age: nil)
         }

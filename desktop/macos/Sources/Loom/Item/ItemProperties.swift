@@ -42,7 +42,7 @@ struct Properties: View {
             }
             if let health = item.health {
                 row("Agent") {
-                    let session = model.liveSessions.first { $0.name == health.session }
+                    let session = model.session(named: health.session)
                     Button { if let session { model.showAgent(session.id) } } label: {
                         HStack(spacing: 6) {
                             AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16)
@@ -52,6 +52,8 @@ struct Properties: View {
                     .buttonStyle(.plain)
                     .disabled(session == nil)
                     .help(session == nil ? health.words : "\(health.words). Open its page to read or message it.")
+                    .accessibilityLabel(health.words)
+                    .accessibilityHint(session == nil ? "" : "Opens its page")
                 }
             }
             if let pr = item.pr {
