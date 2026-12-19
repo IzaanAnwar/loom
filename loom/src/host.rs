@@ -61,7 +61,7 @@ fn parse_memory_pressure(t: &str) -> Option<f64> {
     line.rsplit(':').next()?.trim().trim_end_matches('%').trim().parse().ok()
 }
 
-pub(crate) fn swap_used() -> Option<u64> {
+fn swap_used() -> Option<u64> {
     if let Some(t) = run("sysctl", &["-n", "vm.swapusage"]) {
         return parse_swapusage(&t);
     }
@@ -70,9 +70,26 @@ pub(crate) fn swap_used() -> Option<u64> {
     Some((kb("SwapTotal:")? - kb("SwapFree:")?) * 1024)
 }
 
+/// The swap files' total size on macOS (`vm.swapusage` total): what swap takes of the disk. None elsewhere, where
+/// swap is usually a partition of its own.
+pub(crate) fn swap_files() -> Option<u64> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    parse_swap_files(&run("sysctl", &["-n", "vm.swapusage"])?)
+}
+
+pub(crate) fn parse_swap_files(t: &str) -> Option<u64> {
+    swapusage_field(t, "total =")
+}
+
 /// `total = 4096.00M  used = 3155.25M  free = 940.75M  (encrypted)`.
 fn parse_swapusage(t: &str) -> Option<u64> {
-    let v = t.split("used =").nth(1)?.split_whitespace().next()?;
+    swapusage_field(t, "used =")
+}
+
+fn swapusage_field(t: &str, field: &str) -> Option<u64> {
+    let v = t.split(field).nth(1)?.split_whitespace().next()?;
     let (num, unit) = v.split_at(v.find(|c: char| c.is_ascii_alphabetic())?);
     let n: f64 = num.parse().ok()?;
     let mult = match unit {

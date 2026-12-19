@@ -99,36 +99,95 @@ pub fn open_under(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     Ok(open_files()?.under(root))
 }
 
-/// On macOS the swap files live in the same APFS container as the data volume, so a growing swap file takes free
-/// disk (19 Dec: 2 GB of it). That is memory pressure, not the build's files, and it is taken out of the build's disk
-/// numbers. Elsewhere swap is usually its own partition and leaves free disk alone.
+/// On macOS the swap files (`/System/Volumes/VM/swapfile*`) live in the same APFS container as the data volume, so a
+/// new swap file takes free disk (19 Dec: 2 GB of it). That is memory pressure, not the run's files, and it is taken
+/// out of a run's disk numbers when they come from free disk. What takes disk is the files' total size (`vm.swapusage`
+/// total), not the swap in use inside them (C14 of review r2). Elsewhere swap is usually its own partition.
 const SWAP_TAKES_DISK: bool = cfg!(target_os = "macos");
+/// How often a run's target folder is measured: a walk over its files, so less often than free disk.
+const TARGET_EVERY: Duration = Duration::from_secs(10);
 
-/// One run's measurements.
+/// Bytes a folder takes on disk: the allocated size of every file under it, each hard link once (Cargo links
+/// `deps/<bin>` to `<profile>/<bin>`), never through a symlink. A folder that isn't there takes 0.
+pub fn dir_bytes(root: &Path) -> u64 {
+    let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let mut total = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() && first_link(&meta, &mut seen) {
+                total += allocated(&meta);
+            }
+        }
+    }
+    total
+}
+
+#[cfg(unix)]
+fn first_link(meta: &std::fs::Metadata, seen: &mut BTreeSet<(u64, u64)>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() < 2 || seen.insert((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn first_link(_: &std::fs::Metadata, _: &mut BTreeSet<(u64, u64)>) -> bool {
+    true
+}
+
+#[cfg(unix)]
+fn allocated(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks() * 512
+}
+
+#[cfg(not(unix))]
+fn allocated(meta: &std::fs::Metadata) -> u64 {
+    meta.len()
+}
+
+/// One run's measurements. Its disk cost is its target folder's growth when it held one (exact: only its runs write
+/// there), else free disk's fall less swap-file growth (less exact: anything else writing counts too).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub disk_free_start: u64,
     pub disk_free_min: u64,
     pub disk_free_end: u64,
     pub memory_peak: u64,
-    /// Swap used when the run started, when it could be read.
-    pub swap_start: Option<u64>,
-    /// How far free disk fell for the build itself at its lowest: the fall less what swap grew at that moment.
-    pub build_peak: u64,
-    /// The same at the end.
-    pub build_growth: u64,
-    /// The most swap grew over its start while the run went.
+    /// The swap files' total size when the run started, when it could be read.
+    pub swap_files_start: Option<u64>,
+    /// The most the swap files grew over their start while the run went.
     pub swap_grew: u64,
+    /// Free disk's largest fall, less swap-file growth at that moment.
+    pub volume_peak: u64,
+    /// The same at the end.
+    pub volume_growth: u64,
+    /// The target folder's size when the run started; None when it held none.
+    pub target_start: Option<u64>,
+    /// The folder's largest growth over its start.
+    pub target_peak: u64,
+    /// The folder's size at the end.
+    pub target_end: Option<u64>,
 }
 
 impl Usage {
-    fn new(free: u64, swap: Option<u64>) -> Usage {
-        Usage { disk_free_start: free, disk_free_min: free, disk_free_end: free, swap_start: swap, ..Default::default() }
+    fn new(free: u64, swap_files: Option<u64>, target: Option<u64>) -> Usage {
+        Usage {
+            disk_free_start: free,
+            disk_free_min: free,
+            disk_free_end: free,
+            swap_files_start: swap_files,
+            target_start: target,
+            target_end: target,
+            ..Default::default()
+        }
     }
 
-    /// Takes one reading of free disk and swap.
-    fn see(&mut self, free: Option<u64>, swap: Option<u64>, swap_takes_disk: bool) {
-        let grew = match (self.swap_start, swap) {
+    /// Takes one reading of free disk and the swap files' total size.
+    fn see(&mut self, free: Option<u64>, swap_files: Option<u64>, swap_takes_disk: bool) {
+        let grew = match (self.swap_files_start, swap_files) {
             (Some(start), Some(now)) => now.saturating_sub(start),
             _ => 0,
         };
@@ -137,17 +196,32 @@ impl Usage {
             let own = self.disk_free_start.saturating_sub(free).saturating_sub(if swap_takes_disk { grew } else { 0 });
             self.disk_free_min = self.disk_free_min.min(free);
             self.disk_free_end = free;
-            self.build_peak = self.build_peak.max(own);
-            self.build_growth = own;
+            self.volume_peak = self.volume_peak.max(own);
+            self.volume_growth = own;
         }
     }
 
+    /// Takes one reading of the target folder's size.
+    fn see_target(&mut self, size: u64) {
+        let Some(start) = self.target_start else { return };
+        self.target_peak = self.target_peak.max(size.saturating_sub(start));
+        self.target_end = Some(size);
+    }
+
+    /// Whether the disk numbers come from free disk rather than a target folder.
+    pub fn volume(&self) -> bool {
+        self.target_start.is_none()
+    }
+
     pub fn disk_peak(&self) -> u64 {
-        self.build_peak
+        if self.volume() { self.volume_peak } else { self.target_peak }
     }
 
     pub fn disk_growth(&self) -> u64 {
-        self.build_growth
+        match (self.target_start, self.target_end) {
+            (Some(start), Some(end)) => end.saturating_sub(start),
+            _ => self.volume_growth,
+        }
     }
 }
 
@@ -158,23 +232,32 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// Starts sampling the volume of `disk` and process group `pgid`; None when free disk can't be read at all.
-    pub fn start(disk: PathBuf, pgid: u32) -> Option<Sampler> {
+    /// Starts sampling the volume of `disk`, process group `pgid` and, for a run that holds one, its Cargo target
+    /// folder, whose size goes to `publish` each time it is measured (so other runs' admission sees what this one
+    /// wrote). None when free disk can't be read at all.
+    pub fn start(disk: PathBuf, pgid: u32, target: Option<PathBuf>, mut publish: Box<dyn FnMut(u64) + Send>) -> Option<Sampler> {
         let first = disk_free(&disk)?;
         let (stop, stopped) = mpsc::channel::<()>();
         let thread = std::thread::spawn(move || {
-            let mut u = Usage::new(first, super::swap_used());
-            let sample = |u: &mut Usage| {
-                u.see(disk_free(&disk), super::swap_used(), SWAP_TAKES_DISK);
+            let mut u = Usage::new(first, super::swap_files(), target.as_deref().map(dir_bytes));
+            let mut measured = std::time::Instant::now();
+            let mut sample = |u: &mut Usage, last: bool| {
+                u.see(disk_free(&disk), super::swap_files(), SWAP_TAKES_DISK);
                 if let Some(rss) = group_rss(pgid) {
                     u.memory_peak = u.memory_peak.max(rss);
                 }
+                if let Some(t) = target.as_deref().filter(|_| last || measured.elapsed() >= TARGET_EVERY) {
+                    let size = dir_bytes(t);
+                    u.see_target(size);
+                    publish(size);
+                    measured = std::time::Instant::now();
+                }
             };
-            sample(&mut u);
+            sample(&mut u, false);
             while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(SAMPLE_EVERY) {
-                sample(&mut u);
+                sample(&mut u, false);
             }
-            u.see(disk_free(&disk), super::swap_used(), SWAP_TAKES_DISK);
+            sample(&mut u, true);
             u
         });
         Some(Sampler { stop, thread })
@@ -212,7 +295,7 @@ mod tests {
     }
 
     fn run(readings: &[(u64, Option<u64>)], swap_takes_disk: bool) -> Usage {
-        let mut u = Usage::new(readings[0].0, readings[0].1);
+        let mut u = Usage::new(readings[0].0, readings[0].1, None);
         for (free, swap) in &readings[1..] {
             u.see(Some(*free), *swap, swap_takes_disk);
         }
@@ -220,23 +303,56 @@ mod tests {
     }
 
     #[test]
-    fn peak_and_growth_come_from_free_disk() {
+    fn peak_and_growth_come_from_free_disk_without_a_target() {
         let u = run(&[(10, Some(0)), (4, Some(0)), (8, Some(0))], true);
+        assert!(u.volume());
         assert_eq!((u.disk_peak(), u.disk_growth(), u.disk_free_min), (6, 2, 4));
         let freed = run(&[(10, None), (10, None), (12, None)], true);
         assert_eq!((freed.disk_peak(), freed.disk_growth()), (0, 0), "a run during which space was freed cost nothing");
     }
 
-    /// C3 (review r1): on macOS the swap file grows into free disk (19 Dec, 2 GB). That fall is not the build's: its
-    /// peak is the fall less what swap grew at that moment. Where swap is its own partition, nothing comes off.
+    /// C14 (review r2): what takes disk is the swap files' total size, not the swap in use inside them. Free disk falls
+    /// 3 GB while macOS adds a 1 GiB swap file: the run took 2. The swap in use rising inside files already there takes
+    /// no disk, so nothing comes off for it.
     #[test]
-    fn swap_growth_is_not_booked_as_the_builds_disk() {
+    fn the_swap_files_growth_is_not_booked_as_the_runs_disk() {
         let gb = 1u64 << 30;
-        let readings = [(20 * gb, Some(gb)), (17 * gb, Some(3 * gb)), (18 * gb, Some(3 * gb))];
+        let readings = [(20 * gb, Some(2 * gb)), (17 * gb, Some(3 * gb)), (18 * gb, Some(3 * gb))];
         let u = run(&readings, true);
-        assert_eq!((u.disk_peak(), u.disk_growth(), u.swap_grew), (gb, 0, 2 * gb), "{u:?}");
+        assert_eq!((u.disk_peak(), u.disk_growth(), u.swap_grew), (2 * gb, gb, gb), "{u:?}");
         assert_eq!(u.disk_free_min, 17 * gb, "the raw reading is kept for the record");
         assert_eq!(run(&readings, false).disk_peak(), 3 * gb, "swap on its own partition takes no disk");
+        let p = crate::host::parse_swap_files("total = 2048.00M  used = 994.25M  free = 1053.75M  (encrypted)");
+        assert_eq!(p, Some(2048 << 20), "the files' total, not what is used in them");
+    }
+
+    /// With a target folder the run's cost is the folder's growth: an outside fill of the volume (Docker, a download)
+    /// is not the run's.
+    #[test]
+    fn a_runs_cost_is_its_target_folders_growth() {
+        let gb = 1u64 << 30;
+        let mut u = Usage::new(20 * gb, Some(0), Some(5 * gb));
+        u.see(Some(14 * gb), Some(0), true);
+        u.see_target(7 * gb);
+        u.see_target(6 * gb);
+        assert!(!u.volume());
+        assert_eq!((u.disk_peak(), u.disk_growth(), u.target_end), (2 * gb, gb, Some(6 * gb)), "not the 6 GB free disk fell");
+    }
+
+    /// A folder's size counts each hard link once, and a missing folder is 0.
+    #[cfg(unix)]
+    #[test]
+    fn a_folders_size_counts_hard_links_once() {
+        let dir = std::env::temp_dir().join(format!("loom-usage-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(dir_bytes(&dir), 0);
+        std::fs::create_dir_all(dir.join("deps")).unwrap();
+        std::fs::write(dir.join("deps/bin-1"), vec![1u8; 64 * 1024]).unwrap();
+        let one = dir_bytes(&dir);
+        assert!(one >= 64 * 1024, "{one}");
+        std::fs::hard_link(dir.join("deps/bin-1"), dir.join("bin")).unwrap();
+        assert_eq!(dir_bytes(&dir), one, "the link takes no more disk");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The sampler measures this test's own process group: a real reading, not a fixture.
@@ -244,7 +360,7 @@ mod tests {
     #[test]
     fn the_sampler_reads_this_machine() {
         let pgid = unsafe { libc::getpgrp() } as u32;
-        let s = Sampler::start(std::env::temp_dir(), pgid).expect("free disk reads");
+        let s = Sampler::start(std::env::temp_dir(), pgid, None, Box::new(|_| {})).expect("free disk reads");
         let u = s.stop().unwrap();
         assert!(u.disk_free_start > 0 && u.memory_peak > 0, "{u:?}");
     }

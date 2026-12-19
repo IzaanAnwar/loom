@@ -52,11 +52,6 @@ fn day() -> Day {
     serde_json::from_str(include_str!("../../../fixtures/capacity/2026-12-19.json")).unwrap()
 }
 
-/// Free disk at minute `m`: the last sample at or before it.
-fn disk_at(d: &Day, m: u32) -> f64 {
-    d.samples.iter().take_while(|t| minute(&t.at) <= m).last().map_or(d.samples[0].disk_gb, |t| t.disk_gb)
-}
-
 fn minute(hhmm: &str) -> u32 {
     let (h, m) = hhmm.split_once(':').unwrap();
     h.parse::<u32>().unwrap() * 60 + m.parse::<u32>().unwrap()
@@ -104,6 +99,7 @@ fn replay(rule: Rule) -> Vec<Outcome> {
             memory_peak: (h.memory_peak_gb * GB) as u64,
             overlapped: h.overlapped,
             at: None,
+            volume: false,
         })
         .collect();
     let now_ts: crate::clock::Ts = "2026-12-19T12:00:00Z".parse().unwrap();
@@ -126,11 +122,7 @@ fn replay(rule: Rule) -> Vec<Outcome> {
                 .iter()
                 .zip(&starts)
                 .filter(|(r, s)| s.is_some_and(|s| now < s + r.minutes))
-                .map(|(r, s)| Running {
-                    cost: estimate(&history, &r.kind),
-                    disk_free_start: ((disk_at(&d, s.unwrap_or(now)) + reclaimed) * GB) as u64,
-                    memory_used: 0,
-                })
+                .map(|(r, _)| Running { cost: estimate(&history, &r.kind), target: None, target_start: 0, target_size: 0, memory_used: 0 })
                 .collect();
             let facts = |disk_gb: f64| Facts {
                 free_memory_pct: Some(tick.free_memory_pct),
@@ -190,26 +182,31 @@ fn the_old_rule_held_every_build_for_hours() {
     assert!(o[1..].iter().all(|o| o.held_by.contains(&"disk".to_string())), "{o:#?}");
 }
 
-/// C7 (review r1), R-136: at the same floor measured admission starts no build sooner than the old rule; on this day
-/// it starts each at the same time. What it adds is room for the build's own peak: beside a running build, the next
-/// one starts only when both peaks fit above the floor and in free memory, so two builds that each fit can no longer
-/// fill the disk together. A build alone on the machine goes on the owner's limits, so the cold build (a 4 GB
-/// reconstructed peak that never fits above the floor) still starts, once the others are done, and its refusals until
-/// then name the numbers.
+/// C7 (review r1), C16 (review r2), R-136: at the same floor, measured admission without reclaim starts every build
+/// later than the old rule, and the cold one not by 10:00. That is the floor kept: the old rule started a build when
+/// free disk was over the floor now (07:30, 9 GB), and its 1.2 GB peak then took the disk under it; measured admission
+/// waits until the peak fits above the floor (08:50), alone on the machine or not, and the cold build's 4 GB peak never
+/// fits that morning. Its refusals name the numbers. Admission never runs without reclaim in loom: the next test is the
+/// rule as it runs. Running builds are charged their whole peak here (the day recorded no target folder sizes), the
+/// upper bound of the new rule.
 #[test]
-fn measured_admission_starts_no_build_sooner_at_the_same_floor() {
+fn measured_admission_alone_keeps_the_floor_and_starts_later() {
     let (old, o) = (replay(Rule::Old), replay(Rule::Measured));
-    assert_eq!(starts(&o), starts(&old), "{o:#?}");
-    assert_eq!(held(&o)[0], vec!["swap"], "{o:#?}");
+    let later = vec![Some("08:50"), Some("09:10"), Some("09:30"), Some("09:50"), None];
+    assert_eq!(starts(&o), later, "{o:#?}");
+    for (old, new) in starts(&old).iter().zip(starts(&o)) {
+        assert!(new.is_none_or(|n| Some(n) >= *old), "never sooner than the old rule: {old:?} {new:?}");
+    }
+    assert!(held(&o)[0].contains(&"swap") && held(&o)[0].contains(&"disk"), "{o:#?}");
     assert!(o[1].held_by.contains(&"memory_room".to_string()), "a second run's memory peak too: {o:#?}");
     let cold = &o[4];
-    assert_eq!(cold.start.as_deref(), Some("09:30"), "alone, on the owner's limits: {cold:#?}");
     assert!(cold.last_why.contains("loom cargo test cold: 4.0 GB disk"), "the cold build says its cost: {cold:#?}");
 }
 
-/// Freeing what loom can prove unused (3 GB, reconstructed) when a build does not fit is what shortens the day: the
-/// first build starts at 07:30, the first moment swap stops holding it, either way; the rest start 40 minutes sooner,
-/// one at a time. Reclaiming disk frees no memory, so the swap-bound part of the wait stays.
+/// The rule as loom runs it: when a build does not fit, loom frees what it can prove unused (3 GB, reconstructed) first.
+/// The first build starts at 07:30, the first moment swap stops holding it, as under the old rule; the rest start 40
+/// minutes sooner than the old rule, one at a time, the cold one included, each with its peak above the floor.
+/// Reclaiming disk frees no memory, so the swap-bound part of the wait stays.
 #[test]
 fn reclaim_removes_the_disk_wait_and_not_the_swap_wait() {
     let o = replay(Rule::MeasuredWithReclaim);

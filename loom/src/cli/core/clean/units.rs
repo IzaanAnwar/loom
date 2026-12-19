@@ -4,7 +4,9 @@
 //! which worktree, to the folder's ledger; only units of that worktree's own workspace crates are written, so shared
 //! dependencies are never anyone's to free. A unit is reclaimable when its worktree is gone or its branch merged, or
 //! when a newer unit of the same worktree, crate and kind superseded it, and only while no process holds a file of it
-//! open and no Cargo build holds its profile. A unit no ledger names stays, counted as "owner unknown".
+//! open and no Cargo build holds its profile. A unit no ledger names stays, counted as "owner unknown". Every worktree
+//! of a repo builds the same unit ids, so the ledger keeps every worktree that built a unit, and the unit goes only
+//! when none of them still uses it. A profile's older compiler caches (`incremental/`) go too, under the same locks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -12,7 +14,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Inside a target folder: one `<profile>\t<unit>\t<worktree>` line per unit a heavy run built; the last line wins.
+/// Inside a target folder: one `<profile>\t<unit>\t<worktree>` line per unit a heavy run built.
 const LEDGER: &str = ".loom-units";
 /// Cargo's locks on a profile; held, a build is going.
 const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-artifact-lock", ".cargo-build-lock"];
@@ -58,6 +60,8 @@ pub struct Reclaimable {
     pub bytes: u64,
     /// Freed because a newer unit of its live worktree replaced it, not because the worktree is done with it.
     pub superseded: bool,
+    /// An `incremental/` folder (`unit` is `incremental/<name>`): the compiler's cache, not a unit.
+    pub incremental: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -146,16 +150,20 @@ fn bytes(p: &Path) -> u64 {
     if meta.is_file() { meta.len() } else { 0 }
 }
 
-/// The ledger: unit (`<profile>/<unit>`) to the worktree that last built it.
-pub fn ledger(target: &Path) -> BTreeMap<(String, String), String> {
+/// The ledger: unit (`<profile>`, `<unit>`) to every worktree that built it. Cargo names a path crate's unit by its
+/// path in the workspace, so every worktree of one repo builds the same unit ids (C18 of review r2), and in a shared
+/// target one unit can be several worktrees' own.
+pub fn ledger(target: &Path) -> BTreeMap<(String, String), BTreeSet<String>> {
     let text = fs::read_to_string(target.join(LEDGER)).unwrap_or_default();
-    text.lines()
-        .filter_map(|l| {
-            let mut parts = l.splitn(3, '\t');
-            Some(((parts.next()?.to_string(), parts.next()?.to_string()), parts.next()?.to_string()))
-        })
-        .filter(|((p, u), w)| !p.contains('/') && split_id(u).is_some() && Path::new(w).is_absolute())
-        .collect()
+    let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for l in text.lines() {
+        let mut parts = l.splitn(3, '\t');
+        let (Some(p), Some(u), Some(w)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        if !p.contains('/') && split_id(u).is_some() && Path::new(w).is_absolute() {
+            out.entry((p.to_string(), u.to_string())).or_default().insert(w.to_string());
+        }
+    }
+    out
 }
 
 /// After a heavy run that started at `since`: the units of `worktree`'s own crates (`members`) that it built go into
@@ -257,14 +265,25 @@ fn manifests_in(metadata: &serde_json::Value) -> Vec<PathBuf> {
 
 /// Whether the worktree at `path` built into `target` before (the ledger names it): its next build is warm.
 pub fn built_before(target: &Path, worktree: &str) -> bool {
-    ledger(target).values().any(|w| w == worktree)
+    ledger(target).values().any(|w| w.contains(worktree))
 }
 
 /// Units that can supersede each other: worktree, profile, crate, fingerprint kinds, and features with profile hash.
 type KindKey = (String, String, String, Vec<String>, String);
 
+/// How one worktree that lists a unit stands with it.
+#[derive(Clone, Debug)]
+enum Use {
+    /// Its newest of the kind: kept.
+    Current,
+    Superseded(String),
+    Done(Owner),
+}
+
 /// What in `target` loom can prove unused. `open` is every path held open under it; `owner` says how a worktree
-/// stands.
+/// stands. A unit goes only when no worktree that lists it still uses it: each one is gone, merged, or built a newer
+/// unit of the same crate, kind, features and profile. A worktree's older `incremental/` folders go too (C19 of
+/// review r2): a compiler cache nothing runs, freed only while Cargo's lock on the profile is free.
 pub fn scan(target: &Path, open: &BTreeSet<PathBuf>, owner: &dyn Fn(&str) -> Owner) -> Scan {
     let ledger = ledger(target);
     let all = units(target);
@@ -273,10 +292,12 @@ pub fn scan(target: &Path, open: &BTreeSet<PathBuf>, owner: &dyn Fn(&str) -> Own
     let mut by_kind: BTreeMap<KindKey, Vec<&Unit>> = BTreeMap::new();
     for u in &all {
         match ledger.get(&(u.profile.clone(), u.id.clone())) {
-            Some(w) => by_kind
-                .entry((w.clone(), u.profile.clone(), crate_key(&u.name), u.kinds.clone(), u.config.clone()))
-                .or_default()
-                .push(u),
+            Some(worktrees) => {
+                for w in worktrees {
+                    let key = (w.clone(), u.profile.clone(), crate_key(&u.name), u.kinds.clone(), u.config.clone());
+                    by_kind.entry(key).or_default().push(u);
+                }
+            }
             None if ours.contains(&crate_key(&u.name)) => {
                 scan.owner_unknown += unit_paths(target, u).iter().map(|p| bytes(p)).sum::<u64>();
             }
@@ -284,31 +305,94 @@ pub fn scan(target: &Path, open: &BTreeSet<PathBuf>, owner: &dyn Fn(&str) -> Own
         }
     }
     let mut states: BTreeMap<String, Owner> = BTreeMap::new();
+    let mut uses: BTreeMap<(String, String), Vec<(String, Use)>> = BTreeMap::new();
     for ((worktree, ..), mut group) in by_kind {
         let state = *states.entry(worktree.clone()).or_insert_with(|| owner(&worktree));
         group.sort_by_key(|u| std::cmp::Reverse(u.built));
         for (i, u) in group.iter().enumerate() {
-            let why = match state {
-                Owner::Gone => "its worktree is gone".to_string(),
-                Owner::Merged => "its branch merged".to_string(),
-                Owner::Live if i > 0 => format!("superseded by {}", group[0].id),
-                Owner::Live => continue,
+            let used = match state {
+                Owner::Live if i == 0 => Use::Current,
+                Owner::Live => Use::Superseded(group[0].id.clone()),
+                done => Use::Done(done),
             };
-            let paths = unit_paths(target, u);
-            let size: u64 = paths.iter().map(|p| bytes(p)).sum();
-            if paths.iter().any(|p| open.iter().any(|o| o.starts_with(p))) {
-                scan.in_use += size;
-                continue;
-            }
-            let superseded = state == Owner::Live;
-            let item =
-                Reclaimable { profile: u.profile.clone(), unit: u.id.clone(), worktree: worktree.clone(), why, bytes: size, superseded };
-            scan.reclaimable.push(item);
+            uses.entry((u.profile.clone(), u.id.clone())).or_default().push((worktree.clone(), used));
         }
     }
-    // A worktree that is gone or merged first: none of its units are needed again.
-    scan.reclaimable.sort_by_key(|r| (r.superseded, std::cmp::Reverse(r.bytes)));
+    for u in &all {
+        let Some(by) = uses.get(&(u.profile.clone(), u.id.clone())) else { continue };
+        if by.iter().any(|(_, used)| matches!(used, Use::Current)) {
+            continue;
+        }
+        let newer = by.iter().find_map(|(_, used)| if let Use::Superseded(n) = used { Some(n.clone()) } else { None });
+        let why = match (&newer, by.iter().all(|(_, used)| matches!(used, Use::Done(Owner::Gone)))) {
+            (Some(n), _) => format!("superseded by {n}"),
+            (None, true) => "its worktree is gone".to_string(),
+            (None, false) if by.len() == 1 => "its branch merged".to_string(),
+            (None, false) => "its worktrees are gone or merged".to_string(),
+        };
+        let paths = unit_paths(target, u);
+        let size: u64 = paths.iter().map(|p| bytes(p)).sum();
+        if paths.iter().any(|p| open.iter().any(|o| o.starts_with(p))) {
+            scan.in_use += size;
+            continue;
+        }
+        scan.reclaimable.push(Reclaimable {
+            profile: u.profile.clone(),
+            unit: u.id.clone(),
+            worktree: by[0].0.clone(),
+            why,
+            bytes: size,
+            superseded: newer.is_some(),
+            incremental: false,
+        });
+    }
+    let all_done = !states.is_empty() && states.values().all(|s| *s != Owner::Live);
+    scan.reclaimable.extend(incremental(target, open, all_done));
+    // The compiler's older caches first (nothing runs them), then units of gone or merged worktrees, then superseded.
+    scan.reclaimable.sort_by_key(|r| (!r.incremental, r.superseded, std::cmp::Reverse(r.bytes)));
     scan
+}
+
+/// The `incremental/<crate>-<id>` folders of each profile that can go: all but the newest of each crate, or every one
+/// when every worktree the ledger names is gone or merged. rustc clears old sessions only inside one folder, and each
+/// unit configuration gets a folder of its own, so the old ones stay until something frees them.
+fn incremental(target: &Path, open: &BTreeSet<PathBuf>, all_done: bool) -> Vec<Reclaimable> {
+    let mut out = Vec::new();
+    for profile in profiles(target) {
+        let mut by_crate: BTreeMap<String, Vec<(SystemTime, PathBuf, String)>> = BTreeMap::new();
+        for (path, name) in children(&target.join(&profile).join("incremental")) {
+            let Some((krate, _)) = name.rsplit_once('-') else { continue };
+            if !is_dir(&path) {
+                continue;
+            }
+            let at = fs::metadata(&path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            by_crate.entry(krate.to_string()).or_default().push((at, path, name));
+        }
+        for (krate, mut dirs) in by_crate {
+            dirs.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
+            let skip = if all_done { 0 } else { 1 };
+            for (_, path, name) in dirs.into_iter().skip(skip) {
+                if open.iter().any(|o| o.starts_with(&path)) {
+                    continue;
+                }
+                let why = if all_done {
+                    "a compiler cache of worktrees that are gone or merged".to_string()
+                } else {
+                    format!("an older compiler cache of {krate}")
+                };
+                out.push(Reclaimable {
+                    profile: profile.clone(),
+                    unit: format!("incremental/{name}"),
+                    worktree: "compiler cache".into(),
+                    why,
+                    bytes: bytes(&path),
+                    superseded: false,
+                    incremental: true,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The profile's Cargo locks, all taken, or None while any build holds one: nothing in it is touched then. Kept for as
@@ -337,9 +421,17 @@ pub fn building(target: &Path) -> bool {
 
 /// Removes `items` from `target`, at most until `enough` bytes are freed, each only while its profile's Cargo locks
 /// are free and none of its files is open (`open`, which the caller reads under the cleanup lease, right before);
-/// returns the units removed and the bytes freed. With `in_use` (a heavy run holds the target), superseded units stay:
-/// that run may start a test binary it built and hasn't opened yet, which lsof can't see. The ledger loses their lines.
-pub fn free(target: &Path, items: &[Reclaimable], open: &BTreeSet<PathBuf>, in_use: bool, enough: u64) -> (Vec<String>, u64) {
+/// returns what it removed and the bytes freed. While a heavy run holds the target (`held_since`, the earliest holder's
+/// admission), a superseded unit stays and so does any unit or compiler cache written since then (C18 of review r2): the
+/// run may start a binary it built and hasn't opened yet, which lsof can't see, and the ledger names it only once the
+/// run ends. The ledger loses the removed units' lines.
+pub fn free(
+    target: &Path,
+    items: &[Reclaimable],
+    open: &BTreeSet<PathBuf>,
+    held_since: Option<SystemTime>,
+    enough: u64,
+) -> (Vec<String>, u64) {
     let mut freed = 0;
     let mut removed = Vec::new();
     let mut locks: BTreeMap<String, Option<Vec<File>>> = BTreeMap::new();
@@ -348,14 +440,27 @@ pub fn free(target: &Path, items: &[Reclaimable], open: &BTreeSet<PathBuf>, in_u
         if freed >= enough {
             break;
         }
-        if in_use && item.superseded {
+        if held_since.is_some() && item.superseded {
             continue;
         }
         let held = locks.entry(item.profile.clone()).or_insert_with(|| lock_profile(&target.join(&item.profile)));
-        let Some(unit) = held.as_ref().and(all.iter().find(|u| u.profile == item.profile && u.id == item.unit)) else {
+        if held.is_none() {
             continue;
+        }
+        let paths = if item.incremental {
+            let path = target.join(&item.profile).join(&item.unit);
+            let touched = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if held_since.is_some_and(|since| touched.is_none_or(|t| t >= since)) {
+                continue;
+            }
+            vec![path]
+        } else {
+            let Some(unit) = all.iter().find(|u| u.profile == item.profile && u.id == item.unit) else { continue };
+            if held_since.is_some_and(|since| unit.built >= since) {
+                continue;
+            }
+            unit_paths(target, unit)
         };
-        let paths = unit_paths(target, unit);
         if paths.iter().any(|p| open.iter().any(|o| o.starts_with(p))) {
             continue;
         }
@@ -368,8 +473,9 @@ pub fn free(target: &Path, items: &[Reclaimable], open: &BTreeSet<PathBuf>, in_u
         }
         removed.push(format!("{}/{}", item.profile, item.unit));
     }
-    if !removed.is_empty() {
-        let _ = forget(target, &removed);
+    let units: Vec<String> = removed.iter().filter(|r| !r.contains("/incremental/")).cloned().collect();
+    if !units.is_empty() {
+        let _ = forget(target, &units);
     }
     (removed, freed)
 }

@@ -514,6 +514,8 @@ export interface MachineWait {
   why: string;
   since: string;
   seen_at: string;
+  /** Waits for another worktree's run to leave its Cargo target folder, not for the machine: holds back no builder. */
+  target_busy?: boolean;
 }
 
 export interface Coord {

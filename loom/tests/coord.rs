@@ -1715,6 +1715,11 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cargo = cargo.display().to_string();
+    // And a stand-in `go`: a program known not to be Cargo.
+    let go = bin.join("go");
+    std::fs::write(&go, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let go = go.display().to_string();
     let shared = b.dir.join("shared-target").display().to_string();
     let run = |dir: &PathBuf, target: &str, args: &[&str]| {
         let mut c = b.cmd(args, &[("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", target)]);
@@ -1722,7 +1727,7 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
         c
     };
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--", &cargo, "5"]).spawn().unwrap();
+    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--", &cargo, "8"]).spawn().unwrap();
     until("the first run's slot", 5, || held(&b) == 1);
 
     let waiter = run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", &cargo, "0"])
@@ -1731,7 +1736,9 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
         .unwrap();
     until("the waiter in coord", 5, || {
         let coord = b.json(&["coord"], &[]).1;
-        coord["machine_waits"].as_array().is_some_and(|w| w.iter().any(|w| w["why"].as_str().unwrap_or("").contains("in use by a heavy run")))
+        coord["machine_waits"].as_array().is_some_and(|w| {
+            w.iter().any(|w| w["why"].as_str().unwrap_or("").contains("in use by a heavy run") && w["target_busy"] == true)
+        })
     });
     assert_eq!(held(&b), 1, "a run waiting on the target holds no heavy slot");
     let out = waiter.wait_with_output().unwrap();
@@ -1739,8 +1746,12 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
     assert_eq!(out.status.code(), Some(3), "another worktree in the same target waits though a slot is free: {err}");
     assert!(err.contains(&format!("in use by a heavy run of {}", one.display())), "it names the worktree: {err}");
 
-    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "true"]).output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "a command that isn't Cargo doesn't take turns: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", &go, "test"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "a command known not to be Cargo doesn't take turns: {}", String::from_utf8_lossy(&out.stderr));
+    // C17 (review r2): Cargo inside a shell line still takes turns.
+    let script = format!("RUST_BACKTRACE=1 {cargo} 0");
+    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "sh", "-c", &script]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "Cargo behind `sh -c` waits its turn: {}", String::from_utf8_lossy(&out.stderr));
     let out = run(&one, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", &cargo, "0"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "the same worktree shares it: {}", String::from_utf8_lossy(&out.stderr));
     let other = b.dir.join("other-target").display().to_string();
@@ -1760,6 +1771,7 @@ fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
     let waiter = b
         .cmd(&["lock", "run", "heavy", "--wait", "3s", "--", "true"], &[("LOOM_HOST_FACTS", &low_disk)])
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1769,6 +1781,9 @@ fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let out = waiter.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(3), "the waiter still times out on disk");
+    // C16 (review r2): it says what holds the disk and what can be freed, not only the numbers.
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Free disk first (") && err.contains("`loom clean` lists the rest"), "{err}");
 }
 
 /// The machine can fill up while a run waits in the queue: on getting its slot it checks again, gives the slot back

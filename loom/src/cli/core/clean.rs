@@ -279,16 +279,22 @@ fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
     let mut groups: std::collections::BTreeMap<(String, String, bool), (u64, usize)> = Default::default();
     for t in scans {
         for r in &t.scan.reclaimable {
-            let superseded = r.superseded;
-            let why = if superseded { "superseded by a newer build".to_string() } else { r.why.clone() };
-            let e = groups.entry((format!("{} in {}", r.worktree, t.target.display()), why, superseded)).or_default();
+            let why = match (r.incremental, r.superseded) {
+                (true, _) => "compiler cache (incremental/) no current build uses".to_string(),
+                (false, true) => "superseded by a newer build".to_string(),
+                (false, false) => r.why.clone(),
+            };
+            let e = groups.entry((format!("{} in {}", r.worktree, t.target.display()), why, r.incremental)).or_default();
             e.0 += r.bytes;
             e.1 += 1;
         }
     }
     let mut items: Vec<Item> = groups
         .into_iter()
-        .map(|((what, why, _), (bytes, n))| Item { kind: UNITS, what, bytes, why: format!("{n} build unit(s): {why}"), error: None })
+        .map(|((what, why, cache), (bytes, n))| {
+            let n = if cache { format!("{n} folder(s)") } else { format!("{n} build unit(s)") };
+            Item { kind: UNITS, what, bytes, why: format!("{n}: {why}"), error: None }
+        })
         .collect();
     let unknown: u64 = scans.iter().map(|t| t.scan.owner_unknown).sum();
     if unknown > 0 {

@@ -2,7 +2,7 @@
 //! ones still need, and how many more builders the machine has room for. Measured here, kept by `ops::heavy`, judged
 //! by `domain::admission`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::cli::app::App;
@@ -32,12 +32,13 @@ impl Build {
         Build { argv, dir, worktree, target, repo }
     }
 
-    /// Whether the command runs Cargo (directly, or in a shell line): only those share a target folder's binaries,
-    /// so only those take turns in it (C4 of review r1: `go test` or `pnpm build` under a global `CARGO_TARGET_DIR`
-    /// never touch it).
-    pub fn cargo(&self) -> bool {
-        let is_cargo = |c: &[String]| c.first().is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == "cargo"));
-        is_cargo(&self.argv) || crate::cli::hook::shell_simples(&self.argv).iter().any(|c| is_cargo(c))
+    /// Whether the command may write its Cargo target folder, so it takes turns there with other worktrees' runs. Yes
+    /// unless every program it runs is known not to be Cargo (C17 of review r2): a miss is the 19 Dec failure (a test
+    /// binary replaced under a running test), a false yes only makes a `go test` wait. Programs are read past `env`,
+    /// assignments, `time`, `nice`, `timeout` and into `sh -c` scripts; `make`, `just` and project scripts may run
+    /// Cargo, so they take turns.
+    pub fn takes_turns(&self) -> bool {
+        self.target.is_some() && !not_cargo(&self.argv)
     }
 
     /// Whether this worktree built into the target before: a warm build reuses its units, a cold one makes them all.
@@ -48,10 +49,9 @@ impl Build {
         }
     }
 
-    /// A share of the target folder's hold for a Cargo command, tried once (`hold_target`); Ok(None) when there is
-    /// nothing to hold.
+    /// A share of the target folder's hold, tried once (`hold_target`); Ok(None) when the command takes no turns.
     pub fn take_target(&self) -> std::result::Result<Option<TargetHold>, String> {
-        match (&self.target, self.cargo()) {
+        match (&self.target, self.takes_turns()) {
             (Some(t), true) => hold_target(t, self.worktree.as_deref().unwrap_or("no worktree")),
             _ => Ok(None),
         }
@@ -60,13 +60,34 @@ impl Build {
     /// After the run, the units it built for this worktree go into its target folder's ledger, so reclaim knows whose
     /// they are. The crates are every Cargo workspace's in the worktree (C1 of review r1: loom's own workspace is in
     /// `loom/`, so `cargo metadata` at the git root found none and the ledger stayed empty).
-    pub fn note_units(&self, since: std::time::SystemTime) {
-        let (Some(worktree), Some(target)) = (&self.worktree, &self.target) else { return };
+    ///
+    /// Only a run that held the folder (`held`) notes units (C18 of review r2): one that took no turns may have gone
+    /// beside another worktree's build, and would note that build's units as its own.
+    pub fn note_units(&self, since: std::time::SystemTime, held: bool) {
+        let (Some(worktree), Some(target), true) = (&self.worktree, &self.target, held) else { return };
         let crates = super::clean::units::workspace_crates(Path::new(worktree), &self.dir);
         if let Err(e) = super::clean::units::note_built(target, worktree, &crates, since) {
             eprintln!("loom: could not note the built units in {}: {e}", target.display());
         }
     }
+}
+
+/// Programs known not to write a Cargo target folder. Only programs that run no project scripts: a package runner
+/// (`pnpm`, `npm`, `yarn`, `bun`, `node`), `make`, a build tool with plugins (`gradle`, `mvn`), `python` (maturin) or
+/// `swift` and `xcodebuild` (a build phase script, as loom's own desktop app has) may well run Cargo, so they take turns.
+const NOT_CARGO: &[&str] = &["go", "gotestsum", "tsc", "vitest", "jest", "playwright", "docker", "podman"];
+/// Shell plumbing around a command: neither Cargo nor a reason to think it isn't.
+const PLUMBING: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "eval", "cd", "echo", "printf", "true", "false", "test", "[", "tail", "head", "tee", "grep",
+    "cat", "wc", "sort", "uniq", "sed", "awk", "exit", "export", "set",
+];
+
+/// Whether every program `argv` runs is known not to be Cargo, and at least one is a known non-Cargo program.
+fn not_cargo(argv: &[String]) -> bool {
+    let programs = crate::cli::hook::programs(argv);
+    let name = |p: &String| p.strip_suffix(".exe").unwrap_or(p).to_string();
+    let named: Vec<String> = programs.iter().map(name).filter(|p| !PLUMBING.contains(&p.as_str())).collect();
+    !named.is_empty() && named.iter().all(|p| NOT_CARGO.contains(&p.as_str()))
 }
 
 /// A run's kind: its repo, the `[domain.heavy] commands` pattern it matched, and cold or warm. Runs of one kind cost
@@ -197,11 +218,26 @@ pub fn disk(app: &App) -> PathBuf {
     crate::server::machine::work_dir(&app.cfg)
 }
 
-/// A verdict that holds a run because another worktree's run uses its target folder: shown and recorded like any
-/// other wait on the machine.
+/// A verdict that holds a run because another worktree's run uses its target folder: shown and recorded like a wait
+/// on the machine, but it holds back no builder.
 pub fn target_busy(why: String) -> Verdict {
     let check = crate::domain::health::Check { name: "target".into(), value: None, limit: 0.0, ok: false, text: why.clone() };
-    Verdict { ok: false, checks: vec![check], why, note: None }
+    Verdict { ok: false, checks: vec![check], why }
+}
+
+/// Whether a run's loom or its command is alive: one on another host is taken as alive, its lease decides.
+fn alive(run: &heavy::RunningRun, here: &str) -> bool {
+    run.host != here
+        || super::lock::pid_alive(run.pid)
+        || (run.child_pid > 0 && super::lock::group_alive(run.child_pid))
+}
+
+/// The admitted runs on this host whose loom and command are both gone (C21 of review r2), read before any write
+/// transaction (it runs `kill -0`): their reservations stop counting at once.
+fn dead_runs(app: &mut App) -> Result<BTreeSet<(i64, String)>> {
+    let here = super::lock::hostname();
+    let records = app.read(|r, ctx| heavy::running(r, ctx.now, &|_| true))?;
+    Ok(records.into_iter().filter(|r| !alive(r, &here)).map(|r| (r.pid, r.host)).collect())
 }
 
 /// The heavy runs admitted and not ended, earliest first, each with its process tree's memory from `rss` (one `ps`).
@@ -211,14 +247,17 @@ fn running_of(records: Vec<heavy::RunningRun>, except_pid: Option<i64>, rss: &BT
         .filter(|run| Some(run.pid) != except_pid)
         .map(|run| Running {
             memory_used: if run.child_pid > 0 { rss.get(&(run.child_pid as u32)).copied().unwrap_or(0) } else { 0 },
-            disk_free_start: run.disk_free_start,
+            target: run.target,
+            target_start: run.target_start,
+            target_size: run.target_size,
             cost: run.cost,
         })
         .collect()
 }
 
 pub fn running_now(app: &mut App, except_pid: Option<i64>) -> Result<Vec<Running>> {
-    let records = app.read(|r, ctx| heavy::running(r, ctx.now))?;
+    let dead = dead_runs(app)?;
+    let records = app.read(|r, ctx| heavy::running(r, ctx.now, &|run| !dead.contains(&(run.pid, run.host.clone()))))?;
     let rss = crate::host::usage::rss_by_group().unwrap_or_default();
     Ok(running_of(records, except_pid, &rss))
 }
@@ -229,7 +268,7 @@ pub fn measure_room(app: &mut App) -> Result<Option<heavy::Room>> {
     let running = running_now(app, None)?;
     let (waiters, per_builder, live) = app.read(|r, ctx| {
         Ok((
-            heavy::machine_waiters(r, ctx.now)?.len(),
+            heavy::waiting_on_room(r, ctx.now)?,
             heavy::per_builder(r, ctx.now)?,
             crate::domain::ops::capacity::all_live_builders(r)?,
         ))
@@ -252,38 +291,83 @@ pub fn verdict(app: &mut App, cost: &BuildCost, pid: i64) -> Result<(crate::doma
     Ok((facts, v))
 }
 
-/// Decides a heavy run that holds a slot, and reserves its cost in the same transaction when it is admitted (C2 of
-/// review r1): the next waiter's decision reads the reservation, so two runs can't both take the same room. The
-/// machine is read before the transaction (it runs commands); the runs it counts are read inside it.
-pub fn admit_and_reserve(app: &mut App, cost: &BuildCost, pid: i64, host: &str) -> Result<Verdict> {
-    let facts = crate::host::facts(&disk(app));
-    let rss = crate::host::usage::rss_by_group().unwrap_or_default();
-    let guard = app.cfg.guard.clone();
-    app.write(Source::Cli, |tx, ctx| decide_and_reserve(tx, ctx.now, &facts, &guard, &rss, cost, pid, host))
+/// What holds the disk, and what loom could free, for a run the disk holds back (C16 of review r2): the admitted runs'
+/// remaining reservations, and the last reclaim scan.
+pub fn disk_context(app: &mut App, pid: i64) -> Result<String> {
+    let running = running_now(app, Some(pid))?;
+    let scan = app.read(|r, _| heavy::reclaim_scan(r))?;
+    let gb = crate::domain::build_cost::gb;
+    let mut parts = Vec::new();
+    if !running.is_empty() {
+        let kinds: Vec<String> = running.iter().map(|r| format!("{} ({} peak)", r.cost.kind, gb(r.cost.disk_peak))).collect();
+        parts.push(format!("{} heavy run(s) reserve room: {}", running.len(), kinds.join(", ")));
+    }
+    match scan {
+        Some(s) => {
+            let free: u64 = s.reclaimable.values().sum();
+            let mut by: Vec<(&String, &u64)> = s.reclaimable.iter().filter(|(_, b)| **b > 0).collect();
+            by.sort_by_key(|(_, b)| std::cmp::Reverse(**b));
+            let top: Vec<String> = by.iter().take(3).map(|(w, b)| format!("{w} {}", gb(**b))).collect();
+            let which = if top.is_empty() { String::new() } else { format!(" ({})", top.join(", ")) };
+            parts.push(format!("loom can free {} of build units{which}", gb(free)));
+            if s.owner_unknown > 0 {
+                parts.push(format!("{} of build units no ledger traces are kept", gb(s.owner_unknown)));
+            }
+        }
+        None => parts.push("no reclaim scan yet".into()),
+    }
+    parts.push("`loom clean` lists the rest (merged worktrees, caches)".into());
+    Ok(parts.join("; "))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn decide_and_reserve(
-    tx: &mut dyn crate::store::Tx,
-    now: crate::clock::Ts,
-    facts: &crate::domain::health::Facts,
-    guard: &crate::domain::health::GuardConfig,
-    rss: &BTreeMap<u32, u64>,
-    cost: &BuildCost,
+/// Decides a heavy run that holds a slot, and reserves its cost in the same transaction when it is admitted: the next
+/// waiter's decision reads the reservation, so two runs can't both take the same room. The machine, the dead runs and
+/// the run's target folder are read before the transaction (they run commands or walk files); the runs it counts are
+/// read inside it.
+pub fn admit_and_reserve(app: &mut App, cost: &BuildCost, pid: i64, host: &str, target: Option<&Path>) -> Result<Verdict> {
+    let facts = crate::host::facts(&disk(app));
+    let rss = crate::host::usage::rss_by_group().unwrap_or_default();
+    let dead = dead_runs(app)?;
+    let target = target.map(|t| (t.display().to_string(), crate::host::usage::dir_bytes(t)));
+    let guard = app.cfg.guard.clone();
+    let d = Decide { facts: &facts, guard: &guard, rss: &rss, dead: &dead, cost, pid, host, target };
+    app.write(Source::Cli, |tx, ctx| decide_and_reserve(tx, ctx.now, &d))
+}
+
+/// What one admission decides on.
+struct Decide<'a> {
+    facts: &'a crate::domain::health::Facts,
+    guard: &'a crate::domain::health::GuardConfig,
+    rss: &'a BTreeMap<u32, u64>,
+    dead: &'a BTreeSet<(i64, String)>,
+    cost: &'a BuildCost,
     pid: i64,
-    host: &str,
-) -> Result<Verdict> {
-    heavy::sweep(tx, now)?;
-    let running = running_of(heavy::running(&*tx, now)?, Some(pid), rss);
-    let v = admission::admit(facts, guard, &running, cost);
+    host: &'a str,
+    /// The target folder the run holds, and its size now.
+    target: Option<(String, u64)>,
+}
+
+fn decide_and_reserve(tx: &mut dyn crate::store::Tx, now: crate::clock::Ts, d: &Decide) -> Result<Verdict> {
+    let alive = |run: &heavy::RunningRun| !d.dead.contains(&(run.pid, run.host.clone()));
+    heavy::sweep(tx, now, &alive)?;
+    let running = running_of(heavy::running(&*tx, now, &alive)?, Some(d.pid), d.rss);
+    let v = admission::admit(d.facts, d.guard, &running, d.cost);
     if v.ok {
+        let (target, size) = match &d.target {
+            Some((t, size)) => (Some(t.clone()), *size),
+            None => (None, 0),
+        };
         let run = heavy::RunningRun {
-            pid,
-            host: host.to_string(),
+            pid: d.pid,
+            host: d.host.to_string(),
             child_pid: 0,
-            cost: cost.clone(),
-            disk_free_start: facts.disk_free_bytes.unwrap_or(0),
+            cost: d.cost.clone(),
+            disk_free_start: d.facts.disk_free_bytes.unwrap_or(0),
             since: Some(now),
+            target,
+            target_start: size,
+            target_size: size,
+            shared: false,
         };
         heavy::start_running(tx, &run)?;
     }
@@ -301,16 +385,40 @@ mod tests {
         s.split_whitespace().map(String::from).collect()
     }
 
-    /// C4 (review r1): only a Cargo command takes turns in a target folder; `go test` under a global
-    /// `CARGO_TARGET_DIR` never touches it.
+    fn sh(script: &str) -> Vec<String> {
+        vec!["sh".into(), "-c".into(), script.into()]
+    }
+
+    /// C17 (review r2): a command takes turns in its target folder unless every program it runs is known not to be
+    /// Cargo. Cargo behind `env`, an assignment, `sh -c`, `timeout`, `nice`, `make` or as `cargo.exe` still takes turns;
+    /// a miss is a test binary replaced under a running test, a false take only a wait.
     #[test]
-    fn only_cargo_commands_hold_a_target() {
-        let b = |a: Vec<String>| Build::new(a, PathBuf::from("/"), None, None, None);
-        assert!(b(argv("cargo test --lib")).cargo());
-        assert!(b(argv("/Users/me/.rustup/toolchains/stable/bin/cargo check")).cargo());
-        assert!(b(vec!["sh".into(), "-c".into(), "cd loom && cargo test 2>&1 | tail".into()]).cargo());
-        assert!(!b(argv("go test ./...")).cargo());
-        assert!(!b(argv("pnpm build")).cargo());
+    fn a_command_takes_turns_unless_it_is_known_not_to_be_cargo() {
+        let t = |a: Vec<String>| Build::new(a, PathBuf::from("/"), None, Some(PathBuf::from("/t")), None).takes_turns();
+        for cargo in [
+            argv("cargo test --lib"),
+            argv("/Users/me/.rustup/toolchains/stable/bin/cargo check"),
+            sh("cd loom && cargo test 2>&1 | tail"),
+            argv("env RUST_LOG=1 cargo test"),
+            argv("RUST_BACKTRACE=1 cargo test"),
+            sh("RUST_BACKTRACE=1 cargo test"),
+            argv("timeout 900 cargo test"),
+            argv("nice -n 5 cargo test"),
+            argv("make test"),
+            argv("just test"),
+            argv("cargo.exe test"),
+            argv("./scripts/ci.sh"),
+            sh("pnpm build && cargo test"),
+        ] {
+            assert!(t(cargo.clone()), "{cargo:?} takes turns");
+        }
+        for scripts in [argv("pnpm build"), argv("npm run tauri build"), argv("xcodebuild -scheme Loom"), argv("python -m maturin develop")] {
+            assert!(t(scripts.clone()), "{scripts:?} runs project scripts, which may run Cargo");
+        }
+        for not in [argv("go test ./..."), sh("cd web && npx vitest run | tail -5"), argv("env CI=1 npx vitest run"), argv("docker build .")] {
+            assert!(!t(not.clone()), "{not:?} never touches a Cargo folder");
+        }
+        assert!(!Build::new(argv("cargo test"), PathBuf::from("/"), None, None, None).takes_turns(), "no folder, no turns");
         let dir = std::env::temp_dir().join(format!("loom-heavy-nocargo-{}", std::process::id()));
         let go = Build::new(argv("go test ./..."), dir.clone(), Some("/w/a".into()), Some(dir.clone()), None);
         assert!(go.take_target().unwrap().is_none(), "nothing held for a non-Cargo command");
@@ -356,23 +464,40 @@ mod tests {
             disk_path: None,
         };
         let guard = crate::domain::health::GuardConfig { min_disk_gb: 8.0, ..Default::default() };
-        let cost = BuildCost { kind: "k".into(), disk_peak: 3 * GB, disk_growth: GB, memory_peak: GB, basis: Basis::Measured { runs: 3 } };
-        let decide = |db: &mut crate::store::Db, pid: i64| {
+        let cost = BuildCost { kind: "k".into(), disk_peak: 3 * GB, disk_growth: GB, memory_peak: GB, basis: Basis::Measured { runs: 3, less_exact: false } };
+        let dead = BTreeSet::new();
+        let decide = |db: &mut crate::store::Db, pid: i64, dead: &BTreeSet<(i64, String)>, size: u64| {
             db.write(|tx| {
                 let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;
                 let claim = lock::Claim { domain: "heavy", ttl: std::time::Duration::from_secs(600), pid, host: "h", command: "cargo test" };
                 lock::acquire_in_turn(tx, &ctx, &claim, 0, &|_| true)?.expect("a slot");
-                decide_and_reserve(tx, now, &facts, &guard, &BTreeMap::new(), &cost, pid, "h")
+                let rss = BTreeMap::new();
+                let target = Some(("/t".to_string(), size));
+                let d = Decide { facts: &facts, guard: &guard, rss: &rss, dead, cost: &cost, pid, host: "h", target };
+                decide_and_reserve(tx, now, &d)
             })
             .unwrap()
         };
-        let first = decide(&mut db, 1);
-        assert!(first.ok && first.note.is_none(), "12 GB less 3 leaves 9 over the floor: {first:?}");
-        let second = decide(&mut db, 2);
+        let first = decide(&mut db, 1, &dead, GB);
+        assert!(first.ok, "12 GB less 3 leaves 9 over the floor: {first:?}");
+        let second = decide(&mut db, 2, &dead, GB);
         assert!(!second.ok, "12 GB less 3 and 3 leaves 6 under the floor; the first run's reservation counts: {second:?}");
         assert!(second.why.contains("less 6 GB for builds leaves 6 GB"), "{}", second.why);
-        let reserved = db.read(|r| heavy::running(r, now)).unwrap();
+        let reserved = db.read(|r| heavy::running(r, now, &|_| true)).unwrap();
         assert_eq!(reserved.iter().map(|r| (r.pid, r.child_pid)).collect::<Vec<_>>(), vec![(1, 0)], "reserved before it started");
+        assert_eq!((reserved[0].target.as_deref(), reserved[0].target_start), (Some("/t"), GB), "with its folder's size then");
+        // The refused run gives its slot back, as `hold` does.
+        db.write(|tx| {
+            let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;
+            lock::release(tx, &ctx, "heavy", 2, "h", None, None)
+        })
+        .unwrap();
+        // C21 (review r2): once run 1's loom and command are gone, its reservation stops counting at once.
+        let gone: BTreeSet<(i64, String)> = [(1, "h".to_string())].into();
+        let third = decide(&mut db, 2, &gone, GB);
+        assert!(third.ok, "the dead run's 3 GB are free again: {third:?}");
+        let left = db.read(|r| heavy::running(r, now, &|_| true)).unwrap();
+        assert_eq!(left.iter().map(|r| r.pid).collect::<Vec<_>>(), vec![2], "and its record is swept");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -401,11 +526,13 @@ mod tests {
         let worktree = repo.display().to_string();
         let build = Build::new(argv("cargo test"), repo.clone(), Some(worktree.clone()), Some(target.clone()), None);
         assert!(!build.warm());
-        build.note_units(std::time::SystemTime::UNIX_EPOCH);
+        build.note_units(std::time::SystemTime::UNIX_EPOCH, false);
+        assert!(!build.warm(), "a run that didn't hold the folder notes nothing (C18 of review r2)");
+        build.note_units(std::time::SystemTime::UNIX_EPOCH, true);
         let ledger = super::super::clean::units::ledger(&std::fs::canonicalize(&target).unwrap());
         assert_eq!(
             ledger.get(&("debug".to_string(), "nested_crate-0123456789abcdef".to_string())),
-            Some(&worktree),
+            Some(&BTreeSet::from([worktree.clone()])),
             "{ledger:?}"
         );
         assert!(build.warm(), "its next build is warm");

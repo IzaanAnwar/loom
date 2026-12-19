@@ -1,14 +1,16 @@
-//! What a heavy run costs, learned from the runs before it (CER-919). Each `lock run heavy` records how far free disk
-//! fell below where it started (its peak, less what the swap file grew meanwhile), how much it left taken (its growth)
-//! and its process tree's largest resident memory. A kind's cost is the largest peak of its latest runs from the last
-//! week. Disk is shared by every process on the volume, so a run that overlapped another heavy command counts only
-//! when no clean run is known; memory is the run's own tree and always counts.
+//! What a heavy run costs, learned from the runs before it (CER-919). Each `lock run heavy` records how much disk it
+//! took at most (its peak) and left taken (its growth), and its process tree's largest resident memory. A run that held
+//! its Cargo target folder is measured by the folder's growth: only its own runs write there. Any other is measured by
+//! free disk's fall less what the swap files grew meanwhile, and marked `volume`: less exact, since anything else
+//! writing to the disk counts too. A kind's cost is the largest peak of its latest runs from the last week. A run whose
+//! numbers may hold another run's bytes (`overlapped`) counts for disk only when no clean run is known; memory is the
+//! run's own tree and always counts.
 //!
 //! R-135, the largest and not a percentile: admission keeps room for one run's peak, and the run that fills the disk
 //! is the one at its peak; a p80 would leave one run in five without room. What keeps one bad sample from holding a
-//! kind out for good is that samples age out (`MAX_AGE`), that swap growth is not booked as the build's disk, and that
-//! a run alone on the machine is judged on the owner's limits only (`admission::admit`), so it runs and is measured
-//! again.
+//! kind out for good is that samples age out (`MAX_AGE`), that a folder's growth holds no outside fill and swap growth
+//! is not booked as a run's disk, and that a run that does not fit has loom reclaim first. A run never starts below the
+//! owner's floor, alone or not (C16 of review r2): the floor is his.
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +34,11 @@ pub struct Sample {
     pub memory_peak: u64,
     /// Another heavy command ran meanwhile, so the disk numbers include its share.
     pub overlapped: bool,
+    /// The disk numbers are free disk's fall less swap-file growth, not the growth of a target folder the run held
+    /// alone: a run that holds none (a `go test`, a `pnpm build`). Less exact, since anything else writing to the
+    /// volume meanwhile counts too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub volume: bool,
     /// When the run ended (its event's time); None counts as now.
     #[serde(skip)]
     pub at: Option<Ts>,
@@ -41,8 +48,12 @@ pub struct Sample {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "basis", rename_all = "snake_case")]
 pub enum Basis {
-    /// The kind's own latest runs.
-    Measured { runs: usize },
+    /// The kind's own latest runs; `less_exact` when its disk numbers come from free disk, not a target folder.
+    Measured {
+        runs: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        less_exact: bool,
+    },
     /// No run of this kind yet: the largest peaks any kind has shown.
     LargestKind { disk_from: String, memory_from: String },
     /// No heavy run measured at all.
@@ -71,7 +82,11 @@ impl BuildCost {
     /// "loom cargo test warm: 1.4 GB disk, 3.3 GB memory (5 runs)".
     pub fn describe(&self) -> String {
         let basis = match &self.basis {
-            Basis::Measured { runs } => format!("{runs} run{}", if *runs == 1 { "" } else { "s" }),
+            Basis::Measured { runs, less_exact } => format!(
+                "{runs} run{}{}",
+                if *runs == 1 { "" } else { "s" },
+                if *less_exact { ", disk from free disk: less exact" } else { "" }
+            ),
             Basis::LargestKind { disk_from, memory_from } if disk_from == memory_from => {
                 format!("no run of this kind yet; the largest kind, {disk_from}")
             }
@@ -112,7 +127,7 @@ fn measured(samples: &[Sample], kind: &str) -> Option<BuildCost> {
         disk_peak: disk.iter().map(|s| s.disk_peak).max().unwrap_or(0),
         disk_growth: growth[growth.len() / 2],
         memory_peak: own.iter().map(|s| s.memory_peak).max().unwrap_or(0),
-        basis: Basis::Measured { runs: own.len() },
+        basis: Basis::Measured { runs: own.len(), less_exact: disk.iter().any(|s| s.volume) },
     })
 }
 
@@ -149,7 +164,7 @@ mod tests {
 
     fn sample(kind: &str, disk_peak: f64, growth: f64, memory: f64, overlapped: bool) -> Sample {
         let b = |g: f64| (g * GB as f64) as u64;
-        Sample { kind: kind.into(), disk_peak: b(disk_peak), disk_growth: b(growth), memory_peak: b(memory), overlapped, at: None }
+        Sample { kind: kind.into(), disk_peak: b(disk_peak), disk_growth: b(growth), memory_peak: b(memory), overlapped, at: None, volume: false }
     }
 
     /// C3 (review r1): one bad sample (the swap file grew during the run, Docker pulled an image) must not hold a kind
@@ -160,7 +175,7 @@ mod tests {
         let old = Sample { at: day(8), ..sample("k", 9.0, 9.0, 9.0, false) };
         let recent = Sample { at: day(1), ..sample("k", 1.0, 0.2, 1.0, false) };
         let c = estimate(&[recent, old.clone()], "k");
-        assert_eq!((c.disk_peak, c.basis), (GB, Basis::Measured { runs: 1 }), "only the run of a day ago");
+        assert_eq!((c.disk_peak, c.basis), (GB, Basis::Measured { runs: 1, less_exact: false }), "only the run of a day ago");
         assert!(!estimate(&[old], "k").is_known(), "a kind with only stale runs is unmeasured again");
     }
 
@@ -175,7 +190,7 @@ mod tests {
         assert_eq!(c.disk_peak, sample("", 1.6, 0.0, 0.0, false).disk_peak);
         assert_eq!(c.disk_growth, sample("", 0.0, 0.5, 0.0, false).disk_growth, "median growth");
         assert_eq!(c.memory_peak, sample("", 0.0, 0.0, 3.3, false).memory_peak);
-        assert_eq!(c.basis, Basis::Measured { runs: 3 });
+        assert_eq!(c.basis, Basis::Measured { runs: 3, less_exact: false });
         assert_eq!(c.describe(), "loom cargo test warm: 1.6 GB disk, 3.3 GB memory (3 runs)");
     }
 

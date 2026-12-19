@@ -98,7 +98,7 @@ pub(in crate::cli::core) struct TargetScan {
 /// not one per folder). Nothing is scanned when the open files can't be listed: nothing is provably unused then.
 pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<TargetScan>> {
     let targets = app.read(|r, ctx| targets(r, ctx.cfg))?;
-    let worktrees: BTreeSet<String> = targets.iter().flat_map(|t| units::ledger(t).into_values()).collect();
+    let worktrees: BTreeSet<String> = targets.iter().flat_map(|t| units::ledger(t).into_values().flatten()).collect();
     let states: BTreeMap<String, Owner> = app.read(|r, _| {
         worktrees.iter().map(|w| Ok((w.clone(), owner_state(r, w)?))).collect::<crate::error::Result<_>>()
     })?;
@@ -128,20 +128,33 @@ pub(in crate::cli::core) struct Freed {
 /// `u64::MAX`), and records the scan for `loom capacity`. Nothing while another process cleans.
 pub(in crate::cli::core) fn reclaim(app: &mut App, enough: u64) -> crate::error::Result<Freed> {
     let scans = scan_all(app)?;
-    let walked = under_lease(app, || free_scanned(&scans, enough, &crate::host::usage::open_files))?;
+    let admitted = app.read(|r, ctx| heavy::admitted_by_target(r, ctx.now))?;
+    let held = |target: &Path| {
+        super::super::heavy::target_in_use(target).then(|| {
+            // A holder this read didn't see (admitted since) keeps every unit: the epoch.
+            admitted.get(&target.display().to_string()).copied().map_or(std::time::SystemTime::UNIX_EPOCH, system_time)
+        })
+    };
+    let walked = under_lease(app, || free_scanned(&scans, enough, &crate::host::usage::open_files, &held))?;
     let freed = walked.unwrap_or(Freed { bytes: 0, units: Vec::new() });
     let after = scan_all(app)?;
     record(app, &after)?;
     Ok(freed)
 }
 
+fn system_time(ts: Ts) -> std::time::SystemTime {
+    std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(ts.unix_ms().max(0) as u64)
+}
+
 /// The walk under the cleanup lease. The lease stops new heavy runs, not the ones already going, so what they hold
 /// open is read again here, at delete time (C6 of review r1: the scan's list was read before the lease and can be
-/// stale), and in a target a heavy run holds (`heavy::target_in_use`) only units of gone or merged worktrees go.
+/// stale). In a target a heavy run holds (`held` gives the earliest holder's admission) nothing built since then and
+/// no superseded unit goes (C18 of review r2).
 fn free_scanned(
     scans: &[TargetScan],
     enough: u64,
     open_now: &dyn Fn() -> Result<crate::host::usage::OpenFiles, String>,
+    held: &dyn Fn(&Path) -> Option<std::time::SystemTime>,
 ) -> Freed {
     let mut freed = Freed { bytes: 0, units: Vec::new() };
     let open = match open_now() {
@@ -156,8 +169,7 @@ fn free_scanned(
         if left == 0 {
             break;
         }
-        let in_use = super::super::heavy::target_in_use(&t.target);
-        let (units, bytes) = units::free(&t.target, &t.scan.reclaimable, &open.under(&t.target), in_use, left);
+        let (units, bytes) = units::free(&t.target, &t.scan.reclaimable, &open.under(&t.target), held(&t.target), left);
         freed.bytes += bytes;
         freed.units.extend(units.into_iter().map(|u| format!("{}/{u}", t.target.display())));
     }
@@ -201,10 +213,10 @@ mod tests {
         assert_eq!(scan.reclaimable.len(), 1, "nothing was open when it was scanned");
         let scans = [TargetScan { target: target.clone(), scan }];
         let opened_since = || Ok(crate::host::usage::OpenFiles::of([binary.clone()]));
-        let freed = free_scanned(&scans, u64::MAX, &opened_since);
+        let freed = free_scanned(&scans, u64::MAX, &opened_since, &|_| None);
         assert!(freed.units.is_empty() && binary.exists(), "a test binary opened after the scan stays");
         let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
-        assert_eq!(free_scanned(&scans, u64::MAX, &nothing_open).units.len(), 1);
+        assert_eq!(free_scanned(&scans, u64::MAX, &nothing_open, &|_| None).units.len(), 1);
         assert!(!binary.exists());
         let _ = std::fs::remove_dir_all(target);
     }

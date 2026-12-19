@@ -305,11 +305,9 @@ pub(crate) fn hold(
         if build.is_none() {
             break 'admitted;
         }
-        let v = super::heavy::admit_and_reserve(app, &cost, pid, &host)?;
+        let held = target_hold.as_ref().and(build.as_ref()).and_then(|b| b.target.as_deref());
+        let v = super::heavy::admit_and_reserve(app, &cost, pid, &host, held)?;
         if v.ok {
-            if let Some(note) = &v.note {
-                eprintln!("loom: {note}");
-            }
             break 'admitted;
         }
         eprintln!("loom: the machine filled up while this run waited for a slot ({}); the slot goes back until it has room", v.why);
@@ -327,7 +325,7 @@ pub(crate) fn hold(
             eprintln!("loom: could not record the {domain} command's pid: {e}");
         }
         if let Some(b) = &build {
-            measured = start_measuring(app, pid, &host, child_pid, b);
+            measured = start_measuring(app, pid, &host, child_pid, b, target_hold.is_some());
         }
     }
     let (stop, stopped) = mpsc::channel::<()>();
@@ -345,28 +343,48 @@ pub(crate) fn hold(
     };
     drop(stop);
     let _ = renewer.join();
-    let usage = measured.and_then(|m| finish_measuring(app, m, &cost, pid, &host));
+    let (usage, final_size) = match measured.map(|m| finish_measuring(app, m, &cost, pid, &host)) {
+        Some((usage, size)) => (usage, size),
+        None => (None, None),
+    };
+    // Only a run that held its target folder notes units there as its own: a run that took no turns may have overlapped
+    // another worktree's build (C18 of review r2).
     if let Some(b) = build.as_ref() {
-        b.note_units(since);
+        b.note_units(since, target_hold.is_some());
     }
     app.write(Source::Cli, |tx, ctx| {
-        crate::domain::ops::heavy::stop_running(tx, pid, &host)?;
+        crate::domain::ops::heavy::stop_running(tx, pid, &host, final_size)?;
         lock::release(tx, ctx, domain, pid, &host, Some(code), usage.clone())
     })?;
     drop(target_hold);
     Ok(code)
 }
 
-/// A heavy command being measured: its sampler, and whether another heavy command was going when it started.
+/// A heavy command being measured: its sampler, whether another heavy command was going when it started, and whether
+/// its disk numbers are its target folder's.
 struct Measuring {
     sampler: crate::host::usage::Sampler,
     overlapped: bool,
     started: crate::clock::Ts,
 }
 
-/// Notes the run's command as started (its reservation was written when it was admitted) and starts sampling it.
-fn start_measuring(app: &mut App, pid: i64, host: &str, child_pid: i64, build: &super::heavy::Build) -> Option<Measuring> {
-    let sampler = crate::host::usage::Sampler::start(super::heavy::disk(app), child_pid as u32)?;
+/// Notes the run's command as started (its reservation was written when it was admitted) and starts sampling it. A run
+/// that holds its target folder (`held`) measures the folder and publishes its size for other runs' admission.
+fn start_measuring(app: &mut App, pid: i64, host: &str, child_pid: i64, build: &super::heavy::Build, held: bool) -> Option<Measuring> {
+    let target = build.target.clone().filter(|_| held);
+    let publish: Box<dyn FnMut(u64) + Send> = {
+        let (path, host) = (app.db.path().to_path_buf(), host.to_string());
+        let mut db: Option<Db> = None;
+        Box::new(move |size| {
+            if db.is_none() {
+                db = Db::open(&path).ok();
+            }
+            if let Some(db) = db.as_mut() {
+                let _ = crate::store::Store::write(db, |tx| crate::domain::ops::heavy::note_size(tx, pid, &host, size));
+            }
+        })
+    };
+    let sampler = crate::host::usage::Sampler::start(super::heavy::disk(app), child_pid as u32, target, publish)?;
     let target = build.target.as_ref().map(|t| t.display().to_string());
     let noted = app.write(Source::Cli, |tx, ctx| {
         crate::domain::ops::heavy::started(tx, pid, host, child_pid)?;
@@ -385,30 +403,35 @@ fn start_measuring(app: &mut App, pid: i64, host: &str, child_pid: i64, build: &
     }
 }
 
-/// What the run cost, for `lock.released`: its kind, peaks and growth, and whether another heavy command overlapped it
-/// (one going when it started or ended, or one that started meanwhile).
+/// What the run cost, for `lock.released` (its kind, peaks and growth, and whether another run's bytes may be in its
+/// numbers), and its target folder's size at the end. A run measured by its target folder overlapped only when another
+/// run of the same folder went meanwhile; one measured by free disk, when any other heavy command did.
 fn finish_measuring(
     app: &mut App,
     m: Measuring,
     cost: &crate::domain::build_cost::BuildCost,
     pid: i64,
     host: &str,
-) -> Option<serde_json::Value> {
-    let usage = m.sampler.stop()?;
-    let overlapped = m.overlapped
-        || app
-            .read(|r, ctx| {
-                let others_now = lock::held(r, HEAVY, ctx.now)?.iter().any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some());
-                let q = crate::store::EventQuery {
-                    kinds: vec![crate::domain::event::ty::LOCK_ACQUIRED.into()],
-                    subject: Some(HEAVY.into()),
-                    since: Some(m.started),
-                    ..Default::default()
-                };
-                let started_meanwhile = r.events(&q)?.iter().any(|e| e.data.get("pid").and_then(|p| p.as_i64()) != Some(pid));
-                Ok(others_now || started_meanwhile)
-            })
-            .unwrap_or(true);
+) -> (Option<serde_json::Value>, Option<u64>) {
+    let Some(usage) = m.sampler.stop() else { return (None, None) };
+    let overlapped = if !usage.volume() {
+        app.read(|r, _| crate::domain::ops::heavy::get(r, pid, host)).ok().flatten().is_none_or(|run| run.shared)
+    } else {
+        m.overlapped
+            || app
+                .read(|r, ctx| {
+                    let others_now = lock::held(r, HEAVY, ctx.now)?.iter().any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some());
+                    let q = crate::store::EventQuery {
+                        kinds: vec![crate::domain::event::ty::LOCK_ACQUIRED.into()],
+                        subject: Some(HEAVY.into()),
+                        since: Some(m.started),
+                        ..Default::default()
+                    };
+                    let started_meanwhile = r.events(&q)?.iter().any(|e| e.data.get("pid").and_then(|p| p.as_i64()) != Some(pid));
+                    Ok(others_now || started_meanwhile)
+                })
+                .unwrap_or(true)
+    };
     let sample = crate::domain::build_cost::Sample {
         kind: cost.kind.clone(),
         disk_peak: usage.disk_peak(),
@@ -416,12 +439,21 @@ fn finish_measuring(
         memory_peak: usage.memory_peak,
         overlapped,
         at: None,
+        volume: usage.volume(),
     };
-    let mut v = serde_json::to_value(&sample).ok()?;
+    (sample_json(&sample, &usage), usage.target_end)
+}
+
+fn sample_json(sample: &crate::domain::build_cost::Sample, usage: &crate::host::usage::Usage) -> Option<serde_json::Value> {
+    let mut v = serde_json::to_value(sample).ok()?;
     v["disk_free_start"] = usage.disk_free_start.into();
     v["disk_free_min"] = usage.disk_free_min.into();
     v["disk_free_end"] = usage.disk_free_end.into();
     v["swap_grew"] = usage.swap_grew.into();
+    if let (Some(start), Some(end)) = (usage.target_start, usage.target_end) {
+        v["target_start"] = start.into();
+        v["target_end"] = end.into();
+    }
     Some(v)
 }
 
@@ -501,8 +533,15 @@ fn wait_for_machine(
                 Err(why) => v = super::heavy::target_busy(why),
             }
         }
+        let target_busy = v.checks.iter().any(|c| c.name == "target");
+        let disk_short = v.checks.iter().any(|c| c.name == "disk" && !c.ok);
         if said != v.why {
             eprintln!("{}", machine_wait_message(&v, limit));
+            // What holds the disk and what can be freed: a run the disk holds back never starts below the owner's
+            // floor, alone or not (C16 of review r2), so it says what would let it in.
+            if disk_short && let Ok(context) = super::heavy::disk_context(app, pid) {
+                eprintln!("loom: the disk: {context}");
+            }
             said = v.why.clone();
             recorded = None;
         }
@@ -516,6 +555,7 @@ fn wait_for_machine(
                 why: v.why.clone(),
                 since,
                 seen_at: app.clock.now(),
+                target_busy,
             };
             if let Err(e) = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::wait_on_machine(tx, &w)) {
                 eprintln!("loom: could not record this run as waiting for the machine: {e}");
@@ -523,8 +563,15 @@ fn wait_for_machine(
         }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {
-            let what = if v.checks.iter().any(|c| c.name == "target") { "target" } else { "machine" };
-            let advice = if what == "target" { "Wait for that run, or give this worktree its own CARGO_TARGET_DIR" } else { "Free memory or disk first, or wait" };
+            let what = if target_busy { "target" } else { "machine" };
+            let advice = match (target_busy, disk_short) {
+                (true, _) => "Wait for that run, or give this worktree its own CARGO_TARGET_DIR".to_string(),
+                (false, true) => match super::heavy::disk_context(app, pid) {
+                    Ok(context) => format!("Free disk first ({context}), or wait"),
+                    Err(_) => "Free disk first, or wait".to_string(),
+                },
+                (false, false) => "Free memory first, or wait".to_string(),
+            };
             return Err(Error::new(ErrorCode::Timeout, format!("the {what} is still not free for this run: {}. {advice}", v.why))
                 .with_details(serde_json::json!({"limit": what, "verdict": v})));
         }
@@ -662,6 +709,11 @@ pub(crate) fn holder_alive(l: &crate::domain::model::Lock) -> bool {
 /// Whether process `pid` on this host is alive.
 pub(crate) fn pid_alive(pid: i64) -> bool {
     signal_zero(&pid.to_string())
+}
+
+/// Whether any process of group `pgid` on this host is alive.
+pub(crate) fn group_alive(pgid: i64) -> bool {
+    signal_zero(&format!("-{pgid}"))
 }
 
 fn signal_zero(target: &str) -> bool {

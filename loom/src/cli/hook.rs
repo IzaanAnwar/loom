@@ -213,6 +213,12 @@ pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
     shell::expand(&line).into_iter().map(|s| s.words).collect()
 }
 
+/// The program each simple command of `command` runs (its file name), read past `env`, assignments, `time`, `nice`
+/// and `timeout`, and into the scripts it hands to `sh -c` or `eval`.
+pub fn programs(command: &[String]) -> Vec<String> {
+    shell_simples(command).iter().filter_map(|s| shell::split_program(s).map(|(p, _)| p.to_string())).collect()
+}
+
 fn silent() -> Out {
     Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
 }

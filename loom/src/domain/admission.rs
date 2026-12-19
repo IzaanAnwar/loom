@@ -4,58 +4,58 @@
 //! take, stays above the owner's floor (`guard.min_disk_gb`), and free memory covers the same peaks, with the owner's
 //! swap, memory and load limits as before. The builder count is what fits after that, not a setting.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::build_cost::{BuildCost, gb};
 use super::health::{Facts, GuardConfig, Need, Verdict, admit_needing};
 
-/// A heavy run admitted and not ended: its kind's measured cost, the free disk when it was admitted, and its process
-/// tree's memory now (0 before its command started). Listed earliest first.
+/// A heavy run admitted and not ended: its kind's measured cost, the Cargo target folder it writes (if it holds one)
+/// with the folder's size when it was admitted and as last measured, and its process tree's memory now (0 before its
+/// command started).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Running {
     pub cost: BuildCost,
-    pub disk_free_start: u64,
+    pub target: Option<String>,
+    pub target_start: u64,
+    pub target_size: u64,
     pub memory_used: u64,
 }
 
-/// What the running builds have yet to take on top of what the machine shows now (C2 of review r1). Disk is one
-/// volume, so the drop is counted once for all of them: their peaks together, less how far free disk fell since the
-/// earliest of them was admitted. Crediting each run with the whole drop since its own start counted every run's
-/// bytes once per run and let the next one in with room for less than it needs. Memory is per process group, so each
-/// run's own tree counts against its own peak.
-fn still_needed(running: &[Running], free_now: Option<u64>) -> Need {
-    let peaks: u64 = running.iter().map(|r| r.cost.disk_peak).sum();
-    let fell = match (running.first(), free_now) {
-        (Some(first), Some(free)) => first.disk_free_start.saturating_sub(free),
-        _ => 0,
-    };
-    Need {
-        disk: peaks.saturating_sub(fell),
-        memory: running.iter().map(|r| r.cost.memory_peak.saturating_sub(r.memory_used)).sum(),
+/// What the running builds have yet to take on top of what the machine shows now (review r2, C14/C15). Each run is
+/// charged by what it wrote, never by how far free disk fell: free disk is the volume's, and an outside fill (Docker,
+/// a download, the swap file) must lower the room at once, not be credited to a run. Runs of one target folder take
+/// turns with every other worktree, so the folder's growth since the earliest of them was admitted is theirs together:
+/// they still need their peaks less that growth. A run with no target folder keeps its whole peak until it ends.
+/// Memory is per process group: each run's own tree counts against its own peak.
+fn still_needed(running: &[Running]) -> Need {
+    let mut by_target: BTreeMap<&str, (u64, u64, u64)> = BTreeMap::new();
+    let mut disk = 0u64;
+    for r in running {
+        match &r.target {
+            Some(t) => {
+                let (peaks, start, size) = by_target.entry(t.as_str()).or_insert((0, u64::MAX, 0));
+                *peaks += r.cost.disk_peak;
+                *start = (*start).min(r.target_start);
+                *size = (*size).max(r.target_size);
+            }
+            None => disk += r.cost.disk_peak,
+        }
     }
+    for (peaks, start, size) in by_target.into_values() {
+        disk += peaks.saturating_sub(size.saturating_sub(start));
+    }
+    Need { disk, memory: running.iter().map(|r| r.cost.memory_peak.saturating_sub(r.memory_used)).sum() }
 }
 
-/// Whether a heavy run of `cost` may start while `running` go. A run alone on the machine is judged on the owner's
-/// limits only, as before CER-919 (C3 of review r1): its measured cost may be stale or inflated by something else that
-/// filled the disk meanwhile, and a run that never starts is never measured again, so the kind would wait for good.
-/// It goes, and the verdict's note says what its cost would have refused.
+/// Whether a heavy run of `cost` may start while `running` go: free disk after its peak and the running builds'
+/// remaining peaks stays above the owner's floor, alone or not (review r2, C16: the floor is his and a run never
+/// starts below it; loom reclaims first, and a stale sample ages out after `build_cost::MAX_AGE`).
 pub fn admit(f: &Facts, g: &GuardConfig, running: &[Running], cost: &BuildCost) -> Verdict {
-    let left = still_needed(running, f.disk_free_bytes);
+    let left = still_needed(running);
     let need = Need { disk: left.disk + cost.disk_peak, memory: left.memory + cost.memory_peak };
     let mut v = admit_needing(f, g, running.len() as u32, need);
-    if !v.ok && running.is_empty() {
-        let alone = admit_needing(f, g, 0, Need::default());
-        if alone.ok {
-            let note = format!(
-                "alone on the machine, so it starts on the owner's limits although its measured cost does not fit ({}; {}); \
-                 this run measures the kind again",
-                v.why,
-                cost.describe()
-            );
-            return Verdict { note: Some(note), ..alone };
-        }
-        v = alone;
-    }
     if !v.ok {
         v.why = format!("{}; {}", v.why, cost.describe());
     }
@@ -86,7 +86,7 @@ pub fn builder_room(
         let why = format!("{machine_waiters} heavy run(s) already wait for the machine; another builder only queues behind them");
         return Some(BuilderRoom { extra: 0, why });
     }
-    let left = still_needed(running, f.disk_free_bytes);
+    let left = still_needed(running);
     let limits = admit_needing(f, g, 0, Need::default());
     if !limits.ok {
         return Some(BuilderRoom { extra: 0, why: limits.why });
