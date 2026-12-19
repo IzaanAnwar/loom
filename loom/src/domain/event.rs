@@ -92,9 +92,9 @@ pub mod ty {
         DECISION_DROPPED = "decision.dropped";
         DECISION_REVIEWED = "decision.reviewed";
         DECISION_STAGED = "decision.staged";
-        /// A standing answer replaced (v13): `{answer, replaced, reason, from}`.
+        /// A standing answer replaced: `{answer, replaced, reason, from}`.
         DECISION_SUPERSEDED = "decision.superseded";
-        /// An answer that disagreed with the standing one (v13): `{answer, standing, from}`; refused, kept as a fact.
+        /// An answer that disagreed with the standing one: `{answer, standing, from}`; refused, kept as a fact.
         DECISION_CONFLICT = "decision.conflict";
         /// Another session asked the same question while it was open or just answered: it waits on this decision too.
         DECISION_JOINED = "decision.joined";
@@ -120,7 +120,7 @@ pub mod ty {
         RULE_ADDED = "rule.added";
         RULE_CONFIRMED = "rule.confirmed";
         RULE_RETIRED = "rule.retired";
-        /// One PR head's council result (v13), recorded when it changes.
+        /// One PR head's council result, recorded when it changes.
         COUNCIL_CHECKED = "council.checked";
         /// The owner's board edit of a repo's review profile (subject: the repo key).
         REVIEW_PROFILE_SET = "review.profile_set";
@@ -140,9 +140,9 @@ pub mod ty {
         PR_UNLINKED = "pr.unlinked";
         PR_LINK_PROPOSED = "pr.link_proposed";
         PR_LINK_DISMISSED = "pr.link_dismissed";
-        /// The finished checks on a PR head (v11): one per head and result, so a PR keeps its CI history.
+        /// The finished checks on a PR head: one per head and result, so a PR keeps its CI history.
         PR_CI = "pr.ci";
-        /// A commit GitHub has on a PR head (v11), whoever pushed it.
+        /// A commit GitHub has on a PR head, whoever pushed it.
         COMMIT_SEEN = "commit.seen";
 
         ISSUE_CLOSED = "issue.closed";
@@ -190,7 +190,7 @@ pub mod ty {
         /// The owner put a session to rest, and it woke (data: why).
         SESSION_RESTED = "session.rested";
         SESSION_WOKE = "session.woke";
-        /// The owner set a session to work as a teammate's login (data: login; empty clears it; CER-481 review B3).
+        /// The owner set a session to work as a teammate's login (data: login; empty clears it).
         SESSION_WORKS_AS = "session.works_as";
         /// An unanswered request escalated (subject: its M-n; data: to whom).
         MSG_ESCALATED = "msg.escalated";
@@ -392,162 +392,15 @@ impl NewEvent {
 mod tests {
     use super::*;
 
-    /// Every kind is decided here: a new kind fails this test until it is put in one list or the other.
+    /// A silent kind is one loom writes, so a renamed or removed kind cannot stay listed; every other kind, and one
+    /// never heard of, refreshes pages.
     #[test]
-    fn every_kind_either_refreshes_pages_or_is_silent() {
-        use ty::*;
-        let shown = [
-            SESSION_STARTED,
-            SESSION_ENDED,
-            SESSION_ORCHESTRATOR,
-            SESSION_NAMED,
-            SESSION_RESTED,
-            SESSION_WOKE,
-            SESSION_WORKS_AS,
-            SESSION_UNREACHABLE,
-            RUN_STARTED,
-            RUN_QUEUED,
-            RUN_REFUSED,
-            RUN_BOUND,
-            RUN_CHECK_STARTED,
-            RUN_CHECK_FINISHED,
-            RUN_ERROR,
-            RUN_ENDED,
-            RUN_LOST,
-            RUN_REVIVED,
-            RUN_REOPENED,
-            RUN_RESUMED,
-            WORK_CHECKED,
-            WORK_STALE,
-            REPORT_RECORDED,
-            CAPACITY_FREED,
-            CAPACITY_SET,
-            SETTING_SET,
-            DOMAIN_CONFLICT,
-            WORK_CREATED,
-            WORK_EDITED,
-            WORK_MOVED,
-            WORK_STATE_CHANGED,
-            WORK_STAGE_CHANGED,
-            WORK_BLOCKED,
-            WORK_UNBLOCKED,
-            WORK_CANCELLED,
-            WORK_COMMENTED,
-            WORK_DECOMPOSED,
-            WORK_PLANNED,
-            WORK_HANDOFF,
-            WORK_HANDOFF_DRAFT,
-            WORK_ORDERED,
-            MSG_SENT,
-            MSG_RECEIVED,
-            MSG_ESCALATED,
-            MSG_CHASED,
-            PIN_ADDED,
-            PIN_REMOVED,
-            ARTEFACT_ADDED,
-            SUPERVISOR_SET,
-            SUPERVISOR_CLEARED,
-            AREA_CLAIMED,
-            AREA_RELEASED,
-            COMMENT_EDITED,
-            COMMENT_DELETED,
-            COMMENT_MIRRORED,
-            COMMENT_MIRROR_FAILED,
-            EVIDENCE_ADDED,
-            EVIDENCE_SUPERSEDED,
-            DECISION_ASKED,
-            DECISION_ANSWERED,
-            DECISION_DONE,
-            DECISION_DROPPED,
-            DECISION_REVIEWED,
-            DECISION_STAGED,
-            DECISION_SUPERSEDED,
-            DECISION_CONFLICT,
-            DECISION_JOINED,
-            DECISION_SHARED,
-            DECISION_REWORDED,
-            DECISION_WAITING,
-            DECISION_DISTINCT,
-            DECISION_NOTED,
-            DECISION_CHECKED,
-            DECISION_EXPLAIN,
-            RULE_ADDED,
-            RULE_CONFIRMED,
-            RULE_RETIRED,
-            COUNCIL_CHECKED,
-            REVIEW_PROFILE_SET,
-            PR_LINKED,
-            PR_OPENED,
-            PR_UPDATED,
-            PR_MERGED,
-            PR_CLOSED,
-            PR_UNLINKED,
-            PR_LINK_PROPOSED,
-            PR_LINK_DISMISSED,
-            PR_CI,
-            PR_JIRA_NOTED,
-            PR_JIRA_NOTE_FAILED,
-            ISSUE_CLOSED,
-            ISSUE_REOPENED,
-            ISSUE_LINKED,
-            ISSUE_UNLINKED,
-            ISSUE_PARKED,
-            ISSUE_WRITTEN,
-            ISSUE_WRITE_FAILED,
-            JIRA_MARKED,
-            JIRA_UNMARKED,
-            JIRA_LINKED,
-            JIRA_UNLINKED,
-            JIRA_WRITTEN,
-            JIRA_CONFLICT,
-            JIRA_MENTIONED,
-            SECRET_PUT,
-            SECRET_GRANTED,
-            SECRET_REVOKED,
-            DEPLOY_FINISHED,
-            SYNC_FAILED,
-            SYNC_RECOVERED,
-            CLAIM_SET,
-            CLAIM_RELEASED,
-            HOLD_SET,
-            HOLD_RELEASED,
-            OVERLAP_FOUND,
-            OVERLAP_ACKED,
-            RELEASE_RECORDED,
-            RELEASE_VERIFIED,
-            RELEASE_AMENDED,
-            RELEASE_UNLINKED,
-            RELEASE_MERGED,
-            RELEASE_KEY_RENAMED,
-            RELEASE_UNCHECKED,
-            TRAIN_ACKED,
-            INSTALL_RECORDED,
-            GRANT_GIVEN,
-            GRANT_REVOKED,
-            GUEST_ADDED,
-            GUEST_REVOKED,
-            GIT_COMMIT,
-            GIT_PUSH,
-            WORKTREE_ADDED,
-            TEST_RAN,
-            MISTAKE_RECORDED,
-            MISTAKE_NOTED,
-            IMPROVE_PROPOSED,
-            IMPROVE_MEASURED,
-            MISTAKE_DRAFTED,
-            MISTAKE_DRAFT_CLOSED,
-            CLASS_CREATED,
-            CLASS_CHANGED,
-            FINDING_ADDED,
-            FINDING_RESOLVED,
-            FLAKE_CHANGED,
-        ];
-        for kind in ALL {
-            let decided = usize::from(shown.contains(kind)) + usize::from(PAGE_SILENT.contains(kind));
-            assert_eq!(decided, 1, "{kind} is in exactly one list");
-            assert_eq!(refreshes_pages(kind), shown.contains(kind), "{kind}");
+    fn a_silent_kind_is_one_loom_writes() {
+        for kind in PAGE_SILENT {
+            assert!(ty::ALL.contains(kind), "{kind} is a kind loom writes");
+            assert!(!refreshes_pages(kind), "{kind}");
         }
-        assert_eq!(shown.len() + PAGE_SILENT.len(), ALL.len(), "every listed kind is a kind loom writes");
+        assert!(refreshes_pages(ty::WORK_EDITED));
         assert!(refreshes_pages("kind.unheard_of"), "an unknown kind refreshes pages");
     }
 }

@@ -29,7 +29,7 @@ pub struct FeedFilter {
     pub kind: Option<String>,
     /// The `next` of the previous page.
     pub before: Option<String>,
-    /// Only lines at or after this, so a read stops there instead of filtering a page after it.
+    /// Only lines at or after this.
     pub since: Option<Ts>,
     /// Only lines changed by an event after this seq (a live client's refresh).
     pub changed_after: Option<i64>,
