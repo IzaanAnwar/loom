@@ -122,6 +122,8 @@ pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<
 pub(in crate::cli::core) struct Freed {
     pub bytes: u64,
     pub units: Vec<String>,
+    /// Bytes freed in each target folder.
+    pub by_target: Vec<(String, u64)>,
 }
 
 /// Frees provably unused units, the gone and merged worktrees' first, until `enough` bytes are free (all of them with
@@ -135,8 +137,10 @@ pub(in crate::cli::core) fn reclaim(app: &mut App, enough: u64) -> crate::error:
             admitted.get(&target.display().to_string()).copied().map_or(std::time::SystemTime::UNIX_EPOCH, system_time)
         })
     };
+    let started = app.clock.now();
     let walked = under_lease(app, || free_scanned(&scans, enough, &crate::host::usage::open_files, &held))?;
-    let freed = walked.unwrap_or(Freed { bytes: 0, units: Vec::new() });
+    let freed = walked.unwrap_or(Freed { bytes: 0, units: Vec::new(), by_target: Vec::new() });
+    app.write(Source::Cli, |tx, ctx| heavy::reclaimed(tx, started, ctx.now, &freed.by_target))?;
     let after = scan_all(app)?;
     record(app, &after)?;
     Ok(freed)
@@ -148,15 +152,15 @@ fn system_time(ts: Ts) -> std::time::SystemTime {
 
 /// The walk under the cleanup lease. The lease stops new heavy runs, not the ones already going, so what they hold
 /// open is read again here, at delete time (C6 of review r1: the scan's list was read before the lease and can be
-/// stale). In a target a heavy run holds (`held` gives the earliest holder's admission) nothing built since then and
-/// no superseded unit goes (C18 of review r2).
+/// stale). In a target a heavy run holds (`held` gives the earliest holder's admission) only older compiler caches go
+/// (review r3, D3).
 fn free_scanned(
     scans: &[TargetScan],
     enough: u64,
     open_now: &dyn Fn() -> Result<crate::host::usage::OpenFiles, String>,
     held: &dyn Fn(&Path) -> Option<std::time::SystemTime>,
 ) -> Freed {
-    let mut freed = Freed { bytes: 0, units: Vec::new() };
+    let mut freed = Freed { bytes: 0, units: Vec::new(), by_target: Vec::new() };
     let open = match open_now() {
         Ok(open) => open,
         Err(why) => {
@@ -171,6 +175,7 @@ fn free_scanned(
         }
         let (units, bytes) = units::free(&t.target, &t.scan.reclaimable, &open.under(&t.target), held(&t.target), left);
         freed.bytes += bytes;
+        freed.by_target.push((t.target.display().to_string(), bytes));
         freed.units.extend(units.into_iter().map(|u| format!("{}/{u}", t.target.display())));
     }
     freed
@@ -185,7 +190,10 @@ pub(in crate::cli::core) fn record(app: &mut App, scans: &[TargetScan]) -> crate
             *summary.reclaimable.entry(name).or_default() += r.bytes;
         }
         summary.owner_unknown += t.scan.owner_unknown;
+        summary.folders.push((t.target.display().to_string(), crate::host::usage::dir_bytes(&t.target)));
     }
+    summary.folders.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
+    summary.folders.truncate(5);
     app.write(Source::Cli, |tx, _| heavy::set_reclaim_scan(tx, &summary))
 }
 

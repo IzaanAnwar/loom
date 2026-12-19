@@ -19,6 +19,8 @@ const WAITING: &str = "heavy.waiting.";
 const ROOM: &str = "capacity.room";
 const RECLAIM: &str = "capacity.reclaim";
 const TARGETS: &str = "heavy.targets";
+/// When loom last freed space in each target folder (review r3, D6).
+const RECLAIMED: &str = "heavy.reclaimed";
 /// Cargo target folders remembered; the oldest drops out past this.
 const MAX_TARGETS: usize = 64;
 /// How many finished heavy runs costs are learned from (a kind uses its latest few of them).
@@ -288,6 +290,9 @@ pub struct ReclaimScan {
     pub reclaimable: BTreeMap<String, u64>,
     /// Bytes of build units no ledger names: kept, and shown so the owner sees them.
     pub owner_unknown: u64,
+    /// The largest Cargo target folders loom knows and their bytes, largest first: named when a run waits for disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<(String, u64)>,
 }
 
 pub fn set_reclaim_scan(tx: &mut dyn Tx, scan: &ReclaimScan) -> Result<()> {
@@ -313,6 +318,46 @@ pub fn note_target(tx: &mut dyn Tx, path: &str) -> Result<()> {
 /// The target folders heavy runs built into, most recent first.
 pub fn targets(r: &dyn Reader) -> Result<Vec<String>> {
     Ok(r.meta(TARGETS)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+fn reclaims(r: &dyn Reader) -> Result<BTreeMap<String, Ts>> {
+    Ok(r.meta(RECLAIMED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+/// loom freed `freed` bytes per target folder in a reclaim that started at `started`. Each run admitted before it had
+/// free disk lower by that much than the disk shows now, so its free disk at admission goes up by the total: what it
+/// wrote since still shows as free disk's fall (`admission::still_needed`), and the room reclaim made goes to the
+/// waiter. Each folder notes the time, so a run measured meanwhile is not taken as clean (review r3, D6).
+pub fn reclaimed(tx: &mut dyn Tx, started: Ts, now: Ts, freed: &[(String, u64)]) -> Result<()> {
+    let total: u64 = freed.iter().map(|(_, b)| b).sum();
+    if total == 0 {
+        return Ok(());
+    }
+    for (k, v) in tx.meta_prefix(RUNNING)? {
+        let Ok(mut run) = serde_json::from_str::<RunningRun>(&v) else { continue };
+        if run.since.is_none_or(|s| s < started) {
+            run.disk_free_start = run.disk_free_start.saturating_add(total);
+            tx.set_meta(&k, &serde_json::to_string(&run)?)?;
+        }
+    }
+    let mut at = reclaims(&*tx)?;
+    for (target, bytes) in freed {
+        if *bytes > 0 {
+            at.insert(target.clone(), now);
+        }
+    }
+    let keep: Vec<String> = targets(&*tx)?;
+    at.retain(|t, _| keep.contains(t) || freed.iter().any(|(f, _)| f == t));
+    tx.set_meta(RECLAIMED, &serde_json::to_string(&at)?)
+}
+
+/// Whether loom freed space since `since` in `folder`, or in any folder when None.
+pub fn reclaimed_since(r: &dyn Reader, folder: Option<&str>, since: Ts) -> Result<bool> {
+    let at = reclaims(r)?;
+    Ok(match folder {
+        Some(f) => at.get(f).is_some_and(|t| *t >= since),
+        None => at.values().any(|t| *t >= since),
+    })
 }
 
 #[cfg(test)]
@@ -374,6 +419,44 @@ mod tests {
         assert_eq!((by(2).target_start, by(2).target_size), (5 * GB, 5 * GB), "re-based to the folder's size now");
         assert!(by(2).shared, "its growth held another run's bytes");
         assert_eq!((by(3).target_start, by(3).target_size, by(3).shared), (GB, GB, false), "another folder's run is untouched");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Review r3 (D6): loom freeing space in a folder marks it, so a run measured meanwhile by that folder (or by free
+    /// disk, anywhere) is not taken as clean; and runs admitted before the reclaim have their free disk at admission
+    /// raised by what it freed, so the room it made is the waiter's and not a running build's progress (D5's cap).
+    #[test]
+    fn a_reclaim_marks_its_folders_and_lifts_earlier_runs_free_disk() {
+        use crate::store::Store;
+        let (dir, mut db) = temp_db("reclaimed");
+        let t0: Ts = "2026-12-19T09:00:00Z".parse().unwrap();
+        let t1: Ts = "2026-12-19T09:05:00Z".parse().unwrap();
+        let t2: Ts = "2026-12-19T09:06:00Z".parse().unwrap();
+        let cost = BuildCost::unknown("k");
+        let (before, after, marks) = db
+            .write(|tx| {
+                let mut early = run(1, cost.clone(), Some("/t"), GB, t0);
+                early.disk_free_start = 10 * GB;
+                start_running(tx, &early)?;
+                let mut late = run(2, cost.clone(), Some("/u"), GB, t2);
+                late.disk_free_start = 12 * GB;
+                start_running(tx, &late)?;
+                let before = (reclaimed_since(&*tx, Some("/t"), t0)?, reclaimed_since(&*tx, None, t0)?);
+                reclaimed(tx, t1, t2, &[("/t".into(), 2 * GB), ("/u".into(), 0)])?;
+                let after = (get(&*tx, 1, "h")?.unwrap().disk_free_start, get(&*tx, 2, "h")?.unwrap().disk_free_start);
+                let marks = (
+                    reclaimed_since(&*tx, Some("/t"), t0)?,
+                    reclaimed_since(&*tx, Some("/u"), t0)?,
+                    reclaimed_since(&*tx, None, t0)?,
+                    reclaimed_since(&*tx, Some("/t"), "2026-12-19T09:07:00Z".parse().unwrap())?,
+                );
+                Ok((before, after, marks))
+            })
+            .unwrap();
+        assert_eq!(before, (false, false), "nothing freed yet");
+        assert_eq!(after, (12 * GB, 12 * GB), "the run admitted before the reclaim gains its 2 GB; the later one doesn't");
+        assert_eq!(marks, (true, false, true, false), "only the folder it freed in, and only since");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

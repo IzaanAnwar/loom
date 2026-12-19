@@ -213,10 +213,47 @@ pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
     shell::expand(&line).into_iter().map(|s| s.words).collect()
 }
 
-/// The program each simple command of `command` runs (its file name), read past `env`, assignments, `time`, `nice`
-/// and `timeout`, and into the scripts it hands to `sh -c` or `eval`.
-pub fn programs(command: &[String]) -> Vec<String> {
-    shell_simples(command).iter().filter_map(|s| shell::split_program(s).map(|(p, _)| p.to_string())).collect()
+/// One simple command of an argv as `lock run heavy` reads it (CER-919): the program's file name (`.exe` dropped, empty
+/// for a bare assignment) and its arguments, read past `env`, assignments, `time`, `nice` and `timeout`; the variables
+/// it assigns (leading `NAME=`, `env NAME=`, `export NAME=`) and the ones it takes away (`env -u`, `unset`); whether it
+/// clears the environment (`env -i`); and whether it is a shell or `eval` whose script loom read, its commands listed
+/// after it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ran {
+    pub program: String,
+    pub args: Vec<String>,
+    pub assigned: Vec<(String, Option<String>)>,
+    pub unset: Vec<String>,
+    pub clears_env: bool,
+    pub script_read: bool,
+}
+
+/// Every simple command `command` runs, itself and those of the scripts it hands to `sh -c` or `eval`.
+pub fn ran(command: &[String]) -> Vec<Ran> {
+    shell_simples(command)
+        .iter()
+        .map(|words| {
+            let p = shell::prefix(words);
+            let (program, args) = match p.program.split_first() {
+                Some((head, rest)) => (shell::basename(head), rest.to_vec()),
+                None => ("", Vec::new()),
+            };
+            let program = program.strip_suffix(".exe").unwrap_or(program).to_string();
+            let mut assigned: Vec<(String, Option<String>)> =
+                p.assigned.iter().map(|(n, v)| (n.to_string(), v.map(str::to_string))).collect();
+            let mut unset: Vec<String> = p.unset.iter().map(|n| n.to_string()).collect();
+            match program.as_str() {
+                "export" | "declare" | "typeset" | "readonly" | "local" => {
+                    let words = args.iter().filter_map(|a| a.split_once('='));
+                    assigned.extend(words.map(|(n, v)| (n.to_string(), Some(v.to_string()))));
+                }
+                "unset" => unset.extend(args.iter().filter(|a| !a.starts_with('-')).cloned()),
+                _ => {}
+            }
+            let script_read = shell::inner_script(words).is_some();
+            Ran { program, args, assigned, unset, clears_env: p.clears_env, script_read }
+        })
+        .collect()
 }
 
 fn silent() -> Out {

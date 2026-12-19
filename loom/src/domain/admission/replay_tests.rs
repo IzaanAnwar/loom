@@ -122,7 +122,14 @@ fn replay(rule: Rule) -> Vec<Outcome> {
                 .iter()
                 .zip(&starts)
                 .filter(|(r, s)| s.is_some_and(|s| now < s + r.minutes))
-                .map(|(r, _)| Running { cost: estimate(&history, &r.kind), target: None, target_start: 0, target_size: 0, memory_used: 0 })
+                .map(|(r, _)| Running {
+                    cost: estimate(&history, &r.kind),
+                    disk_free_start: 0,
+                    target: None,
+                    target_start: 0,
+                    target_size: 0,
+                    memory_used: 0,
+                })
                 .collect();
             let facts = |disk_gb: f64| Facts {
                 free_memory_pct: Some(tick.free_memory_pct),

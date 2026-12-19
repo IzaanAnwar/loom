@@ -65,7 +65,8 @@ lost_after = "15m"
 # Builders follow the machine (CER-919): as many as free disk above `[guard] min_disk_gb` and free memory hold builds
 # of the size loom measured. Until a heavy run was measured (or where loom can't read the machine), one builder per
 # heavy slot (`[domain.heavy] holders`). `builders = N` here (or `loom capacity set builders N`, dropped with `loom
-# capacity unset builders`) is a ceiling on top, never a default.
+# capacity unset builders`) is a ceiling on top, never a default. Each Claude account runs up to 4 builders, every pool
+# together (D-1849, in code): a ceiling or a pool lowers that, never raises it.
 [capacity]
 review.owner = 6
 review.team = 8

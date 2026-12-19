@@ -1,6 +1,7 @@
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use clap::Subcommand;
@@ -224,6 +225,9 @@ pub(crate) fn hold(
     let started = Instant::now();
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
     let build = if domain == HEAVY { build } else { None };
+    if let Some(note) = build.as_ref().and_then(|b| b.folder_note()) {
+        eprintln!("{note}");
+    }
     let cost = match &build {
         Some(b) => {
             let kind = super::heavy::kind_of(&app.cfg, b);
@@ -305,8 +309,9 @@ pub(crate) fn hold(
         if build.is_none() {
             break 'admitted;
         }
-        let held = target_hold.as_ref().and(build.as_ref()).and_then(|b| b.target.as_deref());
-        let v = super::heavy::admit_and_reserve(app, &cost, pid, &host, held)?;
+        // Charged by its folder's growth only when the folder is certainly the run's and it holds it (review r3, D1).
+        let exact = target_hold.as_ref().and(build.as_ref()).and_then(|b| b.exact_folder());
+        let v = super::heavy::admit_and_reserve(app, &cost, pid, &host, exact)?;
         if v.ok {
             break 'admitted;
         }
@@ -325,7 +330,8 @@ pub(crate) fn hold(
             eprintln!("loom: could not record the {domain} command's pid: {e}");
         }
         if let Some(b) = &build {
-            measured = start_measuring(app, pid, &host, child_pid, b, target_hold.is_some());
+            let exact = target_hold.as_ref().and(b.exact_folder()).map(Path::to_path_buf);
+            measured = start_measuring(app, pid, &host, child_pid, b, exact);
         }
     }
     let (stop, stopped) = mpsc::channel::<()>();
@@ -350,7 +356,8 @@ pub(crate) fn hold(
     // Only a run that held its target folder notes units there as its own: a run that took no turns may have overlapped
     // another worktree's build (C18 of review r2).
     if let Some(b) = build.as_ref() {
-        b.note_units(since, target_hold.is_some());
+        let held = target_hold.as_ref().and(b.turn_folder());
+        b.note_units(since, held.as_deref());
     }
     app.write(Source::Cli, |tx, ctx| {
         crate::domain::ops::heavy::stop_running(tx, pid, &host, final_size)?;
@@ -360,18 +367,28 @@ pub(crate) fn hold(
     Ok(code)
 }
 
-/// A heavy command being measured: its sampler, whether another heavy command was going when it started, and whether
-/// its disk numbers are its target folder's.
+/// A heavy command being measured: its sampler, whether another heavy command was going when it started, when it
+/// started, and the folder it is measured by, if any.
 struct Measuring {
     sampler: crate::host::usage::Sampler,
     overlapped: bool,
     started: crate::clock::Ts,
+    folder: Option<String>,
 }
 
 /// Notes the run's command as started (its reservation was written when it was admitted) and starts sampling it. A run
-/// that holds its target folder (`held`) measures the folder and publishes its size for other runs' admission.
-fn start_measuring(app: &mut App, pid: i64, host: &str, child_pid: i64, build: &super::heavy::Build, held: bool) -> Option<Measuring> {
-    let target = build.target.clone().filter(|_| held);
+/// charged by its folder (`exact`: loom handed it the folder, it holds it, and runs only Cargo) measures the folder and
+/// publishes its size for other runs' admission; any other is measured by free disk.
+fn start_measuring(
+    app: &mut App,
+    pid: i64,
+    host: &str,
+    child_pid: i64,
+    build: &super::heavy::Build,
+    exact: Option<std::path::PathBuf>,
+) -> Option<Measuring> {
+    let folder = exact.as_ref().map(|t| t.display().to_string());
+    let target = exact;
     let publish: Box<dyn FnMut(u64) + Send> = {
         let (path, host) = (app.db.path().to_path_buf(), host.to_string());
         let mut db: Option<Db> = None;
@@ -385,7 +402,7 @@ fn start_measuring(app: &mut App, pid: i64, host: &str, child_pid: i64, build: &
         })
     };
     let sampler = crate::host::usage::Sampler::start(super::heavy::disk(app), child_pid as u32, target, publish)?;
-    let target = build.target.as_ref().map(|t| t.display().to_string());
+    let target = build.turn_folder().map(|t| t.display().to_string());
     let noted = app.write(Source::Cli, |tx, ctx| {
         crate::domain::ops::heavy::started(tx, pid, host, child_pid)?;
         if let Some(t) = &target {
@@ -395,7 +412,7 @@ fn start_measuring(app: &mut App, pid: i64, host: &str, child_pid: i64, build: &
         Ok((others, ctx.now))
     });
     match noted {
-        Ok((overlapped, started)) => Some(Measuring { sampler, overlapped, started }),
+        Ok((overlapped, started)) => Some(Measuring { sampler, overlapped, started, folder }),
         Err(e) => {
             eprintln!("loom: this heavy run is not measured: {e}");
             None
@@ -414,7 +431,12 @@ fn finish_measuring(
     host: &str,
 ) -> (Option<serde_json::Value>, Option<u64>) {
     let Some(usage) = m.sampler.stop() else { return (None, None) };
-    let overlapped = if !usage.volume() {
+    // loom freeing space during the run lowers what it measured (review r3, D6): in its folder for a run measured by
+    // the folder, anywhere for one measured by free disk.
+    let reclaimed = app
+        .read(|r, _| crate::domain::ops::heavy::reclaimed_since(r, m.folder.as_deref(), m.started))
+        .unwrap_or(true);
+    let overlapped = reclaimed || if !usage.volume() {
         app.read(|r, _| crate::domain::ops::heavy::get(r, pid, host)).ok().flatten().is_none_or(|run| run.shared)
     } else {
         m.overlapped
@@ -565,7 +587,9 @@ fn wait_for_machine(
         if left.is_zero() {
             let what = if target_busy { "target" } else { "machine" };
             let advice = match (target_busy, disk_short) {
-                (true, _) => "Wait for that run, or give this worktree its own CARGO_TARGET_DIR".to_string(),
+                (true, _) => "Wait for that run, or give this worktree a folder of its own: `CARGO_TARGET_DIR=<folder> loom lock run \
+                              heavy -- …`, never set inside the command"
+                    .to_string(),
                 (false, true) => match super::heavy::disk_context(app, pid) {
                     Ok(context) => format!("Free disk first ({context}), or wait"),
                     Err(_) => "Free disk first, or wait".to_string(),
@@ -703,22 +727,37 @@ fn exit_code(s: std::process::ExitStatus) -> i32 {
 
 /// The lease outlives a killed `loom`: its command runs in its own process group.
 pub(crate) fn holder_alive(l: &crate::domain::model::Lock) -> bool {
-    signal_zero(&l.pid.to_string()) || l.child_pid.is_some_and(|c| signal_zero(&format!("-{c}")))
+    pid_alive(l.pid) || l.child_pid.is_some_and(group_alive)
 }
 
 /// Whether process `pid` on this host is alive.
 pub(crate) fn pid_alive(pid: i64) -> bool {
-    signal_zero(&pid.to_string())
+    pid > 0 && signal_zero(pid)
 }
 
 /// Whether any process of group `pgid` on this host is alive.
 pub(crate) fn group_alive(pgid: i64) -> bool {
-    signal_zero(&format!("-{pgid}"))
+    pgid > 0 && signal_zero(-pgid)
 }
 
-fn signal_zero(target: &str) -> bool {
+/// `kill(target, 0)`: only "no such process" (ESRCH) is gone (review r3, D7). A process loom may not signal (EPERM, one
+/// of another user) is alive, and nothing here can fail by spawning: a failed `kill` once read as dead and swept a
+/// live run's reservation.
+#[cfg(unix)]
+fn signal_zero(target: i64) -> bool {
+    let Ok(target) = libc::pid_t::try_from(target) else { return true };
+    // SAFETY: signal 0 delivers nothing; kill only checks that the process or group exists and may be signalled.
+    if unsafe { libc::kill(target, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn signal_zero(target: i64) -> bool {
+    let target = target.to_string();
     Command::new("kill")
-        .args(["-0", "--", target])
+        .args(["-0", "--", target.as_str()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -876,5 +915,27 @@ mod docker_tests {
         assert!(!needs_docker(&patterns, &cmd("./gradlew test --exclude-task=test")));
         assert!(!needs_docker(&patterns, &cmd("./gradlew test -xtest")));
         assert!(needs_docker(&patterns, &cmd("./gradlew test -xlint")));
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::{group_alive, pid_alive};
+
+    /// Review r3 (D7): a process loom may not signal is alive (EPERM), and only "no such process" is gone. `kill -0`
+    /// as a child process said launchd (pid 1, root's) was dead, and a run of another user would have been swept.
+    #[cfg(unix)]
+    #[test]
+    fn only_no_such_process_reads_as_gone() {
+        assert!(pid_alive(std::process::id() as i64), "this process");
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(pid_alive(1), "pid 1 belongs to root: not ours to signal, still alive");
+        }
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id() as i64;
+        child.wait().unwrap();
+        assert!(!pid_alive(pid), "a reaped child is gone");
+        assert!(!group_alive(pid), "and so is its group");
+        assert!(!pid_alive(0) && !pid_alive(-1), "never the caller's group or every process");
     }
 }

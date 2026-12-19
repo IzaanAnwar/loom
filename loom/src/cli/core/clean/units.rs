@@ -422,9 +422,10 @@ pub fn building(target: &Path) -> bool {
 /// Removes `items` from `target`, at most until `enough` bytes are freed, each only while its profile's Cargo locks
 /// are free and none of its files is open (`open`, which the caller reads under the cleanup lease, right before);
 /// returns what it removed and the bytes freed. While a heavy run holds the target (`held_since`, the earliest holder's
-/// admission), a superseded unit stays and so does any unit or compiler cache written since then (C18 of review r2): the
-/// run may start a binary it built and hasn't opened yet, which lsof can't see, and the ledger names it only once the
-/// run ends. The ledger loses the removed units' lines.
+/// admission) no unit goes, only older compiler caches untouched since then (review r3, D3): Cargo finds another
+/// worktree's unit Fresh and runs its binary without rebuilding, so neither the ledger nor a build time says what the
+/// run will start next, and lsof sees a binary only once it runs. A gone or merged worktree's units wait until the
+/// folder is free. The ledger loses the removed units' lines.
 pub fn free(
     target: &Path,
     items: &[Reclaimable],
@@ -440,7 +441,7 @@ pub fn free(
         if freed >= enough {
             break;
         }
-        if held_since.is_some() && item.superseded {
+        if held_since.is_some() && !item.incremental {
             continue;
         }
         let held = locks.entry(item.profile.clone()).or_insert_with(|| lock_profile(&target.join(&item.profile)));
@@ -456,9 +457,6 @@ pub fn free(
             vec![path]
         } else {
             let Some(unit) = all.iter().find(|u| u.profile == item.profile && u.id == item.unit) else { continue };
-            if held_since.is_some_and(|since| unit.built >= since) {
-                continue;
-            }
             unit_paths(target, unit)
         };
         if paths.iter().any(|p| open.iter().any(|o| o.starts_with(p))) {

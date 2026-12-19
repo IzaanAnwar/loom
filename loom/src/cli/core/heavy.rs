@@ -13,81 +13,201 @@ use crate::domain::model::Source;
 use crate::domain::ops::heavy;
 use crate::error::Result;
 
-/// Where a heavy command builds: the command, the folder it runs in, its worktree, and the Cargo target folder it
-/// writes, when loom knows them.
+/// Where a heavy command builds: the command, the folder it runs in, its worktree, the Cargo target folder loom set or
+/// was given, and what the command itself does with Cargo's folder.
 #[derive(Clone, Debug, Default)]
 pub struct Build {
     pub argv: Vec<String>,
     pub dir: PathBuf,
     pub worktree: Option<String>,
+    /// `CARGO_TARGET_DIR` as loom hands it to the command: the folder it was given (`CARGO_TARGET_DIR=X loom lock run
+    /// heavy -- …`) or the one it set (`<scheduler.target_root>/<worktree>`).
     pub target: Option<PathBuf>,
     /// The repo's name when the caller knows it better than the folder's git does (`pr prove` runs in an export).
     pub repo: Option<String>,
+    pub folder: Folder,
+}
+
+/// What a heavy command does with Cargo's target folder, read from the command alone (review r3, D1). loom is exact
+/// only where it knows by construction, and conservative everywhere else.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Folder {
+    /// The folder the command names itself (a `CARGO_TARGET_DIR` assignment or export, `--target-dir`), when it is not
+    /// the one loom hands it; `Some(None)` when it names one loom can't resolve (`$TARGET`).
+    pub named: Option<Option<PathBuf>>,
+    /// It may not write the folder loom hands it: it names another, or takes `CARGO_TARGET_DIR` away (`env -u`,
+    /// `env -i`, `unset`).
+    pub overrides: bool,
+    /// Every program is Cargo, `cargo-nextest` or shell plumbing, and one is Cargo.
+    pub only_cargo: bool,
+    /// Every program, plumbing aside, can't reach a Cargo folder (`go`, `gotestsum`, `tsc`), and there is one.
+    pub never_cargo: bool,
+}
+
+/// Programs that build with Cargo into its target folder.
+const CARGO: &[&str] = &["cargo", "cargo-nextest"];
+/// Programs that can't build into or run from a Cargo target folder (review r3, D2: a test runner such as playwright
+/// runs the folder's binaries, docker can mount it, and a package runner, `make`, `python`, `swift` or `xcodebuild` may
+/// run Cargo through a project script; they all take turns).
+const NOT_CARGO: &[&str] = &["go", "gotestsum", "tsc"];
+/// Shell plumbing around a command: neither Cargo nor a reason to think it isn't. A shell counts only when loom read
+/// its script (`sh -c '…'`); `bash script.sh` runs a script loom can't see.
+const PLUMBING: &[&str] = &[
+    "", "cd", "echo", "printf", "true", "false", "test", "[", "tail", "head", "tee", "grep", "cat", "wc", "sort", "uniq",
+    "sed", "awk", "exit", "export", "set", "unset", "declare", "typeset", "readonly", "local",
+];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "eval"];
+
+fn plumbing(r: &crate::cli::hook::Ran) -> bool {
+    PLUMBING.contains(&r.program.as_str()) || (SHELLS.contains(&r.program.as_str()) && r.script_read)
+}
+
+/// `~/x`, `$HOME/x` and `${HOME}/x` made absolute, a relative path joined to `dir`; None for any other `$`.
+fn resolve(value: &str, dir: &Path) -> Option<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let rest = |p: &str| p.trim_start_matches('/').to_string();
+    let path = if let Some(r) = value.strip_prefix("~/") {
+        home()?.join(r)
+    } else if let Some(r) = value.strip_prefix("${HOME}").or_else(|| value.strip_prefix("$HOME")) {
+        home()?.join(rest(r))
+    } else if value.contains('$') || value.contains('`') || value.is_empty() {
+        return None;
+    } else {
+        dir.join(value)
+    };
+    Some(std::fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// Reads what `argv`, run in `dir`, does with Cargo's target folder; `target` is the folder loom hands it.
+pub fn read_folder(argv: &[String], dir: &Path, target: Option<&Path>) -> Folder {
+    let ran = crate::cli::hook::ran(argv);
+    let mut f = Folder::default();
+    let mut names: Vec<&str> = Vec::new();
+    for r in &ran {
+        for (var, value) in &r.assigned {
+            match (var.as_str(), value) {
+                ("CARGO_TARGET_DIR", Some(v)) => names.push(v),
+                // `CARGO_BUILD_TARGET_DIR` (the `build.target-dir` setting) yields to `CARGO_TARGET_DIR`, which loom sets.
+                ("CARGO_TARGET_DIR", None) => f.overrides = true,
+                _ => {}
+            }
+        }
+        if r.clears_env || r.unset.iter().any(|u| u == "CARGO_TARGET_DIR") {
+            f.overrides = true;
+        }
+        if CARGO.contains(&r.program.as_str()) {
+            let mut args = r.args.iter();
+            while let Some(a) = args.next() {
+                if a == "--" {
+                    break;
+                }
+                if a == "--target-dir" {
+                    match args.next() {
+                        Some(v) => names.push(v),
+                        None => f.overrides = true,
+                    }
+                } else if let Some(v) = a.strip_prefix("--target-dir=") {
+                    names.push(v);
+                }
+            }
+        }
+    }
+    for value in names {
+        let path = resolve(value, dir);
+        if target.is_none() || path.as_deref() != target {
+            f.overrides = true;
+            if f.named.is_none() {
+                f.named = Some(path);
+            }
+        }
+    }
+    let is = |list: &[&str], r: &crate::cli::hook::Ran| list.contains(&r.program.as_str());
+    let cargo = ran.iter().any(|r| is(CARGO, r));
+    f.only_cargo = cargo && ran.iter().all(|r| plumbing(r) || is(CARGO, r));
+    let none = ran.iter().any(|r| is(NOT_CARGO, r));
+    f.never_cargo = none && ran.iter().all(|r| plumbing(r) || is(NOT_CARGO, r));
+    f
 }
 
 impl Build {
-    /// `target` is the folder Cargo will write: `CARGO_TARGET_DIR` as the command gets it, else none known.
+    /// `target` is the folder loom hands the command as `CARGO_TARGET_DIR`, else none.
     pub fn new(argv: Vec<String>, dir: PathBuf, worktree: Option<String>, target: Option<PathBuf>, repo: Option<String>) -> Build {
         let target = target.map(|t| std::fs::canonicalize(&t).unwrap_or(t));
-        Build { argv, dir, worktree, target, repo }
+        let folder = read_folder(&argv, &dir, target.as_deref());
+        Build { argv, dir, worktree, target, repo, folder }
     }
 
-    /// Whether the command may write its Cargo target folder, so it takes turns there with other worktrees' runs. Yes
-    /// unless every program it runs is known not to be Cargo (C17 of review r2): a miss is the 19 Dec failure (a test
-    /// binary replaced under a running test), a false yes only makes a `go test` wait. Programs are read past `env`,
-    /// assignments, `time`, `nice`, `timeout` and into `sh -c` scripts; `make`, `just` and project scripts may run
-    /// Cargo, so they take turns.
+    /// The folder the command writes, so its turn is taken there (review r3, D1): the one it names, else the one loom
+    /// hands it. None when it can't reach a Cargo folder, takes `CARGO_TARGET_DIR` away, or names one loom can't
+    /// resolve. A script that exports its own folder writes one loom can't see: a shared folder is given to loom
+    /// (`CARGO_TARGET_DIR=X loom lock run heavy -- …`), never set inside the command.
+    pub fn turn_folder(&self) -> Option<PathBuf> {
+        if self.folder.never_cargo {
+            return None;
+        }
+        match &self.folder.named {
+            Some(named) => named.clone(),
+            None if self.folder.overrides => None,
+            None => self.target.clone(),
+        }
+    }
+
+    /// The folder this run is measured and charged by, when loom knows by construction that it is the run's: loom
+    /// handed it, every program is Cargo or plumbing, and nothing in the command points Cargo elsewhere. Any other run
+    /// is measured by free disk's fall, less exact, and keeps its whole peak reserved until it ends.
+    pub fn exact_folder(&self) -> Option<&Path> {
+        (self.folder.only_cargo && !self.folder.overrides).then_some(self.target.as_deref()).flatten()
+    }
+
+    /// Whether the command takes turns in a target folder with other worktrees' runs.
     pub fn takes_turns(&self) -> bool {
-        self.target.is_some() && !not_cargo(&self.argv)
+        self.turn_folder().is_some()
     }
 
-    /// Whether this worktree built into the target before: a warm build reuses its units, a cold one makes them all.
+    /// Whether this worktree built into its folder before: a warm build reuses its units, a cold one makes them all.
     fn warm(&self) -> bool {
-        match (&self.worktree, &self.target) {
-            (Some(w), Some(t)) => super::clean::units::built_before(t, w),
+        match (&self.worktree, self.turn_folder()) {
+            (Some(w), Some(t)) => super::clean::units::built_before(&t, w),
             _ => false,
         }
     }
 
-    /// A share of the target folder's hold, tried once (`hold_target`); Ok(None) when the command takes no turns.
+    /// A share of the folder's hold, tried once (`hold_target`); Ok(None) when the command takes no turns.
     pub fn take_target(&self) -> std::result::Result<Option<TargetHold>, String> {
-        match (&self.target, self.takes_turns()) {
-            (Some(t), true) => hold_target(t, self.worktree.as_deref().unwrap_or("no worktree")),
-            _ => Ok(None),
+        match self.turn_folder() {
+            Some(t) => hold_target(&t, self.worktree.as_deref().unwrap_or("no worktree")),
+            None => Ok(None),
         }
     }
 
-    /// After the run, the units it built for this worktree go into its target folder's ledger, so reclaim knows whose
-    /// they are. The crates are every Cargo workspace's in the worktree (C1 of review r1: loom's own workspace is in
-    /// `loom/`, so `cargo metadata` at the git root found none and the ledger stayed empty).
-    ///
-    /// Only a run that held the folder (`held`) notes units (C18 of review r2): one that took no turns may have gone
-    /// beside another worktree's build, and would note that build's units as its own.
-    pub fn note_units(&self, since: std::time::SystemTime, held: bool) {
-        let (Some(worktree), Some(target), true) = (&self.worktree, &self.target, held) else { return };
+    /// After the run, the units it built for this worktree go into the ledger of the folder it held, so reclaim knows
+    /// whose they are. The crates are every Cargo workspace's in the worktree (C1 of review r1). Only a run that held
+    /// its folder (`held`) notes units (C18 of review r2): one that took no turns may have gone beside another
+    /// worktree's build, and would note that build's units as its own.
+    pub fn note_units(&self, since: std::time::SystemTime, held: Option<&Path>) {
+        let (Some(worktree), Some(target)) = (&self.worktree, held) else { return };
         let crates = super::clean::units::workspace_crates(Path::new(worktree), &self.dir);
         if let Err(e) = super::clean::units::note_built(target, worktree, &crates, since) {
             eprintln!("loom: could not note the built units in {}: {e}", target.display());
         }
     }
-}
 
-/// Programs known not to write a Cargo target folder. Only programs that run no project scripts: a package runner
-/// (`pnpm`, `npm`, `yarn`, `bun`, `node`), `make`, a build tool with plugins (`gradle`, `mvn`), `python` (maturin) or
-/// `swift` and `xcodebuild` (a build phase script, as loom's own desktop app has) may well run Cargo, so they take turns.
-const NOT_CARGO: &[&str] = &["go", "gotestsum", "tsc", "vitest", "jest", "playwright", "docker", "podman"];
-/// Shell plumbing around a command: neither Cargo nor a reason to think it isn't.
-const PLUMBING: &[&str] = &[
-    "sh", "bash", "zsh", "dash", "eval", "cd", "echo", "printf", "true", "false", "test", "[", "tail", "head", "tee", "grep",
-    "cat", "wc", "sort", "uniq", "sed", "awk", "exit", "export", "set",
-];
-
-/// Whether every program `argv` runs is known not to be Cargo, and at least one is a known non-Cargo program.
-fn not_cargo(argv: &[String]) -> bool {
-    let programs = crate::cli::hook::programs(argv);
-    let name = |p: &String| p.strip_suffix(".exe").unwrap_or(p).to_string();
-    let named: Vec<String> = programs.iter().map(name).filter(|p| !PLUMBING.contains(&p.as_str())).collect();
-    !named.is_empty() && named.iter().all(|p| NOT_CARGO.contains(&p.as_str()))
+    /// Said before the run when the command points Cargo at a folder of its own: loom can take turns there only when
+    /// it sees it, and charges the run exactly only for a folder it hands over.
+    pub fn folder_note(&self) -> Option<String> {
+        if !self.folder.overrides || self.folder.never_cargo {
+            return None;
+        }
+        let what = match &self.folder.named {
+            Some(Some(p)) => format!("this command sets its own Cargo folder ({})", p.display()),
+            Some(None) => "this command sets a Cargo folder loom can't resolve".to_string(),
+            None => "this command changes Cargo's folder".to_string(),
+        };
+        Some(format!(
+            "loom: {what}; it is measured by free disk (less exact) and keeps its whole peak reserved. Give the folder to \
+             loom instead: `CARGO_TARGET_DIR=<folder> loom lock run heavy -- <command>`"
+        ))
+    }
 }
 
 /// A run's kind: its repo, the `[domain.heavy] commands` pattern it matched, and cold or warm. Runs of one kind cost
@@ -122,11 +242,23 @@ fn pattern(cfg: &crate::config::Config, command: &[String]) -> String {
     });
     match matched {
         Some(p) => p.split_whitespace().filter(|w| !w.starts_with('!')).collect::<Vec<_>>().join(" "),
-        None => command
-            .first()
-            .map(|c| Path::new(c).file_name().map_or(c.clone(), |n| n.to_string_lossy().into_owned()))
-            .unwrap_or_default(),
+        None => program_name(command),
     }
+}
+
+/// The first program a command runs that isn't a wrapper or plumbing (review r3, D8: `env X=1 ./a.sh` and `env Y=2
+/// ./b.sh` are not one kind named "env"); a shell running a script file is named by the script.
+fn program_name(command: &[String]) -> String {
+    let ran = crate::cli::hook::ran(command);
+    let script = |r: &crate::cli::hook::Ran| {
+        let file = r.args.iter().find(|a| !a.starts_with('-'))?;
+        Some(Path::new(file).file_name()?.to_string_lossy().into_owned())
+    };
+    let named = ran.iter().find(|r| !plumbing(r)).map(|r| match SHELLS.contains(&r.program.as_str()) {
+        true => script(r).unwrap_or_else(|| r.program.clone()),
+        false => r.program.clone(),
+    });
+    named.or_else(|| ran.iter().map(|r| r.program.clone()).find(|p| !p.is_empty())).unwrap_or_default()
 }
 
 const TARGET_LOCK: &str = ".loom-heavy.lock";
@@ -247,6 +379,7 @@ fn running_of(records: Vec<heavy::RunningRun>, except_pid: Option<i64>, rss: &BT
         .filter(|run| Some(run.pid) != except_pid)
         .map(|run| Running {
             memory_used: if run.child_pid > 0 { rss.get(&(run.child_pid as u32)).copied().unwrap_or(0) } else { 0 },
+            disk_free_start: run.disk_free_start,
             target: run.target,
             target_start: run.target_start,
             target_size: run.target_size,
@@ -313,25 +446,40 @@ pub fn disk_context(app: &mut App, pid: i64) -> Result<String> {
             if s.owner_unknown > 0 {
                 parts.push(format!("{} of build units no ledger traces are kept", gb(s.owner_unknown)));
             }
+            let folders: Vec<String> = s.folders.iter().take(3).map(|(f, b)| format!("{f} {}", gb(*b))).collect();
+            if !folders.is_empty() {
+                parts.push(format!("the largest build folders: {}", folders.join(", ")));
+            }
         }
         None => parts.push("no reclaim scan yet".into()),
     }
-    parts.push("`loom clean` lists the rest (merged worktrees, caches)".into());
+    parts.push("`loom clean` lists the rest (merged worktrees' folders, caches)".into());
+    parts.push(
+        "a folder shared by worktrees is given to loom (`CARGO_TARGET_DIR=<folder> loom lock run heavy -- …`), not set \
+         inside the command, so loom can take turns in it and free it"
+            .into(),
+    );
     Ok(parts.join("; "))
 }
 
 /// Decides a heavy run that holds a slot, and reserves its cost in the same transaction when it is admitted: the next
-/// waiter's decision reads the reservation, so two runs can't both take the same room. The machine, the dead runs and
-/// the run's target folder are read before the transaction (they run commands or walk files); the runs it counts are
-/// read inside it.
+/// waiter's decision reads the reservation, so two runs can't both take the same room. Memory, swap and load, the
+/// dead runs and the run's own folder are read before the transaction (they run commands or walk files). Free disk is
+/// read inside it, after no sampler can publish a folder size any more (review r3, D5): a size published after an
+/// earlier reading would credit a run with bytes that reading never showed.
 pub fn admit_and_reserve(app: &mut App, cost: &BuildCost, pid: i64, host: &str, target: Option<&Path>) -> Result<Verdict> {
-    let facts = crate::host::facts(&disk(app));
+    let volume = disk(app);
+    let facts = crate::host::facts(&volume);
     let rss = crate::host::usage::rss_by_group().unwrap_or_default();
     let dead = dead_runs(app)?;
     let target = target.map(|t| (t.display().to_string(), crate::host::usage::dir_bytes(t)));
     let guard = app.cfg.guard.clone();
-    let d = Decide { facts: &facts, guard: &guard, rss: &rss, dead: &dead, cost, pid, host, target };
-    app.write(Source::Cli, |tx, ctx| decide_and_reserve(tx, ctx.now, &d))
+    app.write(Source::Cli, |tx, ctx| {
+        let mut facts = facts.clone();
+        facts.disk_free_bytes = crate::host::usage::disk_free(&volume).or(facts.disk_free_bytes);
+        let d = Decide { facts: &facts, guard: &guard, rss: &rss, dead: &dead, cost, pid, host, target: target.clone() };
+        decide_and_reserve(tx, ctx.now, &d)
+    })
 }
 
 /// What one admission decides on.
@@ -389,9 +537,10 @@ mod tests {
         vec!["sh".into(), "-c".into(), script.into()]
     }
 
-    /// C17 (review r2): a command takes turns in its target folder unless every program it runs is known not to be
-    /// Cargo. Cargo behind `env`, an assignment, `sh -c`, `timeout`, `nice`, `make` or as `cargo.exe` still takes turns;
-    /// a miss is a test binary replaced under a running test, a false take only a wait.
+    /// C17 (review r2): a command takes turns in its target folder unless every program it runs can't reach one.
+    /// Cargo behind `env`, an assignment, `sh -c`, `timeout`, `nice`, `make` or as `cargo.exe` still takes turns; a
+    /// miss is a test binary replaced under a running test, a false take only a wait. Review r3 (D2): only `go`,
+    /// `gotestsum` and `tsc` can't reach a Cargo folder; a test runner runs its binaries, docker can mount it.
     #[test]
     fn a_command_takes_turns_unless_it_is_known_not_to_be_cargo() {
         let t = |a: Vec<String>| Build::new(a, PathBuf::from("/"), None, Some(PathBuf::from("/t")), None).takes_turns();
@@ -415,7 +564,10 @@ mod tests {
         for scripts in [argv("pnpm build"), argv("npm run tauri build"), argv("xcodebuild -scheme Loom"), argv("python -m maturin develop")] {
             assert!(t(scripts.clone()), "{scripts:?} runs project scripts, which may run Cargo");
         }
-        for not in [argv("go test ./..."), sh("cd web && npx vitest run | tail -5"), argv("env CI=1 npx vitest run"), argv("docker build .")] {
+        for reaches in [argv("npx playwright test"), sh("cd web && npx vitest run | tail -5"), argv("env CI=1 npx jest"), argv("docker run -v x:/t img")] {
+            assert!(t(reaches.clone()), "{reaches:?} runs or mounts the folder's files (review r3, D2)");
+        }
+        for not in [argv("go test ./..."), sh("cd svc && go test ./... | tail -5"), argv("gotestsum ./..."), argv("tsc -p .")] {
             assert!(!t(not.clone()), "{not:?} never touches a Cargo folder");
         }
         assert!(!Build::new(argv("cargo test"), PathBuf::from("/"), None, None, None).takes_turns(), "no folder, no turns");
@@ -423,6 +575,50 @@ mod tests {
         let go = Build::new(argv("go test ./..."), dir.clone(), Some("/w/a".into()), Some(dir.clone()), None);
         assert!(go.take_target().unwrap().is_none(), "nothing held for a non-Cargo command");
         assert!(!dir.join(".loom-heavy.lock").exists());
+    }
+
+    /// Review r3 (D1): a run takes its turn in the folder its command writes, and is charged by a folder's growth only
+    /// when loom knows by construction that the folder is the run's: loom handed it over, every program is Cargo,
+    /// `cargo-nextest` or plumbing, and nothing in the command points Cargo elsewhere. Each row: the command, its turn
+    /// folder, its exact folder; loom hands every one `/t`.
+    #[test]
+    fn a_run_takes_turns_where_its_command_writes_and_is_exact_only_by_construction() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let t = Some(PathBuf::from("/t"));
+        let x = Some(PathBuf::from("/x"));
+        let rows: Vec<(Vec<String>, Option<PathBuf>, Option<PathBuf>)> = vec![
+            (argv("cargo test --lib"), t.clone(), t.clone()),
+            (sh("cd loom && cargo test 2>&1 | tail -5"), t.clone(), t.clone()),
+            (argv("cargo nextest run"), t.clone(), t.clone()),
+            (argv("cargo-nextest run"), t.clone(), t.clone()),
+            (argv("env RUST_LOG=1 timeout 900 cargo test"), t.clone(), t.clone()),
+            (argv("env CARGO_TARGET_DIR=/t cargo test"), t.clone(), t.clone()),
+            (argv("env CARGO_TARGET_DIR=/x cargo test"), x.clone(), None),
+            (sh("CARGO_TARGET_DIR=/x cargo test"), x.clone(), None),
+            (sh("export CARGO_TARGET_DIR=/x; cargo test"), x.clone(), None),
+            (argv("cargo test --target-dir /x"), x.clone(), None),
+            (argv("cargo test --target-dir=/x"), x.clone(), None),
+            (argv("env CARGO_TARGET_DIR=~/x cargo test"), Some(PathBuf::from(&home).join("x")), None),
+            (argv("env CARGO_TARGET_DIR=$TARGET cargo test"), None, None),
+            (argv("env -u CARGO_TARGET_DIR cargo test"), None, None),
+            (argv("env -i PATH=/bin cargo test"), None, None),
+            (argv("env CARGO_BUILD_TARGET_DIR=/x cargo test"), t.clone(), t.clone()),
+            (argv("pnpm build"), t.clone(), None),
+            (argv("bash scripts/cargo.sh test"), t.clone(), None),
+            (argv("./scripts/cargo.sh test"), t.clone(), None),
+            (sh("cargo build && ./target/debug/app"), t.clone(), None),
+            (argv("npx playwright test"), t.clone(), None),
+            (argv("go test ./..."), None, None),
+        ];
+        for (cmd, turn, exact) in rows {
+            let b = Build::new(cmd.clone(), PathBuf::from("/"), None, t.clone(), None);
+            assert_eq!((b.turn_folder(), b.exact_folder().map(Path::to_path_buf)), (turn, exact), "{cmd:?}");
+        }
+        let unhanded = Build::new(argv("cargo test"), PathBuf::from("/"), None, None, None);
+        assert_eq!((unhanded.turn_folder(), unhanded.exact_folder()), (None, None), "no folder handed over");
+        let note = Build::new(argv("env CARGO_TARGET_DIR=/x cargo test"), PathBuf::from("/"), None, t.clone(), None).folder_note();
+        assert!(note.is_some_and(|n| n.contains("CARGO_TARGET_DIR=<folder> loom lock run heavy")), "it says how to hand it over");
+        assert!(Build::new(argv("cargo test"), PathBuf::from("/"), None, t, None).folder_note().is_none());
     }
 
     /// C6 (review r1): reclaim sees a target a heavy run holds, without ever making a run taking its share see it as
@@ -526,9 +722,10 @@ mod tests {
         let worktree = repo.display().to_string();
         let build = Build::new(argv("cargo test"), repo.clone(), Some(worktree.clone()), Some(target.clone()), None);
         assert!(!build.warm());
-        build.note_units(std::time::SystemTime::UNIX_EPOCH, false);
+        build.note_units(std::time::SystemTime::UNIX_EPOCH, None);
         assert!(!build.warm(), "a run that didn't hold the folder notes nothing (C18 of review r2)");
-        build.note_units(std::time::SystemTime::UNIX_EPOCH, true);
+        let held = build.turn_folder();
+        build.note_units(std::time::SystemTime::UNIX_EPOCH, held.as_deref());
         let ledger = super::super::clean::units::ledger(&std::fs::canonicalize(&target).unwrap());
         assert_eq!(
             ledger.get(&("debug".to_string(), "nested_crate-0123456789abcdef".to_string())),
@@ -537,6 +734,60 @@ mod tests {
         );
         assert!(build.warm(), "its next build is warm");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Review r3 (R3-D3): `admit_and_reserve` reads free disk first, then walks the candidate's folder, reads `ps` and
+    /// runs `kill -0`, and only then opens the transaction that reads the running runs' published folder sizes. A size
+    /// another loom's sampler publishes in between credits run 1 with writes the stale free-disk reading never showed.
+    #[test]
+    fn review_r3_free_disk_read_before_a_published_size_is_not_credited_twice() {
+        use crate::domain::ops::lock;
+        use crate::store::Store;
+        let dir = std::env::temp_dir().join(format!("loom-heavy-r3-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = crate::store::Db::open(&dir.join("loom.db")).unwrap();
+        let mut cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        cfg.domain.get_mut("heavy").unwrap().holders = 2;
+        let now: crate::clock::Ts = "2026-12-19T09:00:00Z".parse().unwrap();
+        let caller = crate::cli::app::Caller { check_ancestors: false, ..Default::default() };
+        let facts = |free: u64| crate::domain::health::Facts {
+            free_memory_pct: Some(60.0),
+            swap_used_bytes: Some(0),
+            disk_free_bytes: Some(free),
+            load_1m: Some(1.0),
+            cpus: Some(10),
+            memory_total_bytes: Some(16 * GB),
+            disk_path: None,
+        };
+        let guard = crate::domain::health::GuardConfig { min_disk_gb: 8.0, ..Default::default() };
+        let cost = |peak: u64| BuildCost { kind: "k".into(), disk_peak: peak, disk_growth: 0, memory_peak: GB, basis: Basis::Measured { runs: 3, less_exact: false } };
+        let dead = BTreeSet::new();
+        let decide = |db: &mut crate::store::Db, pid: i64, f: &crate::domain::health::Facts, c: &BuildCost, t: &str, size: u64| {
+            db.write(|tx| {
+                let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;
+                let claim = lock::Claim { domain: "heavy", ttl: std::time::Duration::from_secs(600), pid, host: "h", command: "cargo test" };
+                lock::acquire_in_turn(tx, &ctx, &claim, 0, &|_| true)?.expect("a slot");
+                let rss = BTreeMap::new();
+                let d = Decide { facts: f, guard: &guard, rss: &rss, dead: &dead, cost: c, pid, host: "h", target: Some((t.to_string(), size)) };
+                decide_and_reserve(tx, now, &d)
+            })
+            .unwrap()
+        };
+        // Run 1 (folder /t at 1 GB, peak 4 GB) is admitted at 16 GB free.
+        assert!(decide(&mut db, 1, &facts(16 * GB), &cost(4 * GB), "/t", GB).ok);
+        // Run 1 has written 2 GB: 14 GB free, and its sampler published that. Candidate 2 reads free disk now: 14 GB.
+        db.write(|tx| heavy::note_size(tx, 1, "h", 3 * GB)).unwrap();
+        let stale = facts(14 * GB);
+        // While candidate 2 walks its folder and runs ps and kill -0, run 1 writes 1.5 GB more (12.5 GB free) and its
+        // sampler publishes the folder at 4.5 GB.
+        db.write(|tx| heavy::note_size(tx, 1, "h", 4 * GB + GB / 2)).unwrap();
+        // Truth: 12.5 GB free, run 1 still needs 0.5 GB, candidate 2 needs 4 GB: 8.0 left; 4.5 GB needs 7.5 GB left.
+        let v = decide(&mut db, 2, &stale, &cost(4 * GB + GB / 2), "/u", GB);
+        assert!(!v.ok, "12.5 GB free less 0.5 (run 1) and 4.5 (run 2) leaves 7.5 GB, under the 8 GB floor; admitted on the \
+                       stale 14 GB reading: {v:?}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -548,5 +799,12 @@ mod tests {
         let wrapped = vec!["sh".to_string(), "-c".to_string(), "cd loom && cargo test 2>&1 | tail".to_string()];
         assert_eq!(pattern(&cfg, &wrapped), "cargo test");
         assert_eq!(pattern(&cfg, &cmd("./scripts/build.sh --fast")), "build.sh");
+        // Review r3 (D8): a command no pattern matches is named by the program it runs, not by `env`, `sh` or `bash`.
+        assert_eq!(pattern(&cfg, &cmd("env X=1 ./scripts/a.sh")), "a.sh");
+        assert_eq!(pattern(&cfg, &cmd("env Y=2 ./scripts/b.sh")), "b.sh");
+        assert_eq!(pattern(&cfg, &cmd("bash scripts/proof.sh --fast")), "proof.sh");
+        assert_eq!(pattern(&cfg, &cmd("nice -n 5 make lint")), "make");
+        let script = vec!["sh".to_string(), "-c".to_string(), "cd web && pnpm lint | tail".to_string()];
+        assert_eq!(pattern(&cfg, &script), "pnpm");
     }
 }

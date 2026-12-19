@@ -180,16 +180,62 @@ pub enum Pool {
     Exempt,
 }
 
+/// D-1849: each Claude account runs up to 4 builders; loom's disk, swap and heavy lock keep the laptop safe. Enforced
+/// for every account, in a pool of its own or not (review r3, D4): a pool or the owner's ceiling can lower it, never
+/// raise it. R-135: the laptop-wide `builders = 4` it replaces counted every account together.
+pub const ACCOUNT_BUILDERS: u32 = 4;
+
 impl Pool {
-    /// The builders this pool takes now, None for no limit.
+    /// The builders this pool takes now, None for no limit: its owner limit and the machine's room, and never more
+    /// than `ACCOUNT_BUILDERS` for each account in it (the accounts of its live builders and of the asking session).
     pub fn limit(&self, r: &dyn Reader, ctx: &Ctx) -> Result<Option<u32>> {
+        Ok(self.limits(r, ctx)?.map(|(limit, _)| limit))
+    }
+
+    /// The pool's limit, and the accounts in it when their 4 builders each are what sets it.
+    fn limits(&self, r: &dyn Reader, ctx: &Ctx) -> Result<Option<(u32, Option<u32>)>> {
         let owner = match self {
             Pool::Shared => builders_limit(r, ctx.cfg)?,
             Pool::Named(n) => settings(r)?.pools.get(n).map(|p| p.builders),
             Pool::Exempt => return Ok(None),
         };
-        pool_limit(r, ctx, owner, self)
+        let accounts = accounts_in(r, ctx, self)?;
+        let by_accounts = ACCOUNT_BUILDERS * accounts;
+        Ok(Some(match pool_limit(r, ctx, owner, self)? {
+            Some(limit) if limit <= by_accounts => (limit, None),
+            _ => (by_accounts, Some(accounts)),
+        }))
     }
+}
+
+/// The account a session runs on (its Claude config folder), when known.
+fn account_of(r: &dyn Reader, session_id: Option<&str>) -> Result<Option<String>> {
+    Ok(session_id.map(|s| r.session(s)).transpose()?.flatten().and_then(|s| s.account).map(|a| a.to_lowercase()))
+}
+
+/// How many accounts a pool's builders run on now, the asking session's included; at least one.
+fn accounts_in(r: &dyn Reader, ctx: &Ctx, pool: &Pool) -> Result<u32> {
+    let mut accounts = std::collections::BTreeSet::new();
+    for run in live_in(r, ctx.cfg, pool)? {
+        accounts.insert(account_of(r, run.session_id.as_deref())?);
+    }
+    if pool_of(r, ctx.cfg, ctx.session_id.as_deref())? == *pool {
+        accounts.insert(account_of(r, ctx.session_id.as_deref())?);
+    }
+    Ok((accounts.len() as u32).max(1))
+}
+
+/// The live builders of the asking session's account, every pool but the exempt together.
+fn live_on_account(r: &dyn Reader, ctx: &Ctx) -> Result<(Option<String>, u32)> {
+    let account = account_of(r, ctx.session_id.as_deref())?;
+    let mut live = 0;
+    for run in r.runs(&RunQuery { kind: Some(RunKind::Builder), states: live_states(), ..Default::default() })? {
+        let on = account_of(r, run.session_id.as_deref())? == account;
+        if on && pool_of(r, ctx.cfg, run.session_id.as_deref())? != Pool::Exempt {
+            live += 1;
+        }
+    }
+    Ok((account, live))
 }
 
 /// The pool of the session `session_id`, by its name.
@@ -282,19 +328,32 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
         let msg = format!("builders on this laptop {live}/{max}, every pool together: finish a run first, or pass --queue");
         return Ok(full("laptop", live as f64, max as f64, msg));
     }
-    if let Some(max) = pool.limit(r, ctx)? {
+    if let Some((max, by_accounts)) = pool.limits(r, ctx)? {
         let live = live_in(r, ctx.cfg, &pool)?.len() as u32;
         if live >= max {
             let measured = machine_limit(r, ctx.now)?;
             let machine = match (&measured, builders_limit(r, ctx.cfg)?) {
+                _ if by_accounts.is_some() => None,
                 (Some((m, room)), _) if *m <= max => Some(room.why.clone()),
                 (None, None) if pool == Pool::Shared => Some(unmeasured_why(max)),
                 _ => None,
             };
-            let why = machine.map(|w| format!(" (the machine's room: {w})")).unwrap_or_default();
+            let accounts = by_accounts.map(|n| format!(" (D-1849: up to {ACCOUNT_BUILDERS} builders per account, {n} account(s) here)"));
+            let why = machine.map(|w| format!(" (the machine's room: {w})")).or(accounts).unwrap_or_default();
             let msg = format!("builders {live}/{max}{why}: finish a run first, or pass --queue");
             return Ok(full("builders", live as f64, max as f64, msg));
         }
+    }
+    // D-1849: an account's builders in every pool together (review r3, D4); sessions with no account recorded count as
+    // one, the conservative read.
+    let (account, on_account) = if pool == Pool::Exempt { (None, 0) } else { live_on_account(r, ctx)? };
+    if on_account >= ACCOUNT_BUILDERS {
+        let name = account.unwrap_or_else(|| "with no account recorded".into());
+        let msg = format!(
+            "builders on account {name} {on_account}/{ACCOUNT_BUILDERS} (D-1849: each account runs up to \
+             {ACCOUNT_BUILDERS}): finish a run first, or pass --queue"
+        );
+        return Ok(full("account", on_account as f64, ACCOUNT_BUILDERS as f64, msg));
     }
     let (sample, fresh) = fresh_weekly(r, ctx)?;
     if let Some(s) = sample.filter(|s| fresh && s.pct >= cap.model.weekly_stop_pct) {
@@ -508,6 +567,34 @@ mod pool_tests {
         assert!(detail.contains("no fresh measurement of a build and no owner ceiling: 2 builders"), "{detail}");
         cfg.capacity.builders = Some(4);
         assert_eq!(limits(&mut db, &cfg).0, Some(4), "the owner's ceiling, not the fallback");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Review r3 (R3-D4), D-1849: "each Claude account may run up to 4 builders; loom's disk, swap and heavy lock keep
+    /// the laptop safe". With no `builders` ceiling (D-1841), an account with no pool of its own (the shared pool:
+    /// `.claude`, `.claude-alt`) takes as many builders as the machine's room, and all such accounts share that one pool.
+    #[test]
+    fn review_r3_an_account_without_a_pool_still_stops_at_four_builders() {
+        use crate::store::Store;
+        let dir = std::env::temp_dir().join(format!("loom-capacity-r3-account-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = crate::store::Db::open(&dir.join("loom.db")).unwrap();
+        let mut cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        cfg.capacity.builders = None;
+        let now: crate::clock::Ts = "2026-12-19T09:00:00Z".parse().unwrap();
+        let caller = crate::cli::app::Caller { check_ancestors: false, ..Default::default() };
+        // The machine measured room for 7 more builders (a lot of free disk and memory), none live.
+        db.write(|tx| super::super::heavy::set_room(tx, Some(&super::super::heavy::Room { at: now, live: 0, extra: 7, why: "room".into() })))
+            .unwrap();
+        let limit = db
+            .read(|r| {
+                let ctx = caller.resolve(r, &cfg, now, Source::Cli)?;
+                Pool::Shared.limit(r, &ctx)
+            })
+            .unwrap();
+        assert!(limit.is_some_and(|l| l <= 4), "an account may run up to 4 builders (D-1849); the shared pool allows {limit:?}");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

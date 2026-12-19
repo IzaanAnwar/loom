@@ -2327,3 +2327,181 @@ fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_state_wa
         "tool_response": {"stdout": "   5d6e7f8..9a8b7c6  cer-1-x -> cer-1-x\n"}}));
     ran("t15", "/w/app", "gh pr checks 12", "");
 }
+
+/// Review r3 (D4), D-1849: each Claude account runs up to 4 builders, every pool together, whether or not it has a pool
+/// of its own: the owner's `builders` ceiling (here 12) or a pool's own limit (here 6) lowers it, never raises it.
+#[test]
+fn each_account_runs_at_most_four_builders_in_any_pool() {
+    use ops::capacity::{Change, Pool, PoolConfig};
+    let mut env = Env::new("coord-account-four");
+    for s in ["a1", "b1"] {
+        env.start_session(s);
+    }
+    env.as_(&human(), |tx, _| {
+        tx.set_session_account("a1", ".claude-a")?;
+        tx.set_session_account("b1", ".claude-b")
+    });
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Builders(12), None));
+    let refused = |env: &mut Env, sid: &str| {
+        let now = env.now();
+        let cfg = env.cfg.clone();
+        env.db
+            .read(|r| {
+                let ctx = session(sid).resolve(r, &cfg, now, Source::Cli)?;
+                ops::capacity::refusal(r, &ctx, None, &[])
+            })
+            .unwrap()
+            .map(|e| e.message)
+    };
+    for n in 0..4 {
+        let w = env.work(&format!("a {n}"));
+        env.builder("a1", &w).unwrap();
+    }
+    let a = refused(&mut env, "a1").expect("account a runs 4 builders");
+    assert!(a.contains("builders 4/4 (D-1849: up to 4 builders per account, 1 account(s) here)"), "{a}");
+    assert_eq!(refused(&mut env, "b1"), None, "account b runs none, in the same shared pool");
+    let w = env.work("a five");
+    assert_eq!(env.builder("a1", &w).unwrap_err().exit, 4, "a fifth builder of account a is refused at capacity");
+
+    let pool = PoolConfig { sessions: vec!["account:.claude-b".into()], builders: 6, exempt: vec![] };
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Pool("b".into(), pool), None));
+    let now = env.now();
+    let cfg = env.cfg.clone();
+    let limit = env
+        .db
+        .read(|r| {
+            let ctx = session("b1").resolve(r, &cfg, now, Source::Cli)?;
+            Pool::Named("b".into()).limit(r, &ctx)
+        })
+        .unwrap();
+    assert_eq!(limit, Some(4), "a pool of 6 for one account still takes 4");
+    for n in 0..4 {
+        let w = env.work(&format!("b {n}"));
+        env.builder("b1", &w).unwrap();
+    }
+    assert!(refused(&mut env, "b1").is_some(), "the fifth waits");
+
+    // An account split over two pools still runs 4 in all: a2 shares account a with a1 but sits in a pool of its own.
+    env.start_session("a2");
+    env.as_(&human(), |tx, _| tx.set_session_account("a2", ".claude-a"));
+    env.as_(&session("a2"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "Aoi"));
+    let pool = PoolConfig { sessions: vec!["Aoi".into()], builders: 6, exempt: vec![] };
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Pool("a-side".into(), pool), None));
+    let a2 = refused(&mut env, "a2").expect("account a already runs 4 in the shared pool");
+    assert!(a2.contains("builders on account .claude-a 4/4 (D-1849"), "{a2}");
+}
+
+// ---- Review r3 (CER-919) adversarial tests: not part of the PR. ----
+
+#[cfg(unix)]
+fn r3_tool(dir: &std::path::Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).unwrap();
+    let p = dir.join(name);
+    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.display().to_string()
+}
+
+#[cfg(unix)]
+fn r3_repo(b: &Bin, name: &str) -> PathBuf {
+    let dir = b.dir.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    std::fs::canonicalize(dir).unwrap()
+}
+
+/// R3-D1: a run's disk cost is taken from the target folder loom chose, not the one the command writes. A command
+/// that sets its own CARGO_TARGET_DIR (`env CARGO_TARGET_DIR=… cargo`, as builders and wrapper scripts do) or a
+/// program that writes no Cargo folder at all (`pnpm build`) is recorded as an exact 0-byte run.
+#[cfg(unix)]
+#[test]
+fn review_r3_a_run_is_measured_by_the_folder_its_command_writes() {
+    let b = Bin::new("r3-measure", 3);
+    let ok = b.facts(60.0);
+    let wt = r3_repo(&b, "wt-m");
+    let bin = b.dir.join("bin");
+    // A stand-in cargo that writes $1 MB into its target folder.
+    let cargo = r3_tool(&bin, "cargo", "mkdir -p \"$CARGO_TARGET_DIR/debug\" && dd if=/dev/urandom of=\"$CARGO_TARGET_DIR/debug/blob-$$\" bs=1048576 count=\"$1\" 2>/dev/null");
+    // A stand-in pnpm that writes $1 MB of build output into ./dist.
+    let pnpm = r3_tool(&bin, "pnpm", "mkdir -p dist && dd if=/dev/urandom of=dist/out-$$ bs=1048576 count=\"$2\" 2>/dev/null");
+    let own = b.dir.join("own-target").display().to_string();
+    let run = |args: &[&str]| {
+        let mut all = vec!["lock", "run", "heavy", "--fresh", "--"];
+        all.extend_from_slice(args);
+        let out = b.cmd(&all, &[("LOOM_HOST_FACTS", ok.as_str())]).current_dir(&wt).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run(&[&cargo, "16"]);
+    let given = format!("CARGO_TARGET_DIR={own}");
+    run(&["env", &given, &cargo, "16"]);
+    run(&[&pnpm, "build", "16"]);
+    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
+    let samples = db.read(|r| ops::heavy::samples(r)).unwrap();
+    let shown: Vec<String> = samples.iter().map(|s| format!("{} peak={} volume={}", s.kind, s.disk_peak, s.volume)).collect();
+    eprintln!("samples, newest first: {shown:#?}");
+    assert_eq!(samples.len(), 3, "{shown:?}");
+    let mb16 = 16u64 << 20;
+    assert!(samples[2].disk_peak >= mb16, "sanity: loom's own target is measured: {shown:?}");
+    let honest = |s: &loom::domain::build_cost::Sample| s.disk_peak >= mb16 || s.volume;
+    assert!(honest(&samples[1]), "`env CARGO_TARGET_DIR=… cargo` wrote 16 MB, recorded as exact {} bytes", samples[1].disk_peak);
+    assert!(honest(&samples[0]), "`pnpm build` wrote 16 MB, recorded as exact {} bytes", samples[0].disk_peak);
+}
+
+/// R3-D1: worktrees sharing a target folder take turns only when loom itself was given CARGO_TARGET_DIR. A shared
+/// folder set inside the command (`env CARGO_TARGET_DIR=…`, a wrapper script's `export`) is never held: the second
+/// worktree's build starts while the first one's run uses the folder (the 19 Dec failure).
+#[cfg(unix)]
+#[test]
+fn review_r3_a_shared_target_set_inside_the_command_takes_turns() {
+    let b = Bin::new("r3-turns-env", 3);
+    let ok = b.facts(60.0);
+    let (one, two) = (r3_repo(&b, "wt-one"), r3_repo(&b, "wt-two"));
+    let cargo = r3_tool(&b.dir.join("bin"), "cargo", "mkdir -p \"$CARGO_TARGET_DIR\"; touch \"$CARGO_TARGET_DIR/ran-$$\"; sleep \"${1:-0}\"");
+    let shared = b.dir.join("shared-target").display().to_string();
+    let given = format!("CARGO_TARGET_DIR={shared}");
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let mut first = b
+        .cmd(&["lock", "run", "heavy", "--", "env", &given, &cargo, "8"], &[("LOOM_HOST_FACTS", ok.as_str())])
+        .current_dir(&one)
+        .spawn()
+        .unwrap();
+    until("the first run's slot", 5, || held(&b) == 1);
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "2s", "--", "env", &given, &cargo, "0"], &[("LOOM_HOST_FACTS", ok.as_str())])
+        .current_dir(&two)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    let _ = first.kill();
+    let _ = first.wait();
+    assert_eq!(out.status.code(), Some(3), "another worktree's build in the same shared folder must wait its turn: {err}");
+}
+
+/// R3-D2: `playwright` is "known not to be Cargo", so it never takes turns, but loom's own e2e suite runs
+/// `$CARGO_TARGET_DIR/debug/loom`: another worktree's build replaces that binary under it (the 19 Dec failure).
+#[cfg(unix)]
+#[test]
+fn review_r3_a_test_runner_that_runs_the_targets_binary_takes_turns() {
+    let b = Bin::new("r3-turns-pw", 3);
+    let ok = b.facts(60.0);
+    let (one, two) = (r3_repo(&b, "wt-one"), r3_repo(&b, "wt-two"));
+    let bin = b.dir.join("bin");
+    let cargo = r3_tool(&bin, "cargo", "sleep \"${1:-0}\"");
+    // Stands for `npx playwright test` in web/: it runs $CARGO_TARGET_DIR/debug/loom (web/tests/e2e/loom.ts).
+    let playwright = r3_tool(&bin, "playwright", "test -n \"$CARGO_TARGET_DIR\"");
+    let shared = b.dir.join("shared-target").display().to_string();
+    let env = [("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", shared.as_str())];
+    let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
+    let mut first = b.cmd(&["lock", "run", "heavy", "--", &cargo, "8"], &env).current_dir(&one).spawn().unwrap();
+    until("the first run's slot", 5, || held(&b) == 1);
+    let out = b
+        .cmd(&["lock", "run", "heavy", "--wait", "2s", "--", &playwright, "test"], &env)
+        .current_dir(&two)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    let _ = first.kill();
+    let _ = first.wait();
+    assert_eq!(out.status.code(), Some(3), "e2e over the shared folder's binary must wait for the other worktree's build: {err}");
+}

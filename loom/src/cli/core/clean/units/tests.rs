@@ -118,10 +118,11 @@ fn two_feature_sets_of_one_crate_are_both_current() {
     assert!(s.reclaimable[0].superseded);
 }
 
-/// C6 (review r1): while a heavy run holds the target, a superseded unit stays (the run may still start a binary it
-/// built and hasn't opened); a gone worktree's units still go.
+/// C6 (review r1), review r3 (D3): while a heavy run holds the target no unit goes, a superseded one or a gone
+/// worktree's: Cargo finds any unit of the folder Fresh and runs it without rebuilding, so nothing says which the run
+/// starts next. Once the folder is free both go.
 #[test]
-fn a_superseded_unit_stays_while_a_run_holds_the_target() {
+fn no_unit_goes_while_a_run_holds_the_target() {
     let t = Target::new("in-use");
     t.unit(OLD, "test-lib-loom", 10);
     t.unit(NEW, "test-lib-loom", 20);
@@ -131,8 +132,10 @@ fn a_superseded_unit_stays_while_a_run_holds_the_target() {
     let s = scan(&t.0, &BTreeSet::new(), &owner);
     assert_eq!(s.reclaimable.len(), 2, "{s:?}");
     let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), Some(at(100)), u64::MAX);
-    assert_eq!(removed, vec!["debug/loom-5555555555555555".to_string()]);
-    assert!(t.0.join("debug/deps").join(OLD).exists());
+    assert!(removed.is_empty(), "held: {removed:?}");
+    assert!(t.0.join("debug/deps").join(OLD).exists() && t.0.join("debug/deps/loom-5555555555555555").exists());
+    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), None, u64::MAX);
+    assert_eq!(removed.len(), 2, "free: {removed:?}");
 }
 
 /// C18 (review r2): Cargo names a path crate's unit by its path in the workspace, so every worktree of a repo builds
@@ -152,20 +155,20 @@ fn a_unit_a_live_worktree_still_uses_stays_whoever_else_listed_it() {
     assert_eq!(l[&("debug".to_string(), NEW.to_string())].len(), 2, "both worktrees are kept: {l:?}");
 }
 
-/// C18 (review r2): while a heavy run holds the target, nothing built since the holder was admitted goes, whatever its
-/// ledger line says: the ledger names the run's units only after it ends, and a binary it built and hasn't started yet
-/// is open nowhere.
+/// C18 (review r2), review r3 (D3): while a heavy run holds the target, no unit goes, built before the holder was
+/// admitted or since: the ledger names the run's units only after it ends, and a binary it built, or reuses Fresh,
+/// and hasn't started yet is open nowhere.
 #[test]
 fn a_unit_built_since_the_holders_admission_stays() {
     let t = Target::new("held-since");
-    t.unit(OLD, "test-lib-loom", 10);
+    let old = t.unit(OLD, "test-lib-loom", 10);
     let rebuilt = t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(OLD, "/w/gone"), (NEW, "/w/gone")]);
     let s = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
     assert_eq!(s.reclaimable.len(), 2, "{s:?}");
     let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), Some(at(15)), u64::MAX);
-    assert_eq!(removed, vec![format!("debug/{OLD}")]);
-    assert!(rebuilt.iter().all(|f| f.exists()), "built after the holder was admitted");
+    assert!(removed.is_empty(), "{removed:?}");
+    assert!(rebuilt.iter().chain(&old).all(|f| f.exists()), "the folder is held");
 }
 
 /// C19 (review r2): a profile's `incremental/` folders other than each crate's newest go (a compiler cache nothing runs,
@@ -339,4 +342,21 @@ fn every_workspace_in_a_repo_is_found() {
     let crates = workspace_crates(&root, &root);
     assert_eq!(crates, vec!["app-core", "app-ffi", "app_core", "app_ffi", "gen-tool", "gen_tool"]);
     let _ = fs::remove_dir_all(root);
+}
+
+/// Review r3 (R3-D5): in a shared target Cargo finds another worktree's unit Fresh (same unit id, the dep-info's
+/// sources no newer than its output) and runs it without rebuilding (checked with a scratch crate in two folders and one
+/// CARGO_TARGET_DIR: `Fresh c`, `Running …/deps/it-<hash>`). The live run then built nothing, so the ledger never names
+/// it, and the unit was built before it was admitted: while it holds the folder and runs its earlier test binaries,
+/// the merged worktree's line frees the binary it is about to run.
+#[test]
+fn review_r3_a_unit_a_live_holder_reuses_without_rebuilding_stays() {
+    let t = Target::new("r3-fresh-reuse");
+    let files = t.unit(OLD, "test-lib-loom", 10);
+    t.ledger(&[(OLD, "/w/merged")]);
+    let owner = |w: &str| if w == "/w/merged" { Owner::Merged } else { Owner::Live };
+    let s = scan(&t.0, &BTreeSet::new(), &owner);
+    // /w/live was admitted at 100 and holds the folder; cargo found OLD fresh for it and will run it next.
+    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), Some(at(100)), u64::MAX);
+    assert!(removed.is_empty() && files[0].exists(), "a unit freed under a run that holds the folder: {removed:?}");
 }

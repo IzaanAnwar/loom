@@ -37,12 +37,20 @@ fn cost(disk_gb: f64, memory_gb: f64) -> BuildCost {
 
 /// A run with no target folder (its whole peak stays reserved), whose tree holds `memory_used` GB now.
 fn running(disk_peak: f64, memory_peak: f64, memory_used: f64) -> Running {
-    Running { cost: cost(disk_peak, memory_peak), target: None, target_start: 0, target_size: 0, memory_used: gbs(memory_used) }
+    let cost = cost(disk_peak, memory_peak);
+    Running { cost, disk_free_start: 0, target: None, target_start: 0, target_size: 0, memory_used: gbs(memory_used) }
 }
 
-/// A run holding target folder `target`, which was `start` GB when it was admitted and is `size` GB now.
+/// A run charged by target folder `target`, which was `start` GB when it was admitted and is `size` GB now; free disk
+/// fell since by at least what it wrote (`admitted_at` sets free disk at its admission).
 fn in_target(target: &str, disk_peak: f64, start: f64, size: f64) -> Running {
-    Running { cost: cost(disk_peak, 1.0), target: Some(target.into()), target_start: gbs(start), target_size: gbs(size), memory_used: 0 }
+    let (target, target_start, target_size) = (Some(target.into()), gbs(start), gbs(size));
+    Running { cost: cost(disk_peak, 1.0), disk_free_start: u64::MAX, target, target_start, target_size, memory_used: 0 }
+}
+
+fn admitted_at(mut run: Running, free_gb: f64) -> Running {
+    run.disk_free_start = gbs(free_gb);
+    run
 }
 
 fn failed(v: &Verdict) -> Vec<&str> {
@@ -102,6 +110,32 @@ fn admission_table() {
         // C15/C22 (review r2), the outside fill: Docker took 6 GB while a run wrote nothing yet. The fill lowers free
         // disk now and is not the run's progress: it still needs its 5 GB.
         ("an outside fill is not a run's progress", machine(80.0, 1.0, 14.0), vec![in_target("a", 5.0, 3.0, 3.0)], cost(2.0, 1.0), vec!["disk"]),
+        // Review r3 (D5): free disk read before a size the sampler published since doesn't show those bytes yet. A run
+        // admitted at 16 GB whose folder grew 3.5 GB is credited only the 2 GB free disk fell: 2 GB still to come, and
+        // 14 - 2 - 4.5 leaves 7.5 GB (needs 8 GB).
+        (
+            "a folder's growth that free disk doesn't show yet is not credited",
+            machine(80.0, 1.0, 14.0),
+            vec![admitted_at(in_target("a", 4.0, 1.0, 4.5), 16.0)],
+            cost(4.5, 1.0),
+            vec!["disk"],
+        ),
+        (
+            "and once free disk shows it, it is",
+            machine(80.0, 1.0, 12.5),
+            vec![admitted_at(in_target("a", 4.0, 1.0, 4.5), 16.0)],
+            cost(4.0, 1.0),
+            vec![],
+        ),
+        // Review r3 (D5): two folders each grew 3 GB, but free disk fell 3 GB since both were admitted: they are credited
+        // 3 GB together, never 6. 8 - 3 = 5 GB still to come, and 17 - 5 - 4.5 leaves 7.5 GB.
+        (
+            "runs of two folders are never credited more than free disk fell",
+            machine(80.0, 1.0, 17.0),
+            vec![admitted_at(in_target("a", 4.0, 2.0, 5.0), 20.0), admitted_at(in_target("b", 4.0, 2.0, 5.0), 20.0)],
+            cost(4.5, 1.0),
+            vec!["disk"],
+        ),
         ("free memory must cover the build's memory peak", machine(18.0, 1.0, 20.0), vec![running(0.5, 1.0, 1.0)], cost(1.0, 3.3), vec!["memory_room"]),
         ("and the running builds' remaining memory too", machine(35.0, 1.0, 20.0), vec![running(1.0, 5.0, 2.0)], cost(1.0, 3.3), vec!["memory_room"]),
         ("a run admitted but not started yet counts its whole peak", machine(80.0, 1.0, 12.0), vec![running(2.0, 1.0, 0.0)], cost(2.5, 1.0), vec!["disk"]),

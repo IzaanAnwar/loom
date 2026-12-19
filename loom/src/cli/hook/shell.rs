@@ -68,6 +68,12 @@ pub fn commands(line: &str) -> Vec<Vec<String>> {
                 }
                 heredocs.push((delim, strip_tabs));
             }
+            // A redirect's `&` (`2>&1`, `<&3`, `&>log`) is part of the word, not a command separator: `cargo test 2>&1`
+            // is one command, never `cargo test 2>` and a program named `1` (CER-919).
+            '&' if in_word && word.ends_with(['>', '<']) || chars.get(i) == Some(&'>') => {
+                in_word = true;
+                word.push('&');
+            }
             ';' | '&' | '|' | '\n' | '(' | ')' => {
                 flush(&mut words, &mut word, &mut in_word);
                 if !words.is_empty() {
@@ -649,6 +655,13 @@ mod tests {
         );
         assert_eq!(e[2].locked.as_deref(), Some("heavy"));
         assert_eq!(e[4].locked, None);
+    }
+
+    #[test]
+    fn a_redirects_ampersand_splits_no_command() {
+        assert_eq!(words("cargo test 2>&1 | tail -5"), [vec!["cargo", "test", "2>&1"], vec!["tail", "-5"]]);
+        assert_eq!(words("make e2e &>log && ls"), [vec!["make", "e2e", "&>log"], vec!["ls"]]);
+        assert_eq!(words("sleep 1 & ls"), [vec!["sleep", "1"], vec!["ls"]], "a background `&` still ends one");
     }
 
     #[test]
