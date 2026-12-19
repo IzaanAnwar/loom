@@ -270,34 +270,56 @@ struct RoomSessionChat: View {
 }
 
 /// Every session of this Mac, working first, then idle, then quiet: the sidebar lists only those at work, this
-/// lists them all, each opening its chat.
+/// lists them all, each opening its chat. A session the sidebar shows takes the sidebar's state, so the two never
+/// disagree; the rest go by the room's word.
 struct RoomSessions: View {
     let sessions: [RoomMember]
+    let live: [AgentBoard.LiveSession]
     let work: (RoomMember) -> String?
     let open: (String) -> Void
 
-    private static let groups = [("Working", ["busy", "working", "running"]), ("Idle", ["idle"]), ("Quiet", ["quiet"])]
+    private static let groups = ["Working", "Idle", "Quiet"]
+
+    private func group(of member: RoomMember) -> String {
+        switch live.first(where: { $0.id == member.sessionId })?.state {
+        case .working, .waits: "Working"
+        case .quiet: "Idle"
+        case .gone: "Quiet"
+        case nil: member.isWorking || member.status == "waits" ? "Working" : member.status == "idle" ? "Idle" : "Quiet"
+        }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 PageHeadline(title: "\(plural(sessions.count, "session")) on this Mac",
                              lead: "Open one to read what it said and to message it.")
-                ForEach(Self.groups, id: \.0) { group in
-                    let members = sessions.filter { group.1.contains($0.status) }
+                ForEach(Self.groups, id: \.self) { group in
+                    let members = sessions.filter { self.group(of: $0) == group }
                     if !members.isEmpty {
-                        SectionLabel(group.0, top: group.0 == "Working" ? 0 : 24)
+                        SectionLabel(group, top: group == Self.groups[0] ? 0 : 24)
                         ForEach(members, id: \.sessionId) { member in
                             Button { open(member.sessionId) } label: {
                                 HStack(spacing: 12) {
-                                    AgentMark(name: member.markName, state: SessionState(member.status), minutes: 0, size: 28)
+                                    // A session never named has no colour of its own: a terminal, not two grey letters.
+                                    if member.name == member.handle {
+                                        AgentMark(name: member.markName, state: live.first { $0.id == member.sessionId }?.state ?? SessionState(member.status),
+                                                  minutes: 0, size: 28)
+                                    } else {
+                                        Image(systemName: "apple.terminal").font(Glyph.session).foregroundStyle(Ink.tertiary)
+                                            .frame(width: 28, height: 28)
+                                    }
                                     Text(member.name).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fixedSize()
                                     if let work = work(member) { Text(work).foregroundStyle(Ink.secondary).lineLimit(1) }
                                     Spacer(minLength: 8)
                                     if member.unread > 0 {
                                         Text("\(member.unread) unread").font(TextStyle.detail).foregroundStyle(Ink.label).fixedSize()
                                     }
-                                    Ago(value: member.lastSeen)
+                                    if group == Self.groups[0] {
+                                        Text("now").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                                    } else {
+                                        Ago(value: member.lastSeen)
+                                    }
                                 }
                                 .padding(.horizontal, 10)
                                 .frame(minHeight: 44)

@@ -94,6 +94,18 @@ extension Optional where Wrapped == String {
     }
 }
 
+/// What a page reads first: its operation and arguments. A view and the read-ahead that opens it both take it from
+/// the view's own `reading`, so what is read ahead is the key the view asks for.
+nonisolated struct PageRead: Equatable, Sendable {
+    let operation: String
+    let args: JSON
+
+    init(_ operation: String, _ args: JSON = [:]) {
+        self.operation = operation
+        self.args = args
+    }
+}
+
 /// One page's answer from loom's core: loaded on appear, again every few seconds while the page is open and something
 /// happened in loom, and after each action. An action's failure stays until it is dismissed or an action works; a refresh that fails says so
 /// and clears itself once one works.
@@ -129,6 +141,10 @@ final class PageData {
             value = last
             shown = args
         }
+    }
+
+    convenience init(_ read: PageRead, answered model: TodayModel) {
+        self.init(read.operation, args: read.args, answered: model)
     }
 
     /// Reads an answer ahead into the window's answers, waiting no longer than `limit`, and hands it back: what a click

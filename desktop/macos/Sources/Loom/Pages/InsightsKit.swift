@@ -14,6 +14,8 @@ enum Series {
     ]
     /// A failure as a mark: the app's failure red, stepped into the chart band for dark mode.
     static let failed = Color(light: 0xC2332B, dark: 0xEB6263)
+    /// A count that only compares, such as people against each other: grey, so no status colour is borrowed.
+    static let neutral = Color(light: 0x8E8E93, dark: 0x98989D)
 
     static func color(_ index: Int) -> Color { slots[min(index, slots.count - 1)] }
 }
@@ -213,6 +215,8 @@ struct Legend: View {
 struct CountBars: View {
     let rows: [(name: String, count: Double)]
     var tone: Color = Series.color(0)
+    /// A row's own colour by its name, as an agent's bar takes its avatar's hue; `tone` for the rest.
+    var toneOf: ((String) -> Color?)?
 
     var body: some View {
         let top = rows.map(\.count).max() ?? 1
@@ -222,7 +226,7 @@ struct CountBars: View {
                     Text(row.name).font(TextStyle.callout).foregroundStyle(Ink.secondary).frame(width: 150, alignment: .leading).lineLimit(1)
                     GeometryReader { box in
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(tone)
+                            .fill(toneOf?(row.name) ?? tone)
                             .frame(width: max(4, box.size.width * row.count / max(top, 1)))
                     }
                     .frame(height: 10)

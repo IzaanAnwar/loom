@@ -64,21 +64,21 @@ struct InsightsPage: View {
 
         /// What the view reads first, so picking it reads that ahead and the view opens drawn; nil for a view whose
         /// reading changes by the moment.
-        func reading(days: Int, team: Bool) -> (operation: String, args: JSON)? {
+        func reading(days: Int, team: Bool) -> PageRead? {
             switch self {
-            case .progress: team ? ("insights.team", ["days": .number(Double(days)), "weeks": 12]) : ("insights.get", ["window": .string("\(days)d")])
-            case .kpis: ("kpi.get", ["window": .string("\(days)d")])
-            case .prs: ("team.get", [:])
-            case .releases: ("releases.get", [:])
-            case .train: ("train.get", [:])
-            case .findings: ("progress.get", ["weeks": 13])
-            case .profiles: ("review.list", [:])
-            case .rules: ("rules.list", [:])
+            case .progress: team ? InsightsTeam.reading(days: days) : InsightsLocal.reading(days: days)
+            case .kpis: InsightsKpi.reading(days: days)
+            case .prs: InsightsPullRequests.reading(days: days)
+            case .releases: ReleasesStatus.reading(days: days)
+            case .train: ReleasesTrain.reading
+            case .findings: ReviewFindings.reading(days: days)
+            case .profiles: ReviewProfiles.reading
+            case .rules: LearningRules.reading
             case .mistakes: nil
-            case .learning: ("learning.get", [:])
-            case .sessions: ("agents.list", [:])
-            case .coordination: ("coord.get", [:])
-            case .capacity: ("capacity.get", [:])
+            case .learning: LearningLoop.reading(days: days)
+            case .sessions: AgentTree.reading
+            case .coordination: AgentsCoord.reading
+            case .capacity: AgentsCapacity.reading
             }
         }
 
@@ -174,7 +174,16 @@ nonisolated func within(_ value: JSON, days: Int) -> Bool {
 private struct InsightsLocal: View {
     let model: TodayModel
     let days: Int
-    @State private var data = PageData("insights.get", args: ["window": "30d"])
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static func reading(days: Int) -> PageRead { PageRead("insights.get", ["window": .string("\(days)d")]) }
+
+    init(model: TodayModel, days: Int) {
+        self.model = model
+        self.days = days
+        _data = State(initialValue: PageData(Self.reading(days: days), answered: model))
+    }
 
     var body: some View {
         PageBody(data: data, title: "Insights") { value in
@@ -235,7 +244,7 @@ private struct InsightsLocal: View {
                 }
             }
         }
-        .onChange(of: days, initial: true) { _, value in data.args = InsightsPage.Tab.progress.reading(days: value, team: false)?.args ?? [:] }
+        .onChange(of: days, initial: true) { _, value in data.args = Self.reading(days: value).args }
         .keepsFresh(data, model, every: 60, key: "\(days)")
     }
 
@@ -254,11 +263,20 @@ private struct InsightsLocal: View {
 private struct InsightsTeam: View {
     let model: TodayModel
     let days: Int
-    @State private var data = PageData("insights.team", args: ["days": 30, "weeks": 12])
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static func reading(days: Int) -> PageRead { PageRead("insights.team", ["days": .number(Double(days)), "weeks": 12]) }
+
+    init(model: TodayModel, days: Int) {
+        self.model = model
+        self.days = days
+        _data = State(initialValue: PageData(Self.reading(days: days), answered: model))
+    }
 
     var body: some View {
         PageBody(data: data, title: "Insights") { value in content(value) }
-            .onChange(of: days, initial: true) { _, value in data.args = InsightsPage.Tab.progress.reading(days: value, team: true)?.args ?? [:] }
+            .onChange(of: days, initial: true) { _, value in data.args = Self.reading(days: value).args }
             .keepsFresh(data, model, every: 60, key: "\(days)")
     }
 
@@ -310,8 +328,19 @@ private struct InsightsTeam: View {
 private struct InsightsKpi: View {
     let model: TodayModel
     let days: Int
+    /// The median and the spread each in its own column, so every row's values line up.
+    private static let median: CGFloat = 80, spread: CGFloat = 150
     @State private var by = ""
-    @State private var data = PageData("kpi.get", args: ["window": "30d"])
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static func reading(days: Int) -> PageRead { PageRead("kpi.get", ["window": .string("\(days)d")]) }
+
+    init(model: TodayModel, days: Int) {
+        self.model = model
+        self.days = days
+        _data = State(initialValue: PageData(Self.reading(days: days), answered: model))
+    }
 
     var body: some View {
         PageBody(data: data, title: "KPIs") { report in
@@ -329,13 +358,15 @@ private struct InsightsKpi: View {
                         ReportRow(title: kpi["label"].text, detail: kpi["shown"].bool ? "From \(kpi["total"]["n"].text)" : kpi["reason"].string ?? "Shown once there is enough") {
                             if kpi["shown"].bool {
                                 Text(format(kpi["total"]["value"].double, unit: unit)).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
-                                if let p90 = kpi["total"]["p90"].double { Text("nine in ten within \(format(p90, unit: unit))").foregroundStyle(Ink.tertiary) }
+                                    .frame(width: Self.median, alignment: .trailing)
+                                Text(kpi["total"]["p90"].double.map { "nine in ten within \(format($0, unit: unit))" } ?? "")
+                                    .foregroundStyle(Ink.tertiary).frame(width: Self.spread, alignment: .trailing)
                             }
                         }
                         ForEach(Array(kpi["groups"].array.enumerated()), id: \.offset) { _, value in
                             ReportRow(title: value["key"].text, detail: nil) {
-                                Text(format(value["value"].double, unit: unit))
-                                Text("from \(value["n"].text)").foregroundStyle(Ink.tertiary)
+                                Text(format(value["value"].double, unit: unit)).frame(width: Self.median, alignment: .trailing)
+                                Text("from \(value["n"].text)").foregroundStyle(Ink.tertiary).frame(width: Self.spread, alignment: .trailing)
                             }
                             .padding(.leading, 18)
                         }
@@ -373,7 +404,16 @@ private struct InsightsKpi: View {
 private struct InsightsPullRequests: View {
     let model: TodayModel
     let days: Int
-    @State private var data = PageData("team.get")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static func reading(days: Int) -> PageRead { PageRead("team.get") }
+
+    init(model: TodayModel, days: Int) {
+        self.model = model
+        self.days = days
+        _data = State(initialValue: PageData(Self.reading(days: days), answered: model))
+    }
     /// The median time to merge over the same days, for the lead.
     @State private var kpis = PageData("kpi.get")
     /// Each agent session's pull requests over the same days.
@@ -403,12 +443,12 @@ private struct InsightsPullRequests: View {
                     EmptyState(symbol: "arrow.triangle.pull", title: "No pull requests", detail: "None merged in this window.")
                 } else {
                     ChartCard(title: "By person", note: "Pull requests each person merged, counted from GitHub.") {
-                        CountBars(rows: people.map { (name(of: $0), Double($0.merged.count)) })
+                        CountBars(rows: people.map { (name(of: $0), Double($0.merged.count)) }, tone: Series.neutral)
                     }
                     let agents = byAgent
                     if !agents.isEmpty {
                         ChartCard(title: "By agent", note: "Pull requests each agent opened in the last \(plural(Self.weeks(days), "week")).") {
-                            CountBars(rows: agents, tone: Series.color(1))
+                            CountBars(rows: agents) { AvatarColors.hues[AvatarColors.look(of: $0, in: model.avatarHues).hue] }
                         }
                     }
                     SectionLabel("People")

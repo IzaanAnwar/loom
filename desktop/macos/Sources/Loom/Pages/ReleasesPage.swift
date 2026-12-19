@@ -7,7 +7,16 @@ import SwiftUI
 struct ReleasesStatus: View {
     let model: TodayModel
     let days: Int
-    @State private var data = PageData("releases.get")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static func reading(days: Int) -> PageRead { PageRead("releases.get") }
+
+    init(model: TodayModel, days: Int) {
+        self.model = model
+        self.days = days
+        _data = State(initialValue: PageData(Self.reading(days: days), answered: model))
+    }
     @State private var open: String?
 
     var body: some View {
@@ -93,7 +102,15 @@ struct ReleasesStatus: View {
 /// to go back.
 struct ReleasesTrain: View {
     let model: TodayModel
-    @State private var data = PageData("train.get")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead("train.get")
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
+    }
     @State private var open: String?
 
     private static let states = [("ready", "Ready"), ("ready_after", "Ready after another service"), ("blocked", "Blocked"), ("", "Nothing to ship")]

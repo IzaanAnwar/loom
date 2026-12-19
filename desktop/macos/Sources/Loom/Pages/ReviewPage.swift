@@ -7,7 +7,16 @@ import SwiftUI
 struct ReviewFindings: View {
     let model: TodayModel
     let days: Int
-    @State private var data = PageData("progress.get", args: ["weeks": 13])
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static func reading(days: Int) -> PageRead { PageRead("progress.get", ["weeks": 13]) }
+
+    init(model: TodayModel, days: Int) {
+        self.model = model
+        self.days = days
+        _data = State(initialValue: PageData(Self.reading(days: days), answered: model))
+    }
 
     var body: some View {
         PageBody(data: data, title: "Findings") { progress in
@@ -83,7 +92,15 @@ struct ItemReportRow<Trailing: View>: View {
 /// which can be edited here.
 struct ReviewProfiles: View {
     let model: TodayModel
-    @State private var data = PageData("review.list")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead("review.list")
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
+    }
     @State private var open: String?
     @State private var editing: String?
     @State private var draft = ""

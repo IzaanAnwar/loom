@@ -5,7 +5,15 @@ import SwiftUI
 /// The owner's rules as data: those proposed and waiting on the owner, those in force, and those retired.
 struct LearningRules: View {
     let model: TodayModel
-    @State private var data = PageData("rules.list")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead("rules.list")
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
+    }
     @State private var retiring: JSON?
     @State private var retiredOpen = false
     @State private var allProposals = false
@@ -265,7 +273,16 @@ private struct MistakeNote: View {
 struct LearningLoop: View {
     let model: TodayModel
     let days: Int
-    @State private var data = PageData("learning.get")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static func reading(days: Int) -> PageRead { PageRead("learning.get") }
+
+    init(model: TodayModel, days: Int) {
+        self.model = model
+        self.days = days
+        _data = State(initialValue: PageData(Self.reading(days: days), answered: model))
+    }
 
     var body: some View {
         PageBody(data: data, title: "Learning") { learning in

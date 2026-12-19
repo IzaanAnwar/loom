@@ -5,7 +5,15 @@ import SwiftUI
 /// The agents at work: each session's runs as a tree, with their state and heartbeat; a run opens in place.
 struct AgentTree: View {
     let model: TodayModel
-    @State private var data = PageData("agents.list")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead("agents.list")
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
+    }
     @State private var open: String?
 
     var body: some View {
@@ -166,7 +174,15 @@ private struct RunFacts: View {
 /// long-lived processes.
 struct AgentsCoord: View {
     let model: TodayModel
-    @State private var data = PageData("coord.get")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead("coord.get")
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
+    }
 
     var body: some View {
         PageBody(data: data, title: "Coordination") { coord in
@@ -228,7 +244,15 @@ struct AgentsCoord: View {
 /// This machine's limits against their load, how much of each model account is used, its locks and what waits.
 struct AgentsCapacity: View {
     let model: TodayModel
-    @State private var data = PageData("capacity.get")
+    @State private var data: PageData
+
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
+    static let reading = PageRead("capacity.get")
+
+    init(model: TodayModel) {
+        self.model = model
+        _data = State(initialValue: PageData(Self.reading, answered: model))
+    }
 
     var body: some View {
         PageBody(data: data, title: "Capacity") { capacity in

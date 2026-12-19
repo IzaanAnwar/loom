@@ -20,16 +20,12 @@ struct QuestionCard: View {
         .off(model.acting.contains(message.id) ? "Sending your reply" : nil)
     }
 
+    /// What it is and what it is about; who asked and when is the page's own line above the card.
     private var head: some View {
-            HStack(spacing: 8) {
-                Label("Question", systemImage: "bubble.left").font(TextStyle.eyebrow).foregroundStyle(Ink.ask)
-                if let work = message.work { Text(work).font(TextStyle.itemID).foregroundStyle(Ink.tertiary) }
-                Spacer(minLength: 8)
-                if let at = message.at.loomDate {
-                    Text("\(message.fromName ?? "A session") asked \(at, format: .relative(presentation: .named))")
-                        .font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-                }
-            }
+        HStack(spacing: 8) {
+            Label("Question", systemImage: "bubble.left").font(TextStyle.eyebrow).foregroundStyle(Ink.ask)
+            if let work = message.work { Text(work).font(TextStyle.itemID).foregroundStyle(Ink.tertiary) }
+        }
     }
 
     private func send() {

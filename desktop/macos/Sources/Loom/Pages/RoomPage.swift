@@ -99,7 +99,7 @@ struct RoomPage: View {
         case .person, .teammateSession: RoomConversation(model: model, target: target, title: name(of: target), work: nil)
         case .session(let id): RoomSessionChat(model: model, id: id, name: name(of: target))
         case .secrets: RoomSecrets(model: model, waiting: waiting)
-        case .sessions: RoomSessions(sessions: list.sessions, work: list.work) { pick(.session($0)) }
+        case .sessions: RoomSessions(sessions: list.sessions, live: model.liveSessions, work: list.work) { pick(.session($0)) }
         }
     }
 

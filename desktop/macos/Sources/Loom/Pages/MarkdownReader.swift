@@ -322,19 +322,25 @@ private nonisolated struct ReaderSource: Equatable, Sendable {
     }
 }
 
-/// A document made ready before it shows: the page that opens it waits for this (as it waits for the file), and the
-/// reader then puts its first screen in the frame it appears, so the old document stays until the new one can draw.
+/// A document made ready before it shows: the page that opens it waits for this (as it waits for the file), at most
+/// half a second, and the reader then puts its first screen in the frame it appears, so the old document stays until
+/// the new one can draw. A longer build goes on behind; the reader streams the document in part by part as before.
 @MainActor enum ReaderAhead {
     /// The line width the last reader set its text for: the width the next one most likely has.
     fileprivate static var width: CGFloat = 0
     private static var made: (document: ReaderSource, width: CGFloat, parts: [NSAttributedString])?
 
-    static func prepare(_ source: String, folder: URL?, isPlain: Bool = false) async {
+    static func prepare(_ source: String, folder: URL?, isPlain: Bool = false, limit: Duration = .milliseconds(500)) async {
         let document = ReaderSource(source: source, folder: folder, isPlain: isPlain)
         let width = width
         guard width > 0, made?.document != document || made?.width != width else { return }
-        let parts = await document.parts(width: width)
-        made = (document, width, parts)
+        let building = Task { made = (document, width, await document.parts(width: width)) }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await building.value }
+            group.addTask { try? await Task.sleep(for: limit) }
+            await group.next()
+            group.cancelAll()
+        }
     }
 
     fileprivate static func take(_ document: ReaderSource, width: CGFloat) -> [NSAttributedString]? {

@@ -37,24 +37,24 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+/// The Mac's own accent set, in its order: Multicolor follows the one chosen in System Settings.
 enum AccentChoice: String, CaseIterable, Identifiable {
-    case system, indigo, blue, purple, pink, red, orange, green, teal, graphite
+    case system, blue, purple, pink, red, orange, yellow, green, graphite
 
     var id: Self { self }
-    var title: String { rawValue.capitalized }
+    var title: String { self == .system ? "Multicolor" : rawValue.capitalized }
 
     /// `nil` follows the accent color chosen in System Settings.
     var color: Color? {
         switch self {
         case .system: nil
-        case .indigo: .indigo
         case .blue: .blue
         case .purple: .purple
         case .pink: .pink
         case .red: .red
         case .orange: .orange
+        case .yellow: .yellow
         case .green: .green
-        case .teal: .teal
         case .graphite: .gray
         }
     }
