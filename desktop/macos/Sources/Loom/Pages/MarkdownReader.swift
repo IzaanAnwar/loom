@@ -122,10 +122,11 @@ struct MarkdownReader: NSViewRepresentable {
         /// The document goes in part by part, a frame apart: the first part fills the screen at once, and no frame lays
         /// out more than one part.
         private func build(_ document: ReaderSource, width: CGFloat) -> Task<Void, Never> {
-            let ready = ReaderAhead.take(document, width: width)
+            let ahead = ReaderAhead.take(document, width: width)
+            let ready = ahead?.parts.made
             if let first = ready?.first { put(first, isFirst: true) }
             return Task { [weak self] in
-                let parts = if let ready { Array(ready.dropFirst()) } else { await document.parts(width: width) }
+                let parts = if let ready { Array(ready.dropFirst()) } else if let ahead { await ahead.finish() } else { await document.parts(width: width) }
                 for (index, part) in parts.enumerated() {
                     if index > 0 || ready != nil { try? await Task.sleep(for: .milliseconds(8)) }
                     guard !Task.isCancelled, let self else { return }
@@ -328,25 +329,54 @@ private nonisolated struct ReaderSource: Equatable, Sendable {
 @MainActor enum ReaderAhead {
     /// The line width the last reader set its text for: the width the next one most likely has.
     fileprivate static var width: CGFloat = 0
-    private static var made: (document: ReaderSource, width: CGFloat, parts: [NSAttributedString])?
+    /// The one build made ahead, finished or not: a newer one cancels it, and the reader that opens it takes it over.
+    private static var building: Build?
+
+    /// A document's parts, built: set on the main actor once the whole build is done, never by a cancelled one.
+    final class Parts {
+        fileprivate(set) var made: [NSAttributedString]?
+    }
+
+    fileprivate struct Build {
+        let document: ReaderSource
+        let width: CGFloat
+        let parts: Parts
+        let task: Task<Void, Never>
+
+        /// Its parts once built; when the reader waiting for them goes, the build goes too.
+        func finish() async -> [NSAttributedString] {
+            await withTaskCancellationHandler { await task.value } onCancel: { [task] in task.cancel() }
+            return parts.made ?? []
+        }
+    }
 
     static func prepare(_ source: String, folder: URL?, isPlain: Bool = false, limit: Duration = .milliseconds(500)) async {
         let document = ReaderSource(source: source, folder: folder, isPlain: isPlain)
         let width = width
-        guard width > 0, made?.document != document || made?.width != width else { return }
-        let building = Task { made = (document, width, await document.parts(width: width)) }
+        guard width > 0 else { return }
+        if building?.document != document || building?.width != width {
+            building?.task.cancel()
+            let parts = Parts()
+            let task = Task {
+                let made = await document.parts(width: width)
+                if !Task.isCancelled { parts.made = made }
+            }
+            building = Build(document: document, width: width, parts: parts, task: task)
+        }
+        guard let task = building?.task else { return }
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await building.value }
+            group.addTask { await task.value }
             group.addTask { try? await Task.sleep(for: limit) }
             await group.next()
             group.cancelAll()
         }
     }
 
-    fileprivate static func take(_ document: ReaderSource, width: CGFloat) -> [NSAttributedString]? {
-        guard let made, made.document == document, made.width == width else { return nil }
-        self.made = nil
-        return made.parts
+    /// The build for this document, finished or not; the reader owns it from here.
+    fileprivate static func take(_ document: ReaderSource, width: CGFloat) -> Build? {
+        guard let building, building.document == document, building.width == width else { return nil }
+        self.building = nil
+        return building
     }
 }
 
