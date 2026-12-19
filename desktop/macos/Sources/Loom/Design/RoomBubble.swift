@@ -112,11 +112,11 @@ struct RoomBubble: View {
     @ViewBuilder
     private var time: some View {
         if let date = post.at {
-            Text(date.formatted(date: .omitted, time: .shortened))
+            Text(Clock.time(date))
                 .font(TextStyle.footnote)
                 .monospacedDigit()
                 .foregroundStyle(Ink.tertiary)
-                .help(date.formatted(date: .complete, time: .shortened))
+                .help("\(date.formatted(date: .complete, time: .omitted)), \(Clock.time(date))")
         }
     }
 
@@ -185,7 +185,7 @@ struct RoomBubble: View {
 
     private var receipt: String? {
         guard isMine else { return nil }
-        if let read = post.readAt { return "Read \(read.formatted(date: .omitted, time: .shortened))" }
+        if let read = post.readAt { return "Read \(Clock.time(read))" }
         let to = post.recipients
         return to == 0 ? "Sent" : "Delivered to \(plural(to, "session"))"
     }

@@ -23,8 +23,8 @@ struct AgentPage: View {
     private var session: AgentBoard.LiveSession? { model.liveSessions.first { $0.id == id } }
 
     var body: some View {
-        // The headline says the name and how it is doing; the bar only names the page.
-        PageFrame(title: session?.name ?? data.value?["session"]["name"].string ?? "Agent") { page }
+        // A live agent's page says its name once, over its headline; the bar names only a page that has no agent head.
+        PageFrame(title: session == nil ? data.value?["session"]["name"].string ?? "Agent" : "") { page }
             .onChange(of: data.revision, initial: true) {
                 guard let session else { return messages = [] }
                 messages = (data.value?["messages"].array ?? []).filter { isBetween($0, session) }.suffix(20).map(RoomPost.init)
@@ -48,7 +48,8 @@ struct AgentPage: View {
                 // An inset, not an overlay: the scroll view would sit above an overlay and take its clicks.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     Composer(placeholder: "Message \(session.name)", draft: $draft,
-                             hint: "\(session.name) reads it after its next step, usually within a minute.") {
+                             hint: session.endedAt == nil ? "\(session.name) reads it after its next step, usually within a minute."
+                                                          : "\(session.name) has stopped: it reads this when it starts again.") {
                         await data.act(model, "session.message", ["id": .string(id), "text": .string(draft.trimmed)], done: "Sent to \(session.name)")
                     } extra: {
                         EmptyView()
@@ -75,16 +76,17 @@ struct AgentPage: View {
         let asks = model.snapshot.map(Need.all)?.filter { $0.from == session.name } ?? []
         let items = model.agentItems.filter { $0.health?.session == session.name || $0.id == session.work?.id }
         VStack(alignment: .leading, spacing: 0) {
-            AgentHeadline(name: session.name, state: session.state, minutes: session.minutes,
-                          words: session.state.words(session.name, minutes: session.minutes))
-            SectionLabel("Now", top: 0)
-            Text(detail(session)).foregroundStyle(Ink.label).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
+            let stopped = session.endedAt?.loomDate
+            AgentByline(session: session, words: stopped.map { "stopped \(ago($0))" } ?? session.state.phrase(minutes: session.minutes))
+            PageHeadline(title: session.work?.title ?? session.line,
+                         lead: [items.isEmpty ? nil : plural(items.count, "item"), asks.isEmpty ? nil : "\(plural(asks.count, "ask")) for you"]
+                             .compactMap { $0 }.joined(separator: " · ").nilIfEmpty)
             if !asks.isEmpty {
-                SectionLabel("Waits on you")
-                NeedList(model: model, needs: asks)
+                SectionLabel("Waits on you", top: 0)
+                NeedList(model: model, needs: asks, asker: session.name)
             }
             if !items.isEmpty {
-                ItemSection(model: model, title: "Working on", items: items, none: "", showsAgent: false)
+                ItemSection(model: model, title: stopped == nil ? "Working on" : "Was working on", items: items, none: "", showsAgent: false)
             }
             if !messages.isEmpty {
                 // Read after the click when nothing was read ahead: it comes in below the rest and moves nothing.
@@ -106,7 +108,7 @@ struct AgentPage: View {
             let ended = record["ended_at"].date ?? record["last_seen_at"].date
             let why = record["end_reason"].string.map { " (\($0.words))" } ?? ""
             AgentHeadline(name: name, state: .gone, minutes: 0,
-                          words: ended.map { "\(name) stopped \($0.formatted(.relative(presentation: .named)))\(why)." } ?? "\(name) has stopped.")
+                          words: ended.map { "\(name) stopped \(ago($0))\(why)." } ?? "\(name) has stopped.")
             if let last = said.last {
                 SectionLabel("Its last message", top: 0)
                 RoomBubble(post: RoomPost(last), me: model.me)
@@ -120,16 +122,20 @@ struct AgentPage: View {
         return names.contains(message["from_session"].string ?? "") || message["from_name"].string == session.name
             || names.contains(message["to"].string ?? "")
     }
+}
 
-    /// One line under what it is on: the full title of its item when that says more, without the name the headline
-    /// already gives; else what it is doing.
-    private func detail(_ session: AgentBoard.LiveSession) -> String {
-        if let work = session.work, let lead = work.title.withoutLeading(session.line, work.short) {
-            return lead
+/// Over a live agent's headline: its small mark, its name and how it is doing, "Kaze · working".
+private struct AgentByline: View {
+    let session: AgentBoard.LiveSession
+    let words: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            AgentMark(name: session.name, state: session.state, minutes: session.minutes, size: 18, turns: true)
+                .opacity(session.endedAt == nil ? 1 : 0.5)
+            Text("\(Text(session.name).foregroundStyle(Ink.label)) · \(words)").font(TextStyle.callout).foregroundStyle(Ink.secondary)
         }
-        if session.askID != nil { return "It waits on your answer." }
-        if session.work == nil { return "It hasn’t told loom which item it is on." }
-        return session.state == .working ? "Working on it now." : "It has been quiet for \(span(minutes: session.minutes))."
+        .padding(.bottom, 8)
     }
 }
 

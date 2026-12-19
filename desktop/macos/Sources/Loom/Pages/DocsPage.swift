@@ -144,7 +144,7 @@ private struct DocRow: View, Equatable {
                     HStack(spacing: 4) {
                         Text(doc.by)
                         if !doc.by.isEmpty, doc.openedAt != nil { Text("·") }
-                        if let at = doc.openedAt { Text(at, format: .relative(presentation: .named)) }
+                        if let at = doc.openedAt { Text(age(at)) }
                     }
                     .font(TextStyle.detail).foregroundStyle(Ink.tertiary).lineLimit(1)
                 }
@@ -187,7 +187,7 @@ private struct DocsReader: View {
                 HStack(spacing: 6) {
                     Text(doc["dir"].text).lineLimit(1).truncationMode(.middle)
                     if let size = doc["size"].double { Text("· \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))").fixedSize() }
-                    if let changed = doc["modified"].date { Text("· changed \(changed.formatted(.relative(presentation: .named)))").fixedSize() }
+                    if let changed = doc["modified"].date { Text("· changed \(ago(changed))").fixedSize() }
                 }
                 .font(TextStyle.detail).foregroundStyle(Ink.tertiary)
             }

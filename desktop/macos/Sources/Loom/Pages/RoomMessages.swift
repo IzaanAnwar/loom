@@ -421,7 +421,7 @@ struct NoteLine: View {
                 .help(message.text.plainLine)
             Spacer(minLength: 8)
             if let date = note.at {
-                Text(date.formatted(date: .omitted, time: .shortened)).font(TextStyle.footnote).monospacedDigit().foregroundStyle(Ink.tertiary)
+                Text(Clock.time(date)).font(TextStyle.footnote).monospacedDigit().foregroundStyle(Ink.tertiary)
             }
             Menu {
                 Button("Copy Note") {

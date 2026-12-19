@@ -97,9 +97,10 @@ struct Avatar: View {
 /// Each name's colour. The names present now (the owner and the live sessions) each hold one of eight colours, kept
 /// while they stay and freed when they leave, so no two present names ever share one. Any other name, as an old
 /// message's sender, takes a colour from its spelling and says two letters, so it never passes for a present one.
-/// None is a state's colour (orange, green, purple, blue-green, red), so a state's dot always reads against them.
+/// None is a state's colour (orange, green, purple, blue-green, red), so a state's dot always reads against them, and
+/// none is grey: a grey bar reads as people and a grey avatar as idle.
 nonisolated enum AvatarColors {
-    static let hues: [Color] = [0x3D7BC3, 0x5A5FC8, 0xC04A78, 0x8B5E3C, 0x596270, 0x7A7A2E, 0x9A4FA0, 0x4A4A52]
+    static let hues: [Color] = [0x3D7BC3, 0x5A5FC8, 0xC04A78, 0x8B5E3C, 0x5E8A2E, 0x7A7A2E, 0x9A4FA0, 0xA8448A]
         .map { Color(light: $0, dark: $0) }
 
     /// The colours for the names present now. A name keeps the colour it was given for as long as it holds one, through

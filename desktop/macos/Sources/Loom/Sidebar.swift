@@ -83,8 +83,8 @@ private struct PlaceRow: View {
     }
 }
 
-/// One agent: a spinner while it works, an orange dot while it waits on you, a ring while it is quiet; its name, and
-/// one line on what it waits for or is on, fading out at the end.
+/// One agent: a spinner while it works, an orange dot while it waits on you, a ring while it is quiet, at half strength
+/// once it has stopped; its name, and one line on what it waits for or is on, fading out at the end.
 private struct AgentRow: View {
     let model: TodayModel
     let session: AgentBoard.LiveSession
@@ -97,10 +97,10 @@ private struct AgentRow: View {
         Button { model.go(toAgent: session.id) } label: {
             HStack(spacing: 9) {
                 AgentMark(name: session.name, state: session.state, minutes: session.minutes, turns: true)
+                    .opacity(session.endedAt == nil ? 1 : 0.5)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
-                    Text(session.sidebarLine(oldestAsk: oldestAsk, now: .now)).font(TextStyle.detail)
-                        .foregroundStyle(waits ? Ink.ask : isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
+                    lineText.font(TextStyle.detail).fadesOut()
                 }
             }
             .padding(.horizontal, 8)
@@ -111,8 +111,8 @@ private struct AgentRow: View {
         .onHover { inside in
             if inside { Task { await PageData.readAhead(model, "session.get", args: AgentPage.args(session.id)) } }
         }
-        .help("\(session.name): \(state). \(session.line)")
-        .accessibilityLabel("\(session.name), \(state), \(session.line)")
+        .help("\(session.name): \(line.spoken)")
+        .accessibilityLabel("\(session.name), \(line.spoken)")
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
         .contextMenu {
             Button("Open Its Page") { model.showAgent(session.id) }
@@ -128,9 +128,15 @@ private struct AgentRow: View {
         .transition(.opacity)
     }
 
-    private var state: String { session.state.phrase(minutes: session.minutes) }
-    private var oldestAsk: Date? { model.oldestAsk(from: session.name) }
-    private var waits: Bool { oldestAsk != nil || session.state == .waits }
+    private var line: AgentBoard.LiveSession.SidebarLine { session.sidebarLine(oldestAsk: model.oldestAsk(from: session.name), now: .now) }
+
+    /// What it waits for in secondary and how long in the ask colour, so five waiting agents read apart; any other
+    /// line stays grey.
+    private var lineText: Text {
+        let title = Text(line.title).foregroundStyle(line.age == nil && !isCurrent ? Ink.tertiary : Ink.secondary)
+        guard let age = line.age else { return title }
+        return Text("\(title) · \(Text(age).foregroundStyle(Ink.ask))")
+    }
 }
 
 /// Who this is, and Settings.
@@ -159,20 +165,34 @@ extension Int {
 }
 
 extension AgentBoard.LiveSession {
-    /// A quiet spell shorter than this is a pause between steps, not news.
-    static let quietAfter = 30
+    /// A sidebar line: what the agent waits for or is on, and, while it waits on you, how long its oldest ask has.
+    struct SidebarLine: Equatable {
+        let title: String
+        let age: String?
 
-    /// Its sidebar line: that it waits on you, for as long as its oldest open ask has waited, else what it is on, and
-    /// once it has been quiet a while, for how long. `oldestAsk` comes from the asks Today shows, so the two agree.
-    func sidebarLine(oldestAsk: Date?, now: Date) -> String {
-        if let oldestAsk { return "Waits on you · \(age(oldestAsk, now: now))" }
-        let on = work.map { " on \($0.short)" } ?? ""
+        /// The line as one phrase, for the tooltip and VoiceOver.
+        var spoken: String { age.map { "\(title), waiting \($0)" } ?? title }
+    }
+
+    /// Its sidebar line. `oldestAsk` comes from the asks Today shows, so the two agree; quiet is loom's state, never a
+    /// threshold of the app's own.
+    func sidebarLine(oldestAsk: Date?, now: Date) -> SidebarLine {
+        let stopped = endedAt == nil ? "" : "Stopped · "
+        if let oldestAsk { return SidebarLine(title: stopped + asks, age: age(oldestAsk, now: now)) }
         switch state {
-        case .waits: return "Waits on you · \(age(minutes: minutes))"
-        case .working: return work.map { "Working on \($0.short)" } ?? line
-        case .quiet, .gone:
-            guard minutes >= Self.quietAfter else { return work.map { "On \($0.short)" } ?? line }
-            return "Quiet \(age(minutes: minutes))\(on)"
+        case .waits: return SidebarLine(title: stopped + asks, age: age(minutes: minutes))
+        case .working: return SidebarLine(title: work.map { "Working on \($0.short)" } ?? line, age: nil)
+        case .quiet, .gone: return SidebarLine(title: "Quiet \(age(minutes: minutes))" + (work.map { " on \($0.short)" } ?? ""), age: nil)
         }
+    }
+
+    /// What it asks, in loom's words; "Waits on you" when the ask is not its own line.
+    private var asks: String { state == .waits ? line : "Waits on you" }
+
+    /// Agents that wait on you first, the longest waiting at the top; the rest keep loom's order.
+    static func ordered(_ sessions: [Self], oldestAsk: (String) -> Date?) -> [Self] {
+        let waiting = sessions.compactMap { session in oldestAsk(session.name).map { (session, $0) } }
+            .sorted { $0.1 < $1.1 }.map(\.0)
+        return waiting + sessions.filter { oldestAsk($0.name) == nil }
     }
 }

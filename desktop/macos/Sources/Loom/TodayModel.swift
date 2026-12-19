@@ -97,7 +97,7 @@ nonisolated struct SessionHealth: Decodable, Hashable, Sendable {
     let state: SessionState
     let minutes: Int
 
-    /// "Fern is working", "Moss is quiet for 38 min", "Ember waits on you".
+    /// "Fern is working", "Moss is quiet for 38m", "Ember waits on you".
     var words: String { state.words(session, minutes: minutes) }
 }
 
@@ -119,16 +119,16 @@ nonisolated enum SessionState: Decodable, Hashable, Sendable {
         self.init(try decoder.singleValueContainer().decode(String?.self))
     }
 
-    /// "working", "waits on you", "quiet for 38 min".
+    /// "working", "waits on you", "quiet for 38m".
     func phrase(minutes: Int) -> String {
         switch self {
         case .working: "working"
         case .waits: "waits on you"
-        case .quiet, .gone: "quiet for \(span(minutes: minutes))"
+        case .quiet, .gone: "quiet for \(age(minutes: minutes))"
         }
     }
 
-    /// "Kaze is working", "Aki waits on you", "Moss is quiet for 38 min".
+    /// "Kaze is working", "Aki waits on you", "Moss is quiet for 38m".
     func words(_ name: String, minutes: Int) -> String {
         self == .waits ? "\(name) waits on you" : "\(name) is \(phrase(minutes: minutes))"
     }
@@ -151,10 +151,13 @@ nonisolated struct AgentBoard: Decodable, Sendable {
         let line: String
         let askID: String?
         let work: Work?
+        /// When it stopped, for one still listed because an ask of its waits.
+        let endedAt: String?
 
         enum CodingKeys: String, CodingKey {
             case id, name, state, minutes, line, work
             case askID = "ask_id"
+            case endedAt = "ended_at"
         }
     }
 
@@ -244,11 +247,15 @@ final class TodayModel {
 
     /// When each agent's oldest open ask was raised, by name in lower case.
     private(set) var oldestAsks: [String: Date] = [:]
+    /// When each item's oldest open ask was raised: Work says that age for an item that waits on you.
+    private(set) var oldestAskByItem: [String: Date] = [:]
 
     func oldestAsk(from name: String) -> Date? { oldestAsks[name.lowercased()] }
 
     /// What moved on Work since the owner last looked, and what is stuck.
     private(set) var workSince: WorkSince?
+    /// Why the last read of what moved failed, until one works.
+    private(set) var workSinceFailure: String?
     private(set) var agentFilter = AgentFilter.active
     /// Which of them `agents` holds: the last answer stays on the page until the new one comes.
     private(set) var agentsShown = AgentFilter.active
@@ -385,23 +392,31 @@ final class TodayModel {
             async let read: TodayAnswer = client.call("today.get", arguments: TodayQuery(agents: filter))
             async let moved: WorkSince = client.call("work.since", arguments: WorkSinceQuery(lookedAt: shell.lookedAt))
             let answer = try await read
-            // Work's Since You Looked alone goes without when its read fails; an answer from before the owner looked
-            // again is dropped, and the next read asks from the new look.
-            if let since = try? await moved {
+            // A failed read of what moved fails only Since You Looked, which says so; an answer from before the owner
+            // looked again is dropped, and the next read asks from the new look.
+            do {
+                let since = try await moved
+                if workSinceFailure != nil { workSinceFailure = nil }
                 if !since.reads(from: shell.lookedAt) { readAgain() }
                 else if workSince != since { workSince = since }
+            } catch {
+                let why = error.localizedDescription
+                if workSinceFailure != why { workSinceFailure = why }
             }
             let today = answer.today, board = answer.agents
             Avatar.owner = (today.me.id, today.me.name)
             if snapshot != today {
                 snapshot = today
-                oldestAsks = Need.oldestByAsker(today)
+                let needs = Need.all(today)
+                oldestAsks = Need.oldest(needs) { $0.from?.lowercased() }
+                oldestAskByItem = Need.oldest(needs, by: \.work)
             }
             let finished = today.doneToday.map(BoardItem.init).filter { FinishedDay.isToday($0.finishedAt, now: .now, calendar: .current) }
             if finishedToday != finished { finishedToday = finished }
             if agents != board.items { agents = board.items }
             if agentsShown != filter { agentsShown = filter }
-            if liveSessions != board.sessions { liveSessions = board.sessions }
+            let sessions = AgentBoard.LiveSession.ordered(board.sessions) { self.oldestAsk(from: $0) }
+            if liveSessions != sessions { liveSessions = sessions }
             let hues = AvatarColors.assign(avatarHues, to: [today.me.name] + board.sessions.map(\.name) + teammates.compactMap(\.name))
             if hues != avatarHues {
                 avatarHues = hues

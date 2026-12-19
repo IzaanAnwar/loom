@@ -11,8 +11,9 @@ struct SearchPalette: View {
     var body: some View {
         ZStack(alignment: .top) {
             if model.search {
-                // Barely there: it only takes the click that closes search; the card's shadow sets it apart.
-                Color.black.opacity(0.04)
+                // The window steps back, sidebar and all, so the card is the one thing to look at; a click on it closes
+                // search.
+                Ink.scrim
                     .ignoresSafeArea()
                     .onTapGesture { close() }
                     .transition(.opacity)

@@ -51,12 +51,13 @@ struct Need: Identifiable {
         }
     }
 
-    /// When each asker's oldest open ask was raised, by name in lower case: an agent waits on you since then.
-    static func oldestByAsker(_ board: TodaySnapshot) -> [String: Date] {
+    /// When the oldest open need of each key was raised: by asker (its name in lower case), an agent waits on you
+    /// since then; by item, the item does. One read of Today's needs, so the sidebar, Work and Today give one age.
+    static func oldest(_ needs: [Need], by key: (Need) -> String?) -> [String: Date] {
         var oldest: [String: Date] = [:]
-        for need in all(board) {
-            guard let from = need.from?.lowercased(), let at = need.at else { continue }
-            oldest[from] = min(oldest[from] ?? at, at)
+        for need in needs {
+            guard let key = key(need), let at = need.at else { continue }
+            oldest[key] = min(oldest[key] ?? at, at)
         }
         return oldest
     }

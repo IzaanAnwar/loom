@@ -175,7 +175,7 @@ struct ItemOverview: View {
                     SectionLabel("Handoff note", top: 14)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(handoff.byline).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
-                        MarkdownText(handoff.body).font(TextStyle.callout).foregroundStyle(Ink.label)
+                        ClampedText(handoff.body, lines: 6).font(TextStyle.callout).foregroundStyle(Ink.secondary)
                     }
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
@@ -203,7 +203,7 @@ extension HandoffNote {
     /// Who wrote it and when, short: "Izaan · 17 Dec, 14:32".
     var byline: String {
         let who = PlainWords.actor(updatedBy)
-        let when = updatedAt.loomDate.map { "\($0.formatted(.dateTime.day().month(.abbreviated))), \($0.formatted(.dateTime.hour().minute()))" }
+        let when = updatedAt.loomDate.map { Clock.dayAndTime($0) }
         return [who.prefix(1).uppercased() + who.dropFirst(), when].compactMap { $0 }.joined(separator: " · ")
     }
 }

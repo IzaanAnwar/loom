@@ -214,7 +214,7 @@ struct Legend: View {
 /// Counts by name as horizontal bars, the largest first: "wrong claim 9".
 struct CountBars: View {
     let rows: [(name: String, count: Double)]
-    var tone: Color = Series.color(0)
+    var tone: Color = Series.neutral
     /// A row's own colour by its name, as an agent's bar takes its avatar's hue; `tone` for the rest.
     var toneOf: ((String) -> Color?)?
 
@@ -239,21 +239,28 @@ struct CountBars: View {
     }
 }
 
-/// How full a limit is: a track with its load, red only past the limit.
+/// How full a limit is: a grey track with its load, in the waits orange from four fifths and "Full" at the limit, red
+/// only past it. The accent stays for what the owner can press.
 struct Meter: View {
     let load: Double
     let limit: Double
 
+    static let nearlyFull = 0.8
+
     var body: some View {
-        GeometryReader { box in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Ink.fill)
-                Capsule().fill(load > limit ? Series.failed : Series.color(0))
-                    .frame(width: box.size.width * min(1, limit > 0 ? load / limit : 0))
+        let share = limit > 0 ? load / limit : 0
+        HStack(spacing: 8) {
+            GeometryReader { box in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Ink.fill)
+                    Capsule().fill(share > 1 ? Series.failed : share >= Self.nearlyFull ? Ink.ask : Series.neutral)
+                        .frame(width: box.size.width * min(1, share))
+                }
             }
+            .frame(height: 6)
+            .accessibilityHidden(true)
+            if share >= 1 { Text("Full").font(TextStyle.caption).foregroundStyle(share > 1 ? Ink.bad : Ink.ask) }
         }
-        .frame(height: 6)
-        .accessibilityHidden(true)
     }
 }
 

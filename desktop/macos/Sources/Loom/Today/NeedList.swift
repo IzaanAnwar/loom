@@ -6,6 +6,10 @@ import SwiftUI
 struct NeedList: View {
     let model: TodayModel
     let needs: [Need]
+    /// The agent whose page this list is on: its own asks say their age only, not its name again.
+    var asker: String?
+    /// Called once the last ask has left the list, so the page can close the room it held.
+    var onEmptied: () -> Void = {}
     /// What the list draws: the open asks, plus those just answered while they leave.
     @State private var shown: [Need] = []
     @State private var fading: Set<String> = []
@@ -15,7 +19,7 @@ struct NeedList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(shown) { need in
-                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id)
+                NeedRow(model: model, need: need, isFirst: need.id == needs.first?.id, showsAsker: need.from?.lowercased() != asker?.lowercased())
                     .opacity(fading.contains(need.id) ? 0 : 1)
                     .frame(height: closing.contains(need.id) ? 0 : nil, alignment: .top)
                     .clipped()
@@ -63,6 +67,7 @@ struct NeedList: View {
             shown = needs
             fading.subtract(gone)
             closing.subtract(gone)
+            if needs.isEmpty { onEmptied() }
         }
     }
 }
@@ -73,6 +78,7 @@ private struct NeedRow: View {
     let model: TodayModel
     let need: Need
     let isFirst: Bool
+    let showsAsker: Bool
 
     @State private var isClosing = false
     @State private var closing: Task<Void, Never>?
@@ -80,14 +86,18 @@ private struct NeedRow: View {
     /// its own frame, and the whole answer is laid out once, in the frame after.
     @State private var isBuilt: Bool
 
-    init(model: TodayModel, need: Need, isFirst: Bool) {
+    init(model: TodayModel, need: Need, isFirst: Bool, showsAsker: Bool) {
         self.model = model
         self.need = need
         self.isFirst = isFirst
+        self.showsAsker = showsAsker
         _isBuilt = State(initialValue: model.openNeed == need.id)
     }
 
     private var isOpen: Bool { model.openNeed == need.id }
+    private var hasStopped: Bool {
+        need.from.map { from in model.liveSessions.contains { $0.name.lowercased() == from.lowercased() && $0.endedAt != nil } } ?? false
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.group, style: .continuous)
@@ -97,10 +107,12 @@ private struct NeedRow: View {
             } label: {
                 HStack(spacing: 11) {
                     Avatar(name: need.from ?? "loom", size: 18)
-                    Text(need.short).fontWeight(.medium).foregroundStyle(Ink.label).fadesOut()
-                    // Who asked by name as well as colour: Kai, Kaminari and Kaze share a first letter.
-                    Text([need.from, need.at.map { age($0) }].compactMap { $0 }.joined(separator: " · "))
-                        .font(TextStyle.callout).foregroundStyle(Ink.secondary).fixedSize()
+                    Text(need.short).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fadesOut()
+                    // Who asked by name as well as colour: Kai, Kaminari and Kaze share a first letter. An asker that
+                    // has stopped says so in place of the age: nothing reads the answer until it starts again.
+                    Text(hasStopped ? "\(need.from ?? "It") stopped"
+                         : [showsAsker ? need.from : nil, need.at.map { age($0) }].compactMap { $0 }.joined(separator: " · "))
+                        .font(TextStyle.callout).foregroundStyle(hasStopped ? Ink.tertiary : Ink.secondary).fixedSize()
                     Image(systemName: "chevron.right")
                         .font(Glyph.disclosure)
                         .foregroundStyle(Ink.tertiary)

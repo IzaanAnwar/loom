@@ -101,28 +101,3 @@ struct TitleField: View {
     }
 }
 
-/// A message to one session; a refused one keeps what was typed.
-struct SessionMessage: View {
-    let model: TodayModel
-    let session: AgentBoard.LiveSession
-    let close: () -> Void
-    @State private var text = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Message \(session.name)").font(TextStyle.headline)
-            TextField("It reads this after its next step", text: $text, axis: .vertical).lineLimit(2...5).frame(width: Metrics.popover)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
-                ActionButton("Send") {
-                    if await model.act("session.message", ["id": .string(session.id), "text": .string(text.trimmed)], done: "Sent to \(session.name)") { close() }
-                }
-                .keyboardShortcut(.defaultAction)
-                .off(text.trimmed.isEmpty ? "Write a message first" : nil)
-            }
-        }
-        .padding(14)
-    }
-}
-

@@ -5,9 +5,9 @@ import SwiftUI
 struct TodayView: View {
     let model: TodayModel
     @State private var wide = false
-    /// Whether the asks column shows, as the layout follows it: it goes only once the last ask has left the list, so
-    /// the work column never jumps under an ask still fading out. Nil until the first read.
-    @State private var hasAsks: Bool?
+    /// Whether the last ask is still leaving the list: the asks column stays until it has, so the work column never
+    /// jumps under an ask still fading out. Arriving needs no wait: the data says it in the same frame.
+    @State private var asksLeaving = false
 
     /// The asks and the work side by side, and the page width from which they fit with the column's margins.
     private static let sideBySideWidth = Metrics.column + Metrics.sideGap + Metrics.sideColumn
@@ -25,7 +25,7 @@ struct TodayView: View {
                     // Wide, what agents are on and what finished stand beside the asks, all in view at once; narrower,
                     // or with nothing to answer, they follow the headline in one column. One tree either way, so a
                     // width change keeps a half-typed reply and a picked answer.
-                    let sideBySide = wide && (hasAsks ?? (board.needsYouCount > 0))
+                    let sideBySide = wide && (board.needsYouCount > 0 || asksLeaving)
                     let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: Metrics.sideGap))
                                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                     layout {
@@ -37,13 +37,7 @@ struct TodayView: View {
                 }
                 .pageScroll()
                 .onGeometryChange(for: Bool.self) { [wideFrom = Self.wideFrom] in $0.size.width >= wideFrom } action: { wide = $0 }
-                .task(id: board.needsYouCount > 0) { [has = board.needsYouCount > 0] in
-                    if hasAsks == nil || has { hasAsks = has; return }
-                    // NeedList fades the row, then closes its gap.
-                    try? await Task.sleep(for: Motion.settled(Motion.swapSeconds + Motion.closeSeconds))
-                    guard !Task.isCancelled else { return }
-                    withMotion(Motion.close) { hasAsks = false }
-                }
+                .onChange(of: board.needsYouCount > 0) { had, has in asksLeaving = had && !has }
                 .onChange(of: model.wantedAsk, initial: true) { _, wanted in
                     guard let wanted else { return }
                     let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }
@@ -68,7 +62,7 @@ struct TodayView: View {
         return VStack(alignment: .leading, spacing: 0) {
             PageHeadline(title: headline(board), lead: lead(board, needs), stakes: board.owner ? held(needs) : nil)
             if board.owner {
-                NeedList(model: model, needs: needs)
+                NeedList(model: model, needs: needs) { withMotion(Motion.close) { asksLeaving = false } }
             } else if let hidden = board.hidden {
                 HiddenCard(hidden: hidden)
             }

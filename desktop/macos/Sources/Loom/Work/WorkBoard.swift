@@ -14,9 +14,13 @@ struct WorkBoard: View {
     private static let gap: CGFloat = 18
     /// A one-line card and the gap under it, the most a column is sure to hold; never fewer than six.
     private static let card: CGFloat = 82
+    private static let top: CGFloat = 12
+    private static let bottom: CGFloat = 40
+    /// A column's heading and the gap under it.
+    private static let heading: CGFloat = 52
 
     /// How many cards a column shows before Show More: as many as fit under its heading in the window.
-    static func fits(height: CGFloat) -> Int { max(6, Int((height - 12 - 40 - 52) / card)) }
+    static func fits(height: CGFloat) -> Int { max(6, Int((height - top - bottom - heading) / card)) }
 
     var body: some View {
         // What waits on you keeps its column when it is empty: an empty column there is the good news.
@@ -37,8 +41,8 @@ struct WorkBoard: View {
                 }
             }
             .padding(.horizontal, 22)
-            .padding(.top, 12)
-            .padding(.bottom, 40)
+            .padding(.top, Self.top)
+            .padding(.bottom, Self.bottom)
             // As wide as the page at least, so a row narrower than the page sits in its middle.
             .frame(minWidth: size.width)
         }
@@ -76,7 +80,7 @@ private struct BoardColumn: View {
             .accessibilityLabel("\(group.title), \(group.items.count) items")
             .accessibilityAddTraits(.isHeader)
             ForEach(isOpen ? group.items : Array(group.items.prefix(limit))) { item in
-                WorkCard(model: model, item: item, showsAsk: group.place != .needsYou, finished: model.shell.grouping == .finished,
+                WorkCard(model: model, item: item, showsAsk: group.place != .needsYou, finished: group.isFinished,
                          selected: model.selection == item.selection)
                     .plansDrop(model, on: group.lane, before: item.id)
                     .transition(.opacity.animation(Motion.swap))

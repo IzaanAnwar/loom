@@ -170,6 +170,6 @@ extension BoardItem {
 extension String {
     /// A loom timestamp as a short date and time.
     var shortTime: String {
-        loomDate?.formatted(date: .abbreviated, time: .shortened) ?? self
+        loomDate.map { Clock.dayAndTime($0) } ?? self
     }
 }

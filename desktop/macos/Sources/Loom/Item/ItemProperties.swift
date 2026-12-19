@@ -9,7 +9,6 @@ struct Properties: View {
     let since: Date?
     let cause: String?
     @State private var newLabel = ""
-    @State private var messaging = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -18,32 +17,21 @@ struct Properties: View {
         }
     }
 
-    /// Where it is, as a step, and for how long; "quiet" when nothing has moved it: "In review · quiet 1d".
+    /// Where it is, in the words of the five steps drawn above it, and for how long; "quiet" when nothing has moved
+    /// it: "Being worked on · 2d", "In review · quiet 1d".
     private var whereItIs: String {
         if let ended = item.ended { return ended.sentence }
-        let step = StageTrack.name(item.stage)
+        let step = Steps.names[Steps.step(item.stage)]
         guard let since else { return step }
         return "\(step) · \(item.place == .notMoving ? "quiet " : "")\(age(since))"
     }
 
     @ViewBuilder
     private var actions: some View {
-        let session = item.health.flatMap { health in model.liveSessions.first { $0.name == health.session } }
-        if item.ask != nil || session != nil {
-            HStack(spacing: 8) {
-                if item.ask != nil {
-                    Button("Answer It") { model.showAsk(item.id) }
-                        .buttonStyle(.secondary)
-                        .help(item.askName ?? "Shows the ask on Today")
-                }
-                if let session {
-                    Button("Message \(session.name)") { messaging = true }
-                        .buttonStyle(.secondary)
-                        .popover(isPresented: $messaging, arrowEdge: .bottom) {
-                            SessionMessage(model: model, session: session) { messaging = false }
-                        }
-                }
-            }
+        if item.ask != nil {
+            Button("Answer It") { model.showAsk(item.id) }
+                .buttonStyle(.secondary)
+                .help(item.askName ?? "Shows the ask on Today")
         }
     }
 
@@ -58,12 +46,12 @@ struct Properties: View {
                     Button { if let session { model.showAgent(session.id) } } label: {
                         HStack(spacing: 6) {
                             AgentMark(name: health.session, state: health.state, minutes: health.minutes, size: 16)
-                            Text(health.words)
+                            Text(health.session).foregroundStyle(Ink.label)
                         }
                     }
-                    .buttonStyle(.quietLink)
+                    .buttonStyle(.plain)
                     .disabled(session == nil)
-                    .help(session == nil ? health.words : "Open \(health.session)'s page")
+                    .help(session == nil ? health.words : "\(health.words). Open its page to read or message it.")
                 }
             }
             if let pr = item.pr {

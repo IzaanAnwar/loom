@@ -218,7 +218,7 @@ private struct InsightsLocal: View {
                     ReportRow(title: name, detail: (stat["n"].int ?? 0) == 0 ? "None yet" : "From \(plural(stat["n"].int ?? 0, "item"))") {
                         if (stat["n"].int ?? 0) > 0 {
                             Text("half within \(lead(stat))")
-                            Text("nine in ten within \(hours(stat["p90_s"].double.map { $0 / 3600 }))").foregroundStyle(Ink.tertiary)
+                            Text("9 in 10 within \(hours(stat["p90_s"].double.map { $0 / 3600 }))").foregroundStyle(Ink.tertiary)
                         }
                     }
                 }
@@ -355,11 +355,11 @@ private struct InsightsKpi: View {
                     SectionLabel(group.sentence, top: group == order.first ? 4 : 24)
                     ForEach(Array((groups[group] ?? []).enumerated()), id: \.offset) { _, kpi in
                         let unit = kpi["unit"].string
-                        ReportRow(title: kpi["label"].text, detail: kpi["shown"].bool ? "From \(kpi["total"]["n"].text)" : kpi["reason"].string ?? "Shown once there is enough") {
+                        ReportRow(title: kpi["label"].text, detail: Self.detail(kpi)) {
                             if kpi["shown"].bool {
                                 Text(format(kpi["total"]["value"].double, unit: unit)).font(TextStyle.rowTitle).foregroundStyle(Ink.label)
                                     .frame(width: Self.median, alignment: .trailing)
-                                Text(kpi["total"]["p90"].double.map { "nine in ten within \(format($0, unit: unit))" } ?? "")
+                                Text(kpi["total"]["p90"].double.map { "9 in 10 within \(format($0, unit: unit))" } ?? "")
                                     .foregroundStyle(Ink.tertiary).frame(width: Self.spread, alignment: .trailing)
                             }
                         }
@@ -386,6 +386,13 @@ private struct InsightsKpi: View {
         }
         .onChange(of: "\(days)|\(by)", initial: true) { data.args = JSON.args(["window": .string("\(days)d"), "by": by.isEmpty ? nil : .string(by)]) }
         .keepsFresh(data, model, every: 60, key: "\(days)|\(by)")
+    }
+
+    /// How many it is measured from, unless that is the value itself (a count of 12 "from 12" says nothing).
+    private static func detail(_ kpi: JSON) -> String? {
+        guard kpi["shown"].bool else { return kpi["reason"].string ?? "Shown once there is enough" }
+        let total = kpi["total"]
+        return total["n"].double == total["value"].double ? nil : "From \(total["n"].text)"
     }
 
     private func format(_ value: Double?, unit: String?) -> String {
@@ -443,7 +450,7 @@ private struct InsightsPullRequests: View {
                     EmptyState(symbol: "arrow.triangle.pull", title: "No pull requests", detail: "None merged in this window.")
                 } else {
                     ChartCard(title: "By person", note: "Pull requests each person merged, counted from GitHub.") {
-                        CountBars(rows: people.map { (name(of: $0), Double($0.merged.count)) }, tone: Series.neutral)
+                        CountBars(rows: people.map { (name(of: $0), Double($0.merged.count)) })
                     }
                     let agents = byAgent
                     if !agents.isEmpty {

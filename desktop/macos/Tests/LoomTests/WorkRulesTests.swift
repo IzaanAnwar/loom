@@ -42,6 +42,14 @@ import Testing
         #expect(FinishedDay.when(date, now: Self.now, calendar: Self.calendar) == when)
     }
 
+    /// Day first and a 24-hour clock, whatever the region's default.
+    @Test func timesReadDayFirstOnATwentyFourHourClock() {
+        var calendar = Self.calendar
+        calendar.locale = Locale(identifier: "en_US")
+        let date = Self.date("2026-12-17T14:32:00+05:30")
+        #expect(Clock.dayAndTime(date, calendar: calendar) == "17 Dec, 14:32")
+    }
+
     @Test func aFinishedItemWithNoTimeIsEarlier() {
         #expect(FinishedDay.name(nil, now: Self.now, calendar: Self.calendar) == FinishedDay.earlier)
     }
@@ -71,7 +79,7 @@ import Testing
         #expect(split.stuck[.silent]?.map(\.id) == ["CER-15"])
         #expect(split.stuck[.waitingOn]?.map(\.id) == ["CER-16"])
         #expect(split.rest.map(\.id) == ["CER-17"])
-        let notes = report.notes(now: Self.date("2026-12-19T10:00:00Z"))
+        let notes = report.notes
         #expect(notes["CER-14"] == WorkSince.Note(line: "CI failed · 2h", isBad: true))
         #expect(notes["CER-16"] == WorkSince.Note(line: "Waiting on CER-15, stuck for 26h", isBad: false))
     }
@@ -82,15 +90,15 @@ import Testing
             {"since": "2026-12-19T07:00:00.000Z",
              "moved": [{"id": "CER-3", "at": "2026-12-19T08:00:00.000Z", "tone": "merged", "line": "a"},
                        {"id": "CER-2", "at": "2026-12-19T09:00:00.000Z", "tone": "bad", "line": "b"}],
-             "stuck": [{"id": "CER-2", "reason": "checks_failing", "since": "2026-12-15T09:00:00.000Z", "line": "CI red on #9 for 4d"},
-                       {"id": "CER-4", "reason": "a_new_reason", "since": "2026-12-15T09:00:00.000Z", "line": "d"}]}
+             "stuck": [{"id": "CER-2", "reason": "checks_failing", "since": "2026-12-15T09:00:00.000Z", "tone": "bad", "line": "CI red on #9 for 4d"},
+                       {"id": "CER-4", "reason": "a_new_reason", "since": "2026-12-15T09:00:00.000Z", "tone": "bad", "line": "d"}]}
             """#.utf8))
         let split = SinceYouLooked(try ["CER-2", "CER-3", "CER-4"].map { try item(#""stage": "building""#, id: $0) }, report: report)
         #expect(split.moved.map(\.id) == ["CER-3", "CER-2"])
         #expect(split.stuck[.other]?.map(\.id) == ["CER-4"])
-        let notes = report.notes(now: Self.date("2026-12-19T10:00:00Z"))
+        let notes = report.notes
         #expect(notes["CER-2"] == WorkSince.Note(line: "b", isBad: true))
-        #expect(notes["CER-4"] == WorkSince.Note(line: "d", isBad: true), "stuck over three days is red")
+        #expect(notes["CER-4"] == WorkSince.Note(line: "d", isBad: true), "loom says when stuck turns red")
     }
 
     /// An answer read from an older look is not applied: the owner has looked again since it was asked.
@@ -160,6 +168,12 @@ import Testing
         #expect(Steps.step(stage) == step)
     }
 
+    /// Every age by loom's rule (`clock::span`), so the app's ages and loom's lines agree.
+    @Test(arguments: [(0, "1m"), (59, "59m"), (60, "1h"), (2879, "47h"), (2880, "2d"), (53_280, "37d")])
+    func anAgeReadsAsLoomWritesIt(_ minutes: Int, _ words: String) {
+        #expect(age(minutes: minutes) == words)
+    }
+
     /// A board column shows as many cards as the window is tall, and never fewer than six.
     @Test(arguments: [(0, 6), (600, 6), (900, 9), (1200, 13)] as [(CGFloat, Int)])
     func aColumnShowsWhatFits(_ height: CGFloat, _ cards: Int) {
@@ -168,22 +182,50 @@ import Testing
 
     // MARK: Agents
 
-    @Test func anAgentsSidebarLineSaysHowLongItWaits() throws {
-        func session(_ state: String, _ minutes: Int, work: String?) throws -> AgentBoard.LiveSession {
-            let on = work.map { #", "work": {"id": "CER-868", "title": "loom vcs", "short": "\#($0)", "stage": "building"}"# } ?? ""
-            let json = #"{"id": "s1", "name": "Kaze", "state": "\#(state)", "minutes": \#(minutes), "line": "Working, no item linked"\#(on)}"#
-            return try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(json.utf8))
-        }
+    private static func session(_ state: String, _ minutes: Int, name: String = "Kaze", work: String? = nil,
+                                line: String = "Working, no item linked", ended: Bool = false) throws -> AgentBoard.LiveSession {
+        let on = work.map { #", "work": {"id": "CER-868", "title": "loom vcs", "short": "\#($0)", "stage": "building"}"# } ?? ""
+        let end = ended ? #", "ended_at": "2026-12-18T10:00:00Z""# : ""
+        let json = #"{"id": "\#(name)", "name": "\#(name)", "state": "\#(state)", "minutes": \#(minutes), "line": "\#(line)"\#(on)\#(end)}"#
+        return try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(json.utf8))
+    }
+
+    /// What it waits for and for how long, apart, so agents that all wait read differently; quiet is loom's state.
+    @Test func anAgentsSidebarLineSaysWhatItWaitsForAndHowLong() throws {
+        typealias Line = AgentBoard.LiveSession.SidebarLine
         let now = Self.date("2026-12-19T10:00:00Z")
-        func line(_ state: String, _ minutes: Int, work: String?, asked: String? = nil) throws -> String {
-            try session(state, minutes, work: work).sidebarLine(oldestAsk: asked.map(Self.date), now: now)
+        func line(_ session: AgentBoard.LiveSession, asked: String? = nil) -> Line {
+            session.sidebarLine(oldestAsk: asked.map(Self.date), now: now)
         }
-        #expect(try line("waits", 900, work: nil) == "Waits on you · 15h")
-        #expect(try line("working", 2, work: "loom vcs", asked: "2026-12-16T10:00:00Z") == "Waits on you · 3d", "an open ask says its own age")
-        #expect(try line("working", 2, work: "loom vcs") == "Working on loom vcs")
-        #expect(try line("working", 2, work: nil) == "Working, no item linked")
-        #expect(try line("quiet", 38, work: "loom vcs") == "Quiet 38m on loom vcs")
-        #expect(try line("quiet", 4, work: "loom vcs") == "On loom vcs", "a short pause is not news")
+        #expect(try line(Self.session("waits", 900, line: "Restore drill")) == Line(title: "Restore drill", age: "15h"))
+        #expect(try line(Self.session("waits", 2, line: "Restore drill"), asked: "2026-12-16T10:00:00Z") == Line(title: "Restore drill", age: "3d"),
+                "an open ask says its own age")
+        #expect(try line(Self.session("waits", 2, line: "Restore drill", ended: true), asked: "2026-12-16T10:00:00Z")
+                == Line(title: "Stopped · Restore drill", age: "3d"), "a stopped agent's ask still waits, and says it stopped")
+        #expect(try line(Self.session("working", 2, work: "loom vcs")) == Line(title: "Working on loom vcs", age: nil))
+        #expect(try line(Self.session("working", 2)) == Line(title: "Working, no item linked", age: nil))
+        #expect(try line(Self.session("quiet", 38, work: "loom vcs")) == Line(title: "Quiet 38m on loom vcs", age: nil))
+        #expect(Line(title: "Restore drill", age: "3d").spoken == "Restore drill, waiting 3d")
+    }
+
+    /// One read of the open asks gives each asker's and each item's oldest: two asks from one asker in mixed case
+    /// count once, at the older; an ask with no time counts for nothing.
+    @Test func theOldestAskIsReadOncePerAskerAndItem() {
+        func ask(_ id: String, _ from: String, _ work: String, _ at: String?) -> Need {
+            var card: [String: JSON] = ["id": .string(id), "session_name": .string(from), "work_id": .string(work)]
+            if let at { card["opened_at"] = .string(at) }
+            return Need(kind: .ask(Ask(card: .object(card))))
+        }
+        let needs = [ask("D-1", "Kai", "CER-1", "2026-12-18T10:00:00Z"), ask("D-2", "kai", "CER-2", "2026-12-16T10:00:00Z"),
+                     ask("D-3", "Aki", "CER-1", nil)]
+        #expect(Need.oldest(needs) { $0.from?.lowercased() } == ["kai": Self.date("2026-12-16T10:00:00Z")])
+        #expect(Need.oldest(needs, by: \.work) == ["CER-1": Self.date("2026-12-18T10:00:00Z"), "CER-2": Self.date("2026-12-16T10:00:00Z")])
+    }
+
+    @Test func agentsThatWaitComeFirstLongestWaitingAtTheTop() throws {
+        let asked = ["Moss": Self.date("2026-12-18T10:00:00Z"), "Kai": Self.date("2026-12-16T10:00:00Z")]
+        let sessions = try ["Aki", "Kai", "Kaze", "Moss"].map { try Self.session("working", 2, name: $0) }
+        #expect(AgentBoard.LiveSession.ordered(sessions) { asked[$0] }.map(\.name) == ["Kai", "Moss", "Aki", "Kaze"])
     }
 
     // MARK: Filters

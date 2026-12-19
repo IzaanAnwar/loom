@@ -116,13 +116,15 @@ struct PageBar<Trailing: View>: View {
         HStack(spacing: 6) {
             if lead > 0 { Color.clear.frame(width: lead, height: 1) }
             // New words replace the old ones whole: letters of two titles never blend. A count that changes in the same
-            // words still rolls to its new number.
-            Text(title)
-                .font(TextStyle.barTitle)
-                .foregroundStyle(Ink.label)
-                .lineLimit(1)
-                .contentTransition(.identity)
-                .accessibilityAddTraits(.isHeader)
+            // words still rolls to its new number. A page whose headline names it leaves the bar empty.
+            if !title.isEmpty {
+                Text(title)
+                    .font(TextStyle.barTitle)
+                    .foregroundStyle(Ink.label)
+                    .lineLimit(1)
+                    .contentTransition(.identity)
+                    .accessibilityAddTraits(.isHeader)
+            }
             if let subtitle, !subtitle.isEmpty {
                 // Where the whole line has no room, only its first clause: a count is never cut in half.
                 ViewThatFits(in: .horizontal) {

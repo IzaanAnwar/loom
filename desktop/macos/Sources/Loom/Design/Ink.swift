@@ -39,6 +39,8 @@ nonisolated enum Ink {
     static let secondary = Color(light: 0x5C5C63, dark: 0xADADB5)
     static let tertiary = Color(light: 0x6B6B72, dark: 0x8C8C95)
     static let line = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.085)
+    /// Under a card that floats over the whole window, the sidebar too: it steps the window back so the card leads.
+    static let scrim = Color(light: 0x000000, dark: 0x000000, lightAlpha: 0.12, darkAlpha: 0.22)
     static let strongLine = Color(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.16, darkAlpha: 0.16)
     /// A segmented control's picked thumb.
     static let thumb = Color(light: 0xFFFFFF, dark: 0x3A3A3E)

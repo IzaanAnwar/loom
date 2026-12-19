@@ -7,14 +7,21 @@ enum PressKind {
     case row(selected: Bool)
     /// A card on the board: raised, a soft shadow under the pointer, ringed in the accent while open.
     case card(selected: Bool)
-    /// A text button: quiet fill, or the accent for the one primary action of a view.
-    case push(primary: Bool)
+    /// A text button: the accent for the one primary action of a view, else a quiet fill.
+    case push(Emphasis)
     /// An icon button: grey glyph, darker with a fill under the pointer.
     case icon
     /// A text link: the accent, a little deeper under the pointer.
     case link
     /// Draws nothing of its own and only sinks to `scale`: a round send button, an avatar.
     case plain(scale: CGFloat)
+
+    enum Emphasis {
+        case primary, secondary
+        /// A way round the view's answer, as Reply beside Send Answer: regular weight in secondary ink, so it never
+        /// outranks the answer even while that is off.
+        case aside
+    }
 
     var isSelected: Bool {
         switch self {
@@ -37,8 +44,9 @@ extension ButtonStyle where Self == PressStyle {
     static func row(selected: Bool = false) -> PressStyle { PressStyle(kind: .row(selected: selected)) }
     static func card(selected: Bool = false) -> PressStyle { PressStyle(kind: .card(selected: selected)) }
     /// The one action a view is for, in the accent.
-    static var primary: PressStyle { PressStyle(kind: .push(primary: true)) }
-    static var secondary: PressStyle { PressStyle(kind: .push(primary: false)) }
+    static var primary: PressStyle { PressStyle(kind: .push(.primary)) }
+    static var secondary: PressStyle { PressStyle(kind: .push(.secondary)) }
+    static var aside: PressStyle { PressStyle(kind: .push(.aside)) }
     static var icon: PressStyle { PressStyle(kind: .icon) }
     static var quietLink: PressStyle { PressStyle(kind: .link) }
     static func plain(scale: CGFloat = 0.96) -> PressStyle { PressStyle(kind: .plain(scale: scale)) }
@@ -60,6 +68,15 @@ private struct PressBody<Label: View>: View {
             .animation(isPressed ? Motion.press : release, value: isPressed)
             .animation(isHovered ? Motion.hover : .easeOut(duration: 0.16), value: isHovered)
             .onHover { isHovered = $0 && isEnabled }
+    }
+
+    private func pushInk(_ emphasis: PressKind.Emphasis) -> AnyShapeStyle {
+        switch emphasis {
+        case .primary: AnyShapeStyle(.white)
+        case _ where !isEnabled: AnyShapeStyle(Ink.tertiary)
+        case .secondary: AnyShapeStyle(Ink.label)
+        case .aside: AnyShapeStyle(isHovered ? Ink.label : Ink.secondary)
+        }
     }
 
     /// A row lets go at once, as a source list in Mail and Finder does: its fill is already the pick's.
@@ -95,16 +112,18 @@ private struct PressBody<Label: View>: View {
                     .elevation(isHovered ? .raised : .none))
                 .overlay(shape.strokeBorder(selected ? Ink.accent : Ink.line, lineWidth: selected ? 1.5 : 1))
                 .contentShape(shape)
-        case .push(let primary):
+        case .push(let emphasis):
             let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+            let primary = emphasis == .primary
             label
-                .font(TextStyle.rowTitle)
-                .foregroundStyle(primary ? AnyShapeStyle(.white) : AnyShapeStyle(Ink.label))
+                .font(emphasis == .aside ? TextStyle.body : TextStyle.rowTitle)
+                .foregroundStyle(pushInk(emphasis))
                 .padding(.horizontal, 13)
                 .frame(height: 30)
                 .background(shape.fill(primary ? AnyShapeStyle(Ink.accent) : AnyShapeStyle(isHovered || isPressed ? Ink.selected : Ink.fill)))
                 .overlay { if primary && (isHovered || isPressed) { shape.fill(.white.opacity(isPressed ? 0.12 : 0.07)) } }
-                .opacity(isEnabled ? 1 : 0.4)
+                // A quiet button that is off reads in tertiary ink, still legible; only the accent one fades.
+                .opacity(isEnabled || !primary ? 1 : 0.4)
                 .contentShape(shape)
         case .icon:
             let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)

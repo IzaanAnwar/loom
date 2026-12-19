@@ -290,13 +290,13 @@ struct PageBody<Content: View>: View {
     }
 }
 
-/// "3 minutes ago" from a loom timestamp, or nothing.
+/// "3m" from a loom timestamp, or nothing.
 struct Ago: View {
     let value: JSON
     var body: some View {
         if let date = value.date {
-            Text(date, format: .relative(presentation: .named)).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
-                .help(date.formatted(date: .abbreviated, time: .shortened))
+            Text(age(date)).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(1)
+                .help(Clock.dayAndTime(date))
         }
     }
 }
@@ -341,17 +341,10 @@ extension TodayModel {
     func named(_ id: String) -> String { agents.first { $0.id == id }.map { "\($0.title) · \(id)" } ?? id }
 }
 
-/// How long ago in minutes, as "38 min", "5 h" or "3 days".
-nonisolated func span(minutes: Int) -> String {
-    if minutes < 60 { return "\(minutes) min" }
-    if minutes < 48 * 60 { return "\(minutes / 60) h" }
-    return plural(minutes / (24 * 60), "day")
-}
-
-/// Hours as "45 min", "3.5 h" or "2.1 d".
+/// Hours as a measure, in the units ages use: "45m", "3.5h", "2.1d".
 nonisolated func hours(_ value: Double?) -> String {
     guard let value else { return "—" }
-    if value < 1 { return "\(Int((value * 60).rounded())) min" }
-    if value < 48 { return String(format: "%.1f h", value) }
-    return String(format: "%.1f d", value / 24)
+    if value < 1 { return "\(Int((value * 60).rounded()))m" }
+    if value < 48 { return String(format: "%.1fh", value) }
+    return String(format: "%.1fd", value / 24)
 }

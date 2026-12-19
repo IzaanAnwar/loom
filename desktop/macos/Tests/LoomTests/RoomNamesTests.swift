@@ -21,4 +21,17 @@ import Testing
         let other = RoomMember(["handle": "01a22e84", "session_id": "s4"])
         #expect(unnamed.markName == other.markName)
     }
+
+    /// Room files each session where the sidebar does: loom's state when the sidebar lists it, else the room's word, where
+    /// between turns is still working.
+    @Test(arguments: [
+        ("busy", nil, "Working"), ("idle", nil, "Working"), ("live", nil, "Working"), ("waits", nil, "Working"),
+        ("quiet", nil, "Quiet"), ("idle", SessionState.quiet, "Quiet"), ("quiet", SessionState.waits, "Working"),
+        ("busy", SessionState.gone, "Quiet"),
+    ] as [(String, SessionState?, String)])
+    func aSessionSitsUnderTheSidebarsState(_ status: String, _ live: SessionState?, _ group: String) {
+        let member = RoomMember(["handle": "Kaze", "session_id": "s1", "status": .string(status)])
+        let state = RoomSessions.state(of: member, live: live.map { ["s1": $0] } ?? [:])
+        #expect(RoomSessions.group(of: state) == group)
+    }
 }

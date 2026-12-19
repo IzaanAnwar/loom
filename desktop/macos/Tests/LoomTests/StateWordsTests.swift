@@ -12,7 +12,7 @@ import Testing
         #expect(try decode([SessionState].self, #"["working", "busy", "waits", "idle", "quiet", "ended", null]"#)
             == [.working, .working, .waits, .quiet, .quiet, .gone, .gone])
         #expect(SessionState.waits.words("Aki", minutes: 3) == "Aki waits on you")
-        #expect(SessionState.quiet.words("Moss", minutes: 38) == "Moss is quiet for 38 min")
+        #expect(SessionState.quiet.words("Moss", minutes: 38) == "Moss is quiet for 38m")
         #expect(SessionState.working.phrase(minutes: 0) == "working")
     }
 

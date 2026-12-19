@@ -125,7 +125,7 @@ private struct RuleRow: View {
     private var meta: String {
         let scope = rule["scope"].string.flatMap { $0 == "all" ? nil : $0.replacingOccurrences(of: "repo:", with: "") }
         let by = rule["added_by"].string.map { "added by \(PlainWords.actor($0))" }
-        let when = rule["added_at"].date.map { $0.formatted(.relative(presentation: .named)) }
+        let when = rule["added_at"].date.map { ago($0) }
         return [scope, by, when].compactMap { $0 }.joined(separator: " · ")
     }
 

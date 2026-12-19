@@ -16,10 +16,11 @@ struct AskOptions: View {
     }
 
     var body: some View {
+        let recommended = Self.recommended(options)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                 let isOn = picked == index
-                let isRecommended = index == Self.recommended(options)
+                let isRecommended = index == recommended
                 // A pick lands in the click's own frame, as a Mac radio does, and Send turns on with it.
                 Button {
                     picked = index

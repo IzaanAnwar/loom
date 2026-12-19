@@ -28,10 +28,27 @@ struct WorkView: View {
             if groups.allSatisfy(\.items.isEmpty) {
                 WorkEmpty(model: model)
             } else if shell.layout == .board && shell.grouping != .changes {
-                WorkBoard(model: model, groups: groups.filter { ![Place.notMoving.rawValue, WorkGroup.notStarted].contains($0.id) })
+                WorkBoard(model: model, groups: groups.filter { !$0.isFinished || shell.grouping == .finished }
+                    .filter { ![Place.notMoving.rawValue, WorkGroup.notStarted].contains($0.id) })
                     .transition(.pageEnter)
             } else {
-                WorkList(model: model, groups: groups).transition(.pageEnter)
+                VStack(spacing: 0) {
+                    // Never a zero that means "unknown": the page says the read failed and offers it again.
+                    if shell.grouping == .changes, let why = model.workSinceFailure {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Ink.bad)
+                            Text("Couldn’t read what moved since you looked").foregroundStyle(Ink.label)
+                            Spacer(minLength: 8)
+                            Button("Try Again") { model.readAgain() }.buttonStyle(.secondary)
+                        }
+                        .font(TextStyle.callout)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 8)
+                        .help(why)
+                    }
+                    WorkList(model: model, groups: groups)
+                }
+                .transition(.pageEnter)
             }
         }
         .motion(Motion.page, value: "\(shell.layout)|\(shell.grouping)|\(shell.spaceKey ?? "")")
@@ -49,6 +66,7 @@ struct WorkView: View {
             let planned = groups.first { $0.id == WorkGroup.notStarted }?.items.count ?? 0
             return "\(count - planned) in flight · \(planned) planned"
         case .changes:
+            if model.workSinceFailure != nil { return "Can’t read what moved" }
             let moved = groups.first { $0.id == WorkGroup.moved }?.items.count ?? 0
             return "\(moved) moved since you looked"
         case .plan: return "\(count) open"
@@ -68,6 +86,7 @@ private struct WorkTools: View {
                 Button("Mark All Seen") { model.markWorkSeen() }
                     .buttonStyle(.secondary)
                     .help("Everything moved so far counts as seen")
+                    .off(model.workSinceFailure.map { _ in "loom couldn’t say what moved" })
             } else {
                 Segments(selection: $shell.layout, options: WorkLayout.allCases.map { ($0, $0.title) })
                     .help("List or board (⇧⌘L)")
@@ -96,6 +115,8 @@ struct WorkGroup: Identifiable {
     var folds = false
     /// What loom says moved on each item, or why it is stuck, by item.
     var notes: [String: WorkSince.Note] = [:]
+    /// Its items are finished: each line says when it finished, and the board leaves the group to the list.
+    var isFinished = false
 
     /// The open items no one has started: on the Status grouping they close the list, so it counts what Plan counts.
     static let notStarted = "not_started"
@@ -143,25 +164,28 @@ extension TodayModel {
     /// Work's groups for its grouping, in the repo and filters picked.
     var workGroups: [WorkGroup] {
         let items = boardItems.filter(shell.matches)
+        // What waits on you says how long its oldest ask has waited, as Today and the sidebar do, not how long the
+        // item has sat in its step.
+        let asks = oldestAskByItem.mapValues { WorkSince.Note(line: "Asks you · \(age($0))", isBad: false) }
         switch shell.grouping {
         case .status:
             let started = Place.allCases.map { place in
                 WorkGroup(id: place.rawValue, title: place.title,
                           items: items.filter { $0.place == place }.sorted { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) },
-                          place: place, folds: true)
+                          place: place, folds: true, notes: place == .needsYou ? asks : [:])
             }
             let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
         case .changes:
             let split = SinceYouLooked(items, report: workSince)
-            let notes = workSince?.notes(now: .now) ?? [:]
+            let notes = workSince?.notes ?? [:]
             let stuck = WorkSince.Reason.allCases.compactMap { reason in
                 split.stuck[reason].map {
                     WorkGroup(id: WorkGroup.stuck(reason), title: reason.title, items: $0, place: .notMoving, folds: true, notes: notes)
                 }
             }
             return [
-                WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: split.needs, place: .needsYou, folds: true),
+                WorkGroup(id: Place.needsYou.rawValue, title: Place.needsYou.title, items: split.needs, place: .needsYou, folds: true, notes: asks),
                 WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true, notes: notes),
             ] + stuck + [WorkGroup(id: WorkGroup.unchanged, title: "No change", items: split.rest, folds: true)]
         case .plan, .shared:
@@ -171,7 +195,7 @@ extension TodayModel {
             }
             guard shell.grouping == .shared else { return lanes }
             let done = items.filter(\.isDone).sorted { ($0.finishedAt ?? .distantPast) > ($1.finishedAt ?? .distantPast) }
-            return lanes + [WorkGroup(id: WorkGroup.sharedDone, title: "Finished", items: done, folds: true)]
+            return lanes + [WorkGroup(id: WorkGroup.sharedDone, title: "Finished", items: done, folds: true, isFinished: true)]
         case .finished:
             // Only what finished, each once, newest first, under the day it finished: while the finished list loads,
             // the open one never shows here.
@@ -183,7 +207,7 @@ extension TodayModel {
                 let day = FinishedDay.name(item.finishedAt ?? item.since, now: .now, calendar: .current)
                 if days.last?.name == day { days[days.count - 1].items.append(item) } else { days.append((day, [item])) }
             }
-            return days.map { WorkGroup(id: $0.name, title: $0.name, items: $0.items, folds: true) }
+            return days.map { WorkGroup(id: $0.name, title: $0.name, items: $0.items, folds: true, isFinished: true) }
         }
     }
 }

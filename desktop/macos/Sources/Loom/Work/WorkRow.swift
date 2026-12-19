@@ -117,9 +117,9 @@ extension BoardItem {
         if let health { lines.append(health.words) }
         if let repo { lines.append("Repo: \(repo)") }
         if let finishedAt {
-            lines.append("Finished \(finishedAt.formatted(date: .abbreviated, time: .shortened))")
+            lines.append("Finished \(Clock.dayAndTime(finishedAt))")
         } else if let since {
-            lines.append("In this step since \(since.formatted(date: .abbreviated, time: .shortened))")
+            lines.append("In this step since \(Clock.dayAndTime(since))")
         }
         return lines.joined(separator: "\n")
     }
@@ -134,7 +134,7 @@ extension BoardItem {
         if let repo { parts.append(repo) }
         if showsAgent, let health { parts.append(health.words) }
         if finished, let finishedAt {
-            parts.append("finished \(finishedAt.formatted(date: .abbreviated, time: .shortened))")
+            parts.append("finished \(Clock.dayAndTime(finishedAt))")
         } else if !finished, let since {
             let span = Duration.seconds(max(0, now.timeIntervalSince(since)))
             parts.append("in this step for " + span.formatted(.units(allowed: [.days, .hours, .minutes], width: .wide, maximumUnitCount: 1)))
@@ -165,8 +165,7 @@ nonisolated enum FinishedDay {
     }
 
     static func when(_ date: Date, now: Date, calendar: Calendar) -> String {
-        let older = daysAgo(date, now: now, calendar: calendar) >= 7
-        return date.formatted(style(older ? .dateTime.day().month(.abbreviated) : .dateTime.hour().minute(), calendar))
+        daysAgo(date, now: now, calendar: calendar) >= 7 ? Clock.day(date, calendar: calendar) : Clock.time(date, calendar: calendar)
     }
 
     private static func daysAgo(_ date: Date, now: Date, calendar: Calendar) -> Int {
@@ -182,18 +181,40 @@ nonisolated enum FinishedDay {
     }
 }
 
-/// How long ago, in one short word: "7h", "1d", "37d". Every age the app shows is written this way.
+/// Times as the owner reads them, day first and on a 24-hour clock whatever the region's default: "14:32", "17 Dec",
+/// "17 Dec, 14:32". Every time of day the app shows is written this way.
+nonisolated enum Clock {
+    static func time(_ date: Date, calendar: Calendar = .current) -> String {
+        date.formatted(Date.VerbatimFormatStyle(format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+                                                timeZone: calendar.timeZone, calendar: calendar))
+    }
+
+    static func day(_ date: Date, calendar: Calendar = .current) -> String {
+        date.formatted(Date.VerbatimFormatStyle(format: "\(day: .defaultDigits) \(month: .abbreviated)", locale: calendar.locale ?? .current,
+                                                timeZone: calendar.timeZone, calendar: calendar))
+    }
+
+    static func dayAndTime(_ date: Date, calendar: Calendar = .current) -> String {
+        "\(day(date, calendar: calendar)), \(time(date, calendar: calendar))"
+    }
+}
+
+/// How long ago, in one short word: "7h", "30h", "37d". Every age the app shows is written this way, by loom's rule
+/// (`clock::span`): at least a minute, and hours up to two days, so the app's ages and loom's lines agree.
 nonisolated func age(_ date: Date, now: Date = Date()) -> String {
-    age(minutes: max(0, Int(now.timeIntervalSince(date) / 60)))
+    age(minutes: Int(now.timeIntervalSince(date) / 60))
 }
 
 nonisolated func age(minutes: Int) -> String {
-    switch minutes {
-    case ..<60: "\(minutes)m"
-    case ..<1440: "\(minutes / 60)h"
-    default: "\(minutes / 1440)d"
+    switch max(1, minutes) {
+    case let minutes where minutes < 60: "\(minutes)m"
+    case let minutes where minutes < 2880: "\(minutes / 60)h"
+    case let minutes: "\(minutes / 1440)d"
     }
 }
+
+/// "3h ago", for a sentence.
+nonisolated func ago(_ date: Date, now: Date = Date()) -> String { "\(age(date, now: now)) ago" }
 
 /// Where an item sits, as a small ring: needs you, a quarter full while it is worked on, half in review, a check
 /// once ready to ship, paused while nothing moves. Drawn in one pass, so a long list pays for it once a line.

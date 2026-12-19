@@ -105,13 +105,13 @@ struct RoomCatchUp: View {
     /// Where the window starts, as a person says it: "09:30", "yesterday at 09:30", "Monday at 09:30", "12 Dec".
     private static func start(_ date: Date) -> String {
         let calendar = Calendar.current
-        let time = date.formatted(date: .omitted, time: .shortened)
+        let time = Clock.time(date)
         if calendar.isDateInToday(date) { return time }
         if calendar.isDateInYesterday(date) { return "yesterday at \(time)" }
         if let days = calendar.dateComponents([.day], from: date, to: .now).day, days < 7 {
             return "\(date.formatted(.dateTime.weekday(.wide))) at \(time)"
         }
-        return date.formatted(.dateTime.day().month(.abbreviated))
+        return Clock.day(date)
     }
 
     private func lead(_ digest: JSON) -> String {
@@ -201,7 +201,7 @@ struct RoomQuestion: View {
                 VStack(alignment: .leading, spacing: 0) {
                     PageHeadline(title: question.short ?? question.text.plainLine,
                                  lead: [question.fromName.map { "\($0) asked" } ?? "A session asked",
-                                        question.at.loomDate.map { $0.formatted(.relative(presentation: .named)) }].compactMap { $0 }.joined(separator: " "))
+                                        question.at.loomDate.map { ago($0) }].compactMap { $0 }.joined(separator: " "))
                     QuestionCard(message: question, model: model)
                         .surface(Radius.group)
                     if let work = question.work {
@@ -278,14 +278,23 @@ struct RoomSessions: View {
     let work: (RoomMember) -> String?
     let open: (String) -> Void
 
-    private static let groups = ["Working", "Idle", "Quiet"]
+    private static let groups = ["Working", "Quiet"]
 
-    private func group(of member: RoomMember) -> String {
-        switch live.first(where: { $0.id == member.sessionId })?.state {
+    /// Its state as the sidebar shows it: loom's, for a session the sidebar lists; else the room's word for it. Between
+    /// turns ("idle") is working until loom calls it quiet, past the same `runs.lost_after` the sidebar's state uses.
+    static func state(of member: RoomMember, live: [String: SessionState]) -> SessionState {
+        if let state = live[member.sessionId] { return state }
+        switch member.status {
+        case "waits": return .waits
+        case "quiet": return .quiet
+        default: return .working
+        }
+    }
+
+    nonisolated static func group(of state: SessionState) -> String {
+        switch state {
         case .working, .waits: "Working"
-        case .quiet: "Idle"
-        case .gone: "Quiet"
-        case nil: member.isWorking || member.status == "waits" ? "Working" : member.status == "idle" ? "Idle" : "Quiet"
+        case .quiet, .gone: "Quiet"
         }
     }
 
@@ -294,8 +303,10 @@ struct RoomSessions: View {
             VStack(alignment: .leading, spacing: 0) {
                 PageHeadline(title: "\(plural(sessions.count, "session")) on this Mac",
                              lead: "Open one to read what it said and to message it.")
+                let loomStates = Dictionary(live.map { ($0.id, $0.state) }) { first, _ in first }
+                let states = Dictionary(sessions.map { ($0.sessionId, Self.state(of: $0, live: loomStates)) }) { first, _ in first }
                 ForEach(Self.groups, id: \.self) { group in
-                    let members = sessions.filter { self.group(of: $0) == group }
+                    let members = sessions.filter { states[$0.sessionId].map(Self.group) == group }
                     if !members.isEmpty {
                         SectionLabel(group, top: group == Self.groups[0] ? 0 : 24)
                         ForEach(members, id: \.sessionId) { member in
@@ -303,7 +314,7 @@ struct RoomSessions: View {
                                 HStack(spacing: 12) {
                                     // A session never named has no colour of its own: a terminal, not two grey letters.
                                     if member.name == member.handle {
-                                        AgentMark(name: member.markName, state: live.first { $0.id == member.sessionId }?.state ?? SessionState(member.status),
+                                        AgentMark(name: member.markName, state: states[member.sessionId] ?? .gone,
                                                   minutes: 0, size: 28)
                                     } else {
                                         Image(systemName: "apple.terminal").font(Glyph.session).foregroundStyle(Ink.tertiary)

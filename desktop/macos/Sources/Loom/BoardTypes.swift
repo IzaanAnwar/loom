@@ -164,6 +164,8 @@ nonisolated struct WorkSince: Decodable, Equatable, Sendable {
         let on: String?
         /// When the reason began to hold.
         let since: String
+        /// Bad once the reason has held past loom's limit: loom decides, the app colours by it.
+        let tone: Tone
         /// "CI red on #728 for 3h".
         let line: String
     }
@@ -188,7 +190,7 @@ nonisolated struct WorkSince: Decodable, Equatable, Sendable {
         var title: String {
             switch self {
             case .checksFailing: "CI red"
-            case .silent: "No commit or message for a day"
+            case .silent: "No commit or message"
             case .waitingOn: "Waiting on stuck work"
             case .other: "Stuck"
             }
@@ -201,12 +203,9 @@ nonisolated struct WorkSince: Decodable, Equatable, Sendable {
         let isBad: Bool
     }
 
-    /// A stuck line turns red once its reason has held this long.
-    static let longStuck: TimeInterval = 3 * 86_400
-
     /// Each item's one line: its newest move, else why it is stuck.
-    func notes(now: Date) -> [String: Note] {
-        let stuck = stuck.map { ($0.id, Note(line: $0.line, isBad: $0.since.loomDate.map { now.timeIntervalSince($0) > Self.longStuck } ?? false)) }
+    var notes: [String: Note] {
+        let stuck = stuck.map { ($0.id, Note(line: $0.line, isBad: $0.tone == .bad)) }
         let moved = Dictionary(moved.map { ($0.id, Note(line: $0.line, isBad: $0.tone == .bad)) }, uniquingKeysWith: { newest, _ in newest })
         return Dictionary(stuck, uniquingKeysWith: { first, _ in first }).merging(moved) { _, move in move }
     }

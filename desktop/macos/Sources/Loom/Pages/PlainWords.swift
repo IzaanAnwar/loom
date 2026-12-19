@@ -270,7 +270,7 @@ extension PlainWords {
             let who = head.1 == "owner" ? "You" : String(head.1).capitalized
             let days = head.2.split(separator: ";").compactMap { try? Date(String($0).trimmingCharacters(in: .whitespaces), strategy: .iso8601.year().month().day()) }
             let times = days.count == 1 ? "once" : "\(days.count) times"
-            let last = days.max().map { ", last on \($0.formatted(.dateTime.day().month(.abbreviated)))" } ?? ""
+            let last = days.max().map { ", last on \(Clock.day($0))" } ?? ""
             summary = "\(who) asked for this \(times)\(last)"
             quotes = String(head.3).matches(of: #/"([^"]+)"(?:\s*\(([\d-]+)\))?/#).map { match in
                 "“\(match.1)”" + (match.2.map { " (\($0))" } ?? "")

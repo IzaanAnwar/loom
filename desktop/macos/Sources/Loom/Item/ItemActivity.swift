@@ -48,7 +48,7 @@ struct ItemActivity: View {
 
     private func line(_ entry: TimelineEntry) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Text(entry.at.loomDate?.formatted(date: .omitted, time: .shortened) ?? "")
+            Text(entry.at.loomDate.map { Clock.time($0) } ?? "")
                 .font(TextStyle.caption).monospacedDigit().foregroundStyle(Ink.tertiary)
                 .frame(width: 44, alignment: .trailing)
                 .padding(.top, 2)

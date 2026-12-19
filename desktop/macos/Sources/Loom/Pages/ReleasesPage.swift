@@ -27,7 +27,7 @@ struct ReleasesStatus: View {
             InsightsColumn {
                 PageHeadline(title: waiting.isEmpty ? "Prod has everything that merged"
                                  : "\(plural(waiting.count, "service")) \(waiting.count == 1 ? "has" : "have") changes waiting for prod",
-                             lead: view["synced_at"].date.map { "From GitHub, synced \($0.formatted(.relative(presentation: .named)))." }
+                             lead: view["synced_at"].date.map { "From GitHub, synced \(ago($0))." }
                                  ?? "GitHub has never been synced, so this may miss changes.")
                 if !leases.isEmpty {
                     SectionLabel("Releasing now", top: 0)

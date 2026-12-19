@@ -38,6 +38,8 @@ struct AskCard: View {
             } else {
                 let isCommand = ask.card["kind"].string == "command"
                 if let body = body(isCommand: isCommand) { ClampedText(body).foregroundStyle(Ink.secondary) }
+                // Context, not more instruction: lighter than the body, and never folded away.
+                if let why = ask.why { Text("Why now: \(why)").foregroundStyle(Ink.tertiary).fixedSize(horizontal: false, vertical: true) }
                 if isCommand { CommandBlock(command: ask.ask.hasPrefix("! ") ? String(ask.ask.dropFirst(2)) : ask.ask) }
             }
             AskFacts(card: ask.card)
@@ -63,12 +65,11 @@ struct AskCard: View {
         .accessibilityLabel("\(ask.kind): \(ask.headline)")
     }
 
-    /// What the ask says under its title, with why it matters now as its last paragraph, so the fold measures all of it;
-    /// a first line that only repeats the title is left out. A command's own line is shown apart, in its block.
+    /// What the ask says under its title; a first line that only repeats the title is left out. A command's own line is
+    /// shown apart, in its block, and why it matters now under it.
     private func body(isCommand: Bool) -> String? {
         let said = isCommand || ask.ask == ask.headline ? nil : ask.ask
-        return [ask.situation, said, ask.why.map { "Why now: \($0)" }].compactMap { $0 }.joined(separator: "\n\n")
-            .withoutLeading(ask.headline, ask.short)
+        return [ask.situation, said].compactMap { $0 }.joined(separator: "\n\n").withoutLeading(ask.headline, ask.short)
     }
 
     private var header: some View {
@@ -83,7 +84,7 @@ struct AskCard: View {
             Spacer(minLength: 8)
             Group {
                 if let at = ask.openedAt {
-                    Text("\(ask.asker.map { "\($0) asked" } ?? "Asked") \(at, format: .relative(presentation: .named))")
+                    Text("\(ask.asker.map { "\($0) asked" } ?? "Asked") \(ago(at))")
                 } else if let asker = ask.asker {
                     Text("\(asker) asked")
                 }
@@ -114,12 +115,14 @@ struct AskCard: View {
                 // Until an option is picked it is a plain button: a primary one that does nothing reads as broken.
                 primary("Send Answer", symbol: nil, isPlain: picked == nil) { if let picked { await answer(ask.options[picked]) } }
                     .off(picked == nil ? "Pick an answer first" : nil)
-                    .help(picked == nil ? "Pick an answer first" : "Sends the picked option to the session")
+                    .help(picked == nil ? "Pick an answer first"
+                          : askerStopped ? "\(ask.asker ?? "Its session") has stopped: it reads this answer when it starts again"
+                          : "Sends the picked option to the session")
             }
             Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
                 withMotion(replying ? Motion.shut : Motion.fold) { replying.toggle() }
             }
-            .buttonStyle(.secondary)
+            .buttonStyle(.aside)
             .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")
             Spacer(minLength: 8)
             Menu {
@@ -168,6 +171,10 @@ struct AskCard: View {
         }
         .buttonStyle(isPlain ? .secondary : .primary)
         if isFirst { button.keyboardShortcut(.return, modifiers: .command) } else { button }
+    }
+
+    private var askerStopped: Bool {
+        ask.asker.map { asker in model.liveSessions.contains { $0.name == asker && $0.endedAt != nil } } ?? false
     }
 
     private func finish() async {

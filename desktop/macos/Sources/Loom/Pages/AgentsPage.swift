@@ -19,7 +19,7 @@ struct AgentTree: View {
     var body: some View {
         PageBody(data: data, title: "Agents") { rows in
             let runs = rows.array
-            let working = runs.filter { ["running", "validating"].contains($0["exec_state"].string ?? "") }
+            let working = runs.filter { ["running", "validating"].contains($0["exec_state"].string ?? "") && !$0["quiet"].bool }
             let sessions = Dictionary(grouping: runs) { $0["session_id"].string ?? "" }
             let order = sessions.keys.sorted { name(sessions[$0] ?? []) < name(sessions[$1] ?? []) }
             InsightsColumn {
@@ -80,7 +80,12 @@ private struct RunRow: View {
                         Text(detail(work)).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    if let state = StateWord(state: run["exec_state"].string) { state }
+                    // loom says when a live run has gone quiet; it is then not "Running", however its state reads.
+                    if run["quiet"].bool, let heard = run["last_seen_at"].date {
+                        Text("Quiet \(age(heard))").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                    } else if let state = StateWord(state: run["exec_state"].string) {
+                        state
+                    }
                 }
                 .padding(.leading, 10 + CGFloat(depth) * 18)
                 .padding(.trailing, 10)
@@ -96,12 +101,10 @@ private struct RunRow: View {
 }
 
 extension RunRow {
-    /// What tells one helper from another on the same item: its kind, branch, the minute it started and how long it
-    /// has been quiet.
+    /// What tells one helper from another on the same item: its kind, branch and the minute it started.
     fileprivate func detail(_ work: String?) -> String {
-        let quiet = run["last_seen_at"].date.map { Date().timeIntervalSince($0) }.flatMap { $0 > 120 ? "quiet \(span(minutes: Int($0 / 60)))" : nil }
-        return [run["kind"].string?.sentence, run["branch"].string, run["started_at"].date.map { "started \(Calendar.current.isDateInToday($0) ? $0.formatted(date: .omitted, time: .shortened) : $0.formatted(.dateTime.day().month(.abbreviated).hour().minute()))" },
-                quiet, work].compactMap { $0 }.joined(separator: " · ")
+        [run["kind"].string?.sentence, run["branch"].string, run["started_at"].date.map { "started \(Calendar.current.isDateInToday($0) ? Clock.time($0) : Clock.dayAndTime($0))" },
+         work].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -115,7 +118,7 @@ private struct Heartbeat: View {
             if age < 120 { Spinner(size: 11, color: Ink.secondary) } else { HealthDot(.gone) }
         }
         .frame(width: 12)
-        .help(at.date.map { "Last heard \($0.formatted(.relative(presentation: .named)))" } ?? "Never heard")
+        .help(at.date.map { "Last heard \(ago($0))" } ?? "Never heard")
     }
 }
 
@@ -293,7 +296,7 @@ struct AgentsCapacity: View {
                                 if let resets = account["resets_at"].date, resets > Date() {
                                     Text("starts again \(resets.formatted(.relative(presentation: .named)))").foregroundStyle(Ink.tertiary)
                                 } else if let read = account["at"].date, !account["fresh"].bool {
-                                    Text("last read \(read.formatted(.relative(presentation: .named)))").foregroundStyle(Ink.tertiary)
+                                    Text("last read \(ago(read))").foregroundStyle(Ink.tertiary)
                                 }
                             }
                             Meter(load: account["pct"].double ?? 0, limit: 100)
@@ -307,7 +310,7 @@ struct AgentsCapacity: View {
                 SectionLabel("Locks")
                 ForEach(capacity["domains"].array, id: \.["name"]) { domain in
                     ReportRow(title: PlainWords.lock(domain["name"].text),
-                              detail: domain["lock"].isNull ? "Free" : "Held since \(domain["lock"]["acquired_at"].date?.formatted(.relative(presentation: .named)) ?? "a moment ago")") {
+                              detail: domain["lock"].isNull ? "Free" : "Held for \(domain["lock"]["acquired_at"].date.map { age($0) } ?? "a moment")") {
                         Text(PlainWords.lockMode(domain["mode"].string))
                         if domain["conflict"].bool { StateWord("Conflict", isBad: true) }
                     }
