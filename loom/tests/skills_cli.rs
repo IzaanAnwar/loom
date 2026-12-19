@@ -1,4 +1,4 @@
-//! CER-851 proofs through the real binary: `loom skills audit` changes nothing on disk beside the database it reads,
+//! LOOM-851 proofs through the real binary: `loom skills audit` changes nothing on disk beside the database it reads,
 //! closed or live, reads only the accounts the owner chose, and `archive`, `restore` and `record` move skills without
 //! deleting any and record each change for the next audit.
 

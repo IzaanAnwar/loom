@@ -1,4 +1,4 @@
-//! CER-851 proofs: `loom skills audit` over a made-up machine (`common::skill_world`) and a scratch store gives the
+//! LOOM-851 proofs: `loom skills audit` over a made-up machine (`common::skill_world`) and a scratch store gives the
 //! answers worked out by hand: a skill asked for and not used, one with more mistakes recorded than the sessions
 //! that could have loaded it and did not, one never used, two that overlap, one worth shipping, and recorded changes
 //! compared before and after.

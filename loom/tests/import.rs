@@ -378,8 +378,8 @@ fn gh_issues_assignees_resolve_through_the_people_config() {
     assert!(configured.contains(r#"aliases = ["OwnerAlias"]"#), "the owner's first alias is OwnerAlias");
 
     std::fs::write(&config, configured.replace(r#"aliases = ["OwnerAlias"]"#, "aliases = []")).unwrap();
-    assert_eq!(import(&[issue(20, "OwnerAlias")]).created, ["CER-1"]);
-    assert_eq!(accountable("CER-1"), "owneralias", "before the alias is configured it is a stranger's login");
+    assert_eq!(import(&[issue(20, "OwnerAlias")]).created, ["ITEM-1"]);
+    assert_eq!(accountable("ITEM-1"), "owneralias", "before the alias is configured it is a stranger's login");
 
     let cy = r#"{ id = "cy", name = "Cy", gh_login = "cy-gh" }"#;
     assert!(configured.contains(cy));
@@ -388,20 +388,20 @@ fn gh_issues_assignees_resolve_through_the_people_config() {
     std::fs::write(&config, &with_aliases).unwrap();
     let mut issues = vec![issue(20, "OwnerAlias"), issue(21, "OwnerAlias"), issue(22, "CyOtherLogin")];
     let later = import(&issues);
-    assert_eq!(later.created, ["CER-2", "CER-3"]);
-    assert_eq!(accountable("CER-2"), "owner", "the owner's alias is the owner, whatever actor the login had before");
-    assert_eq!(accountable("CER-3"), "cy", "a teammate's alias is the teammate");
+    assert_eq!(later.created, ["ITEM-2", "ITEM-3"]);
+    assert_eq!(accountable("ITEM-2"), "owner", "the owner's alias is the owner, whatever actor the login had before");
+    assert_eq!(accountable("ITEM-3"), "cy", "a teammate's alias is the teammate");
 
     issues.push(issue(23, "owner-login"));
-    assert_eq!(import(&issues).created, ["CER-4"]);
-    assert_eq!(accountable("CER-4"), "owner");
+    assert_eq!(import(&issues).created, ["ITEM-4"]);
+    assert_eq!(accountable("ITEM-4"), "owner");
     let primary = r#"gh_login = "owner-login""#;
     assert_eq!(with_aliases.matches(primary).count(), 1, "the owner's primary login");
     std::fs::write(&config, with_aliases.replace(primary, r#"gh_login = "owner-new""#)).unwrap();
     issues.push(issue(24, "owner-new"));
-    assert_eq!(import(&issues).created, ["CER-5"]);
-    assert_eq!(accountable("CER-5"), "owner", "the owner's new primary login is the owner");
+    assert_eq!(import(&issues).created, ["ITEM-5"]);
+    assert_eq!(accountable("ITEM-5"), "owner", "the owner's new primary login is the owner");
     issues.push(issue(25, "owner-login"));
-    assert_eq!(import(&issues).created, ["CER-6"]);
-    assert_eq!(accountable("CER-6"), "owner-login", "a primary login the owner gave up is no longer the owner");
+    assert_eq!(import(&issues).created, ["ITEM-6"]);
+    assert_eq!(accountable("ITEM-6"), "owner-login", "a primary login the owner gave up is no longer the owner");
 }
