@@ -515,6 +515,8 @@ export interface Coord {
   queue: Waiting[];
   builders: number;
   builders_limit: number;
+  /** The pool takes no more: a new builder waits in the queue. */
+  builders_full: boolean;
   typical_builder_secs: number | null;
   /** CER-232: who holds the shared QA slot, and for which PR when it is lent. */
   qa: QaSlot | null;

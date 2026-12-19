@@ -327,8 +327,8 @@ pub(super) fn orchestrator_or_latest(r: &dyn Reader) -> Result<Option<String>> {
     Ok(live.iter().find(|s| s.is_orchestrator).or(live.first()).map(|s| s.id.clone()))
 }
 
-/// Silent past `runs.lost_after`: a session or run that is quiet, not at work. The room, the lanes, the session list
-/// and the agent rows all ask this one rule, and the apps show its answer rather than keeping a threshold of their own.
+/// Silent past `runs.lost_after`: a session or run that is quiet, not at work. The room, the lanes, the session list,
+/// the agent rows and the inbox (whose mail a quiet session's peers adopt) all ask this one rule, and the apps show its answer rather than keeping a threshold of their own.
 #[derive(Clone, Copy)]
 pub struct Quiet {
     after_ms: i64,
