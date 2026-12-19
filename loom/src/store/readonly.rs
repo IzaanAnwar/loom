@@ -458,6 +458,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let odd = dir.join(if cfg!(windows) { "a #b%c \u{e9}" } else { "a ?b#c%d \u{e9}" });
         std::fs::create_dir_all(&odd).unwrap();
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))] // only Linux adds a name that is not UTF-8
         let mut names = vec![odd.join("loom.db")];
         #[cfg(target_os = "linux")]
         names.push(odd.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"lo\xffom.db")));
