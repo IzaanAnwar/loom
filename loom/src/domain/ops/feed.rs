@@ -85,6 +85,9 @@ pub struct FeedLine {
     pub upd_seq: i64,
     pub kind: String,
     pub verb: String,
+    /// For a stage line, the stage the item came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// The line in plain words.
     pub text: String,
     pub outcome: Option<String>,
@@ -441,6 +444,7 @@ impl Names<'_, '_> {
             upd_seq: row.upd_seq,
             kind: row.kind.clone(),
             verb: row.verb.clone(),
+            from: s(d, "from").filter(|_| row.kind == "stage").map(str::to_owned),
             text,
             outcome: row.outcome.clone(),
             repo,

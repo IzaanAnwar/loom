@@ -204,12 +204,10 @@ fn by(actor: &str, me: &str) -> String {
     }
 }
 
-/// A stage line with the fact that moved it. The line's first change says where the item came from; its last
-/// change, where it went and why.
+/// A stage line with the fact that moved it: where the item came from and went, and why, from the line's last change.
 fn stage_entry(r: &dyn Reader, line: &FeedLine, events: &[Event]) -> Result<Entry> {
-    let first = event_at(r, events, line.seq)?.filter(|e| e.kind == ty::WORK_STAGE_CHANGED);
     let last = event_at(r, events, line.upd_seq)?.filter(|e| e.kind == ty::WORK_STAGE_CHANGED);
-    let from = first.as_ref().and_then(|e| e.data.get("from")).and_then(Value::as_str).map(stage_name);
+    let from = line.from.as_deref().map(stage_name);
     let to = stage_name(&line.verb);
     let title = match from {
         Some(from) => format!("Stage: {from} → {to}"),
@@ -231,7 +229,7 @@ fn event_at<'e>(r: &dyn Reader, events: &'e [Event], seq: i64) -> Result<Option<
     if let Ok(at) = events.binary_search_by_key(&seq, |event| event.seq) {
         return Ok(Some(Cow::Borrowed(&events[at])));
     }
-    Ok(r.event(seq)?.filter(|event| event.seq == seq).map(Cow::Owned))
+    Ok(r.event(seq)?.map(Cow::Owned))
 }
 
 fn fact_tone(line: &FeedLine) -> Tone {

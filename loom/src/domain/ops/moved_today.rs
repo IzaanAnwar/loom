@@ -128,6 +128,7 @@ mod tests {
             upd_seq: 1,
             kind: kind.into(),
             verb: verb.into(),
+            from: None,
             text: String::new(),
             outcome: None,
             repo: None,

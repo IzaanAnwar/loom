@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use loom::domain::event::{NewEvent, ty};
 use loom::domain::model::*;
+use loom::domain::ops::feed::{self, FeedFilter};
 use loom::domain::ops::timeline::{self, Entry, Kind};
 use loom::store::{EventQuery, Store};
 use serde_json::json;
@@ -75,4 +76,9 @@ fn a_stage_line_says_where_it_came_from_where_it_went_and_why() {
     assert_eq!(from_events[0].1, "Because the PR merged, by GitHub");
     assert!(from_events[1].1.starts_with("Because a run started, by "), "{}", from_events[1].1);
     assert_eq!(stage_lines(activity(false)), from_events, "the store answers for events the caller lacks");
+
+    let filter = FeedFilter { work: Some(work.clone()), kind: Some("stage".into()), ..Default::default() };
+    let lines = env.db_read(|r| feed::lines(r, &human().resolve(r, &cfg, now, Source::Cli)?, &filter));
+    let from: Vec<Option<&str>> = lines.iter().map(|line| line.from.as_deref()).collect();
+    assert_eq!(from, [Some("building"), Some("planned")], "a stage line keeps where its first change came from");
 }
