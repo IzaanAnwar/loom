@@ -1040,6 +1040,11 @@ fn team_counts_the_days_asked_for_and_every_merge_in_them() {
     // A promotion (one shared branch into another) and a merge by someone outside loom's people list.
     pr_merged_at(&mut env, APP, 10, &[&w], PrState::Merged, "x", now.minus(day * 3));
     pr_merged_at(&mut env, APP, 11, &[&w], PrState::Merged, "x", now.minus(day * 4));
+    // And one an agent's session claimed: it counts under the session, not the owner.
+    env.start_session("s1");
+    let claimed = url(APP, 12);
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &claimed, ClaimHow::Auto, None));
+    pr_merged_at(&mut env, APP, 12, &[&w], PrState::Merged, "x", now.minus(day * 2));
     for (n, change) in [(10, "promotion"), (11, "outsider")] {
         let mut pr = env.db.read(|r| r.pr(&url(APP, n))).unwrap().unwrap();
         match change {
@@ -1053,8 +1058,8 @@ fn team_counts_the_days_asked_for_and_every_merge_in_them() {
         env.db.read(|r| ops::progress::team(r, &human().resolve(r, &cfg, now, Source::Cli)?, days)).unwrap()
     };
     let (fortnight, month) = (team(&mut env, None), team(&mut env, Some(30)));
-    assert_eq!((fortnight.days, fortnight.merged_count), (14, 8), "the default stays 14 days; the promotion is left out");
-    assert_eq!((month.days, month.merged_count), (30, 9), "30 days takes the merge 20 days back, not the one 40 back");
+    assert_eq!((fortnight.days, fortnight.merged_count), (14, 9), "the default stays 14 days; the promotion is left out");
+    assert_eq!((month.days, month.merged_count), (30, 10), "30 days takes the merge 20 days back, not the one 40 back");
     let me = month.people.iter().find(|p| p.is_self).unwrap();
     assert_eq!((me.merged_count, me.merged.len()), (8, 5), "the count is every merge; the list the newest 5");
     let shares = |t: &ops::progress::Team| {
@@ -1062,6 +1067,7 @@ fn team_counts_the_days_asked_for_and_every_merge_in_them() {
             + t.sessions.iter().map(|s| s.merged_count).sum::<u32>()
             + t.others_count
     };
+    assert_eq!(month.sessions.iter().map(|s| s.merged_count).sum::<u32>(), 1, "the claimed merge is the session's");
     assert_eq!((month.others_count, shares(&month)), (1, month.merged_count), "people, sessions and others add up");
     let insights = env.db.read(|r| loom::kpi::insights::query(r, &cfg, now, Some("30d"))).unwrap();
     assert_eq!(

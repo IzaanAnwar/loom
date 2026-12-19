@@ -19,10 +19,13 @@ pub const READY: &str = "Ready to merge: ";
 /// The key of a line's mark on its asked fact.
 const MARK: &str = "merge_line";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Line {
+    /// "Ready to merge": the owner merges it.
+    #[default]
     Ready,
+    /// The owner's look: its agent merges it once he says it looks good.
     Look,
 }
 

@@ -2301,7 +2301,9 @@ export interface MergeFacts {
   ci: 'green' | 'red' | 'running' | 'none';
   summary?: string[];
   screenshots?: string[];
-  /** The owner looks at its screenshots before it merges. */
+  /** Which line: 'ready' (the owner merges it) or 'look' (its agent merges it once he says it looks good). */
+  line: 'ready' | 'look';
+  /** The owner looks at its screenshots before it merges, on either line. */
   look: boolean;
   /** A "Ready to merge" line whose base doesn't require branches to be up to date: what a last-second push does. */
   base_warning?: string;

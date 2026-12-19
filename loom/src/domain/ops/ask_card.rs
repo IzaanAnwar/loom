@@ -400,7 +400,9 @@ pub struct MergeFacts {
     /// Screenshot paths or links from the item's evidence, for a PR the owner looks at.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub screenshots: Vec<String>,
-    /// The owner looks at its screenshots before it merges.
+    /// Which line it is: `ready` (the owner merges it) or `look` (its agent merges it once he says it looks good).
+    pub line: super::merge::Line,
+    /// The owner looks at its screenshots before it merges, on either line.
     pub look: bool,
     /// On a "Ready to merge" line, when the PR's base as last synced doesn't require branches to be up to date: what a
     /// push to it in the last seconds would do.
@@ -414,9 +416,9 @@ pub fn merge_headline(m: &MergeFacts) -> String {
         Some(t) => format!("{}: {t}", m.pr_label),
         None => m.pr_label.clone(),
     };
-    match m.look {
-        true => format!("Look at {pr} before it merges"),
-        false => format!("Ready to merge {pr}"),
+    match m.line {
+        super::merge::Line::Look => format!("Look at {pr} before it merges"),
+        super::merge::Line::Ready => format!("Ready to merge {pr}"),
     }
 }
 
@@ -494,6 +496,7 @@ pub fn merge_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<
         reason,
         files_changed: p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32)),
         rounds: p.review_rounds,
+        line: mark.line,
         look,
         base_warning: (mark.line == super::merge::Line::Ready).then(|| super::merge::base_warning(&p)).flatten(),
         ..Default::default()

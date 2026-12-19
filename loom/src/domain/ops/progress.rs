@@ -550,10 +550,11 @@ pub fn team(r: &dyn Reader, ctx: &Ctx, days: Option<u32>) -> Result<Team> {
         });
     }
     sessions_out.sort_by(|a, b| b.merged_count.cmp(&a.merged_count).then(a.name.cmp(&b.name)));
-    let attributed: u32 =
-        people.iter().map(|p| p.merged_count).sum::<u32>() + sessions_out.iter().map(|s| s.merged_count).sum::<u32>();
-    let merged_count = merged.len() as u32;
-    Ok(Team { at: ctx.now, days, merged_count, others_count: merged_count - attributed, people, sessions: sessions_out })
+    let others_count = merged
+        .iter()
+        .filter(|(w, pr)| !by_session.contains_key(&pr.url) && !people.iter().any(|p| w.as_deref() == Some(p.id.as_str())))
+        .count() as u32;
+    Ok(Team { at: ctx.now, days, merged_count: merged.len() as u32, others_count, people, sessions: sessions_out })
 }
 
 #[cfg(test)]
