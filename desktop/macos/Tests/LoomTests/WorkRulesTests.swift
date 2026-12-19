@@ -115,6 +115,20 @@ import Testing
         #expect(Steps.step(stage) == step)
     }
 
+    // MARK: Agents
+
+    @Test func anAgentsSidebarLineSaysHowLongItWaits() throws {
+        func session(_ state: String, _ minutes: Int, work: String?) throws -> AgentBoard.LiveSession {
+            let on = work.map { #", "work": {"id": "CER-868", "title": "loom vcs", "short": "\#($0)", "stage": "building"}"# } ?? ""
+            let json = #"{"id": "s1", "name": "Kaze", "state": "\#(state)", "minutes": \#(minutes), "line": "Working, no item linked"\#(on)}"#
+            return try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(json.utf8))
+        }
+        #expect(try session("waits", 900, work: nil).sidebarLine == "Waits on you · 15 h")
+        #expect(try session("working", 2, work: "loom vcs").sidebarLine == "Working on loom vcs")
+        #expect(try session("working", 2, work: nil).sidebarLine == "Working, no item linked")
+        #expect(try session("quiet", 38, work: "loom vcs").sidebarLine == "Quiet for 38 min on loom vcs")
+    }
+
     // MARK: Filters
 
     @Test func theFiltersSayWhatNarrowsThePage() {

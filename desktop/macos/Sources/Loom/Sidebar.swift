@@ -99,7 +99,8 @@ private struct AgentRow: View {
                 AgentMark(name: session.name, state: session.state, minutes: session.minutes, turns: true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.name).font(TextStyle.body).foregroundStyle(Ink.label).lineLimit(1)
-                    Text(session.line).font(TextStyle.detail).foregroundStyle(isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
+                    Text(session.sidebarLine).font(TextStyle.detail)
+                        .foregroundStyle(session.state == .waits ? Ink.ask : isCurrent ? Ink.secondary : Ink.tertiary).fadesOut()
                 }
             }
             .padding(.horizontal, 8)
@@ -153,4 +154,17 @@ private struct SidebarFoot: View {
 extension Int {
     /// Nil for zero: a count worth showing.
     var nonZero: Int? { self == 0 ? nil : self }
+}
+
+extension AgentBoard.LiveSession {
+    /// Its sidebar line: that it waits on you and for how long, else what it is on and whether it works or is quiet.
+    /// loom's `minutes` count since it was last heard from, so only waiting and quiet say a time.
+    var sidebarLine: String {
+        let on = work.map { " on \($0.short)" } ?? ""
+        switch state {
+        case .waits: return "Waits on you · \(span(minutes: minutes))"
+        case .working: return work == nil ? line : "Working\(on)"
+        case .quiet, .gone: return "Quiet for \(span(minutes: minutes))\(on)"
+        }
+    }
 }
