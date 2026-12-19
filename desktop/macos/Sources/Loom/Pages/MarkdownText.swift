@@ -10,7 +10,7 @@ struct MarkdownText: View {
     /// Texts up to this many bytes are parsed where they are shown. A longer one shows its start at once and is
     /// parsed whole, inline styles too, off the main thread. Either is laid out whole, as everything in a page is: a
     /// document long enough for that to matter opens in `MarkdownReader`, which lays out only what is on screen.
-    private static let parsedAtOnce = 2000
+    static let parsedAtOnce = 2000
     /// A long text once it is parsed whole.
     @State private var whole: (source: String, blocks: [Markdown.Block])?
 
@@ -44,7 +44,7 @@ struct MarkdownText: View {
     }
 
     /// A long text parsed whole off the main thread, its inline styles too, so laying it out only measures.
-    @concurrent private static func parsedApart(_ source: String) async -> [Markdown.Block] {
+    @concurrent static func parsedApart(_ source: String) async -> [Markdown.Block] {
         let blocks = Markdown.blocks(source)
         for block in blocks {
             switch block {

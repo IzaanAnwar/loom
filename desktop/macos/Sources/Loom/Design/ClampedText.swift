@@ -8,10 +8,13 @@ struct ClampedText: View {
     let text: String
     var lines = 4
     @State private var isOpen = false
+    /// Whether the whole text is laid out: from Show More until Show Less has finished closing, so the fold never
+    /// shrinks over empty room.
+    @State private var showsWhole = false
     @State private var fullHeight: CGFloat = 0
     @State private var lineHeight: CGFloat = 0
     @State private var blocks: [MarkdownBlockFrame] = []
-    /// How much of the text the lead holds, in bytes; it doubles while the lead is too short to fill the fold.
+    /// How much of the text the lead holds, in bytes; it grows while the lead is too short to fill the fold.
     @State private var budget = Self.firstBudget
 
     private static let fade: CGFloat = 18
@@ -24,15 +27,18 @@ struct ClampedText: View {
     }
 
     /// What is laid out now: the lead while folded, everything once open.
-    private var shown: String { isOpen ? text : Self.lead(of: text, budget: budget) }
+    private var shown: String { showsWhole ? text : Markdown.lead(of: text, past: budget) }
     /// The room the fold needs: its lines and the two a fold must hide to be worth a click.
     private var foldRoom: CGFloat { CGFloat(lines + 2) * lineHeight + 1 }
-    private var isLong: Bool { lineHeight > 0 && (shown.utf8.count < text.utf8.count || fullHeight > foldRoom) }
-    private var isFolded: Bool { isLong && !isOpen }
+
+    private func isLong(_ shown: String) -> Bool {
+        lineHeight > 0 && (shown.utf8.count < text.utf8.count || fullHeight > foldRoom)
+    }
 
     /// Where the fold cuts: the blocks that fit in `lines` lines whole, then as many whole lines of the next one as are
     /// left when it is prose. A heading, a code block or a table is never cut through.
     private var foldedHeight: CGFloat {
+        guard lineHeight > 0 else { return 0 }
         var shown = 0
         var cut: CGFloat = 0
         for block in blocks.sorted(by: { $0.frame.minY < $1.frame.minY }) {
@@ -50,7 +56,27 @@ struct ClampedText: View {
         return cut > 0 ? cut : CGFloat(lines) * lineHeight
     }
 
+    /// A lead of short lines can fall short of the fold: it takes more of the text, always past its own end, until it
+    /// fills the fold or is the whole text. Run from both measurements, since either can come last.
+    private func growLeadIfShort() {
+        let shown = shown
+        guard !showsWhole, lineHeight > 0, fullHeight < foldRoom, shown.utf8.count < text.utf8.count else { return }
+        budget = max(budget * 2, shown.utf8.count + 1)
+    }
+
+    private func open() {
+        showsWhole = true
+        withMotion(Motion.fold) { isOpen = true }
+    }
+
+    private func close() {
+        withAnimation(Motion.of(Motion.shut)) { isOpen = false } completion: { if !isOpen { showsWhole = false } }
+    }
+
     var body: some View {
+        let shown = shown
+        let isLong = isLong(shown)
+        let isFolded = isLong && !isOpen
         VStack(alignment: .leading, spacing: 6) {
             MarkdownText(shown)
                 .environment(\.reportsBlockFrames, true)
@@ -59,8 +85,7 @@ struct ClampedText: View {
                 .onPreferenceChange(MarkdownBlockFrames.self) { blocks = $0 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     fullHeight = height
-                    // A lead of short lines can fall short of the fold; it takes more of the text until it fills it.
-                    if !isOpen, lineHeight > 0, height < foldRoom, shown.utf8.count < text.utf8.count { budget *= 2 }
+                    growLeadIfShort()
                 }
                 .frame(height: isFolded ? foldedHeight : nil, alignment: .top)
                 .mask {
@@ -72,10 +97,18 @@ struct ClampedText: View {
                 .background {
                     // One line in the font the text is shown in: the fold counts in them.
                     Text(verbatim: "X").lineLimit(1).hidden()
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            lineHeight = height
+                            growLeadIfShort()
+                        }
+                }
+                // A long text is parsed whole while it is folded, so Show More lays it out in its own frame.
+                .task(id: text) {
+                    guard text.utf8.count > MarkdownText.parsedAtOnce, !Markdown.isParsed(text) else { return }
+                    _ = await MarkdownText.parsedApart(text)
                 }
             if isLong {
-                Button(isOpen ? "Show Less" : "Show More") { withMotion(isOpen ? Motion.shut : Motion.fold) { isOpen.toggle() } }
+                Button(isOpen ? "Show Less" : "Show More") { isOpen ? close() : open() }
                     .buttonStyle(.quietLink)
                     .font(TextStyle.callout.weight(.medium))
                     .contentTransition(.identity)
@@ -112,25 +145,5 @@ extension View {
                                        value: [MarkdownBlockFrame(frame: proxy.frame(in: .named(MarkdownBlockFrames.space)), isProse: isProse)])
             }
         }
-    }
-}
-
-extension ClampedText {
-    /// The start of `text` past `budget` bytes, cut where a paragraph ends and never inside a fenced
-    /// code block, so the lead parses to the same first blocks as the whole. Short text is all lead.
-    nonisolated static func lead(of text: String, budget: Int) -> String {
-        guard text.utf8.count > budget else { return text }
-        var inFence = false
-        var consumed = 0
-        var start = text.startIndex
-        while start < text.endIndex {
-            let end = text[start...].firstIndex(of: "\n") ?? text.endIndex
-            let line = text[start..<end]
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { inFence.toggle() }
-            if !inFence, consumed >= budget, line.allSatisfy(\.isWhitespace) { return String(text[..<start]) }
-            consumed += line.utf8.count + 1
-            start = end < text.endIndex ? text.index(after: end) : text.endIndex
-        }
-        return text
     }
 }

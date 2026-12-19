@@ -24,6 +24,32 @@ nonisolated enum Markdown {
     /// Whether a text's blocks are parsed already.
     static func isParsed(_ source: String) -> Bool { blockCache.object(forKey: source) != nil }
 
+    /// The start of `source` once it passes `budget` bytes, cut at the end of a paragraph and never inside a code block,
+    /// so it parses to the same first blocks as the whole. A text within the budget, or with no such cut, is its own lead.
+    static func lead(of source: String, past budget: Int) -> String {
+        guard source.utf8.count > budget else { return source }
+        let lines = lines(source)
+        var inCode = false
+        var consumed = 0
+        for (index, line) in lines.enumerated() {
+            if isFence(line) { inCode.toggle() }
+            if !inCode, consumed >= budget, isBlank(line) { return lines[..<index].joined(separator: "\n") + "\n" }
+            consumed += line.utf8.count + 1
+        }
+        return source
+    }
+
+    /// A text's lines, whichever line ends it was written with.
+    private static func lines(_ source: String) -> [String] {
+        source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+    }
+
+    /// A line that opens or closes a code block.
+    private static func isFence(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
+
+    /// A line that ends a paragraph, a quote or a list item.
+    private static func isBlank(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces).isEmpty }
+
     /// A block's inline markdown (bold, italics, code, links) as styled text, parsed once.
     static func inline(_ text: String) -> AttributedString {
         if let hit = inlineCache.object(forKey: text) { return hit.value }
@@ -85,13 +111,13 @@ nonisolated enum Markdown {
             if !paragraph.isEmpty { out.append(.text(joined(paragraph))); paragraph = [] }
             if !quote.isEmpty { out.append(.quote(joined(quote))); quote = [] }
         }
-        let lines = source.components(separatedBy: "\n")
+        let lines = lines(source)
         var next = 0
         while next < lines.count {
             let line = lines[next]
             next += 1
             let bare = line.trimmingCharacters(in: .whitespaces)
-            if bare.hasPrefix("```") {
+            if isFence(line) {
                 if let open = code { out.append(.code(open.joined(separator: "\n"))); code = nil }
                 else { flush(); code = []; inItem = false }
                 continue
@@ -127,7 +153,7 @@ nonisolated enum Markdown {
                 if quote.isEmpty { flush() }
                 inItem = false
                 quote.append(bare.dropFirst().trimmingCharacters(in: .whitespaces))
-            } else if bare.isEmpty {
+            } else if isBlank(line) {
                 flush()
                 inItem = false
             } else if inItem, case .item(let text, let marker, let level)? = out.last {
