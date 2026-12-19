@@ -1597,8 +1597,8 @@ pub struct Settings {
 
 #[derive(Serialize)]
 pub struct CapacityView {
-    pub builders: u32,
-    pub builders_default: u32,
+    pub builders: Option<u32>,
+    pub builders_default: Option<u32>,
     pub heavy: u32,
     pub heavy_default: u32,
     pub pools: BTreeMap<String, ops::capacity::PoolConfig>,
@@ -1629,6 +1629,9 @@ pub async fn settings(State(s): State<Shared>) -> ApiResult<Json<Settings>> {
 #[derive(Deserialize)]
 pub struct CapacityEdit {
     pub builders: Option<u32>,
+    /// Drops the builder ceiling set from here or the CLI: builders follow the machine.
+    #[serde(default)]
+    pub clear_builders: bool,
     pub heavy: Option<u32>,
     pub pool: Option<PoolEdit>,
     pub remove_pool: Option<String>,
@@ -1647,6 +1650,9 @@ pub async fn set_capacity(State(s): State<Shared>, Body(req): Body<CapacityEdit>
     use ops::capacity::Change;
     let mut changes = Vec::new();
     changes.extend(req.builders.map(Change::Builders));
+    if req.clear_builders {
+        changes.push(Change::ClearBuilders);
+    }
     changes.extend(req.heavy.map(|n| Change::Holders("heavy".into(), n)));
     changes.extend(req.pool.map(|p| Change::Pool(p.name, p.pool)));
     changes.extend(req.remove_pool.map(Change::RemovePool));

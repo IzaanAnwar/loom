@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -120,7 +121,7 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 }
                 cmd.env("CARGO_TARGET_DIR", dir);
             }
-            let code = hold(app, &domain, ttl, wait, release, &command.join(" "), cmd)?;
+            let code = hold(app, &domain, ttl, wait, release, &command.join(" "), cmd, &command)?;
             if code == 0
                 && let Some(k) = key
             {
@@ -206,16 +207,32 @@ pub(crate) fn hold(
     release: bool,
     text: &str,
     mut cmd: Command,
+    command: &[String],
 ) -> Result<i32> {
     let pid = std::process::id() as i64;
     let host = hostname();
     let claim = Claim { domain, ttl, pid, host: &host, command: text };
     let started = Instant::now();
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
+    let build = if domain == HEAVY { Some(heavy_build(app)?) } else { None };
+    let cost = match &build {
+        Some(b) => {
+            let kind = super::heavy::kind_of(&app.cfg, command, b);
+            app.read(|r, _| crate::domain::ops::heavy::cost(r, &kind))?
+        }
+        None => crate::domain::build_cost::BuildCost::unknown(""),
+    };
+    let target_hold = match build.as_ref().and_then(|b| b.target.as_deref().map(|t| (t, b))) {
+        Some((target, b)) => wait_for_target(app, target, b, wait.map(|w| w.saturating_sub(started.elapsed())))?,
+        None => None,
+    };
     let mut said = None;
     'admitted: loop {
         if domain == HEAVY {
-            wait_for_machine(app, wait.map(|w| w.saturating_sub(started.elapsed())), pid, &host)?;
+            let left = wait.map(|w| w.saturating_sub(started.elapsed()));
+            let waited = wait_for_machine(app, left, pid, &host, &cost, text);
+            let _ = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::stop_waiting(tx, pid, &host));
+            waited?;
         }
         let mut said_cleanup = false;
         loop {
@@ -276,20 +293,25 @@ pub(crate) fn hold(
             }
         }
         // The machine can fill up again while a run waits in the queue: a slot is only kept when it can start now.
-        if domain != HEAVY || machine_has_room(app, pid, &host)? {
+        if domain != HEAVY || super::heavy::verdict(app, &cost, pid)?.1.ok {
             break 'admitted;
         }
         eprintln!("loom: the machine filled up while this run waited for a slot; the slot goes back until it has room");
-        app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None))?;
+        app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
     }
     forward_signals();
     crate::sys::own_group(&mut cmd);
+    let since = std::time::SystemTime::now();
     let child = cmd.spawn();
+    let mut measured = None;
     if let Ok(c) = &child {
         let child_pid = c.id() as i64;
         // Without the child pid a kill -9 of loom frees the lease early; the command still runs and releases.
         if let Err(e) = app.write(Source::Cli, |tx, _| lock::set_child(tx, domain, pid, &host, child_pid)) {
             eprintln!("loom: could not record the {domain} command's pid: {e}");
+        }
+        if domain == HEAVY {
+            measured = start_measuring(app, pid, &host, child_pid, &cost, build.as_ref());
         }
     }
     let (stop, stopped) = mpsc::channel::<()>();
@@ -307,8 +329,144 @@ pub(crate) fn hold(
     };
     drop(stop);
     let _ = renewer.join();
-    app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, Some(code)))?;
+    let usage = measured.and_then(|m| finish_measuring(app, m, &cost, pid, &host));
+    if let Some(b) = build.as_ref() {
+        note_units(b, since);
+    }
+    app.write(Source::Cli, |tx, ctx| {
+        crate::domain::ops::heavy::stop_running(tx, pid, &host)?;
+        lock::release(tx, ctx, domain, pid, &host, Some(code), usage.clone())
+    })?;
+    drop(target_hold);
     Ok(code)
+}
+
+/// Waits until no other worktree's run uses this run's Cargo target folder (`heavy::hold_target`), up to `wait`
+/// (default `[guard] wait`); exit 3 after. It waits before the machine and the slot, so a run blocked on its folder
+/// holds neither.
+fn wait_for_target(
+    app: &App,
+    target: &Path,
+    build: &super::heavy::Build,
+    wait: Option<Duration>,
+) -> Result<Option<super::heavy::TargetHold>> {
+    let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
+    let started = Instant::now();
+    let worktree = build.worktree.as_deref().unwrap_or("no worktree");
+    let mut said = false;
+    loop {
+        match super::heavy::hold_target(target, worktree) {
+            Ok(hold) => {
+                if said {
+                    eprintln!("loom: {} is free; going on", target.display());
+                }
+                return Ok(hold);
+            }
+            Err(why) => {
+                if !said {
+                    eprintln!("loom: waiting before this heavy run: {why} (up to {}s)", limit.as_secs());
+                    said = true;
+                }
+                let left = limit.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    return Err(Error::new(ErrorCode::Timeout, why).with_details(serde_json::json!({"limit": "target"})));
+                }
+                std::thread::sleep(POLL.min(left));
+            }
+        }
+    }
+}
+
+/// Where this heavy run builds: the worktree, and the target folder `CARGO_TARGET_DIR` or loom's build root names.
+fn heavy_build(app: &mut App) -> Result<super::heavy::Build> {
+    let top = git(&["rev-parse", "--show-toplevel"], None);
+    let loom_target = app.read(|r, ctx| build_dir(r, ctx))?.map(|(dir, _)| dir);
+    Ok(super::heavy::Build::new(top, loom_target))
+}
+
+/// A heavy command being measured: its sampler, and whether another heavy command was going when it started.
+struct Measuring {
+    sampler: crate::host::usage::Sampler,
+    overlapped: bool,
+    started: crate::clock::Ts,
+}
+
+/// Records the run as going (its cost and the free disk it starts from) and starts sampling it.
+fn start_measuring(
+    app: &mut App,
+    pid: i64,
+    host: &str,
+    child_pid: i64,
+    cost: &crate::domain::build_cost::BuildCost,
+    build: Option<&super::heavy::Build>,
+) -> Option<Measuring> {
+    let sampler = crate::host::usage::Sampler::start(super::heavy::disk(app), child_pid as u32)?;
+    let disk_free_start = crate::host::usage::disk_free(&super::heavy::disk(app)).unwrap_or(0);
+    let run = crate::domain::ops::heavy::RunningRun { pid, host: host.to_string(), child_pid, cost: cost.clone(), disk_free_start };
+    let target = build.and_then(|b| b.target.as_ref()).map(|t| t.display().to_string());
+    let noted = app.write(Source::Cli, |tx, ctx| {
+        crate::domain::ops::heavy::start_running(tx, &run)?;
+        if let Some(t) = &target {
+            crate::domain::ops::heavy::note_target(tx, t)?;
+        }
+        let others = lock::held(&*tx, HEAVY, ctx.now)?.iter().any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some());
+        Ok((others, ctx.now))
+    });
+    match noted {
+        Ok((overlapped, started)) => Some(Measuring { sampler, overlapped, started }),
+        Err(e) => {
+            eprintln!("loom: this heavy run is not measured: {e}");
+            None
+        }
+    }
+}
+
+/// What the run cost, for `lock.released`: its kind, peaks and growth, and whether another heavy command overlapped it
+/// (one going when it started or ended, or one that started meanwhile).
+fn finish_measuring(
+    app: &mut App,
+    m: Measuring,
+    cost: &crate::domain::build_cost::BuildCost,
+    pid: i64,
+    host: &str,
+) -> Option<serde_json::Value> {
+    let usage = m.sampler.stop()?;
+    let overlapped = m.overlapped
+        || app
+            .read(|r, ctx| {
+                let others_now = lock::held(r, HEAVY, ctx.now)?.iter().any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some());
+                let q = crate::store::EventQuery {
+                    kinds: vec![crate::domain::event::ty::LOCK_ACQUIRED.into()],
+                    subject: Some(HEAVY.into()),
+                    since: Some(m.started),
+                    ..Default::default()
+                };
+                let started_meanwhile = r.events(&q)?.iter().any(|e| e.data.get("pid").and_then(|p| p.as_i64()) != Some(pid));
+                Ok(others_now || started_meanwhile)
+            })
+            .unwrap_or(true);
+    let sample = crate::domain::build_cost::Sample {
+        kind: cost.kind.clone(),
+        disk_peak: usage.disk_peak(),
+        disk_growth: usage.disk_growth(),
+        memory_peak: usage.memory_peak,
+        overlapped,
+    };
+    let mut v = serde_json::to_value(&sample).ok()?;
+    v["disk_free_start"] = usage.disk_free_start.into();
+    v["disk_free_min"] = usage.disk_free_min.into();
+    v["disk_free_end"] = usage.disk_free_end.into();
+    Some(v)
+}
+
+/// After the run, the units it built for this worktree go into its target folder's ledger, so reclaim knows whose
+/// they are.
+fn note_units(build: &super::heavy::Build, since: std::time::SystemTime) {
+    let (Some(worktree), Some(target)) = (&build.worktree, &build.target) else { return };
+    let crates = super::clean::units::workspace_crates(Path::new(worktree));
+    if let Err(e) = super::clean::units::note_built(target, worktree, &crates, since) {
+        eprintln!("loom: could not note the built units in {}: {e}", target.display());
+    }
 }
 
 /// A heavy slot's turn: none while another process prunes the shared Cargo targets (its cleanup lease), else the
@@ -335,47 +493,68 @@ pub(in crate::cli::core) fn give_up_on_cleanup(app: &mut App, domain: &str, pid:
     Error::new(ErrorCode::Timeout, format!("{domain} waits for pid {pruner}'s Cargo cleanup"))
 }
 
-fn machine_has_room(app: &mut App, pid: i64, host: &str) -> Result<bool> {
-    let others = app
-        .read(|r, ctx| lock::held(r, HEAVY, ctx.now))?
-        .iter()
-        .filter(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some())
-        .count() as u32;
-    Ok(crate::server::machine::admit(&app.cfg, others).1.ok)
-}
+/// How often a run that waits for disk asks for provably unused builds again: one finishing elsewhere may have
+/// left some, and a scan lists every open file on the machine.
+const RECLAIM_EVERY: Duration = Duration::from_secs(60);
+/// How often a waiter refreshes its record, so `loom coord` shows it while it waits.
+const WAITING_EVERY: Duration = Duration::from_secs(20);
 
-/// Waits, before taking a heavy slot, while free memory, swap, disk or load is past `[guard]` (stricter while another
-/// heavy run's command is going, `health::admit`); low disk is cleaned first and measured again. A run waiting on the
-/// machine holds no slot, so it never jams the queue for runs that could start. Exit 3 once `wait` (default
-/// `[guard] wait`) runs out.
-fn wait_for_machine(app: &mut App, wait: Option<Duration>, pid: i64, host: &str) -> Result<()> {
+/// Waits, before taking a heavy slot, until the machine has room for this run's measured cost on top of what the
+/// running ones still need, inside the owner's memory, swap, disk and load limits (`domain::admission`). When the disk
+/// is what holds it, loom frees the builds it can prove unused, as much as the run needs, and measures again. A run
+/// waiting on the machine holds no slot, so it never jams the queue for runs that could start, but it is recorded with
+/// the measurement that holds it. Exit 3 once `wait` (default `[guard] wait`) runs out.
+fn wait_for_machine(
+    app: &mut App,
+    wait: Option<Duration>,
+    pid: i64,
+    host: &str,
+    cost: &crate::domain::build_cost::BuildCost,
+    command: &str,
+) -> Result<()> {
     let limit = wait.unwrap_or_else(|| crate::server::machine::guard_wait(&app.cfg.guard));
     let started = Instant::now();
+    let since = app.clock.now();
     let mut said = String::new();
-    let mut cleaned = false;
+    let mut reclaimed: Option<Instant> = None;
+    let mut recorded: Option<Instant> = None;
     loop {
-        let others = app
-            .read(|r, ctx| lock::held(r, HEAVY, ctx.now))?
-            .iter()
-            .filter(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some())
-            .count() as u32;
-        let (facts, mut v) = crate::server::machine::admit(&app.cfg, others);
-        if !v.ok && said != v.why {
-            eprintln!("{}", machine_wait_message(&v, limit));
-            said = v.why.clone();
-        }
-        if !cleaned {
-            cleaned = true;
-            super::clean::cargo::before_heavy(app);
-            let (cleaned_facts, _) = crate::server::machine::admit(&app.cfg, others);
-            super::clean::auto(app, cleaned_facts.disk_free_bytes.or(facts.disk_free_bytes));
-            v = crate::server::machine::admit(&app.cfg, others).1;
+        let (_, mut v) = super::heavy::verdict(app, cost, pid)?;
+        let short = |v: &crate::domain::health::Verdict| v.checks.iter().find(|c| c.name == "disk" && !c.ok).cloned();
+        if let Some(disk) = short(&v).filter(|_| reclaimed.is_none_or(|at| at.elapsed() >= RECLAIM_EVERY)) {
+            reclaimed = Some(Instant::now());
+            let floor = disk.limit * (1u64 << 30) as f64;
+            let left = disk.value.unwrap_or(0.0) * (1u64 << 30) as f64;
+            let enough = (floor - left).max(0.0) as u64;
+            if super::clean::before_heavy(app, enough.max(1)) > 0 {
+                v = super::heavy::verdict(app, cost, pid)?.1;
+            }
         }
         if v.ok {
             if !said.is_empty() {
                 eprintln!("loom: the machine has room again; starting");
             }
             return Ok(());
+        }
+        if said != v.why {
+            eprintln!("{}", machine_wait_message(&v, limit));
+            said = v.why.clone();
+            recorded = None;
+        }
+        if recorded.is_none_or(|at| at.elapsed() >= WAITING_EVERY) {
+            recorded = Some(Instant::now());
+            let w = crate::domain::ops::heavy::MachineWait {
+                pid,
+                host: host.to_string(),
+                command: crate::domain::mask::mask_command(command),
+                cost: cost.clone(),
+                why: v.why.clone(),
+                since,
+                seen_at: app.clock.now(),
+            };
+            if let Err(e) = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::wait_on_machine(tx, &w)) {
+                eprintln!("loom: could not record this run as waiting for the machine: {e}");
+            }
         }
         let left = limit.saturating_sub(started.elapsed());
         if left.is_zero() {

@@ -1,0 +1,194 @@
+//! What a heavy run costs, learned from the runs before it (CER-919). Each `lock run heavy` records how far free disk
+//! fell below where it started (its peak), how much it left taken (its growth) and its process tree's largest
+//! resident memory. A kind's cost is the largest peak of its latest runs: one run's peak is what admission must keep
+//! room for, and the latest runs follow the code as it grows. Disk is shared by every process on the volume, so a run
+//! that overlapped another heavy command counts only when no clean run is known; memory is the run's own tree and
+//! always counts.
+
+use serde::{Deserialize, Serialize};
+
+/// How many of a kind's latest runs its cost is taken from.
+const RECENT: usize = 5;
+
+/// One finished heavy run's measurements.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sample {
+    pub kind: String,
+    /// Bytes of free disk the run took at its lowest, below where it started.
+    pub disk_peak: u64,
+    /// Bytes of free disk still taken when it ended.
+    pub disk_growth: u64,
+    /// The largest resident memory of the run's process tree, in bytes.
+    pub memory_peak: u64,
+    /// Another heavy command ran meanwhile, so the disk numbers include its share.
+    pub overlapped: bool,
+}
+
+/// Where a cost comes from, so every number loom shows says how it knows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "basis", rename_all = "snake_case")]
+pub enum Basis {
+    /// The kind's own latest runs.
+    Measured { runs: usize },
+    /// No run of this kind yet: the largest peaks any kind has shown.
+    LargestKind { disk_from: String, memory_from: String },
+    /// No heavy run measured at all.
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildCost {
+    pub kind: String,
+    pub disk_peak: u64,
+    pub disk_growth: u64,
+    pub memory_peak: u64,
+    #[serde(flatten)]
+    pub basis: Basis,
+}
+
+impl BuildCost {
+    pub fn unknown(kind: &str) -> BuildCost {
+        BuildCost { kind: kind.to_string(), disk_peak: 0, disk_growth: 0, memory_peak: 0, basis: Basis::Unknown }
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.basis != Basis::Unknown
+    }
+
+    /// "loom cargo test warm: 1.4 GB disk, 3.3 GB memory (5 runs)".
+    pub fn describe(&self) -> String {
+        let basis = match &self.basis {
+            Basis::Measured { runs } => format!("{runs} run{}", if *runs == 1 { "" } else { "s" }),
+            Basis::LargestKind { disk_from, memory_from } if disk_from == memory_from => {
+                format!("no run of this kind yet; the largest kind, {disk_from}")
+            }
+            Basis::LargestKind { disk_from, memory_from } => {
+                format!("no run of this kind yet; the largest kinds, {disk_from} and {memory_from}")
+            }
+            Basis::Unknown => return format!("{}: cost unknown, no heavy run measured yet", self.kind),
+        };
+        format!("{}: {} disk, {} memory ({basis})", self.kind, gb(self.disk_peak), gb(self.memory_peak))
+    }
+}
+
+pub fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+}
+
+/// The cost of `kind` from `samples`, newest first.
+pub fn estimate(samples: &[Sample], kind: &str) -> BuildCost {
+    if let Some(cost) = measured(samples, kind) {
+        return cost;
+    }
+    largest(samples, kind).unwrap_or_else(|| BuildCost::unknown(kind))
+}
+
+fn measured(samples: &[Sample], kind: &str) -> Option<BuildCost> {
+    let own: Vec<&Sample> = samples.iter().filter(|s| s.kind == kind).take(RECENT).collect();
+    if own.is_empty() {
+        return None;
+    }
+    let clean: Vec<&&Sample> = own.iter().filter(|s| !s.overlapped).collect();
+    let disk: Vec<&Sample> = if clean.is_empty() { own.clone() } else { clean.into_iter().copied().collect() };
+    let mut growth: Vec<u64> = disk.iter().map(|s| s.disk_growth).collect();
+    growth.sort_unstable();
+    Some(BuildCost {
+        kind: kind.to_string(),
+        disk_peak: disk.iter().map(|s| s.disk_peak).max().unwrap_or(0),
+        disk_growth: growth[growth.len() / 2],
+        memory_peak: own.iter().map(|s| s.memory_peak).max().unwrap_or(0),
+        basis: Basis::Measured { runs: own.len() },
+    })
+}
+
+/// The largest disk and memory peaks of any measured kind, for a kind with no run of its own.
+fn largest(samples: &[Sample], kind: &str) -> Option<BuildCost> {
+    let mut kinds: Vec<&str> = samples.iter().map(|s| s.kind.as_str()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let costs: Vec<BuildCost> = kinds.iter().filter_map(|k| measured(samples, k)).collect();
+    let disk = costs.iter().max_by_key(|c| c.disk_peak)?;
+    let memory = costs.iter().max_by_key(|c| c.memory_peak)?;
+    Some(BuildCost {
+        kind: kind.to_string(),
+        disk_peak: disk.disk_peak,
+        disk_growth: disk.disk_growth,
+        memory_peak: memory.memory_peak,
+        basis: Basis::LargestKind { disk_from: disk.kind.clone(), memory_from: memory.kind.clone() },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: u64 = 1 << 30;
+
+    fn sample(kind: &str, disk_peak: f64, growth: f64, memory: f64, overlapped: bool) -> Sample {
+        let b = |g: f64| (g * GB as f64) as u64;
+        Sample { kind: kind.into(), disk_peak: b(disk_peak), disk_growth: b(growth), memory_peak: b(memory), overlapped }
+    }
+
+    #[test]
+    fn a_kind_costs_its_largest_recent_peak() {
+        let samples = [
+            sample("loom cargo test warm", 1.2, 0.4, 3.0, false),
+            sample("loom cargo test warm", 1.6, 0.6, 3.3, false),
+            sample("loom cargo test warm", 1.0, 0.5, 2.8, false),
+        ];
+        let c = estimate(&samples, "loom cargo test warm");
+        assert_eq!(c.disk_peak, sample("", 1.6, 0.0, 0.0, false).disk_peak);
+        assert_eq!(c.disk_growth, sample("", 0.0, 0.5, 0.0, false).disk_growth, "median growth");
+        assert_eq!(c.memory_peak, sample("", 0.0, 0.0, 3.3, false).memory_peak);
+        assert_eq!(c.basis, Basis::Measured { runs: 3 });
+        assert_eq!(c.describe(), "loom cargo test warm: 1.6 GB disk, 3.3 GB memory (3 runs)");
+    }
+
+    /// Only the latest runs count: the code grows, and a build from weeks ago says little about today's.
+    #[test]
+    fn only_the_latest_runs_count() {
+        let mut samples: Vec<Sample> = (0..RECENT).map(|_| sample("k", 1.0, 0.2, 1.0, false)).collect();
+        samples.push(sample("k", 9.0, 9.0, 9.0, false));
+        let c = estimate(&samples, "k");
+        assert_eq!((c.disk_peak, c.memory_peak), (GB, GB));
+    }
+
+    /// Disk is the volume's: a run that overlapped another counts only when no clean run is known. Memory is the run's
+    /// own process tree, so it always counts.
+    #[test]
+    fn overlapped_runs_count_for_disk_only_without_a_clean_one() {
+        let mixed = [sample("k", 4.0, 2.0, 5.0, true), sample("k", 1.0, 0.3, 2.0, false)];
+        let c = estimate(&mixed, "k");
+        assert_eq!(c.disk_peak, GB, "the clean run's disk");
+        assert_eq!(c.memory_peak, 5 * GB, "the overlapped run's memory still counts");
+        let only = [sample("k", 4.0, 2.0, 5.0, true)];
+        assert_eq!(estimate(&only, "k").disk_peak, 4 * GB, "no clean run: the overlapped one, rather than nothing");
+    }
+
+    #[test]
+    fn cold_and_warm_are_different_kinds() {
+        let samples = [sample("loom cargo test cold", 6.0, 4.0, 3.5, false), sample("loom cargo test warm", 1.0, 0.2, 3.0, false)];
+        assert_eq!(estimate(&samples, "loom cargo test warm").disk_peak, GB);
+        assert_eq!(estimate(&samples, "loom cargo test cold").disk_peak, 6 * GB);
+    }
+
+    #[test]
+    fn a_new_kind_takes_the_largest_peaks_and_says_so() {
+        let samples = [sample("app pnpm build warm", 0.5, 0.1, 4.0, false), sample("loom cargo test warm", 1.5, 0.2, 3.0, false)];
+        let c = estimate(&samples, "columnar cargo test cold");
+        assert_eq!((c.disk_peak, c.memory_peak), (sample("", 1.5, 0.0, 0.0, false).disk_peak, 4 * GB));
+        assert_eq!(
+            c.basis,
+            Basis::LargestKind { disk_from: "loom cargo test warm".into(), memory_from: "app pnpm build warm".into() }
+        );
+        assert!(c.describe().contains("no run of this kind yet"), "{}", c.describe());
+    }
+
+    #[test]
+    fn with_no_history_the_cost_is_unknown_and_says_so() {
+        let c = estimate(&[], "loom cargo test warm");
+        assert!(!c.is_known());
+        assert_eq!((c.disk_peak, c.memory_peak), (0, 0));
+        assert_eq!(c.describe(), "loom cargo test warm: cost unknown, no heavy run measured yet");
+    }
+}

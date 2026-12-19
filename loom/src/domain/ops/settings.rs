@@ -164,12 +164,6 @@ pub const SPECS: &[Spec] = &[
         about: "Each worktree's cargo builds go to <root>/<worktree> unless CARGO_TARGET_DIR is set; empty is off",
     },
     Spec {
-        key: "clean.auto_below_gb",
-        kind: Kind::Count,
-        fallback: "12",
-        about: "Below this much free disk, `loom clean` runs on its own before a heavy run and tells the room",
-    },
-    Spec {
         key: "clean.worktrees",
         kind: Kind::Text,
         fallback: "",
@@ -192,12 +186,6 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Count,
         fallback: "6",
         about: "A person or session holding more open items on now than this is flagged as overloaded on Home and in `loom today`",
-    },
-    Spec {
-        key: "clean.build_idle",
-        kind: Kind::Duration,
-        fallback: "2h",
-        about: "A build folder untouched this long whose worktree is gone is removed by `loom clean` and before heavy runs",
     },
     Spec {
         key: "team.asks",

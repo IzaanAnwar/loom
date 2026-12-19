@@ -77,7 +77,8 @@ pub fn suggest(app: &mut App, id: &str, plan: Option<&PlanFile>) -> Result<Out> 
             children.push((c.id.clone(), c.title.clone(), files_of(&c.id)?));
         }
         let live = r.runs(&RunQuery { kind: Some(RunKind::Builder), states: live_states(), ..Default::default() })?;
-        let free = crate::domain::ops::capacity::builders_limit(r, ctx.cfg)?.saturating_sub(live.len() as u32);
+        let limit = crate::domain::ops::capacity::Pool::Shared.limit(r, ctx)?;
+        let free = limit.map_or(u32::MAX, |l| l.saturating_sub(live.len() as u32));
         Ok((children, files_of(&work.id)?, free))
     })?;
     let s = lanes::suggest(&lanes::Input {

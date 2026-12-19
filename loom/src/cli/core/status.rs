@@ -51,6 +51,12 @@ pub enum CapacityCmd {
         #[arg(long)]
         why: Option<String>,
     },
+    /// The owner drops a limit he set: `builders`, so the builder count follows the machine's measured room again.
+    Unset {
+        what: String,
+        #[arg(long)]
+        why: Option<String>,
+    },
     /// Builder pools for sessions on another account.
     #[command(subcommand)]
     Pool(PoolCmd),
@@ -86,6 +92,12 @@ pub fn capacity(app: &mut App, a: CapacityArgs) -> Result<Out> {
         Some(CapacityCmd::Set { what, n, why }) => {
             Some((if what == "builders" { Change::Builders(n) } else { Change::Holders(what, n) }, why))
         }
+        Some(CapacityCmd::Unset { what, why }) => {
+            if what != "builders" {
+                return Err(crate::error::Error::usage(format!("only builders can be unset, not {what}")));
+            }
+            Some((Change::ClearBuilders, why))
+        }
         Some(CapacityCmd::Pool(PoolCmd::Set { name, sessions, builders, exempt, why })) => {
             Some((Change::Pool(name, PoolConfig { sessions, builders, exempt }), why))
         }
@@ -93,6 +105,9 @@ pub fn capacity(app: &mut App, a: CapacityArgs) -> Result<Out> {
     };
     if let Some((change, why)) = change {
         app.write(Source::Cli, |tx, ctx| capacity::set(tx, ctx, change, why.as_deref()))?;
+    }
+    if let Err(e) = super::heavy::measure_room(app) {
+        eprintln!("loom: could not measure the machine for builders: {e}");
     }
     let c = app.write(Source::Cli, |tx, ctx| {
         run::sweep(tx, ctx)?;

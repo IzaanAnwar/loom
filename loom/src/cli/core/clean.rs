@@ -1,12 +1,14 @@
 //! `loom clean` (v3, the machine guardian): frees disk from what is safe to remove. Worktrees whose branch merged
-//! and that have no changes and no live owner, build folders of worktrees that are gone, and, while no heavy run
-//! holds the machine, the Go test cache, the pnpm store's unused packages and Docker's old build cache. It prints
-//! what it would remove unless `--apply`; below `clean.auto_below_gb` free disk, `lock run heavy` removes the orphaned
-//! build folders and idle caches by itself before it waits on disk, and the room hears what it freed. A worktree is only ever
-//! removed by `loom clean --apply`, and never one with uncommitted, untracked or ignored files (caches aside) or
-//! commits that are on no remote and in no merged PR.
+//! and that have no changes and no live owner, build folders of worktrees that are gone, loom's own build units that
+//! are provably unused (`units`), and, while no heavy run holds the machine, the Go test cache, the pnpm store's unused
+//! packages and Docker's old build cache. It prints what it would remove unless `--apply`. Nothing goes by age. When a
+//! heavy run does not fit, `lock run heavy` frees the build units and orphaned build folders loom can prove unused by
+//! itself (never a shared cache, never a worktree), and the room hears what it freed. A worktree is only ever removed
+//! by `loom clean --apply`, and never one with uncommitted, untracked or ignored files (caches aside) or commits that
+//! are on no remote and in no merged PR.
 
 pub(super) mod cargo;
+pub(super) mod units;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -105,6 +107,14 @@ pub fn plan(r: &dyn Reader, ctx: &ops::Ctx) -> Result<Vec<Item>> {
     plan_with(r, ctx, true)
 }
 
+/// A branch is done when a PR of it merged and none of it is open, and no session holds it.
+pub(super) fn branch_done(r: &dyn Reader, branch: &str) -> Result<bool> {
+    let held = r.claims(None)?.iter().any(|c| c.kind == ClaimKind::Branch && c.target == branch);
+    let prs = r.prs(&PrQuery { branch: Some(branch.to_string()), ..Default::default() })?;
+    let merged = prs.iter().any(|p| p.state == PrState::Merged) && prs.iter().all(|p| p.state != PrState::Open);
+    Ok(merged && !held)
+}
+
 fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     let worktrees = expand(&settings::get(r, ctx.cfg, "clean.worktrees")?);
@@ -148,7 +158,6 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
             }
         }
     }
-    let idle = settings::duration(r, ctx.cfg, "clean.build_idle")?;
     let going: std::collections::BTreeSet<String> = items
         .iter()
         .filter(|i| i.kind == "worktree")
@@ -170,9 +179,9 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
             if !orphan {
                 continue;
             }
-            if !quiet_for(&dir, idle) {
+            if let Some(why) = in_use(&dir) {
                 if worktrees_too {
-                    eprintln!("loom clean: keeps {} (orphaned, but written within clean.build_idle)", dir.display());
+                    eprintln!("loom clean: keeps {} (orphaned, but {why})", dir.display());
                 }
                 continue;
             }
@@ -186,9 +195,10 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
             });
         }
     }
-    // A lease whose command has not started (this run's own, waiting on disk) is not a build in progress.
+    // Shared caches are the user's, not loom's: only an explicit `loom clean` touches them, and only while no heavy
+    // command runs. A lease whose command has not started is not a build in progress.
     let quiet = ops::lock::held(r, "heavy", ctx.now)?.iter().all(|l| l.child_pid.is_none());
-    if quiet {
+    if quiet && worktrees_too {
         if let Some(go) = run(None, "go", &["env", "GOCACHE"]).filter(|p| !p.is_empty()) {
             items.push(Item {
                 kind: "cache",
@@ -243,9 +253,16 @@ pub fn clean(app: &mut App, apply: bool) -> Result<Report> {
 
 fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report> {
     let mut items = app.read(|r, ctx| plan_with(r, ctx, worktrees_too))?;
+    let scans = cargo::scan_all(app)?;
+    cargo::record(app, &scans)?;
+    items.extend(unit_items(&scans));
     if apply {
         let before = crate::host::facts(&crate::server::machine::work_dir(&app.cfg)).disk_free_bytes;
-        items.iter_mut().for_each(remove);
+        items.iter_mut().filter(|i| i.kind != UNITS).for_each(remove);
+        if items.iter().any(|i| i.kind == UNITS) {
+            let freed = cargo::reclaim(app, u64::MAX)?;
+            eprintln!("loom clean: freed {} build units ({})", freed.units.len(), gb(freed.bytes));
+        }
         let after = crate::host::facts(&crate::server::machine::work_dir(&app.cfg)).disk_free_bytes;
         let freed =
             after.zip(before).map(|(a, b)| a.saturating_sub(b)).unwrap_or_else(|| items.iter().map(|i| i.bytes).sum());
@@ -253,6 +270,32 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report>
     }
     let freed_bytes = items.iter().map(|i| i.bytes).sum();
     Ok(Report { applied: false, items, freed_bytes })
+}
+
+const UNITS: &str = "units";
+
+/// loom's provably unused build units, one line per worktree and reason.
+fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
+    let mut groups: std::collections::BTreeMap<(String, String, bool), (u64, usize)> = Default::default();
+    for t in scans {
+        for r in &t.scan.reclaimable {
+            let superseded = r.why.starts_with("superseded");
+            let why = if superseded { "superseded by a newer build".to_string() } else { r.why.clone() };
+            let e = groups.entry((format!("{} in {}", r.worktree, t.target.display()), why, superseded)).or_default();
+            e.0 += r.bytes;
+            e.1 += 1;
+        }
+    }
+    let mut items: Vec<Item> = groups
+        .into_iter()
+        .map(|((what, why, _), (bytes, n))| Item { kind: UNITS, what, bytes, why: format!("{n} build unit(s): {why}"), error: None })
+        .collect();
+    let unknown: u64 = scans.iter().map(|t| t.scan.owner_unknown).sum();
+    if unknown > 0 {
+        eprintln!("loom clean: keeps {} of build units no ledger traces to a worktree (owner unknown)", gb(unknown));
+    }
+    items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
+    items
 }
 
 /// Inside a build folder: the checkouts that built into it, one path a line.
@@ -288,11 +331,17 @@ fn gone_worktrees(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> 
         .collect())
 }
 
-/// Nothing under `dir` (three levels down, where cargo writes while it builds) changed within `idle`.
-fn quiet_for(dir: &Path, idle: std::time::Duration) -> bool {
-    let mins = (idle.as_secs() / 60).max(1).to_string();
-    let recent = run(None, "find", &[&dir.to_string_lossy(), "-maxdepth", "3", "-mmin", &format!("-{mins}"), "-print", "-quit"]);
-    recent.is_some_and(|out| out.trim().is_empty())
+/// Why a build folder is in use, if it is: a Cargo build holds one of its profiles, or a process has a file in it
+/// open. When the open files can't be listed it counts as in use: nothing is removed on a guess.
+fn in_use(dir: &Path) -> Option<String> {
+    if units::building(dir) {
+        return Some("a Cargo build holds it".into());
+    }
+    match crate::host::usage::open_under(&std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
+        Ok(open) if open.is_empty() => None,
+        Ok(open) => Some(format!("{} of its files are open", open.len())),
+        Err(why) => Some(why),
+    }
 }
 
 pub fn gb(b: u64) -> String {
@@ -301,7 +350,7 @@ pub fn gb(b: u64) -> String {
 
 pub fn text(r: &Report) -> String {
     if r.items.is_empty() {
-        return "Nothing to clean: no merged worktrees, orphaned build folders or idle caches.".into();
+        return "Nothing to clean: no merged worktrees, orphaned build folders, provably unused build units or idle caches.".into();
     }
     let mut lines: Vec<String> = r
         .items
@@ -353,26 +402,35 @@ pub fn tell_room(app: &mut App, r: &Report) {
     }
 }
 
-/// Before a heavy run: below `clean.auto_below_gb` free, orphaned build folders and idle caches go before
-/// the run is made to wait on disk, and the room hears it. Worktrees never go here: removing one is `loom clean
-/// --apply`, explicit and reported. True when something was removed, so the caller measures again.
-pub fn auto(app: &mut App, disk_free: Option<u64>) -> bool {
-    let below = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.auto_below_gb")).unwrap_or(0);
-    if disk_free.is_none_or(|b| b >= below * 1_000_000_000) {
-        return false;
-    }
-    match clean_with(app, true, false) {
-        Ok(r) if r.items.iter().any(|i| i.error.is_none()) => {
-            eprintln!("loom: free disk was low; {}", text(&r).lines().last().unwrap_or_default());
-            tell_room(app, &r);
-            true
-        }
-        Ok(_) => false,
+/// Before a heavy run that does not fit: orphaned build folders and provably unused build units go, at most until
+/// `enough` bytes are free, and the room hears it. Worktrees and shared caches never go here. The bytes freed, so the
+/// caller measures again.
+pub fn before_heavy(app: &mut App, enough: u64) -> u64 {
+    let orphans = match app.read(|r, ctx| plan_with(r, ctx, false)) {
+        Ok(items) => items,
         Err(e) => {
-            eprintln!("loom: the automatic clean failed: {e}");
-            false
+            eprintln!("loom: could not list orphaned build folders: {e}");
+            Vec::new()
         }
+    };
+    let mut items: Vec<Item> = orphans.into_iter().filter(|i| i.kind == "build").collect();
+    items.iter_mut().for_each(remove);
+    let mut freed: u64 = items.iter().filter(|i| i.error.is_none()).map(|i| i.bytes).sum();
+    match cargo::reclaim(app, enough.saturating_sub(freed)) {
+        Ok(f) => {
+            freed += f.bytes;
+            if f.bytes > 0 {
+                items.push(Item { kind: UNITS, what: format!("{} build units", f.units.len()), bytes: f.bytes, why: "provably unused".into(), error: None });
+            }
+        }
+        Err(e) => eprintln!("loom: could not reclaim build units: {e}"),
     }
+    if !items.is_empty() {
+        let r = Report { applied: true, items, freed_bytes: freed };
+        eprintln!("loom: the build did not fit; {}", text(&r).lines().last().unwrap_or_default());
+        tell_room(app, &r);
+    }
+    freed
 }
 
 #[cfg(test)]

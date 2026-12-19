@@ -31,7 +31,11 @@ pub struct Coord {
     /// Builders live against the limit.
     /// Builders live in the shared pool against its limit; `pools` are the other accounts'.
     pub builders: u32,
-    pub builders_limit: u32,
+    /// None: no owner ceiling and no fresh measurement of the machine, so nothing limits them.
+    pub builders_limit: Option<u32>,
+    /// Heavy runs waiting for the machine (they hold no lock slot), each with the measurement that holds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machine_waits: Vec<super::heavy::MachineWait>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pools: Vec<PoolLoad>,
     pub typical_builder_secs: Option<u64>,
@@ -127,7 +131,8 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         processes,
         queue: super::queue::view(r, ctx)?,
         builders: live.len() as u32,
-        builders_limit: super::capacity::builders_limit(r, ctx.cfg)?,
+        builders_limit: super::capacity::Pool::Shared.limit(r, ctx)?,
+        machine_waits: super::heavy::machine_waiters(r, ctx.now)?,
         typical_builder_secs: super::queue::typical(r, ctx.now)?,
         qa: super::lock::qa_slot(r, ctx.cfg, ctx.now)?,
         external: external(r, ctx)?,

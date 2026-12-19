@@ -192,12 +192,25 @@ pub fn renew(tx: &mut dyn Tx, ctx: &Ctx, domain: &str, ttl: Duration, pid: i64, 
     }
 }
 
-pub fn release(tx: &mut dyn Tx, ctx: &Ctx, domain: &str, pid: i64, host: &str, exit: Option<i32>) -> Result<bool> {
+/// Gives the lease back; `usage` is what a heavy command measurably cost (`build_cost::Sample`), learned from by the
+/// next run of its kind.
+pub fn release(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    domain: &str,
+    pid: i64,
+    host: &str,
+    exit: Option<i32>,
+    usage: Option<serde_json::Value>,
+) -> Result<bool> {
     let Some(l) = mine(&*tx, domain, pid, host)? else { return Ok(false) };
     let released = tx.delete_lock(&l.domain, pid, host)?;
     if released {
         let held_ms = ctx.now.unix_ms() - l.acquired_at.unix_ms();
-        let data = json!({"pid": pid, "host": host, "exit": exit, "held_ms": held_ms});
+        let mut data = json!({"pid": pid, "host": host, "exit": exit, "held_ms": held_ms});
+        if let Some(u) = usage {
+            data["usage"] = u;
+        }
         emit(tx, ctx, ctx.event(ty::LOCK_RELEASED).subject(domain).data(data))?;
     }
     Ok(released)

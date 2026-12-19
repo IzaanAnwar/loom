@@ -40,15 +40,46 @@ pub fn settings(r: &dyn Reader) -> Result<Settings> {
     Ok(r.meta(SETTINGS)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
 }
 
-/// The shared builder limit in force: the setting, else `[capacity] builders`.
-pub fn builders_limit(r: &dyn Reader, cfg: &crate::config::Config) -> Result<u32> {
-    Ok(settings(r)?.builders.unwrap_or(cfg.capacity.builders))
+/// The owner's ceiling on shared builders, if he set one (`loom capacity set builders`, else `[capacity] builders`).
+/// No ceiling is the default: the builder count is what the machine has room for (`machine_limit`).
+pub fn builders_limit(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Option<u32>> {
+    Ok(settings(r)?.builders.or(cfg.capacity.builders))
+}
+
+/// Builders that run at once, for a plan's forecast: the limit in force, else the builders live now (at least one).
+pub fn builders_at_once(r: &dyn Reader, cfg: &crate::config::Config, now: crate::clock::Ts) -> Result<u32> {
+    let machine = machine_limit(r, now)?.map(|(m, _)| m);
+    let limit = match (builders_limit(r, cfg)?, machine) {
+        (Some(o), Some(m)) => Some(o.min(m)),
+        (o, m) => o.or(m),
+    };
+    Ok(limit.unwrap_or(all_live_builders(r)?).max(1))
+}
+
+/// Builders the laptop has room for now, every pool together: the live ones plus what the last measurement found
+/// room for, less the builders started since (`heavy::room`). None while no build was measured or the measurement is
+/// stale.
+pub fn machine_limit(r: &dyn Reader, now: crate::clock::Ts) -> Result<Option<(u32, super::heavy::Room)>> {
+    let Some(room) = super::heavy::room(r, now)? else { return Ok(None) };
+    Ok(Some((room.limit(), room)))
+}
+
+/// The limit a pool's builders count against now: its owner limit and the machine's room, whichever is lower. The
+/// machine's room is laptop-wide, so a pool gets the room left after every pool's live builders.
+fn pool_limit(r: &dyn Reader, ctx: &Ctx, owner: Option<u32>, pool: &Pool) -> Result<Option<u32>> {
+    let Some((machine, _)) = machine_limit(r, ctx.now)? else { return Ok(owner) };
+    let left = machine.saturating_sub(all_live_builders(r)?);
+    let here = live_in(r, ctx.cfg, pool)?.len() as u32 + left;
+    Ok(Some(owner.map_or(here, |o| o.min(here))))
 }
 
 /// One change to the settings.
 #[derive(Clone, Debug)]
 pub enum Change {
     Builders(u32),
+    /// Drops the owner's builder ceiling set here: builders follow the machine again, or `[capacity] builders` when
+    /// loom.toml sets one.
+    ClearBuilders,
     Holders(String, u32),
     Pool(String, PoolConfig),
     RemovePool(String),
@@ -67,6 +98,10 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, change: Change, why: Option<&str>) -> Res
             }
             s.builders = Some(*n);
             json!({"builders": n})
+        }
+        Change::ClearBuilders => {
+            s.builders = None;
+            json!({"builders": null})
         }
         Change::Holders(domain, n) => {
             if ctx.cfg.domain.get(domain).map(|d| d.mode) != Some(DomainMode::Exclusive) {
@@ -128,12 +163,14 @@ pub enum Pool {
 }
 
 impl Pool {
-    pub fn limit(&self, r: &dyn Reader, cfg: &crate::config::Config) -> Result<Option<u32>> {
-        Ok(match self {
-            Pool::Shared => Some(builders_limit(r, cfg)?),
+    /// The builders this pool takes now, None for no limit.
+    pub fn limit(&self, r: &dyn Reader, ctx: &Ctx) -> Result<Option<u32>> {
+        let owner = match self {
+            Pool::Shared => builders_limit(r, ctx.cfg)?,
             Pool::Named(n) => settings(r)?.pools.get(n).map(|p| p.builders),
-            Pool::Exempt => None,
-        })
+            Pool::Exempt => return Ok(None),
+        };
+        pool_limit(r, ctx, owner, self)
     }
 }
 
@@ -174,7 +211,7 @@ pub fn live_in(r: &dyn Reader, cfg: &crate::config::Config, pool: &Pool) -> Resu
 }
 
 /// Every live builder run, whatever its session's pool.
-fn all_live_builders(r: &dyn Reader) -> Result<u32> {
+pub fn all_live_builders(r: &dyn Reader) -> Result<u32> {
     Ok(r.runs(&RunQuery { kind: Some(RunKind::Builder), states: live_states(), ..Default::default() })?.len() as u32)
 }
 
@@ -227,10 +264,12 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
         let msg = format!("builders on this laptop {live}/{max}, every pool together: finish a run first, or pass --queue");
         return Ok(full("laptop", live as f64, max as f64, msg));
     }
-    if let Some(max) = pool.limit(r, ctx.cfg)? {
+    if let Some(max) = pool.limit(r, ctx)? {
         let live = live_in(r, ctx.cfg, &pool)?.len() as u32;
         if live >= max {
-            let msg = format!("builders {live}/{max}: finish a run first, or pass --queue");
+            let machine = machine_limit(r, ctx.now)?.filter(|(m, _)| *m <= max).map(|(_, room)| room.why);
+            let why = machine.map(|w| format!(" (the machine's room: {w})")).unwrap_or_default();
+            let msg = format!("builders {live}/{max}{why}: finish a run first, or pass --queue");
             return Ok(full("builders", live as f64, max as f64, msg));
         }
     }
@@ -270,8 +309,13 @@ fn limit(name: &str, load: u32, max: Option<u32>, mode: LimitMode, detail: Optio
 
 pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
     let cap = &ctx.cfg.capacity;
-    let shared = builders_limit(r, ctx.cfg)?;
-    let mut limits = vec![limit("builders", count_live_builders(r, ctx.cfg)?, Some(shared), LimitMode::Refuse, None)];
+    let shared = Pool::Shared.limit(r, ctx)?;
+    let machine = machine_limit(r, ctx.now)?.map(|(_, room)| room);
+    let detail = Some(match &machine {
+        Some(room) => format!("measured: {} more fit ({})", room.extra, room.why),
+        None => "no fresh measurement of a build yet: the owner's ceiling alone".to_string(),
+    });
+    let mut limits = vec![limit("builders", count_live_builders(r, ctx.cfg)?, shared, LimitMode::Refuse, detail)];
     // Every live builder on the laptop, whatever its pool, against `capacity.laptop_builders` when set.
     // Shown when it can differ from the shared count: a laptop limit is set, or pools split the builders.
     let laptop_max = laptop(r, ctx.cfg)?.map(|(_, m)| m);
@@ -280,10 +324,12 @@ pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
         limits.push(limit("laptop", all_live_builders(r)?, laptop_max, LimitMode::Refuse, detail));
     }
     for (name, p) in &settings(r)?.pools {
-        let live = live_in(r, ctx.cfg, &Pool::Named(name.clone()))?.len() as u32;
+        let pool = Pool::Named(name.clone());
+        let live = live_in(r, ctx.cfg, &pool)?.len() as u32;
         let detail = Some(format!("sessions {}", p.sessions.join(", ")));
-        limits.push(limit(&format!("pool:{name}"), live, Some(p.builders), LimitMode::Refuse, detail));
+        limits.push(limit(&format!("pool:{name}"), live, pool.limit(r, ctx)?, LimitMode::Refuse, detail));
     }
+    limits.extend(machine_limits(r, ctx)?);
     let mut domains = Vec::new();
     for (name, d) in &ctx.cfg.domain {
         let runs: Vec<String> = r
@@ -353,6 +399,34 @@ pub fn compute(r: &dyn Reader, ctx: &Ctx) -> Result<Capacity> {
     Ok(Capacity { at: ctx.now, limits, domains, queued, line, accounts })
 }
 
+/// The runs waiting on the machine and what holds them, and the build space loom can or cannot reclaim: shown, never
+/// refusing by themselves.
+fn machine_limits(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Limit>> {
+    let mut out = Vec::new();
+    let waiting = super::heavy::machine_waiters(r, ctx.now)?;
+    let whys: Vec<String> = waiting.iter().map(|w| format!("pid {}: {}", w.pid, w.why)).collect();
+    let detail = (!whys.is_empty()).then(|| whys.join("; "));
+    out.push(limit("machine", waiting.len() as u32, None, LimitMode::Show, detail));
+    if let Some(scan) = super::heavy::reclaim_scan(r)? {
+        let reclaimable: u64 = scan.reclaimable.values().sum();
+        let per: Vec<String> = scan.reclaimable.iter().map(|(w, b)| format!("{w} {}", gb(*b))).collect();
+        let at = scan.at.map(|t| format!(" at {t}")).unwrap_or_default();
+        let detail = format!("reclaimable {}{}; scanned{at}", gb(reclaimable), if per.is_empty() { String::new() } else { format!(" ({})", per.join(", ")) });
+        out.push(limit("reclaimable_gb", gb_whole(reclaimable), None, LimitMode::Show, Some(detail)));
+        let detail = "build units no ledger traces to a worktree: kept, never freed".to_string();
+        out.push(limit("owner_unknown_gb", gb_whole(scan.owner_unknown), None, LimitMode::Show, Some(detail)));
+    }
+    Ok(out)
+}
+
+fn gb(bytes: u64) -> String {
+    crate::domain::build_cost::gb(bytes)
+}
+
+fn gb_whole(bytes: u64) -> u32 {
+    (bytes as f64 / (1u64 << 30) as f64).round() as u32
+}
+
 fn line(limits: &[Limit]) -> String {
     limits
         .iter()
@@ -362,6 +436,9 @@ fn line(limits: &[Limit]) -> String {
                 "review.team" => "team reviews",
                 "review.stale" => "stale",
                 "model.weekly" => "7d",
+                "machine" => "waiting on the machine",
+                "reclaimable_gb" => "reclaimable GB",
+                "owner_unknown_gb" => "owner unknown GB",
                 n => n.strip_prefix("pool:").unwrap_or(n),
             };
             match (l.name.as_str(), l.limit, l.status) {

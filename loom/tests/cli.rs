@@ -70,7 +70,8 @@ impl Cli {
             .env_remove("LOOM_ACTOR")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
-            .env_remove("CODEX_THREAD_ID");
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CARGO_TARGET_DIR");
         c
     }
 
@@ -1457,10 +1458,10 @@ fn db_query_says_when_it_cut_rows_and_db_schema_prints_the_tables() {
     assert!(v["rows"].as_array().is_some_and(|r| r.iter().any(|c| c["name"] == "id")), "{v}");
 }
 
-/// A build folder goes once its worktree is gone and it sat idle past `clean.build_idle`, however the
-/// worktree was added: new branch, existing branch, relative path, by a subagent, through a shell variable. Both
-/// `loom clean --apply` and the clean before a heavy run on a low disk remove it, and keep the folders of worktrees
-/// that still exist and of one written within the window.
+/// A build folder goes once its worktree is gone and nothing has it open, however the worktree was added: new
+/// branch, existing branch, relative path, by a subagent, through a shell variable. Both `loom clean --apply` and the
+/// clean before a heavy run the disk does not admit remove it, and keep the folders of worktrees that still exist.
+/// Never by age (CER-919): a folder written a moment ago goes as soon as its worktree is gone.
 #[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added() {
@@ -1512,16 +1513,13 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
         std::fs::write(cli.facts(), facts.to_string()).unwrap();
         let script = "mkdir -p \"$CARGO_TARGET_DIR/debug/deps\" && touch \"$CARGO_TARGET_DIR/debug/deps/x\"";
         let out = cli
-            .cmd(T0, &["lock", "run", "heavy", "--fresh", "--", "sh", "-c", script])
+            .cmd(T0, &["lock", "run", "heavy", "--fresh", "--wait", "1s", "--", "sh", "-c", script])
             .current_dir(dir)
             .env("PATH", &path)
-            .env_remove("CARGO_TARGET_DIR")
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    let idle = || sh(&builds, "find . -exec touch -t 202001010000 {} +");
     // Each form, added from the main checkout and recorded by the hook as a session would; `live` stays.
     let add = |round: &str| -> Vec<String> {
         let t = trees.display();
@@ -1539,7 +1537,8 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
             sh(&repo, &command);
             hook(&command, agent);
             let name = format!("{round}-{form}");
-            heavy(&trees.join(&name), 100);
+            let (code, err) = heavy(&trees.join(&name), 100);
+            assert_eq!(code, Some(0), "{err}");
             names.push(name);
         }
         for name in names.iter().filter(|n| !n.ends_with("-live")) {
@@ -1562,9 +1561,6 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
     std::fs::create_dir_all(builds.join("legacy/debug")).unwrap();
     std::fs::create_dir_all(builds.join("kept/debug")).unwrap();
     let names = add("a");
-    let v = clean(&[]);
-    assert_eq!(v["items"], json!([]), "written just now");
-    idle();
     let v = clean(&["--apply"]);
     assert!(v["items"].as_array().unwrap().iter().all(|i| i["error"].is_null()), "{v}");
     for name in &names {
@@ -1579,9 +1575,10 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
     assert!(!present("legacy") && present("kept"), "{v}");
 
     let names = add("b");
-    idle();
-    let err = heavy(&trees.join("a-live"), 5);
-    assert!(err.contains("free disk was low"), "{err}");
+    // Under the floor: the run frees what is provably unused, then still waits (the pinned disk does not move).
+    let (code, err) = heavy(&trees.join("a-live"), 0);
+    assert_eq!(code, Some(3), "{err}");
+    assert!(err.contains("the build did not fit"), "{err}");
     for name in &names {
         assert_eq!(present(name), name.ends_with("-live"), "{name}: {err}");
     }

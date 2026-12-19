@@ -449,6 +449,10 @@ eval_file = "~/Work/acme/acme-engineering/loom/tests/search-eval.toml"
 
 # CER-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
 # the agents' scratch folder (/tmp/claude-<uid>) and these roots; never loom's data or config folders, dotfiles or .git.
+[skills]
+claude = []
+projects = []
+
 [doc]
 roots = []
 
@@ -470,10 +474,8 @@ roots = []
 "delivery.unreachable_after" = "5m"
 "scheduler.cache_ttl" = "24h"
 "scheduler.target_root" = "~/Work/acme/.worktrees/.loom-target"
-"clean.auto_below_gb" = "12"
 "clean.worktrees" = "~/Work/acme/.worktrees"
 "rules.loom_repo" = "engineering"
-"clean.build_idle" = "3d"
 "rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 

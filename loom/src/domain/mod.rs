@@ -1,5 +1,7 @@
 //! Rules: derivations (pure), projection of events onto rows, and the operations every surface calls.
 
+pub mod admission;
+pub mod build_cost;
 pub mod derive;
 pub mod event;
 pub mod feed;

@@ -29,7 +29,7 @@ fn heavy_runs_queue_in_turn_with_release_blocking_work_first() {
     assert_eq!(turn(&mut env, 4, 0), Err((2, 2)));
     assert_eq!(turn(&mut env, 5, 1), Err((1, 3)), "release-blocking work goes to the front");
     assert_eq!(turn(&mut env, 3, 0), Err((2, 3)), "a waiter keeps its place behind it");
-    env.as_(&human(), |tx, ctx| lock::release(tx, ctx, "heavy", 1, "host-a", Some(0)));
+    env.as_(&human(), |tx, ctx| lock::release(tx, ctx, "heavy", 1, "host-a", Some(0), None));
     assert_eq!(turn(&mut env, 3, 0), Err((2, 3)), "a freed slot goes to the head of the queue, not whoever asks");
     assert_eq!(turn(&mut env, 5, 1), Ok(5));
     assert_eq!(turn(&mut env, 3, 0), Err((1, 2)));
@@ -44,7 +44,7 @@ fn the_eta_comes_from_measured_holds() {
     for pid in 10..14 {
         assert_eq!(turn(&mut env, pid, 0).unwrap(), pid);
         env.advance(4);
-        env.as_(&human(), |tx, ctx| lock::release(tx, ctx, "heavy", pid, "host-a", Some(0)));
+        env.as_(&human(), |tx, ctx| lock::release(tx, ctx, "heavy", pid, "host-a", Some(0), None));
     }
     assert_eq!(env.db.read(|r| lock::typical_hold(r, "heavy")).unwrap(), Some(240));
 }

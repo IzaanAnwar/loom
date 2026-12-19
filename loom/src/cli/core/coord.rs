@@ -358,7 +358,11 @@ pub fn coord(app: &mut App, a: CoordArgs) -> Result<Out> {
         coord::view(&*tx, ctx, procs)
     })?;
     let pools: String = c.pools.iter().map(|p| format!(" · {} {}/{}", p.name, p.builders, p.limit)).collect();
-    let mut lines = vec![format!("builders {}/{}{pools}", c.builders, c.builders_limit)];
+    let limit = c.builders_limit.map_or("no limit".to_string(), |l| l.to_string());
+    let mut lines = vec![format!("builders {}/{limit}{pools}", c.builders)];
+    for w in &c.machine_waits {
+        lines.push(format!("heavy pid {} waits for the machine since {}: {}", w.pid, w.since, w.why));
+    }
     lines.push(match &c.qa {
         None => "qa free".to_string(),
         Some(s) => {

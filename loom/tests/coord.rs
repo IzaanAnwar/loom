@@ -603,7 +603,8 @@ impl Bin {
             .env_remove("LOOM_HOST_FACTS")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
-            .env_remove("CODEX_THREAD_ID");
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CARGO_TARGET_DIR");
         for (k, v) in env {
             c.env(k, v);
         }
@@ -1215,6 +1216,12 @@ fn capacity_settings_override_the_defaults_and_pools_admit_by_their_own_limit() 
 
     env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Holders("heavy".into(), 3), None));
     assert_eq!(read(&mut env, |r, ctx| ops::lock::holders(r, ctx.cfg, "heavy")), 3);
+
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::Builders(5), None));
+    assert_eq!(read(&mut env, |r, ctx| ops::capacity::builders_limit(r, ctx.cfg)), Some(5));
+    env.as_(&human(), |tx, ctx| ops::capacity::set(tx, ctx, Change::ClearBuilders, Some("follow the machine")));
+    let (limit, default) = read(&mut env, |r, ctx| Ok((ops::capacity::builders_limit(r, ctx.cfg)?, ctx.cfg.capacity.builders)));
+    assert_eq!((limit, default), (Some(3), Some(3)), "the ceiling set here is gone; loom.toml's is what is left");
 }
 
 /// A builder in a long Bash call (a test run, a background command it waits on) sends no
@@ -1362,7 +1369,8 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     std::fs::create_dir_all(orphan.join("debug")).unwrap();
     std::fs::write(orphan.join("debug/big"), vec![0u8; 4096]).unwrap();
     age(&orphan);
-    // A main clone's build folder has no worktree behind it to be gone, and a busy one was touched just now.
+    // A main clone's build folder has no worktree behind it to be gone, and a busy one has a file open (CER-919: in
+    // use, never "touched recently", keeps a folder).
     let clone = b.dir.join("builds/acme-app");
     std::fs::create_dir_all(clone.join("debug")).unwrap();
     age(&clone);
@@ -1370,15 +1378,17 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     std::fs::create_dir_all(busy.join("debug/deps")).unwrap();
     age(&busy);
     std::fs::write(busy.join("debug/deps/new.o"), b"x").unwrap();
+    let open = std::fs::File::open(busy.join("debug/deps/new.o")).unwrap();
     let facts = b.dir.join("facts.json");
     write_facts(&facts, 60.0, 1.0, 5);
     let f = facts.display().to_string();
     let out =
         b.cmd(&["lock", "run", "heavy", "--wait", "1s", "--", "true"], &[("LOOM_HOST_FACTS", &f)]).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("free disk was low; Freed"), "cleaned first: {err}");
+    assert!(err.contains("the build did not fit; Freed"), "cleaned first: {err}");
     assert!(!orphan.exists(), "the orphaned build folder went");
-    assert!(clone.exists() && busy.exists(), "a main clone's build and one being written stay");
+    assert!(clone.exists() && busy.exists(), "a main clone's build and one in use stay");
+    drop(open);
     assert_eq!(out.status.code(), Some(3), "still too little disk: it blocks: {err}");
     assert!(err.contains("free disk 5 GB (needs 10 GB)"), "{err}");
 
@@ -1679,6 +1689,46 @@ fn review_two_waiting_heavy_runs_do_not_block_each_other() {
     let c = two.wait_with_output().unwrap();
     assert_eq!((a.status.code(), c.status.code()), (Some(0), Some(0)), "both start once the machine recovers: {}\n{}",
         String::from_utf8_lossy(&a.stderr), String::from_utf8_lossy(&c.stderr));
+}
+
+/// 19 Dec: in a `CARGO_TARGET_DIR` shared by worktrees, one worktree's build replaced `target/debug/loom` while
+/// another worktree's run tested it. Worktrees sharing a target folder take turns, with a heavy slot free; runs of the
+/// same worktree share it, and a run in another folder starts.
+#[cfg(unix)] // Unix commands in the fixture
+#[test]
+fn worktrees_sharing_a_cargo_target_take_turns() {
+    let b = Bin::new("coord-target", 3);
+    let ok = b.facts(60.0);
+    let repo = |name: &str| {
+        let dir = b.dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        std::fs::canonicalize(dir).unwrap()
+    };
+    let (one, two) = (repo("wt-one"), repo("wt-two"));
+    let shared = b.dir.join("shared-target").display().to_string();
+    let run = |dir: &PathBuf, target: &str, args: &[&str]| {
+        let mut c = b.cmd(args, &[("LOOM_HOST_FACTS", ok.as_str()), ("CARGO_TARGET_DIR", target)]);
+        c.current_dir(dir);
+        c
+    };
+    let mut first = run(&one, &shared, &["lock", "run", "heavy", "--", "sleep", "4"]).spawn().unwrap();
+    until("the first run's slot", 5, || b.json(&["lock", "list"], &[]).1.as_array().is_some_and(|a| a.len() == 1));
+
+    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "true"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "another worktree in the same target waits though a slot is free: {err}");
+    assert!(err.contains(&format!("in use by a heavy run of {}", one.display())), "it names the worktree: {err}");
+
+    let out = run(&one, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "true"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "the same worktree shares it: {}", String::from_utf8_lossy(&out.stderr));
+    let other = b.dir.join("other-target").display().to_string();
+    let out = run(&two, &other, &["lock", "run", "heavy", "--wait", "1s", "--", "true"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "another folder starts: {}", String::from_utf8_lossy(&out.stderr));
+
+    assert!(first.wait().unwrap().success());
+    let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "2s", "--", "true"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "the folder is free once its run ends: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// A heavy run waiting on the machine holds no slot: it never jams the queue for runs that can start.

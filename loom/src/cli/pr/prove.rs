@@ -94,7 +94,7 @@ fn run_one(
     let text = format!("loom pr prove {}#{}: {}", pr.repo, pr.number, check.argv.join(" "));
     eprintln!("loom: {}", check.argv.join(" "));
     let started = Instant::now();
-    let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd)?;
+    let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd, &check.argv)?;
     let ms = started.elapsed().as_millis() as i64;
     let changed = !export.unchanged()?;
     if changed {

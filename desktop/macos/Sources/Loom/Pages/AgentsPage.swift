@@ -268,7 +268,7 @@ private struct AgentsCoord: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
-                        PageStat(label: "builders", value: "\(coord["builders"].text) of \(coord["builders_limit"].text)")
+                        PageStat(label: "builders", value: coord["builders_limit"].isNull ? "\(coord["builders"].text), no ceiling" : "\(coord["builders"].text) of \(coord["builders_limit"].text)")
                         PageStat(label: "queued", value: "\(coord["queue"].count)")
                         PageStat(label: "processes", value: "\(coord["processes"].count)")
                         PageStat(label: "typical build", value: hours(coord["typical_builder_secs"].double.map { $0 / 3600 }))

@@ -30,19 +30,19 @@ struct RuntimeSettingsPage: View {
                         .pagePanel()
                         PageHeading(title: "Capacity")
                         VStack(alignment: .leading, spacing: 8) {
-                            Stepper("Builders at once: \(builders) (default \(value["capacity"]["builders_default"].text))", value: $builders, in: 1...16)
+                            Stepper(builderLabel(value["capacity"]), value: $builders, in: 1...16)
                             Stepper("Heavy runs at once: \(heavy) (default \(value["capacity"]["heavy_default"].text))", value: $heavy, in: 1...8)
                             HStack {
                                 TextField("Why", text: $why)
                                 Button("Apply") {
                                     let args = JSON.args([
-                                        "builders": builders == value["capacity"]["builders"].int ? nil : .number(Double(builders)),
+                                        "builders": builders == 0 || builders == value["capacity"]["builders"].int ? nil : .number(Double(builders)),
                                         "heavy": heavy == value["capacity"]["heavy"].int ? nil : .number(Double(heavy)),
                                         "why": Optional(why).json,
                                     ])
                                     Task { if await info.act(model, "capacity.set", args, done: "Capacity set") { why = "" } }
                                 }
-                                .disabled(info.acting || (builders == value["capacity"]["builders"].int && heavy == value["capacity"]["heavy"].int))
+                                .disabled(info.acting || ((builders == 0 || builders == value["capacity"]["builders"].int) && heavy == value["capacity"]["heavy"].int))
                             }
                             if let error = info.error { Text(error).foregroundStyle(.orange) }
                         }
@@ -62,8 +62,15 @@ struct RuntimeSettingsPage: View {
         .keepsFresh(settings, model, every: 30)
     }
 
+    /// CER-919: no ceiling (0 here) means builders follow the machine's measured room.
+    private func builderLabel(_ capacity: JSON) -> String {
+        let now = builders == 0 ? "no ceiling, the machine decides" : "\(builders)"
+        let file = capacity["builders_default"].isNull ? "" : " (loom.toml sets \(capacity["builders_default"].text))"
+        return "Builders at once: \(now)\(file)"
+    }
+
     private func syncCapacity(_ value: JSON) {
-        builders = value["capacity"]["builders"].int ?? builders
+        builders = value["capacity"]["builders"].int ?? 0
         heavy = value["capacity"]["heavy"].int ?? heavy
     }
 }

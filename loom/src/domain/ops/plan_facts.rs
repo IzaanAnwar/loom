@@ -116,7 +116,7 @@ pub fn facts(r: &dyn Reader, cfg: &Config, parent: &str, plan: &PlanFile, now: T
         history,
         load,
         review: None,
-        builders: super::capacity::builders_limit(r, cfg)?,
+        builders: super::capacity::builders_at_once(r, cfg, now)?,
         days_to_deadline,
         ..Default::default()
     })

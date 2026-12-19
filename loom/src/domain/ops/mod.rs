@@ -36,6 +36,7 @@ pub mod grant;
 pub mod grant_scope;
 pub mod guest;
 pub mod handoff;
+pub mod heavy;
 pub mod hold;
 pub mod home;
 pub mod improve;

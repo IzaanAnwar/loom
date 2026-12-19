@@ -788,6 +788,12 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
         at: None,
         reserved: false,
     };
+    // The machine's room is measured before the write, never inside it: a start is let through against it.
+    if spawn.kind == RunKind::Builder
+        && let Err(e) = crate::cli::core::heavy::measure_room(app)
+    {
+        eprintln!("loom: could not measure the machine for builders: {e}");
+    }
     let admitted = app.write(Source::Hook, |tx, ctx| {
         let known = match &spawn.work_id {
             Some(w) => tx.work(w)?.is_some(),

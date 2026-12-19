@@ -19,7 +19,7 @@ pub fn status(r: &dyn Reader, ctx: &Ctx) -> Result<Status> {
     let s = Status {
         at: ctx.now,
         builders_live: load("builders").map_or(0, |l| l.load),
-        builders_limit: super::capacity::builders_limit(r, ctx.cfg)?,
+        builders_limit: super::capacity::Pool::Shared.limit(r, ctx)?,
         queued: cap.queued.len() as u32,
         decisions_open: open.len() as u32,
         gates_open: open.iter().filter(|d| d.gate_for.is_some()).count() as u32,
@@ -36,7 +36,10 @@ pub fn status(r: &dyn Reader, ctx: &Ctx) -> Result<Status> {
 }
 
 fn line(s: &Status) -> String {
-    let mut parts = vec![format!("builders {}/{}", s.builders_live, s.builders_limit)];
+    let mut parts = vec![match s.builders_limit {
+        Some(limit) => format!("builders {}/{limit}", s.builders_live),
+        None => format!("builders {}", s.builders_live),
+    }];
     for (n, label) in [
         (s.queued, "queued"),
         (s.decisions_open, "needs you"),

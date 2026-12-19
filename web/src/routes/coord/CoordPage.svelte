@@ -76,9 +76,11 @@
 
   const sub = $derived(
     data
-      ? `builders ${data.builders}/${data.builders_limit} · ${data.queue.length} queued · ${data.overlaps.length} overlaps · ${data.topics.length} topics`
+      ? `builders ${limited(data.builders, data.builders_limit)} · ${data.queue.length} queued · ${data.overlaps.length} overlaps · ${data.topics.length} topics`
       : undefined,
   );
+  /** CER-919: builders against their limit, or alone while nothing limits them. */
+  const limited = (n: number, limit: number | null) => (limit === null ? `${n}` : `${n}/${limit}`);
   /** CER-582: live runs for the table, and processes grouped by the session that holds them. */
   const runs = $derived(live.agents.filter((r) => ['running', 'awaiting_owner', 'queued', 'validating', 'stalled'].includes(r.exec_state)));
   const groups = $derived.by(() => {
@@ -126,8 +128,23 @@
           <span class="muted"><code>loom lock run heavy</code> waits up to {data.guard.wait} for room.</span>
         </p>
         <div class="gauges" data-gauges>
-          <Meter label="Builders" used={data.builders} limit={data.builders_limit} />
+          {#if data.builders_limit !== null}
+            <Meter label="Builders" used={data.builders} limit={data.builders_limit} />
+          {:else}
+            <p class="muted" data-builders="unlimited">{data.builders} builders · no ceiling set and no build measured yet, so the machine's room decides once one is.</p>
+          {/if}
         </div>
+        {#if data.machine_waits?.length}
+          <ul class="checks" data-machine-waits>
+            {#each data.machine_waits as w (w.pid + '@' + w.host)}
+              <li class="bad">
+                <span class="name">waits</span>
+                <span class="mono">{w.command}: {w.why}</span>
+                <span class="state">{ago(w.since, clock.now)}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
         <ul class="checks">
           {#each data.health.checks as c (c.name)}
             <li class:bad={!c.ok}>
@@ -158,7 +175,7 @@
       </section>
 
       <section aria-labelledby="queue">
-        <h2 id="queue">Builder queue <span class="count">{data.builders}/{data.builders_limit} running</span></h2>
+        <h2 id="queue">Builder queue <span class="count">{limited(data.builders, data.builders_limit)} running</span></h2>
         {#if data.queue.length === 0}
           <p class="muted empty">Nothing waits. A builder over the limit is queued here with its place and ETA; reviewers, research and QA never count.</p>
         {:else}

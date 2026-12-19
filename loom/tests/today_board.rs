@@ -57,7 +57,7 @@ fn the_least_advanced_part_holds_the_shared_stage() {
 fn today_is_one_model_and_warns_at_the_builder_limit() {
     let mut env = Env::new("today-one-model");
     env.start_session("s1");
-    let limit = env.cfg.capacity.builders;
+    let limit = env.cfg.capacity.builders.unwrap();
     for n in 0..limit {
         let id = env.work(&format!("Item {n}"));
         env.builder("s1", &id).unwrap();

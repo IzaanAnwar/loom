@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::health::Facts;
 
-fn run(program: &str, args: &[&str]) -> Option<String> {
+pub mod usage;
+
+pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(program).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -32,7 +34,17 @@ pub fn facts(disk: &Path) -> Facts {
         disk_path: Some(disk.display().to_string()),
         load_1m: load_1m(),
         cpus: std::thread::available_parallelism().ok().map(|n| n.get() as u32),
+        memory_total_bytes: memory_total(),
     }
+}
+
+fn memory_total() -> Option<u64> {
+    if let Some(t) = run("sysctl", &["-n", "hw.memsize"]) {
+        return t.trim().parse().ok();
+    }
+    let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb: u64 = t.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
 }
 
 fn free_memory_pct() -> Option<f64> {

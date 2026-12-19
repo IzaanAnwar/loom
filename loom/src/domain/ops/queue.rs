@@ -237,7 +237,7 @@ pub fn admit(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, spawn: &Spawn) -> Re
     }
     pass_on(tx, ctx)?;
     let pool = super::capacity::pool_of(&*tx, ctx.cfg, spawn.session_id.as_deref())?;
-    let Some(limit) = pool.limit(&*tx, ctx.cfg)? else {
+    let Some(limit) = pool.limit(&*tx, ctx)? else {
         tx.set_meta(&key, &serde_json::to_string(&spawn)?)?;
         return Ok(Admit::Go);
     };
@@ -384,7 +384,7 @@ pub fn reserve_next(tx: &mut dyn Tx, ctx: &Ctx, after: Option<&str>, dedupe: Str
             Some((_, free)) => *free,
             None => {
                 let used = super::capacity::live_in(&*tx, ctx.cfg, &pool)?.len() + held_in(&*tx, ctx, &pool, None)?;
-                let free = pool.limit(&*tx, ctx.cfg)?.is_none_or(|l| used < l as usize);
+                let free = pool.limit(&*tx, ctx)?.is_none_or(|l| used < l as usize);
                 room.push((pool, free));
                 free
             }
@@ -458,7 +458,9 @@ pub fn view(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Waiting>> {
     let queue = queued(r, ctx)?;
     let live = live_builders(r)?;
     let held = pending(r, ctx.now)?.iter().filter(|(_, s)| s.kind == RunKind::Builder).count();
-    let limit = super::capacity::builders_limit(r, ctx.cfg)?;
+    // No limit: every queued start has a slot now.
+    let unlimited = (live.len() + held + queue.len()) as u32;
+    let limit = super::capacity::Pool::Shared.limit(r, ctx)?.unwrap_or(unlimited);
     let etas = etas(ctx.now, &live, held, limit, queue.len(), typical(r, ctx.now)?);
     let mut names: HashMap<String, Option<String>> = HashMap::new();
     let mut out = Vec::new();

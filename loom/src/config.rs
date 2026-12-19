@@ -552,7 +552,9 @@ pub struct TodayConfig {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct CapacityConfig {
-    pub builders: u32,
+    /// The owner's ceiling on shared builders. None (the default): as many as the machine has room for (CER-919).
+    #[serde(default)]
+    pub builders: Option<u32>,
     pub review: ReviewLimits,
     pub model: ModelLimits,
     pub retry: RetryLimits,
@@ -777,7 +779,7 @@ mod tests {
     #[test]
     fn built_in_config_has_the_owner_approved_limits() {
         let c = Config::parse(BUILT_IN, "test").unwrap();
-        assert_eq!(c.capacity.builders, 4);
+        assert_eq!(c.capacity.builders, None, "builders follow the machine unless the owner sets a ceiling");
         assert_eq!(c.capacity.review.owner, 6);
         assert_eq!(c.capacity.review.team, 8);
         assert_eq!(c.capacity.model.weekly_stop_pct, 85.0);
