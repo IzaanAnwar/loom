@@ -526,8 +526,7 @@
   .pair {
     font-size: var(--text-sm);
   }
-  .who,
-  .quiet {
+  .who {
     font-size: var(--text-xs);
     color: var(--text-2);
   }

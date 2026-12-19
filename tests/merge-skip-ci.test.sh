@@ -11,7 +11,9 @@ cat >"$t/bin/gh" <<'GH'
 echo "gh $*" >>"$FAKE_LOG"
 case "$*" in
   "pr view"*"state,isDraft"*) echo "OPEN false UNSTABLE release abc1234";;
+  "pr view"*"state,mergeCommit"*) echo "MERGED m3rg3d";;
   "api repos/"*"/compare/"*) echo 0;;
+  "api repos/"*"/commits/m3rg3d "*) echo "p4r3nt abc1234";;
   "pr checks"*) echo "$FAKE_CHECKS";;
   "pr merge"*) echo merged;;
   "pr view"*"baseRefName,mergeCommit"*) echo "release m3rg3d false abc1234 cer-9-x";;
@@ -50,6 +52,7 @@ chk "nothing asks the owner" "$(grep -c 'gate early\|decide' "$t/log" || true)" 
 
 FAKE_CHECKS="$failing" FAKE_AGENT=0 mwg
 chk "the owner's own early merge goes over a failed check" "$(merges)" 1
+chk "and says it merged" "$code" 0
 
 FAKE_CHECKS="$running" FAKE_AGENT=1 mwg
 chk "an agent's --owner-skip-ci never merges" "$(merges)" 0
@@ -63,4 +66,5 @@ grep -q 'lint (https://ci/l)' "$t/err" && ok "names the failed check by its link
 
 FAKE_CHECKS='[{"name":"build","bucket":"pass","link":"https://ci/b"}]' FAKE_AGENT=1 plain
 chk "green checks merge" "$(merges)" 1
+chk "and say they merged" "$code" 0
 echo "all passed"

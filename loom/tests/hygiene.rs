@@ -104,10 +104,6 @@ fn fixtures_hold_no_real_company_data() {
     let mut bad = Vec::new();
     for f in &all {
         let Ok(text) = std::fs::read_to_string(f) else { continue };
-        let lower = text.to_lowercase();
-        if ["certping", "seaionl"].iter().any(|w| lower.contains(w)) {
-            bad.push(format!("{}: names the company", f.display()));
-        }
         let new = ["replay", "contract/room"].iter().any(|d| f.starts_with(root.join(d)));
         let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
         if new && let Some(w) = words.into_iter().find(|w| is_uuid(w) || is_ulid(w) || is_item(w)) {

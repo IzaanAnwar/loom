@@ -5,7 +5,7 @@ use crate::log::Log;
 use loom::domain::event::ty;
 
 fn settled(l: &mut Log, minutes: f64, kind: &str) {
-    l.decision(minutes, kind, "izaan", "D-1");
+    l.decision(minutes, kind, "owner", "D-1");
 }
 
 fn m5_cases() -> Vec<Case> {
@@ -90,7 +90,7 @@ fn three_asks(l: &mut Log) {
     for (n, minutes) in [(1, 10.0), (2, 20.0), (3, 600.0)] {
         let id = format!("D-{n}");
         l.asked(0.0, &id, "k1", None);
-        l.decision(minutes, ty::DECISION_ANSWERED, "izaan", &id);
+        l.decision(minutes, ty::DECISION_ANSWERED, "owner", &id);
     }
 }
 
