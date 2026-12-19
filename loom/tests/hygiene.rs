@@ -45,13 +45,13 @@ fn wall_clock_only_in_clock_rs() {
     assert!(offenders.is_empty(), "wall clock read outside src/clock.rs: {offenders:?}");
 }
 
-/// CER-492 (the owner's rule): skills and hook texts use placeholder ids and generic examples, never a real item
-/// or case; real cases live only in eval sets (fixtures). Placeholders: CER-12, CER-13, CER-14, CER-100, CER-120,
-/// CER-123.
+/// LOOM-492 (the owner's rule): skills and hook texts use placeholder ids and generic examples, never a real item
+/// or case; real cases live only in eval sets (fixtures). Placeholders: ITEM-12, ITEM-13, ITEM-14, ITEM-100, ITEM-120,
+/// ITEM-123.
 #[test]
 fn skills_use_placeholder_ids_only() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let allowed = ["CER-12", "CER-13", "CER-14", "CER-100", "CER-120", "CER-123"];
+    let allowed = ["ITEM-12", "ITEM-13", "ITEM-14", "ITEM-100", "ITEM-120", "ITEM-123"];
     let mut bad = Vec::new();
     for dir in ["skills", "hooks"] {
         let Ok(entries) = std::fs::read_dir(root.join(dir)) else { continue };
@@ -66,10 +66,14 @@ fn skills_use_placeholder_ids_only() {
         }
         for f in files.into_iter().filter(|f| f.extension().is_some_and(|x| x == "md")) {
             let text = std::fs::read_to_string(&f).unwrap_or_default();
-            for (at, _) in text.match_indices("CER-") {
-                let id: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-                if id.len() > 4 && id[4..].chars().all(|c| c.is_ascii_digit()) && !allowed.contains(&id.as_str()) {
-                    bad.push(format!("{}: {id}", f.display()));
+            for key in ["ITEM-", "LOOM-", "VCS-", "CDB-"] {
+                for (at, _) in text.match_indices(key) {
+                    let id: String =
+                        text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+                    let n = &id[key.len()..];
+                    if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && !allowed.contains(&id.as_str()) {
+                        bad.push(format!("{}: {id}", f.display()));
+                    }
                 }
             }
         }
@@ -77,11 +81,11 @@ fn skills_use_placeholder_ids_only() {
     assert!(bad.is_empty(), "real item ids in skill or hook text: {bad:?}");
 }
 
-/// Fixtures hold no real company data: no file names the company or its products, and the Room and replay fixtures
-/// (made up for CER-901) hold no session or run id and no real item id. The older fixtures use the test config's
-/// `CER` prefix and made-up UUIDs on purpose, so those two checks cover the new fixtures only.
+/// Fixtures hold no real data: the Room and replay fixtures (made up for LOOM-901) hold no session or run id and no
+/// id of loom's own board (its keys are LOOM, VCS and CDB). The older fixtures use the test config's `ITEM` key and
+/// made-up UUIDs on purpose, so these checks cover the new fixtures only. Company names are `repo_names_no_company`'s.
 #[test]
-fn fixtures_hold_no_real_company_data() {
+fn fixtures_hold_no_real_data() {
     fn files(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -96,8 +100,11 @@ fn fixtures_hold_no_real_company_data() {
     let is_ulid = |w: &str| {
         w.len() == 26 && w.starts_with("01") && w.chars().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
     };
-    let is_item =
-        |w: &str| w.strip_prefix("CER-").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let is_item = |w: &str| {
+        ["LOOM-", "VCS-", "CDB-"]
+            .iter()
+            .any(|k| w.strip_prefix(k).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let mut all = Vec::new();
     files(&root, &mut all);
@@ -111,4 +118,49 @@ fn fixtures_hold_no_real_company_data() {
         }
     }
     assert!(bad.is_empty(), "real data in fixtures: {bad:?}");
+}
+
+/// No tracked or new file in the repo names one company: its org, product, owner, people or item key. The names are
+/// in scripts/neutral-names.txt (the file scripts/check-neutral.sh reads too), never in this file; `word:` matches a
+/// name only as a whole word. A name in code, a test, a fixture or a doc fails here, not only in the script.
+#[test]
+fn repo_names_no_company() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let list = std::fs::read_to_string(repo.join("scripts/neutral-names.txt")).unwrap();
+    let names: Vec<(String, bool)> = list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| match l.strip_prefix("word:") {
+            Some(w) => (w.to_lowercase(), true),
+            None => (l.to_lowercase(), false),
+        })
+        .collect();
+    assert!(!names.is_empty(), "scripts/neutral-names.txt names nothing");
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .current_dir(&repo)
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git ls-files: {}", String::from_utf8_lossy(&out.stderr));
+    let letter = |c: Option<u8>| c.is_some_and(|c| c.is_ascii_alphabetic());
+    let mut bad = Vec::new();
+    for f in String::from_utf8(out.stdout).unwrap().split('\0').filter(|f| !f.is_empty()) {
+        if f == "scripts/neutral-names.txt" {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(repo.join(f)) else { continue };
+        let lower = text.to_lowercase();
+        for (name, word) in &names {
+            let hit = lower.match_indices(name.as_str()).any(|(at, _)| {
+                !word
+                    || !(letter(at.checked_sub(1).map(|i| lower.as_bytes()[i]))
+                        || letter(lower.as_bytes().get(at + name.len()).copied()))
+            });
+            if hit {
+                bad.push(format!("{f}: {name}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "a company's name is back (put the value in config instead): {bad:?}");
 }

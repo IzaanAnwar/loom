@@ -500,7 +500,7 @@ mod tests {
         for t in ["v0.1.32", "rel-v0.3.34", "rel.v0.8.34", "docs-v0.1.4", "obs.v0.9.52", "refs/tags/v1.2"] {
             assert!(is_version_tag(t), "{t}");
         }
-        for b in ["release", "main", "cer-198-feed", "patch-release", "v2-redesign", "dev"] {
+        for b in ["release", "main", "item-198-feed", "patch-release", "v2-redesign", "dev"] {
             assert!(!is_version_tag(b), "{b}");
         }
     }

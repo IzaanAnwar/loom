@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::clock::Ts;
 use crate::domain::event::ty;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{EventQuery, Reader, RunQuery};
@@ -270,7 +271,7 @@ pub struct SubCard {
 /// What one event says a session works on.
 pub fn signs(
     e: &Event,
-    prefix: &str,
+    keys: &ItemKeys,
     pr_items: &mut dyn FnMut(&str) -> Vec<String>,
     repo_of: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Sign> {
@@ -285,7 +286,7 @@ pub fn signs(
         ty::TOOL_BASH => {
             // Quoted text is what a command says (a room message, a commit message), not where it runs.
             let cmd = &unquoted(e.subject.as_deref().unwrap_or(""));
-            for w in text("dir").into_iter().flat_map(|d| branch_items(d, prefix)).chain(branch_items(cmd, prefix)) {
+            for w in text("dir").into_iter().flat_map(|d| branch_items(d, keys)).chain(branch_items(cmd, keys)) {
                 add(Basis::Worktree, w);
             }
             for url in pr_refs(cmd, text("dir").and_then(repo_of).as_deref()) {
@@ -293,12 +294,12 @@ pub fn signs(
                     add(Basis::Pr, w);
                 }
             }
-            if let [one] = named_items(cmd, prefix).as_slice() {
+            if let [one] = named_items(cmd, keys).as_slice() {
                 add(Basis::Said, one.clone());
             }
         }
         ty::FILE_CHANGED | ty::TEST_RAN => {
-            for w in branch_items(e.subject.as_deref().unwrap_or(""), prefix) {
+            for w in branch_items(e.subject.as_deref().unwrap_or(""), keys) {
                 add(Basis::Worktree, w);
             }
         }
@@ -308,8 +309,8 @@ pub fn signs(
                 .work_id
                 .clone()
                 .into_iter()
-                .chain(branch_items(branch, prefix))
-                .chain(text("dir").into_iter().flat_map(|d| branch_items(d, prefix)))
+                .chain(branch_items(branch, keys))
+                .chain(text("dir").into_iter().flat_map(|d| branch_items(d, keys)))
             {
                 add(Basis::Worktree, w);
             }
@@ -321,7 +322,7 @@ pub fn signs(
         }
         _ => {
             // A message listing several items names none of them as the one in hand.
-            let named = text("text").map(|t| named_items(t, prefix)).unwrap_or_default();
+            let named = text("text").map(|t| named_items(t, keys)).unwrap_or_default();
             let one = if let [one] = named.as_slice() { Some(one.clone()) } else { None };
             if let Some(w) = e.work_id.clone().or(one) {
                 add(Basis::Said, w);
@@ -365,19 +366,14 @@ fn unquoted(text: &str) -> String {
     out
 }
 
-/// `cer-12-x` path segments and branch names (`cer-12` alone is a branch only in a ref or a path).
-fn branch_items(text: &str, prefix: &str) -> Vec<String> {
-    let lower = prefix.to_ascii_lowercase();
+/// `item-12-x` path segments and branch names (`item-12` alone is a branch only in a ref or a path).
+fn branch_items(text: &str, keys: &ItemKeys) -> Vec<String> {
     let mut out = Vec::new();
     for seg in text.split(|c: char| {
         c.is_whitespace() || matches!(c, '/' | ':' | '=' | '"' | '\'' | '`' | '(' | ')' | ';' | '&' | '|')
     }) {
-        let slug = seg.strip_prefix(&format!("{lower}-")).is_some_and(|rest| {
-            let digits = rest.chars().take_while(char::is_ascii_digit).count();
-            digits > 0 && rest[digits..].starts_with('-') && rest.len() > digits + 1
-        });
-        if slug
-            && let Some(w) = crate::gh::link::work_from_branch(seg, prefix)
+        let slug = keys.id_at(seg).filter(|(_, len)| seg[*len..].starts_with('-') && seg.len() > len + 1);
+        if let Some((w, _)) = slug
             && !out.contains(&w)
         {
             out.push(w);
@@ -386,24 +382,9 @@ fn branch_items(text: &str, prefix: &str) -> Vec<String> {
     out
 }
 
-/// `CER-12` written as an id (upper case), as loom commands and messages name items.
-fn named_items(text: &str, prefix: &str) -> Vec<String> {
-    let needle = format!("{prefix}-");
-    let mut out = Vec::new();
-    for (at, _) in text.match_indices(&needle) {
-        if text[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
-            continue;
-        }
-        let rest = &text[at + needle.len()..];
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        if !digits.is_empty() && !rest[digits.len()..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
-            let id = format!("{prefix}-{digits}");
-            if !out.contains(&id) {
-                out.push(id);
-            }
-        }
-    }
-    out
+/// `ITEM-12` written as an id (its key's spelling), as loom commands and messages name items.
+fn named_items(text: &str, keys: &ItemKeys) -> Vec<String> {
+    keys.find(text).into_iter().filter(|id| text.contains(id.as_str())).collect()
 }
 
 /// PR URLs a command names: a PR URL, or `gh pr <verb> N` with `-R`/`--repo owner/name` or in a clone of `repo`.
@@ -439,7 +420,7 @@ fn gh_pr(cmd: &str) -> Option<(u64, Option<&str>)> {
     Some((n, repo))
 }
 
-/// `plain`, said with the repo, the PR and the item: "running the domains tests for CER-271", "reviewing #888".
+/// `plain`, said with the repo, the PR and the item: "running the domains tests for ITEM-271", "reviewing #888".
 pub fn describe(command: &str, key: Option<&str>, item: Option<&str>) -> String {
     let pr = gh_pr(command).map(|(n, _)| n);
     let verb = command.split_whitespace().skip_while(|w| *w != "pr").nth(1).unwrap_or("");
@@ -473,7 +454,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
     let typical = super::queue::typical(r, ctx.now)?;
     let weekly = r.latest_usage("seven_day")?.map(|u| u.pct);
     let window = super::settings::duration(r, ctx.cfg, FRESH_KEY)?;
-    let prefix = ctx.cfg.work.prefix.clone();
+    let keys = ItemKeys::load(ctx.cfg, r)?;
     let mut pr_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let repo_cache: std::cell::RefCell<BTreeMap<String, Option<String>>> = Default::default();
     let mut work_cache: BTreeMap<String, Option<WorkRef>> = BTreeMap::new();
@@ -524,7 +505,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
         };
         let mut all_signs = Vec::new();
         for e in &events {
-            all_signs.extend(signs(e, &prefix, &mut pr_items, &repo_name));
+            all_signs.extend(signs(e, &keys, &mut pr_items, &repo_name));
         }
         let live_sub = subs
             .iter()
@@ -724,7 +705,7 @@ mod tests {
     #[test]
     fn commands_read_as_plain_words_and_their_past_tense() {
         assert_eq!(plain("loom lock run heavy -- cargo test --locked"), "running the Rust tests");
-        assert_eq!(plain("git push -u origin cer-1-x"), "pushing");
+        assert_eq!(plain("git push -u origin item-1-x"), "pushing");
         assert_eq!(plain("file.changed loom/src/domain/ops/cards.rs"), "editing cards.rs");
         assert_eq!(plain("cd /x && make"), "running make");
         assert_eq!(plain("./scripts/merge-when-green.sh 71"), "running merge-when-green");
@@ -740,23 +721,23 @@ mod tests {
         assert_eq!(past("editing cards.rs"), "edited cards.rs");
     }
 
-    // CER-316 review nit: a heredoc body or a quoted string is not a command ("ran the for CER-316").
+    // ITEM-316 review nit: a heredoc body or a quoted string is not a command ("ran the for ITEM-316").
     #[test]
     fn words_inside_a_heredoc_or_quotes_are_not_the_command() {
         let commit = "cd /w && git commit -q -F - <<'EOF'\nloom: the owner; the room | the board\nEOF";
         assert_eq!(plain(commit), "committing");
         assert_eq!(plain(r#"echo "a; the thing | more" && cargo test"#), "running the Rust tests");
         assert_eq!(plain("git commit -m 'fix: the room; the desk'"), "committing");
-        assert_eq!(describe(commit, None, Some("CER-316")), "committing for CER-316");
+        assert_eq!(describe(commit, None, Some("ITEM-316")), "committing for ITEM-316");
     }
 
-    // CER-284, seen on the board 2026-11-20: a call whose first line only set up the shell read "running cd".
+    // LOOM-284, seen on the board 2026-11-20: a call whose first line only set up the shell read "running cd".
     #[test]
     fn a_first_line_that_only_sets_up_is_not_the_step() {
         let call = "cd /w; export GH_TOKEN=*** auth token --user someone)\ngh pr checks 978 -R acme/app";
-        assert_eq!(describe(call, None, Some("CER-116")), "waiting on CI for #978");
+        assert_eq!(describe(call, None, Some("ITEM-116")), "waiting on CI for #978");
         assert_eq!(plain("cd /w; export A=1\nn=3\ncargo test --locked"), "running the Rust tests");
-        assert_eq!(describe("cd /w; export A=1", None, Some("CER-116")), "setting up the shell for CER-116");
+        assert_eq!(describe("cd /w; export A=1", None, Some("ITEM-116")), "setting up the shell for ITEM-116");
         assert_eq!(plain("cd /w\ngit commit -F - <<'EOF'\nfix: run the tests; then pnpm build\nEOF"), "committing");
     }
 

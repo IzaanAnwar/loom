@@ -10,6 +10,7 @@ mod guest;
 mod login;
 pub mod machine;
 pub(crate) mod markdown;
+mod moved_ids;
 mod owner;
 pub mod perf;
 mod reader;
@@ -225,10 +226,12 @@ async fn sweep_runs_and_waits(db: worker::DbHandle) {
 }
 
 fn router(state: Shared) -> Router {
-    timed(routes(), state.clone())
+    let routed = timed(routes(), state.clone())
         .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
         .layer(middleware::map_response(security_headers))
-        .with_state(state)
+        .with_state(state.clone());
+    // Ids are rewritten before the routes match (a layer on `routed` would run after), so `Path` reads them.
+    Router::new().fallback_service(routed).layer(middleware::from_fn_with_state(state, moved_ids::rewrite))
 }
 
 /// Every matched route timed by the server (`perf`), inside the sign-in guard.

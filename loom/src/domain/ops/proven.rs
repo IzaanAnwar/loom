@@ -92,7 +92,7 @@ pub fn gate_words(r: &dyn Reader, d: &Decision, verb: &str) -> Result<String> {
     Ok(format!("{verb} {}", gate_facts(r, d)?.0))
 }
 
-/// The gate as loom names it ("the release gate D-12 for acme/app#5 at 1a2b3c4 on CER-12 (risk high)"), and its head.
+/// The gate as loom names it ("the release gate D-12 for acme/app#5 at 1a2b3c4 on ITEM-12 (risk high)"), and its head.
 fn gate_facts(r: &dyn Reader, d: &Decision) -> Result<(String, Option<String>)> {
     let Some(gate) = d.gate_for else {
         return Err(Error::usage(format!("{} is not a gate", d.id)));

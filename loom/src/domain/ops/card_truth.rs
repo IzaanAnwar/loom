@@ -150,7 +150,7 @@ mod tests {
     fn ev(kind: &str, subject: Option<&str>) -> Event {
         serde_json::from_value(serde_json::json!({
             "seq": 1, "id": "e1", "ts": "2026-11-30T10:00:00.000Z", "type": kind, "actor_id": "owner",
-            "session_id": null, "run_id": null, "work_id": "CER-1", "decision_id": "D-4", "subject": subject,
+            "session_id": null, "run_id": null, "work_id": "ITEM-1", "decision_id": "D-4", "subject": subject,
             "outcome": null, "data": {"kind": "qa_verified"}, "source": "cli", "notify": false, "to_session": null,
             "delivered_at": null, "dedupe": null
         }))

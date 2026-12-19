@@ -100,7 +100,7 @@
     const top = res.top;
     if (top) out.push({ key: `r-${top.id}`, type: 'row', r: top, section: 'Top hit', top: true });
     for (const g of res.groups.filter((g) => g.shown)) {
-      // CER-655: every time the owner typed the words shows, not two of them.
+      // LOOM-655: every time the owner typed the words shows, not two of them.
       const mine = g.rows.some((r) => r.why === 'phrase');
       const shown = mine ? 8 : 2;
       for (const r of g.rows.filter((r) => r.id !== top?.id).slice(0, shown))
@@ -132,7 +132,7 @@
     if (activeKey !== null && !entries.some((e) => e.key === activeKey)) activeKey = entries[0]?.key ?? null;
   });
 
-  /** CER-655: everything, the owner's own messages, or the agents' replies (a `type:` filter on the query). */
+  /** LOOM-655: everything, the owner's own messages, or the agents' replies (a `type:` filter on the query). */
   const SAID = [
     { label: 'Everything', token: '' },
     { label: 'Said by me', token: 'type:prompt' },
@@ -336,7 +336,7 @@
         {/if}
       </li>
     {:else if !query.trim()}
-      <li class="hint-line" role="presentation">Type a word you said, CER-n, #PR, a person</li>
+      <li class="hint-line" role="presentation">Type a word you said, ITEM-n, #PR, a person</li>
     {/if}
   </ul>
   <footer>

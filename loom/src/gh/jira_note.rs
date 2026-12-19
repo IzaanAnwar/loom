@@ -1,5 +1,5 @@
 //! An open PR names its item's Jira card, so the GitHub for Jira app links the PR to the card. The app reads
-//! keys in a PR's title, branch, commits and description; loom adds one `Jira: KEY` line next to `Work: CER-n` in
+//! keys in a PR's title, branch, commits and description; loom adds one `Jira: KEY` line next to `Work: ITEM-n` in
 //! the description, once per PR and key, only where the key isn't named yet. Through `gh` as the user running
 //! `loom serve`, never a comment, and nothing written to Jira itself.
 
@@ -147,9 +147,9 @@ mod tests {
 
     #[test]
     fn the_line_goes_after_work_once() {
-        let body = "Work: CER-1\n\nWhat changed.";
+        let body = "Work: ITEM-1\n\nWhat changed.";
         let next = with_keys(body, &keys(&["ENG-7"])).unwrap();
-        assert_eq!(next, "Work: CER-1\nJira: ENG-7\n\nWhat changed.");
+        assert_eq!(next, "Work: ITEM-1\nJira: ENG-7\n\nWhat changed.");
         assert_eq!(with_keys(&next, &keys(&["ENG-7"])), None, "a named key is not added twice");
     }
 

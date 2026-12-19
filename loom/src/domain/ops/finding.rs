@@ -87,7 +87,7 @@ pub fn add(tx: &mut dyn Tx, ctx: &Ctx, n: &NewFinding) -> Result<Finding> {
     }
     if severity == FindingSeverity::PreExisting && link.is_none() {
         return Err(Error::usage(
-            "a pre-existing finding never blocks the PR: --link the item (CER-n) or mistake class (MC-n) it goes to",
+            "a pre-existing finding never blocks the PR: --link the item (ITEM-n) or mistake class (MC-n) it goes to",
         ));
     }
     let bug_class = n.bug_class.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(|c| clip(c, 80));
@@ -175,7 +175,7 @@ impl Rerun {
         self.call.is_error == Some(true) || self.call.exit_code.is_some_and(|c| c != 0)
     }
 
-    /// The command it ran, as the repro names it. The call is stored as the record keeps every command (CER-561
+    /// The command it ran, as the repro names it. The call is stored as the record keeps every command (LOOM-561
     /// review r2): every `NAME=value` masked, the JSON cut at the text cap, the hook's `export LOOM_SESSION=…;` in
     /// front; so the repro is masked the same way and spacing is ignored. Arguments match whole (a test
     /// named `review_f44_x` is not `review_f44`); the only additions allowed after the repro's command are output

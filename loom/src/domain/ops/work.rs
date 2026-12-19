@@ -6,6 +6,7 @@ use crate::clock::Ts;
 use crate::domain::derive;
 use crate::domain::event::ty;
 use crate::domain::input::{MoveRequest, PlanFile, WorkCreate, WorkEdit};
+use crate::domain::item_key::{self, ItemKeys};
 use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx, WorkQuery};
@@ -115,22 +116,21 @@ fn create_as(tx: &mut dyn Tx, ctx: &Ctx, input: &WorkCreate, fixed: Option<(Stri
     Ok(WorkCreated { work: need_work(tx, &id)?, similar })
 }
 
-/// A Linear import keeps its CER-n; everything else continues the numbering.
+/// A Linear import keeps its id; everything else takes its repo's key (`item_key::key_for_repo`) and the next number
+/// under it. `num` is the creation order across keys.
 fn new_work_id(r: &dyn Reader, ctx: &Ctx, input: &WorkCreate) -> Result<(String, i64)> {
-    let prefix = &ctx.cfg.work.prefix;
-    if let (Some(ExtSource::Linear), Some(ext)) = (input.ext_source, input.ext_ref.as_deref()) {
-        let num = ext
-            .strip_prefix(prefix.as_str())
-            .and_then(|s| s.strip_prefix('-'))
-            .and_then(|n| n.parse::<i64>().ok())
-            .ok_or_else(|| Error::usage(format!("Linear ref {ext} is not {prefix}-<n>")))?;
-        if r.work(ext)?.is_some() {
-            return Err(Error::usage(format!("{ext} already exists")));
-        }
-        return Ok((ext.to_string(), num));
-    }
     let num = r.max_work_num()? + 1;
-    Ok((format!("{prefix}-{num}"), num))
+    if let (Some(ExtSource::Linear), Some(ext)) = (input.ext_source, input.ext_ref.as_deref()) {
+        let id = ItemKeys::of(ctx.cfg)
+            .parse(ext)
+            .ok_or_else(|| Error::usage(format!("Linear ref {ext} is not <key>-<n> under a configured key")))?;
+        if r.resolve_work_id(&id)?.is_some() {
+            return Err(Error::usage(format!("{id} already exists")));
+        }
+        return Ok((id, num));
+    }
+    let key = item_key::key_for_repo(ctx.cfg, input.repo.as_deref());
+    Ok((format!("{key}-{}", r.max_item_number(key)? + 1), num))
 }
 
 fn need_actor(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
@@ -615,13 +615,19 @@ pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFi
         return Err(Error::usage("the plan has no [[item]]"));
     }
     let mut ids = BTreeMap::new();
-    let mut next = r.max_work_num()? + 1;
+    // The number each key gives next, counted on as the plan's new items take them in order (as `create` will).
+    let mut next: BTreeMap<&str, u64> = BTreeMap::new();
     for item in &plan.items {
         let id = match &item.existing {
             Some(id) => existing_child(r, parent, &item.key, id, &ids)?,
             None => {
-                next += 1;
-                format!("{}-{}", ctx.cfg.work.prefix, next - 1)
+                let key = item_key::key_for_repo(ctx.cfg, item.repo.as_deref().or(parent.repo.as_deref()));
+                let n = match next.get(key) {
+                    Some(n) => *n,
+                    None => r.max_item_number(key)? + 1,
+                };
+                next.insert(key, n + 1);
+                format!("{key}-{n}")
             }
         };
         if ids.insert(item.key.clone(), id).is_some() {
@@ -635,10 +641,10 @@ pub(super) fn plan_items(r: &dyn Reader, ctx: &Ctx, parent: &Work, plan: &PlanFi
             match ids.get(b) {
                 Some(id) => blocked_by.push(id.clone()),
                 None => {
-                    need_work(r, b).map_err(|_| {
+                    let w = need_work(r, b).map_err(|_| {
                         Error::usage(format!("{}: blocked_by {b} is neither a plan key nor a work item", item.key))
                     })?;
-                    blocked_by.push(b.clone());
+                    blocked_by.push(w.id);
                 }
             }
         }
@@ -832,7 +838,7 @@ pub fn board(r: &dyn Reader, ctx: &Ctx, done_since: Option<Ts>) -> Result<Board>
     board_with(r, ctx, done_since, working)
 }
 
-/// Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR. CER-574:
+/// Who works on each item now, from the session cards' facts: an item in hand shows as active before any PR. LOOM-574:
 /// `loom serve` reads it beside the rest of the board (`board_with`), on a read connection of its own.
 pub fn working(r: &dyn Reader, ctx: &Ctx) -> Result<BTreeMap<String, Vec<String>>> {
     Ok(working_of(&super::cards::cards(r, ctx)?))
@@ -903,7 +909,7 @@ pub fn board_with(
         }
         c.owner = super::claim::owner(r, ctx.now, ClaimKind::Work, &c.work.id)?;
         c.blocked_why = super::standing::blocked_why(r, ctx.cfg, ctx.now, &c.work)?;
-        // The item's last fact is read once per card, for its words and the pause alike; CER-572:
+        // The item's last fact is read once per card, for its words and the pause alike; LOOM-572:
         // found by the `work_activity` rollup's seq, one row read instead of a walk of the item's log.
         let last = match fact_seqs.get(&c.work.id) {
             Some(seq) => r.event(*seq)?,

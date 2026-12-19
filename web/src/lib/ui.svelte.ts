@@ -23,7 +23,7 @@ class Ui {
   /** The search box of the current page, so `/` can focus it. */
   search: HTMLInputElement | null = null;
 
-  /** The item in the right-side peek panel: `?peek=CER-n` on any page, so back and forward work. */
+  /** The item in the right-side peek panel: `?peek=ITEM-n` on any page, so back and forward work. */
   get peek(): string | null {
     return new URLSearchParams(route.search).get('peek');
   }

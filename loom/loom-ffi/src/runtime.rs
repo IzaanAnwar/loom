@@ -9,6 +9,7 @@ use loom::contract::{
     SharedId, SharedItem, Space,
 };
 use loom::domain::input::WorkEdit;
+use loom::domain::item_key;
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
 use loom::link::desktop;
@@ -162,7 +163,12 @@ impl Runtime {
 
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
         let operation = Operation::parse(name).ok_or_else(|| Error::usage("unknown desktop operation"))?;
-        let args = decode::<Value>(raw)?;
+        let mut args = decode::<Value>(raw)?;
+        // An id `loom work rekey` moved reads as its item's id now, in every operation's arguments (an id has a `-`).
+        if raw.contains('-') {
+            let cfg = &self.app.cfg;
+            self.app.db.read(|r| item_key::resolve_json(r, &item_key::ItemKeys::load(cfg, r)?, &mut args))?;
+        }
         if crate::pages::handles(operation) {
             return crate::pages::dispatch(&mut self.app, operation, args)
                 .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));

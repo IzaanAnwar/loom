@@ -19,7 +19,7 @@ test('an agent row opens its run page; back, forward, reload and Esc all hold', 
   await expect(page).toHaveURL(`/runs/${s.builder}`);
   const run = page.locator('[data-page="run"]');
   await expect(run.getByRole('heading', { level: 1 })).toContainText(`builder-1 on ${s.alerts}`);
-  await expect(run).toContainText('cer-1-expiry-alerts');
+  await expect(run).toContainText('item-1-expiry-alerts');
   await expect(run.locator(`[data-child="${s.reviewer}"]`)).toContainText('reviewer-1');
   await expect(run.getByRole('region', { name: 'Timeline' })).toContainText(`builder started on ${s.alerts}`);
 
@@ -66,8 +66,8 @@ test('the work page carries the item, its runs and its history, and links runs a
   await expect(page.getByRole('dialog')).toBeHidden();
   await expect(page).toHaveURL(`/work/${s.alerts}`);
 
-  await page.goto('/work/CER-999');
-  await expect(page.locator('[data-page="work"] [role="alert"]')).toContainText('CER-999: no work item');
+  await page.goto('/work/ITEM-999');
+  await expect(page.locator('[data-page="work"] [role="alert"]')).toContainText('ITEM-999: no work item');
 });
 
 test('a decision deep link opens its page, where it is answered inline', async ({ page }) => {
@@ -75,7 +75,7 @@ test('a decision deep link opens its page, where it is answered inline', async (
   await page.goto(`/?item=${d.id}`);
   await expect(page).toHaveURL(`/decisions/${d.id}`);
   const item = page.locator(`[data-page="decision"] [data-decision="${d.id}"]`);
-  // CER-645: the decision page shows the one ask card: an answer is one click.
+  // LOOM-645: the decision page shows the one ask card: an answer is one click.
   await expect(item.locator(`[data-now="${d.id}"] .headline`)).toBeVisible();
   await item.getByRole('button', { name: 'B', exact: true }).click();
   await expect(item).toContainText('owner:');
@@ -177,7 +177,7 @@ test('PR chips open GitHub, and GitHub data says how old it is', async ({ page }
 test('the Releases page shows each service in prod, what merged since, and the work each release shipped', async ({ page }) => {
   const pr = (number: number, merged_at: string) => ({
     url: `https://github.com/acme/acme-app/pull/${number}`, repo: 'acme/acme-app', number,
-    author_id: 'owner', branch: 'cer-2-retry', work_id: s.retry, title: `Merged ${number}`, state: 'merged', review: 'approved',
+    author_id: 'owner', branch: 'item-2-retry', work_id: s.retry, title: `Merged ${number}`, state: 'merged', review: 'approved',
     awaiting: 'none', review_rounds: 1, ci: 'success', checks: [], head_sha: null, merge_sha: 'abc', opened_at: merged_at,
     merged_at, synced_at: '2026-11-03T12:00:00.000Z',
   });
@@ -253,7 +253,7 @@ test('the release train shows the tag order, each service verdict and every item
   await expect(page.locator('[data-service="domains"] [data-verdict]')).toHaveText('Ready to tag');
   await expect(page.locator('.idle')).toContainText('agent');
   await app.locator('[data-item] a').first().click();
-  await expect(page).toHaveURL(/\/work\/CER-2/);
+  await expect(page).toHaveURL(/\/work\/ITEM-2/);
 });
 
 test('the real train API answers and an item page carries its proof matrix', async ({ page }) => {

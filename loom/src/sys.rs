@@ -82,7 +82,7 @@ pub fn make_private(path: &Path) -> std::io::Result<()> {
 }
 
 /// Makes an existing folder 0700; on Windows, an access list naming only this user that what is made in it inherits
-/// (CER-661).
+/// (LOOM-661).
 pub fn make_private_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

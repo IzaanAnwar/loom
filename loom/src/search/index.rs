@@ -152,7 +152,8 @@ impl<'a> Indexer<'a> {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        Ok(Indexer { db, ctx: Ctx::new(cfg), deny })
+        let keys = crate::domain::item_key::ItemKeys::with(cfg, &db.item_keys()?);
+        Ok(Indexer { db, ctx: Ctx::new(cfg, keys), deny })
     }
 
     /// Left out by `[search] exclude`, and always the files beside loom's database (the board's token) and the
@@ -428,6 +429,10 @@ impl Dirty {
         match e.kind.split('.').next().unwrap_or("") {
             "decision" if subject.starts_with("D-") => {
                 self.decisions.insert(subject);
+            }
+            // A moved item's docs are under its old id: rebuilding that id finds no item and drops them.
+            "work" if e.kind == crate::domain::event::ty::WORK_REKEYED => {
+                self.work.insert(subject);
             }
             "mistake" if subject.starts_with("MK-") => {
                 self.mistakes.insert(subject);

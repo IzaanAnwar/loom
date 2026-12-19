@@ -28,7 +28,7 @@ case "$*" in
   "pr checks"*) green='[{"name":"build","bucket":"pass"}]'; echo "${FAKE_CHECKS:-$green}";;
   "pr merge"*) echo merged;;
   "pr comment"*) ;;
-  "pr view"*"baseRefName,mergeCommit"*) echo "release m3rg3d false abc123 cer-131-alerts";;
+  "pr view"*"baseRefName,mergeCommit"*) echo "release m3rg3d false abc123 item-131-alerts";;
   "repo view"*) echo main;;
   "api repos/"*"/branches/"*) echo false;;
   "pr list"*) ;;
@@ -84,7 +84,7 @@ chk "checked once, never waited on" "$(grep -c 'loom --json gate check' "$t/log"
 chk "and is not merged" "$(grep -c 'gh pr merge' "$t/log" || true)" 0
 grep -q 'not yours to merge: the owner merges w#42' "$t/err" && ok "says whose merge it is" || bad "refusal message: $(cat "$t/err")"
 
-# CER-308 (Sora 4): a PR not ready yet is waited on, not an exit: it merges once it is ready.
+# LOOM-308 (Sora 4): a PR not ready yet is waited on, not an exit: it merges once it is ready.
 echo 2 >"$t/opens"
 # A long timeout: it merges as soon as the gate passes, so a loaded machine can't make it time out first.
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 MWG_TIMEOUT_SEC=60 mwg

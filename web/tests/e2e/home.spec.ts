@@ -52,7 +52,7 @@ test('the work page shows the lineage from merge to prod', async ({ page }) => {
     const view = await (await route.fetch()).json();
     const pr = {
       url: 'https://github.com/acme/acme-app/pull/9', repo: 'acme/acme-app', number: 9, author_id: 'owner',
-      branch: 'cer-1-alerts', base: 'release', work_id: s.alerts, title: 'Alerts', state: 'merged', review: 'approved', awaiting: 'none',
+      branch: 'item-1-alerts', base: 'release', work_id: s.alerts, title: 'Alerts', state: 'merged', review: 'approved', awaiting: 'none',
       review_rounds: 1, ci: 'success', checks: [{ name: 'build', status: 'completed', conclusion: 'success', started_at: null, completed_at: null, url: 'https://github.com/x' }],
       head_sha: 'h', merge_sha: '3f9a2c1d00', opened_at: '2026-11-03T10:00:00.000Z', merged_at: '2026-11-03T11:00:00.000Z', synced_at: '2026-11-03T11:59:00.000Z',
       detail: { reviews: [{ login: 'CyOtherLogin', state: 'approved', at: '2026-11-03T10:30:00.000Z' }], requested: [], mergeable: null, merge_state: null, updated_at: null, issues: [], author_login: 'owner-login' },
@@ -100,13 +100,13 @@ test('the Now page answers a question in one tap, and the away switch is the own
     '--situation', 'The Go module cache holds 4 GB a rebuild downloads again',
     '--option', 'Clean it', '--does', 'frees 4 GB now', '--option', 'Leave it', '--does', 'the heavy run keeps waiting', '--work', s.retry], { LOOM_SESSION: SESSION }).id;
   await page.goto('/now');
-  // CER-579: the queue row opens the ask in full beside it.
+  // LOOM-579: the queue row opens the ask in full beside it.
   await page.locator(`[data-row="${d}"]`).click();
   const card = page.locator(`[data-now="${d}"]`);
   await expect(card).toContainText('Free disk is 9 GB. Clean it?');
-  // CER-306: the context comes first, then the options with what each does.
+  // LOOM-306: the context comes first, then the options with what each does.
   await expect(card.locator('[data-part="situation"]')).toContainText('The Go module cache holds 4 GB');
-  // CER-579: what it blocks shows once, on its queue row; the card leaves out a "why" that only repeats it.
+  // LOOM-579: what it blocks shows once, on its queue row; the card leaves out a "why" that only repeats it.
   await expect(page.locator(`[data-row="${d}"]`)).toContainText('blocks the heavy run waits for 10 GB');
   await expect(card.getByRole('button', { name: /Leave it/ })).toContainText('the heavy run keeps waiting');
   await page.getByRole('button', { name: "I'm away" }).click();

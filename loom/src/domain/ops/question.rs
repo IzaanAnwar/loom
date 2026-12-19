@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::clock::Ts;
 use crate::domain::event::ty;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
@@ -16,18 +17,17 @@ use super::{Ctx, emit, need_decision, settings};
 
 pub const MIN_WORDS_KEY: &str = "cockpit.min_question_words";
 
-/// Whether `text` says where a question comes from: an item id (`CER-12`), a decision (`D-12`), a Jira key
+/// Whether `text` says where a question comes from: an item id (`ITEM-12`), a decision (`D-12`), a Jira key
 /// (`OPS-7`), a PR (`app#526`, a `/pull/` URL) or "from <Session>".
-pub fn names_origin(prefix: &str, text: &str) -> bool {
-    let item = format!("{}-", prefix.to_lowercase());
+pub fn names_origin(keys: &ItemKeys, text: &str) -> bool {
     let lower = text.to_lowercase();
     let words: Vec<&str> =
         text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | ':')).collect();
-    let item_or_pr = lower.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '#' | '/' | '.'))).any(|w| {
-        w.strip_prefix(&item).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
-            || w.split_once('#').is_some_and(|(r, n)| !r.is_empty() && n.starts_with(|c: char| c.is_ascii_digit()))
+    let pr = lower.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '#' | '/' | '.'))).any(|w| {
+        w.split_once('#').is_some_and(|(r, n)| !r.is_empty() && n.starts_with(|c: char| c.is_ascii_digit()))
             || w.contains("/pull/")
     });
+    let item_or_pr = pr || !keys.find(text).is_empty();
     // A decision or a Jira key: upper-case letters, a dash and a number (`D-12`, `OPS-7`).
     let key = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| {
         w.split_once('-').is_some_and(|(k, n)| {
@@ -57,21 +57,22 @@ pub struct Parts {
     pub work: Option<String>,
 }
 
-const EXAMPLE: &str = "Example: loom decide ask \"From Hikari, CER-300 item 7: HSTS scope for the landing site\" \
-\"Which names should HSTS cover now?\" \"Hikari's CER-300 PR waits on it\" --situation \"HSTS makes browsers always \
+const EXAMPLE: &str = "Example: loom decide ask \"From Hikari, ITEM-300 item 7: HSTS scope for the landing site\" \
+\"Which names should HSTS cover now?\" \"Hikari's ITEM-300 PR waits on it\" --situation \"HSTS makes browsers always \
 use HTTPS; one subdomain is HTTP-only by design\" --option \"Just the two names\" --does \"Adds the header to api and \
 the site; nothing breaks\" --option \"All subdomains\" --does \"Also covers the HTTP-only one, which then stops \
 working\"";
 
 /// What a `decide ask` from an agent lacks of the four parts, one line each; empty when it has them all.
-pub fn gaps(prefix: &str, p: &Parts) -> Vec<String> {
+pub fn gaps(keys: &ItemKeys, p: &Parts) -> Vec<String> {
     let mut out = Vec::new();
     if p.what.trim().is_empty() {
         out.push("what this is and where it comes from (<WHAT>, or a `What:` section)".to_string());
-    } else if p.work.is_none() && !names_origin(prefix, &format!("{} {}", p.what, p.ask)) {
-        out.push(format!(
-            "where it comes from: name its item ({prefix}-n), its PR (repo#n) or \"from <your session>\", or pass --work"
-        ));
+    } else if p.work.is_none() && !names_origin(keys, &format!("{} {}", p.what, p.ask)) {
+        out.push(
+            "where it comes from: name its item (<KEY>-n), its PR (repo#n) or \"from <your session>\", or pass --work"
+                .to_string(),
+        );
     }
     if p.ask.trim().is_empty() {
         out.push("the question itself (<ASK>, or a `Question:` section)".to_string());
@@ -192,7 +193,7 @@ fn pop_up_words(q: &super::cockpit::Question) -> u64 {
 
 pub fn pop_up_refusal(gaps: &[String]) -> String {
     format!(
-        "loom: ask again with the context the owner needs; missing: {}. Example: \"From Hikari, CER-300 item 7 \
+        "loom: ask again with the context the owner needs; missing: {}. Example: \"From Hikari, ITEM-300 item 7 \
          (landing#131): HSTS makes browsers always use HTTPS. api and the site can take it now; one subdomain is \
          HTTP-only by design, so covering all of them would break it. Which names should it cover?\", and each \
          option's description says what happens if the owner picks it.",
@@ -408,7 +409,7 @@ pub fn reword(tx: &mut dyn Tx, ctx: &Ctx, id: &str, w: &Reword) -> Result<Decisi
         does: does_after,
         work: d.work_id.clone(),
     };
-    let missing = shape_gaps(&ctx.cfg.work.prefix, &will);
+    let missing = shape_gaps(&ItemKeys::load(ctx.cfg, &*tx)?, &will);
     if !missing.is_empty() {
         return Err(Error::usage(format!(
             "{id} reworded would lack its context, so it is not recorded: {}",
@@ -463,7 +464,7 @@ pub(crate) fn pop_up_header(what: &str, ask: &str) -> Option<String> {
     (!ask.starts_with(&clipped(what))).then(|| what.to_string())
 }
 
-fn shape_gaps(prefix: &str, s: &Shape) -> Vec<String> {
+fn shape_gaps(keys: &ItemKeys, s: &Shape) -> Vec<String> {
     if s.pop_up {
         let options =
             s.options.iter().enumerate().map(|(i, l)| (l.clone(), s.does.get(i).cloned().unwrap_or_default()));
@@ -484,7 +485,7 @@ fn shape_gaps(prefix: &str, s: &Shape) -> Vec<String> {
         does: s.does.clone(),
         work: s.work.clone(),
     };
-    gaps(prefix, &p)
+    gaps(keys, &p)
 }
 
 /// The minimum words a pop-up question carries (`cockpit.min_question_words`).
@@ -498,39 +499,39 @@ mod tests {
 
     #[test]
     fn an_origin_is_an_item_a_pr_or_a_session() {
-        assert!(names_origin("CER", "CER-300 item 7: HSTS"));
-        assert!(names_origin("CER", "landing#131 needs it"));
-        assert!(names_origin("CER", "see https://github.com/o/r/pull/12"));
-        assert!(names_origin("CER", "From Hikari: HSTS scope"));
-        assert!(!names_origin("CER", "from the board: which scope?"));
-        assert!(!names_origin("CER", "Which scope should HSTS cover?"));
+        assert!(names_origin(&ItemKeys::new(["ITEM"]), "ITEM-300 item 7: HSTS"));
+        assert!(names_origin(&ItemKeys::new(["ITEM"]), "landing#131 needs it"));
+        assert!(names_origin(&ItemKeys::new(["ITEM"]), "see https://github.com/o/r/pull/12"));
+        assert!(names_origin(&ItemKeys::new(["ITEM"]), "From Hikari: HSTS scope"));
+        assert!(!names_origin(&ItemKeys::new(["ITEM"]), "from the board: which scope?"));
+        assert!(!names_origin(&ItemKeys::new(["ITEM"]), "Which scope should HSTS cover?"));
         // A decision or a Jira key says where it comes from too.
-        assert!(names_origin("CER", "After D-12, which scope?"));
-        assert!(names_origin("CER", "OPS-7 asks: which scope?"));
+        assert!(names_origin(&ItemKeys::new(["ITEM"]), "After D-12, which scope?"));
+        assert!(names_origin(&ItemKeys::new(["ITEM"]), "OPS-7 asks: which scope?"));
     }
 
     #[test]
     fn a_body_file_gives_the_parts_as_labelled_sections() {
         let mut p = Parts::default();
         parse_sections(
-            "What: From Sora, CER-12: the renewal notice\nSituation: auto-renew is off;\nthe log shows red.\n\
+            "What: From Sora, ITEM-12: the renewal notice\nSituation: auto-renew is off;\nthe log shows red.\n\
              Why it matters: customers think it failed\nQuestion: What should they see?\nOptions:\n\
              - Calm notice: replaces the red entry\n- Keep it: nothing changes\n",
             &mut p,
         );
-        assert_eq!(p.what, "From Sora, CER-12: the renewal notice");
+        assert_eq!(p.what, "From Sora, ITEM-12: the renewal notice");
         assert_eq!(p.situation.as_deref(), Some("auto-renew is off;\nthe log shows red."));
         assert_eq!(p.ask, "What should they see?");
         assert_eq!(p.options, ["Calm notice", "Keep it"]);
         assert_eq!(p.does, ["replaces the red entry", "nothing changes"]);
-        assert!(gaps("CER", &p).is_empty(), "{:?}", gaps("CER", &p));
+        assert!(gaps(&ItemKeys::new(["ITEM"]), &p).is_empty(), "{:?}", gaps(&ItemKeys::new(["ITEM"]), &p));
     }
 
     #[test]
     fn every_missing_part_is_named() {
         let p =
             Parts { what: "Merge it".into(), ask: "Merge?".into(), options: vec!["Yes".into()], ..Default::default() };
-        let g = gaps("CER", &p).join(" | ");
+        let g = gaps(&ItemKeys::new(["ITEM"]), &p).join(" | ");
         for part in ["where it comes from", "situation now", "why it matters", "what each option does"] {
             assert!(g.contains(part), "{part}: {g}");
         }
@@ -540,7 +541,7 @@ mod tests {
 const NAME_CHARS: usize = 60;
 
 /// The ids `text` names bare (an item, a decision), each with what it is. An id is described when "(" follows
-/// it, it sits inside parentheses after its description, or its own title follows it ("CER-5 Billing export").
+/// it, it sits inside parentheses after its description, or its own title follows it ("ITEM-5 Billing export").
 /// Ids in `code` are commands, not prose, and are skipped.
 pub fn bare_ids(r: &dyn Reader, text: &str) -> Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();

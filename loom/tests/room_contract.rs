@@ -1,5 +1,5 @@
 //! The Room and Brief contract (`fixtures/contract/room/`): every operation the apps call has an args and a result
-//! fixture, built from loom's own record (D-1743, CER-850's two lanes, Umi's handoff of 17 Dec), and each one
+//! fixture, built from loom's own record (D-1743, LOOM-850's two lanes, Umi's handoff of 17 Dec), and each one
 //! round-trips through its Rust type unchanged.
 
 use serde::{Serialize, de::DeserializeOwned};

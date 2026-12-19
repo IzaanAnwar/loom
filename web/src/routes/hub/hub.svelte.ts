@@ -177,7 +177,7 @@ class Hub {
   };
   card = (id: string | null | undefined): Card | undefined => (id ? this.board?.cards.find((c) => c.id === id) : undefined);
 
-  /** CER-646: one note at the foot of the page, with Undo after a removal (a Jira key, a label, a card link). */
+  /** LOOM-646: one note at the foot of the page, with Undo after a removal (a Jira key, a label, a card link). */
   toast = $state<{ id: number; text: string; undo?: () => Promise<string | null> } | null>(null);
   #toastSeq = 0;
   notify = (text: string, undo?: () => Promise<string | null>): void => {

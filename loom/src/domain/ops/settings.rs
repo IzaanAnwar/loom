@@ -227,7 +227,7 @@ pub const SPECS: &[Spec] = &[
         key: "team.by_work",
         kind: Kind::Flag,
         fallback: "on",
-        about: "Your sessions may address teammates by work (`--to CER-n`, a PR URL, `repo:NAME`): it reaches the teammate session that holds it; off: such a send to a teammate is refused",
+        about: "Your sessions may address teammates by work (`--to ITEM-n`, a PR URL, `repo:NAME`): it reaches the teammate session that holds it; off: such a send to a teammate is refused",
     },
     Spec {
         key: "team.claims",

@@ -4,7 +4,7 @@
   import { link, workPath } from '../../lib/router.svelte';
   import type { ItemFacts } from '../../lib/types';
 
-  /** CER-493: everything behind an item's stage, each part folded behind a one-line summary: what set the stage and
+  /** LOOM-493: everything behind an item's stage, each part folded behind a one-line summary: what set the stage and
    * how fresh it is, what it waits on, CI per head, QA deploys and releases with rollback, commits with who made
    * them, files, overlaps, mistakes, its room thread and its Jira card. */
   let { facts, waits = [] }: { facts: ItemFacts; waits?: string[] } = $props();

@@ -1,6 +1,6 @@
 {
   "id": "01JBXK3Q7Z0000000000000010",
-  "work_id": "CER-131",
+  "work_id": "ITEM-131",
   "parent_run_id": "01JBXK3Q7Z0000000000000001",
   "resumes_run_id": null,
   "session_id": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
@@ -9,8 +9,8 @@
   "kind": "builder",
   "model": "claude-opus-5-5",
   "cc_version": "2.4.1",
-  "cwd": "/Users/owner/Work/acme/.worktrees/cer-131-expiry-alerts",
-  "branch": "cer-131-expiry-alerts",
+  "cwd": "/Users/owner/Work/acme/.worktrees/item-131-expiry-alerts",
+  "branch": "item-131-expiry-alerts",
   "transcript_path": "/Users/owner/.claude/projects/x/5f0c8a2e/subagents/a1b2c3d4.jsonl",
   "started_at": "2026-11-03T09:05:00.000Z",
   "last_seen_at": "2026-11-03T09:40:12.345Z",

@@ -120,7 +120,7 @@ pub fn run(app: &mut App, cmd: SecretCmd) -> Result<Out> {
     }
 }
 
-/// `loom share <file> --to <member> | --work CER-n`: loom keeps the file (text scrubbed, images checked) and the
+/// `loom share <file> --to <member> | --work ITEM-n`: loom keeps the file (text scrubbed, images checked) and the
 /// member or the item's thread gets a message naming it, so a report outlives the scratchpad it was written in.
 #[derive(Debug, clap::Args)]
 pub struct ShareArgs {

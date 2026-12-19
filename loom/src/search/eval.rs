@@ -123,7 +123,7 @@ pub struct Targets {
     pub duplicates_ok: bool,
 }
 
-/// What an expected key may say about a row: its id, `CER-n`, `D-n`, `M-n`, `MK-n`, `repo#n`, a sha's first 7,
+/// What an expected key may say about a row: its id, `ITEM-n`, `D-n`, `M-n`, `MK-n`, `repo#n`, a sha's first 7,
 /// `session:<id8>:L<line>`, `doc:<path suffix>`, `jump:<id>`; `a|b` is either.
 fn matches(row: &Row, key: &str) -> bool {
     if key.contains('|') {
@@ -465,15 +465,18 @@ mod tests {
 
     #[test]
     fn a_marked_row_becomes_a_case_the_harness_reads() {
-        assert_eq!(key_for("work:CER-150", "CER-150 x", "/work/CER-150", Some("CER-150")).as_deref(), Some("CER-150"));
-        assert_eq!(key_for("handoff:CER-9", "", "", Some("CER-9")).as_deref(), Some("CER-9"));
+        assert_eq!(
+            key_for("work:ITEM-150", "ITEM-150 x", "/work/ITEM-150", Some("ITEM-150")).as_deref(),
+            Some("ITEM-150")
+        );
+        assert_eq!(key_for("handoff:ITEM-9", "", "", Some("ITEM-9")).as_deref(), Some("ITEM-9"));
         assert_eq!(key_for("prompt:522a6d20-aaaa:494", "", "", None).as_deref(), Some("session:522a6d20:L494"));
         assert_eq!(key_for("doc:/a/b.md#top", "", "/a/b.md#top", None).as_deref(), Some("doc:/a/b.md"));
         let p = std::env::temp_dir().join(format!("loom-eval-append-{}.toml", std::process::id()));
         std::fs::write(&p, "ignore = []\n").unwrap();
-        append_case(&p, "tld \"scope\"", "CER-192", "2026-11-07").unwrap();
+        append_case(&p, "tld \"scope\"", "ITEM-192", "2026-11-07").unwrap();
         let f = load(&p).unwrap();
-        assert_eq!((f.case[0].q.as_str(), f.case[0].top.as_deref()), ("tld \"scope\"", Some("CER-192")));
+        assert_eq!((f.case[0].q.as_str(), f.case[0].top.as_deref()), ("tld \"scope\"", Some("ITEM-192")));
         let _ = std::fs::remove_file(&p);
     }
 }

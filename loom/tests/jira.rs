@@ -167,7 +167,7 @@ fn parents_go_to_jira_once_and_a_planted_secret_never_does() {
         assert!(labels.contains(&want), "{want} in {labels:?}");
     }
     for gone in ["loom", "loom-board-owner", parent.as_str()] {
-        assert!(!labels.contains(&gone), "CER-507: no tool labels on a card: {labels:?}");
+        assert!(!labels.contains(&gone), "ITEM-507: no tool labels on a card: {labels:?}");
     }
     assert!(issue["summary"].as_str().unwrap().starts_with("Customers see what needs them first"));
     assert!(!j.log().contains(SECRET), "the secret never reached acli: {}", j.log());
@@ -242,7 +242,7 @@ fn a_hand_edit_in_jira_is_respected_and_never_moves_loom() {
     assert!(inbox[0].text.contains("ENG-1 was moved to Done in Jira"), "{}", inbox[0].text);
 
     let again = j.ok(&["sync", "jira"]);
-    assert_eq!(j.overwrites(), calls, "the CER-693 ping-pong is gone: {again}");
+    assert_eq!(j.overwrites(), calls, "the ITEM-693 ping-pong is gone: {again}");
     assert_eq!(told(&mut db).len(), 1, "told once");
 
     j.ok(&["work", "cancel", &parent, "--reason", "dropped by the owner"]);
@@ -331,7 +331,7 @@ fn a_linked_issue_keeps_what_is_its_own() {
         .filter_map(|p| p["content"][0]["text"].as_str().map(str::to_string))
         .collect();
     assert!(block.iter().any(|l| l.starts_with(&format!("— loom: {item}"))), "{block:?}");
-    assert!(!i["labels"].as_array().unwrap().contains(&json!(item)), "CER-507: the block, not a label, marks it");
+    assert!(!i["labels"].as_array().unwrap().contains(&json!(item)), "ITEM-507: the block, not a label, marks it");
     assert!(i["labels"].as_array().unwrap().contains(&json!("P1")), "their label stays");
     assert_eq!(j.ok(&["sync", "jira"])["actions"], json!([]), "linked and in step: nothing more");
     // Their status is the baseline, and linking again doesn't reset it.
@@ -710,7 +710,7 @@ fn a_card_says_when_its_item_is_likely_done_and_its_status_labels_follow_it() {
 
     j.ok(&["sync", "jira"]);
     let due = issue_of(&j, &parent)["duedate"].clone();
-    assert!(due.as_str().is_some_and(|d| d.len() == 10), "CER-507: the plan's latest date is the due date: {due}");
+    assert!(due.as_str().is_some_and(|d| d.len() == 10), "ITEM-507: the plan's latest date is the due date: {due}");
     assert!(issue_of(&j, &lone)["duedate"].is_null(), "no plan, no due date");
     let epic = block_of(&issue_of(&j, &parent));
     let has = |lines: &[String], want: &str| lines.iter().any(|l| l.starts_with(want));

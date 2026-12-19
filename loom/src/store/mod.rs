@@ -7,6 +7,7 @@
 pub mod fault;
 pub mod hub;
 pub mod readonly;
+mod rekey;
 mod rollup;
 pub mod search;
 mod sqlite;
@@ -22,7 +23,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -190,6 +191,14 @@ pub trait Reader {
     fn works(&self, q: &WorkQuery) -> Result<Vec<Work>>;
 
     fn max_work_num(&self) -> Result<i64>;
+    /// The item an id names now: the id while an item has it, else the item its alias moved to.
+    fn resolve_work_id(&self, id: &str) -> Result<Option<String>>;
+    /// The ids `loom work rekey` moved this item from, oldest first.
+    fn work_aliases(&self, work_id: &str) -> Result<Vec<String>>;
+    /// The keys local items and aliases carry.
+    fn item_keys(&self) -> Result<Vec<String>>;
+    /// The highest number under `key` that an item or an alias holds, 0 with none.
+    fn max_item_number(&self, key: &str) -> Result<u64>;
     fn deps(&self, work_id: &str) -> Result<Vec<String>>;
     fn dependents(&self, work_id: &str) -> Result<Vec<String>>;
     fn work_domains(&self, work_id: &str) -> Result<Vec<String>>;
@@ -309,7 +318,7 @@ pub trait Reader {
     fn feed_row(&self, id: &str) -> Result<Option<FeedRow>>;
     fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>>;
 
-    /// CER-574 rollups (`schema.sql` v22). Each run's newest event, action and event about the work, for these runs.
+    /// LOOM-574 rollups (`schema.sql` v22). Each run's newest event, action and event about the work, for these runs.
     fn run_activity(&self, run_ids: &[String]) -> Result<Vec<RunActivity>>;
     /// A session's undelivered room messages, per addressed agent ("" the main agent) and whether it sent them itself.
     fn inbox_counts(&self, session_id: &str) -> Result<Vec<(String, bool, i64)>>;
@@ -388,6 +397,8 @@ pub trait Tx: Reader {
     /// Entity and projection columns, plus the search index.
     fn insert_work(&mut self, w: &Work, num: i64) -> Result<()>;
     fn update_work(&mut self, w: &Work) -> Result<()>;
+    /// Gives local item `from` the id `to` in every row that names it, and keeps `from` as its alias.
+    fn rekey_work(&mut self, from: &str, to: &str, at: Ts) -> Result<()>;
     fn set_deps(&mut self, work_id: &str, blocked_by: &[String]) -> Result<()>;
     fn set_work_domains(&mut self, work_id: &str, domains: &[String]) -> Result<()>;
     fn add_proof(&mut self, work_id: &str, text: &str) -> Result<u32>;

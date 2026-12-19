@@ -38,7 +38,13 @@ fn main() -> ExitCode {
         // Reads loom's database read-only, never through `App::open` (which may create, migrate or write it).
         cli::Command::Skills(cli::skills::SkillsCmd::Audit(a)) => cli::skills::audit(a),
         cli::Command::Hook(_) if !App::db_exists() || legacy_hook() => Ok(cli::app::Out::silent()),
-        cmd => App::open(json).and_then(|mut app| cli::dispatch(&mut app, cmd)),
+        cmd => App::open(json).and_then(|mut app| {
+            let cmd = match cli::with_moved_ids(&mut app, &cmd, std::env::args_os().collect())? {
+                Some(args) => Cli::try_parse_from(args).map_err(|e| loom::error::Error::usage(e.to_string()))?.cmd,
+                None => cmd,
+            };
+            cli::dispatch(&mut app, cmd)
+        }),
     };
     let mut stdout = std::io::stdout().lock();
     match result {

@@ -15,6 +15,7 @@ use super::sources::Repos;
 use super::text::{self, distance};
 use crate::clock::Ts;
 use crate::config::Config;
+use crate::domain::item_key::ItemKeys;
 use crate::error::Result;
 use crate::store::search::{Exists, Live, Scope, SearchDb};
 
@@ -22,9 +23,9 @@ pub const MAX_ROWS: usize = 50;
 const CHUNK_HITS: usize = 400;
 pub const ENTITY_BOOST: f64 = 2.0;
 /// On trial only (`--boost finished`): with the meaning leg on, damping done and cancelled items for the owner cost
-/// MRR 0.640 → 0.579 on the eval (CER-158 report, decision 29), so it is off.
+/// MRR 0.640 → 0.579 on the eval (LOOM-158 report, decision 29), so it is off.
 pub const FINISHED_DAMPING: f64 = 0.85;
-/// `kind` and `depth` joined the v1 pair because the eval showed the gain (CER-158 report): `kind` puts the items and
+/// `kind` and `depth` joined the v1 pair because the eval showed the gain (LOOM-158 report): `kind` puts the items and
 /// decisions the owner opens over the commits that repeat their PR.
 const KIND_BOOST: f64 = 1.3;
 const COMMIT_DAMPING: f64 = 0.7;
@@ -34,7 +35,7 @@ const PER_GROUP: usize = 2;
 /// The meaning leg's chunk pool before rows are collapsed.
 const SEMANTIC_CHUNKS: usize = 100;
 /// How far above the query's own baseline (in standard deviations of its cosines) a chunk must be to count as a
-/// meaning match. Calibrated on the eval's nonsense queries against the live DB copy (CER-158 report): above the best
+/// meaning match. Calibrated on the eval's nonsense queries against the live DB copy (LOOM-158 report): above the best
 /// any of them reaches, so nonsense finds nothing. An absolute cosine can't do it: bge's cosines bunch high, and a
 /// nonsense query reached 0.654 where "tld scope"'s right items sat at 0.643-0.649.
 pub const SEMANTIC_FLOOR: f32 = 4.1;
@@ -168,7 +169,8 @@ pub fn names(db: &SearchDb, cfg: &Config) -> Result<Names> {
         }
     }
     let sessions = db.session_names()?.into_iter().map(|(id, name)| (name.to_lowercase(), id)).collect();
-    Ok(Names { people, sessions, repos: Repos::new(cfg), work_prefix: cfg.work.prefix.clone() })
+    let keys = ItemKeys::with(cfg, &db.item_keys()?);
+    Ok(Names { people, sessions, repos: Repos::new(cfg), keys, work_prefix: cfg.work.prefix.clone() })
 }
 
 pub fn index_status(db: &SearchDb, now: Ts, semantic: Semantic) -> Result<Index> {
@@ -261,7 +263,7 @@ fn scope(p: &Parsed, req: &Request) -> Scope {
 }
 
 /// What a reader never gets, whatever matched: an agent not its own session's prompts and answers, and no room
-/// messages, since the index can't tell whose desk a message is on (`loom room search` judges each one; CER-316
+/// messages, since the index can't tell whose desk a message is on (`loom room search` judges each one; LOOM-316
 /// review r3 S7). The owner gets everything.
 pub fn reader_scope(agent: bool, session: Option<String>) -> Scope {
     Scope {
@@ -274,8 +276,7 @@ pub fn reader_scope(agent: bool, session: Option<String>) -> Scope {
 
 /// The doc an exact id opens, as (key, title) when the id is real.
 fn jump_target(db: &SearchDb, id: &str, cfg: &Config) -> Result<Option<(String, String, Kind)>> {
-    let prefix = format!("{}-", cfg.work.prefix);
-    let found = if id.starts_with(&prefix) {
+    let found = if ItemKeys::with(cfg, &db.item_keys()?).parse(id).is_some() {
         db.exists(Exists::Work, id)?.map(|(i, t)| (format!("work:{i}"), format!("{i} {t}"), Kind::Item))
     } else if id.starts_with("MK-") {
         db.exists(Exists::Mistake, id)?.map(|(i, t)| (format!("mistake:{i}"), format!("{i} {t}"), Kind::Mistake))

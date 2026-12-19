@@ -56,7 +56,7 @@
       {/each}
     </ul>
   {:else}
-    <p class="muted empty">No agents running. Start one with <code>loom run start --work CER-n</code>.</p>
+    <p class="muted empty">No agents running. Start one with <code>loom run start --work ITEM-n</code>.</p>
   {/if}
 </section>
 

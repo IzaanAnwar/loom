@@ -7,7 +7,7 @@ use std::process::Command;
 
 use loom::clock::Ts;
 
-pub const BRANCH: &str = "cer-1-invoices";
+pub const BRANCH: &str = "item-1-invoices";
 
 pub struct Clone {
     root: PathBuf,

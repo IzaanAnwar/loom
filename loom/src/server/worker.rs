@@ -33,7 +33,7 @@ pub fn channel(app: &App, readers: usize) -> Result<(DbHandle, mpsc::Receiver<Jo
     let (tx, rx) = mpsc::channel();
     let reads = match app.clock.detached().filter(|_| readers > 0) {
         // A read connection that can't open (another binary moved the schema on since the writer opened it) leaves
-        // every read on the write thread, as before CER-566, instead of stopping the server.
+        // every read on the write thread, as before LOOM-566, instead of stopping the server.
         Some(_) => match start_readers(app, readers) {
             Ok(tx) => Some(tx),
             Err(e) => {

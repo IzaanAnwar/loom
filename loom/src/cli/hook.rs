@@ -26,6 +26,7 @@ use crate::cli::app::{App, Caller, Out};
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::input::RunStart;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::mask::mask_command;
 use crate::domain::model::*;
 use crate::domain::ops::{self, Ctx};
@@ -509,7 +510,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         };
         if let (None, Some(p)) = (&input.agent_id, input.prompt.as_deref())
             && !ops::cockpit::is_loom_prompt(p)
-            && crate::domain::planning::states_outcome(p, &ctx.cfg.work.prefix)
+            && crate::domain::planning::states_outcome(p, &ItemKeys::load(ctx.cfg, &*tx)?)
         {
             let note = "loom: this reads like a new outcome to plan. Plan it with the plan-work skill: a plan file, \
                         `loom work decompose <parent> --plan <file> --check` until no BLOCK remains, then --propose.";
@@ -608,7 +609,8 @@ fn named_items(r: &dyn Reader, prompt: &str) -> Result<String> {
                 lines.push(format!("- {id} ({}): {}{answer}", d.state.as_str(), flat(&d.what)));
             }
         } else if let Some(w) = r.work(&id)? {
-            lines.push(format!("- {id} ({}): {}", w.stage.as_str(), flat(&w.title)));
+            let moved = if w.id == id { String::new() } else { format!(", now {}", w.id) };
+            lines.push(format!("- {id} ({}{moved}): {}", w.stage.as_str(), flat(&w.title)));
         }
     }
     if lines.is_empty() {
@@ -773,9 +775,9 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
     let (Some(sid), Some(tool_use)) = (input.session_id.clone(), input.tool_use_id.clone()) else {
         return Ok(silent());
     };
-    let prefix = app.cfg.work.prefix.clone();
-    let kind = crate::domain::kind::classify_with(prompt, agent_type.as_deref(), &prefix, &brief_start);
-    let work = crate::domain::kind::work_ref(prompt, &prefix);
+    let keys = app.item_keys()?;
+    let kind = crate::domain::kind::classify_with(prompt, agent_type.as_deref(), &keys, &brief_start);
+    let work = crate::domain::kind::work_ref(prompt, &keys);
     let headline = crate::domain::kind::headline(prompt);
     let topic = headline.as_deref().map(|h| topic_text(work.as_deref(), h));
     let spawn = ops::queue::Spawn {
@@ -789,11 +791,12 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
         reserved: false,
     };
     let admitted = app.write(Source::Hook, |tx, ctx| {
-        let known = match &spawn.work_id {
-            Some(w) => tx.work(w)?.is_some(),
-            None => true,
+        // The item its `Work:` line names, as its id now (an id `loom work rekey` moved names its item).
+        let work_id = match &spawn.work_id {
+            Some(w) => crate::domain::item_key::resolve(&*tx, w)?,
+            None => None,
         };
-        let spawn = ops::queue::Spawn { work_id: spawn.work_id.clone().filter(|_| known), ..spawn.clone() };
+        let spawn = ops::queue::Spawn { work_id, ..spawn.clone() };
         ops::queue::admit(tx, ctx, &tool_use, &spawn)
     })?;
     if let ops::queue::Admit::Queued(place) = admitted {
@@ -952,10 +955,10 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
         }
         return Ok(guard_block(app, input, poll::refusal(poll)));
     }
-    let prefix = cfg.work.prefix.clone();
     // The branches the line creates, read as the shell reads it; a claim run and
-    // succeeded first in an `&&` chain covers its branch, anything else is checked.
-    for (branch, id) in policy::branches_to_check(command, &prefix) {
+    // succeeded first in an `&&` chain covers its branch, anything else is checked. Only git makes branches.
+    let branches = if command.contains("git") { policy::branches_to_check(command, &app.item_keys()?) } else { vec![] };
+    for (branch, id) in branches {
         if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
             return Ok(guard_block(app, input, reason));
         }
@@ -1108,7 +1111,7 @@ fn branch_refusal(r: &dyn Reader, ctx: &Ctx, branch: &str, id: &str) -> Result<O
 }
 
 /// The files a merged PR changes as the last sync read them (GitHub's diff against the merge base, so a branch
-/// update that merged the base in adds none: CER-308), when the list is whole.
+/// update that merged the base in adds none: LOOM-308), when the list is whole.
 fn merged_files(r: &dyn Reader, url: &str) -> Result<Option<Vec<String>>> {
     let whole = |p: &Pr| {
         !p.detail.files.is_empty() && p.detail.changed_files.is_none_or(|n| n as usize <= p.detail.files.len())
@@ -1439,7 +1442,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     app.caller.agent_id = None;
     app.caller.actor_id = Some(format!("agent:{}", input.agent_type.as_deref().unwrap_or("subagent")));
     let transcript = input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, &agent));
-    let prefix = app.cfg.work.prefix.clone();
+    let keys = app.item_keys()?;
     app.write(Source::Hook, |tx, ctx| {
         if let Some(known) = tx.run_by_agent(&agent)? {
             return ops::run::resumed(tx, ctx, &known, input.agent_pid, host_pid);
@@ -1450,7 +1453,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         };
         let kind = match &spawn {
             Some(s) if s.kind != RunKind::Other => s.kind,
-            _ => crate::domain::kind::classify("", input.agent_type.as_deref(), &prefix),
+            _ => crate::domain::kind::classify("", input.agent_type.as_deref(), &keys),
         };
         let start = RunStart {
             kind,
@@ -1788,8 +1791,8 @@ mod tests {
 
     #[test]
     fn a_topic_leads_with_its_item() {
-        assert_eq!(topic_text(Some("CER-88"), "Audit email security"), "CER-88: Audit email security");
-        assert_eq!(topic_text(Some("CER-88"), "Audit CER-88 in prod"), "Audit CER-88 in prod");
+        assert_eq!(topic_text(Some("ITEM-88"), "Audit email security"), "ITEM-88: Audit email security");
+        assert_eq!(topic_text(Some("ITEM-88"), "Audit ITEM-88 in prod"), "Audit ITEM-88 in prod");
         assert_eq!(topic_text(None, "Find the gate"), "Find the gate");
     }
 

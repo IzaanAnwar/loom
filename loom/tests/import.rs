@@ -107,13 +107,13 @@ fn linear_import_is_idempotent_and_keeps_ids_states_and_history() {
     assert_eq!(again.comments, 0);
     let mut unchanged = again.unchanged.clone();
     unchanged.sort();
-    assert_eq!(unchanged, ["CER-109", "CER-88", "CER-94", "CER-95", "CER-96"]);
+    assert_eq!(unchanged, ["ITEM-109", "ITEM-88", "ITEM-94", "ITEM-95", "ITEM-96"]);
 
     let list = db.ok(&["work", "list", "--all"]);
     assert_eq!(list.as_array().unwrap().len(), 5);
 
     let show = |id: &str| db.ok(&["work", "show", id]);
-    let w96 = show("CER-96");
+    let w96 = show("ITEM-96");
     // Linear's "in review" is typed status, not a loom fact: the item stays planned and says it needs a look.
     assert_eq!(w96["work"]["state"], "todo");
     assert_eq!(w96["work"]["stage"], "planned");
@@ -124,15 +124,15 @@ fn linear_import_is_idempotent_and_keeps_ids_states_and_history() {
     assert_eq!(w96["work"]["accountable_id"], "cy");
     assert_eq!(w96["work"]["parent_id"], Value::Null);
     assert_eq!(w96["work"]["ext_source"], "linear");
-    assert_eq!(w96["work"]["ext_ref"], "CER-96");
+    assert_eq!(w96["work"]["ext_ref"], "ITEM-96");
     assert_eq!(w96["work"]["created_at"], "2026-10-30T18:07:37.000Z");
     assert_eq!(w96["work"]["blocked"], true);
     assert!(w96["work"]["block_note"].as_str().unwrap().contains("Blocked label"));
     let blockers: Vec<&str> = w96["blocked_by"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap()).collect();
-    assert_eq!(blockers, ["CER-94"]);
+    assert_eq!(blockers, ["ITEM-94"]);
     assert_eq!(w96["comments"][0]["actor_id"], "cy");
 
-    let w88 = show("CER-88");
+    let w88 = show("ITEM-88");
     assert_eq!(
         (&w88["work"]["state"], &w88["work"]["stage_cause"]["imported"]),
         (&"todo".into(), &"in_progress".into())
@@ -144,16 +144,16 @@ fn linear_import_is_idempotent_and_keeps_ids_states_and_history() {
     assert!(comments[0]["body_md"].as_str().unwrap().starts_with("> verified on QA\n\n"));
     assert_eq!(comments[1]["actor_id"], "service:github");
     let children: Vec<&str> = w88["children"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap()).collect();
-    assert_eq!(children, ["CER-95"]);
+    assert_eq!(children, ["ITEM-95"]);
 
-    assert_eq!(show("CER-94")["work"]["state"], "backlog");
-    assert_eq!(show("CER-95")["work"]["state"], "todo");
-    let w109 = show("CER-109");
+    assert_eq!(show("ITEM-94")["work"]["state"], "backlog");
+    assert_eq!(show("ITEM-95")["work"]["state"], "todo");
+    let w109 = show("ITEM-109");
     assert_eq!((&w109["work"]["type"], &w109["work"]["priority"]), (&"feature".into(), &"none".into()));
-    assert_eq!(db.loom(&["work", "show", "CER-40"], &[]).0, 2);
+    assert_eq!(db.loom(&["work", "show", "ITEM-40"], &[]).0, 2);
 
     let next = db.ok(&["work", "new", "After the import", "--repo", "acme-engineering", "--type", "chore"]);
-    assert_eq!(next["work"]["id"], "CER-110");
+    assert_eq!(next["work"]["id"], "ITEM-110");
 }
 
 #[test]
@@ -246,14 +246,14 @@ fn under_full_access_an_agent_imports_and_the_history_says_so() {
 
     let stamped = |e: &Value| (e["data"]["on_behalf_of"].clone(), e["data"]["grant"].clone());
     let want = (Value::from("owner"), grant["id"].clone());
-    let w88 = db.ok(&["work", "show", "CER-88"]);
+    let w88 = db.ok(&["work", "show", "ITEM-88"]);
     let events = w88["events"].as_array().unwrap();
     let moved = events.iter().find(|e| e["type"] == "work.moved").unwrap();
     assert_eq!(moved["actor_id"], "agent:main", "the importer is the agent");
     assert_eq!(stamped(moved), want);
     let created = events.iter().find(|e| e["type"] == "work.created").unwrap();
     assert_eq!(stamped(created), want);
-    let comment = db.ok(&["work", "show", "CER-96"])["events"]
+    let comment = db.ok(&["work", "show", "ITEM-96"])["events"]
         .as_array()
         .unwrap()
         .iter()
@@ -273,12 +273,12 @@ fn linear_import_wants_a_fresh_database() {
     let db = Db::new("linear-fresh");
     db.ok(&["work", "new", "A native item", "--repo", "acme-engineering", "--type", "chore"]);
     let file = db.dir.join("one.jsonl");
-    let line = r#"{"issue": {"id": "CER-1", "title": "From Linear", "status": "Todo", "createdAt": "2026-10-01T00:00:00Z"}, "comments": []}"#;
+    let line = r#"{"issue": {"id": "ITEM-1", "title": "From Linear", "status": "Todo", "createdAt": "2026-10-01T00:00:00Z"}, "comments": []}"#;
     std::fs::write(&file, format!("{line}\n")).unwrap();
     let (code, out) = db.loom(&["import", "linear", "--file", file.to_str().unwrap()], &[]);
     assert_eq!(code, 3, "{out}");
     assert!(out["error"]["message"].as_str().unwrap().contains("fresh LOOM_DB"), "{out}");
-    assert_eq!(db.ok(&["work", "show", "CER-1"])["work"]["title"], "A native item");
+    assert_eq!(db.ok(&["work", "show", "ITEM-1"])["work"]["title"], "A native item");
 }
 
 /// The environment for `loom import gh-issues` against a fake `gh` that lists the issues in `issues`, shows the
@@ -313,39 +313,39 @@ fn gh_issues_sync_is_read_only_and_follows_closes_and_reopens() {
     let show = |id: &str| db.ok(&["work", "show", id]);
 
     let first = report(db.ok_env(&args, &env("gh-open-1.json")));
-    assert_eq!(first.created, ["CER-1", "CER-2"]);
-    let w1 = show("CER-1");
+    assert_eq!(first.created, ["ITEM-1", "ITEM-2"]);
+    let w1 = show("ITEM-1");
     assert_eq!(w1["work"]["ext_ref"], "acme/acme-landing#12");
     assert_eq!(w1["work"]["repo"], "acme-landing");
     assert_eq!(w1["work"]["type"], "bug");
     assert_eq!(w1["work"]["created_by"], "service:gh");
     assert_eq!(w1["work"]["accountable_id"], "owner");
-    assert_eq!(show("CER-2")["work"]["accountable_id"], "cyotherlogin");
+    assert_eq!(show("ITEM-2")["work"]["accountable_id"], "cyotherlogin");
 
     let closed = report(db.ok_env(&args, &env("gh-open-2.json")));
     assert!(closed.created.is_empty());
-    assert_eq!(closed.changed, ["CER-1"]);
-    assert_eq!(closed.unchanged, ["CER-2"]);
-    assert_eq!(show("CER-1")["work"]["state"], "cancelled");
+    assert_eq!(closed.changed, ["ITEM-1"]);
+    assert_eq!(closed.unchanged, ["ITEM-2"]);
+    assert_eq!(show("ITEM-1")["work"]["state"], "cancelled");
 
     let flipped = report(db.ok_env(&args, &env("gh-open-3.json")));
-    assert_eq!(flipped.changed, ["CER-1", "CER-2"], "#12 reopened, #14 completed: {flipped:?}");
-    assert_eq!(show("CER-1")["work"]["state"], "todo");
-    let w2 = show("CER-2");
+    assert_eq!(flipped.changed, ["ITEM-1", "ITEM-2"], "#12 reopened, #14 completed: {flipped:?}");
+    assert_eq!(show("ITEM-1")["work"]["state"], "todo");
+    let w2 = show("ITEM-2");
     assert_eq!((&w2["work"]["state"], &w2["work"]["overridden"]), (&"done".into(), &false.into()));
     let close = w2["events"].as_array().unwrap().iter().find(|e| e["type"] == "issue.closed").unwrap();
     assert_eq!((&close["actor_id"], &close["source"]), (&"service:gh".into(), &"sync".into()));
 
     let again = report(db.ok_env(&args, &env("gh-open-3.json")));
     assert!(again.created.is_empty() && again.changed.is_empty(), "{again:?}");
-    assert_eq!(again.unchanged, ["CER-1"]);
+    assert_eq!(again.unchanged, ["ITEM-1"]);
 
-    db.ok(&["work", "cancel", "CER-1", "--reason", "the owner drops it"]);
+    db.ok(&["work", "cancel", "ITEM-1", "--reason", "the owner drops it"]);
     for _ in 0..2 {
         let kept = report(db.ok_env(&args, &env("gh-open-3.json")));
         assert!(kept.changed.is_empty(), "an owner cancel on an open issue stays: {kept:?}");
-        assert_eq!(kept.unchanged, ["CER-1"]);
-        assert_eq!(show("CER-1")["work"]["state"], "cancelled");
+        assert_eq!(kept.unchanged, ["ITEM-1"]);
+        assert_eq!(show("ITEM-1")["work"]["state"], "cancelled");
     }
 
     let calls = std::fs::read_to_string(&log).unwrap();

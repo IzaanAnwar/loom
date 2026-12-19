@@ -12,9 +12,9 @@ use crate::store::PrQuery;
 macro_rules! examples {
     () => {
         "Examples:
-  loom evidence add --work CER-12 --kind review --ref app#41 --revision 3f2a1c9e --note \"reviewed: no blockers\"
-  loom evidence add --work CER-12 --kind qa_verified --file verification.md --dry-run
-  loom evidence add --work CER-12 --kind test --revision 3f2a1c9e --fail --note \"2 of 90 failed: path.rs\""
+  loom evidence add --work ITEM-12 --kind review --ref app#41 --revision 3f2a1c9e --note \"reviewed: no blockers\"
+  loom evidence add --work ITEM-12 --kind qa_verified --file verification.md --dry-run
+  loom evidence add --work ITEM-12 --kind test --revision 3f2a1c9e --fail --note \"2 of 90 failed: path.rs\""
     };
 }
 
@@ -39,7 +39,7 @@ pub enum EvidenceCmd {
 
 #[derive(Debug, Args)]
 pub struct AddArgs {
-    /// The work item it is for (CER-n).
+    /// The work item it is for (ITEM-n).
     #[arg(long)]
     pub work: String,
     /// What the evidence is.

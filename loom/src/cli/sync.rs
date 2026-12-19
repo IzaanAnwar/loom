@@ -33,7 +33,7 @@ pub enum SyncCmd {
         /// With --dry-run: the issue type of new cards instead of `[jira] type`.
         #[arg(long = "type", requires = "dry_run")]
         issue_type: Option<String>,
-        /// With --dry-run: plan as if `work jira link ITEM KEY` were done (`CER-12=ABC-3`, repeatable).
+        /// With --dry-run: plan as if `work jira link ITEM KEY` were done (`ITEM-12=ABC-3`, repeatable).
         #[arg(long, requires = "dry_run")]
         link: Vec<String>,
         /// With --dry-run: plan as if `[jira] skip_repos` also named this repo (repeatable).

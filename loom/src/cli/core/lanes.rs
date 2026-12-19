@@ -80,12 +80,13 @@ pub fn suggest(app: &mut App, id: &str, plan: Option<&PlanFile>) -> Result<Out> 
         let free = crate::domain::ops::capacity::builders_limit(r, ctx.cfg)?.saturating_sub(live.len() as u32);
         Ok((children, files_of(&work.id)?, free))
     })?;
+    let keys = app.item_keys()?;
     let s = lanes::suggest(&lanes::Input {
         work_id: &work.id,
         title: &work.title,
         body: &work.body_md,
         repo: Some(&repo),
-        prefix: &app.cfg.work.prefix,
+        keys: &keys,
         tree: &tree,
         history: &history,
         plan,
@@ -123,7 +124,7 @@ pub fn suggest(app: &mut App, id: &str, plan: Option<&PlanFile>) -> Result<Out> 
 mod tests {
     #[test]
     fn reads_git_log() {
-        let t = "\u{1e}Owner\u{1f}CER-158: search\n\nloom/src/a.rs\nweb/b.ts\n\u{1e}Ana\u{1f}fix\n\nx.go\n";
+        let t = "\u{1e}Owner\u{1f}ITEM-158: search\n\nloom/src/a.rs\nweb/b.ts\n\u{1e}Ana\u{1f}fix\n\nx.go\n";
         let c = super::parse_log(t);
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].files, vec!["loom/src/a.rs", "web/b.ts"]);

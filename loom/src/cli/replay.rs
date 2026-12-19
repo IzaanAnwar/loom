@@ -26,7 +26,7 @@ pub enum ReplayCmd {
     /// M9 for one arm of a controlled run: loom's overlap detector over the branches the arm left in a clone,
     /// whoever held them, so every arm is counted the same way.
     #[command(
-        after_help = "Example:\n  loom replay conflicts --clone ~/runs/arm-a/repo --base main cer-1-a cer-2-b cer-3-c"
+        after_help = "Example:\n  loom replay conflicts --clone ~/runs/arm-a/repo --base main item-1-a item-2-b item-3-c"
     )]
     Conflicts(ConflictsArgs),
 }

@@ -62,7 +62,7 @@
   const byId = $derived(new Map((map?.epics ?? []).map((e) => [e.card.id, e])));
   let drag = $state<Partial<Record<Horizon, WorkCard[]>> | null>(null);
   /** A shipped epic leaves its horizon for Shipped: done work is not "now". */
-  /** Finished is every part shipped (CER-503), never the rolled-up stage: an epic with follow-ups left stays open. */
+  /** Finished is every part shipped (LOOM-503), never the rolled-up stage: an epic with follow-ups left stays open. */
   const isShipped = (e: Epic) => {
     const p = e.progress.parts;
     return p?.total ? p.live + p.tested === p.total : e.card.stage === 'qa_verified' || e.card.stage === 'in_prod';
@@ -224,7 +224,7 @@
 
       {#if !map.epics.length}
         <p class="intro">
-          An epic is a top-level item with sub-items. Agents propose a plan with <code>loom work decompose CER-n --plan plan.toml --propose</code>; it shows here for you to approve.
+          An epic is a top-level item with sub-items. Agents propose a plan with <code>loom work decompose ITEM-n --plan plan.toml --propose</code>; it shows here for you to approve.
         </p>
       {/if}
     </div>

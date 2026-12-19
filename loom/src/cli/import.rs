@@ -41,7 +41,7 @@ pub enum ImportCmd {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImportReport {
     pub source: String,
-    /// New work ids (CER-n) or decision ids (D-n).
+    /// New work ids (ITEM-n) or decision ids (D-n).
     pub created: Vec<String>,
     /// Already imported (matched on ext_ref, or on what and since for owner-needs); left as they are.
     pub unchanged: Vec<String>,

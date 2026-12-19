@@ -175,7 +175,7 @@ fn base_doc(ctx: &Ctx, key: String, kind: Kind, target: String, title: String, b
     let mut refs = ctx.refs(body);
     refs.sort();
     refs.dedup();
-    let work_id = refs.iter().find(|r| r.starts_with(&format!("{}-", ctx.cfg.work.prefix))).cloned();
+    let work_id = refs.iter().find(|r| ctx.keys.parse(r).is_some()).cloned();
     NewDoc {
         key,
         kind,
@@ -343,8 +343,8 @@ mod tests {
             owner_words("the qa login\nuser -> Fake9!pass").as_deref(),
             Some("the qa login\n[withheld: looks like a login and password]")
         );
-        assert_eq!(title_of("\n## Done: CER-1 shipped\nmore"), "Done: CER-1 shipped");
-        assert_eq!(title_of("**Needs you:** nothing right now.\n\nCER-142 is merged"), "CER-142 is merged");
+        assert_eq!(title_of("\n## Done: ITEM-1 shipped\nmore"), "Done: ITEM-1 shipped");
+        assert_eq!(title_of("**Needs you:** nothing right now.\n\nCER-142 is merged"), "ITEM-142 is merged");
     }
 }
 
@@ -429,7 +429,7 @@ mod chat_tests {
             human("first question", "2026-11-30T10:00:00Z"),
             agent("first reply", "2026-11-30T10:00:05Z"),
             human("what is status", "2026-11-30T11:00:00Z"),
-            agent("CER-12 is in review, CI green.", "2026-11-30T11:00:09Z"),
+            agent("ITEM-12 is in review, CI green.", "2026-11-30T11:00:09Z"),
             human("thanks", "2026-11-30T11:05:00Z"),
         ];
         std::fs::write(&file, lines.join("\n") + "\n").unwrap();
@@ -438,7 +438,7 @@ mod chat_tests {
         assert_eq!(chat.iter().map(|c| (c.who, c.text.as_str())).collect::<Vec<_>>(), vec![
             ("agent", "first reply"),
             ("you", "what is status"),
-            ("agent", "CER-12 is in review, CI green.")
+            ("agent", "ITEM-12 is in review, CI green.")
         ]);
         assert_eq!(chat[1].line, 3);
         assert_eq!(account_dir(&file), Some(dir.join(".claude-work")));

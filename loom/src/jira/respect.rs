@@ -32,7 +32,7 @@ pub enum Verdict {
 }
 
 /// The three-way comparison of one field: `loom` the card's value, `jira` the issue's. With no record, a card loom made
-/// pushes (before CER-744 loom wrote both fields every sync, so a difference there is loom's change not written yet:
+/// pushes (before LOOM-744 loom wrote both fields every sync, so a difference there is loom's change not written yet:
 /// a rename or stage move since the last sync, a card held by `max_writes`, a failed sign-in); a linked issue someone
 /// else made keeps Jira's value as the baseline. Either way the record exists from then on, and every later change in
 /// Jira is respected.

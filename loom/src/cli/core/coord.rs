@@ -1,4 +1,4 @@
-//! CER-200's commands: topic claims, reservations, the machine's health and one read of everything sessions share.
+//! LOOM-200's commands: topic claims, reservations, the machine's health and one read of everything sessions share.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,7 +15,7 @@ use crate::server::machine;
 
 #[derive(Debug, Subcommand)]
 pub enum ClaimCmd {
-    /// Claim what you are on ("CER-88 audit"): a second session starting the same audit or fix is warned.
+    /// Claim what you are on ("ITEM-88 audit"): a second session starting the same audit or fix is warned.
     Topic {
         text: String,
         #[arg(long)]

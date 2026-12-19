@@ -413,7 +413,7 @@ pub enum BlockReason {
 }
 
 impl BlockReason {
-    /// One line a person or an agent reads: "waits on CER-4 (in pr)", "release gate D-9", the note.
+    /// One line a person or an agent reads: "waits on ITEM-4 (in pr)", "release gate D-9", the note.
     pub fn text(&self) -> String {
         match self {
             BlockReason::Dep { work_id, stage, .. } => format!("waits on {work_id} ({})", stage.words()),
@@ -603,7 +603,7 @@ pub struct WorkCard {
     /// How a finished item ended ("Done · in prod (REL-3)", "In prod · awaiting verification").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<String>,
-    /// What carried a finished item ("by app#12", "no PR of its own: done under CER-9").
+    /// What carried a finished item ("by app#12", "no PR of its own: done under ITEM-9").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried_by: Option<String>,
     /// Its newest fact in words, and when (board only).
@@ -802,7 +802,7 @@ str_enum!(AnswerVia {
     Prompt = "prompt",
 });
 
-/// An answer's provenance (`prompt`: the owner typing in an interactive session, CER-728; never a gate's pass):
+/// An answer's provenance (`prompt`: the owner typing in an interactive session, LOOM-728; never a gate's pass):
 /// the owner on the board or in a terminal, an agent in a session (maybe relaying the
 /// owner's words), or the council passing a gate on its checks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1313,7 +1313,7 @@ pub struct Finding {
     pub title: String,
     /// The bug class it is an instance of: MC-n or a short name. The fix covers every instance in the diff.
     pub bug_class: Option<String>,
-    /// A pre-existing finding's item (CER-n) or mistake class (MC-n).
+    /// A pre-existing finding's item (ITEM-n) or mistake class (MC-n).
     pub link: Option<String>,
     /// The exact command, the output it printed and the output the intent requires.
     pub repro: Option<String>,

@@ -1638,8 +1638,34 @@ impl Reader for SqliteTx<'_> {
     fn work(&self, id: &str) -> Result<Option<Work>> {
         self.memo(
             || format!("work {id}"),
-            || self.one(&format!("SELECT {WORK_COLS} FROM work WHERE id = ?"), [id], work_row),
+            || {
+                let sql = format!("SELECT {WORK_COLS} FROM work WHERE id = ({})", super::rekey::RESOLVE);
+                self.one(&sql, [id], work_row)
+            },
         )
+    }
+
+    fn resolve_work_id(&self, id: &str) -> Result<Option<String>> {
+        self.one(super::rekey::RESOLVE, [id], |r| r.get(0))
+    }
+
+    fn work_aliases(&self, work_id: &str) -> Result<Vec<String>> {
+        self.strings("SELECT old_id FROM work_alias WHERE work_id = ? ORDER BY moved_at, old_id", work_id)
+    }
+
+    fn item_keys(&self) -> Result<Vec<String>> {
+        self.many(super::rekey::ITEM_KEYS, [], |r| r.get(0))
+    }
+
+    fn max_item_number(&self, key: &str) -> Result<u64> {
+        let n: i64 = self.c.query_row(
+            "SELECT COALESCE(MAX(CAST(substr(id, length(?1) + 2) AS INTEGER)), 0) FROM \
+             (SELECT id FROM work WHERE substr(id, 1, length(?1) + 1) = ?1 || '-' \
+              UNION ALL SELECT old_id FROM work_alias WHERE substr(old_id, 1, length(?1) + 1) = ?1 || '-')",
+            [key],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
     }
 
     fn work_by_ext(&self, source: ExtSource, ext_ref: &str) -> Result<Option<Work>> {
@@ -2618,6 +2644,10 @@ impl Tx for SqliteTx<'_> {
             ],
         )?;
         Ok(())
+    }
+
+    fn rekey_work(&mut self, from: &str, to: &str, at: Ts) -> Result<()> {
+        super::rekey::rekey_work(self.c, from, to, at)
     }
 
     fn update_work(&mut self, w: &Work) -> Result<()> {
@@ -3766,7 +3796,7 @@ mod tests {
             "PRAGMA foreign_keys = OFF; DROP TABLE decision; {old}; \
              DROP TABLE mistake; DROP TABLE mistake_class; {MISTAKE_V15_TABLE}; \
              INSERT INTO decision (id, num, kind, what, ask, unblocks, asked_by, opened_at, state, answer, \
-               answer_from) VALUES ('D-1', 1, 'command', 'Send it', 'Hello,\nthe text', 'CER-1', 'agent:main', \
+               answer_from) VALUES ('D-1', 1, 'command', 'Send it', 'Hello,\nthe text', 'ITEM-1', 'agent:main', \
                '2026-11-07T00:00:00.000Z', 'answered', 'Sent', '{{\"via\":\"board\",\"actor\":\"owner\"}}');"
         ))
         .unwrap();
@@ -3787,7 +3817,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO decision (id, num, kind, what, ask, unblocks, asked_by, opened_at) VALUES \
-                 ('D-2', 2, 'task', 'Send it', 'body', 'CER-1', 'agent:main', '2026-11-07T00:00:00.000Z')",
+                 ('D-2', 2, 'task', 'Send it', 'body', 'ITEM-1', 'agent:main', '2026-11-07T00:00:00.000Z')",
                 [],
             )
             .unwrap();
@@ -3864,9 +3894,9 @@ mod tests {
                created_at TEXT NOT NULL, flags TEXT NOT NULL DEFAULT '[]');
              INSERT INTO actor (id, kind) VALUES ('owner', 'human');
              INSERT INTO work (id, num, title, type, created_by, created_at)
-               VALUES ('CER-1', 1, 't', 'feature', 'owner', '2026-11-03T10:00:00.000Z');
+               VALUES ('ITEM-1', 1, 't', 'feature', 'owner', '2026-11-03T10:00:00.000Z');
              INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at, flags)
-               VALUES ('E1', 'CER-1', 'manual', 1, 'owner', '2026-11-03T10:00:00.000Z', '[\"ui_rubric\"]');
+               VALUES ('E1', 'ITEM-1', 'manual', 1, 'owner', '2026-11-03T10:00:00.000Z', '[\"ui_rubric\"]');
              INSERT INTO release (id, num, tags, recorded_at) VALUES ('REL-1', 1, '{}', '2026-11-03T10:00:00.000Z');",
         )
         .unwrap();
@@ -3881,8 +3911,8 @@ mod tests {
             .conn
             .execute_batch(
                 "INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at) VALUES \
-                 ('E2', 'CER-1', 'pre_merge_e2e', 1, 'owner', '2026-11-03T10:00:00.000Z'), \
-                 ('E3', 'CER-1', 'review_eval', 1, 'owner', '2026-11-03T10:00:00.000Z')",
+                 ('E2', 'ITEM-1', 'pre_merge_e2e', 1, 'owner', '2026-11-03T10:00:00.000Z'), \
+                 ('E3', 'ITEM-1', 'review_eval', 1, 'owner', '2026-11-03T10:00:00.000Z')",
             )
             .unwrap();
         assert!(cols(&store, "lock").iter().any(|c| c == "pr"));
@@ -3996,9 +4026,9 @@ mod tests {
                ok INTEGER NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL);
              CREATE INDEX evidence_work ON evidence (work_id, created_at);
              INSERT INTO actor (id, kind) VALUES ('owner', 'human');
-             INSERT INTO work (id, num, title, type, created_by, created_at) VALUES ('CER-1', 1, 't', 'feature', 'owner',
+             INSERT INTO work (id, num, title, type, created_by, created_at) VALUES ('ITEM-1', 1, 't', 'feature', 'owner',
                '2026-11-03T10:00:00.000Z');
-             INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at) VALUES ('E1', 'CER-1', 'review', 1,
+             INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at) VALUES ('E1', 'ITEM-1', 'review', 1,
                'agent:main', '2026-11-03T10:00:00.000Z');
              INSERT INTO event (id, ts, type, actor_id, decision_id, data, source) VALUES ('V1',
                '2026-11-03T10:00:00.000Z', 'decision.reviewed', 'agent:main', 'D-1',
@@ -4070,7 +4100,7 @@ mod tests {
                     ..Default::default()
                 };
                 let id = ops::work::create(tx, &ctx, &input)?.work.id;
-                ops::emit(tx, &ctx, ctx.event(ty::GIT_PUSH).work(Some(&id)).subject("cer-1-a"))?;
+                ops::emit(tx, &ctx, ctx.event(ty::GIT_PUSH).work(Some(&id)).subject("item-1-a"))?;
                 Ok(())
             })
             .unwrap();
@@ -4121,7 +4151,7 @@ mod tests {
 
     /// A fresh database in a folder of its own, removed by the caller.
     fn scratch(name: &str) -> SqliteStore {
-        let dir = std::env::temp_dir().join(format!("loom-cer566-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("loom-item566-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         SqliteStore::open(&dir.join("loom.db")).unwrap()

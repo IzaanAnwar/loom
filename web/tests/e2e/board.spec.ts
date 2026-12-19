@@ -218,7 +218,7 @@ test('every column fits at 1440 px, and Done widens to older items on request', 
     const template = board.columns.flatMap((c: { cards: unknown[] }) => c.cards)[0];
     const done = (id: string) => ({ ...template, id, title: `Shipped ${id}`, state: 'done', stage: 'qa_verified', released_in: null });
     const col = board.columns.find((c: { state: string }) => c.state === 'done');
-    col.cards = since ? [done('CER-90'), done('CER-91'), done('CER-92'), done('CER-93')] : [done('CER-90'), done('CER-91')];
+    col.cards = since ? [done('ITEM-90'), done('ITEM-91'), done('ITEM-92'), done('ITEM-93')] : [done('ITEM-90'), done('ITEM-91')];
     await route.fulfill({ json: board });
   });
   await page.goto('/board');
@@ -291,7 +291,7 @@ test('only the newest feed line is announced to screen readers', async ({ page }
   await expect(page.locator('[data-page="feed"] [aria-live]')).toHaveCount(1);
   const latest = page.locator('[data-page="feed"] [data-latest]');
   await expect(latest).toHaveAttribute('aria-live', 'polite');
-  // CER-308: a review names the head it read.
+  // LOOM-308: a review names the head it read.
   loom(['evidence', 'add', '--work', s.retry, '--kind', 'review', '--revision', '3f2a1c9'], { LOOM_NOW: '2026-11-03T12:30:00Z' });
   await expect(latest).toContainText(`review on ${s.retry}`, { timeout: 2500 });
   loom(['usage', 'add', '--run', s.builder, '--in', '1', '--out', '1']);
@@ -439,7 +439,7 @@ test('an id copies to the clipboard', async ({ page, context }) => {
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(s.docs);
 });
 
-// CER-645: a finished card says how it ended, never a bare "QA verified"; every card says its newest fact; Home's
+// LOOM-645: a finished card says how it ended, never a bare "QA verified"; every card says its newest fact; Home's
 // quiet count opens the board on the quiet items.
 test('a finished card says how it ended and each card its newest fact', async ({ page }) => {
   const w = loom<{ work: { id: string } }>(['work', 'new', 'Retire the old status page', '--repo', 'acme-app', '--type', 'docs', '--horizon', 'now']).work.id;

@@ -3,7 +3,7 @@
 import Charts
 import SwiftUI
 
-/// Team insights (CER-773): each member's progress, what waits on people, stability, and token use and cost, all
+/// Team insights (LOOM-773): each member's progress, what waits on people, stability, and token use and cost, all
 /// computed by the hub from facts; this laptop's own insights; and loom's KPIs. Every chart says what it counts and
 /// since when, and a thin sample says so instead of guessing.
 struct InsightsPage: View {

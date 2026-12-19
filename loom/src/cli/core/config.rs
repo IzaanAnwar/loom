@@ -625,7 +625,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("loom-config-still-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("loom.toml");
-        std::fs::write(&file, "[work]\nprefix = \"CER\"\n").unwrap();
+        std::fs::write(&file, "[work]\nprefix = \"ITEM\"\n").unwrap();
         let before = std::fs::read(&file).ok();
         assert!(still_as_read(&file, &before).is_ok());
         std::fs::write(&file, "[work]\nprefix = \"X\"\n").unwrap();

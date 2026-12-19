@@ -25,7 +25,7 @@ const config = readFileSync(`${repo}loom/fixtures/test-loom.toml`, 'utf8')
   .replace('ancestors = ["claude"]', 'ancestors = []')
   .replace('interval = "2m"', 'interval = "1m"')
   .replace(/^clones = .*$/m, `clones = "${root}clones"`)
-  // CER-655: search reads the demo's own Claude account folders (one transcript of the owner's chats), not yours.
+  // LOOM-655: search reads the demo's own Claude account folders (one transcript of the owner's chats), not yours.
   .replace('transcripts = ["~/.claude-work/projects/*"]', 'transcripts = []')
   .replace('accounts = ""', `accounts = "${root}accounts/.claude*"`)
   .replace('docs = ["~/Work/acme/briefs/**/*.md", "~/.claude-work/projects/*/memory/*.md"]', 'docs = []');
@@ -129,7 +129,7 @@ const sha87 = 'a87f00d1e2c3b4a5968778695a4b3c2d1e0f9a87';
 
 // Sessions and their agents. Earlier runs ended (with models and tokens) before today's live ones started.
 const S = { loom: 'demo-0001-loom-builder', landing: 'demo-0002-landing-navbar', cm: 'demo-0003-cm-billing', dns: 'demo-0004-dns-ops' };
-// CER-655: the owner asked "what is status" in two sessions of a second account; search finds each time and lands in
+// LOOM-655: the owner asked "what is status" in two sessions of a second account; search finds each time and lands in
 // the conversation.
 {
   const chat = (sid, rows) => {
@@ -141,18 +141,18 @@ const S = { loom: 'demo-0001-loom-builder', landing: 'demo-0002-landing-navbar',
     writeFileSync(`${dir}/${sid}.jsonl`, rows.map(line).join('\n') + '\n');
   };
   chat(S.loom, [
-    ['you', 'pick up CER-2 and get the expiry alerts to QA', 300],
-    ['agent', 'On it: CER-2 has a PR open; QA deploy waits on review.', 298],
+    ['you', 'pick up ITEM-2 and get the expiry alerts to QA', 300],
+    ['agent', 'On it: ITEM-2 has a PR open; QA deploy waits on review.', 298],
     ['you', 'what is status', 180],
-    ['agent', 'CER-2 is in review with CI green; the reminder email copy waits on your approval (D-1).', 179],
+    ['agent', 'ITEM-2 is in review with CI green; the reminder email copy waits on your approval (D-1).', 179],
     ['you', 'ok, ping me when QA passes', 170],
     ['agent', 'Will do.', 169],
   ]);
   chat(S.dns, [
     ['you', 'what is status of the DS rollover?', 90],
-    ['agent', 'The DS rollover test fails when the signature validity is under 7 days; the fix is in CER-9.', 89],
+    ['agent', 'The DS rollover test fails when the signature validity is under 7 days; the fix is in ITEM-9.', 89],
     ['you', 'what is status', 30],
-    ['agent', 'CER-9 is building; the DNSSEC question D-3 waits on you.', 29],
+    ['agent', 'ITEM-9 is building; the DNSSEC question D-3 waits on you.', 29],
   ]);
 }
 const startSession = (sid, cwd, when) =>
@@ -238,7 +238,7 @@ writeFileSync(`${root}transfer-plan.toml`, [
   '[[item]]\nkey = "mail"\ntitle = "Email the owner when a transfer is refused"\nrepo = "acme-notifier"\ntype = "feature"\naccountable = "cy"\nsecond = "ana"\nblocked_by = ["lock"]\nproofs = ["The refusal email reaches the QA inbox"]\nestimate = { low = 0.5, likely = 1, high = 2 }',
 ].join('\n\n') + '\n');
 const transferPlan = loom(['work', 'decompose', ids.transfer, '--plan', `${root}transfer-plan.toml`, '--propose'], { LOOM_SESSION: S.dns, ...at(minsAgo(25)) });
-// CER-637: the agent relays the owner's "go ahead" from its chat; it never counts, so Needs you keeps the plan with
+// LOOM-637: the agent relays the owner's "go ahead" from its chat; it never counts, so Needs you keeps the plan with
 // the owner's own Approve and create.
 loom(['decide', 'answer', transferPlan.id, 'Approve', '--relayed', '--context', 'the owner said go ahead in chat'],
   { LOOM_SESSION: S.dns, ...at(minsAgo(20)) });
@@ -410,7 +410,7 @@ loom(['sync', 'gh']);
 loom(['work', 'edit', ids.dnssec, '--accountable', 'cy']);
 loom(['work', 'edit', ids.counter, '--accountable', 'ana']);
 
-// CER-645: what the owner judges on Needs you. A UI item's PR changes the schema too: two merge gates, ready once the
+// LOOM-645: what the owner judges on Needs you. A UI item's PR changes the schema too: two merge gates, ready once the
 // independent review passed on its head; the item carries its screenshots (a PNG in the clones folder the reader serves).
 const png = (w, h, paint) => {
   const raw = Buffer.alloc((w * 3 + 1) * h);
@@ -501,7 +501,7 @@ verify('settings', sha555, daysAgo(1.5));
 verify('faq', sha87, daysAgo(2.5));
 loom(['release', 'record', '--tag', 'app=rel-v0.3.21'], at(daysAgo(6)));
 loom(['release', 'record', '--tag', 'app=rel-v0.3.22'], at(daysAgo(1)));
-// CER-645: a docs item the owner accepted as done by hand: its card says so, with the reason.
+// LOOM-645: a docs item the owner accepted as done by hand: its card says so, with the reason.
 loom(['work', 'move', ids.runbook, 'done', '--accept', '--reason', 'the runbook moved to the ops wiki'], at(daysAgo(0.5)));
 
 loom(['evidence', 'add', '--work', ids.alerts, '--kind', 'test', '--proof', '1', '--ref', `${u560}/checks`],

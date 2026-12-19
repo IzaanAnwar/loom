@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { bin, env, loom, root, seeded, signIn } from './loom';
 
-// CER-316: the room opens on the owner's view; the desk is a private line to each session; files go as paths;
+// LOOM-316: the room opens on the owner's view; the desk is a private line to each session; files go as paths;
 // decision and task cards carry their context, live state and values.
 const s = seeded();
 const DESK = 'e2e-desk-0003';
@@ -98,7 +98,7 @@ test('a desk thread pages back to older messages without moving what is read', a
   }
 });
 
-// CER-316 review r2 N1: a live refresh keeps the links of the older pages it keeps.
+// LOOM-316 review r2 N1: a live refresh keeps the links of the older pages it keeps.
 test('an older page keeps its item links when the thread refreshes live', async ({ page }) => {
   startDesk();
   loom(['setting', 'set', 'room.page', '3', '--why', 'e2e: paging']);
@@ -140,7 +140,7 @@ test('decision and task cards: the before and after side by side, a value copied
 
   await page.goto('/room/owner');
   const card = page.locator(`[data-card-decision="${approval}"]`);
-  // CER-611: compact first (what, who asks, why, the answers); Details opens the rest.
+  // LOOM-611: compact first (what, who asks, why, the answers); Details opens the rest.
   await expect(card.getByRole('button', { name: 'Ship 30 days' })).toBeVisible();
   await expect(card.getByRole('group', { name: 'Before and after' })).toHaveCount(0);
   await card.locator('[data-details]').click();
@@ -196,7 +196,7 @@ test('⌘K jumps to an item with its status card, and at 390 the owner’s pages
   await expect(page.locator('.channels')).toBeHidden();
 });
 
-// CER-611: an ask's Markdown renders (a plan's table is a table, not pipes) on Needs you, in the room and on its
+// LOOM-611: an ask's Markdown renders (a plan's table is a table, not pipes) on Needs you, in the room and on its
 // page; the room counts Needs you once; a session gone a day folds away on the desk as `room who` counts it.
 test('a plan table renders everywhere, Needs you counts one set, and a gone session folds away', async ({ page }) => {
   const plan = '| Key | Title |\n|---|---|\n| scope | The scope map |\n| pilot | One flow end to end |\n\nForecast: likely 4 days. <script>window.hit = 1</script>';

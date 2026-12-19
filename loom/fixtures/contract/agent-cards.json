@@ -1,0 +1,15 @@
+[
+  {
+    "id": "ITEM-12",
+    "title": "Write the release notes",
+    "stage": "building",
+    "repo": "acme/app"
+  },
+  {
+    "id": "OPS-3",
+    "title": "Rotate the deploy key",
+    "stage": "in_pr",
+    "repo": "acme/infra",
+    "parent_id": "ITEM-12"
+  }
+]

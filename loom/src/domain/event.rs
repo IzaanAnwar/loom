@@ -55,6 +55,8 @@ pub mod ty {
     pub const WORK_HANDOFF_DRAFT: &str = "work.handoff_draft";
     /// `work order --after` (data `after`, null when cleared).
     pub const WORK_ORDERED: &str = "work.ordered";
+    /// `loom work rekey` (data `from`, `to`): the item's id changed; `from` stays its alias.
+    pub const WORK_REKEYED: &str = "work.rekeyed";
 
     pub const MSG_SENT: &str = "msg.sent";
     pub const MSG_RECEIVED: &str = "msg.received";
@@ -188,7 +190,7 @@ pub mod ty {
     /// The owner put a session to rest, and it woke (data: why).
     pub const SESSION_RESTED: &str = "session.rested";
     pub const SESSION_WOKE: &str = "session.woke";
-    /// The owner set a session to work as a teammate's login (data: login; empty clears it; CER-481 review B3).
+    /// The owner set a session to work as a teammate's login (data: login; empty clears it; LOOM-481 review B3).
     pub const SESSION_WORKS_AS: &str = "session.works_as";
     /// An unanswered request escalated (subject: its M-n; data: to whom).
     pub const MSG_ESCALATED: &str = "msg.escalated";

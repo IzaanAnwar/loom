@@ -13,6 +13,7 @@ use super::snapshot::{Snapshot, Who, snapshot};
 use super::{SyncReport, SyncedPr, link};
 use crate::clock::Ts;
 use crate::domain::event::{NewEvent, ty};
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
@@ -207,11 +208,11 @@ fn sync_one(
         .iter()
         .map(|i| super::issue_ref(&i.repository.name_with_owner, i.number))
         .collect();
-    let prefix = &ctx.cfg.work.prefix;
-    let body_named = link::work_from_text(node.body.as_deref().unwrap_or_default(), prefix, link::PR_KEYWORDS);
-    let mut named = link::work_from_title(&node.title, prefix);
+    let keys = &ItemKeys::load(ctx.cfg, &*tx)?;
+    let body_named = link::work_from_text(node.body.as_deref().unwrap_or_default(), keys, link::PR_KEYWORDS);
+    let mut named = link::work_from_title(&node.title, keys);
     link::push_new(&mut named, body_named.clone());
-    let mut works = link::existing_named(tx, prefix, &node.head_ref_name, named, &closing)?;
+    let mut works = link::existing_named(tx, keys, &node.head_ref_name, named, &closing)?;
     // A link made earlier (a late link, a title since edited) stays, if its author may link it.
     let before: Vec<String> = old.iter().flat_map(|o| o.work_id.iter().chain(&o.also_work)).cloned().collect();
     for w in &before {
@@ -221,7 +222,7 @@ fn sync_one(
     }
     works.retain(|w| !blocked.contains_key(&(node.url.clone(), w.clone())));
     let login = node.author.as_ref().map(|a| a.login.as_str());
-    let issued = link::existing_named(tx, prefix, "", Vec::new(), &closing)?;
+    let issued = link::existing_named(tx, keys, "", Vec::new(), &closing)?;
     let mut proposed = Vec::new();
     let mut kept = Vec::new();
     for w in works {
@@ -280,12 +281,12 @@ fn sync_one(
 /// before the item it names existed (an import after the first sync) is linked here once the item does.
 fn relink(tx: &mut dyn Tx, ctx: &Ctx, known: &Known, report: &mut SyncReport) -> Result<()> {
     let (blocked, manual) = (&known.blocked, &known.manual);
-    let prefix = &ctx.cfg.work.prefix;
+    let keys = &ItemKeys::load(ctx.cfg, &*tx)?;
     for mut p in tx.prs(&PrQuery::default())? {
         let branch = p.branch.clone().unwrap_or_default();
-        let mut named = link::work_from_title(p.title.as_deref().unwrap_or_default(), prefix);
+        let mut named = link::work_from_title(p.title.as_deref().unwrap_or_default(), keys);
         link::push_new(&mut named, p.detail.named.clone());
-        let found = link::existing_named(tx, prefix, &branch, named, &p.detail.issues)?;
+        let found = link::existing_named(tx, keys, &branch, named, &p.detail.issues)?;
         let linked: Vec<String> = p.work_id.iter().chain(&p.also_work).cloned().collect();
         let candidates: Vec<String> = found
             .into_iter()
@@ -298,7 +299,7 @@ fn relink(tx: &mut dyn Tx, ctx: &Ctx, known: &Known, report: &mut SyncReport) ->
             Some(a) => tx.actor(a)?.and_then(|a| a.gh_login),
             None => None,
         };
-        let issued = link::existing_named(tx, prefix, "", Vec::new(), &p.detail.issues)?;
+        let issued = link::existing_named(tx, keys, "", Vec::new(), &p.detail.issues)?;
         let (mut new, mut proposed) = (Vec::new(), Vec::new());
         for w in candidates {
             let pair = (p.url.clone(), w.clone());
@@ -344,7 +345,7 @@ fn relink(tx: &mut dyn Tx, ctx: &Ctx, known: &Known, report: &mut SyncReport) ->
 
 /// Whether a PR's own words may link it to `work_id`: the owner's sessions write as the owner, so the
 /// owner's logins may; anyone else only on an item they are accountable for or that names their login. Teammates
-/// use CER numbers from other trackers, and a number match alone once put six of their PRs on unrelated items.
+/// use ITEM numbers from other trackers, and a number match alone once put six of their PRs on unrelated items.
 fn may_link(
     r: &dyn Reader,
     cfg: &crate::config::Config,
@@ -430,7 +431,7 @@ fn propose(
     for w in proposed {
         if before.contains(w) {
             let reason =
-                format!("{} wrote it and is not on {w}: proposed instead (CER-275)", login.unwrap_or("its author"));
+                format!("{} wrote it and is not on {w}: proposed instead (ITEM-275)", login.unwrap_or("its author"));
             let data = json!({"reason": reason, "by": ACTOR, "primary": p.work_id.is_none(), "work_id": p.work_id});
             ops::emit(tx, ctx, ctx.event(ty::PR_UNLINKED).work(Some(w)).subject(&p.url).data(data))?;
         }
@@ -841,7 +842,7 @@ mod tests {
         let mut out = Vec::new();
         let logins = vec!["owner-login".to_string()];
         for (repo, n) in resp.data.unwrap().prs() {
-            let work = link::work_from_branch(&n.head_ref_name, "CER");
+            let work = ItemKeys::new(["ITEM"]).from_branch(&n.head_ref_name);
             let stale_before = Some("2026-10-20T12:00:00Z".parse().unwrap());
             let who = Who { self_logins: &logins, author_id: None, work_id: work, stale_before };
             out.push(snapshot(repo, n, who, now));

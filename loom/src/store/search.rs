@@ -42,7 +42,7 @@ pub struct Scope {
     pub since: Option<String>,
     pub skip_session: Option<String>,
     pub skip_kinds_for_session: Vec<String>,
-    /// Kinds this reader never gets, whatever matched (an agent: room messages, CER-316 review r3 S7).
+    /// Kinds this reader never gets, whatever matched (an agent: room messages, LOOM-316 review r3 S7).
     pub skip_kinds: Vec<String>,
 }
 
@@ -607,6 +607,13 @@ impl SearchDb {
         Ok(out)
     }
 
+    /// The keys the store's item ids and aliases carry.
+    pub fn item_keys(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(super::rekey::ITEM_KEYS)?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn session_names(&self) -> Result<HashMap<String, String>> {
         let mut st = self.conn.prepare("SELECT id, name FROM session WHERE name IS NOT NULL AND name != ''")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -619,10 +626,10 @@ impl SearchDb {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The thing an exact id names, as (key or target, title): `CER-n`, `D-n`, `M-n`, `MK-n`, `REL-n`, a PR, a sha.
+    /// The thing an exact id names, as (key or target, title): `ITEM-n`, `D-n`, `M-n`, `MK-n`, `REL-n`, a PR, a sha.
     pub fn exists(&self, table: Exists, id: &str) -> Result<Option<(String, String)>> {
         let (sql, arg): (&str, String) = match table {
-            Exists::Work => ("SELECT id, title FROM work WHERE id = ?", id.to_string()),
+            Exists::Work => (super::rekey::WORK_TITLE, id.to_string()),
             Exists::Decision => ("SELECT id, what FROM decision WHERE id = ?", id.to_string()),
             Exists::Mistake => {
                 ("SELECT id, kind || coalesce(' ' || tool, '') FROM mistake WHERE id = ?", id.to_string())

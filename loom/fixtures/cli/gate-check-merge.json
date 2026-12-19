@@ -1,5 +1,5 @@
 {
-  "work_id": "CER-1",
+  "work_id": "ITEM-1",
   "pr": "https://github.com/acme/acme-app/pull/560",
   "before": "merge",
   "ok": false,
@@ -9,7 +9,7 @@
     "label": "app#560",
     "merger": "owner",
     "ready": false,
-    "missing": ["Independent review on head: reviewed at aaaaaaa, head is now bbbbbbb; to clear: a reviewer (not the builder) records `loom evidence add --work CER-1 --kind review --revision bbbbbbb --ref app#560`"],
+    "missing": ["Independent review on head: reviewed at aaaaaaa, head is now bbbbbbb; to clear: a reviewer (not the builder) records `loom evidence add --work ITEM-1 --kind review --revision bbbbbbb --ref app#560`"],
     "owner_look": false,
     "council": {
     "pr": "https://github.com/acme/acme-app/pull/560",

@@ -1234,7 +1234,7 @@ fn a_long_jira_sync_keeps_its_lease_and_stops_when_it_loses_it() {
 }
 
 /// Two laptops, a hub, real loopback HTTP: the team room rides the link pass. A message from ana's session to bo/Umi
-/// crosses the hub; an fyi and a request arrive as data (CER-632's default); a laptop offline for a while
+/// crosses the hub; an fyi and a request arrive as data (ITEM-632's default); a laptop offline for a while
 /// catches up with no duplicates; and the hub refuses an envelope sent as someone else.
 #[test]
 fn the_team_room_crosses_the_hub_with_the_link() {
@@ -1294,7 +1294,7 @@ fn the_team_room_crosses_the_hub_with_the_link() {
     assert!(off.offline.is_some(), "{off:?}");
     let got = link::pass(&mut b, &to_b, &link::rules::AllowList).unwrap();
     let room = got.room.expect("the room synced");
-    assert_eq!((room.pulled, room.delivered, room.held), (2, 2, 0), "CER-632: asks are delivered by default: {room:?}");
+    assert_eq!((room.pulled, room.delivered, room.held), (2, 2, 0), "ITEM-632: asks are delivered by default: {room:?}");
     let now: Ts = T0.parse().unwrap();
     let umi = b.db.read(|r| msg::list(r, now, "b2", false)).unwrap();
     assert!(umi.iter().any(|m| m.text.contains("qa lock")), "the fyi reached Umi: {umi:?}");
@@ -1823,11 +1823,11 @@ fn holds(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// CER-632 use cases 3 and 4: a secret and a file go end to end to every linked laptop of the person; the hub, its
+/// ITEM-632 use cases 3 and 4: a secret and a file go end to end to every linked laptop of the person; the hub, its
 /// files and its backup never hold the value; only the person opens it, once; another laptop or person can't take
 /// it; a switch turned off refuses with the way back; an untaken send expires after 24 hours.
 #[test]
-fn cer632_secrets_and_files_go_end_to_end_to_the_person() {
+fn item632_secrets_and_files_go_end_to_end_to_the_person() {
     use loom::domain::team::sealed::SealedKind;
     use loom::link::sealed;
     let h = start_hub("hub-sealed");
@@ -1917,10 +1917,10 @@ fn cer632_secrets_and_files_go_end_to_end_to_the_person() {
     assert!(tok.iter().all(|t| h.db.sealed_for(&t.id).unwrap().is_empty()), "no copy is left");
 }
 
-/// CER-632 use case 2 on the hub: accepting a hand-over of a team outcome reassigns it to the teammate, whose board
+/// ITEM-632 use case 2 on the hub: accepting a hand-over of a team outcome reassigns it to the teammate, whose board
 /// gets it; with `team.handoffs` off a new assignment waits for the owner and lands once it is on again.
 #[test]
-fn cer632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_switch() {
+fn item632_a_handed_over_outcome_moves_on_the_hub_and_assignments_follow_the_switch() {
     use loom::domain::ops::msg::{self, Kind, Post};
     let h = start_hub("hub-handoff");
     let now: Ts = T0.parse().unwrap();
@@ -1999,7 +1999,7 @@ fn hand_sealed(h: &Hub, from: &str, token: &str, to: &str, box_name: &str, hub_n
 /// Review of #113, M1: a file's name inside the box never writes outside the folder; a name that differs from the
 /// one the hub listed is refused.
 #[test]
-fn cer632_a_received_file_never_lands_outside_its_folder() {
+fn item632_a_received_file_never_lands_outside_its_folder() {
     use loom::link::sealed;
     let h = start_hub("hub-names");
     let now: Ts = T0.parse().unwrap();
@@ -2073,7 +2073,7 @@ fn a_file_that_cant_be_saved_stays_on_the_hub() {
 
 /// Review of #113, M3: a file at the full 10 MB cap crosses the hub.
 #[test]
-fn cer632_a_full_size_file_crosses_the_hub() {
+fn item632_a_full_size_file_crosses_the_hub() {
     use loom::domain::team::sealed::{MAX_FILE, SealedKind};
     use loom::link::sealed;
     let h = start_hub("hub-big");
@@ -2093,7 +2093,7 @@ fn cer632_a_full_size_file_crosses_the_hub() {
 /// Trust on first use: the first contact pins a teammate's laptop keys; a key the hub swaps later is refused on
 /// send and on open; a new laptop is sealed to only once the owner trusts it; `--reset` takes a reinstalled laptop.
 #[test]
-fn cer632_teammates_laptop_keys_are_pinned_on_first_use() {
+fn item632_teammates_laptop_keys_are_pinned_on_first_use() {
     use loom::domain::team::sealed::{LaptopKey, SealedKind};
     use loom::link::{pins, sealed};
     let h = start_hub("hub-pins");
@@ -2173,7 +2173,7 @@ fn cer632_teammates_laptop_keys_are_pinned_on_first_use() {
 
 /// The hub caps what waits for one laptop from one sender, and a sender can take a send back.
 #[test]
-fn cer632_the_hub_caps_waiting_sends_and_a_sender_withdraws_one() {
+fn item632_the_hub_caps_waiting_sends_and_a_sender_withdraws_one() {
     use loom::domain::team::sealed::SealedKind;
     use loom::link::sealed;
     let h = start_hub("hub-quota");

@@ -84,7 +84,7 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
             if fields.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("parent_id"))) {
                 let w = work(tx, work_id(ev)?)?;
                 for p in [data_str(ev, "old_parent").map(str::to_string), w.parent_id].into_iter().flatten() {
-                    if tx.work(&p)?.is_some() {
+                    if let Some(p) = tx.resolve_work_id(&p)? {
                         restage(tx, cfg, &mut a, &p, ev, Step::Check, None)?;
                     }
                 }
@@ -164,11 +164,9 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                         .filter_map(|v| v.as_str().map(str::to_string)),
                 );
             }
-            for id in ids {
-                if tx.work(&id)?.is_some() {
-                    restage(tx, cfg, &mut a, &id, ev, Step::Fact, None)?;
-                    a.touched.insert(id);
-                }
+            for id in crate::domain::item_key::resolve_all(&*tx, ids)? {
+                restage(tx, cfg, &mut a, &id, ev, Step::Fact, None)?;
+                a.touched.insert(id);
             }
         }
         ty::RELEASE_MERGED => {

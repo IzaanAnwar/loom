@@ -51,11 +51,11 @@ fn fixture(name: &str) -> Fixture {
     git(&clone, &["remote", "add", "origin", origin.to_str().unwrap()]);
     commit(&clone, "a", "first");
     git(&clone, &["tag", "rel-v0.1.9"]);
-    git(&clone, &["checkout", "-q", "-b", "cer-7-alerts"]);
+    git(&clone, &["checkout", "-q", "-b", "item-7-alerts"]);
     commit(&clone, "b", "feat: alerts");
     git(&clone, &["checkout", "-q", "main"]);
-    git(&clone, &["merge", "-q", "--no-ff", "cer-7-alerts", "-m", "Merge pull request #12 from acme/cer-7-alerts"]);
-    commit(&clone, "c", "feat: digest (#13)\n\nCloses CER-9\nsee CER-99\nfix CER-12 regression\nPart of CER-13");
+    git(&clone, &["merge", "-q", "--no-ff", "item-7-alerts", "-m", "Merge pull request #12 from acme/item-7-alerts"]);
+    commit(&clone, "c", "feat: digest (#13)\n\nCloses ITEM-9\nsee ITEM-99\nfix ITEM-12 regression\nPart of ITEM-13");
     git(&clone, &["tag", "rel-v0.1.10"]);
     git(&clone, &["tag", "ent-v0.1.10"]);
     commit(&clone, "d", "fix: later");
@@ -85,8 +85,12 @@ fn the_range_since_the_previous_release_tag_names_its_prs_and_work() {
     assert_eq!(prev, "rel-v0.1.9");
     assert_eq!(range.commits, 3);
     assert_eq!(range.prs, vec![12, 13]);
-    assert_eq!(range.branches, vec!["cer-7-alerts"]);
-    assert_eq!(work_from_text(&range.text, "CER", SHIPPED_KEYWORDS), vec!["CER-9"], "only explicit lines ship work");
+    assert_eq!(range.branches, vec!["item-7-alerts"]);
+    assert_eq!(
+        work_from_text(&range.text, &loom::domain::item_key::ItemKeys::new(["ITEM"]), SHIPPED_KEYWORDS),
+        vec!["ITEM-9"],
+        "only explicit lines ship work"
+    );
 }
 
 #[test]

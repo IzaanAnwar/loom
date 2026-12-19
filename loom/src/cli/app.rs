@@ -256,6 +256,12 @@ impl App {
         })
     }
 
+    /// The keys ids are read with: the configured ones and those the store's items and aliases carry.
+    pub fn item_keys(&mut self) -> Result<crate::domain::item_key::ItemKeys> {
+        let cfg = &self.cfg;
+        self.db.read(|r| crate::domain::item_key::ItemKeys::load(cfg, r))
+    }
+
     pub fn read<T>(&mut self, f: impl FnOnce(&dyn Reader, &Ctx) -> Result<T>) -> Result<T> {
         let App { db, cfg, caller, clock, .. } = self;
         db.read(|r| {

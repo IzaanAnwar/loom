@@ -6,7 +6,7 @@ t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 ok() { echo "ok   $1"; }; bad() { echo "FAIL $1" >&2; exit 1; }
 git -C "$t" init -q
 mkdir -p "$t/loom/src" "$t/scripts"
-cp "$r/scripts/check-neutral.sh" "$t/scripts/"
+cp "$r/scripts/check-neutral.sh" "$r/scripts/neutral-names.txt" "$t/scripts/"
 echo 'fn main() {}' >"$t/loom/src/main.rs"
 git -C "$t" add -A
 "$t/scripts/check-neutral.sh" "$t" >/dev/null 2>&1 && ok "a clean tree passes" || bad "a clean tree passes"
@@ -23,6 +23,8 @@ echo "tag b""toc-v1" >"$t/loom/src/main.rs"
 "$t/scripts/check-neutral.sh" "$t" >/dev/null 2>&1 && bad "the old tag prefix fails" || ok "the old tag prefix fails"
 echo "she s""ai: so" >"$t/loom/src/main.rs"
 "$t/scripts/check-neutral.sh" "$t" >/dev/null 2>&1 && bad "a teammate's name fails" || ok "a teammate's name fails"
+echo "Work: C""ER-12" >"$t/loom/src/main.rs"
+"$t/scripts/check-neutral.sh" "$t" >/dev/null 2>&1 && bad "the old item key fails" || ok "the old item key fails"
 echo "it said so" >"$t/loom/src/main.rs"
 "$t/scripts/check-neutral.sh" "$t" >/dev/null 2>&1 && ok "a word containing it passes" || bad "a word containing it passes"
 "$r/scripts/check-neutral.sh" >/dev/null && ok "this repo passes" || bad "this repo passes"

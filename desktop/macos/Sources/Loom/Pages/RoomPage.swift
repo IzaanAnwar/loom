@@ -2,7 +2,7 @@
 // panes (MIT). See THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
-/// The room as chat (CER-772): who is online (people and their sessions, this laptop's sessions and subagents),
+/// The room as chat (LOOM-772): who is online (people and their sessions, this laptop's sessions and subagents),
 /// a conversation with a person, a session or an item's thread, delivered and read receipts, agent chatter muted
 /// by default, encrypted text to one teammate, and a catch-up summary.
 struct RoomPage: View {

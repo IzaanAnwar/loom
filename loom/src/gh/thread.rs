@@ -236,10 +236,10 @@ mod tests {
         RepoAsk {
             owner: "acme".into(),
             name: "acme-app".into(),
-            issues: vec![Item { number: 31, work_id: "CER-5".into(), parent: "acme/acme-app#31".into() }],
+            issues: vec![Item { number: 31, work_id: "ITEM-5".into(), parent: "acme/acme-app#31".into() }],
             prs: vec![Item {
                 number: 412,
-                work_id: "CER-1".into(),
+                work_id: "ITEM-1".into(),
                 parent: "https://github.com/acme/acme-app/pull/412".into(),
             }],
         }

@@ -72,6 +72,7 @@ pub mod reach;
 pub mod reask;
 pub mod request;
 pub mod rebuild;
+pub mod rekey;
 pub mod repo_rules;
 pub mod report;
 pub mod reserve;

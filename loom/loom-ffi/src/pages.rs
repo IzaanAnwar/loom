@@ -948,7 +948,7 @@ mod tests {
             repo: "acme/acme-app".into(),
             number: 77,
             author_id: None,
-            branch: Some("cer-1-invoices".into()),
+            branch: Some("item-1-invoices".into()),
             base: Some("main".into()),
             work_id: Some(work.into()),
             title: Some("Invoices".into()),

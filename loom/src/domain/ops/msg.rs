@@ -552,7 +552,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         None => None,
     };
     if p.kind == Kind::Handoff && work.is_none() && p.team.is_none() {
-        return Err(Error::usage("a handoff names its work item (--work CER-n)"));
+        return Err(Error::usage("a handoff names its work item (--work ITEM-n)"));
     }
     let from = me(&*tx, ctx)?;
     let mut team_reply: Option<String> = None;

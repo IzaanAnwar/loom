@@ -180,9 +180,23 @@ pub struct Layer {
     pub refs: Vec<String>,
 }
 
+/// How items are keyed (`domain::item_key`): a project's items take its key and count on their own (`LOOM-1`,
+/// `VCS-1`); an item in a repo no project names takes `prefix`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct WorkConfig {
     pub prefix: String,
+    /// Projects by name, the name `loom work rekey --project` takes.
+    #[serde(default)]
+    pub projects: BTreeMap<String, ProjectConfig>,
+}
+
+/// `[work.projects.<name>]`: the key its items take and the repos (`[gh.repos]` keys or repo names) it holds.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfig {
+    pub key: String,
+    #[serde(default)]
+    pub repos: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -207,11 +221,11 @@ impl SelfConfig {
 pub struct TeamConfig {
     #[serde(default)]
     pub members: Vec<SelfConfig>,
-    /// CER-561, the team room's inbound rules: per sender (a member's id, or `*` for every member) and kind
+    /// LOOM-561, the team room's inbound rules: per sender (a member's id, or `*` for every member) and kind
     /// (fyi, request, reply, ack, handoff, status), `deliver`, `hold` or `drop` (`domain::team::rules`).
     #[serde(default)]
     pub inbound: BTreeMap<String, BTreeMap<String, String>>,
-    /// CER-561, what may leave this laptop: items, presence, usage and messages, each on unless turned off.
+    /// LOOM-561, what may leave this laptop: items, presence, usage and messages, each on unless turned off.
     #[serde(default)]
     pub share: ShareConfig,
 }
@@ -613,6 +627,7 @@ impl Config {
         cfg.jira.interval()?;
         cfg.council.validate()?;
         cfg.gh.validate()?;
+        crate::domain::item_key::validate(&cfg)?;
         cfg.coord.port_range()?;
         cfg.coord.process_idle()?;
         cfg.coord.queue_ttl()?;
@@ -849,7 +864,7 @@ mod tests {
         let guide = files(&["REVIEW.md", ".github/pull_request_template.md"]);
         assert!(!d.needs_qa(Some("cm"), &guide, Some(2)), "review guides are never deployed");
         assert!(d.needs_qa(Some("cm"), &files(&["REVIEW.md", "src/main/App.java"]), Some(2)));
-        // App#539 changed one test after CER-214's QA verification; tests and docs ship nowhere.
+        // App#539 changed one test after ITEM-214's QA verification; tests and docs ship nowhere.
         assert!(!d.needs_qa(Some("app"), &files(&["src/components/domains/dns-setup-status.test.tsx"]), Some(1)));
         assert!(!d.needs_qa(
             Some("domains"),

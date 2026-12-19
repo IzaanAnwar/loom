@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::input::{PlanFile, PlanFileItem, Range3};
+use crate::domain::item_key::ItemKeys;
 
 /// What the checks and the forecast know besides the plan.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1143,19 +1144,19 @@ fn review_queues(plan: &PlanFile, facts: &Facts, reach: &[Vec<bool>], out: &mut 
 /// make), a squeeze on time or people, work spanning teammates or systems, taking over partial work, or a plain ask
 /// for a plan or breakdown; and it stays quiet for questions, status asks, operations, single fixes and an owner who
 /// says not to plan.
-pub fn states_outcome(prompt: &str, prefix: &str) -> bool {
-    nudge_score(prompt, prefix) >= NUDGE_AT
+pub fn states_outcome(prompt: &str, keys: &ItemKeys) -> bool {
+    nudge_score(prompt, keys) >= NUDGE_AT
 }
 
 /// The score at which the nudge fires. A false nudge costs one dismissed line; a big ask built without a plan cost
 /// the owner weeks, so the nudge leans toward asking.
 const NUDGE_AT: i32 = 2;
 
-pub fn nudge_score(prompt: &str, prefix: &str) -> i32 {
-    let p = prompt.to_lowercase();
-    if p.contains(&format!("{}-", prefix.to_lowercase())) {
+pub fn nudge_score(prompt: &str, keys: &ItemKeys) -> i32 {
+    if !keys.find(prompt).is_empty() {
         return 0;
     }
+    let p = prompt.to_lowercase();
     let has = |xs: &[&str]| xs.iter().any(|x| p.contains(x));
     let mut score = 0;
     // A plain ask for a plan, a breakdown, owners or a timeline.
@@ -1266,6 +1267,10 @@ pub fn score(case: &EvalCase) -> EvalScore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn eng() -> ItemKeys {
+        ItemKeys::new(["ENG"])
+    }
 
     fn item(key: &str, owner: &str, deps: &[&str], days: f64) -> PlanFileItem {
         toml::from_str::<PlanFileItem>(&format!(
@@ -1429,11 +1434,11 @@ mod tests {
     /// The nudge's own cases; how it does on prompts it was never shaped on is `tests/plan_heldout.rs`.
     #[test]
     fn the_nudge_weighs_what_a_prompt_asks() {
-        assert!(states_outcome("plan this out before anyone starts: teams, shared billing, roles and invites", "ENG"));
-        assert!(states_outcome("we need 1. a partner portal 2. reseller billing 3. support tools, by january", "ENG"));
-        assert!(!states_outcome("plan the ENG-12 fix and ship it to qa today please", "ENG"), "an item's own talk");
-        assert!(!states_outcome("what is the status of the payments work?", "ENG"));
-        assert!(!states_outcome("just build it, it's tiny: a copy button next to each record, no need for a plan", "ENG"));
+        assert!(states_outcome("plan this out before anyone starts: teams, shared billing, roles and invites", &eng()));
+        assert!(states_outcome("we need 1. a partner portal 2. reseller billing 3. support tools, by january", &eng()));
+        assert!(!states_outcome("plan the ENG-12 fix and ship it to qa today please", &eng()), "an item's own talk");
+        assert!(!states_outcome("what is the status of the payments work?", &eng()));
+        assert!(!states_outcome("just build it, it's tiny: a copy button next to each record, no need for a plan", &eng()));
     }
 
     #[test]

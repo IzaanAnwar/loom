@@ -71,7 +71,7 @@ pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waive
         Some(w) => Some(council::evaluate(r, cfg, pr, w, When::Merge)?),
         None => {
             missing.push(
-                "no loom item: name one in the branch (`cer-n-...`) or a `Work: CER-n` line in the PR body".into(),
+                "no loom item: name one in the branch (`item-n-...`) or a `Work: ITEM-n` line in the PR body".into(),
             );
             None
         }

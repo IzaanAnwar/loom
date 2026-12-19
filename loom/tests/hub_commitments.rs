@@ -1079,7 +1079,7 @@ fn round_h(secs: i64) -> f64 {
 }
 
 
-// ---- CER-646: a card's full story
+// ---- LOOM-646: a card's full story
 
 fn texts(h: &[cards::HistoryEntry]) -> Vec<String> {
     h.iter().map(|h| format!("{}: {}", h.kind, h.text)).collect()

@@ -165,7 +165,7 @@
         {/if}
       </article>
     {:else}
-      <p class="muted small">No pull requests linked. A <code>cer-n-…</code> branch or a <code>Work: CER-n</code> line links one.</p>
+      <p class="muted small">No pull requests linked. A <code>item-n-…</code> branch or a <code>Work: ITEM-n</code> line links one.</p>
     {/each}
   </section>
 {/if}

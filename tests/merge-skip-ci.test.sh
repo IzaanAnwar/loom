@@ -16,7 +16,7 @@ case "$*" in
   "api repos/"*"/commits/m3rg3d "*) echo "p4r3nt abc1234";;
   "pr checks"*) echo "$FAKE_CHECKS";;
   "pr merge"*) echo merged;;
-  "pr view"*"baseRefName,mergeCommit"*) echo "release m3rg3d false abc1234 cer-9-x";;
+  "pr view"*"baseRefName,mergeCommit"*) echo "release m3rg3d false abc1234 item-9-x";;
   *) exit 0;;
 esac
 GH
@@ -24,7 +24,7 @@ cat >"$t/bin/loom" <<'LOOM'
 #!/usr/bin/env bash
 echo "loom $*" >>"$FAKE_LOG"
 case "$*" in
-  "--json sync gh --pr "*) echo '{"pr":{"own":true,"work_id":"CER-9","head_sha":"abc1234","base":"release"}}';;
+  "--json sync gh --pr "*) echo '{"pr":{"own":true,"work_id":"ITEM-9","head_sha":"abc1234","base":"release"}}';;
   "sync gh --pr "*) ;;
   "--json gate check --pr "*)
     if [[ "$FAKE_AGENT" == 1 && "$*" == *--early* ]]; then

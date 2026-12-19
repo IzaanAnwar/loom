@@ -399,9 +399,11 @@ pub fn resumed(
 
 /// A parent's SendMessage that hands a subagent a new `Work: <PREFIX>-n` line moves its run to that item.
 pub fn rebind_on_message(tx: &mut dyn Tx, ctx: &Ctx, agent: &str, message: &str) -> Result<Option<Run>> {
-    let Some(work) = crate::domain::kind::work_ref(message, &ctx.cfg.work.prefix) else { return Ok(None) };
+    let keys = crate::domain::item_key::ItemKeys::load(ctx.cfg, &*tx)?;
+    let Some(named) = crate::domain::kind::work_ref(message, &keys) else { return Ok(None) };
     let Some(run) = tx.run_by_agent(agent)? else { return Ok(None) };
-    if run.work_id.as_deref() == Some(work.as_str()) || tx.work(&work)?.is_none() {
+    let Some(work) = crate::domain::item_key::resolve(&*tx, &named)? else { return Ok(None) };
+    if run.work_id.as_deref() == Some(work.as_str()) {
         return Ok(None);
     }
     bind(tx, ctx, &run.id, &work, run.parent_run_id.as_deref(), Some(run.kind))

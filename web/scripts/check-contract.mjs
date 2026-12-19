@@ -70,7 +70,7 @@ for (const [file, type] of Object.entries(checks)) {
   if (!existsSync(fixtures + file)) continue;
   lines.push(`// ${file}`, `export const f${i++}: ${type} = ${readFileSync(fixtures + file, 'utf8').trim()};`);
 }
-// CER-638: the hub's team API fixture against hub-types.ts, one endpoint per key.
+// LOOM-638: the hub's team API fixture against hub-types.ts, one endpoint per key.
 const hubFixture = `${web}src/lib/hub-fixture.json`;
 lines.push(
   "import type * as Hub from '../src/lib/hub-types';",

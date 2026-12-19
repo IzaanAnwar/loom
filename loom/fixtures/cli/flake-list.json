@@ -54,6 +54,6 @@
         "repo": "acme-app",
         "status": "fixed",
         "test": "Playwright E2E",
-        "work_id": "CER-175"
+        "work_id": "ITEM-175"
     }
 ]

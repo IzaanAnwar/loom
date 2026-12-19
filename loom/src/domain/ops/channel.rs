@@ -524,8 +524,9 @@ pub fn mentions(text: &str) -> Vec<String> {
         }
         let Some((prefix, n)) = word.split_once('-') else { continue };
         let id_like = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-        let prefix_ok =
-            (1..=4).contains(&prefix.len()) && prefix != "M" && prefix.bytes().all(|b| b.is_ascii_uppercase());
+        let prefix_ok = prefix != "M"
+            && crate::domain::item_key::key_shaped(prefix)
+            && !prefix.bytes().any(|b| b.is_ascii_lowercase());
         if id_like && prefix_ok && !out.iter().any(|x| x == word) {
             out.push(word.to_string());
         }
@@ -636,9 +637,9 @@ mod tests {
     #[test]
     fn mentions_find_items_decisions_files_and_pr_urls() {
         let got = mentions(
-            "CER-249 is in review (D-12), see A-7 and https://github.com/acme/x/pull/70. Not UTF-8, x-1 or M-",
+            "ITEM-249 is in review (D-12), see A-7 and https://github.com/acme/x/pull/70. Not UTF-8, x-1 or M-",
         );
-        assert_eq!(got, ["CER-249", "D-12", "A-7", "https://github.com/acme/x/pull/70", "UTF-8"]);
+        assert_eq!(got, ["ITEM-249", "D-12", "A-7", "https://github.com/acme/x/pull/70", "UTF-8"]);
     }
 
     #[test]
@@ -646,7 +647,7 @@ mod tests {
         assert_eq!(Spec::parse("all").unwrap(), Spec::All);
         assert_eq!(Spec::parse("owner").unwrap(), Spec::Owner);
         assert_eq!(Spec::parse("repo:app").unwrap(), Spec::Repo("app".into()));
-        assert_eq!(Spec::parse("CER-9").unwrap(), Spec::Item("CER-9".into()));
+        assert_eq!(Spec::parse("ITEM-9").unwrap(), Spec::Item("ITEM-9".into()));
         assert!(Spec::parse("repo:").is_err());
         assert!(Spec::parse("nonsense").is_err());
     }

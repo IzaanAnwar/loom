@@ -60,7 +60,7 @@ fn two_laptops(test: &str) -> (Env, Env, MemoryHub) {
     (a, b, MemoryHub::new())
 }
 
-/// The owner's rule that holds every teammate's requests and hand-overs (CER-632 made delivering them the default).
+/// The owner's rule that holds every teammate's requests and hand-overs (LOOM-632 made delivering them the default).
 fn hold_asks(env: &mut Env) {
     env.cfg.team.inbound.insert("*".into(), [("request", "hold"), ("handoff", "hold")].map(|(k, a)| (k.to_string(), a.to_string())).into());
 }
@@ -198,7 +198,7 @@ fn a_status_question_is_answered_by_loom_with_only_the_allowed_fields() {
 }
 
 #[test]
-fn cer_724_a_question_to_a_person_reaches_a_live_session_on_a_laptop_with_no_orchestrator() {
+fn item_724_a_question_to_a_person_reaches_a_live_session_on_a_laptop_with_no_orchestrator() {
     let mut a = laptop("t1b-ana", "ana", &["bo"]);
     let mut b = laptop("t1b-bo", "bo", &["ana"]);
     named(&mut a, "a1", "Kaze");
@@ -253,7 +253,7 @@ fn a_hand_over_moves_claims_only_when_accepted() {
     assert_eq!(wa, wb, "each laptop numbers its own items: one id, two different items");
     a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
     let detail =
-        serde_json::to_value(HandoffDetail { branches: vec!["cer-1-shared".into()], ..Default::default() }).unwrap();
+        serde_json::to_value(HandoffDetail { branches: vec!["item-1-shared".into()], ..Default::default() }).unwrap();
     let p = Post {
         kind: Kind::Handoff,
         to: Some("bo/Umi".into()),
@@ -422,7 +422,7 @@ fn review_f51_secrets_never_leave_through_detail() {
     e.kind = TeamKind::Status;
     e.reply_to = Some("q1".into());
     e.detail = Some(
-        serde_json::json!({"items": [{"id": "CER-1", "title": "rotate ghp_abcdefghijklmnopqrstuvwxyz012345", "stage": "building"}]}),
+        serde_json::json!({"items": [{"id": "ITEM-1", "title": "rotate ghp_abcdefghijklmnopqrstuvwxyz012345", "stage": "building"}]}),
     );
     assert!(e.check().is_err(), "a credential in a status answer's title is refused");
 }
@@ -503,10 +503,10 @@ fn review_f46_a_remote_accept_keeps_another_live_sessions_claims() {
     b.work("Shared item");
     a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
     a.as_(&session("a2"), |tx, ctx| {
-        ops::claim::claim(tx, ctx, ClaimKind::Branch, "cer-1-shared", ClaimHow::Explicit, None)
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, "item-1-shared", ClaimHow::Explicit, None)
     });
     let detail =
-        serde_json::to_value(HandoffDetail { branches: vec!["cer-1-shared".into()], ..Default::default() }).unwrap();
+        serde_json::to_value(HandoffDetail { branches: vec!["item-1-shared".into()], ..Default::default() }).unwrap();
     let p = Post {
         kind: Kind::Handoff,
         to: Some("bo/Umi".into()),
@@ -527,7 +527,7 @@ fn review_f46_a_remote_accept_keeps_another_live_sessions_claims() {
     let left = a.db.read(|r| r.claims(None)).unwrap();
     assert_eq!(
         left.iter().map(|c| (c.target.as_str(), c.session_id.as_str())).collect::<Vec<_>>(),
-        vec![("cer-1-shared", "a2")]
+        vec![("item-1-shared", "a2")]
     );
 }
 
@@ -900,10 +900,10 @@ fn set(env: &mut Env, key: &str, value: &str) {
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some(value), None));
 }
 
-/// CER-632 use case 1: a teammate's ask reaches the session it names as data by default; with `team.asks` off it
+/// LOOM-632 use case 1: a teammate's ask reaches the session it names as data by default; with `team.asks` off it
 /// waits for the owner, and this laptop's sessions can't ask teammates.
 #[test]
-fn cer632_asks_are_delivered_by_default_and_held_or_refused_when_switched_off() {
+fn item632_asks_are_delivered_by_default_and_held_or_refused_when_switched_off() {
     let (mut a, mut b, hub) = two_laptops("c632a");
     send(&mut a, "a1", "bo/Umi", Kind::Request, "which fixture do you use for renewals?");
     sync(&mut a, &hub);
@@ -925,7 +925,7 @@ fn cer632_asks_are_delivered_by_default_and_held_or_refused_when_switched_off() 
 
 /// A teammate's words are data; nothing they send answers this laptop's decisions or gates.
 #[test]
-fn cer632_a_teammates_message_never_answers_a_decision() {
+fn item632_a_teammates_message_never_answers_a_decision() {
     let (mut a, mut b, hub) = two_laptops("c632d");
     let ask = loom::domain::input::DecisionAsk {
         kind: DecisionKind::Decision,
@@ -958,15 +958,15 @@ fn cer632_a_teammates_message_never_answers_a_decision() {
     assert!(after.answer.is_none(), "still open: {after:?}");
 }
 
-/// CER-632 use case 2: a hand-over of an item the teammate's board doesn't have reaches their session as a
+/// LOOM-632 use case 2: a hand-over of an item the teammate's board doesn't have reaches their session as a
 /// hand-over; accepting it makes the item there and moves the claims, and the item leaves the sender's board.
 #[test]
-fn cer632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
+fn item632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
     let (mut a, mut b, hub) = two_laptops("c632h");
     let wa = a.work("Renewal reminders");
     a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
     let detail =
-        serde_json::to_value(HandoffDetail { branches: vec!["cer-1-renewals".into()], ..Default::default() }).unwrap();
+        serde_json::to_value(HandoffDetail { branches: vec!["item-1-renewals".into()], ..Default::default() }).unwrap();
     let p = Post {
         kind: Kind::Handoff,
         to: Some("bo/Umi".into()),
@@ -987,7 +987,7 @@ fn cer632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
     let body = b.state(&made[0].id).body_md;
     assert!(body.contains("Handed over by ana") && body.contains("half done"), "{body}");
     let moved = acked.transfer.expect("claims moved").moved;
-    assert!(moved.iter().any(|c| c.target == made[0].id) && moved.iter().any(|c| c.target == "cer-1-renewals"));
+    assert!(moved.iter().any(|c| c.target == made[0].id) && moved.iter().any(|c| c.target == "item-1-renewals"));
     sync(&mut b, &hub);
     let ack = hub.all().into_iter().find(|e| e.kind == TeamKind::Ack).unwrap();
     assert_eq!(ack.work.as_deref(), Some(wa.as_str()), "the answer names the sender's item by the sender's id");
@@ -998,7 +998,7 @@ fn cer632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
 
 /// With `team.handoffs` off, a hand-over waits for the owner and none can be sent.
 #[test]
-fn cer632_hand_overs_are_held_and_refused_when_switched_off() {
+fn item632_hand_overs_are_held_and_refused_when_switched_off() {
     let (mut a, mut b, hub) = two_laptops("c632ho");
     set(&mut b, "team.handoffs", "off");
     let wa = a.work("Renewal reminders");

@@ -17,7 +17,7 @@ pub enum WorkCmd {
         visible_alias = "create",
         after_help = "Examples:
   loom work new \"The board shows each item's PR checks\" --repo app --type feature --area web
-  loom work new \"Flaky login test passes reliably\" --repo app --type bug --priority high --parent CER-40
+  loom work new \"Flaky login test passes reliably\" --repo app --type bug --priority high --parent ITEM-40
   loom work new \"Release notes for 1.4\" --repo app --type chore --unassigned --body-file notes.md"
     )]
     New(NewArgs),
@@ -67,7 +67,7 @@ pub enum WorkCmd {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Hold an item until another merges ("CER-223 after CER-201"): `loom work order CER-a --after CER-b`; it
+    /// Hold an item until another merges ("LOOM-223 after LOOM-201"): `loom work order ITEM-a --after ITEM-b`; it
     /// clears at the merge, not at ship. `--clear` removes it.
     Order {
         id: String,
@@ -76,7 +76,7 @@ pub enum WorkCmd {
         #[arg(long, conflicts_with = "after")]
         clear: bool,
     },
-    /// Cancel an item: `loom work cancel CER-n --reason "why"` (the reason is required).
+    /// Cancel an item: `loom work cancel ITEM-n --reason "why"` (the reason is required).
     Cancel {
         id: String,
         /// Why it is cancelled (required).
@@ -124,11 +124,31 @@ pub enum WorkCmd {
         id: String,
         issue: String,
     },
+    /// Move items to another key: by id, or every item of a project (`--project loom`). Each keeps its number while
+    /// the key has it free, else takes the key's next one; its old id stays an alias, so branches, PR bodies,
+    /// messages and links that name it still reach it. It changes the id in every record: the owner runs it.
+    #[command(after_help = "Examples:
+  loom work rekey --project app --to APP --dry-run
+  loom work rekey --project app --to APP
+  loom work rekey ITEM-12 ITEM-14 --to OPS")]
+    Rekey {
+        #[arg(required_unless_present = "project", conflicts_with = "project")]
+        ids: Vec<String>,
+        /// Every item of this `[work.projects]` project not yet under the key.
+        #[arg(long)]
+        project: Option<String>,
+        /// The key they move to: a project's key or `[work] prefix`.
+        #[arg(long, value_name = "KEY")]
+        to: String,
+        /// List the moves without making them.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Set the horizon: now (the board and `loom next`), next or later (the Planned page). Putting an item on
     /// now is the owner's; agents plan next and later.
     Plan {
         id: String,
-        /// now, next or later (required): `loom work plan CER-n --horizon next`.
+        /// now, next or later (required): `loom work plan ITEM-n --horizon next`.
         #[arg(long)]
         horizon: Horizon,
         /// The place within the horizon (lower first).
@@ -158,11 +178,11 @@ pub enum WorkCmd {
     /// The item's handoff note: where it stands, the next step, gotchas, branch and worktree, how to resume.
     /// Prints it without --set or --append.
     #[command(after_help = "Examples:
-  loom work handoff CER-12 -m \"Branch cer-12-fix at 3f2a1c9: parser done, tests red on Windows; next: fix path.rs\"
-  loom work handoff CER-12 --append notes.md
-  loom work handoff CER-12 --history")]
+  loom work handoff ITEM-12 -m \"Branch item-12-fix at 3f2a1c9: parser done, tests red on Windows; next: fix path.rs\"
+  loom work handoff ITEM-12 --append notes.md
+  loom work handoff ITEM-12 --history")]
     Handoff {
-        /// The work item (CER-n).
+        /// The work item (ITEM-n).
         id: String,
         /// Replace the note with this file ("-" reads stdin).
         #[arg(long, conflicts_with_all = ["append", "message"])]
@@ -223,7 +243,7 @@ pub struct NewArgs {
     /// How much could break (default medium).
     #[arg(long)]
     pub risk: Option<Risk>,
-    /// The epic or parent item it belongs to (CER-n).
+    /// The epic or parent item it belongs to (ITEM-n).
     #[arg(long)]
     pub parent: Option<String>,
     /// The person accountable for it (a `[team]` member or `[self]` id).
@@ -232,7 +252,7 @@ pub struct NewArgs {
     /// No accountable person: the item stays unassigned (D-724), never the owner by default.
     #[arg(long, conflicts_with = "accountable")]
     pub unassigned: bool,
-    /// An item it waits on (CER-n; repeat for each).
+    /// An item it waits on (ITEM-n; repeat for each).
     #[arg(long = "blocked-by")]
     pub blocked_by: Vec<String>,
     /// A gated domain it touches (`[domain.X]` in loom.toml; repeat for each).
@@ -422,6 +442,15 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
         WorkCmd::Snooze { id, until } => {
             let date = app.write(Source::Cli, |tx, ctx| crate::domain::ops::today_board::snooze(tx, ctx, &id, &until))?;
             Out::new(&serde_json::json!({"id": id, "until": date.to_string()}), format!("{id} snoozed until {date}"))
+        }
+        WorkCmd::Rekey { ids, project, to, dry_run } => {
+            use crate::domain::ops::rekey::{Rekey, rekey};
+            let what = match project.as_deref() {
+                Some(p) => Rekey::Project(p),
+                None => Rekey::Items(&ids),
+            };
+            let report = app.write(Source::Cli, |tx, ctx| rekey(tx, ctx, what, &to, dry_run))?;
+            Out::new(&report, text::rekey(&report))
         }
         WorkCmd::LinkShared { id, shared } => {
             app.write(Source::Cli, |tx, ctx| crate::domain::ops::today_board::link(tx, ctx, &id, shared))?;
@@ -780,7 +809,7 @@ fn some_if_given(v: Vec<String>) -> Option<Vec<String>> {
 const SETTLED_SHOWN: usize = 3;
 
 /// Runs that need someone (live, queued, lost or interrupted) one line each; the finished ones one line in all
-/// (CER-426 printed 41 run ids before anything useful). `--full` lists every run and decision.
+/// (ITEM-426 printed 41 run ids before anything useful). `--full` lists every run and decision.
 fn runs_text(d: &WorkDetail, full: bool) -> Vec<String> {
     let mut all: Vec<&Run> = Vec::new();
     fn walk<'a>(nodes: &'a [RunNode], out: &mut Vec<&'a Run>) {
@@ -1110,7 +1139,7 @@ mod some_if_given_tests {
     fn an_empty_value_clears_and_no_flag_leaves() {
         assert_eq!(some_if_given(vec![]), None);
         assert_eq!(some_if_given(vec![String::new()]), Some(vec![]));
-        assert_eq!(some_if_given(vec!["CER-12".into()]), Some(vec!["CER-12".to_string()]));
+        assert_eq!(some_if_given(vec!["ITEM-12".into()]), Some(vec!["ITEM-12".to_string()]));
     }
 }
 
@@ -1121,11 +1150,11 @@ mod tests {
     #[test]
     fn a_long_body_stops_at_a_line_unless_full() {
         let body = (0..100).map(|i| format!("line {i} of the plan")).collect::<Vec<_>>().join("\n");
-        let short = body_shown(&body, false, "CER-7");
+        let short = body_shown(&body, false, "ITEM-7");
         assert!(short.len() < BODY_SHOWN + 80, "{}", short.len());
-        assert!(short.ends_with("… (`loom work show CER-7 --full` shows the whole body)"), "{short}");
+        assert!(short.ends_with("… (`loom work show ITEM-7 --full` shows the whole body)"), "{short}");
         assert!(short.lines().rev().nth(1).is_some_and(|l| l.ends_with("of the plan")), "whole lines: {short}");
-        assert_eq!(body_shown(&body, true, "CER-7"), body);
-        assert_eq!(body_shown("short", false, "CER-7"), "short");
+        assert_eq!(body_shown(&body, true, "ITEM-7"), body);
+        assert_eq!(body_shown("short", false, "ITEM-7"), "short");
     }
 }

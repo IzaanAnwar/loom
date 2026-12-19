@@ -240,7 +240,7 @@ pub struct EvidenceAdd {
     pub flags: Vec<String>,
 }
 
-/// The decomposition plan file (`work decompose --plan plan.toml`), one `[[item]]` per child. CER-489 adds the
+/// The decomposition plan file (`work decompose --plan plan.toml`), one `[[item]]` per child. LOOM-489 adds the
 /// outcome (`[plan]`), phases and, per item, its kind, reviewer, second, estimate and outside lead time, which the
 /// checks, the assignment and the forecast read (`domain::planning`). Empty additions leave a plan's hash as before.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -320,7 +320,7 @@ pub struct PlanFileItem {
     pub accountable: Option<String>,
     #[serde(default)]
     pub areas: Vec<String>,
-    /// Plan keys or existing ids (CER-n).
+    /// Plan keys or existing ids (ITEM-n).
     #[serde(default)]
     pub blocked_by: Vec<String>,
     #[serde(default)]
@@ -355,7 +355,7 @@ pub struct PlanFileItem {
     pub question: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
-    /// An existing child this plan item stands for (`CER-n`), so the plan covers the parent's children.
+    /// An existing child this plan item stands for (`ITEM-n`), so the plan covers the parent's children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub existing: Option<String>,
 }

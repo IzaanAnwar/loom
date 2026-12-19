@@ -91,7 +91,7 @@ pub struct Envelope {
     pub to: Address,
     pub kind: TeamKind,
     pub text: String,
-    /// The item it is about (`CER-n`): an id that means the same on both boards once the team board shares it.
+    /// The item it is about (`ITEM-n`): an id that means the same on both boards once the team board shares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
     /// The sender's decision that covers it (`D-n`, its id only): "the owner approved this" as a checkable reference
@@ -161,7 +161,7 @@ impl Envelope {
             })
         };
         if !shaped(&self.work, "") || !shaped(&self.covered_by, "D") {
-            return Err(Error::usage("an envelope's work is an item id (CER-n) and covered_by a decision id (D-n)"));
+            return Err(Error::usage("an envelope's work is an item id (ITEM-n) and covered_by a decision id (D-n)"));
         }
         if self.reply_to.as_deref().is_some_and(|r| r.trim().is_empty() || r.len() > 64) {
             return Err(Error::usage("an envelope's reply_to is another envelope's id"));
