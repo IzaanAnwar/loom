@@ -9,7 +9,7 @@ cat >"$t/bin/gh" <<'GH'
 echo "gh $*" >>"$FAKE_LOG"
 case "$*" in
   "pr view"*"state,isDraft"*) echo "${FAKE_STATE:-OPEN} false CLEAN release abc123";;
-  "pr view"*"--json headRefName --jq"*) echo cer-131-alerts;;
+  "pr view"*"--json headRefName --jq"*) echo item-131-alerts;;
   "api repos/acme/w -q"*) [[ -n "${FAKE_METHODS:-}" ]] || exit 1; printf '%s\n' "$FAKE_METHODS";;
   "api repos/"*"/compare/release..."*"--jq .status") echo "${FAKE_BASE_COMPARE:-diverged}";;
   "api repos/"*"/compare/"*"--jq .status") echo "${FAKE_COMPARE:-diverged}";;
@@ -44,7 +44,7 @@ case "$*" in
   "--json sync gh --pr "*)
     proof=null
     [[ -z "${FAKE_PROOF:-}" ]] || proof="{\"summary\":\"$FAKE_PROOF\"}"
-    echo "{\"pr\":{\"own\":$FAKE_OWN,\"author_id\":\"$FAKE_AUTHOR\",\"work_id\":${FAKE_WORK:-\"CER-7\"},\"head_sha\":\"abc123\",\"base\":\"release\"},\"merged_on_local_proof\":$proof}";;
+    echo "{\"pr\":{\"own\":$FAKE_OWN,\"author_id\":\"$FAKE_AUTHOR\",\"work_id\":${FAKE_WORK:-\"ITEM-7\"},\"head_sha\":\"abc123\",\"base\":\"release\"},\"merged_on_local_proof\":$proof}";;
   "sync gh --pr "*) ;;
   "--json gate check --pr "*)
     if [[ -n "${FAKE_CLAIM:-}" ]]; then echo "{\"ok\":false,\"claimed_by\":{\"session_id\":\"$FAKE_CLAIM\",\"session_name\":\"landing navbar\"}}"
@@ -120,7 +120,7 @@ grep -q 'another live session, s-other (landing navbar)' "$t/err" && ok "names t
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=1 mwg
 chk "a failing merge check exits 1" "$code" 1
 
-# CER-918: GitHub refused every job (billing). Without loom's local proof the red checks stop the merge; with it, the
+# LOOM-918: GitHub refused every job (billing). Without loom's local proof the red checks stop the merge; with it, the
 # PR merges over exactly the jobs loom names as refused and says on the PR which checks ran where.
 refused='[{"name":"build","bucket":"fail","link":"https://ci.example/job/1"},{"name":"lint","bucket":"fail","link":"https://ci.example/job/2"}]'
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_CHECKS="$refused" mwg
@@ -183,10 +183,10 @@ FAKE_STATE=MERGED FAKE_COMMENTS='["Merged on local proof: cargo test passed"]' p
 chk "but not twice" "$(grep -c 'gh pr comment' "$t/log" || true)" 0
 
 # A stacked PR is never squashed or rebased: both rewrite the commits the next PR builds on.
-FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'true\ttrue\ttrue' FAKE_OPEN=$'43 def456 cer-131-alerts\n' mwg
+FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'true\ttrue\ttrue' FAKE_OPEN=$'43 def456 item-131-alerts\n' mwg
 chk "a stacked PR merges" "$code" 0
 grep -q 'gh pr merge 42 -R acme/w --merge --match-head-commit abc123' "$t/log" && ok "with a merge commit" || bad "not --merge"
-FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'false\ttrue\ttrue' FAKE_OPEN=$'43 def456 cer-131-alerts\n' mwg
+FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'false\ttrue\ttrue' FAKE_OPEN=$'43 def456 item-131-alerts\n' mwg
 chk "a PR another is based on, in a repo without merge commits, exits 1" "$code" 1
 chk "and is never squashed" "$(grep -c 'gh pr merge' "$t/log" || true)" 0
 grep -q 'in a stack with another open PR' "$t/err" && ok "says why" || bad "stack message: $(cat "$t/err")"

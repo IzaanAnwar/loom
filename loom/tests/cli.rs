@@ -331,7 +331,7 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     assert_eq!(heavy_held(&cli), None);
 }
 
-/// CER-918: `loom pr prove` runs the PR's confirmed checks in a fresh read-only export of exactly its head commit,
+/// LOOM-918: `loom pr prove` runs the PR's confirmed checks in a fresh read-only export of exactly its head commit,
 /// never the working checkout, with only the environment each check names, and records each run with its program's
 /// file and digest. A run that changed a file of the commit proves nothing. The export is a git checkout of its own
 /// (git works there and `HEAD` is the head) that borrows the source repo's objects, writes nothing to its `.git`, and

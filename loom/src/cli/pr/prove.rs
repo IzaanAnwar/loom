@@ -93,13 +93,13 @@ fn run_one(
     let mut cmd = Command::new(program);
     cmd.args(&check.argv[1..]).current_dir(&dir).env_clear().envs(&env);
     let text = format!("loom pr prove {}#{}: {}", pr.repo, pr.number, check.argv.join(" "));
-    eprintln!("loom: {}", check.argv.join(" "));
+    crate::errln!("loom: {}", check.argv.join(" "));
     let started = Instant::now();
     let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd)?;
     let ms = started.elapsed().as_millis() as i64;
     let changed = !export.unchanged();
     if changed {
-        eprintln!("loom: {} changed files of the commit while it ran, so it failed", check.argv.join(" "));
+        crate::errln!("loom: {} changed files of the commit while it ran, so it failed", check.argv.join(" "));
     }
     Ok(Ran {
         repo: plan.repo.clone(),
