@@ -33,7 +33,7 @@ struct TodayView: View {
                     .pageColumn(sideBySide ? Self.sideBySideWidth : Metrics.column)
                 }
                 .pageScroll()
-                .onGeometryChange(for: Bool.self) { $0.size.width >= Self.wideFrom } action: { wide = $0 }
+                .onGeometryChange(for: Bool.self) { [wideFrom = Self.wideFrom] in $0.size.width >= wideFrom } action: { wide = $0 }
                 .onChange(of: model.wantedAsk, initial: true) { _, wanted in
                     guard let wanted else { return }
                     let need = Need.all(board).first { $0.id == wanted || $0.work == wanted }

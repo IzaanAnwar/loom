@@ -4,7 +4,7 @@ import SwiftUI
 /// a card and a button answer the mouse the same way: on mouse down, within a frame, and springing back on release.
 enum PressKind {
     /// A line in a list or the sidebar: a fill under the pointer, deeper while pressed or picked.
-    case row(selected: Bool, scale: CGFloat)
+    case row(selected: Bool)
     /// A card on the board: raised, a soft shadow under the pointer, ringed in the accent while open.
     case card(selected: Bool)
     /// A text button: quiet fill, or the accent for the one primary action of a view.
@@ -18,7 +18,7 @@ enum PressKind {
 
     var isSelected: Bool {
         switch self {
-        case .row(let selected, _), .card(let selected): selected
+        case .row(let selected), .card(let selected): selected
         default: false
         }
     }
@@ -33,8 +33,8 @@ struct PressStyle: ButtonStyle {
 }
 
 extension ButtonStyle where Self == PressStyle {
-    /// A list line. Wide lines answer a press with their fill; narrow ones also sink to `scale`.
-    static func row(selected: Bool = false, scale: CGFloat = 1) -> PressStyle { PressStyle(kind: .row(selected: selected, scale: scale)) }
+    /// A list line: it answers a press with its fill, as a source list does, and never sinks.
+    static func row(selected: Bool = false) -> PressStyle { PressStyle(kind: .row(selected: selected)) }
     static func card(selected: Bool = false) -> PressStyle { PressStyle(kind: .card(selected: selected)) }
     /// The one action a view is for, in the accent.
     static var primary: PressStyle { PressStyle(kind: .push(primary: true)) }
@@ -69,7 +69,7 @@ private struct PressBody<Label: View>: View {
 
     private var pressedScale: CGFloat {
         switch kind {
-        case .row(_, let scale): scale
+        case .row: 1
         case .card: 0.985
         case .push: 0.975
         case .icon: 0.94
@@ -81,7 +81,7 @@ private struct PressBody<Label: View>: View {
     @ViewBuilder
     private var styled: some View {
         switch kind {
-        case .row(let selected, _):
+        case .row(let selected):
             let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
             label
                 .background(shape.fill(selected || isPressed ? Ink.selected : isHovered ? Ink.hover : .clear))
