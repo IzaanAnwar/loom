@@ -276,6 +276,9 @@ pub trait Reader {
     fn event(&self, seq: i64) -> Result<Option<Event>>;
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>>;
     fn last_seq(&self) -> Result<i64>;
+    /// The seq and kind of each event after `after_seq`, oldest first, at most `limit`: what happened, never the
+    /// events' data.
+    fn event_kinds(&self, after_seq: i64, limit: usize) -> Result<Vec<(i64, String)>>;
     /// An event with this dedupe key exists.
     fn has_dedupe(&self, key: &str) -> Result<bool>;
     fn issue(&self, reference: &str) -> Result<Option<GhIssue>>;

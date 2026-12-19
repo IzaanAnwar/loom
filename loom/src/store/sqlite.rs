@@ -2330,6 +2330,14 @@ impl Reader for SqliteTx<'_> {
         Ok(self.c.query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0))?)
     }
 
+    fn event_kinds(&self, after_seq: i64, limit: usize) -> Result<Vec<(i64, String)>> {
+        self.many(
+            "SELECT seq, type FROM event WHERE seq > ? ORDER BY seq LIMIT ?",
+            params![after_seq, limit as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
     fn run_activity(&self, run_ids: &[String]) -> Result<Vec<RunActivity>> {
         let mut out = Vec::new();
         for id in run_ids {

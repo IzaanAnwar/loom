@@ -466,16 +466,15 @@ impl ChangePoller {
             return Ok(ChangesPage { next_seq: args.after_seq, changed: false, has_more: false, has_facts: false });
         }
         let page = self.db.read(|r| {
-            let query = EventQuery { after_seq: Some(args.after_seq), limit: Some(args.limit + 1), ..Default::default() };
-            let mut events = r.events(&query)?;
+            let mut events = r.event_kinds(args.after_seq, args.limit + 1)?;
             let has_more = events.len() > args.limit;
             events.truncate(args.limit);
             let next_seq = if has_more {
-                events.last().map_or(args.after_seq, |event| event.seq)
+                events.last().map_or(args.after_seq, |(seq, _)| *seq)
             } else {
                 r.last_seq()?.max(args.after_seq)
             };
-            let has_facts = events.iter().any(|event| refreshes_pages(&event.kind));
+            let has_facts = events.iter().any(|(_, kind)| refreshes_pages(kind));
             Ok(ChangesPage { next_seq, changed, has_more, has_facts })
         })?;
         self.version = Some(version);
@@ -506,6 +505,7 @@ pub(crate) fn value(result: impl Serialize) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loom::domain::event::ty;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("loom-ffi-{name}-{}", std::process::id()));
@@ -558,6 +558,31 @@ mod tests {
         assert!(poller.poll(args(start), refused()).unwrap().changed, "the refusal appeared");
         assert!(!poller.poll(args(start), refused()).unwrap().changed, "shown once");
         assert!(poller.poll(args(start), None).unwrap().changed, "the refusal cleared");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A poll pages the new events by its limit and says whether any of them changes what a page shows: a document
+    /// opened alone changes none, an item's edit does.
+    #[test]
+    fn a_poll_says_whether_its_events_change_a_page() {
+        let dir = scratch("facts-poll");
+        let database = dir.join("loom.db");
+        let cfg = Config::layered("", "test").unwrap();
+        let mut app = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let mut poller = ChangePoller::new(&app, &database).unwrap();
+        let start = poller.poll(ChangesArgs { after_seq: -1, limit: 10 }, None).unwrap().next_seq;
+        let mut emit = |kind: &'static str| {
+            app.write(Source::Sync, |tx, ctx| loom::domain::ops::emit(tx, ctx, ctx.event(kind))).unwrap().unwrap().seq
+        };
+        let opened = emit(ty::DOC_OPENED);
+        let edit = emit(ty::WORK_EDITED);
+
+        let page =
+            |poller: &mut ChangePoller, after_seq, limit| poller.poll(ChangesArgs { after_seq, limit }, None).unwrap();
+        let first = page(&mut poller, start, 1);
+        assert_eq!((first.next_seq, first.has_more, first.has_facts), (opened, true, false), "a document opened alone");
+        let rest = page(&mut poller, first.next_seq, 1);
+        assert_eq!((rest.next_seq, rest.has_more, rest.has_facts), (edit, false, true), "an edit");
         let _ = std::fs::remove_dir_all(dir);
     }
 
