@@ -190,7 +190,12 @@ fn sync_one(
     }
     let self_logins = ctx.cfg.me.logins();
     let author_id = match &node.author {
-        Some(a) => Some(author_actor(tx, ctx, &a.login, a.typename == "Bot" || a.login.ends_with("[bot]"))?),
+        Some(a) => Some(ops::people::actor_for_login(
+            tx,
+            ctx.cfg,
+            &a.login,
+            a.typename == "Bot" || a.login.ends_with("[bot]"),
+        )?),
         None => None,
     };
     let closing: Vec<String> = node
@@ -436,35 +441,6 @@ fn propose(
         }
     }
     Ok(())
-}
-
-fn author_actor(tx: &mut dyn Tx, ctx: &Ctx, login: &str, bot: bool) -> Result<String> {
-    if let Some(p) = ops::people::by_login(ctx.cfg, login) {
-        if tx.actor(&p.id)?.is_none() {
-            ops::people::reconcile(tx, ctx.cfg)?;
-        }
-        return Ok(p.id.clone());
-    }
-    if let Some(a) = tx.actor_by_gh(login)? {
-        return Ok(a.id);
-    }
-    let mut id = if bot {
-        format!("service:{}", login.trim_end_matches("[bot]").to_ascii_lowercase())
-    } else {
-        login.to_ascii_lowercase()
-    };
-    if tx.actor(&id)?.is_some() {
-        id = format!("gh:{login}");
-    }
-    tx.upsert_actor(&Actor {
-        id: id.clone(),
-        kind: if bot { ActorKind::Service } else { ActorKind::Human },
-        name: None,
-        gh_login: Some(login.to_string()),
-        linear_id: None,
-        is_self: false,
-    })?;
-    Ok(id)
 }
 
 fn service_actor() -> Actor {

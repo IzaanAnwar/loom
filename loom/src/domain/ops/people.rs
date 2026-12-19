@@ -32,6 +32,37 @@ pub fn by_login<'a>(cfg: &'a Config, login: &str) -> Option<&'a SelfConfig> {
     cfg.people().into_iter().find(|p| p.logins().iter().any(|l| l.eq_ignore_ascii_case(login)))
 }
 
+/// The actor a GitHub login stands for, in one order everywhere: a configured person (the owner or a teammate, by
+/// any of their logins) first, then an actor that already has the login, then a new one (a service for a bot).
+pub fn actor_for_login(tx: &mut dyn Tx, cfg: &Config, login: &str, bot: bool) -> Result<String> {
+    if let Some(p) = by_login(cfg, login) {
+        if tx.actor(&p.id)?.is_none() {
+            reconcile(tx, cfg)?;
+        }
+        return Ok(p.id.clone());
+    }
+    if let Some(a) = tx.actor_by_gh(login)? {
+        return Ok(a.id);
+    }
+    let mut id = if bot {
+        format!("service:{}", login.trim_end_matches("[bot]").to_ascii_lowercase())
+    } else {
+        login.to_ascii_lowercase()
+    };
+    if tx.actor(&id)?.is_some() {
+        id = format!("gh:{login}");
+    }
+    tx.upsert_actor(&Actor {
+        id: id.clone(),
+        kind: if bot { ActorKind::Service } else { ActorKind::Human },
+        name: None,
+        gh_login: Some(login.to_string()),
+        linear_id: None,
+        is_self: false,
+    })?;
+    Ok(id)
+}
+
 /// The person an actor id stands for: a person's own id, or the id sync gives a login (`login` lowercased,
 /// `gh:<login>`) for any of their logins. None for agents, services and people loom doesn't configure.
 pub fn person_of(cfg: &Config, actor_id: &str) -> Option<String> {
