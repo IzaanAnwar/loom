@@ -392,7 +392,6 @@ impl SqliteStore {
 
     fn read_only_store(path: &Path, conn: Connection) -> Result<SqliteStore> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.pragma_update(None, "query_only", true)?;
         plan_once(&conn)?;
         let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
         let v = store.schema_version()?;
