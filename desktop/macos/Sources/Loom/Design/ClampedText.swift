@@ -11,6 +11,8 @@ struct ClampedText: View {
     /// Whether the whole text is laid out: from Show More until Show Less has finished closing, so the fold never
     /// shrinks over empty room.
     @State private var showsWhole = false
+    /// Counts each Show Less, so only the newest close, once its animation ends, swaps the whole text for the lead.
+    @State private var closes = 0
     @State private var fullHeight: CGFloat = 0
     @State private var lineHeight: CGFloat = 0
     @State private var blocks: [MarkdownBlockFrame] = []
@@ -26,13 +28,15 @@ struct ClampedText: View {
         self.lines = lines
     }
 
-    /// What is laid out now: the lead while folded, everything once open.
-    private var shown: String { showsWhole ? text : Markdown.lead(of: text, past: budget) }
+    /// Where the lead ends while folded; nil once open, or when the lead is the whole text.
+    private var leadEnd: String.Index? { showsWhole ? nil : Markdown.leadEnd(of: text, past: budget) }
     /// The room the fold needs: its lines and the two a fold must hide to be worth a click.
     private var foldRoom: CGFloat { CGFloat(lines + 2) * lineHeight + 1 }
 
-    private func isLong(_ shown: String) -> Bool {
-        lineHeight > 0 && (shown.utf8.count < text.utf8.count || fullHeight > foldRoom)
+    /// The next budget for a lead that ends at `end` and falls short of the fold: past that end, so the next lead holds
+    /// at least one more block, and at least double, so a long text takes few steps.
+    nonisolated static func nextBudget(after end: String.Index, in text: String, budget: Int) -> Int {
+        max(budget * 2, text.utf8.distance(from: text.utf8.startIndex, to: end) + 1)
     }
 
     /// Where the fold cuts: the blocks that fit in `lines` lines whole, then as many whole lines of the next one as are
@@ -59,9 +63,8 @@ struct ClampedText: View {
     /// A lead of short lines can fall short of the fold: it takes more of the text, always past its own end, until it
     /// fills the fold or is the whole text. Run from both measurements, since either can come last.
     private func growLeadIfShort() {
-        let shown = shown
-        guard !showsWhole, lineHeight > 0, fullHeight < foldRoom, shown.utf8.count < text.utf8.count else { return }
-        budget = max(budget * 2, shown.utf8.count + 1)
+        guard lineHeight > 0, fullHeight < foldRoom, let end = leadEnd else { return }
+        budget = Self.nextBudget(after: end, in: text, budget: budget)
     }
 
     private func open() {
@@ -70,12 +73,15 @@ struct ClampedText: View {
     }
 
     private func close() {
-        withAnimation(Motion.of(Motion.shut)) { isOpen = false } completion: { if !isOpen { showsWhole = false } }
+        closes += 1
+        let close = closes
+        withAnimation(Motion.of(Motion.shut)) { isOpen = false } completion: { if !isOpen, closes == close { showsWhole = false } }
     }
 
     var body: some View {
-        let shown = shown
-        let isLong = isLong(shown)
+        let end = leadEnd
+        let shown = end.map { String(text[..<$0]) } ?? text
+        let isLong = lineHeight > 0 && (end != nil || fullHeight > foldRoom)
         let isFolded = isLong && !isOpen
         VStack(alignment: .leading, spacing: 6) {
             MarkdownText(shown)

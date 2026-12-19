@@ -35,12 +35,14 @@ struct MarkdownText: View {
         }
     }
 
-    /// What shows at once: a short text, or a long one parsed before, whole; else the start of a long one, cut at a
-    /// paragraph, which is what the first screen holds.
+    /// What shows at once: a short text, or a long one parsed before, whole; else the start of a long one, cut where
+    /// `Markdown` may cut it, which is what the first screen holds. A long text with no cut that early (one long code
+    /// block or paragraph) shows its first bytes until the whole is parsed: still its start, never megabytes parsed on
+    /// the main thread.
     private static func shownAtOnce(_ source: String) -> [Markdown.Block] {
         guard source.utf8.count > parsedAtOnce, !Markdown.isParsed(source) else { return Markdown.blocks(source) }
-        let cut = source.prefix(parsedAtOnce)
-        return Markdown.blocks(cut.range(of: "\n\n", options: .backwards).map { String(cut[..<$0.lowerBound]) } ?? String(cut))
+        guard let end = Markdown.leadEnd(of: source, within: parsedAtOnce) else { return Markdown.blocks(String(source.prefix(parsedAtOnce))) }
+        return Markdown.blocks(String(source[..<end]))
     }
 
     /// A long text parsed whole off the main thread, its inline styles too, so laying it out only measures.
