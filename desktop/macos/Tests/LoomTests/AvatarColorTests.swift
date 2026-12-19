@@ -79,10 +79,10 @@ import Testing
     /// the disc stands off the window.
     @Test(arguments: [false, true])
     func everyColourStandsApartFromTheOthersAndFromEveryState(inDark: Bool) {
-        let look = { (pair: Palette.Pair) in inDark ? pair.dark : pair.light }
-        let values = AvatarColors.values.map(look), window = look(Palette.window)
+        let look = { (pair: Swatch.Pair) in inDark ? pair.dark : pair.light }
+        let values = AvatarColors.values.map(look), window = look(Swatch.window)
         let avatars = values.map(Self.hueAndLightness)
-        let states = Palette.states.map { Self.hueAndLightness(look($0)) }
+        let states = (Swatch.states + [Swatch.accent]).map { Self.hueAndLightness(look($0)) }
         for (i, avatar) in avatars.enumerated() {
             for other in avatars[(i + 1)...] { #expect(Self.apart(avatar.hue, other.hue) >= 30, "\(Int(avatar.hue))° and \(Int(other.hue))°") }
             for state in states {

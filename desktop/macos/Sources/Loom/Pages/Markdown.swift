@@ -70,10 +70,7 @@ nonisolated enum Markdown {
                 var line = utf8[start..<(newline ?? window)]
                 if newline != nil, line.last == UInt8(ascii: "\r") { line = line.dropLast() }
                 let cut = Cut(end: start, bytes: bytes)
-                // A line cut short by the window is blank only if what lies past it is spaces to its end: read on
-                // through those spaces alone.
-                let blank = Markdown.isBlank(line) && (newline != nil || utf8[window...].first { !Markdown.isSpace($0) }
-                    .map { $0 == UInt8(ascii: "\n") || $0 == UInt8(ascii: "\r") } ?? true)
+                let blank = newline == nil ? Markdown.isBlankToItsEnd(utf8[start...]) : Markdown.isBlank(line)
                 let isCut = !inCode && afterBlank && !blank
                 bytes += utf8.distance(from: start, to: position)
                 if Markdown.isFence(line) { inCode.toggle() }
@@ -97,6 +94,14 @@ nonisolated enum Markdown {
 
     /// A space or a tab: what may indent a fence or fill a blank line in Markdown, read as bytes so a long text is
     /// scanned without Foundation's trimming.
+    /// Whether the line that `rest` starts holds only spaces, however far past the window it runs: reads on only
+    /// through those spaces, to the end of the text, "\n" or "\r\n".
+    private static func isBlankToItsEnd(_ rest: Substring.UTF8View) -> Bool {
+        let tail = rest.drop(while: isSpace)
+        guard let first = tail.first else { return true }
+        return first == UInt8(ascii: "\n") || first == UInt8(ascii: "\r") && tail.dropFirst().first == UInt8(ascii: "\n")
+    }
+
     private static func isSpace(_ byte: UInt8) -> Bool { byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") }
 
     /// A block's inline markdown (bold, italics, code, links) as styled text, parsed once.

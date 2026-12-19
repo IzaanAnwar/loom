@@ -97,14 +97,14 @@ struct Avatar: View {
 /// Each name's colour. The names present now (the owner and the live sessions) each hold one of eight colours, kept
 /// while they stay and freed when they leave, so no two present names ever share one. Any other name, as an old
 /// message's sender, takes a colour from its spelling and says two letters, so it never passes for a present one.
-/// In each look, each is at least 30° of hue from the others and 15° from every state's colour (`Palette`); one
+/// In each look, each is at least 30° of hue from the others and 15° from every state's colour and the accent (`Swatch`); one
 /// within 20° of a state's hue sits at least 10 points of lightness from it. White initials read at 4.5:1 or better and
 /// the disc at 3:1 on the window. Fourteen hues 30° apart would need 420°, and eight 30° apart with 20° to every state
-/// do not fit the arcs the states leave (seven do), hence the narrower gap and the lightness. Lightness is why each look
-/// has its own value: in light, darker than the states' text colours; in dark, as light as white initials allow, and
-/// darker than the states' light dark-look values. None is grey: a grey bar reads as people and a grey avatar as idle.
+/// do not fit the arcs the states leave (seven do), hence the narrower gap and the lightness. Each look has its own value
+/// because one value cannot hold white initials at 4.5:1 and the disc at 3:1 on both windows while keeping that
+/// lightness from both looks' states. None is grey: a grey bar reads as people and a grey avatar as idle.
 nonisolated enum AvatarColors {
-    static let values: [Palette.Pair] = [
+    static let values: [Swatch.Pair] = [
         (0x3D45B6, 0x6067CA), (0xC14672, 0xAF3A64), (0x447F2F, 0x3A7226), (0x723399, 0x9043C0),
         (0x645325, 0x7F682A), (0xBF40AE, 0xA83899), (0x67782F, 0x5C6D24), (0x165826, 0x27753A),
     ]

@@ -13,7 +13,7 @@ enum Series {
         Color(light: 0xF2A600, dark: 0xD28E05), Color(light: 0xEE7FAC, dark: 0xE24D8B), Color(light: 0x008A17, dark: 0x0AAC23),
     ]
     /// A failure as a mark: the app's failure red, stepped into the chart band for dark mode.
-    static let failed = Color(light: Palette.bad.light, dark: 0xEB6263)
+    static let failed = Color(light: Swatch.bad.light, dark: 0xEB6263)
     /// A count that only compares, such as people against each other: grey, so no status colour is borrowed.
     static let neutral = Color(light: 0x8E8E93, dark: 0x98989D)
 

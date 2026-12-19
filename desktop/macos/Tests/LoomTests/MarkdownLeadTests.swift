@@ -83,11 +83,14 @@ import Testing
         let line = String(repeating: "x", count: 3000)
         for text in ["\(line)\n\nAfter.", "\(line)\(line)\n\nAfter."] {
             #expect(Array(Markdown.Cuts(text, upTo: 2000)).isEmpty)
-            #expect(Markdown.Cuts(text).first(where: { _ in true }) != nil)
+            #expect(Markdown.Cuts(text).contains { $0.bytes > 2000 })
         }
         let indented = String(repeating: "x", count: 1997) + "\n\n    - item"
         #expect(Markdown.Cuts(indented, upTo: 2000).map(\.bytes) == [1999], "a line that starts within it, past its spaces")
         #expect(Markdown.Cuts(String(repeating: "x", count: 1997) + "\n\n    ", upTo: 2000).map(\.bytes).isEmpty)
+        let windows = String(repeating: "x", count: 1996) + "\r\n\r\n\r\nAfter."
+        #expect(Markdown.Cuts(windows, upTo: 2000).map(\.bytes).isEmpty, "the window ends inside a blank \\r\\n line")
+        #expect(Markdown.Cuts(windows).map(\.bytes) == [2002])
     }
 
     /// A cut is a slice of the text as written, so a lead of a Windows text is shorter than the text only when it is cut.

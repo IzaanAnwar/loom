@@ -269,7 +269,7 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
 }
 
 /// A limit is reached when the load meets it: a limit of 2 takes two builders and refuses the third.
-pub fn at_limit(load: u32, max: u32) -> bool {
+pub(super) fn at_limit(load: u32, max: u32) -> bool {
     load >= max
 }
 
