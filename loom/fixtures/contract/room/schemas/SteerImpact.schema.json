@@ -1,0 +1,85 @@
+{
+  "$defs": {
+    "Check": {
+      "additionalProperties": false,
+      "properties": {
+        "n": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "n",
+        "text",
+        "removed"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What a steer changes before it is applied: checks added and dropped, the slices it reopens, what it keeps, and\nthe lanes that must read it back.",
+  "properties": {
+    "adds": {
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "type": "array"
+    },
+    "drops": {
+      "items": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "from_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "keeps": {
+      "description": "Slice ids that stay as they are.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reaches": {
+      "description": "The lanes (holders) that must read the change back.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reopens": {
+      "description": "Slice ids whose checks change.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "from_version",
+    "adds",
+    "drops",
+    "reopens",
+    "keeps",
+    "reaches"
+  ],
+  "title": "SteerImpact",
+  "type": "object"
+}

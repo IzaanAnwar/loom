@@ -1,0 +1,39 @@
+{
+  "$defs": {
+    "AnswerChannel": {
+      "enum": [
+        "desktop",
+        "phone",
+        "voice"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`ask.answer`: the person's words exactly as typed or said, or the option they tapped.",
+  "properties": {
+    "channel": {
+      "$ref": "#/$defs/AnswerChannel"
+    },
+    "id": {
+      "type": "string"
+    },
+    "picked": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "words",
+    "channel"
+  ],
+  "title": "AskAnswerArgs",
+  "type": "object"
+}

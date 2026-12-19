@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What `ask.answer` returns: the words kept as said, and the asker's reading of them to confirm when it is more\nthan a pick.",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "needs_confirm": {
+      "type": "boolean"
+    },
+    "reading": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "words",
+    "needs_confirm"
+  ],
+  "title": "AskAnswered",
+  "type": "object"
+}

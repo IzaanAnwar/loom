@@ -1,0 +1,194 @@
+{
+ "id": "B-1",
+ "version": 2,
+ "words": "dude the app is not like what you showed me .. you showed me completely different UI in html and cool animation and transitions .. but the actual build is nothing like it. the whole app needs to be redesigned, not just the sidebar and Today. and the top part gets cut",
+ "reading": {
+  "outcome": "Every page of the Mac app matches the preview you approved",
+  "done_when": [
+   {
+    "n": 1,
+    "text": "Every page matches the approved preview at 1440×900 in light and dark",
+    "removed": false
+   },
+   {
+    "n": 2,
+    "text": "The same at 1920×1200",
+    "removed": false
+   },
+   {
+    "n": 3,
+    "text": "Nothing is cut at the top of any page",
+    "removed": true
+   },
+   {
+    "n": 4,
+    "text": "Every control answers a real click",
+    "removed": false
+   },
+   {
+    "n": 5,
+    "text": "Motion uses the values in v3-note",
+    "removed": false
+   },
+   {
+    "n": 6,
+    "text": "Nothing is cut at the top of any page at 1280×800, 1440×900 and 1920×1200",
+    "removed": false
+   }
+  ],
+  "rules": [
+   {
+    "id": "R-131",
+    "text": "Use the design skills and benchmark Claude and ChatGPT",
+    "said_at": "2026-12-17T08:20:00.000Z",
+    "left_out": false
+   },
+   {
+    "id": "R-129",
+    "text": "The full thing, not a basic version",
+    "said_at": "2026-12-16T10:05:00.000Z",
+    "left_out": false
+   },
+   {
+    "id": "R-130",
+    "text": "UI needs your eyes; tests alone do not approve it",
+    "said_at": "2026-12-17T07:40:00.000Z",
+    "left_out": false
+   }
+  ],
+  "questions": [
+   {
+    "n": 1,
+    "text": "How many builders?",
+    "call": "technical",
+    "options": [
+     "Two, by area",
+     "One"
+    ],
+    "suggestion": "Two, by area",
+    "answer": "Two, by area"
+   },
+   {
+    "n": 2,
+    "text": "Which window sizes must match?",
+    "call": "taste",
+    "options": [
+     "1440×900 and 1920×1200",
+     "Also 1280×800"
+    ],
+    "answer": "Also 1280×800"
+   }
+  ],
+  "plan": {
+   "lanes": [
+    {
+     "holder": "Kaze/builder-50",
+     "slices": [
+      {
+       "id": "S-1",
+       "title": "Page frame",
+       "proves": [
+        1,
+        2
+       ]
+      },
+      {
+       "id": "S-2",
+       "title": "Today",
+       "proves": [
+        1,
+        2
+       ]
+      },
+      {
+       "id": "S-3",
+       "title": "Work",
+       "proves": [
+        1,
+        2,
+        3,
+        6
+       ]
+      },
+      {
+       "id": "S-4",
+       "title": "Item panel",
+       "proves": [
+        1,
+        2
+       ]
+      },
+      {
+       "id": "S-5",
+       "title": "Motion",
+       "proves": [
+        1,
+        2,
+        5
+       ]
+      }
+     ]
+    },
+    {
+     "holder": "Kaze/builder-52",
+     "slices": [
+      {
+       "id": "S-6",
+       "title": "Room",
+       "proves": [
+        1,
+        2,
+        3,
+        4,
+        6
+       ]
+      },
+      {
+       "id": "S-7",
+       "title": "Insights",
+       "proves": [
+        1,
+        2,
+        4
+       ]
+      },
+      {
+       "id": "S-8",
+       "title": "Docs",
+       "proves": [
+        1,
+        2,
+        4
+       ]
+      },
+      {
+       "id": "S-9",
+       "title": "Settings",
+       "proves": [
+        1,
+        2,
+        4
+       ]
+      }
+     ]
+    }
+   ],
+   "likely": "2026-12-22T12:00:00.000Z",
+   "latest": "2026-12-23T12:00:00.000Z"
+  }
+ },
+ "state": "started",
+ "versions": [
+  {
+   "version": 1,
+   "at": "2026-12-18T04:10:00.000Z",
+   "words": "dude the app is not like what you showed me .. you showed me completely different UI in html and cool animation and transitions .. but the actual build is nothing like it. the whole app needs to be redesigned, not just the sidebar and Today. and the top part gets cut"
+  },
+  {
+   "version": 2,
+   "at": "2026-12-18T06:02:00.000Z",
+   "words": "the top part gets cut"
+  }
+ ],
+ "work": "ENG-850"
+}

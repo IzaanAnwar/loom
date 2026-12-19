@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`brief.steer.preview` and `brief.steer.apply`: a change to what \"done\" means, in words, with a picture saved\noutside any worktree.",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "picture": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "words"
+  ],
+  "title": "SteerArgs",
+  "type": "object"
+}

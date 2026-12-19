@@ -433,9 +433,21 @@ pub struct GhApi {
     pub writes: bool,
 }
 
+/// `cmd` read as a `gh api` call. A leading `-R <repo>` is read past, as `gh_sub` reads it: gh names an api call's
+/// repository by its path or its directory, and `poll::essence` keeps the directory in that flag.
 pub fn gh_api(cmd: &[String]) -> Option<GhApi> {
-    let (prog, args) = split_program(cmd)?;
-    if prog != "gh" || args.first().map(String::as_str) != Some("api") {
+    let (prog, mut args) = split_program(cmd)?;
+    if prog != "gh" {
+        return None;
+    }
+    while let Some(skip) = match args.first().map(String::as_str) {
+        Some("-R" | "--repo") => Some(2),
+        Some(a) if a.starts_with("--repo=") => Some(1),
+        _ => None,
+    } {
+        args = args.get(skip..)?;
+    }
+    if args.first().map(String::as_str) != Some("api") {
         return None;
     }
     let args = &args[1..];
