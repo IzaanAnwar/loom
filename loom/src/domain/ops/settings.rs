@@ -104,6 +104,12 @@ pub const SPECS: &[Spec] = &[
         about: "Repos (keys or names, comma separated, * for all) whose ready PRs the agent that owns them merges; every other repo's ready PR waits on Needs you for you to merge",
     },
     Spec {
+        key: super::local_proof::LOCAL_PROOF_REPOS,
+        kind: Kind::Text,
+        fallback: "",
+        about: "Repos (keys or names, comma separated) whose PRs may merge when GitHub refuses to start their CI, on loom's own passing runs of the repo's [local_proof] checks in a fresh export of the head commit (`loom pr prove`); a red CI that ran still blocks",
+    },
+    Spec {
         key: "cockpit.away_after",
         kind: Kind::Duration,
         fallback: "20m",
@@ -375,9 +381,10 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Opti
     write(tx, &ctx, key, stored, why)
 }
 
-/// Settings the owner confirms before they change: who merges, whose words name its exact repos.
+/// Settings the owner confirms before they change: who merges and which repos merge on local proof, whose words name
+/// their exact repos.
 pub fn needs_confirmation(key: &str) -> bool {
-    key == merge::AGENT_REPOS
+    key == merge::AGENT_REPOS || key == super::local_proof::LOCAL_PROOF_REPOS
 }
 
 /// What the owner confirms before `key` takes `value` (None: back to its default): loom's words for it
@@ -387,8 +394,11 @@ pub fn confirmation(cfg: &Config, key: &str, value: Option<&str>, ids: &merge::R
         Some(v) => stored_form(cfg, key, v, ids)?,
         None => String::new(),
     };
-    let words = super::proven::setting_prompt(key, &stored)
-        .ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?;
+    let words = match key {
+        super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::grant_words(cfg, &stored)?,
+        _ => super::proven::setting_prompt(key, &stored)
+            .ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?,
+    };
     Ok(Confirmation { words, identity: stored })
 }
 
@@ -445,13 +455,16 @@ fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str) -> Result<Ctx<'a>> {
     Ok(ctx)
 }
 
-/// A value as it is stored: checked against its kind, and for who merges the canonical repos it names with their
-/// GitHub ids (`merge::canonical_repos`).
+/// A value as it is stored: checked against its kind, and for a repo grant the canonical repos it names with their
+/// GitHub ids (`merge::canonical_repos`), for local proof each bound to its checks (`local_proof::stored_grant`).
 fn stored_form(cfg: &Config, key: &str, value: &str, ids: &merge::RepoIds) -> Result<String> {
     let v = check(spec(key)?, value)?;
-    match needs_confirmation(key) {
-        true => merge::canonical_repos(cfg, &v, ids),
-        false => Ok(v),
+    match key {
+        super::local_proof::LOCAL_PROOF_REPOS => {
+            super::local_proof::stored_grant(cfg, &merge::canonical_repos(cfg, &v, ids)?)
+        }
+        _ if needs_confirmation(key) => merge::canonical_repos(cfg, &v, ids),
+        _ => Ok(v),
     }
 }
 

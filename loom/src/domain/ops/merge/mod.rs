@@ -49,6 +49,9 @@ pub struct Readiness {
     pub missing: Vec<String>,
     /// The PR has a check only the owner's look passes (UI customers see, money or pricing UI).
     pub owner_look: bool,
+    /// CI on the head passes on local proof: GitHub couldn't start it, and the repo's checks passed on the head's tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_proof: Option<super::local_proof::LocalProof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub council: Option<Verdict>,
 }
@@ -75,6 +78,8 @@ pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waive
     };
     let checks = council.as_ref().map(|v| v.checks.as_slice()).unwrap_or_default();
     let owner_look = checks.iter().any(|c| c.kind == CheckKind::Owner);
+    let local_proof = checks.iter().find(|c| c.kind == CheckKind::CiOnHead && c.mark == Mark::Pass);
+    let local_proof = local_proof.and_then(|c| c.local_proof.clone());
     for c in checks {
         let holds = match c.mark {
             Mark::Pass => false,
@@ -87,7 +92,16 @@ pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waive
         }
     }
     let label = super::proof::label(cfg, pr);
-    Ok(Readiness { pr: pr.url.clone(), label, merger, ready: missing.is_empty(), missing, owner_look, council })
+    Ok(Readiness {
+        pr: pr.url.clone(),
+        label,
+        merger,
+        ready: missing.is_empty(),
+        missing,
+        owner_look,
+        local_proof,
+        council,
+    })
 }
 
 /// Before a merge of `pr` by the caller, from one read: refused (`refusal`), or where it stands at exactly the head

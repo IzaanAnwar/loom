@@ -117,6 +117,9 @@ pub struct CheckResult {
     /// What clears it: the command to run, or who acts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    /// CI on the head passed on local proof (`local_proof::ci_on`) instead of green checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_proof: Option<super::local_proof::LocalProof>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -264,6 +267,26 @@ pub fn review_on(
     pr: &Pr,
     head: Option<&str>,
 ) -> Result<(bool, String, Option<String>)> {
+    review_at(r, cfg, evidence, pr, head, Carry::Forward)
+}
+
+/// Whether a review of an older head may stand for `head`.
+#[derive(Clone, Copy, PartialEq)]
+enum Carry {
+    /// When the head only merged its base in since, or has the same tree.
+    Forward,
+    /// Never: a merge on local proof stands on a review of exactly the head it merges.
+    Never,
+}
+
+fn review_at(
+    r: &dyn Reader,
+    cfg: &Config,
+    evidence: &[Evidence],
+    pr: &Pr,
+    head: Option<&str>,
+    carry: Carry,
+) -> Result<(bool, String, Option<String>)> {
     let Some(head) = head else { return Ok((false, "no synced head".into(), None)) };
     let seen = seen_heads(r, pr)?;
     let builders = builders(r, pr)?;
@@ -289,6 +312,7 @@ pub fn review_on(
         about.iter().rev().find(|(_, heads)| heads.iter().any(|h| same_sha(h, head))).map(|(e, _)| (*e, None));
     let found = match at_head {
         Some(f) => Some(f),
+        None if carry == Carry::Never => None,
         None => about.iter().rev().find_map(|(e, heads)| {
             heads.iter().find(|h| clone().is_some_and(|c| c.carries(h))).map(|h| (*e, Some(h.as_str())))
         }),
@@ -309,20 +333,19 @@ pub fn review_on(
         }
         Some((e, c)) => (true, format!("reviewed at {} by {}", at(c), e.created_by), Some(e.id.clone())),
         None => match about.iter().rev().find_map(|(_, heads)| heads.first().cloned()) {
+            Some(old) if carry == Carry::Never => (
+                false,
+                format!(
+                    "reviewed at {}, head is now {}: a merge on local proof needs a review of exactly its head",
+                    short(&old),
+                    short(head)
+                ),
+                None,
+            ),
             Some(old) => (false, format!("reviewed at {}, head is now {}", short(&old), short(head)), None),
             None => (false, format!("no review recorded for {}", short(head)), None),
         },
     })
-}
-
-pub fn ci_on(pr: &Pr) -> (bool, String) {
-    let at = pr.head_sha.as_deref().map(short).unwrap_or("its head");
-    match pr.ci {
-        CiState::Success => (true, format!("checks green on {at}")),
-        CiState::None => (false, format!("no checks ran on {at}")),
-        CiState::Pending => (false, format!("checks still running on {at}")),
-        CiState::Failure => (false, format!("checks failed on {at}")),
-    }
 }
 
 /// A migration file's number: Flyway's `V140__x.sql`, golang-migrate's `000179_x.up.sql`, `0042_ds.sql`.
@@ -584,15 +607,31 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
     let evidence = pr_evidence(r, pr, &work.id)?;
     let head = pr.head_sha.as_deref();
     let mut checks = Vec::new();
-    for c in checks_of(cfg, when).iter().filter(|c| applies(cfg, c, pr, work)) {
+    let all = checks_of(cfg, when);
+    let applying: Vec<&CheckConfig> = all.iter().filter(|c| applies(cfg, c, pr, work)).collect();
+    let ci = match applying.iter().any(|c| c.kind == CheckKind::CiOnHead) {
+        true => Some(super::local_proof::ci_on(r, cfg, pr)?),
+        false => None,
+    };
+    // A merge on local proof stands on a review of exactly the head it merges.
+    let carry = match ci.as_ref().is_some_and(|ci| ci.proof.is_some()) {
+        true => Carry::Never,
+        false => Carry::Forward,
+    };
+    for c in applying {
+        let mut local_proof = None;
         let (ok, why, link) = match c.kind {
             CheckKind::ReviewOnHead => {
-                let (ok, why, e) = review_on(r, cfg, &evidence, pr, head)?;
+                let (ok, why, e) = review_at(r, cfg, &evidence, pr, head, carry)?;
                 (ok, why, evidence_link(&work.id, e))
             }
             CheckKind::CiOnHead => {
-                let (ok, why) = ci_on(pr);
-                (ok, why, Some(format!("{}/checks", pr.url)))
+                let ci = match &ci {
+                    Some(ci) => ci.clone(),
+                    None => super::local_proof::ci_on(r, cfg, pr)?,
+                };
+                local_proof = ci.proof;
+                (ci.ok, ci.why, Some(format!("{}/checks", pr.url)))
             }
             CheckKind::EvidenceFlag => {
                 let (ok, why, e) = flagged(cfg, &evidence, c, pr, head);
@@ -624,6 +663,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
                     },
                     link: None,
                     fix: looked.is_none().then(|| fix_for(cfg, c, pr, &work.id)),
+                    local_proof: None,
                 });
                 continue;
             }
@@ -643,6 +683,7 @@ pub fn evaluate(r: &dyn Reader, cfg: &Config, pr: &Pr, work: &Work, when: When) 
             why,
             link,
             fix: (mark != Mark::Pass).then(|| fix_for(cfg, c, pr, &work.id)),
+            local_proof,
         });
     }
     let needs_owner = checks.iter().any(|c| c.mark == Mark::Owner);

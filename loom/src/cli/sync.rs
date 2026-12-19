@@ -65,6 +65,7 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 awaiting_team: 0,
                 stale: 0,
                 pr: None,
+                merged_on_local_proof: None,
                 errors: Vec::new(),
             };
             return Out::new(&report, "skipped: synced recently");

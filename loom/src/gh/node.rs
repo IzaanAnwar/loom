@@ -263,6 +263,8 @@ pub struct CommitNode {
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
     pub oid: String,
+    /// The commit's tree: the code itself, whatever commit or branch carries it.
+    pub tree: Option<Oid>,
     pub status_check_rollup: Option<Rollup>,
 }
 
@@ -291,8 +293,31 @@ pub struct CheckPage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckSuite {
+    /// The app that runs the suite: `github-actions` for a workflow's jobs.
+    pub app: Option<CheckApp>,
     pub branch: Option<CheckBranch>,
     pub workflow_run: Option<CheckWorkflowRun>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckApp {
+    pub slug: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepCount {
+    pub total_count: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Annotations {
+    pub nodes: Vec<Annotation>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Annotation {
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,6 +340,10 @@ pub struct CheckContext {
     pub started_at: Option<Ts>,
     pub completed_at: Option<Ts>,
     pub details_url: Option<String>,
+    /// How many steps a job ran: none for a job GitHub never started on a runner.
+    pub steps: Option<StepCount>,
+    /// What GitHub noted on a job: why it never started, for one it refused.
+    pub annotations: Option<Annotations>,
     pub check_suite: Option<CheckSuite>,
     pub context: Option<String>,
     pub state: Option<String>,

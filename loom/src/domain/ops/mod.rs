@@ -46,6 +46,7 @@ pub mod lanes;
 pub mod learning;
 pub mod lineage;
 pub mod load;
+pub mod local_proof;
 pub mod lock;
 pub mod merge;
 pub mod mistake;

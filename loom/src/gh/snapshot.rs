@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::node::{CheckContext, PrNode};
 use crate::clock::Ts;
 use crate::domain::model::*;
+use crate::domain::ops::local_proof::NOT_STARTED;
 
 /// What one PR looks like now, before it is compared with the stored row.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,6 +151,8 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
             .map(|b| b.branch_protection_rule.as_ref().is_some_and(|r| r.requires_strict_status_checks)),
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
+        head_tree: commit.and_then(|c| c.tree.as_ref()).map(|t| t.oid.clone()),
+        more_checks: rollup.is_some_and(|r| r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)),
         unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())
             .filter(|check| unrelated_push(check, &n.head_ref_name))
             .filter_map(|check| check.details_url.clone())
@@ -310,6 +313,12 @@ pub fn stored_state(check: &Value) -> CiState {
     check.get("state").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(CiState::Pending)
 }
 
+/// GitHub's own note that it refused to start a job (`local_proof::NOT_STARTED`), in its words.
+fn not_started(c: &CheckContext) -> Option<String> {
+    let notes = c.annotations.as_ref().map(|a| a.nodes.as_slice()).unwrap_or_default();
+    notes.iter().filter_map(|a| a.message.as_deref()).find(|m| m.starts_with(NOT_STARTED)).map(str::to_string)
+}
+
 fn check_json(c: &CheckContext) -> Value {
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     match (&c.name, &c.context) {
@@ -321,6 +330,9 @@ fn check_json(c: &CheckContext) -> Value {
             "completed_at": c.completed_at,
             "url": c.details_url,
             "state": check_state(c),
+            "app": c.check_suite.as_ref().and_then(|s| s.app.as_ref()).map(|a| a.slug.clone()),
+            "steps": c.steps.as_ref().map(|s| s.total_count),
+            "not_started": not_started(c),
         }),
         (None, ctx) => {
             let state = c.state.as_deref().unwrap_or("PENDING");
@@ -355,6 +367,25 @@ mod tests {
         assert_eq!(check_state(&check("SKIPPED")), CiState::Success);
         let running: CheckContext = serde_json::from_value(json!({"name": "e2e", "status": "IN_PROGRESS"})).unwrap();
         assert_eq!(check_state(&running), CiState::Pending);
+    }
+
+    /// A job GitHub refused to start keeps GitHub's own words for it, whichever of its notes says so; any other note
+    /// is no refusal.
+    #[test]
+    fn a_job_keeps_githubs_refusal_in_its_words() {
+        let refusal = "The job was not started because recent account payments have failed.";
+        let job = |notes: Value| -> Value {
+            let c: CheckContext = serde_json::from_value(json!({"name": "build", "status": "COMPLETED",
+                "conclusion": "FAILURE", "steps": {"totalCount": 0}, "annotations": {"nodes": notes},
+                "checkSuite": {"app": {"slug": "github-actions"}}}))
+            .unwrap();
+            check_json(&c)
+        };
+        let refused = job(json!([{"message": "Queue times may be longer."}, {"message": refusal}]));
+        assert_eq!(refused["not_started"], refusal);
+        assert_eq!((refused["app"].as_str(), refused["steps"].as_u64()), (Some("github-actions"), Some(0)));
+        assert_eq!(job(json!([{"message": "Process completed with exit code 1."}]))["not_started"], Value::Null);
+        assert_eq!(job(json!([]))["not_started"], Value::Null);
     }
 
     #[test]

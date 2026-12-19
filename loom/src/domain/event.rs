@@ -118,6 +118,11 @@ pub mod ty {
     pub const LOCK_RECLAIMED: &str = "lock.reclaimed";
     /// A lease taken after waiting in its queue (subject the domain; data `waited_ms`).
     pub const LOCK_WAITED: &str = "lock.waited";
+    /// `loom pr prove` ran a check in a fresh export of a commit (subject `tree:<hash>`; data `local_proof::Ran`).
+    pub const CHECK_RAN_LOCALLY: &str = "check.ran_locally";
+    /// A merge gate passed on local proof (subject `pr:<url>`; data `local_proof::Authorized`): what the merge stood
+    /// on, kept for when it lands.
+    pub const MERGE_ON_LOCAL_PROOF: &str = "merge.on_local_proof";
 
     pub const PR_LINKED: &str = "pr.linked";
     pub const PR_OPENED: &str = "pr.opened";

@@ -44,6 +44,15 @@ pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
         (GateFor::Merge, Some(url)) => gate::check_merge(r, ctx, url, &pin),
         _ => gate::check(r, ctx, work.as_deref(), pr.as_deref(), before),
     })?;
+    // A merge about to go ahead on local proof: kept, so the merge is recorded on the proof that authorized it.
+    if let (true, Some(ready)) = (g.ok, &g.ready)
+        && let Some(proof) = &ready.local_proof
+    {
+        app.write(Source::Cli, |tx, ctx| {
+            let p = tx.pr(&ready.pr)?.ok_or_else(|| crate::error::Error::not_found("PR", &ready.pr))?;
+            ops::local_proof::authorize(tx, ctx, &p, proof)
+        })?;
+    }
     let text = match (g.ok, &g.ready) {
         (true, Some(r)) => format!("{} is ready to merge.", r.label),
         (true, None) => format!("No open {before} gate."),

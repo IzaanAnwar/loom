@@ -131,6 +131,7 @@ pub fn apply(
         awaiting_team: 0,
         stale: 0,
         pr: None,
+        merged_on_local_proof: None,
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
@@ -157,6 +158,9 @@ pub fn apply(
         && report.pr.is_none()
     {
         return Err(Error::not_found("PR", url));
+    }
+    if let Some(synced) = report.pr.as_ref().filter(|p| p.pr.state == PrState::Merged) {
+        report.merged_on_local_proof = ops::local_proof::authorized(&*tx, &synced.pr)?;
     }
     for p in tx.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })? {
         if p.author_id.as_deref() == Some(ctx.cfg.me.id.as_str()) {
