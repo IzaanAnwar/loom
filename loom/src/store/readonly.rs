@@ -45,12 +45,46 @@ pub fn untouched(path: &Path) -> Result<Connection> {
             path.display()
         )));
     }
-    let mode = if live { "mode=ro&readonly_shm=1" } else { "mode=ro&immutable=1" };
+    open_uri(path, if live { "mode=ro&readonly_shm=1" } else { "mode=ro&immutable=1" })
+}
+
+/// A finalized snapshot (a rollback-journal file with no `-wal`, `-shm` or `-journal` beside it, as `VACUUM INTO`
+/// writes), read immutable: SQLite reads the one file and never opens, creates or locks anything beside it. A WAL
+/// file, or one with sidecars, is refused: its last writes may sit in a sidecar, and opening it may touch them. A
+/// link is followed once, first, as in `untouched`.
+pub fn snapshot(path: &Path) -> Result<Connection> {
+    let path = &real_file(path)?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        if sidecar(path, suffix).exists() {
+            return Err(Error::usage(format!(
+                "{} has a {suffix} file beside it, so it is no finalized snapshot: make one with `loom db backup \
+                 <file>`",
+                path.display()
+            )));
+        }
+    }
+    if is_wal_file(path)? {
+        return Err(Error::usage(format!(
+            "{} is in WAL mode, so it is no finalized snapshot: make one with `loom db backup <file>`",
+            path.display()
+        )));
+    }
+    open_uri(path, "mode=ro&immutable=1")
+}
+
+/// The one read-only open by `file:` URI that `untouched` and `snapshot` share; the caller sets the session pragmas.
+fn open_uri(path: &Path, query: &str) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(format!("file:{}?{mode}", uri_path(path)), flags).map_err(internal)?;
-    conn.pragma_update(None, "query_only", true).map_err(internal)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(internal)?;
-    Ok(conn)
+    Connection::open_with_flags(format!("file:{}?{query}", uri_path(path)), flags).map_err(internal)
+}
+
+/// Whether the file's header says WAL: bytes 18 and 19 (write and read format) are 2 in WAL mode, 1 otherwise.
+fn is_wal_file(path: &Path) -> Result<bool> {
+    use std::io::Read as _;
+    let mut header = [0u8; 20];
+    let mut file = std::fs::File::open(path).map_err(|e| Error::usage(format!("{}: {e}", path.display())))?;
+    file.read_exact(&mut header).map_err(|e| Error::usage(format!("{}: no SQLite database ({e})", path.display())))?;
+    Ok(header[18] == 2 || header[19] == 2)
 }
 
 /// The database file `path` names, links resolved: what both the sidecar checks and the open use.
@@ -61,18 +95,26 @@ pub fn real_file(path: &Path) -> Result<std::path::PathBuf> {
     }
 }
 
-/// `path` as a `file:` URI's path: `/` separators (on Windows, its backslashes and verbatim prefix too), every byte
-/// but letters, digits and `/-._~` percent-encoded. A Unix name's backslash is a character and stays one.
+/// `path` as a `file:` URI's path, from its bytes as the OS holds them (a Unix name that is not UTF-8 keeps its
+/// bytes).
 fn uri_path(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    let s = if cfg!(windows) { s.trim_start_matches(r"\\?\").replace('\\', "/") } else { s.into_owned() };
-    let s = if !s.starts_with('/') && path.is_absolute() { format!("/{s}") } else { s };
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
+    encode_uri_path(path.as_os_str().as_encoded_bytes(), cfg!(windows))
+}
+
+/// A path's bytes as a `file:` URI's path: every byte but letters, digits and `/-._~:` percent-encoded, so `?`, `#`
+/// and `%` stay part of the name. On Windows the verbatim prefix (`\\?\`) goes, backslashes become `/`, and a drive
+/// path gains a leading `/` (`/C:/...`); on Unix a backslash is a character and stays one.
+fn encode_uri_path(bytes: &[u8], windows: bool) -> String {
+    let bytes = if windows { bytes.strip_prefix(br"\\?\").unwrap_or(bytes) } else { bytes };
+    let mut out = String::with_capacity(bytes.len() + 1);
+    if windows && bytes.get(1) == Some(&b':') {
+        out.push('/');
+    }
+    for &b in bytes {
+        match b {
+            b'\\' if windows => out.push('/'),
+            b if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) => out.push(b as char),
+            b => out.push_str(&format!("%{b:02X}")),
         }
     }
     out
@@ -298,10 +340,53 @@ pub fn backup(path: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
-    fn a_unix_backslash_stays_part_of_the_name() {
-        assert_eq!(uri_path(Path::new("/d/a\\b c.db")), "/d/a%5Cb%20c.db");
+    fn a_path_becomes_a_uri_path_byte_for_byte() {
+        let unix: &[(&[u8], &str)] = &[
+            (b"/d/loom.db", "/d/loom.db"),
+            (b"/d/a b.db", "/d/a%20b.db"),
+            (b"/d/a?b#c%d.db", "/d/a%3Fb%23c%25d.db"),
+            (b"/d/a\\b.db", "/d/a%5Cb.db"),
+            (b"/d/a:b.db", "/d/a:b.db"),
+            ("/d/caf\u{e9}.db".as_bytes(), "/d/caf%C3%A9.db"),
+            (b"/d/a\xffb.db", "/d/a%FFb.db"),
+            (b"rel/loom.db", "rel/loom.db"),
+        ];
+        for (bytes, uri) in unix {
+            assert_eq!(encode_uri_path(bytes, false), *uri, "unix {:?}", String::from_utf8_lossy(bytes));
+        }
+        let windows: &[(&str, &str)] = &[
+            (r"\\?\C:\Users\a b\loom.db", "/C:/Users/a%20b/loom.db"),
+            (r"C:\Users\loom.db", "/C:/Users/loom.db"),
+            (r"C:/Users/loom.db", "/C:/Users/loom.db"),
+            ("\\\\?\\D:\\caf\u{e9}\\a#b.db", "/D:/caf%C3%A9/a%23b.db"),
+            (r"rel\loom.db", "rel/loom.db"),
+        ];
+        for (path, uri) in windows {
+            assert_eq!(encode_uri_path(path.as_bytes(), true), *uri, "windows {path:?}");
+        }
+    }
+
+    /// Both no-touch opens go through the one URI path: a name with URI characters and a non-ASCII letter opens,
+    /// and so (on Linux, whose file names may be any bytes) does one that is not UTF-8.
+    #[test]
+    fn untouched_and_snapshot_open_names_a_uri_would_misread() {
+        let dir = std::env::temp_dir().join(format!("loom-db-uri-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let odd = dir.join("a ?b#c%d \u{e9}");
+        std::fs::create_dir_all(&odd).unwrap();
+        let mut names = vec![odd.join("loom.db")];
+        #[cfg(target_os = "linux")]
+        names.push(odd.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"lo\xffom.db")));
+        for path in &names {
+            let w = Connection::open(path).unwrap();
+            w.execute_batch("create table t (a integer); insert into t values (7);").unwrap();
+            drop(w);
+            for conn in [untouched(path).unwrap(), snapshot(path).unwrap()] {
+                assert_eq!(conn.query_row("select a from t", [], |r| r.get::<_, i64>(0)).unwrap(), 7, "{path:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
