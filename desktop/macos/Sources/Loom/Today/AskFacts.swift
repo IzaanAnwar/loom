@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// The facts behind an ask, in one quiet box: a gate's CI, review and reason, the asker's fields with copy buttons,
+/// The facts behind an ask, in one quiet box: a merge line's CI, review and reason, the asker's fields with copy buttons,
 /// a before and after, and how it will be checked.
 struct AskFacts: View {
     let card: JSON
 
-    private var gate: JSON { card["gate"] }
+    /// The PR on a merge line ("Ready to merge", or the owner's look before it merges).
+    private var gate: JSON { card["merge"] }
     private var fields: [JSON] { card["fields"].array }
 
     var body: some View {
@@ -66,8 +67,9 @@ struct AskFacts: View {
         fact(gate["review_ok"].bool ? "checkmark" : "circle.dashed", isPass: gate["review_ok"].bool,
              "Review: \(gate["review"].text)" + ((gate["rounds"].int ?? 0) > 0 ? " · \(plural(gate["rounds"].int ?? 0, "round"))" : ""))
         if let reason = gate["reason"].string?.nilIfEmpty { fact("info.circle", reason) }
+        if let warning = gate["base_warning"].string?.nilIfEmpty { fact("exclamationmark.triangle", isFailure: true, warning) }
         if let files = gate["files_changed"].int {
-            fact("doc.text", plural(files, "file") + " changed" + (gate["domain"].string.map { " · \($0)" } ?? ""))
+            fact("doc.text", plural(files, "file") + " changed")
         }
         ForEach(Array(summary.enumerated()), id: \.offset) { _, part in
             HStack(alignment: .firstTextBaseline, spacing: 8) {

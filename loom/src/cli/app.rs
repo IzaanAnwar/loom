@@ -92,8 +92,8 @@ impl Caller {
             && matches!(source, Source::Cli | Source::Import)
             && crate::owner::mode() == crate::owner::Mode::Required
             && !crate::owner::at_terminal();
-        // Third review nit: in an agent session LOOM_ACTOR names an agent or nothing (a human is refused below); a
-        // service's name would pass for loom's own (its drop as moot releases a merge gate).
+        // In an agent session LOOM_ACTOR names an agent or nothing (a human is refused below); a service's name would
+        // pass for loom's own acts.
         if let Some(a) = &self.actor_id
             && in_agent
             && actor.kind == ActorKind::Service

@@ -67,6 +67,8 @@ fn clip(mut s: String) -> String {
 
 /// The tool's outcome as PostToolUse (`failure: None`) or PostToolUseFailure (`failure: Some(error)`) reports it.
 pub struct Call<'a> {
+    /// The tool-use id, which ties the call to its line in the transcript.
+    pub id: Option<&'a str>,
     pub tool: &'a str,
     pub input: &'a Value,
     pub response: &'a Value,
@@ -95,7 +97,8 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
     let Some(command) = call.input.get("command").and_then(Value::as_str) else { return Vec::new() };
     let exit = call.failure.map_or(0, exit_code);
     let masked = mask_command(command);
-    let mut out = vec![Fact::new(ty::TOOL_BASH, masked.clone(), json!({"exit": exit})).outcome(ok)];
+    let data = json!({"exit": exit});
+    let mut out = vec![Fact::new(ty::TOOL_BASH, masked.clone(), data).outcome(ok)];
     let text = |k: &str| call.response.get(k).and_then(Value::as_str).unwrap_or("");
     let output = format!("{}\n{}\n{}", text("stdout"), text("stderr"), call.failure.unwrap_or(""));
     let simples = shell::expand(command);
@@ -105,6 +108,8 @@ pub fn facts(cfg: &Config, call: &Call) -> Vec<Fact> {
             // Where the command ended up: the session card reads its worktree, so its item, from this.
             let last = walked.last().map_or(cwd, |(_, d)| d.as_str());
             out[0].data["dir"] = json!(last);
+            // Where it started: the directory a `gh` read without `-R` names its repository by (`poll`).
+            out[0].data["cwd"] = json!(cwd);
             for (simple, dir) in &walked {
                 command_facts(cfg, &simple.words, ok, &output, Some(dir), &masked, &mut out);
             }
@@ -133,7 +138,10 @@ fn loaded_fact(call: &Call) -> Option<Fact> {
         return None;
     }
     match call.tool {
-        "Skill" => call.input.get("skill").and_then(Value::as_str).map(|s| Fact::new(ty::SKILL_INVOKED, s, json!({}))),
+        "Skill" => {
+            let data = call.id.map_or_else(|| json!({}), |id| json!({crate::skills::record::CALL_KEY: id}));
+            call.input.get("skill").and_then(Value::as_str).map(|s| Fact::new(ty::SKILL_INVOKED, s, data))
+        }
         "Read" => call
             .input
             .get("file_path")
@@ -212,8 +220,11 @@ fn command_facts(
                 let refs = pushed_refs(output);
                 let branch =
                     refs.first().cloned().or_else(|| positional(args, &["-o", "--push-option"]).get(1).cloned());
+                let dry_run = args.iter().any(|a| a == "--dry-run" || a == "-n");
+                let changed = !dry_run && moved_a_ref(output);
                 if let Some(b) = branch {
-                    out.push(Fact::new(ty::GIT_PUSH, b, json!({"refs": refs, "repo": repo, "dir": dir})).outcome(true));
+                    let data = json!({"refs": refs, "repo": repo, "dir": dir, "changed": changed});
+                    out.push(Fact::new(ty::GIT_PUSH, b, data).outcome(true));
                 }
             }
             "worktree" if args.first().map(String::as_str) == Some("add") => {
@@ -268,19 +279,40 @@ fn commit_line(output: &str) -> Option<(String, String, String)> {
     })
 }
 
-/// The remote refs a push updated: the name after `->` on each of git's ref lines (`  a1..b2  x -> x`,
-/// ` * [new branch]  x -> x`, ` + a1...b2 x -> x (forced update)`), not any text with an arrow in it.
-fn pushed_refs(output: &str) -> Vec<String> {
-    let ref_line = |l: &str| {
-        let first = l.split_whitespace().next().unwrap_or("");
-        l.starts_with(' ') && (first.contains("..") || matches!(first, "*" | "+" | "-" | "!" | "="))
+/// One ref line of `git push`'s report: its flag (`' '` a fast-forward, `*` new, `+` forced, `-` deleted, `!`
+/// rejected, `=` up to date) and the remote ref it names, if it names one. Git writes it for people
+/// (`   a1..b2  x -> x`, ` * [new branch]  x -> x`, ` - [deleted]  x`) or, with `--porcelain`, as
+/// `<flag>\t<from>:<to>\t<summary>`. Any other line, even one with an arrow in it, is not a ref line.
+fn ref_line(line: &str) -> Option<(char, Option<String>)> {
+    if let Some((flag, rest)) = line.split_once('\t').filter(|(f, _)| f.len() == 1) {
+        let flag = flag.chars().next().filter(|c| " *+-!=".contains(*c))?;
+        let to = rest.split('\t').next()?.split_once(':')?.1;
+        return Some((flag, Some(to.trim_start_matches("refs/heads/").to_string())));
+    }
+    let first = line.split_whitespace().next()?;
+    let flag = match first {
+        _ if !line.starts_with(' ') => return None,
+        "*" | "+" | "-" | "!" | "=" => first.chars().next()?,
+        _ if first.contains("..") => ' ',
+        _ => return None,
     };
-    output
-        .lines()
-        .filter(|l| ref_line(l))
-        .filter_map(|l| l.split_once(" -> ").map(|(_, to)| to.split_whitespace().next().unwrap_or("").to_string()))
-        .filter(|r| !r.is_empty())
-        .collect()
+    let to = line.split_once(" -> ").and_then(|(_, to)| to.split_whitespace().next()).map(str::to_string);
+    Some((flag, to.filter(|t| !t.is_empty())))
+}
+
+/// Whether a push that succeeded moved a ref on the remote: a ref line neither rejected nor already up to date, or,
+/// when git printed no ref line (`--quiet`, or output loom did not see), anything but "Everything up-to-date".
+fn moved_a_ref(output: &str) -> bool {
+    let flags: Vec<char> = output.lines().filter_map(ref_line).map(|(flag, _)| flag).collect();
+    if flags.is_empty() {
+        return !output.contains("Everything up-to-date");
+    }
+    flags.iter().any(|flag| !matches!(flag, '!' | '='))
+}
+
+/// The remote refs a push named on its ref lines.
+fn pushed_refs(output: &str) -> Vec<String> {
+    output.lines().filter_map(ref_line).filter_map(|(_, to)| to).collect()
 }
 
 fn flag_value(args: &[String], flags: &[&str]) -> Option<String> {
@@ -312,7 +344,7 @@ mod tests {
         let cfg = Config::parse(TEST_CONFIG, "test").unwrap();
         let input = json!({"command": command});
         let response = json!({"stdout": stdout, "stderr": ""});
-        facts(&cfg, &Call { tool: "Bash", input: &input, response: &response, failure, cwd: Some("/repo") })
+        facts(&cfg, &Call { id: None, tool: "Bash", input: &input, response: &response, failure, cwd: Some("/repo") })
     }
 
     fn kinds(f: &[Fact]) -> Vec<&str> {
@@ -407,10 +439,35 @@ mod tests {
     fn file_tools() {
         let cfg = Config::parse(TEST_CONFIG, "test").unwrap();
         let input = json!({"file_path": "/repo/a.rs"});
-        let f = facts(&cfg, &Call { tool: "Edit", input: &input, response: &Value::Null, failure: None, cwd: None });
+        let f = facts(
+            &cfg,
+            &Call { id: None, tool: "Edit", input: &input, response: &Value::Null, failure: None, cwd: None },
+        );
         assert_eq!((f[0].kind, f[0].subject.as_str()), ("file.changed", "/repo/a.rs"));
-        let none = facts(&cfg, &Call { tool: "Read", input: &input, response: &Value::Null, failure: None, cwd: None });
+        let none = facts(
+            &cfg,
+            &Call { id: None, tool: "Read", input: &input, response: &Value::Null, failure: None, cwd: None },
+        );
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_skill_call_is_recorded_with_its_tool_use_id() {
+        let cfg = Config::parse(TEST_CONFIG, "test").unwrap();
+        let input = json!({"skill": "demo"});
+        let call = Call {
+            id: Some("toolu_1"),
+            tool: "Skill",
+            input: &input,
+            response: &Value::Null,
+            failure: None,
+            cwd: None,
+        };
+        let f = facts(&cfg, &call);
+        assert_eq!(
+            (f[0].kind, f[0].subject.as_str(), &f[0].data),
+            ("skill.invoked", "demo", &json!({"call": "toolu_1"}))
+        );
     }
 
     #[test]
@@ -418,5 +475,37 @@ mod tests {
         let out = "To github.com:o/r.git\n   1a2b3c4..5d6e7f8  cer-1-x -> cer-1-x\n * [new branch]      cer-2 -> cer-2\n \
                    + 1a2b...3c4d main -> main (forced update)\nuser -> password\n";
         assert_eq!(pushed_refs(out), ["cer-1-x", "cer-2", "main"]);
+        assert_eq!(pushed_refs("*\trefs/heads/cer-3:refs/heads/cer-3\t[new branch]\nDone\n"), ["cer-3"]);
+    }
+
+    /// Review S22 and S37: a push that succeeded moved a head unless every ref line says rejected or up to date, it
+    /// was a dry run, or git said "Everything up-to-date"; with no ref line at all (`--quiet`), it moved one.
+    #[test]
+    fn a_push_moved_a_ref_unless_git_says_it_moved_none() {
+        let cases = [
+            ("rejected", "To github.com:o/r.git\n ! [rejected]        cer-1 -> cer-1 (fetch first)\n", false),
+            ("up to date", "To github.com:o/r.git\n = [up to date]      cer-1 -> cer-1\n", false),
+            ("everything up to date", "Everything up-to-date\n", false),
+            ("fast-forward", "To github.com:o/r.git\n   1a2b3c4..5d6e7f8  cer-1 -> cer-1\n", true),
+            ("new branch", " * [new branch]      cer-1 -> cer-1\n", true),
+            ("deleted", " - [deleted]         cer-1\n", true),
+            ("one rejected, one moved", " ! [rejected]  a -> a (fetch first)\n   1a..2b  b -> b\n", true),
+            ("quiet", "", true),
+            ("porcelain fast-forward", "To github.com:o/r.git\n \trefs/heads/a:refs/heads/a\t1a..2b\nDone\n", true),
+            (
+                "porcelain up to date",
+                "To github.com:o/r.git\n=\trefs/heads/a:refs/heads/a\t[up to date]\nDone\n",
+                false,
+            ),
+            ("porcelain rejected", "!\trefs/heads/a:refs/heads/a\t[rejected] (fetch first)\nDone\n", false),
+        ];
+        for (name, output, moved) in cases {
+            assert_eq!(moved_a_ref(output), moved, "{name}");
+        }
+        for dry in ["git push --dry-run origin cer-1", "git push -n origin cer-1"] {
+            let facts = bash(dry, " * [new branch]      cer-1 -> cer-1\n", None);
+            let push = facts.into_iter().find(|f| f.kind == ty::GIT_PUSH).expect("a push fact");
+            assert_eq!(push.data["changed"], json!(false), "a dry run moves nothing: {dry}");
+        }
     }
 }

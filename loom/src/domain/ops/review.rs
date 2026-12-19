@@ -22,7 +22,7 @@ use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::Pr;
 use crate::error::{Error, ErrorCode, Result};
-use crate::gh::gate::glob_match;
+use crate::gh::glob::glob_match;
 use crate::store::{EventQuery, Reader, Tx};
 
 pub const BUILT_IN: &str = include_str!("../../../review.md");

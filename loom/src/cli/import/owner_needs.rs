@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::{ImportReport, at, importer};
 use crate::clock::Ts;
 use crate::domain::input::DecisionAsk;
-use crate::domain::model::{DecisionKind, DecisionState, GateFor};
+use crate::domain::model::{DecisionKind, DecisionState};
 use crate::domain::ops::{Ctx, decide};
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, Tx};
@@ -17,7 +17,6 @@ use crate::store::{DecisionQuery, Tx};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
-    pub id: String,
     #[serde(default)]
     pub kind: Option<String>,
     pub what: String,
@@ -28,8 +27,6 @@ pub struct Item {
     pub since: Ts,
     #[serde(default)]
     pub options: Vec<String>,
-    #[serde(default)]
-    pub gate: bool,
     #[serde(default)]
     pub choice: Option<String>,
     #[serde(default)]
@@ -43,7 +40,6 @@ pub struct Item {
 }
 
 pub struct Queue {
-    pub path: PathBuf,
     pub items: Vec<Item>,
 }
 
@@ -72,7 +68,7 @@ fn read(path: &Path) -> Result<Queue> {
     } else {
         serde_json::from_str(&text).map_err(|e| Error::usage(format!("{}: {e}", path.display())))?
     };
-    Ok(Queue { path: path.to_path_buf(), items })
+    Ok(Queue { items })
 }
 
 pub fn map(item: &Item) -> DecisionAsk {
@@ -95,7 +91,7 @@ pub fn map(item: &Item) -> DecisionAsk {
         },
         unblocks: if note { "the agent the note is for".to_string() } else { or(&item.unblocks, "(not recorded)") },
         options: item.options.clone(),
-        gate_for: item.gate.then_some(GateFor::Merge),
+        gate_for: None,
         work_id: None,
     }
 }
@@ -121,9 +117,6 @@ pub fn apply(tx: &mut dyn Tx, ctx: &Ctx, queues: &[Queue]) -> Result<ImportRepor
             if let Some(d) = existing {
                 report.unchanged.push(d.id);
                 continue;
-            }
-            if item.gate {
-                report.warnings.push(format!("{} ({}): gate imported as a merge gate", item.id, q.path.display()));
             }
             let d = decide::ask(tx, &at(ctx, &me, item.since), &ask)?;
             if let Some((text, when)) = answer(item) {
@@ -159,7 +152,7 @@ mod tests {
                         "reply":"later","repliedAt":"2026-11-02T12:00:00Z","gate":true}"#,
         );
         let a = map(&c);
-        assert_eq!((a.kind, a.gate_for), (DecisionKind::Command, Some(GateFor::Merge)));
+        assert_eq!((a.kind, a.gate_for), (DecisionKind::Command, None), "merge gates are gone: a plain command");
         assert_eq!(answer(&c).unwrap(), ("later".to_string(), Some("2026-11-02T12:00:00Z".parse().unwrap())));
 
         let n = item(

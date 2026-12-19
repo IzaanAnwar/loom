@@ -55,6 +55,7 @@ fn synced(name: &str) -> (Env, String) {
     assert_eq!(ask.prs.iter().map(|i| i.number).collect::<Vec<_>>(), vec![412]);
     assert_eq!(ask.issues.iter().map(|i| i.parent.as_str()).collect::<Vec<_>>(), vec![ISSUE]);
     let f = pipeline::Fetched {
+        renames: Default::default(),
         at: now,
         prs: Err("not asked in this test".into()),
         lineage: None,

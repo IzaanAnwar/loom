@@ -7,12 +7,11 @@ use crate::cli::app::{App, Out};
 use crate::clock::parse_duration;
 use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
-use crate::domain::ops::{artefact, cockpit, decide, proven, question, run};
+use crate::domain::ops::{artefact, cockpit, decide, merge, proven, question};
 use crate::error::{Error, ErrorCode, Result};
 use crate::store::DecisionQuery;
 
 const POLL: Duration = Duration::from_millis(250);
-const HEARTBEAT: Duration = Duration::from_secs(60);
 
 /// What a decision or task shows the owner beyond its words.
 #[derive(Debug, clap::Args)]
@@ -183,13 +182,6 @@ pub enum DecideCmd {
     },
     /// Answers that disagree: a later answer refused against the standing one, or one question answered two ways.
     Conflicts,
-    /// Mark a gate the sync opened as reviewed at its PR's current head; it reaches the owner once the
-    /// head's checks are green.
-    Ready {
-        id: String,
-        #[arg(long)]
-        note: Option<String>,
-    },
     Done {
         id: String,
     },
@@ -396,6 +388,19 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
             }
             (Some(answer), None) => {
+                // An agent's yes to the owner's look takes his proof, showing loom's words for the PR; a relayed one
+                // is refused before any dialog.
+                let look = app.read(|r, ctx| {
+                    let d = crate::domain::ops::need_decision(r, &id)?;
+                    match merge::look_needs_proof(r, ctx, &d, &answer, relayed)? {
+                        true => merge::look_confirmation(r, &d).map(Some),
+                        false => merge::guard_look(r, ctx, &d).map(|_| None),
+                    }
+                })?;
+                if let Some(c) = look {
+                    let p = proven::Proven::by(c.words.clone(), None, &crate::owner::prove_fresh)?;
+                    return one(app.write(Source::Cli, |tx, ctx| merge::answer_look(tx, ctx, &id, &answer, &c, &p))??);
+                }
                 let how = decide::How { relayed, context, head: None };
                 // An agent's yes to a gate asks the owner's proof, showing loom's own words for the act.
                 let ask = app.read(|r, ctx| {
@@ -471,28 +476,6 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 })
                 .collect();
             Out::new(&cs, if lines.is_empty() { "No conflicting answers.".to_string() } else { lines.join("\n") })
-        }
-        DecideCmd::Ready { id, note } => {
-            if let Some(url) = app.read(|r, _| Ok(decide::get(r, &id)?.gate_pr()))?
-                && let Err(e) = crate::cli::sync::sync_pr(app, &url)
-            {
-                eprintln!("loom: could not sync {url} ({}); using the head loom has", e.message);
-            }
-            let d = app.write(Source::Cli, |tx, ctx| decide::ready(tx, ctx, &id, note.as_deref()))?;
-            let mut line = text::decision_line(&d);
-            if d.waits_on_review()
-                && let Some(url) = d.gate_pr()
-            {
-                let ws =
-                    app.read(|r, ctx| crate::domain::ops::gate::waiting_on(r, ctx, std::slice::from_ref(&d), &url))?;
-                for w in ws {
-                    line.push_str(&format!("\nstill waiting on review: {}", w.why.join("; ")));
-                    for c in w.failing {
-                        line.push_str(&format!("\n  to clear {}: {}", c.name, c.fix.unwrap_or_default()));
-                    }
-                }
-            }
-            Out::new(&d, line)
         }
         DecideCmd::Done { id } => one(app.write(Source::Cli, |tx, ctx| decide::done(tx, ctx, &id))?),
         DecideCmd::Check { id, pass, fail, note } => {
@@ -578,7 +561,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
 /// Polls until the decision leaves `open`; the caller's run keeps its heartbeat meanwhile.
 fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Decision> {
     let started = Instant::now();
-    let mut beat = Instant::now();
+    let mut heartbeat = super::run::Heartbeat::start(app.clock.now());
     loop {
         let d = app.read(|r, _| decide::get(r, id))?;
         if d.state != DecisionState::Open {
@@ -587,13 +570,7 @@ fn wait(app: &mut App, id: &str, timeout: Duration) -> Result<Decision> {
         if started.elapsed() >= timeout {
             return Err(Error::new(ErrorCode::Timeout, format!("{id} is still open after {}s", timeout.as_secs())));
         }
-        if beat.elapsed() >= HEARTBEAT {
-            beat = Instant::now();
-            app.write(Source::Cli, |tx, ctx| match ctx.run_id.clone() {
-                Some(run_id) => run::heartbeat(tx, ctx, &run_id),
-                None => Ok(()),
-            })?;
-        }
+        heartbeat.beat(app)?;
         std::thread::sleep(POLL);
     }
 }

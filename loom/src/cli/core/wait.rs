@@ -1,0 +1,296 @@
+//! `loom wait`: arm a wait and block until it ends (run it in the background: the harness says when it ends), or
+//! `--detach` to end the turn and be woken. The blocking loop looks again itself, at no model cost: loom's record
+//! every `LOOK_EVERY`, GitHub every `GITHUB_EVERY` for a PR, the machine outside any write, and never past the
+//! deadline. Its run keeps its heartbeat meanwhile, so a long wait is not taken for a lost run.
+
+use std::time::Duration;
+
+use clap::{Args, Subcommand};
+
+use super::run::Heartbeat;
+use crate::cli::app::{App, Out};
+use crate::clock::{Ts, parse_duration};
+use crate::domain::model::{RunKind, Source};
+use crate::domain::ops::wait::{self, Arm, PinnedBy, Probes, ThisMachine, Trigger, Wait, WaitState};
+use crate::error::{Error, Result};
+use crate::gh;
+
+/// How often the blocking loop reads loom's record again.
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// How often it asks GitHub about a PR it waits on.
+const GITHUB_EVERY: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Subcommand)]
+pub enum WaitCmd {
+    /// CI finishing on the PR's current head: `loom wait ci app#728`.
+    Ci {
+        pr: String,
+        /// The commit to wait on; else this clone's push GitHub does not show yet, else GitHub's head.
+        #[arg(long)]
+        head: Option<String>,
+        #[command(flatten)]
+        opts: ArmOpts,
+    },
+    /// The PR's head moving from one commit, whoever moves it, or the PR merging or closing.
+    Head {
+        pr: String,
+        /// The commit it moves from; else this clone's push GitHub does not show yet, else GitHub's head.
+        #[arg(long)]
+        head: Option<String>,
+        #[command(flatten)]
+        opts: ArmOpts,
+    },
+    /// An answer to D-n, or its close.
+    Ask {
+        decision: String,
+        #[command(flatten)]
+        opts: ArmOpts,
+    },
+    /// A reply to M-n.
+    Reply {
+        message: String,
+        #[command(flatten)]
+        opts: ArmOpts,
+    },
+    /// A process exiting.
+    Pid {
+        pid: u32,
+        #[command(flatten)]
+        opts: ArmOpts,
+    },
+    /// Something listening on a local port.
+    Port {
+        port: u16,
+        #[command(flatten)]
+        opts: ArmOpts,
+    },
+    /// A span of time: `loom wait timer 10m`.
+    Timer {
+        after: String,
+        #[command(flatten)]
+        opts: ArmOpts,
+    },
+    /// This session's armed waits.
+    List,
+    /// One wait: what it waits for, how it ended, and what its waiter said it would do next.
+    Show {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct ArmOpts {
+    /// How long it may wait before it times out.
+    #[arg(long = "for", value_parser = Span::parse, default_value_t = Span(wait::DEADLINE_DEFAULT))]
+    pub deadline: Span,
+    /// Return at once; the session's inbox checks the wait and its end wakes the session. Main agents only.
+    #[arg(long)]
+    pub detach: bool,
+    /// What you will do once it fires, shown with the fire.
+    #[arg(long)]
+    pub then: Option<String>,
+}
+
+/// A wait to arm, as the command gave it: a PR wait also with its fetch's time and where its commit came from.
+struct Armed {
+    trigger: Trigger,
+    fetched_at: Option<Ts>,
+    pinned_by: Option<PinnedBy>,
+    opts: ArmOpts,
+}
+
+impl Armed {
+    fn on(trigger: Trigger, opts: ArmOpts) -> Armed {
+        Armed { trigger, fetched_at: None, pinned_by: None, opts }
+    }
+}
+
+pub fn run(app: &mut App, cmd: WaitCmd) -> Result<Out> {
+    let Armed { trigger, fetched_at, pinned_by, opts } = match cmd {
+        WaitCmd::List => {
+            let waits = app.read(|r, ctx| wait::unsettled(r, ctx.session_id.as_deref()))?;
+            let lines: Vec<String> = waits.iter().map(line).collect();
+            return Out::new(&waits, if lines.is_empty() { "No armed waits.".into() } else { lines.join("\n") });
+        }
+        WaitCmd::Show { id } => {
+            let w = app.read(|r, _| wait::get(r, &id))?;
+            return Out::new(&w, shown(&w));
+        }
+        WaitCmd::Cancel { id } => {
+            let w = app.write(Source::Cli, |tx, ctx| wait::cancel(tx, ctx, &id))?;
+            return Out::new(&w, format!("{} cancelled", w.id));
+        }
+        WaitCmd::Ci { pr, head, opts } => pr_trigger(app, &pr, true, head, opts)?,
+        WaitCmd::Head { pr, head, opts } => pr_trigger(app, &pr, false, head, opts)?,
+        WaitCmd::Ask { decision, opts } => Armed::on(Trigger::Ask { decision }, opts),
+        WaitCmd::Reply { message, opts } => Armed::on(Trigger::Reply { message }, opts),
+        WaitCmd::Pid { pid, opts } => Armed::on(Trigger::Process { pid }, opts),
+        WaitCmd::Port { port, opts } => Armed::on(Trigger::Port { port }, opts),
+        WaitCmd::Timer { after, opts } => {
+            Armed::on(Trigger::Timer { at: app.clock.now().plus(parse_duration(&after)?) }, opts)
+        }
+    };
+    if opts.detach {
+        refuse_detached_subagent(app)?;
+    }
+    let a = Arm { trigger, deadline: opts.deadline.0, detached: opts.detach, then: opts.then, fetched_at, pinned_by };
+    let probes = Probes::take([&a.trigger], &ThisMachine, app.clock.now());
+    let armed = app.write(Source::Cli, |tx, ctx| wait::arm(tx, ctx, a, &probes))?;
+    let ended = match armed.detached {
+        true => armed,
+        false => block(app, armed)?,
+    };
+    Out::new(&ended, shown(&ended))
+}
+
+/// A CI or head trigger on the PR, pinned on one commit (`wait::pin`): `head` when given, else this clone's push GitHub
+/// does not show yet, else GitHub's head as fetched now. It is never armed on loom's stored row, which may name a head
+/// the branch has left: when GitHub can't be read, nothing is armed.
+fn pr_trigger(app: &mut App, spec: &str, ci: bool, head: Option<String>, opts: ArmOpts) -> Result<Armed> {
+    let pr = app.cfg.gh.pr_url(spec)?;
+    let is_sha = |h: &str| (7..=40).contains(&h.len()) && h.chars().all(|c| c.is_ascii_hexdigit());
+    if let Some(h) = head.as_deref().filter(|h| !is_sha(h)) {
+        return Err(Error::usage(format!("--head takes a commit sha (7 to 40 hex digits), not {h:?}")));
+    }
+    let fetched = refresh(app, &pr, None).map_err(|e| {
+        Error::refused(format!(
+            "could not read {pr} from GitHub ({}), so nothing is armed: arm it again, or wait on something else",
+            e.message
+        ))
+    })?;
+    let github = fetched.head().ok_or_else(|| Error::not_found("PR head", &pr))?;
+    let pushed = match head {
+        Some(_) => None,
+        None => {
+            std::env::current_dir().ok().and_then(|dir| gh::pushed::recent_push(&dir, &github.repo, &github.branch))
+        }
+    };
+    let (head, pinned_by) = wait::pin(head.as_deref(), &github.sha, pushed.as_ref(), app.clock.now());
+    let trigger = if ci { Trigger::Ci { pr, head } } else { Trigger::Head { pr, head } };
+    Ok(Armed { trigger, fetched_at: Some(fetched.at()), pinned_by: Some(pinned_by), opts })
+}
+
+/// A wait's span as `--for` takes it ("90s", "15m", "24h", "7d"), shown in its largest whole unit.
+#[derive(Clone, Copy, Debug)]
+pub struct Span(Duration);
+
+impl Span {
+    fn parse(s: &str) -> std::result::Result<Span, String> {
+        parse_duration(s).map(Span).map_err(|e| e.message)
+    }
+}
+
+impl std::fmt::Display for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secs = self.0.as_secs();
+        let unit = [(86_400, "d"), (3600, "h"), (60, "m")].into_iter().find(|(n, _)| secs > 0 && secs.is_multiple_of(*n));
+        match unit {
+            Some((n, u)) => write!(f, "{}{u}", secs / n),
+            None => write!(f, "{secs}s"),
+        }
+    }
+}
+
+/// Fetches the PR from GitHub, waiting no longer than `budget` (and the configured GitHub timeout), and writes it;
+/// the fetch's time is what a PR wait's freshness compares with.
+fn refresh(app: &mut App, pr: &str, budget: Option<Duration>) -> Result<gh::sync::PrFetch> {
+    let timeout = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
+    let timeout = budget.map_or(timeout, |b| b.min(timeout));
+    let fetched = gh::sync::fetch_pr(&app.cfg, pr, timeout, app.clock.now())?;
+    app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))?;
+    Ok(fetched)
+}
+
+/// A subagent's turn cannot be resumed once it ends, so its waits block (in the background).
+fn refuse_detached_subagent(app: &mut App) -> Result<()> {
+    let kind =
+        app.read(|r, ctx| Ok(ctx.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten().map(|run| run.kind)))?;
+    match kind {
+        Some(k) if k != RunKind::Session => Err(Error::usage(
+            "a subagent can't be woken once it stops: run `loom wait` without --detach, in the background",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Looks again until the wait ends. Each sleep and each GitHub fetch is cut to the time left before the deadline,
+/// and the settle after it records the timeout.
+fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
+    let mut heartbeat = Heartbeat::start(app.clock.now());
+    let mut asked_github = app.clock.now();
+    while w.state == WaitState::Armed {
+        std::thread::sleep(LOOK_EVERY.min(left_before(w.deadline, app.clock.now())));
+        heartbeat.beat(app)?;
+        let now = app.clock.now();
+        let github_due = now.secs_since(asked_github) >= GITHUB_EVERY.as_secs() as i64;
+        if let Some(pr) = w.trigger.pr().filter(|_| github_due).map(str::to_string) {
+            asked_github = now;
+            let left = left_before(w.deadline, app.clock.now());
+            if !left.is_zero()
+                && let Err(e) = refresh(app, &pr, Some(left))
+            {
+                eprintln!("loom wait: GitHub: {}", e.message);
+            }
+        }
+        let probes = Probes::take([&w.trigger], &ThisMachine, app.clock.now());
+        w = app.write(Source::Cli, |tx, ctx| wait::settle(tx, ctx, &w.id, &probes))?;
+    }
+    Ok(w)
+}
+
+fn left_before(deadline: Ts, now: Ts) -> Duration {
+    Duration::from_millis(u64::try_from(deadline.unix_ms() - now.unix_ms()).unwrap_or(0))
+}
+
+fn line(w: &Wait) -> String {
+    let how = if w.detached { "detached" } else { "blocking" };
+    format!("{} {how}, waits for {} until {}", w.id, w.trigger.describe(), w.deadline)
+}
+
+fn shown(w: &Wait) -> String {
+    let state = match (&w.state, &w.found) {
+        (WaitState::Fired, Some(f)) => format!("{} fired ({}): {}", w.id, f.outcome, f.detail),
+        (WaitState::TimedOut, _) => {
+            format!("{} timed out at {} before {} happened", w.id, w.deadline, w.trigger.describe())
+        }
+        (WaitState::Cancelled, _) => format!("{} was cancelled", w.id),
+        _ => format!("{}; loom wakes this session when it ends", line(w)),
+    };
+    match &w.then {
+        Some(then) if w.state != WaitState::Armed => format!("{state}\nNext, as you said: {then}"),
+        _ => state,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        cmd: WaitCmd,
+    }
+
+    fn deadline(args: &[&str]) -> Duration {
+        match Cli::try_parse_from(args).unwrap().cmd {
+            WaitCmd::Timer { opts, .. } => opts.deadline.0,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Review S61: `--for` defaults to the domain's `DEADLINE_DEFAULT`, so the two cannot drift.
+    #[test]
+    fn a_wait_without_for_takes_the_domains_default() {
+        assert_eq!(deadline(&["wait", "timer", "10m"]), wait::DEADLINE_DEFAULT);
+        assert_eq!(deadline(&["wait", "timer", "10m", "--for", "90s"]), Duration::from_secs(90));
+        for (secs, shown) in [(90, "90s"), (900, "15m"), (86_400, "1d"), (7_200, "2h")] {
+            assert_eq!(Span(Duration::from_secs(secs)).to_string(), shown);
+        }
+    }
+}

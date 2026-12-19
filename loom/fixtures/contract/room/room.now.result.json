@@ -1,0 +1,58 @@
+{
+ "summary": "No two agents hold the same files. 3 waits armed, 0 model calls spent on them.",
+ "outcomes": [
+  {
+   "work": "ENG-850",
+   "title": "The Mac app matches the approved preview",
+   "brief": "B-1",
+   "lanes": [
+    {
+     "work": "ENG-850",
+     "holder": "Kaze/builder-50",
+     "state": "building",
+     "line": "Building slice 3 of 5 since 09:40",
+     "since": "2026-12-18T04:40:00.000Z",
+     "checks": [
+      {
+       "text": "Every page matches the preview at 1440×900",
+       "state": "passing"
+      },
+      {
+       "text": "Nothing is cut at the top of any page",
+       "state": "running"
+      }
+     ],
+     "waits": [
+      {
+       "id": "W-12",
+       "on": "CI on 8b4a979",
+       "since": "2026-12-18T05:02:00.000Z",
+       "model_calls": 0
+      }
+     ],
+     "files": [
+      "desktop/macos/Sources/Pages/TodayPage.swift",
+      "desktop/macos/Sources/Kit/PageFrame.swift"
+     ]
+    },
+    {
+     "work": "ENG-850",
+     "holder": "Kaze/builder-52",
+     "state": "waiting",
+     "line": "Uses L1's page frame when slice 3 lands",
+     "since": "2026-12-18T04:55:00.000Z",
+     "checks": [
+      {
+       "text": "Every control answers a real click",
+       "state": "unproven"
+      }
+     ],
+     "waits": [],
+     "files": [
+      "desktop/macos/Sources/Pages/RoomPage.swift"
+     ]
+    }
+   ]
+  }
+ ]
+}

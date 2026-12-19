@@ -613,16 +613,14 @@ pub fn replies(r: &dyn Reader, orig: &Event) -> Result<Vec<Message>> {
     Ok(replies_of(r, orig)?.iter().map(msg::outgoing).collect())
 }
 
+/// Replies and acks to `orig`, oldest first, found by their reply target (`event_reply_to`).
 pub(super) fn replies_of(r: &dyn Reader, orig: &Event) -> Result<Vec<Event>> {
-    let id = format!("M-{}", orig.seq);
-    Ok(r.events(&EventQuery {
+    r.events(&EventQuery {
         kinds: vec![ty::MSG_SENT.to_string()],
         after_seq: Some(orig.seq),
+        reply_to: vec![format!("M-{}", orig.seq)],
         ..Default::default()
-    })?
-    .into_iter()
-    .filter(|e| e.data.get("reply_to").and_then(Value::as_str) == Some(id.as_str()))
-    .collect())
+    })
 }
 
 /// The first reply or ack to `M-n` from someone other than the caller, if one arrived; it is marked seen for the
@@ -632,20 +630,23 @@ pub fn take_reply(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Option<Message
     let mut desks = super::desk::Memo::default();
     let orig = readable(&*tx, ctx, id, &mut desks)?;
     let me = msg::me(&*tx, ctx)?;
-    let asker = msg::sender(&orig);
-    let by_asker = |m: &Message| {
-        asker.as_ref().is_some_and(|a| m.from_session.as_deref() == Some(a.session.as_str()) && m.from_agent == a.agent)
-    };
-    let Some(reply) = readable_replies(&*tx, ctx, &orig, &mut desks)?
-        .into_iter()
-        .find(|m| !by_asker(m) && !super::request::is_progress(m))
-    else {
+    let Some(reply) = answer_in(&orig, readable_replies(&*tx, ctx, &orig, &mut desks)?) else {
         return Ok(None);
     };
     if let Some(m) = &me {
         msg::mark_seen(tx, ctx, m, std::slice::from_ref(&reply.id))?;
     }
     Ok(Some(reply))
+}
+
+/// The reply among `replies` (oldest first) that answers `orig`: the first from someone other than its asker that
+/// says more than that the request was accepted or is running. `room wait` and `loom wait reply` both wait for it.
+pub fn answer_in(orig: &Event, replies: Vec<Message>) -> Option<Message> {
+    let asker = msg::sender(orig);
+    let by_asker = |m: &Message| {
+        asker.as_ref().is_some_and(|a| m.from_session.as_deref() == Some(a.session.as_str()) && m.from_agent == a.agent)
+    };
+    replies.into_iter().find(|m| !by_asker(m) && !super::request::is_progress(m))
 }
 
 /// One delivery of a message: to whom, when it reached the inbox, when the member saw it.
@@ -713,9 +714,29 @@ pub fn readable_replies(
     orig: &Event,
     desks: &mut super::desk::Memo,
 ) -> Result<Vec<Message>> {
+    let reader = MessageReader { agent: ctx.actor.kind == ActorKind::Agent, session: ctx.session_id.as_deref() };
+    replies_visible_to(r, ctx.cfg, orig, reader, desks)
+}
+
+/// Who reads a message, for its desk: an agent in a session (or none), or a person.
+#[derive(Clone, Copy, Debug)]
+pub struct MessageReader<'a> {
+    pub agent: bool,
+    pub session: Option<&'a str>,
+}
+
+/// The replies to `orig` that `reader` may read, oldest first: what a service settling someone's wait applies.
+pub fn replies_visible_to(
+    r: &dyn Reader,
+    cfg: &crate::config::Config,
+    orig: &Event,
+    reader: MessageReader<'_>,
+    desks: &mut super::desk::Memo,
+) -> Result<Vec<Message>> {
     let mut out = Vec::new();
     for reply in replies_of(r, orig)? {
-        if super::desk::visible(ctx, super::desk::classify(r, ctx.cfg, &reply, desks)?.as_deref()) {
+        let desk = super::desk::classify(r, cfg, &reply, desks)?;
+        if super::desk::visible_to(reader.agent, reader.session, desk.as_deref()) {
             out.push(msg::outgoing(&reply));
         }
     }

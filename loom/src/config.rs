@@ -66,8 +66,6 @@ pub struct Config {
     #[serde(default)]
     pub gh: crate::gh::GhConfig,
     #[serde(default)]
-    pub gate: crate::gh::gate::GateConfig,
-    #[serde(default)]
     pub jira: crate::jira::JiraConfig,
     #[serde(default)]
     pub kpi: crate::kpi::KpiConfig,
@@ -83,6 +81,8 @@ pub struct Config {
     pub mistakes: MistakesConfig,
     #[serde(default)]
     pub search: SearchConfig,
+    #[serde(default)]
+    pub skills: SkillsConfig,
     #[serde(default)]
     pub doc: crate::doc::DocConfig,
     #[serde(default)]
@@ -102,6 +102,10 @@ pub struct Config {
     pub rollback: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub qa: QaConfig,
+    /// Per `[gh.repos]` key (or `owner/name`), the checks `loom pr prove` runs on a PR's head commit, which must pass
+    /// before it merges on local proof where `merge.local_proof_repos` allows that while GitHub refuses its CI.
+    #[serde(default)]
+    pub local_proof: BTreeMap<String, Vec<crate::domain::ops::local_proof::LocalCheck>>,
     /// Defaults for the runtime settings (`ops::settings`), by key.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
@@ -293,6 +297,21 @@ pub struct SearchConfig {
     pub accounts: Option<String>,
 }
 
+/// Whose history `loom skills audit` reads: transcripts hold whoever typed into them, so only the folders the owner
+/// names here (or passes to the command) are read as his.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SkillsConfig {
+    /// His Claude account folders (`~/` allowed, or a glob such as `~/.claude*`).
+    #[serde(default)]
+    pub claude: Vec<String>,
+    /// His Codex folder (`~/.codex`).
+    #[serde(default)]
+    pub codex: Option<String>,
+    /// His project folders, whose `.claude/skills` and `.agents/skills` are read and whose names the report may use.
+    #[serde(default)]
+    pub projects: Vec<String>,
+}
+
 impl Default for MistakesConfig {
     fn default() -> MistakesConfig {
         MistakesConfig { auto: true }
@@ -337,7 +356,7 @@ impl DeployConfig {
         let Some(ran_on) = ran_on else { return false };
         let qa_tag = || {
             let tags = repo_key.and_then(|k| self.qa_tags.get(k)).map(Vec::as_slice).unwrap_or_default();
-            tags.iter().any(|t| crate::gh::gate::glob_match(t, ran_on))
+            tags.iter().any(|t| crate::gh::glob::glob_match(t, ran_on))
         };
         self.is_qa_deploy(repo_key, workflow) && (base == Some(ran_on) || qa_tag())
     }
@@ -375,7 +394,7 @@ impl DeployConfig {
         let own = repo_key.and_then(|k| self.no_qa.get(k)).map(Vec::as_slice).unwrap_or_default();
         let every = self.no_qa.get("*").map(Vec::as_slice).unwrap_or_default();
         let complete = !files.is_empty() && changed.is_none_or(|n| n as usize <= files.len());
-        !(complete && files.iter().all(|f| own.iter().chain(every).any(|p| crate::gh::gate::glob_match(p, f))))
+        !(complete && files.iter().all(|f| own.iter().chain(every).any(|p| crate::gh::glob::glob_match(p, f))))
     }
 
     fn workflows(&self, repo_key: Option<&str>) -> &[String] {

@@ -376,6 +376,37 @@ impl SqliteStore {
         Ok(store)
     }
 
+    /// A database file opened so that nothing can write it: SQLite's read-only open (no create, no write lock, no
+    /// journal of its own) and `query_only`. A reader of a live WAL database still shares its `-shm` index, as every
+    /// reader does; `open_snapshot` is for a file that must stay byte for byte.
+    pub fn open_read_only(path: &Path) -> Result<SqliteStore> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        SqliteStore::read_only_store(path, Connection::open_with_flags(path, flags)?)
+    }
+
+    /// A finalized snapshot read so that it stays byte for byte (`readonly::snapshot`): what `loom replay --check`
+    /// reads.
+    pub fn open_snapshot(path: &Path) -> Result<SqliteStore> {
+        SqliteStore::read_only_store(path, super::readonly::snapshot(path)?)
+    }
+
+    fn read_only_store(path: &Path, conn: Connection) -> Result<SqliteStore> {
+        conn.pragma_update(None, "query_only", true)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        plan_once(&conn)?;
+        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let v = store.schema_version()?;
+        if v != SCHEMA_VERSION {
+            return Err(Error::usage(format!("{} has schema v{v}; this loom reads v{SCHEMA_VERSION}", path.display())));
+        }
+        Ok(store)
+    }
+
+    /// A database file read so that nothing on disk changes (`readonly::untouched`): what `loom skills audit` reads.
+    pub fn open_untouched(path: &Path) -> Result<SqliteStore> {
+        SqliteStore::read_only_store(path, super::readonly::untouched(path)?)
+    }
+
     /// The server's connections read the file through a memory map instead of copying each page out of the
     /// OS cache (SQLite's own page cache is 2 MB; the board's reads touch far more of an 870k-event log).
     pub fn map_for_reads(&self) -> Result<()> {
@@ -678,84 +709,8 @@ impl SqliteTx<'_> {
     }
 
     fn raw_events(&self, q: &EventQuery) -> Result<Vec<Event>> {
-        let mut f = Filter::default();
-        if let Some(s) = q.after_seq {
-            f.raw("seq > ?", [SqlValue::Integer(s)]);
-        }
-        if let Some(s) = q.before_seq {
-            f.raw("seq < ?", [SqlValue::Integer(s)]);
-        }
-        let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-        // With a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
-        // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
-        // A session's events of some kinds use the (session, type, seq) index, so the type stays on it.
-        let narrow = q.run_id.is_some()
-            || (q.session_id.is_some() && kinds.is_empty())
-            || q.decision_id.is_some()
-            || q.inbox_for.is_some()
-            || q.to_session.is_some();
-        // An item's newest event of some kinds (its last fact, on every board card) is the max over the
-        // (work_id, type, seq) index, read from the index alone; walking the item's events back read row after row.
-        if let (Some(work), true, Some(1), true) = (&q.work_id, q.newest_first, q.limit, !kinds.is_empty())
-            && only_work_and_kinds(q)
-        {
-            let marks = vec!["?"; kinds.len()].join(", ");
-            let sql = format!(
-                "SELECT {EVENT_COLS} FROM event WHERE seq = \
-                 (SELECT max(seq) FROM event WHERE work_id = ? AND type IN ({marks}))"
-            );
-            let args = std::iter::once(work.as_str()).chain(kinds.iter().copied());
-            return self.many(&sql, params_from_iter(args), event_row);
-        }
-        f.any_of(if narrow { "+type" } else { "type" }, &kinds);
-        f.eq("work_id", q.work_id.as_deref());
-        f.eq("run_id", q.run_id.as_deref());
-        f.eq("session_id", q.session_id.as_deref());
-        f.eq("decision_id", q.decision_id.as_deref());
-        f.eq("subject", q.subject.as_deref());
-        if q.no_run {
-            f.raw("run_id IS NULL", []);
-        }
-        match (q.since, &q.session_id) {
-            // A session's window, newest first. The window's first seq comes from the (session, ts) index
-            // alone; the rows are then read by seq, newest first, so the read stops at the limit instead of reading
-            // (and sorting) every row of a long window. `+ts` keeps the outer read on the seq index.
-            (Some(t), Some(sid)) => {
-                let t = SqlValue::Text(t.to_string());
-                f.raw(
-                    "seq >= (SELECT min(seq) FROM event WHERE session_id = ? AND ts >= ?) AND +ts >= ?",
-                    [SqlValue::Text(sid.clone()), t.clone(), t],
-                );
-            }
-            (Some(t), None) => f.raw("ts >= ?", [SqlValue::Text(t.to_string())]),
-            (None, _) => {}
-        }
-        if let Some(t) = q.until {
-            f.raw("ts < ?", [SqlValue::Text(t.to_string())]);
-        }
-        if let Some(s) = &q.inbox_for {
-            f.raw("notify = 1 AND delivered_at IS NULL AND to_session = ?", [SqlValue::Text(s.clone())]);
-        }
-        if q.undelivered {
-            f.raw("notify = 1 AND delivered_at IS NULL", []);
-        }
-        if let Some(s) = &q.to_session {
-            f.raw("notify = 1 AND to_session = ?", [SqlValue::Text(s.clone())]);
-        }
-        if let Some(t) = &q.text {
-            f.raw("instr(lower(json_extract(data, '$.text')), lower(?)) > 0", [SqlValue::Text(t.clone())]);
-        }
-        let replies: Vec<&str> = q.reply_to.iter().map(String::as_str).collect();
-        f.any_of("json_extract(data, '$.reply_to')", &replies);
-        if q.threaded {
-            f.raw(
-                "(json_extract(data, '$.kind') IN ('request', 'handoff') OR json_extract(data, '$.reply_to') IS NOT NULL)",
-                [],
-            );
-        }
-        let order = if q.newest_first { "DESC" } else { "ASC" };
-        let sql = format!("SELECT {EVENT_COLS} FROM event{} ORDER BY seq {order}{}", f.sql(), limit(q.limit));
-        self.many(&sql, params_from_iter(f.args), event_row)
+        let (sql, args) = event_sql(q);
+        self.many(&sql, params_from_iter(args), event_row)
     }
 
     fn raw_event(&self, seq: i64) -> Result<Option<Event>> {
@@ -852,7 +807,6 @@ sql_enum!(
     DecisionKind,
     DecisionState,
     GateFor,
-    GateStage,
     EvidenceKind,
     Source,
     PrState,
@@ -911,6 +865,95 @@ fn from_json<T: DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Result<T> {
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into()))
 }
 
+/// The SQL and its values that read `q`'s events: what the reads run, and what a plan test explains.
+fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
+    let mut f = Filter::default();
+    if let Some(s) = q.after_seq {
+        f.raw("seq > ?", [SqlValue::Integer(s)]);
+    }
+    if let Some(s) = q.before_seq {
+        f.raw("seq < ?", [SqlValue::Integer(s)]);
+    }
+    let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
+    // With a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
+    // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
+    // A session's events of some kinds use the (session, type, seq) index, so the type stays on it, a run named
+    // too: walking the run's index would pass every other event of the run.
+    let by_session_type = q.session_id.is_some() && !kinds.is_empty();
+    let narrow = q.dedupe.is_some()
+        || (q.run_id.is_some() && !by_session_type)
+        || (q.session_id.is_some() && kinds.is_empty())
+        || q.decision_id.is_some()
+        || q.inbox_for.is_some()
+        || q.to_session.is_some()
+        || !q.reply_to.is_empty();
+    // An item's newest event of some kinds (its last fact, on every board card) is the max over the
+    // (work_id, type, seq) index, read from the index alone; walking the item's events back read row after row.
+    if let (Some(work), true, Some(1), true) = (&q.work_id, q.newest_first, q.limit, !kinds.is_empty())
+        && only_work_and_kinds(q)
+    {
+        let marks = vec!["?"; kinds.len()].join(", ");
+        let sql = format!(
+            "SELECT {EVENT_COLS} FROM event WHERE seq = \
+             (SELECT max(seq) FROM event WHERE work_id = ? AND type IN ({marks}))"
+        );
+        let args = std::iter::once(work.as_str()).chain(kinds.iter().copied());
+        return (sql, args.map(|a| SqlValue::Text(a.to_string())).collect());
+    }
+    f.any_of(if narrow { "+type" } else { "type" }, &kinds);
+    f.eq("work_id", q.work_id.as_deref());
+    f.eq("run_id", q.run_id.as_deref());
+    f.eq("session_id", q.session_id.as_deref());
+    f.eq("decision_id", q.decision_id.as_deref());
+    f.eq("subject", q.subject.as_deref());
+    f.eq("dedupe", q.dedupe.as_deref());
+    if q.no_run {
+        f.raw("run_id IS NULL", []);
+    }
+    match (q.since, &q.session_id) {
+        // A session's window, newest first. The window's first seq comes from the (session, ts) index
+        // alone; the rows are then read by seq, newest first, so the read stops at the limit instead of reading
+        // (and sorting) every row of a long window. `+ts` keeps the outer read on the seq index.
+        (Some(t), Some(sid)) => {
+            let t = SqlValue::Text(t.to_string());
+            f.raw(
+                "seq >= (SELECT min(seq) FROM event WHERE session_id = ? AND ts >= ?) AND +ts >= ?",
+                [SqlValue::Text(sid.clone()), t.clone(), t],
+            );
+        }
+        (Some(t), None) => f.raw("ts >= ?", [SqlValue::Text(t.to_string())]),
+        (None, _) => {}
+    }
+    if let Some(t) = q.until {
+        f.raw("ts < ?", [SqlValue::Text(t.to_string())]);
+    }
+    if let Some(s) = &q.inbox_for {
+        f.raw("notify = 1 AND delivered_at IS NULL AND to_session = ?", [SqlValue::Text(s.clone())]);
+    }
+    if q.undelivered {
+        f.raw("notify = 1 AND delivered_at IS NULL", []);
+    }
+    if let Some(s) = &q.to_session {
+        f.raw("notify = 1 AND to_session = ?", [SqlValue::Text(s.clone())]);
+    }
+    if let Some(t) = &q.text {
+        f.raw("instr(lower(json_extract(data, '$.text')), lower(?)) > 0", [SqlValue::Text(t.clone())]);
+    }
+    let replies: Vec<&str> = q.reply_to.iter().map(String::as_str).collect();
+    f.any_of("json_extract(data, '$.reply_to')", &replies);
+    let on: Vec<&str> = q.on.iter().map(String::as_str).collect();
+    f.any_of("json_extract(data, '$.on')", &on);
+    if q.threaded {
+        f.raw(
+            "(json_extract(data, '$.kind') IN ('request', 'handoff') OR json_extract(data, '$.reply_to') IS NOT NULL)",
+            [],
+        );
+    }
+    let order = if q.newest_first { "DESC" } else { "ASC" };
+    let sql = format!("SELECT {EVENT_COLS} FROM event{} ORDER BY seq {order}{}", f.sql(), limit(q.limit));
+    (sql, f.args)
+}
+
 /// WHERE clauses with their bound values.
 #[derive(Default)]
 struct Filter {
@@ -959,6 +1002,8 @@ fn only_work_and_kinds(q: &EventQuery) -> bool {
         && q.text.is_none()
         && q.reply_to.is_empty()
         && !q.threaded
+        && q.on.is_empty()
+        && q.dedupe.is_none()
 }
 
 fn limit(n: Option<usize>) -> String {
@@ -3484,6 +3529,79 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 mod tests {
     use super::*;
 
+    /// Review S6: a read-only store can't write even a temporary table: SQLite's read-only open alone allows one,
+    /// `query_only` refuses it.
+    #[test]
+    fn a_read_only_store_is_query_only() {
+        let dir = std::env::temp_dir().join(format!("loom-ro-query-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let store = SqliteStore::open_read_only(&path).unwrap();
+        let on: i64 = store.conn.query_row("pragma query_only", [], |r| r.get(0)).unwrap();
+        assert_eq!(on, 1);
+        assert!(store.conn.execute_batch("create temp table scratch (a integer)").is_err(), "wrote a temp table");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How SQLite reads `q`'s events, step by step, on a fresh schema.
+    fn plan_of(name: &str, q: &EventQuery) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("loom-{name}-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("plan.db")).unwrap();
+        let (sql, args) = event_sql(q);
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params_from_iter(args), |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        plan
+    }
+
+    /// Replies to one message are found by their target (`event_reply_to`), not by walking every message since it:
+    /// the read `room wait` and `loom wait reply` repeat for as long as they wait.
+    #[test]
+    fn replies_to_a_message_are_read_by_their_target() {
+        let q = EventQuery {
+            kinds: vec!["msg.sent".into()],
+            after_seq: Some(1),
+            reply_to: vec!["M-1".into()],
+            ..Default::default()
+        };
+        let plan = plan_of("reply", &q);
+        assert!(plan.iter().any(|p| p.contains("USING INDEX event_reply_to")), "{plan:?}");
+    }
+
+    /// Review S70: a PR wait's sightings, read on every settle while it waits, are found by their dedupe key's
+    /// unique index, not by walking every `commit.seen`.
+    #[test]
+    fn an_event_is_read_by_its_dedupe_key() {
+        let q = EventQuery {
+            kinds: vec!["commit.seen".into()],
+            dedupe: Some("commit.seen:acme/app:abc".into()),
+            limit: Some(1),
+            ..Default::default()
+        };
+        let read = plan_of("dedupe", &q).join(" | ");
+        assert!(read.contains("USING INDEX sqlite_autoindex_event"), "{read}");
+    }
+
+    /// Review S68: the pre-bash guard's read of a run's last CI or head wait walks only its session's wait fires,
+    /// newest first (`event_session_type`), never the run's other events, on every Bash call.
+    #[test]
+    fn the_guards_last_state_wait_walks_the_sessions_wait_fires() {
+        let plan = plan_of("guard", &crate::cli::hook::poll::last_state_wait("s1", "r1"));
+        let read = plan.join(" | ");
+        assert!(read.contains("USING INDEX event_session_type (session_id=? AND type=?)"), "{read}");
+        assert!(!read.contains("TEMP B-TREE"), "newest first by the index, no sort: {read}");
+    }
+
     /// A meta value reads on an older schema (one awaiting migration) without migrating
     /// or writing anything, and a file that isn't a database is an error.
     #[test]
@@ -3880,7 +3998,7 @@ mod tests {
         drop(conn);
         let mut again = SqliteStore::open(&path).unwrap();
         let mut stage = |id: &str| again.read(|r| r.decision(id)).unwrap().unwrap().stage;
-        assert_eq!(stage("D-1"), Some(GateStage::AwaitingReview));
+        assert_eq!(stage("D-1").as_deref(), Some("awaiting_review"));
         assert_eq!((stage("D-2"), stage("D-3")), (None, None), "only gates the sync opened have a stage");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

@@ -4,10 +4,13 @@ use clap::{Subcommand, ValueEnum};
 
 use crate::cli::app::{App, Out};
 use crate::cli::hook;
-use crate::domain::model::PrState;
+use crate::domain::model::{PrState, Source};
+use crate::domain::ops::{merge, proven};
 use crate::error::{Error, Result};
 use crate::gh::SyncedPr;
 use crate::store::PrQuery;
+
+mod prove;
 
 #[derive(Debug, Subcommand)]
 pub enum PrCmd {
@@ -25,18 +28,41 @@ pub enum PrCmd {
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// Merge a PR once its checks pass on the current base and its gates are clear: runs loom's
-    /// merge-when-green.sh with the PR's repo and number, from any folder. Its flags go after `--`.
+    /// Merge a PR once it is ready (its checks pass on a head that has the current base) and you may merge it:
+    /// runs loom's merge-when-green.sh with the PR's repo and number, from any folder. Its flags go after `--`.
+    /// `--relayed --context` records the owner's "merge it" for this one PR first, once he confirms it with his
+    /// system check: its agent merges it once ready.
     #[command(after_help = "Examples:
   loom pr merge app#41
+  loom pr merge app#41 --relayed --context \"owner in chat, 14:02: merge it\"
   loom pr merge acme/acme-app#41 -- --owner-skip-ci
   loom pr merge https://github.com/acme/acme-app/pull/41 -- --no-ci")]
     Merge {
         /// The PR: its URL, owner/name#N, or a [gh.repos] key or repo name with #N.
         pr: String,
+        /// The owner's words, relayed: he said to merge this PR.
+        #[arg(long, requires = "context")]
+        relayed: bool,
+        /// Where and when the owner said it, in his words.
+        #[arg(long, requires = "relayed")]
+        context: Option<String>,
         /// merge-when-green.sh's flags: --no-ci, --ignore-check NAME, --keep-branch, --owner-skip-ci, an issue URL.
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    /// Run the PR's local-proof checks (loom.toml `[local_proof]`, as the owner allowed them with
+    /// `merge.local_proof_repos`) on exactly its head commit, and record each run: what lets it merge on local proof
+    /// when GitHub refuses to start its CI. Each check runs in a fresh read-only export of the commit, never a working
+    /// checkout, with only the environment it names, under the heavy lock. Exit 1 when a check failed.
+    #[command(after_help = "Examples:
+  loom pr prove app#41
+  loom pr prove https://github.com/acme/acme-app/pull/41 --wait 2h")]
+    Prove {
+        /// The PR: its URL, owner/name#N, or a [gh.repos] key or repo name with #N.
+        pr: String,
+        /// Give up waiting for a heavy slot after this long (exit 3); default waits forever.
+        #[arg(long)]
+        wait: Option<String>,
     },
 }
 
@@ -55,7 +81,14 @@ pub enum StateFilter {
 pub fn run(app: &mut App, cmd: PrCmd) -> Result<Out> {
     let (mine, state, repo, limit) = match cmd {
         PrCmd::List { mine, state, repo, limit } => (mine, state, repo, limit),
-        PrCmd::Merge { pr, args } => return merge(app, &pr, &args),
+        PrCmd::Prove { pr, wait } => {
+            let url = app.cfg.gh.pr_url(&pr)?;
+            let wait = wait.as_deref().map(crate::clock::parse_duration).transpose()?;
+            return prove::prove(app, &url, wait);
+        }
+        PrCmd::Merge { pr, relayed, context, args } => {
+            return merge(app, &pr, context.as_deref().filter(|_| relayed), &args);
+        }
     };
     let states = match state {
         None => vec![PrState::Open, PrState::Draft],
@@ -93,10 +126,27 @@ pub fn run(app: &mut App, cmd: PrCmd) -> Result<Out> {
 /// The script works on github.com, so a GitHub Enterprise host is refused before it runs. A session gets what the hook
 /// gives one that runs the script itself: a refusal of another live session's PR (exit 5, as the script's), and a
 /// warning for each claimed area the merge lands in.
-fn merge(app: &mut App, pr: &str, args: &[String]) -> Result<Out> {
+fn merge(app: &mut App, pr: &str, handover: Option<&str>, args: &[String]) -> Result<Out> {
     let url = app.cfg.gh.pr_url(pr)?;
     if !url.starts_with("https://github.com/") {
         return Err(Error::usage(format!("`loom pr merge` merges github.com PRs only; {url} is on another host")));
+    }
+    if let Some(words) = handover {
+        if app.read(|r, _| r.pr(&url))?.is_none() {
+            crate::cli::sync::sync_pr(app, &url)?;
+        }
+        // The owner confirms with his system check, which shows loom's words for this PR; relayed words alone never do.
+        let (confirmation, human) =
+            app.read(|r, ctx| Ok((merge::handover(r, ctx, &url)?.confirmation, ctx.is_human())))?;
+        let proven = match human {
+            true => {
+                crate::owner::prove_act(&confirmation.words)?;
+                None
+            }
+            false => Some(proven::Proven::by(confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
+        };
+        app.write(Source::Cli, |tx, ctx| merge::hand_over(tx, ctx, &url, words, &confirmation, proven.as_ref()))?;
+        eprintln!("Recorded the owner's word: {url} merges once ready.");
     }
     let (owner, name, n) = crate::gh::parse_pr_url(&url)?;
     let (refusal, warnings) = app.read(|r, ctx| {

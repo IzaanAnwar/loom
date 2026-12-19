@@ -1,6 +1,6 @@
 //! Applies a GraphQL response: upserts each `pr` row and emits its lifecycle events, every one with a
-//! stable dedupe key, so a rerun on the same GitHub state adds nothing. Opens the policy gates and moves each
-//! between waiting on review and ready as the PR's head, checks and reviews change.
+//! stable dedupe key, so a rerun on the same GitHub state adds nothing. Then settles where each of the owner's PRs
+//! stands for its merge (`ops::merge::settle`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -8,16 +8,15 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::node::{PrNode, Response};
+use super::renames::Renames;
 use super::snapshot::{Snapshot, Who, snapshot};
-use super::{SyncReport, SyncedPr, gate, link};
+use super::{SyncReport, SyncedPr, link};
 use crate::clock::Ts;
 use crate::domain::event::{NewEvent, ty};
-use crate::domain::input::DecisionAsk;
 use crate::domain::model::*;
-use crate::domain::ops::gate::MOOT_GATE;
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
-use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, Tx};
+use crate::store::{EventQuery, PrQuery, Reader, Tx};
 
 pub const ACTOR: &str = "service:gh";
 pub const PR_REVIEWED: &str = "pr.reviewed";
@@ -25,23 +24,24 @@ pub const PR_READY: &str = "pr.ready";
 pub const PR_CHECK_FAILED: &str = "pr.check_failed";
 
 /// What the sync's write transaction reads from the clones, fetched before it: every open PR's head (the
-/// council's checks and review carrying read it), and for the self actor's open PRs the base and trunk tips GitHub
-/// names (`open_gates`). Inside the transaction the clones are only read (`heads::local_only`), so a slow or hanging
-/// `git fetch` never holds the database write lock that hooks wait on.
-pub fn prefetch(gh: &super::GhConfig, self_login: Option<&str>, resp: &Response, at: Ts) {
-    let Some(data) = resp.data.as_ref() else { return };
+/// council's checks and review carrying read it). Inside the transaction the clones are only read
+/// (`heads::local_only`), so a slow or hanging `git fetch` never holds the database write lock that hooks wait on.
+pub fn prefetch(gh: &super::GhConfig, self_logins: &[String], resp: &Response, at: Ts) -> Renames {
+    let mut renames = Renames::default();
+    let Some(data) = resp.data.as_ref() else { return renames };
     for (repo, node) in data.prs() {
-        let who = Who { self_login, author_id: None, work_id: None, stale_before: None };
+        let who = Who { self_logins, author_id: None, work_id: None, stale_before: None };
         let snap = snapshot(repo, node, who, at);
         if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
             continue;
         }
-        let Some(clone) = crate::gh::heads::PrClone::open(gh, &snap.pr) else { continue };
-        if let (true, Some(base)) = (snap.own, snap.base_oid.as_deref()) {
-            let tips = data.trunks(repo).map(|t| t.tips()).unwrap_or_default();
-            clone.own_files_fetch(base, &tips);
+        crate::gh::heads::PrClone::open(gh, &snap.pr);
+        let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
+        if let (true, (Some(head), Some(base))) = (snap.own && super::renames::has_rename(node), revisions) {
+            renames.fetch(repo, &snap.pr, head, base);
         }
     }
+    renames
 }
 
 /// The newest `synced_at` over every PR, which `--if-stale` compares with.
@@ -51,10 +51,57 @@ pub fn last_synced(r: &dyn Reader) -> Result<Option<Ts>> {
 
 /// `fetched_at` is when the response was asked for: a row a later fetch already wrote is never overwritten
 /// by this one (two syncs at once, the minute sync and merge-when-green's `--pr`, each write in turn).
+/// One PR as GitHub has it, fetched outside any transaction: what `apply_pr` writes.
+pub struct PrFetch {
+    pub url: String,
+    resp: Response,
+    renames: Renames,
+    at: Ts,
+}
+
+/// A PR's head as one fetch read it: the repository and branch it lives on, and its commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchedHead {
+    /// `owner/name`: the fork, for a fork's PR.
+    pub repo: String,
+    pub branch: String,
+    pub sha: String,
+}
+
+impl PrFetch {
+    /// When it was fetched: its row's `synced_at`.
+    pub fn at(&self) -> Ts {
+        self.at
+    }
+
+    /// The fetched PR's head; `None` when GitHub named no head commit. A head repository GitHub no longer has is
+    /// taken as the PR's own.
+    pub fn head(&self) -> Option<FetchedHead> {
+        let r0 = self.resp.data.as_ref()?.r0.as_ref()?;
+        let pr = r0.pull_request.as_ref()?;
+        let repo = pr.head_repository.as_ref().map_or(&r0.name_with_owner, |h| &h.name_with_owner);
+        Some(FetchedHead { repo: repo.clone(), branch: pr.head_ref_name.clone(), sha: pr.head_ref_oid.clone()? })
+    }
+}
+
+/// Fetches the one PR at `url` (a full PR URL), waiting at most `timeout` for GitHub.
+pub fn fetch_pr(cfg: &crate::config::Config, url: &str, timeout: Duration, at: Ts) -> Result<PrFetch> {
+    let (owner, name, number) = cfg.gh.own_pr(url)?;
+    let resp = super::client::run(&super::client::pr_query(&owner, &name, number), timeout)?;
+    let renames = prefetch(&cfg.gh, &cfg.me.logins(), &resp, at);
+    Ok(PrFetch { url: url.to_string(), resp, renames, at })
+}
+
+/// Writes a fetched PR, as the sync writes it; its row's `synced_at` is the fetch's time.
+pub fn apply_pr(tx: &mut dyn Tx, caller: &Ctx, f: &PrFetch) -> Result<SyncReport> {
+    apply(tx, caller, &f.resp, &f.renames, f.at, Some(&f.url))
+}
+
 pub fn apply(
     tx: &mut dyn Tx,
     caller: &Ctx,
     resp: &Response,
+    renames: &Renames,
     fetched_at: Ts,
     only_pr: Option<&str>,
 ) -> Result<SyncReport> {
@@ -78,23 +125,17 @@ pub fn apply(
         repos: Vec::new(),
         prs_seen: 0,
         events: 0,
-        gates_opened: Vec::new(),
         open_own: 0,
         open_team: 0,
         awaiting_owner: 0,
         awaiting_team: 0,
         stale: 0,
         pr: None,
+        merged_on_local_proof: None,
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
-    let mut trunks = BTreeMap::new();
-    for (repo, _) in data.prs() {
-        if let Some(t) = data.trunks(repo) {
-            trunks.entry(repo.to_string()).or_insert_with(|| (t.tips(), t.default_branch().map(str::to_string)));
-        }
-    }
-    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, trunks };
+    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, repo_ids: data.repo_ids(), renames };
     for (repo, node) in data.prs() {
         if !report.repos.iter().any(|r| r == repo) {
             report.repos.push(repo.to_string());
@@ -112,10 +153,14 @@ pub fn apply(
     }
     report.repos.sort();
     relink(tx, &ctx, &known, &mut report)?;
+    ops::merge::drop_old_gates(tx, &ctx)?;
     if let Some(url) = only_pr
         && report.pr.is_none()
     {
         return Err(Error::not_found("PR", url));
+    }
+    if let Some(synced) = report.pr.as_ref().filter(|p| p.pr.state == PrState::Merged) {
+        report.merged_on_local_proof = ops::local_proof::authorized(&*tx, &synced.pr)?;
     }
     for p in tx.prs(&PrQuery { states: vec![PrState::Open, PrState::Draft], ..Default::default() })? {
         if p.author_id.as_deref() == Some(ctx.cfg.me.id.as_str()) {
@@ -147,9 +192,14 @@ fn sync_one(
     if old.as_ref().is_some_and(|o| o.synced_at > fetched_at) {
         return Ok(None);
     }
-    let self_login = ctx.cfg.me.gh_login.as_deref();
+    let self_logins = ctx.cfg.me.logins();
     let author_id = match &node.author {
-        Some(a) => Some(author_actor(tx, ctx, &a.login, a.typename == "Bot" || a.login.ends_with("[bot]"))?),
+        Some(a) => Some(ops::people::actor_for_login(
+            tx,
+            ctx.cfg,
+            &a.login,
+            a.typename == "Bot" || a.login.ends_with("[bot]"),
+        )?),
         None => None,
     };
     let closing: Vec<String> = node
@@ -188,10 +238,14 @@ fn sync_one(
     let works = kept;
     let work_id = works.first().cloned();
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
-    let who = Who { self_login, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
+    let who = Who { self_logins: &self_logins, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
     let mut snap = snapshot(repo, node, who, fetched_at);
-    if let Some((tips, default)) = known.trunks.get(repo) {
-        (snap.trunk_tips, snap.default_branch) = (tips.clone(), default.clone());
+    snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));
+    let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
+    if let (true, (Some(head), Some(base))) = (snap.pr.detail.renamed, revisions)
+        && let Some(paths) = known.renames.previous(&snap.pr.url, head, base)
+    {
+        (snap.pr.detail.previous_files, snap.pr.detail.renamed) = (paths.to_vec(), false);
     }
     snap.pr.also_work = works.iter().skip(1).cloned().collect();
     snap.pr.detail.named = body_named;
@@ -218,10 +272,7 @@ fn sync_one(
     for w in snap.pr.work_id.iter().chain(&snap.pr.also_work).filter(|w| !before.contains(w)) {
         ops::evidence::share_qa_deploys(tx, ctx, &snap.pr, w)?;
     }
-    open_gates(tx, ctx, &snap, report)?;
-    if let Some(work_id) = snap.pr.work_id.as_deref() {
-        ops::gate::restage(tx, ctx, work_id, Some(&snap.pr.url))?;
-    }
+    ops::merge::settle(tx, ctx, &snap.pr.url)?;
     Ok(Some(snap))
 }
 
@@ -343,16 +394,14 @@ fn names_login(text: &str, login: &str) -> bool {
 /// The (PR URL, item) pairs `work link` made and no later `work unlink` undid: they stay whoever wrote the PR.
 pub type Manual = BTreeSet<(String, String)>;
 
-/// What a sync knows of the links people made by hand: the pairs unlinked and the pairs linked.
-pub struct Known {
+/// What a sync knows beside its response: the links people unlinked and made by hand, GitHub's id for each repo it
+/// read, and the old paths of renames read before its transaction (`prefetch`).
+pub struct Known<'a> {
     pub blocked: Unlinked,
     pub manual: Manual,
-    /// Per repo: its trunk tips and default branch as GitHub reported them this sync (`Data::trunks`).
-    pub trunks: BTreeMap<String, RepoTrunks>,
+    pub repo_ids: BTreeMap<String, i64>,
+    pub renames: &'a Renames,
 }
-
-/// A repo's trunk tips as (branch, commit id) and its default branch.
-pub type RepoTrunks = (Vec<(String, String)>, Option<String>);
 
 pub fn manual_links(r: &dyn Reader) -> Result<Manual> {
     let mut last: BTreeMap<(String, String), (i64, bool)> = BTreeMap::new();
@@ -396,35 +445,6 @@ fn propose(
         }
     }
     Ok(())
-}
-
-fn author_actor(tx: &mut dyn Tx, ctx: &Ctx, login: &str, bot: bool) -> Result<String> {
-    if let Some(p) = ops::people::by_login(ctx.cfg, login) {
-        if tx.actor(&p.id)?.is_none() {
-            ops::people::reconcile(tx, ctx.cfg)?;
-        }
-        return Ok(p.id.clone());
-    }
-    if let Some(a) = tx.actor_by_gh(login)? {
-        return Ok(a.id);
-    }
-    let mut id = if bot {
-        format!("service:{}", login.trim_end_matches("[bot]").to_ascii_lowercase())
-    } else {
-        login.to_ascii_lowercase()
-    };
-    if tx.actor(&id)?.is_some() {
-        id = format!("gh:{login}");
-    }
-    tx.upsert_actor(&Actor {
-        id: id.clone(),
-        kind: if bot { ActorKind::Service } else { ActorKind::Human },
-        name: None,
-        gh_login: Some(login.to_string()),
-        linear_id: None,
-        is_self: false,
-    })?;
-    Ok(id)
 }
 
 fn service_actor() -> Actor {
@@ -491,6 +511,12 @@ pub fn events(old: Option<&Pr>, s: &Snapshot) -> Vec<NewEvent> {
     out
 }
 
+/// The key a commit GitHub has on a PR head is recorded under (`commit.seen`), once per repo and commit: a PR wait
+/// finds its pinned commit by it.
+pub fn commit_seen_key(repo: &str, sha: &str) -> String {
+    format!("{}:{repo}:{sha}", ty::COMMIT_SEEN)
+}
+
 /// The feed's facts from one PR read: each commit on a head loom hadn't read yet (`commit.seen`), and the
 /// head's finished checks (`pr.ci`, once per head and result). Pure; dedupe keys make reruns add nothing.
 pub fn activity_events(cfg: &crate::config::Config, old: Option<&Pr>, s: &Snapshot) -> Vec<NewEvent> {
@@ -507,7 +533,7 @@ pub fn activity_events(cfg: &crate::config::Config, old: Option<&Pr>, s: &Snapsh
                     .data(json!({"repo": p.repo, "sha": c.sha, "branch": p.branch, "pr": p.url, "number": p.number,
                                  "message": c.message, "login": c.login, "name": c.name, "person": author,
                                  "at": c.at}))
-                    .dedupe(format!("{}:{}:{}", ty::COMMIT_SEEN, p.repo, c.sha)),
+                    .dedupe(commit_seen_key(&p.repo, &c.sha)),
             );
         }
     }
@@ -659,20 +685,6 @@ pub fn unlink_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: &
         }
         return Err(Error::usage(format!("{url} doesn't link {work_id}")));
     }
-    // Only the owner moves an open PR off the item whose merge gate holds it (a gate naming no PR
-    // follows its item's PRs); the gates that name the PR hold its merge on any item anyway.
-    if !ctx.is_human() && matches!(p.state, PrState::Open | PrState::Draft) {
-        let gates: Vec<String> = ops::gate::holding(&*tx, ctx, Some(work_id), Some(url), GateFor::Merge)?
-            .into_iter()
-            .map(|d| d.id)
-            .collect();
-        if !gates.is_empty() {
-            return Err(Error::refused(format!(
-                "{url} waits on the owner's merge gate on {work_id} ({}). Only the owner moves it off {work_id}",
-                gates.join(", ")
-            )));
-        }
-    }
     if primary {
         p.work_id = (!p.also_work.is_empty()).then(|| p.also_work.remove(0));
     } else {
@@ -775,159 +787,6 @@ fn changed_fields(o: &Pr, n: &Pr) -> Vec<&'static str> {
     c
 }
 
-/// The gate's latest drop was loom's, as moot: a need for it again asks it again. A gate dropped for a
-/// closed PR is not: once the PR reopens that same gate holds again (`ops::gate::dropped_but_holding`), so no second
-/// one is asked.
-fn dropped_as_moot(r: &dyn crate::store::Reader, id: &str) -> Result<bool> {
-    let q = crate::store::EventQuery {
-        decision_id: Some(id.to_string()),
-        kinds: vec![ty::DECISION_DROPPED.into()],
-        newest_first: true,
-        limit: Some(1),
-        ..Default::default()
-    };
-    Ok(r.events(&q)?.first().is_some_and(|e| e.data.get("reason").and_then(|v| v.as_str()) == Some(MOOT_GATE)))
-}
-
-/// Gates apply to the self actor's open PRs on a work item; other authors' PRs are read-only here.
-fn open_gates(tx: &mut dyn Tx, ctx: &Ctx, s: &Snapshot, report: &mut SyncReport) -> Result<()> {
-    let (Some(work_id), true, PrState::Open) = (s.pr.work_id.as_deref(), s.own, s.pr.state) else {
-        return Ok(());
-    };
-    let Some(work) = tx.work(work_id)? else { return Ok(()) };
-    let label = format!("{}#{}", s.pr.repo.rsplit('/').next().unwrap_or(&s.pr.repo), s.pr.number);
-    // The item's merge gates, and every merge gate naming this PR on whichever item: after a
-    // retitle put another item first, the old item's gate for the same change still counts as asked.
-    let mut gates = tx.decisions(&DecisionQuery {
-        work_id: Some(work_id.to_string()),
-        gate_for: Some(GateFor::Merge),
-        ..Default::default()
-    })?;
-    // Read only the gates naming this PR, not every merge gate ever, on each PR's sync.
-    let naming =
-        DecisionQuery { gate_for: Some(GateFor::Merge), unblocks_pr: Some(s.pr.url.clone()), ..Default::default() };
-    for d in tx.decisions(&naming)? {
-        if ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str()) && !gates.iter().any(|g| g.id == d.id) {
-            gates.push(d);
-        }
-    }
-    let path_gate = format!("Merge gate: {label} changes ");
-    // An open path gate, one dropped when its PR closed that holds again now it reopened, or
-    // (final review N2) one passed by anyone but the owner's own yes: each is judged moot by GitHub's list below.
-    let mut path_gates: Vec<&Decision> = Vec::new();
-    for d in gates
-        .iter()
-        .filter(|d| ops::gate::pr_of(&d.unblocks) == Some(s.pr.url.as_str()) && d.what.starts_with(&path_gate))
-    {
-        let live = match d.state {
-            DecisionState::Open => true,
-            DecisionState::Dropped => ops::gate::dropped_for_closed_pr(&*tx, &d.id)?,
-            DecisionState::Answered | DecisionState::Done => {
-                let yes = d.answer.as_deref().is_some_and(|a| ops::decide::gate_approves(d.kind, &d.options, a));
-                yes && !ops::gate::answered_by_owner(d)
-            }
-        };
-        if live {
-            path_gates.push(d);
-        }
-    }
-    let gh_needs = gate::merge_needs(ctx.cfg, &work, &label, &s.files, s.changed_files, s.renamed);
-    // A trunk is a `[gate.merge] trunks` branch or the repo's default branch per GitHub.
-    let base_is_trunk =
-        s.pr.base.as_deref().is_some_and(|b| {
-            ctx.cfg.gate.merge.trunks.iter().any(|t| t == b) || s.default_branch.as_deref() == Some(b)
-        });
-    // The clone's own-change files decide which gates open, never which drop, and only for a PR into a
-    // branch that isn't a trunk, read at the commits GitHub says its base and the trunks are at; a
-    // PR into a trunk opens by GitHub's own list.
-    let own = match (gh_needs.iter().any(|n| n.domain.is_some()), base_is_trunk, s.base_oid.as_deref()) {
-        (true, false, Some(base)) => {
-            crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &s.trunk_tips))
-        }
-        _ => None,
-    };
-    // GitHub names a renamed file by its new path only, so a list with a rename gates every domain. On a PR
-    // into a trunk the clone, read at GitHub's base, names the old paths too: the gates are GitHub's list's plus
-    // those of the old paths (extra gates only, never fewer), and no domain is gated just for not being visible.
-    let whole_list = s.changed_files.is_none_or(|n| n as usize <= s.files.len());
-    let renamed_paths = match (own.is_none() && base_is_trunk && whole_list && s.renamed, s.base_oid.as_deref()) {
-        (true, Some(base)) => {
-            crate::gh::heads::PrClone::open(&ctx.cfg.gh, &s.pr).and_then(|c| c.own_files(base, &[]))
-        }
-        _ => None,
-    };
-    let needs = match (&own, &renamed_paths) {
-        (Some(o), _) => gate::merge_needs(ctx.cfg, &work, &label, o, Some(o.len() as u32), false),
-        (None, Some(old)) => {
-            let mut all: Vec<String> = s.files.clone();
-            all.extend(old.iter().filter(|f| !s.files.contains(f)).cloned());
-            gate::merge_needs(ctx.cfg, &work, &label, &all, Some(all.len() as u32), false)
-        }
-        _ => gh_needs.clone(),
-    };
-    // A path gate is moot only when GitHub's own file list for the PR no
-    // longer touches the paths it was opened with (a cut-short list or one with a rename touches them all), and
-    // today's rules on that list don't need it either; loom.toml's domains or paths changing since release nothing.
-    // Only for a PR into a trunk; the list of a PR into another branch says nothing about what
-    // lands once its base is changed. Final review S4: a gate from before its paths were kept never drops as moot:
-    // the owner or the PR closing releases it.
-    let mut moot = Vec::new();
-    if base_is_trunk {
-        for d in path_gates {
-            let still = gh_needs.iter().any(|n| n.what == d.what)
-                || match ops::gate::opened_paths(&*tx, &d.id)? {
-                    Some(paths) => gate::still_touches(&paths, &s.files, s.changed_files, s.renamed),
-                    None => true,
-                };
-            if !still {
-                moot.push((d.id.clone(), d.work_id.clone()));
-            }
-        }
-    }
-    if !moot.is_empty() {
-        let loom = ops::gate::loom_ctx(tx, ctx)?;
-        for (id, work) in moot {
-            let ev = loom.event(ty::DECISION_DROPPED).decision(&id).work(work.as_deref().or(Some(work_id)));
-            ops::emit(tx, &loom, ev.data(json!({"reason": MOOT_GATE})))?;
-        }
-    }
-    if needs.is_empty() {
-        return Ok(());
-    }
-    // A gate dropped as moot opens again once the PR's change needs it again; one dropped for a closed
-    // PR counts as asked: it holds again itself. Re-read: the drops above changed some.
-    let mut asked: Vec<String> = Vec::new();
-    for g in &gates {
-        let d = tx.decision(&g.id)?.unwrap_or_else(|| g.clone());
-        let moot = d.state == DecisionState::Dropped && dropped_as_moot(&*tx, &d.id)?;
-        if !moot {
-            asked.push(d.what);
-        }
-    }
-    for need in needs.into_iter().filter(|n| !asked.contains(&n.what)) {
-        let extra = match need.domain.is_some() {
-            true => json!({"paths": need.paths}),
-            false => json!({}),
-        };
-        let d = ops::decide::ask_with(
-            tx,
-            ctx,
-            &DecisionAsk {
-                kind: DecisionKind::Approval,
-                what: need.what,
-                ask: need.ask,
-                unblocks: format!("{work_id} merge ({})", s.pr.url),
-                options: vec!["Approve".to_string(), "Hold".to_string()],
-                gate_for: Some(GateFor::Merge),
-                work_id: Some(work_id.to_string()),
-            },
-            extra,
-        )?;
-        report.gates_opened.push(d.id);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -952,14 +811,39 @@ mod tests {
 
     const RESPONSE: &str = include_str!("../../fixtures/gh/graphql-repos.json");
 
+    /// Review S71: a fork's PR lives on the fork, so the head a wait pins is read from the fork's branch; a fork
+    /// GitHub no longer has reads as the PR's own repository.
+    #[test]
+    fn a_fetched_head_names_the_forks_repository() {
+        let repos: serde_json::Value = serde_json::from_str(RESPONSE).unwrap();
+        let mut node = repos["data"]["open"]["nodes"][0].clone();
+        node.as_object_mut().unwrap().remove("repository");
+        let head = |head_repo: serde_json::Value| {
+            let mut pr = node.clone();
+            pr["headRepository"] = head_repo;
+            let r0 = json!({"nameWithOwner": "acme/acme-domains", "pullRequest": pr});
+            let resp = serde_json::from_value(json!({"data": {"r0": r0}})).unwrap();
+            let at = "2026-11-03T12:00:00Z".parse().unwrap();
+            let url = "https://github.com/acme/acme-domains/pull/120".to_string();
+            PrFetch { url, resp, renames: Renames::default(), at }.head().unwrap()
+        };
+        let fork = head(json!({"nameWithOwner": "someone/acme-domains"}));
+        assert_eq!(
+            (fork.repo.as_str(), fork.branch.as_str(), fork.sha.as_str()),
+            ("someone/acme-domains", "dnssec-ds-rollover", "aa11bb22")
+        );
+        assert_eq!(head(json!(null)).repo, "acme/acme-domains");
+    }
+
     fn snaps() -> Vec<Snapshot> {
         let resp: Response = serde_json::from_str(RESPONSE).unwrap();
         let now: Ts = "2026-11-03T12:00:00Z".parse().unwrap();
         let mut out = Vec::new();
+        let logins = vec!["owner-login".to_string()];
         for (repo, n) in resp.data.unwrap().prs() {
             let work = link::work_from_branch(&n.head_ref_name, "CER");
             let stale_before = Some("2026-10-20T12:00:00Z".parse().unwrap());
-            let who = Who { self_login: Some("owner-login"), author_id: None, work_id: work, stale_before };
+            let who = Who { self_logins: &logins, author_id: None, work_id: work, stale_before };
             out.push(snapshot(repo, n, who, now));
         }
         out
@@ -975,7 +859,7 @@ mod tests {
         assert_eq!(open.pr.ci, CiState::Failure);
         assert_eq!(open.pr.review_rounds, 2);
         assert_eq!(open.failed_checks, vec!["e2e".to_string()]);
-        assert!(open.files.iter().any(|f| f.contains("payments")));
+        assert!(open.pr.detail.files.iter().any(|f| f.contains("payments")));
         let stale = s.iter().find(|s| s.pr.number == 540).unwrap();
         assert_eq!(stale.pr.awaiting, PrAwaiting::Stale, "idle since 2026-10-01");
         let team = s.iter().find(|s| s.pr.number == 120).unwrap();

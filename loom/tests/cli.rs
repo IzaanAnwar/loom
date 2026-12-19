@@ -277,12 +277,14 @@ fn a_task_carries_its_body_and_attachments_and_takes_sent_done_or_not_now() {
 fn gate_check_exits_5_while_open() {
     let cli = Cli::new("cli-gate");
     let w = cli.work("Billing change", "high");
-    let d = cli.ok(T0, &["decide", "ask", "Approve billing", "Approve", "merge", "--gate", "merge", "--work", &w]);
-    let (code, g) = cli.json(T0, &["gate", "check", "--work", &w, "--before", "merge"]);
+    let d = cli.ok(T0, &["decide", "ask", "Approve billing", "Approve", "release", "--gate", "release", "--work", &w]);
+    let (code, g) = cli.json(T0, &["gate", "check", "--work", &w, "--before", "release"]);
     assert_eq!((code, g["ok"].as_bool()), (5, Some(false)));
-    assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "release"]).0, 0);
+    assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "prod"]).0, 0);
     cli.ok(T0, &["decide", "answer", d["id"].as_str().unwrap(), "Approve"]);
-    assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "merge"]).0, 0);
+    assert_eq!(cli.json(T0, &["gate", "check", "--work", &w, "--before", "release"]).0, 0);
+    let (code, _) = cli.json(T0, &["decide", "ask", "Approve merge", "Approve", "merge", "--gate", "merge", "--work", &w]);
+    assert_eq!(code, 3, "merges ask nobody");
 }
 
 #[cfg(unix)] // only Unix-only tests use it
@@ -327,6 +329,106 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     let code = cli.run(T0, &["lock", "run", "heavy", "--", "sh", "-c", "exit 7"]).status.code();
     assert_eq!(code, Some(7), "the command's exit code passes through");
     assert_eq!(heavy_held(&cli), None);
+}
+
+/// CER-918: `loom pr prove` runs the PR's confirmed checks in a fresh read-only export of exactly its head commit,
+/// never the working checkout, with only the environment each check names, and records each run with its program's
+/// file and digest. A run that changed a file of the commit proves nothing.
+#[cfg(unix)] // sh scripts
+#[test]
+fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
+    let cli = Cli::new("cli-local-proof");
+    let repo = cli.dir.join("repo");
+    std::fs::create_dir_all(repo.join("app")).unwrap();
+    std::fs::write(repo.join("app/main.rs"), "fn main() {}\n").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    let (tree, head) = (git(&["rev-parse", "HEAD^{tree}"]), git(&["rev-parse", "HEAD"]));
+    // The working checkout moves on: neither change is in the commit.
+    std::fs::write(repo.join("app/main.rs"), "fn main() { broken }\n").unwrap();
+    std::fs::write(repo.join("app/extra.txt"), "not committed\n").unwrap();
+
+    let exact = "test \"$(cat main.rs)\" = 'fn main() {}' && test ! -e extra.txt && test -z \"$LEAK\" \
+                 && test \"$KEEP\" = yes && test \"$PROVE_TOKEN\" = t && ! (echo x >> main.rs) 2>/dev/null";
+    // Runs after the check that changes main.rs, on a fresh export of the commit.
+    let after = "test \"$(cat main.rs)\" = 'fn main() {}'";
+    let local_proof = format!(
+        "\n[local_proof]\n\"acme/acme-app\" = [\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {exact:?}], env = {{ KEEP = \
+         \"yes\" }}, pass_env = [\"PROVE_TOKEN\"] }},\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", \"chmod u+w main.rs && echo more >> main.rs\"] }},\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {after:?}] }},\n]\n"
+    );
+    let text = std::fs::read_to_string(cli.config()).unwrap() + &local_proof;
+    std::fs::write(cli.config(), &text).unwrap();
+    let cfg = Config::parse(&text, "test").unwrap();
+    let url = "https://github.com/acme/acme-app/pull/7";
+    let mut db = Db::open(&cli.db()).unwrap();
+    let mut pr: loom::domain::model::Pr = serde_json::from_value(json!({
+        "url": url, "repo": "acme/acme-app", "number": 7, "author_id": null, "branch": null, "base": "main",
+        "work_id": null, "title": null, "state": "open", "review": "none", "awaiting": "none", "review_rounds": 0,
+        "ci": "failure", "checks": [], "head_sha": head, "merge_sha": null, "opened_at": null, "merged_at": null,
+        "synced_at": "2026-11-03T10:00:00.000Z", "detail": {}
+    }))
+    .unwrap();
+    pr.detail.repo_id = Some(101);
+    pr.detail.head_tree = Some(tree.clone());
+    let key = ops::local_proof::LOCAL_PROOF_REPOS;
+    let ids = ops::merge::RepoIds::from([("acme/acme-app".into(), 101)]);
+    let c = ops::settings::confirmation(&cfg, key, Some("acme/acme-app"), &ids).unwrap();
+    db.write(|tx| {
+        tx.upsert_pr(&pr)?;
+        let ctx = loom::cli::app::Caller::default().resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Ui)?;
+        let confirmed = ops::settings::Confirmed { confirmation: &c, proven: None, ids_after: &ids };
+        ops::settings::set_confirmed(tx, &ctx, key, Some("acme/acme-app"), None, &confirmed)
+    })
+    .unwrap();
+
+    let q = EventQuery { kinds: vec![ty::CHECK_RAN_LOCALLY.into()], ..Default::default() };
+    let prove = || {
+        let mut c = cli.cmd(T0, &["pr", "prove", url]);
+        c.current_dir(repo.join("app")).env("LEAK", "1").env_remove("PROVE_TOKEN");
+        c
+    };
+    let out = prove().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "PROVE_TOKEN isn't set: {stderr}");
+    assert!(stderr.contains("takes PROVE_TOKEN from the environment, where it is unset or empty"), "{stderr}");
+    assert!(db.read(|r| r.events(&q)).unwrap().is_empty(), "nothing ran");
+
+    let out = prove().env("PROVE_TOKEN", "t").output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "one check changed the commit's files: {stderr}");
+    assert!(stderr.contains("changed files of the commit while it ran, so it failed"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(repo.join("app/main.rs")).unwrap(), "fn main() { broken }\n", "untouched");
+
+    let mut ran = db.read(|r| r.events(&q)).unwrap();
+    ran.sort_by_key(|e| e.seq);
+    assert_eq!(ran.len(), 3, "every run, the one that changed the commit as failed: {ran:?}");
+    assert_eq!((ran[1].data["exit"].as_i64(), ran[1].data["changed"].as_bool()), (Some(0), Some(true)));
+    let next = (ran[2].data["exit"].as_i64(), ran[2].data["changed"].as_bool());
+    assert_eq!(next, (Some(0), Some(false)), "the next check runs on its own export: {}", ran[2].data);
+    assert_ne!(ran[0].data["check"], ran[1].data["check"], "each run names the check it ran as");
+    let e = &ran[0];
+    assert_eq!(e.data["changed"], false);
+    assert_eq!(e.data["env"]["PATH"], "/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "its own PATH, not loom's");
+    assert!(e.data["env"]["PROVE_TOKEN"].as_str().is_some_and(|v| v.starts_with("sha256:")), "{}", e.data);
+    assert_eq!(e.subject.as_deref(), Some(format!("tree:{tree}").as_str()));
+    assert_eq!(e.data["exit"], 0, "it ran on the commit, not the checkout, with only its environment: {}", e.data);
+    assert_eq!((e.data["tree"].as_str(), e.data["commit"].as_str()), (Some(tree.as_str()), Some(head.as_str())));
+    assert_eq!((e.data["dir"].as_str(), e.data["argv"][2].as_str()), (Some("app"), Some(exact)));
+    assert_eq!((e.data["env"]["KEEP"].as_str(), e.data["env"].get("LEAK")), (Some("yes"), None));
+    assert!(e.data["program"].as_str().is_some_and(|p| p.ends_with("sh")), "{}", e.data);
+    assert!(e.data["program_sha256"].as_str().is_some_and(|h| h.len() == 64), "{}", e.data);
+    assert!(e.data["checks"].as_str().is_some_and(|d| !d.is_empty()), "bound to the checks the owner allowed");
 }
 
 #[cfg(unix)] // only Unix-only tests use it
@@ -434,7 +536,7 @@ fn a_long_lock_run_keeps_its_run_alive() {
 fn an_agent_session_cannot_claim_to_be_the_owner() {
     let cli = Cli::new("cli-actor");
     let w = cli.work("Gate target", "medium");
-    let d = cli.ok(T0, &["decide", "ask", "Approve", "Approve", "merge", "--gate", "merge", "--work", &w]);
+    let d = cli.ok(T0, &["decide", "ask", "Approve", "Approve", "merge", "--gate", "release", "--work", &w]);
     let id = d["id"].as_str().unwrap();
     for env in [
         vec![("CLAUDE_CODE_SESSION_ID", "x"), ("LOOM_ACTOR", "owner")],
@@ -468,7 +570,7 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     let cli = Cli::new("cli-grant");
     let w = cli.work("Granted", "medium");
     let gate = |what: &str| {
-        let d = cli.ok(T0, &["decide", "ask", what, "Approve", "merge", "--gate", "merge", "--work", &w]);
+        let d = cli.ok(T0, &["decide", "ask", what, "Approve", "merge", "--gate", "release", "--work", &w]);
         d["id"].as_str().unwrap().to_string()
     };
     let (d1, d2, d3) = (gate("First"), gate("Second"), gate("Third"));
@@ -488,13 +590,9 @@ fn full_access_lets_agents_act_for_the_owner_and_says_so() {
     assert!(status["line"].as_str().unwrap().contains("agents: full access"), "{status}");
 
     assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve"]).0, 3, "a gate under the grant says why");
-    let why = "owner rule: merge gates on green reviewed PRs are the orchestrator's";
-    // Merge gates are the owner's alone by default, whatever the agent says; the owner turns that off.
-    assert_eq!(as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]).0, 3, "the owner's alone");
-    assert_eq!(as_agent(&cli, T0, &["setting", "set", "gates.owner_only", "off"]).0, 3, "not the agent's to change");
-    cli.ok(T0, &["setting", "set", "gates.owner_only", "off", "--why", "the flow before D-1023"]);
-    // With the setting off too, an agent's yes to a gate takes the owner's own proof, which a
-    // database without owner proof can't give: refused, never passed on the grant.
+    let why = "owner rule: release gates on green reviewed PRs are the orchestrator's";
+    // An agent's yes to a gate takes the owner's own proof, which a database without owner proof can't give:
+    // refused, never passed on the grant.
     let (code, d) = as_agent(&cli, T0, &["decide", "answer", &d1, "Approve", "--context", why]);
     assert_eq!(code, 3, "{d}");
     cli.ok(T0, &["decide", "answer", &d1, "Approve"]);
@@ -596,7 +694,7 @@ fn a_long_lease_still_heartbeats_within_lost_after() {
 fn an_agent_process_above_the_caller_makes_it_an_agent() {
     let cli = Cli::new("cli-ancestor");
     let w = cli.work("Gate behind an agent", "medium");
-    let d = cli.ok(T0, &["decide", "ask", "Approve", "Approve", "merge", "--gate", "merge", "--work", &w]);
+    let d = cli.ok(T0, &["decide", "ask", "Approve", "Approve", "merge", "--gate", "release", "--work", &w]);
     let id = d["id"].as_str().unwrap();
     let fake = cli.dir.join(FAKE_AGENT);
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_loom"), &fake).unwrap();

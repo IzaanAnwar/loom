@@ -4,7 +4,7 @@
 pub mod api;
 pub mod client;
 pub mod cmd;
-pub mod gate;
+pub mod glob;
 pub mod heads;
 pub mod host;
 pub mod jira_note;
@@ -14,7 +14,9 @@ pub mod mirror;
 pub mod node;
 pub mod pipeline;
 pub mod prod_tag;
+pub mod pushed;
 pub mod release;
+pub mod renames;
 pub mod snapshot;
 pub mod sync;
 pub mod thread;
@@ -308,8 +310,6 @@ pub struct SyncReport {
     pub repos: Vec<String>,
     pub prs_seen: u32,
     pub events: u32,
-    /// Policy gates this sync opened.
-    pub gates_opened: Vec<String>,
     pub open_own: u32,
     /// Other authors' open PRs: shown read-only.
     pub open_team: u32,
@@ -319,6 +319,10 @@ pub struct SyncReport {
     pub stale: u32,
     /// `--pr`: the PR as stored, with whether the self actor wrote it.
     pub pr: Option<SyncedPr>,
+    /// `--pr` on a PR merged on local proof: the proof its merge gate passed on, for the head that merged
+    /// (`local_proof::authorized`), so the merge script can say on the PR which checks ran where, even on a re-run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_on_local_proof: Option<crate::domain::ops::local_proof::LocalProof>,
     /// Repos GitHub could not read; the others were still synced.
     pub errors: Vec<String>,
 }
@@ -328,6 +332,15 @@ pub struct SyncedPr {
     #[serde(flatten)]
     pub pr: Pr,
     pub own: bool,
+}
+
+/// GitHub's id for the repo `full` (`owner/name`), asked of GitHub itself: for a repo loom synced no PR of yet.
+pub fn repo_id(full: &str) -> crate::error::Result<i64> {
+    host::current().repo_id(full, std::time::Duration::from_secs(30)).map_err(|e| {
+        crate::error::Error::usage(format!(
+            "GitHub gave loom no id for {full} ({e}): check the name, and that `gh auth status` is signed in"
+        ))
+    })
 }
 
 /// The web base of a GitHub host as `[gh] host` names it (empty: github.com).

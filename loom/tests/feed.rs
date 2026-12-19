@@ -101,7 +101,7 @@ fn sync(env: &mut Env, specs: &[&PrSpec]) {
     let at = env.now();
     env.as_(&human(), |tx, ctx| {
         ops::people::reconcile(tx, ctx.cfg)?;
-        loom::gh::sync::apply(tx, ctx, &resp, at, None)
+        loom::gh::sync::apply(tx, ctx, &resp, &Default::default(), at, None)
     });
 }
 
@@ -156,7 +156,7 @@ fn every_login_of_a_person_is_one_identity() {
     };
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [old.node()]}}})).unwrap();
     let now = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, now, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &Default::default(), now, None));
     let alias = PrSpec { n: 771, author: "CyOtherLogin", head: "bbb2222", merged: Some(("m771", at(-30))), ..old };
     env.advance(1);
     sync(&mut env, &[&alias]);
@@ -308,7 +308,7 @@ fn a_merge_carries_its_qa_deploy_and_e2e_and_a_prod_tag_is_its_own_line() {
     node["title"] = json!(format!("{a}/{}: one PR, two items", b.trim_start_matches("CER-")));
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let now = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, now, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &Default::default(), now, None));
     let run = |workflow: &str, branch: &str, ok: bool| {
         json!({"repo": APP, "sha": "m504m504", "workflow": workflow, "branch": branch,
                "conclusion": if ok { "success" } else { "failure" }, "pr": url(APP, 504)})
@@ -439,14 +439,14 @@ fn progress_counts_each_week_and_the_time_in_each_stage() {
     node["headRefName"] = json!(format!("{}-a", a.to_lowercase()));
     let open: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node.clone()]}}})).unwrap();
     let now = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &open, now, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &open, &Default::default(), now, None));
     env.advance(240);
     node["state"] = json!("MERGED");
     node["mergedAt"] = json!(env.now().to_string());
     node["mergeCommit"] = json!({"oid": "m1m1m1m1"});
     let merged: Response = serde_json::from_value(json!({"data": {"done": {"nodes": [node]}}})).unwrap();
     let now = env.now();
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &merged, now, None));
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &merged, &Default::default(), now, None));
     // A week later, engineering (no QA) is installed: in prod.
     env.advance(7 * 24 * 60);
     let w = a.clone();

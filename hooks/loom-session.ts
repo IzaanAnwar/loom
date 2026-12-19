@@ -38,6 +38,8 @@ export type InboxItem = {
   msgId: string | null
   // The work item (`CER-n`) it is about.
   workId: string | null
+  // The wait (`W-n`) that fired or timed out.
+  waitId: string | null
   // A room message the owner wrote on the board (CER-316): its id goes in the prompt, its text through the hook.
   fromOwner: boolean
 }
@@ -51,6 +53,7 @@ export const safeId = (v: string): string | null => (/^[A-Za-z0-9_-]{1,80}$/.tes
 const WORK_ID = /^[A-Z][A-Z0-9]*-\d+$/
 const DECISION_ID = /^D-\d+$/
 const MSG_ID = /^M-\d+$/
+const WAIT_ID = /^W-\d+$/
 const only = (v: string, shape: RegExp): string | null => (shape.test(v) ? v : null)
 const rows = (json: string): Record<string, unknown>[] => {
   const data: unknown = JSON.parse(json)
@@ -75,6 +78,7 @@ export function parseInbox(json: string): InboxItem[] {
         stoppedAgent: safeId(str(row.stopped_agent)),
         msgId: only(str(data.msg), MSG_ID),
         workId: only(str(row.work_id), WORK_ID),
+        waitId: only(str(data.wait), WAIT_ID),
         fromOwner: str(row.type) === 'msg.received' && str(data.via) === 'board' && !str(data.from_actor).includes(':'),
       }
     })
@@ -105,9 +109,9 @@ export function wakeFor(items: InboxItem[], w: WakeState): InboxItem[] {
 }
 
 // loom's own notes (a builder slot freed for this session's queued start, a request still waiting for this
-// session's reply), not the owner's actions.
+// session's reply, a wait the session armed that ended), not the owner's actions.
 // A question reworded by another session is loom's note too: it is still open, so nothing is the owner's to act on.
-const LOOM_NOTES = new Set(['capacity.freed', 'msg.chased', 'decision.reworded'])
+const LOOM_NOTES = new Set(['capacity.freed', 'msg.chased', 'decision.reworded', 'wait.fire', 'wait.timeout'])
 const isLoomNote = (item: InboxItem): boolean => LOOM_NOTES.has(item.type)
 
 const resumeLine = (agentId: string, what: string): string =>
@@ -117,6 +121,11 @@ const noteLine = (item: InboxItem): string => {
   if (item.type === 'decision.reworded') {
     const d = item.decisionId ?? 'a question you asked'
     return `loom: ${d} was reworded by another session; it is still open: \`loom decide show ${d}\``
+  }
+  if (item.type === 'wait.fire' || item.type === 'wait.timeout') {
+    const how = item.type === 'wait.fire' ? 'fired' : 'reached its deadline first'
+    if (item.waitId === null) return `loom: a wait you armed ${how}. \`loom wait list\` shows the ones still armed.`
+    return `loom: ${item.waitId} ${how}. \`loom wait show ${item.waitId}\` says what it found and what you said you would do next.`
   }
   if (item.type === 'capacity.freed') {
     return `loom: a builder slot is free and your queued start${item.workId ? ` for ${item.workId}` : ''} is next. Spawn that builder again now.`

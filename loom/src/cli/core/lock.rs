@@ -18,7 +18,7 @@ const POLL: Duration = Duration::from_millis(250);
 const GUARD_POLL: Duration = Duration::from_secs(2);
 const DOCKER_DEADLINE: Duration = Duration::from_secs(15);
 /// The domain whose runs wait for the machine (`[guard]`).
-const HEAVY: &str = "heavy";
+pub(crate) const HEAVY: &str = "heavy";
 
 #[derive(Debug, Subcommand)]
 pub enum LockCmd {
@@ -108,7 +108,19 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 return Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: 0, raw: false });
             }
             let started = Instant::now();
-            let code = hold(app, &domain, ttl, wait, release, &command)?;
+            let mut cmd = Command::new(&command[0]);
+            cmd.args(&command[1..]);
+            if domain == HEAVY
+                && std::env::var_os("CARGO_TARGET_DIR").is_none()
+                && let Some((dir, top)) = app.read(|r, ctx| build_dir(r, ctx))?
+            {
+                eprintln!("loom: this worktree builds into {}", dir.display());
+                if let Err(e) = super::clean::note_builder(&dir, &top) {
+                    eprintln!("loom: could not note this worktree in {}: {e}", dir.display());
+                }
+                cmd.env("CARGO_TARGET_DIR", dir);
+            }
+            let code = hold(app, &domain, ttl, wait, release, &command.join(" "), cmd)?;
             if code == 0
                 && let Some(k) = key
             {
@@ -185,18 +197,19 @@ fn docker_down() -> Option<String> {
     }
 }
 
-fn hold(
+/// Runs `cmd` (shown as `text`) once `domain` admits it, holding the lease while it runs; its exit code.
+pub(crate) fn hold(
     app: &mut App,
     domain: &str,
     ttl: Duration,
     wait: Option<Duration>,
     release: bool,
-    command: &[String],
+    text: &str,
+    mut cmd: Command,
 ) -> Result<i32> {
     let pid = std::process::id() as i64;
     let host = hostname();
-    let text = command.join(" ");
-    let claim = Claim { domain, ttl, pid, host: &host, command: &text };
+    let claim = Claim { domain, ttl, pid, host: &host, command: text };
     let started = Instant::now();
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
     let mut said = None;
@@ -270,18 +283,7 @@ fn hold(
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None))?;
     }
     forward_signals();
-    let mut cmd = Command::new(&command[0]);
-    crate::sys::own_group(cmd.args(&command[1..]));
-    if domain == HEAVY
-        && std::env::var_os("CARGO_TARGET_DIR").is_none()
-        && let Some((dir, top)) = app.read(|r, ctx| build_dir(r, ctx))?
-    {
-        eprintln!("loom: this worktree builds into {}", dir.display());
-        if let Err(e) = super::clean::note_builder(&dir, &top) {
-            eprintln!("loom: could not note this worktree in {}: {e}", dir.display());
-        }
-        cmd.env("CARGO_TARGET_DIR", dir);
-    }
+    crate::sys::own_group(&mut cmd);
     let child = cmd.spawn();
     if let Ok(c) = &child {
         let child_pid = c.id() as i64;
@@ -299,7 +301,7 @@ fn hold(
     let code = match child {
         Ok(mut c) => exit_code(wait_forwarding(&mut c)?),
         Err(e) => {
-            eprintln!("loom: cannot run {}: {e}", command[0]);
+            eprintln!("loom: cannot run {text}: {e}");
             127
         }
     };

@@ -1,0 +1,31 @@
+{
+ "id": "B-1",
+ "from_version": 1,
+ "adds": [
+  {
+   "n": 6,
+   "text": "Nothing is cut at the top of any page at 1280×800, 1440×900 and 1920×1200",
+   "removed": false
+  }
+ ],
+ "drops": [
+  3
+ ],
+ "reopens": [
+  "S-3",
+  "S-6"
+ ],
+ "keeps": [
+  "S-1",
+  "S-2",
+  "S-4",
+  "S-5",
+  "S-7",
+  "S-8",
+  "S-9"
+ ],
+ "reaches": [
+  "Kaze/builder-50",
+  "Kaze/builder-52"
+ ]
+}

@@ -461,7 +461,7 @@ fn line_globs<'a>(cfg: &'a crate::config::Config, key: &str, tag: &str) -> Vec<&
     cfg.deploy
         .tag_paths
         .iter()
-        .filter(|(line, _)| line.split_once(':').is_some_and(|(k, t)| k == key && super::gate::glob_match(t, tag)))
+        .filter(|(line, _)| line.split_once(':').is_some_and(|(k, t)| k == key && super::glob::glob_match(t, tag)))
         .flat_map(|(_, g)| g)
         .collect()
 }
@@ -475,7 +475,7 @@ pub fn deployed_by_line(r: &dyn Reader, cfg: &crate::config::Config, key: &str, 
     for url in urls {
         let keep = match r.pr(&url)? {
             Some(p) if !p.detail.files.is_empty() => {
-                p.detail.files.iter().any(|f| globs.iter().any(|g| super::gate::glob_match(g, f)))
+                p.detail.files.iter().any(|f| globs.iter().any(|g| super::glob::glob_match(g, f)))
             }
             _ => true,
         };

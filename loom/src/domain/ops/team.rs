@@ -619,25 +619,7 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
         && let Some(w) = tx.work(work)?
         && !matches!(w.state, WorkState::Done | WorkState::Cancelled)
     {
-        // An item whose open PR waits on the owner's merge gate stays here for the owner (`work::cancel` refuses);
-        // The owner is told on the item why it stayed.
-        match super::work::cancel(tx, loom, work, &format!("handed over to {}, who accepted it", ack.from.person)) {
-            Err(e) if e.code == crate::error::ErrorCode::Refused => {
-                let text = format!(
-                    "warning: {work} stays on this board although {} accepted its hand-over: {}",
-                    ack.from.label(),
-                    e.message
-                );
-                msg::post(
-                    tx,
-                    loom,
-                    &Post { to: Some("owner".into()), text, work: Some(work.clone()), ..Default::default() },
-                )?;
-            }
-            done => {
-                done?;
-            }
-        }
+        super::work::cancel(tx, loom, work, &format!("handed over to {}, who accepted it", ack.from.person))?;
     }
     Ok(())
 }

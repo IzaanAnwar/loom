@@ -22,7 +22,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -139,6 +139,10 @@ pub struct EventQuery {
     pub reply_to: Vec<String>,
     /// Only room messages that open a thread (a request or a hand-over) or reply to one.
     pub threaded: bool,
+    /// `data.on` is one of these: the ends of waits on these kinds of trigger (an empty list doesn't filter).
+    pub on: Vec<String>,
+    /// The one event recorded under this dedupe key, read on the key's unique index.
+    pub dedupe: Option<String>,
     /// Newest first, then `limit` (a tail); otherwise oldest first.
     pub newest_first: bool,
     pub limit: Option<usize>,

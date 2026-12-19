@@ -3,9 +3,11 @@
 mod board;
 mod desktop;
 mod pages;
+mod room;
 mod wire;
 
 pub use board::*;
 pub use desktop::*;
 pub use pages::*;
+pub use room::*;
 pub use wire::*;

@@ -76,3 +76,43 @@ fn skills_use_placeholder_ids_only() {
     }
     assert!(bad.is_empty(), "real item ids in skill or hook text: {bad:?}");
 }
+
+/// Fixtures hold no real company data: no file names the company or its products, and the Room and replay fixtures
+/// (made up for CER-901) hold no session or run id and no real item id. The older fixtures use the test config's
+/// `CER` prefix and made-up UUIDs on purpose, so those two checks cover the new fixtures only.
+#[test]
+fn fixtures_hold_no_real_company_data() {
+    fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { files(&p, out) } else { out.push(p) }
+        }
+    }
+    let is_uuid = |w: &str| {
+        let parts: Vec<&str> = w.split('-').collect();
+        parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
+            && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+    let is_ulid = |w: &str| {
+        w.len() == 26 && w.starts_with("01") && w.chars().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+    };
+    let is_item =
+        |w: &str| w.strip_prefix("CER-").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let mut all = Vec::new();
+    files(&root, &mut all);
+    let mut bad = Vec::new();
+    for f in &all {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let lower = text.to_lowercase();
+        if ["certping", "seaionl"].iter().any(|w| lower.contains(w)) {
+            bad.push(format!("{}: names the company", f.display()));
+        }
+        let new = ["replay", "contract/room"].iter().any(|d| f.starts_with(root.join(d)));
+        let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
+        if new && let Some(w) = words.into_iter().find(|w| is_uuid(w) || is_ulid(w) || is_item(w)) {
+            bad.push(format!("{}: {w}", f.display()));
+        }
+    }
+    assert!(bad.is_empty(), "real data in fixtures: {bad:?}");
+}

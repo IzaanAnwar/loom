@@ -167,7 +167,7 @@ fn card(
         }
         let open =
             DecisionQuery { states: vec![DecisionState::Open], work_id: Some(x.id.clone()), ..Default::default() };
-        waiting |= r.decisions(&open)?.iter().any(|d| !d.waits_on_review());
+        waiting |= !r.decisions(&open)?.is_empty();
     }
     let people = crate::domain::ops::people::people(cfg);
     let name_of = |id: &str| people.iter().find(|p| p.id == id).map_or_else(|| id.to_string(), |p| p.name.clone());

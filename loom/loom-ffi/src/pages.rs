@@ -938,10 +938,10 @@ mod tests {
         assert!(refused.unwrap_err().message.contains("handoff names its item"));
     }
 
-    /// A rejected merge gate turned to Approve from the desktop binds the approval to the PR head the owner saw: a
-    /// later push holds the merge again, as for a first approval.
+    /// A rejected gate turned to Approve from the desktop records the approval the owner confirmed, naming the PR
+    /// head he saw; one confirmed against an answer that changed meanwhile records nothing.
     #[test]
-    fn a_gate_turned_to_approve_binds_to_its_head() {
+    fn a_gate_turned_to_approve_records_what_the_owner_confirmed() {
         use loom::domain::model::*;
         let mut app = scratch("supersede");
         let url = "https://github.com/acme/acme-app/pull/77";
@@ -979,11 +979,11 @@ mod tests {
                 tx.upsert_pr(&pr("abcdef1234567", &work, ctx.now))?;
                 let ask = loom::domain::input::DecisionAsk {
                     kind: DecisionKind::Approval,
-                    what: "Merge the invoices PR".into(),
-                    ask: "Merge it?".into(),
-                    unblocks: format!("merging the PR ({url})"),
+                    what: "Release the invoices PR".into(),
+                    ask: "Release it?".into(),
+                    unblocks: format!("releasing the PR ({url})"),
                     options: vec!["Approve".into(), "Reject".into()],
-                    gate_for: Some(GateFor::Merge),
+                    gate_for: Some(GateFor::Release),
                     work_id: Some(work.clone()),
                 };
                 let d = decide::ask(tx, ctx, &ask)?;
@@ -991,7 +991,7 @@ mod tests {
                 Ok((d.id, work))
             })
             .unwrap();
-        let (id, work) = gate;
+        let (id, _work) = gate;
         // An approval confirmed against an answer that changed meanwhile (another window) records nothing.
         let seen = app.read(|r, _| need_decision(r, &id)).unwrap();
         let (words, head) = app.read(|r, _| proven::gate_prompt(r, &seen)).unwrap();
@@ -1001,12 +1001,8 @@ mod tests {
         assert!(stale.unwrap_err().message.contains("changed while the owner confirmed"));
         let args = json!({"id": id, "answer": "Approve", "reason": "the fix landed"});
         dispatch(&mut app, Operation::DecisionSupersede, args).unwrap().unwrap();
-        let held = |app: &mut App| app.read(|r, _| proven::head_moved(r, &need_decision(r, &id)?)).unwrap();
         let d = app.read(|r, _| need_decision(r, &id)).unwrap();
         assert_eq!(d.answer_from.and_then(|f| f.head).as_deref(), Some("abcdef1234567"), "the approval names its head");
-        assert!(!held(&mut app));
-        app.write(Source::Ui, |tx, ctx| tx.upsert_pr(&pr("0123456789abc", &work, ctx.now))).unwrap();
-        assert!(held(&mut app), "a push after the approval holds the merge again");
     }
 
     /// A teammate the hub lists is written to only when this laptop's team has them: never a local session or

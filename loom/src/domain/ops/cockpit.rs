@@ -735,8 +735,8 @@ mod tests {
 pub struct Card {
     #[serde(flatten)]
     pub row: super::home::DecisionRow,
-    /// Each option's description, as the asking agent wrote it (empty when it wrote none); a merge gate's say what
-    /// Approve and Hold do.
+    /// Each option's description, as the asking agent wrote it (empty when it wrote none); the owner's look says what
+    /// each answer does.
     pub descriptions: Vec<String>,
     /// The situation now, in the asker's words (`decide ask --situation`); a pop-up's question carries its own.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -775,9 +775,9 @@ pub struct Card {
     /// How the asker checks a task once the owner says Done.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<String>,
-    /// A merge gate: what its PR gives you to judge.
+    /// A merge line ("Ready to merge", the owner's look): what its PR gives you to judge.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub gate: Option<super::ask_card::GateFacts>,
+    pub merge: Option<super::ask_card::MergeFacts>,
     /// A proposed plan: the items that approving it creates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<super::proposal::PlanCard>,
@@ -790,26 +790,9 @@ pub struct Card {
     /// Whether its asker is still there: "Its asker ended 30 Nov; the answer still reaches CER-525".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liveness: Option<String>,
-    /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed (never a merge gate:
+    /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed (never a gate:
     /// only the owner's answer clears one).
     pub still_needed: bool,
-    /// A merge gate someone else passed or dropped ("passed by agent:main in s1"): it still waits on the
-    /// owner's own answer.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub passed_by: Option<String>,
-    /// The owner's Hold (or other words) on such a gate, and whether the session behind its PR was told: "You said
-    /// “Hold” · the builder was told".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub held: Option<Held>,
-}
-
-/// The owner's latest non-yes on a merge gate someone else passed: it stays on Needs you.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Held {
-    pub said: String,
-    pub at: Ts,
-    /// A session was told; false: none holds its PR, so nobody was.
-    pub told: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -865,20 +848,19 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
     };
     let waits = if brief.from_pop_up { " and its turn waits on your answer" } else { "" };
     let context = format!("{who} asks{on}{waits}.");
-    let gate = ac::gate_facts(r, ctx.cfg, &d)?;
+    let merge = ac::merge_facts(r, ctx.cfg, &d)?;
     let given = d.unblocks.trim_end_matches('.').to_string();
-    let (why, why_given) = if gate.is_some() {
-        let pr = gate.as_ref().map(|g| g.pr_label.clone()).unwrap_or_default();
+    let (why, why_given) = if let Some(m) = &merge {
         let item = row.work.as_ref().map(|w| format!("{} \u{201c}{}\u{201d}", w.id, w.title)).unwrap_or_default();
-        (format!("{item} can't merge {pr} until you pass this gate").trim().to_string(), true)
+        (format!("{item}: {}", m.reason).trim_start_matches(": ").to_string(), true)
     } else if ac::placeholder_why(&given) {
         (ac::why_from_item(row.work.as_ref(), brief.from_pop_up), false)
     } else {
         (ac::without_commands(&given), true)
     };
     let plan = super::proposal::plan_card(r, ctx, &d)?;
-    let (headline, origin) = match (&gate, &plan, &row.work) {
-        (Some(g), ..) => (super::ask_card::gate_headline(g), Some(d.what.clone())),
+    let (headline, origin) = match (&merge, &plan, &row.work) {
+        (Some(m), ..) => (super::ask_card::merge_headline(m), Some(d.what.clone())),
         (None, Some(_), Some(w)) => (format!("Plan for \u{201c}{}\u{201d}", w.title), None),
         _ => ac::headline(&d.what, &d.ask),
     };
@@ -896,51 +878,24 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
     }
     let plain = |t: &str| if command { t.to_string() } else { ac::without_commands(t) };
     let mut descriptions = brief.descriptions.clone();
-    if gate.is_some() && descriptions.iter().all(|x| x.trim().is_empty()) {
+    if merge.is_some() && descriptions.iter().all(|x| x.trim().is_empty()) {
         descriptions = d
             .options
             .iter()
-            .map(|o| match o.to_lowercase().as_str() {
-                "approve" => ac::GATE_APPROVE.to_string(),
-                "hold" => ac::GATE_HOLD.to_string(),
-                _ => String::new(),
+            .map(|o| {
+                let does = super::merge::LOOK_OPTIONS.iter().find(|(label, _)| label == o);
+                does.map(|(_, does)| does.to_string()).unwrap_or_default()
             })
             .collect();
     }
-    // Hold promises the builder is told only when a live session holds the PR.
-    if gate.is_some() && super::decide::hold_reaches(r, ctx, &d)?.is_none() {
-        for (o, desc) in d.options.iter().zip(descriptions.iter_mut()) {
-            if o.eq_ignore_ascii_case("hold") && desc.as_str() == ac::GATE_HOLD {
-                *desc = ac::GATE_HOLD_NOBODY.to_string();
-            }
-        }
-    }
-    let passed_by = ac::passed_by(r, &d)?;
-    let held = match &passed_by {
-        Some(_) => r
-            .events(&EventQuery {
-                decision_id: Some(d.id.clone()),
-                kinds: vec![ty::DECISION_NOTED.into()],
-                newest_first: true,
-                limit: Some(1),
-                ..Default::default()
-            })?
-            .into_iter()
-            .find(|e| e.data.get("held").and_then(|v| v.as_bool()) == Some(true))
-            .map(|e| Held {
-                said: e.data.get("note").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-                at: e.ts,
-                told: e.data.get("told").and_then(|v| v.as_bool()).unwrap_or(false),
-            }),
-        None => owner_held(r, &d)?,
-    };
     if d.kind == DecisionKind::Task && descriptions.iter().all(|x| x.trim().is_empty()) {
         descriptions = d.options.iter().map(|o| super::ask_card::task_does(o, brief.verify.as_deref())).collect();
     }
-    // A gate's explanation comes in its PR body: a body edited after the ask clears the mark.
+    // A merge line's explanation comes in its PR body: a body edited after the ask clears the mark.
     let mut explain_asked = brief.explain_asked;
-    if let (Some(at), Some(g), Some(w)) = (explain_asked, &gate, d.work_id.as_deref()) {
-        let edited = r.thread(w)?.into_iter().any(|t| t.kind == ThreadKind::PrBody && t.parent == g.pr_url && t.updated_at > at);
+    if let (Some(at), Some(m), Some(w)) = (explain_asked, &merge, d.work_id.as_deref()) {
+        let edited =
+            r.thread(w)?.into_iter().any(|t| t.kind == ThreadKind::PrBody && t.parent == m.pr_url && t.updated_at > at);
         if edited {
             explain_asked = None;
         }
@@ -962,7 +917,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         fields: brief.fields.clone(),
         diff: brief.diff.clone(),
         verify: brief.verify.clone(),
-        gate,
+        merge,
         plan,
         explain_asked,
         earlier: ac::earlier(r, &d)?,
@@ -970,44 +925,8 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         still_needed: d.state == DecisionState::Open
             && d.gate_for.is_none()
             && ctx.now.secs_since(d.opened_at) >= ac::STILL_NEEDED_AFTER_SECS,
-        passed_by,
-        held,
         row,
     })
-}
-
-/// The owner's own Hold (or other words that aren't a yes) on a merge gate whose PR is open: the card says so and
-/// offers Approve again, no terminal supersede needed.
-fn owner_held(r: &dyn Reader, d: &Decision) -> Result<Option<Held>> {
-    let held = d.gate_for == Some(GateFor::Merge)
-        && matches!(d.state, DecisionState::Answered | DecisionState::Done)
-        && super::gate::answered_by_owner(d)
-        && !d.answer.as_deref().is_some_and(|a| super::decide::gate_approves(d.kind, &d.options, a));
-    let (Some(said), Some(at)) = (d.answer.clone(), d.answered_at) else { return Ok(None) };
-    if !held || !super::gate::pr_open_for(r, d)? {
-        return Ok(None);
-    }
-    // The latest of the answer and the owner's later words on it (a second Hold is a note).
-    let q = EventQuery {
-        decision_id: Some(d.id.clone()),
-        kinds: vec![ty::DECISION_ANSWERED.into(), ty::DECISION_NOTED.into()],
-        newest_first: true,
-        limit: Some(20),
-        ..Default::default()
-    };
-    let latest = r.events(&q)?.into_iter().find(|e| {
-        e.kind == ty::DECISION_ANSWERED || e.data.get("held").and_then(|v| v.as_bool()) == Some(true)
-    });
-    let told = |e: &Event| e.data.get("told").and_then(|v| v.as_bool()).unwrap_or(false);
-    Ok(Some(match latest {
-        Some(e) if e.kind == ty::DECISION_NOTED => Held {
-            said: e.data.get("note").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            at: e.ts,
-            told: told(&e),
-        },
-        Some(e) => Held { said, at, told: told(&e) },
-        None => Held { said, at, told: false },
-    }))
 }
 
 /// The card for one decision by id, wherever the board shows it.

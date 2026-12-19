@@ -6,7 +6,7 @@ use common::*;
 use loom::domain::event::ty;
 use loom::domain::model::*;
 use loom::domain::ops::{self, reach};
-use loom::store::Store;
+use loom::store::{EventQuery, Store};
 
 fn poll(env: &mut Env, sid: &str) {
     env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid));
@@ -52,7 +52,14 @@ fn an_old_plugin_session_is_unreachable_and_told_once() {
     assert!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported.is_empty(), "told once");
     let now = env.now();
     let owner = env.db.read(|r| ops::msg::for_owner(r, now)).unwrap();
-    assert_eq!(owner.iter().filter(|m| m.text.contains("can't be reached")).count(), 1, "{owner:?}");
+    let told: Vec<_> = owner.iter().filter(|m| m.text.contains("can't be reached")).collect();
+    assert_eq!(told.len(), 1, "{owner:?}");
+    let records = env
+        .db
+        .read(|r| r.events(&EventQuery { kinds: vec![ty::SESSION_UNREACHABLE.into()], ..Default::default() }))
+        .unwrap();
+    let notices: Vec<_> = records.iter().map(|e| e.data["owner_notice"].as_str()).collect();
+    assert_eq!(notices, vec![Some(told[0].id.as_str())], "the record names the notice the owner got");
     let home = {
         let cfg = env.cfg.clone();
         env.db.read(|r| ops::home::home(r, &human().resolve(r, &cfg, now, Source::Cli)?)).unwrap()
@@ -85,6 +92,53 @@ fn a_session_stopped_on_a_usage_limit_shows_the_reset_and_that_loom_resumes_it()
     assert!(causes(&mut env).is_empty());
 }
 
+/// The owner hears only what the owner must fix: a session on a usage limit, which loom resumes when the limit
+/// resets, is recorded with no notice; once its wake module stops too, so that a person must act, the owner is told,
+/// once.
+#[test]
+fn the_owner_is_told_only_when_the_owner_must_act() {
+    let mut env = Env::new("reach-who-fixes");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    poll(&mut env, "s1");
+    poll(&mut env, "s2");
+    let resets = env.now().plus(std::time::Duration::from_secs(3600));
+    env.as_(&session("s1"), |tx, ctx| ops::usage::sample(tx, ctx, "five_hour", 100.0, Some(resets), None));
+    env.as_(&session("s1"), |tx, ctx| {
+        ops::run::error(tx, ctx, &main.id, "usage_limit", "You have hit your limit", None)
+    });
+    let messages_to_owner = |env: &mut Env| {
+        let now = env.now();
+        let owner = env.db.read(|r| ops::msg::for_owner(r, now)).unwrap();
+        owner.into_iter().filter(|m| m.text.contains("can't be reached")).map(|m| m.id).collect::<Vec<_>>()
+    };
+    let recorded_notices = |env: &mut Env| {
+        let q = EventQuery { kinds: vec![ty::SESSION_UNREACHABLE.into()], ..Default::default() };
+        let records = env.db.read(|r| r.events(&q)).unwrap();
+        records.iter().map(|e| e.data["owner_notice"].as_str().map(str::to_string)).collect::<Vec<_>>()
+    };
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Loom);
+    let swept = env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    assert_eq!(
+        (swept.reported, messages_to_owner(&mut env), recorded_notices(&mut env)),
+        (vec!["s1".to_string()], vec![], vec![None])
+    );
+    assert!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported.is_empty(), "recorded once");
+
+    for _ in 0..6 {
+        env.advance(1);
+        poll(&mut env, "s2");
+    }
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Owner, "its wake module stopped");
+    let swept = env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    let owner = messages_to_owner(&mut env);
+    assert_eq!((swept.reported, owner.len()), (vec!["s1".to_string()], 1));
+    assert_eq!(recorded_notices(&mut env), vec![None, Some(owner[0].clone())]);
+    env.advance(1);
+    poll(&mut env, "s2");
+    assert!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported.is_empty(), "told once");
+}
+
 #[test]
 fn a_silent_session_shows_as_silent_and_nothing_is_told_while_no_module_beats() {
     let mut env = Env::new("reach-silent");
@@ -111,8 +165,8 @@ fn a_session_name_is_one_plain_line() {
     assert!(named(&mut env, "Sora builder.1"));
 }
 
-/// Failed automatic retries during one outage tell the owner once; a new outage after recovery
-/// tells again.
+/// An API error is loom's to clear while its resumes last; once three in a row have failed the owner is told, once
+/// for the outage however many more fail, and a new outage after recovery is told again once its resumes fail too.
 #[test]
 fn one_outage_is_told_once_through_failed_retries() {
     let mut env = Env::new("reach-episode");
@@ -136,7 +190,7 @@ fn one_outage_is_told_once_through_failed_retries() {
         env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
     };
     fail(&mut env, 1);
-    assert_eq!(told(&mut env), 1);
+    assert_eq!(told(&mut env), 0, "loom resumes it");
     for n in 2..5 {
         env.advance(2);
         // The resume prompt's turn revives the run, a sweep runs while it is up, then it fails again.
@@ -146,7 +200,7 @@ fn one_outage_is_told_once_through_failed_retries() {
         env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
         fail(&mut env, n);
     }
-    assert_eq!(told(&mut env), 1, "one outage, one message");
+    assert_eq!(told(&mut env), 1, "three resumes failed: one outage, one message");
     let since = unreachable(&mut env)[0].since;
     assert!(env.now().secs_since(since) >= 6 * 60, "the board shows when the outage began");
 
@@ -175,7 +229,62 @@ fn one_outage_is_told_once_through_failed_retries() {
         env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
     }
     fail(&mut env, 9);
+    assert_eq!(told(&mut env), 1, "a new outage loom still resumes");
+    for n in 10..13 {
+        env.advance(2);
+        fail(&mut env, n);
+    }
     assert_eq!(told(&mut env), 2);
+}
+
+/// Review S44: an API error that clears on loom's first resume is recorded and tells nobody.
+#[test]
+fn an_api_error_that_clears_on_its_first_resume_tells_nobody() {
+    let mut env = Env::new("reach-transient");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    poll(&mut env, "s1");
+    poll(&mut env, "s2");
+    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Loom);
+    assert_eq!(env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx)).reported, vec!["s1".to_string()]);
+    env.advance(1);
+    env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
+    let id = main.id.clone();
+    minutes(&mut env, 2, &mut |env| tool_call(env, "s1", &id));
+    assert!(causes(&mut env).is_empty(), "its first resume worked");
+    assert_eq!(told(&mut env), 0);
+}
+
+/// Review S52: a resume that never lands records no failure; the clock hands the session to the owner, told once.
+#[test]
+fn an_api_error_no_resume_reaches_is_told_once_its_time_is_up() {
+    let mut env = Env::new("reach-unlanded");
+    let main = env.start_session("s1");
+    env.start_session("s2");
+    poll(&mut env, "s1");
+    poll(&mut env, "s2");
+    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
+    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    minutes(&mut env, 9, &mut |_| {});
+    assert_eq!(told(&mut env), 0, "loom's resumes still have time");
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Loom);
+    minutes(&mut env, 6, &mut |_| {});
+    assert_eq!(unreachable(&mut env)[0].fixed_by, reach::FixedBy::Owner);
+    assert_eq!(told(&mut env), 1, "ten minutes without a success: told once, however long it stays");
+}
+
+/// `n` API errors of `main` in a row, a minute apart, each followed by a sweep.
+fn errors_in_a_row(env: &mut Env, main: &str, n: u32) {
+    for i in 0..n {
+        env.advance(1);
+        poll(env, "s1");
+        poll(env, "s2");
+        env.as_(&session("s1"), |tx, ctx| {
+            ops::run::error(tx, ctx, main, "api_error", &format!("overloaded {i}"), None)
+        });
+        env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    }
 }
 
 fn told(env: &mut Env) -> usize {
@@ -211,18 +320,20 @@ fn a_subagents_call_during_the_outage_is_not_recovery() {
     let child = env.builder("s1", &w).unwrap();
     poll(&mut env, "s1");
     poll(&mut env, "s2");
-    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
-    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
-    assert_eq!(told(&mut env), 1);
+    errors_in_a_row(&mut env, &main.id, 3);
+    assert_eq!(told(&mut env), 0, "two resumes failed: within the budget");
     minutes(&mut env, 1, &mut |env| tool_call(env, "s1", &child.id));
     minutes(&mut env, 9, &mut |_| {});
+    assert_eq!(told(&mut env), 1, "ten minutes with no success of the main loop: the child's call isn't one");
     // The resume prompt's turn starts; a sweep runs before it fails.
     env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
     env.as_(&session("s1"), |tx, ctx| ops::room::set_presence(tx, "s1", "busy", ctx.now));
     env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
     env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded again", None));
     env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
-    assert_eq!(told(&mut env), 1, "the child's call didn't end the outage");
+    assert_eq!(told(&mut env), 1, "the same outage");
+    let since = unreachable(&mut env)[0].since;
+    assert!(env.now().secs_since(since) >= 10 * 60, "dated from the first error, not from after the child's call");
 }
 
 /// A busy main loop that succeeds every minute recovers once `unreachable_after` has passed
@@ -234,15 +345,13 @@ fn a_busy_recovered_session_ends_its_outage() {
     env.start_session("s2");
     poll(&mut env, "s1");
     poll(&mut env, "s2");
-    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded", None));
-    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    errors_in_a_row(&mut env, &main.id, 4);
     assert_eq!(told(&mut env), 1);
     env.advance(1);
     env.as_(&session("s1"), |tx, ctx| ops::run::heartbeat(tx, ctx, &main.id));
     env.as_(&session("s1"), |tx, ctx| ops::room::set_presence(tx, "s1", "busy", ctx.now));
     let id = main.id.clone();
     minutes(&mut env, 7, &mut |env| tool_call(env, "s1", &id));
-    env.as_(&session("s1"), |tx, ctx| ops::run::error(tx, ctx, &main.id, "api_error", "overloaded later", None));
-    env.as_(&human(), |tx, ctx| reach::sweep(tx, ctx));
+    errors_in_a_row(&mut env, &main.id, 4);
     assert_eq!(told(&mut env), 2, "a new outage after a sustained recovery is told");
 }

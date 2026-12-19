@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "Readback": {
+      "additionalProperties": false,
+      "description": "The receiver's synthesis of a handoff or a brief in its own words, beside what it was given.",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/ReadbackVerdict"
+        }
+      },
+      "required": [
+        "text",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "ReadbackVerdict": {
+      "enum": [
+        "pending",
+        "understood",
+        "mismatch"
+      ],
+      "type": "string"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Ts"
+        },
+        "what": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "what",
+        "at"
+      ],
+      "type": "object"
+    },
+    "Talk": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expects": {
+          "description": "What answering it takes: \"a review by 14:00, else it moves to the next reviewer\".",
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TalkKind"
+        },
+        "readback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Readback"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "track": {
+          "description": "Its states so far, oldest first: Sent, Accepted, Running; Raised, Disagreed, Check ran, Upheld.",
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "type": "array"
+        },
+        "work": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "from",
+        "to",
+        "text",
+        "expects",
+        "track"
+      ],
+      "type": "object"
+    },
+    "TalkKind": {
+      "enum": [
+        "ask",
+        "objection",
+        "handoff",
+        "request"
+      ],
+      "type": "string"
+    },
+    "Ts": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`room.talk`: asks, objections, handoffs with readback and requests with a deadline; nothing else is a message.",
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/Talk"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "title": "RoomTalk",
+  "type": "object"
+}

@@ -288,7 +288,7 @@ pub fn caught_at(layers: &[crate::config::Layer], m: &Mistake, f: &OutcomeFacts)
                 || f.ran_on
                     .as_deref()
                     .or(m.git_branch.as_deref())
-                    .is_some_and(|b| l.refs.iter().any(|g| crate::gh::gate::glob_match(g, b))))
+                    .is_some_and(|b| l.refs.iter().any(|g| crate::gh::glob::glob_match(g, b))))
     };
     layers.iter().find(|l| fits(l)).map(|l| l.id.clone())
 }

@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::gh::gate::glob_match;
+use crate::gh::glob::glob_match;
 use crate::store::{Reader, RunQuery, Tx};
 
 pub const LAPSE: Duration = Duration::from_secs(24 * 3600);

@@ -48,7 +48,9 @@ pub mod lanes;
 pub mod learning;
 pub mod lineage;
 pub mod load;
+pub mod local_proof;
 pub mod lock;
+pub mod merge;
 pub mod mistake;
 pub mod moved_since;
 pub mod moved_today;
@@ -85,7 +87,6 @@ pub mod rule;
 pub mod run;
 pub mod session;
 pub mod settings;
-pub mod skip_ci;
 pub mod standing;
 pub mod status;
 pub mod supervise;
@@ -104,6 +105,7 @@ pub mod train;
 pub mod truth;
 pub mod usage;
 pub mod views;
+pub mod wait;
 pub mod why;
 pub mod work;
 
@@ -289,11 +291,7 @@ fn after_apply(tx: &mut dyn Tx, ctx: &Ctx, cause: &Event, applied: project::Appl
         if cause.kind == ty::PR_CLOSED {
             gate::retire_closed_pr(tx, ctx, url)?;
         }
-        // Third review nit: a shipped or cancelled item kept its merge gates while this PR was open; with it merged
-        // or closed they are closed now, not left open behind a card Needs you no longer shows.
-        for w in gate::items_gating(&*tx, cause.work_id.as_deref(), url)? {
-            gate::close_shipped(tx, ctx, &w)?;
-        }
+        merge::retire(tx, ctx, url, cause.kind == ty::PR_MERGED)?;
     }
     for id in &refresh {
         project::refresh_work(tx, id)?;

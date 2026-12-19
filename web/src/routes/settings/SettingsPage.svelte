@@ -24,7 +24,10 @@
   onMount(() => void api.runtimeSettings().then((r) => (runtime = r), () => (runtime = [])));
   async function saveSetting(key: string, value: string | null) {
     await live.act(async () => {
-      const s = await api.setSetting(key, value);
+      // Who merges changes only once the owner confirmed the exact repos it names.
+      const confirmation = await api.settingConfirmation(key, value);
+      if (confirmation && !window.confirm(confirmation.words)) return;
+      const s = await api.setSetting(key, value, undefined, confirmation ?? undefined);
       runtime = (runtime ?? []).map((x) => (x.key === key ? s : x));
       delete edits[key];
     });

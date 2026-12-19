@@ -130,6 +130,11 @@ pub mod ty {
         LOCK_RECLAIMED = "lock.reclaimed";
         /// A lease taken after waiting in its queue (subject the domain; data `waited_ms`).
         LOCK_WAITED = "lock.waited";
+        /// `loom pr prove` ran a check in a fresh export of a commit (subject `tree:<hash>`; data `local_proof::Ran`).
+        CHECK_RAN_LOCALLY = "check.ran_locally";
+        /// A merge gate passed on local proof (subject `pr:<url>`; data `local_proof::Authorized`): what the merge stood
+        /// on, kept for when it lands.
+        MERGE_ON_LOCAL_PROOF = "merge.on_local_proof";
 
         PR_LINKED = "pr.linked";
         PR_OPENED = "pr.opened";
@@ -140,6 +145,11 @@ pub mod ty {
         PR_UNLINKED = "pr.unlinked";
         PR_LINK_PROPOSED = "pr.link_proposed";
         PR_LINK_DISMISSED = "pr.link_dismissed";
+        /// A merge gate closed here, closed on the team hub too (merges ask nobody); local history is unchanged.
+        HUB_GATE_CLOSED = "hub.gate_closed";
+        /// The owner handed one PR to its agent to merge once ready (subject the PR url; data `context`, `session`,
+        /// `pr_id`, `proof`).
+        PR_HANDED_OVER = "pr.handed_over";
         /// The finished checks on a PR head: one per head and result, so a PR keeps its CI history.
         PR_CI = "pr.ci";
         /// A commit GitHub has on a PR head, whoever pushed it.
@@ -197,7 +207,8 @@ pub mod ty {
         /// A request still unanswered past its reply-by, sent again once to a recipient session's inbox (subject: its
         /// M-n), which wakes it.
         MSG_CHASED = "msg.chased";
-        /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause).
+        /// A session loom can't reach, told once to the supervisor and the owner (subject: the session; data: cause,
+        /// since, and `owner_notice`: the M-n of the owner's notice about it, null when the owner was not told).
         SESSION_UNREACHABLE = "session.unreachable";
         CLAIM_SET = "claim.set";
         CLAIM_RELEASED = "claim.released";
@@ -206,6 +217,20 @@ pub mod ty {
         OVERLAP_FOUND = "overlap.found";
         /// A session or the owner settled an overlap notice (who lands first is agreed).
         OVERLAP_ACKED = "overlap.acked";
+        /// A wait armed (`ops::wait`; its id is `W-<seq>`; subject what it waits for; data `{trigger, deadline,
+        /// detached, then}`).
+        WAIT_ARM = "wait.arm";
+        /// A wait's trigger happened (subject its W-n; data `{outcome, detail}`); a detached one's reaches its session.
+        WAIT_FIRE = "wait.fire";
+        /// A settle saw a PR wait's pinned commit as the PR's head (subject its W-n; data `{head}`), once per wait: GitHub
+        /// has shown the pin, so any other head after it is a move.
+        WAIT_SEEN = "wait.seen";
+        /// A wait reached its deadline first (subject its W-n); a detached one's reaches its session.
+        WAIT_TIMEOUT = "wait.timeout";
+        WAIT_CANCEL = "wait.cancel";
+        /// The pre-bash guard refused a polling call (subject the masked command; data `{poll}`): a model call spent
+        /// before the agent armed a wait instead.
+        POLL_REFUSED = "poll.refused";
 
         RELEASE_RECORDED = "release.recorded";
         RELEASE_VERIFIED = "release.verified";
@@ -240,6 +265,9 @@ pub mod ty {
         JOB_STARTED = "job.started";
         JOB_ENDED = "job.ended";
         SKILL_INVOKED = "skill.invoked";
+        /// A skill changed after an audit (subject its id; data `change`: update, merge, archive, restore, always_on or
+        /// keep, `why`, `files`), so the next audit compares before and after it.
+        SKILL_CHANGED = "skill.changed";
         INSTRUCTIONS_LOADED = "instructions.loaded";
         INSTRUCTIONS_READ = "instructions.read";
 
@@ -287,6 +315,9 @@ const PAGE_SILENT: &[&str] = &[
     ty::GRANT_USED,
     ty::DOC_OPENED,
     ty::SESSION_PROCESS,
+    ty::POLL_REFUSED,
+    ty::CHECK_RAN_LOCALLY,
+    ty::WAIT_SEEN,
 ];
 
 /// Whether an event of this kind changes something a page shows, so an app reads its pages again. A kind loom does

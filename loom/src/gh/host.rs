@@ -53,6 +53,13 @@ impl Target {
     }
 }
 
+/// A PR's REST file list, with the head and base it stood at as read right after.
+pub struct PrFiles {
+    pub files: Vec<Value>,
+    pub head: String,
+    pub base: String,
+}
+
 pub trait GitHost: Send + Sync {
     /// The JSON body of a GraphQL query (PR search and sync, PR by number, CI checks, reviews, merges, deploy runs,
     /// tags, threads); a GraphQL error is in the body for the caller to read.
@@ -71,6 +78,11 @@ pub trait GitHost: Send + Sync {
     fn close_issue(&self, t: &Target, comment: &str, deadline: Duration) -> std::result::Result<(), String>;
     fn pr_body(&self, t: &Target, deadline: Duration) -> std::result::Result<String, String>;
     fn set_pr_body(&self, t: &Target, body: &str, deadline: Duration) -> std::result::Result<(), String>;
+    /// A PR's changed files as GitHub's REST list gives them (`filename`, `status`, `previous_filename`), up to its
+    /// 3000, and the PR's head and base as read after them.
+    fn pr_files(&self, repo: &str, number: i64, deadline: Duration) -> std::result::Result<PrFiles, String>;
+    /// GitHub's id for a repo (`owner/name`).
+    fn repo_id(&self, repo: &str, deadline: Duration) -> std::result::Result<i64, String>;
     /// Starts a `workflow_dispatch` workflow on `git_ref`.
     fn dispatch(
         &self,
@@ -247,6 +259,54 @@ impl GitHost for GitHub {
         }
     }
 
+    fn pr_files(&self, repo: &str, number: i64, deadline: Duration) -> std::result::Result<PrFiles, String> {
+        const PAGES: usize = 30;
+        let pr = format!("repos/{repo}/pulls/{number}");
+        let files = match self {
+            GitHub::Api(a) => {
+                let mut out = Vec::new();
+                for page in 1..=PAGES {
+                    let v = a.rest(Method::GET, &format!("{pr}/files?per_page=100&page={page}"), None, deadline)?;
+                    let batch = v.as_array().cloned().unwrap_or_default();
+                    let last = batch.len() < 100;
+                    out.extend(batch);
+                    if last {
+                        break;
+                    }
+                }
+                out
+            }
+            GitHub::Cli(_) => {
+                let path = format!("{pr}/files?per_page=100");
+                let out = self.gh(&["api", "--paginate", &path, "--jq", ".[]"], None, deadline)?;
+                let lines = out.lines().filter(|l| !l.trim().is_empty());
+                lines
+                    .map(serde_json::from_str)
+                    .collect::<std::result::Result<Vec<Value>, _>>()
+                    .map_err(|e| e.to_string())?
+            }
+        };
+        let after = match self {
+            GitHub::Api(a) => a.rest(Method::GET, &pr, None, deadline)?,
+            GitHub::Cli(_) => {
+                serde_json::from_str(&self.gh(&["api", &pr], None, deadline)?).map_err(|e| e.to_string())?
+            }
+        };
+        let sha = |at: &str| after.pointer(at).and_then(Value::as_str).unwrap_or_default().to_string();
+        Ok(PrFiles { files, head: sha("/head/sha"), base: sha("/base/sha") })
+    }
+
+    fn repo_id(&self, repo: &str, deadline: Duration) -> std::result::Result<i64, String> {
+        let path = format!("repos/{repo}");
+        let found = match self {
+            GitHub::Api(a) => a.rest(Method::GET, &path, None, deadline)?,
+            GitHub::Cli(_) => {
+                serde_json::from_str(&self.gh(&["api", &path], None, deadline)?).map_err(|e| e.to_string())?
+            }
+        };
+        found.get("id").and_then(Value::as_i64).ok_or_else(|| format!("GitHub gave no id for {repo}"))
+    }
+
     fn dispatch(
         &self,
         repo: &str,
@@ -290,6 +350,12 @@ struct Isolated;
 const ISOLATED: &str = "this instance runs on scratch files (--db) and never uses your GitHub sign-in";
 
 impl GitHost for Isolated {
+    fn pr_files(&self, _: &str, _: i64, _: Duration) -> std::result::Result<PrFiles, String> {
+        Err(ISOLATED.into())
+    }
+    fn repo_id(&self, _: &str, _: Duration) -> std::result::Result<i64, String> {
+        Err(ISOLATED.into())
+    }
     fn graphql(&self, _: &str, _: Duration) -> std::result::Result<Vec<u8>, String> {
         Err(ISOLATED.into())
     }

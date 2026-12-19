@@ -281,7 +281,7 @@ fn waits_on(r: &dyn Reader, ctx: &Ctx, w: &Work) -> Result<Option<String>> {
     let kids = r.works(&WorkQuery { parent_id: Some(w.id.clone()), ..Default::default() })?;
     for id in std::iter::once(&w.id).chain(kids.iter().filter(|k| !k.stage.is_terminal()).map(|k| &k.id)) {
         let q = DecisionQuery { work_id: Some(id.clone()), states: vec![DecisionState::Open], ..Default::default() };
-        if r.decisions(&q)?.iter().any(|d| !d.waits_on_review()) {
+        if !r.decisions(&q)?.is_empty() {
             let me = &ctx.cfg.me;
             return Ok(Some(me.name.clone().unwrap_or_else(|| me.id.clone())));
         }

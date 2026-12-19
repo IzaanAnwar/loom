@@ -351,13 +351,15 @@ fn scoped(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work, service: Opt
         (false, false) => cell(CellKey::Review, "Independent review on head", Mark::No, missing.join("; "), links),
     });
 
-    let mut failing = Vec::new();
+    let (mut failing, mut local) = (Vec::new(), Vec::new());
     let mut ran = false;
     for p in &prs {
-        ran |= p.ci != CiState::None;
-        let (ok, why) = council::ci_on(p);
-        if !ok {
-            failing.push(format!("{}: {why}", label(cfg, p)));
+        let ci = super::local_proof::ci_on(r, cfg, p)?;
+        ran |= p.ci != CiState::None || ci.proof.is_some();
+        if !ci.ok {
+            failing.push(format!("{}: {}", label(cfg, p), ci.why));
+        } else if let Some(proof) = &ci.proof {
+            local.push(format!("{}: local proof on tree {}", label(cfg, p), super::gate::short(&proof.tree)));
         }
     }
     let ci_links = prs
@@ -372,7 +374,10 @@ fn scoped(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work, service: Opt
             if prs.is_empty() { "no PR" } else { "no checks run" },
             vec![],
         ),
-        (false, true) => cell(CellKey::Ci, "CI green on head", Mark::Yes, "green on every head", ci_links),
+        (false, true) if local.is_empty() => {
+            cell(CellKey::Ci, "CI green on head", Mark::Yes, "green on every head", ci_links)
+        }
+        (false, true) => cell(CellKey::Ci, "CI green on head", Mark::Yes, local.join("; "), ci_links),
         (false, false) => cell(CellKey::Ci, "CI green on head", Mark::No, failing.join("; "), ci_links),
     });
 

@@ -154,7 +154,8 @@ mode = "exclusive"
 workflow = "e2e.yml"
 inputs = { environment = "qa", playwright_project = "all" }
 
-# `paths` (globs: `*` within a segment, `**` across) put a PR's changed files in the domain, for the gates.
+# `paths` (globs: `*` within a segment, `**` across) put a PR's changed files in the domain, for the council's
+# checks and the review tiers.
 [domain.billing]
 mode = "advisory"
 paths = ["**/billing/**", "**/payment/**", "**/payments/**", "**/stripe/**"]
@@ -167,16 +168,10 @@ paths = ["**/auth/**", "**/security/**"]
 mode = "advisory"
 paths = ["**/db/migration/**", "**/migrations/**", "**/*.sql"]
 
-# Policy gates: `loom sync gh` opens an owner approval on the work item of each of the self actor's open
-# PRs that needs one; `loom gate check --before merge` (run by merge-when-green.sh) exits 5 until it is closed.
-[gate.merge]
-domains = ["billing", "auth", "schema"]
-areas = ["ui"]
-risk = "high"
-
-# The council (CER-199): checks loom computes from its own facts for each PR at its current head. A merge gate the
-# sync opened passes on its own once every merge check that applies to its PR passes and none is the owner's; release
-# checks feed the proof matrix and `loom train`. A check applies when every selector it gives matches (repos: keys
+# The council (CER-199): checks loom computes from its own facts for each PR at its current head. Nobody approves a
+# merge: a PR is ready once every merge check that applies to it passes on its head (an independent review and CI
+# always do, listed or not), and its agent or the owner merges it (`merge.agent_repos`); release checks feed the proof
+# matrix and `loom train`. An `owner` check passes once the owner looked at the PR, once per PR. A check applies when every selector it gives matches (repos: keys
 # or names; paths: globs over the changed files; domains: [domain.X] paths; areas and types of the item).
 [[council.check]]
 id = "review"
@@ -238,11 +233,24 @@ domains = ["schema"]
 paths = ["**/backfill*", "**/stripe/**", "**/registrar/**", "**/epp/**", "**/openprovider/**", "**/namesilo/**", "**/sectigo/**", "**/digicert/**"]
 
 [[council.check]]
+id = "customer-ui"
+name = "UI customers see"
+kind = "owner"
+paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
+why = "UI customers see: the owner looks at its screenshots once before it merges"
+
+[[council.check]]
 id = "money-ui"
 name = "Money or pricing UI"
 kind = "owner"
-areas = ["ui"]
-paths = ["**/pricing/**", "**/billing/**", "**/checkout/**", "**/payment/**", "**/payments/**"]
+# UI files under money paths, whatever the item's areas say; a backend billing change is no UI.
+paths = [
+  "**/pricing/**/*.svelte", "**/pricing/**/*.tsx", "**/pricing/**/*.jsx", "**/pricing/**/*.vue", "**/pricing/**/*.css", "**/pricing/**/*.scss", "**/pricing/**/*.html",
+  "**/billing/**/*.svelte", "**/billing/**/*.tsx", "**/billing/**/*.jsx", "**/billing/**/*.vue", "**/billing/**/*.css", "**/billing/**/*.scss", "**/billing/**/*.html",
+  "**/checkout/**/*.svelte", "**/checkout/**/*.tsx", "**/checkout/**/*.jsx", "**/checkout/**/*.vue", "**/checkout/**/*.css", "**/checkout/**/*.scss", "**/checkout/**/*.html",
+  "**/payment/**/*.svelte", "**/payment/**/*.tsx", "**/payment/**/*.jsx", "**/payment/**/*.vue", "**/payment/**/*.css", "**/payment/**/*.scss", "**/payment/**/*.html",
+  "**/payments/**/*.svelte", "**/payments/**/*.tsx", "**/payments/**/*.jsx", "**/payments/**/*.vue", "**/payments/**/*.css", "**/payments/**/*.scss", "**/payments/**/*.html",
+]
 why = "money and pricing UI is the owner's call (owner rule, 2026-11-06)"
 
 # Review tiers (CER-233): `loom review brief <pr>` sets a PR's tier from its changed files, never from its author.

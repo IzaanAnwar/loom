@@ -205,8 +205,6 @@ str_enum!(DecisionState { Open = "open", Answered = "answered", Done = "done", D
 
 str_enum!(GateFor { Merge = "merge", Release = "release", Prod = "prod", Done = "done" });
 
-str_enum!(GateStage { AwaitingReview = "awaiting_review", Ready = "ready" });
-
 str_enum!(EvidenceKind {
     Test = "test",
     Ci = "ci",
@@ -415,7 +413,7 @@ pub enum BlockReason {
 }
 
 impl BlockReason {
-    /// One line a person or an agent reads: "waits on CER-4 (in pr)", "merge gate D-9", the note.
+    /// One line a person or an agent reads: "waits on CER-4 (in pr)", "release gate D-9", the note.
     pub fn text(&self) -> String {
         match self {
             BlockReason::Dep { work_id, stage, .. } => format!("waits on {work_id} ({})", stage.words()),
@@ -553,7 +551,7 @@ pub struct WorkCard {
     pub proofs_total: u32,
     pub decisions_open: u32,
     pub gates_open: u32,
-    /// Of `gates_open`, those still waiting on review.
+    /// Always 0 since merges stopped asking; kept until the apps stop reading it.
     #[serde(default)]
     pub gates_waiting: u32,
     pub prs: Vec<PrChip>,
@@ -782,10 +780,11 @@ pub struct Decision {
     pub answered_grant: Option<String>,
     pub answered_at: Option<Ts>,
     pub closed_at: Option<Ts>,
-    /// Only on gates sync opens: they reach the owner once `ready` (green checks and a review on the PR's head).
+    /// Replayed history only: the stage (`awaiting_review`, `ready`) a merge gate the sync opened stood at before
+    /// merges stopped asking. Nothing reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage: Option<GateStage>,
-    /// The PR head the latest review or `decide ready` was for.
+    pub stage: Option<String>,
+    /// The PR head the latest review was for (merge gates the sync opened before merges stopped asking).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_head: Option<String>,
     /// Where the standing answer came from (v13): who, through which surface, which session, the context.
@@ -831,15 +830,10 @@ pub struct AnswerFrom {
     pub reason: Option<String>,
 }
 
-impl Decision {
-    /// An open gate the owner can't act on yet: its PR still needs review or green checks.
-    pub fn waits_on_review(&self) -> bool {
-        self.state == DecisionState::Open && self.stage == Some(GateStage::AwaitingReview)
-    }
-
-    /// The PR a sync-opened gate is for.
-    pub fn gate_pr(&self) -> Option<String> {
-        self.stage.and(crate::domain::ops::gate::pr_of(&self.unblocks)).map(str::to_string)
+impl AnswerFrom {
+    /// The owner's own answer: given on the board, in a terminal or by his typed prompt, never relayed by an agent.
+    pub fn is_owners_own(&self) -> bool {
+        !self.relayed && matches!(self.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt)
     }
 }
 
@@ -928,6 +922,24 @@ pub struct PrDetail {
     pub files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_files: Option<u32>,
+    /// The old paths of the PR's renamed files, from GitHub's REST file list for this head: a path check counts them
+    /// as touched too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub previous_files: Vec<String>,
+    /// The list has a renamed file whose old path loom couldn't read for this head: a path check counts every path
+    /// as touched.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
+    /// GitHub's id for the PR's repo, so a grant by name holds only for the same repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<i64>,
+    /// GitHub's node id for the PR, so a handover or a look holds only for this PR, never one that took its URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// The base branch requires branches to be up to date before merging; None when GitHub didn't say (no rule, or
+    /// the token may not read it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_strict: Option<bool>,
     /// How many commits the PR has (v11 sync).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commits: Option<u32>,
@@ -937,6 +949,12 @@ pub struct PrDetail {
     /// Check links attached to this commit by pushes on refs other than the PR head.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unrelated_check_urls: Vec<String>,
+    /// The head commit's tree: what local proof is recorded against (`local_proof`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_tree: Option<String>,
+    /// The head has more checks than the sync reads (`checks` holds the first page).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub more_checks: bool,
 }
 
 impl PrDetail {
@@ -1569,12 +1587,12 @@ pub struct GateCheck {
     /// Before a merge: the other live session that owns the PR (not ok while it does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<crate::domain::ops::claim::Owner>,
-    /// Before a merge whose gate the council passed: the council at the head being merged (not ok unless it passes).
+    /// Before a merge: where the PR stands on its current head, with what is still missing (not ok until ready).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub council: Option<crate::domain::ops::council::Verdict>,
-    /// Each open gate the sync opened: why it still waits on review, and what clears each failing check.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub waiting: Vec<crate::domain::ops::gate::Waiting>,
+    pub ready: Option<crate::domain::ops::merge::Readiness>,
+    /// Before a merge: why this caller never merges the PR (someone else's PR, or the owner merges it); no wait clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// `status --json`; `status --line` prints `line`.
@@ -1584,9 +1602,10 @@ pub struct Status {
     pub builders_live: u32,
     pub builders_limit: u32,
     pub queued: u32,
-    /// Open decisions the owner can act on: not counting gates still waiting on review.
+    /// Open decisions the owner can act on.
     pub decisions_open: u32,
     pub gates_open: u32,
+    /// Always 0 since merges stopped asking; kept until the apps stop reading it.
     #[serde(default)]
     pub gates_waiting: u32,
     pub runs_lost: u32,
@@ -1683,8 +1702,9 @@ pub struct Board {
     pub team_prs: Vec<Pr>,
     /// The newest `synced_at` over all PRs: when GitHub data was last synced, if ever.
     pub gh_synced_at: Option<Ts>,
-    /// Open decisions the owner can act on, oldest first; gates still waiting on review are only counted.
+    /// Open decisions the owner can act on, oldest first.
     pub needs_you: Vec<Decision>,
+    /// Always 0 since merges stopped asking; kept until the apps stop reading it.
     #[serde(default)]
     pub waiting_on_review: u32,
     pub capacity: Capacity,

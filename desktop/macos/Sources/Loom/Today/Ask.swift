@@ -27,7 +27,7 @@ struct Ask: Identifiable {
     var options: [String] { card["options"].array.compactMap(\.string) }
     var descriptions: [String] { card["descriptions"].array.compactMap(\.string) }
     var plan: AskPlan? { card["plan"].isNull ? nil : AskPlan(card: card["plan"]) }
-    var prURL: URL? { card["gate"]["pr_url"].string.flatMap(URL.init(string:)) }
+    var prURL: URL? { card["merge"]["pr_url"].string.flatMap(URL.init(string:)) }
 
     /// What kind of ask it is, as its label says it.
     var kind: String {

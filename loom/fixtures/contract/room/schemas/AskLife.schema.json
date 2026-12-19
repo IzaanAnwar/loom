@@ -1,0 +1,85 @@
+{
+  "$defs": {
+    "OnEnd": {
+      "description": "What happens when an ask reaches its end unanswered.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The asker goes on with this option or assumption, and the person sees it once in the digest.",
+          "properties": {
+            "option": {
+              "type": "string"
+            },
+            "then": {
+              "const": "default",
+              "type": "string"
+            }
+          },
+          "required": [
+            "then",
+            "option"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The ask moves one step up its route; gates and permissions only ever do this.",
+          "properties": {
+            "then": {
+              "const": "escalate",
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "then",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The asker no longer needs it.",
+          "properties": {
+            "then": {
+              "const": "withdraw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "then"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Ts": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Every ask says what its asker does while it waits, when it ends, and what happens then. Nothing outlives\n`ends`.",
+  "properties": {
+    "ends": {
+      "$ref": "#/$defs/Ts"
+    },
+    "meanwhile": {
+      "description": "The work that does not depend on the answer, which the asker does now; empty when it parks instead.",
+      "type": "string"
+    },
+    "on_end": {
+      "$ref": "#/$defs/OnEnd"
+    }
+  },
+  "required": [
+    "meanwhile",
+    "ends",
+    "on_end"
+  ],
+  "title": "AskLife",
+  "type": "object"
+}

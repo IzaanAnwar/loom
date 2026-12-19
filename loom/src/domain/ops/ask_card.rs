@@ -1,5 +1,5 @@
 //! What one owner ask shows wherever it appears: the question as a headline with where it comes from on a
-//! line of its own, a real "why it matters", the item it is about, what a merge gate's PR holds (title, files,
+//! line of its own, a real "why it matters", the item it is about, what the PR on a merge line holds (title, files,
 //! review, checks, a summary and screenshots), the owner's earlier answers on the same item, whether its asker is
 //! still there, and the commands that are for agents kept apart from the owner's words. Cheap reads only: no model
 //! calls, no network.
@@ -297,8 +297,8 @@ pub const LOOM_SUBCOMMANDS: &[(&str, &[&str])] = &[
     (
         "decide",
         &[
-            "ask", "check", "present", "reword", "wait", "answer", "scope", "suggest", "supersede", "conflicts", "ready",
-            "done", "drop", "list", "show",
+            "ask", "check", "present", "reword", "wait", "answer", "scope", "suggest", "supersede", "conflicts", "done",
+            "drop", "list", "show",
         ],
     ),
 ];
@@ -335,10 +335,7 @@ pub fn earlier(r: &dyn Reader, d: &Decision) -> Result<Vec<Earlier>> {
     }
     let mut out: Vec<Earlier> = Vec::new();
     for x in found {
-        let owners = x
-            .answer_from
-            .as_ref()
-            .is_some_and(|f| matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Prompt));
+        let owners = x.answer_from.as_ref().is_some_and(AnswerFrom::is_owners_own);
         let Some(answer) = x.answer.clone().filter(|_| owners && x.id != d.id) else { continue };
         if out.iter().any(|e| e.id == x.id) {
             continue;
@@ -379,21 +376,18 @@ pub fn liveness(r: &dyn Reader, now: Ts, d: &Decision) -> Result<Option<String>>
     Ok(None)
 }
 
-/// What a merge gate's PR gives the owner to judge.
+/// What a PR on one of loom's merge lines ("Ready to merge", the owner's look) gives the owner to judge.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct GateFacts {
+pub struct MergeFacts {
     pub pr_url: String,
     /// "app#1048".
     pub pr_label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_title: Option<String>,
-    /// Why the gate is there, in plain words: "it changes schema files", "it changes the UI".
+    /// Why it is on Needs you, in plain words.
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_changed: Option<u32>,
-    /// The changed files that put the PR behind this gate (a domain gate's paths).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub matched: Vec<String>,
     /// The independent review on the PR's head: passed or not, in words.
     pub review: String,
     pub review_ok: bool,
@@ -403,34 +397,28 @@ pub struct GateFacts {
     /// Up to three lines from the PR body: what it does.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub summary: Vec<String>,
-    /// Screenshot paths or links from the item's evidence (UI gates).
+    /// Screenshot paths or links from the item's evidence, for a PR the owner looks at.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub screenshots: Vec<String>,
-    /// A UI gate: the screenshots are what to judge.
-    pub ui: bool,
-    /// A domain gate's domain ("schema", "billing").
+    /// The owner looks at its screenshots before it merges.
+    pub look: bool,
+    /// On a "Ready to merge" line, when the PR's base as last synced doesn't require branches to be up to date: what a
+    /// push to it in the last seconds would do.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub domain: Option<String>,
+    pub base_warning: Option<String>,
 }
 
-/// A gate's headline: what the owner approves, on which PR.
-pub fn gate_headline(g: &GateFacts) -> String {
-    let pr = match &g.pr_title {
-        Some(t) => format!("{}: {t}", g.pr_label),
-        None => g.pr_label.clone(),
+/// A merge line's headline: what to do, on which PR.
+pub fn merge_headline(m: &MergeFacts) -> String {
+    let pr = match &m.pr_title {
+        Some(t) => format!("{}: {t}", m.pr_label),
+        None => m.pr_label.clone(),
     };
-    match (&g.domain, g.ui) {
-        (Some(d), _) => format!("Approve the {d} change in {pr}?"),
-        (None, true) => format!("Approve the screenshots of {pr}?"),
-        (None, false) => format!("Approve merging {pr}?"),
+    match m.look {
+        true => format!("Look at {pr} before it merges"),
+        false => format!("Ready to merge {pr}"),
     }
 }
-
-/// What each answer to a gate does, in plain words (D-1023).
-pub const GATE_APPROVE: &str = "Merges the PR once its checks pass; then it goes to QA";
-pub const GATE_HOLD: &str = "Stays unmerged; the builder is told and waits for your note";
-/// Hold when no live session holds the PR: nobody is told, and the card says so rather than promise it.
-pub const GATE_HOLD_NOBODY: &str = "Stays unmerged; no session holds its PR now, so nobody is told until one picks it up";
 
 fn is_image(s: &str) -> bool {
     let l = s.to_lowercase();
@@ -487,124 +475,64 @@ pub fn summary_of(body: &str) -> Vec<String> {
     out
 }
 
-/// The facts a merge gate's card shows; None for anything but a merge gate naming its PR.
-pub fn gate_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<GateFacts>> {
-    if d.gate_for != Some(GateFor::Merge) {
-        return Ok(None);
-    }
-    let Some(url) = super::gate::pr_of(&d.unblocks).map(str::to_string) else { return Ok(None) };
-    let pr = r.pr(&url)?;
-    let label = match &pr {
-        Some(p) => super::proof::label(cfg, p),
-        // ".../acme/acme-app/pull/9401" reads "acme-app#9401" until the PR row syncs.
-        None => match url.split_once("/pull/") {
-            Some((repo, n)) => format!("{}#{n}", repo.rsplit('/').next().unwrap_or(repo)),
-            None => url.clone(),
-        },
-    };
-    // "Merge gate: app#1 changes schema paths" / "needs screenshot approval (ui)" / "is high risk".
-    let tail = d.what.split_once(&format!("{} ", label.split('#').next().unwrap_or(""))).map(|x| x.1).unwrap_or(&d.what);
-    let tail = tail.split_once(' ').map(|x| x.1).unwrap_or(tail).to_string();
-    let domain = d.what.split_once(" changes ").and_then(|(_, rest)| rest.strip_suffix(" paths")).map(str::to_string);
-    let ui = d.what.contains("screenshot approval");
-    let reason = match (&domain, ui) {
-        (Some(dm), _) => format!("It changes {dm} files, which you approve before they merge"),
-        (None, true) => "It changes what people see, so you approve its screenshots before it merges".to_string(),
-        (None, false) if d.what.ends_with(" risk") => format!("It is {}, so you approve it before it merges", tail),
-        _ => d.what.clone(),
-    };
-    let mut f = GateFacts { pr_url: url.clone(), pr_label: label, reason, ui, domain: domain.clone(), ..Default::default() };
-    if let Some(p) = &pr {
-        f.pr_title = p.title.clone();
-        f.files_changed = p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32));
-        if let Some(dm) = &domain {
-            // The paths the gate opened with, as the moot check reads them; today's loom.toml
-            // only for a gate from before they were kept.
-            let pats = match super::gate::opened_paths(r, &d.id)? {
-                Some(p) => p,
-                None => cfg.domain.get(dm).map(|x| x.paths.clone()).unwrap_or_default(),
-            };
-            f.matched = p
-                .detail
-                .files
-                .iter()
-                .filter(|file| pats.iter().any(|pat| crate::gh::gate::glob_match(pat, file)))
-                .take(8)
-                .cloned()
-                .collect();
+/// The facts the card of a merge line shows; None for any other decision.
+pub fn merge_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<MergeFacts>> {
+    let Some(mark) = super::merge::line_mark(r, d)? else { return Ok(None) };
+    let url = mark.pr.clone();
+    let Some(p) = r.pr(&url)? else { return Ok(None) };
+    let look = mark.screenshots;
+    let reason = match mark.line {
+        super::merge::Line::Look => {
+            "It changes what customers see: its agent merges it once you say it looks good".to_string()
         }
-        f.rounds = p.review_rounds;
-        f.ci = match p.ci {
-            CiState::Success => "green".into(),
-            CiState::Failure => "red".into(),
-            CiState::Pending => "running".into(),
-            CiState::None => "none".into(),
-        };
-        let evidence = match d.work_id.as_deref().or(p.work_id.as_deref()) {
-            Some(w) => r.evidence(w)?,
-            None => Vec::new(),
-        };
-        let (ok, why, _) = super::council::review_on(r, cfg, &evidence, p, p.head_sha.as_deref())?;
-        f.review_ok = ok;
-        f.review = if ok {
-            match p.head_sha.as_deref() {
-                Some(h) => format!("Passed on its head ({})", super::gate::short(h)),
-                None => "Passed".to_string(),
-            }
-        } else {
-            format!("Not passed on its head yet: {why}")
-        };
-    } else {
-        f.review = "Not synced from GitHub yet".to_string();
-        f.ci = "none".into();
+        super::merge::Line::Ready => "Its checks pass on its head: you merge it".to_string(),
+    };
+    let mut f = MergeFacts {
+        pr_url: url.clone(),
+        pr_label: super::proof::label(cfg, &p),
+        pr_title: p.title.clone(),
+        reason,
+        files_changed: p.detail.changed_files.or((!p.detail.files.is_empty()).then_some(p.detail.files.len() as u32)),
+        rounds: p.review_rounds,
+        look,
+        base_warning: (mark.line == super::merge::Line::Ready).then(|| super::merge::base_warning(&p)).flatten(),
+        ..Default::default()
+    };
+    f.ci = match p.ci {
+        CiState::Success => "green".into(),
+        CiState::Failure => "red".into(),
+        CiState::Pending => "running".into(),
+        CiState::None => "none".into(),
+    };
+    let Some(w) = d.work_id.as_deref().or(p.work_id.as_deref()) else { return Ok(Some(f)) };
+    let evidence = r.evidence(w)?;
+    let (ok, why, _) = super::council::review_on(r, cfg, &evidence, &p, p.head_sha.as_deref())?;
+    f.review_ok = ok;
+    f.review = match (ok, p.head_sha.as_deref()) {
+        (true, Some(h)) => format!("Passed on its head ({})", super::gate::short(h)),
+        (true, None) => "Passed".to_string(),
+        (false, _) => format!("Not passed on its head yet: {why}"),
+    };
+    if let Some(b) = r.thread(w)?.into_iter().find(|t| t.kind == ThreadKind::PrBody && t.parent == url) {
+        f.summary = summary_of(&b.body_md);
     }
-    // The PR body and the item's screenshots are read whether or not the PR row has synced.
-    if let Some(w) = d.work_id.as_deref().or(pr.as_ref().and_then(|p| p.work_id.as_deref())) {
-        let body = r.thread(w)?.into_iter().find(|t| t.kind == ThreadKind::PrBody && t.parent == url);
-        if let Some(b) = body {
-            f.summary = summary_of(&b.body_md);
-        }
-        if ui {
-            for e in r.evidence(w)?.iter().filter(|e| e.kind == EvidenceKind::Screenshot && e.ok) {
-                let text = format!("{} {}", e.reference.clone().unwrap_or_default(), e.body_md);
-                for img in images_in(&text) {
-                    // A `~/` path is the reader's home; the board loads absolute paths only.
-                    let img = match img.strip_prefix("~/") {
-                        Some(_) => crate::doc::join(std::path::Path::new("/"), &img).to_string_lossy().into_owned(),
-                        None => img,
-                    };
-                    if !f.screenshots.contains(&img) {
-                        f.screenshots.push(img);
-                    }
+    if look {
+        for e in evidence.iter().filter(|e| e.kind == EvidenceKind::Screenshot && e.ok) {
+            let text = format!("{} {}", e.reference.clone().unwrap_or_default(), e.body_md);
+            for img in images_in(&text) {
+                // A `~/` path is the reader's home; the board loads absolute paths only.
+                let img = match img.strip_prefix("~/") {
+                    Some(_) => crate::doc::join(std::path::Path::new("/"), &img).to_string_lossy().into_owned(),
+                    None => img,
+                };
+                if !f.screenshots.contains(&img) {
+                    f.screenshots.push(img);
                 }
             }
-            f.screenshots.truncate(6);
         }
+        f.screenshots.truncate(6);
     }
     Ok(Some(f))
-}
-
-/// Who passed (or dropped) a merge gate that is not the owner's own answer, so it still waits on the owner:
-/// "agent:main in s1, context owner rule R-1". None for an open gate or one the owner answered.
-pub fn passed_by(r: &dyn Reader, d: &Decision) -> Result<Option<String>> {
-    if d.gate_for != Some(GateFor::Merge) || d.state == DecisionState::Open || super::gate::answered_by_owner(d) {
-        return Ok(None);
-    }
-    if d.state == DecisionState::Dropped {
-        // Dropped by loom only because its PR closed: reopened, it is simply open again.
-        if super::gate::dropped_for_closed_pr(r, &d.id)? {
-            return Ok(None);
-        }
-        let q = crate::store::EventQuery {
-            decision_id: Some(d.id.clone()),
-            kinds: vec![crate::domain::event::ty::DECISION_DROPPED.into()],
-            newest_first: true,
-            limit: Some(1),
-            ..Default::default()
-        };
-        return Ok(r.events(&q)?.first().map(|e| format!("dropped by {}", e.actor_id)));
-    }
-    Ok(d.answer_from.as_ref().map(super::decide::describe).or(d.answered_by.clone()).map(|b| format!("passed by {b}")))
 }
 
 #[cfg(test)]

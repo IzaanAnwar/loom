@@ -183,11 +183,11 @@ fn closing_a_pr_without_merging_drops_its_open_gate() {
             ctx,
             &loom::domain::input::DecisionAsk {
                 kind: DecisionKind::Approval,
-                what: "Merge gate: acme-app#11 changes billing".into(),
-                ask: "Approve the merge?".into(),
-                unblocks: format!("{w} merge ({url})"),
+                what: "Release acme-app#11 to prod".into(),
+                ask: "Approve the release?".into(),
+                unblocks: format!("{w} release ({url})"),
                 options: vec![],
-                gate_for: Some(GateFor::Merge),
+                gate_for: Some(GateFor::Release),
                 work_id: Some(w.clone()),
             },
         )

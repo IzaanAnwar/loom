@@ -7,8 +7,9 @@ use crate::store::{EventQuery, Tx};
 
 use super::{Ctx, Quiet};
 
-/// Undelivered owner actions for the session, oldest first; also a liveness touch for the session, and the wake
-/// module's heartbeat (the hooks module polls this every few seconds; `ops::reach`).
+/// Undelivered owner actions for the session, oldest first (a detached wait's end is one: `loom inbox` settles the
+/// session's waits first); also a liveness touch for the session, and the wake module's heartbeat (the hooks module
+/// polls this every few seconds; `ops::reach`).
 pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxItem>> {
     own(ctx, session_id)?;
     tx.touch_session(session_id, ctx.now)?;
@@ -148,6 +149,10 @@ fn text(e: &Event, what: &str) -> String {
         ty::WORK_HANDOFF => format!("{who} edited the handoff on {work}: `loom work handoff {work}`"),
         ty::MSG_RECEIVED => super::msg::line(&super::msg::incoming(e)),
         ty::MSG_CHASED => s("text"),
+        ty::WAIT_FIRE => {
+            format!("{} fired: {}. `loom wait show {0}` has what you said you would do next", s("wait"), s("detail"))
+        }
+        ty::WAIT_TIMEOUT => format!("{} reached its deadline first: `loom wait show {0}`", s("wait")),
         other => format!("{other} by {who}"),
     }
 }

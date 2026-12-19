@@ -176,7 +176,7 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
         let result = rt.map_err(|e| e.to_string()).and_then(|rt| {
             rt.block_on(async move {
-                tokio::spawn(sweep_lost_runs(sweeper));
+                tokio::spawn(sweep_runs_and_waits(sweeper));
                 tokio::spawn(write_perf(perf_writer.0, perf_writer.1));
                 if let Some(db) = syncer.clone().filter(|_| !interval.is_zero()) {
                     tokio::spawn(background::sync_github(db, interval));
@@ -208,14 +208,18 @@ pub fn serve(app: &mut App, args: ServeArgs) -> Result<Out> {
     Out::new(&json!({ "stopped": true }), "loom serve: stopped")
 }
 
-/// Marks silent runs lost while the board is open, so a crashed builder shows without a CLI call.
-async fn sweep_lost_runs(db: worker::DbHandle) {
+/// Marks silent runs lost while the board is open, so a crashed builder shows without a CLI call, and ends waits that
+/// fired or passed their deadline while nobody looked.
+async fn sweep_runs_and_waits(db: worker::DbHandle) {
     let mut tick = tokio::time::interval(SWEEP_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
         if let Err(e) = db.write_as(SWEEPER, Source::Sync, ops::run::sweep).await {
             eprintln!("loom serve: lost-run sweep: {}", e.message);
+        }
+        if let Err(e) = background::settle_waits(&db).await {
+            eprintln!("loom serve: wait sweep: {e}");
         }
     }
 }
@@ -354,6 +358,7 @@ fn routes() -> Router<Shared> {
         .route("/api/rules/{id}/retire", post(owner::retire_rule))
         .route("/api/settings/runtime", get(owner::runtime_settings))
         .route("/api/settings/runtime/{key}", post(owner::set_setting))
+        .route("/api/settings/runtime/{key}/confirmation", post(owner::setting_confirmation))
         .route("/api/capacity", post(api::set_capacity))
         .route("/api/review/{repo}", axum::routing::put(api::put_review))
         .route("/api/decisions/{id}/done", post(api::done))

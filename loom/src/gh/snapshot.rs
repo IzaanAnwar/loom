@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::node::{CheckContext, PrNode};
 use crate::clock::Ts;
 use crate::domain::model::*;
+use crate::domain::ops::local_proof::NOT_STARTED;
 
 /// What one PR looks like now, before it is compared with the stored row.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,23 +17,10 @@ pub struct Snapshot {
     /// "Review round N" headings in the body.
     pub body_rounds: u32,
     pub failed_checks: Vec<String>,
-    /// The first 100 changed paths.
-    pub files: Vec<String>,
-    /// How many files the PR changes; more than `files` holds means the list is cut short.
-    pub changed_files: Option<u32>,
     /// The head's last commits, oldest first.
     pub commits: Vec<SeenCommit>,
     /// The checks on the head once they all finished.
     pub ci_run: Option<CiRun>,
-    /// The base branch's tip per GitHub (`baseRefOid`).
-    pub base_oid: Option<String>,
-    /// GitHub's list has a renamed or copied file, whose source path it doesn't give: the list
-    /// doesn't show every path the PR touches.
-    pub renamed: bool,
-    /// The repo's trunk tips per GitHub (`Data::trunk_tips`), as (branch, commit id); set by the sync.
-    pub trunk_tips: Vec<(String, String)>,
-    /// The repo's default branch per GitHub; set by the sync.
-    pub default_branch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +57,8 @@ pub struct Review {
 }
 
 pub struct Who<'a> {
-    pub self_login: Option<&'a str>,
+    /// Every login of the owner: `self.gh_login` and `self.aliases`.
+    pub self_logins: &'a [String],
     pub author_id: Option<String>,
     pub work_id: Option<String>,
     /// A PR last active before this is stale.
@@ -79,7 +68,7 @@ pub struct Who<'a> {
 pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     let login = n.author.as_ref().map(|a| a.login.clone());
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    let own = matches!((login.as_deref(), who.self_login), (Some(a), Some(s)) if same(a, s));
+    let own = login.as_deref().is_some_and(|a| who.self_logins.iter().any(|s| same(a, s)));
     let state = match n.state.as_str() {
         "MERGED" => PrState::Merged,
         "CLOSED" => PrState::Closed,
@@ -113,14 +102,11 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
     let failed_checks = contexts
         .iter()
-        .filter(|c| {
-            matches!(c.conclusion.as_deref(), Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE"))
-                || matches!(c.state.as_deref(), Some("FAILURE" | "ERROR"))
-        })
+        .filter(|c| check_state(c) == CiState::Failure)
         .filter_map(|c| c.name.clone().or_else(|| c.context.clone()))
         .collect();
     let stale = matches!((n.updated_at, who.stale_before), (Some(u), Some(b)) if u < b);
-    let awaiting = awaiting(state, own, &requested, who.self_login, stale);
+    let awaiting = awaiting(state, own, &requested, who.self_logins, stale);
     let mut latest: Vec<ReviewBy> = Vec::new();
     for r in n.reviews.iter() {
         let Some(by) = r.author.as_ref().map(|a| a.login.clone()) else { continue };
@@ -141,10 +127,6 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     }
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     let files: Vec<String> = n.files.as_ref().map(|f| f.iter().map(|p| p.path.clone()).collect()).unwrap_or_default();
-    let renamed = n
-        .files
-        .as_ref()
-        .is_some_and(|f| f.iter().any(|p| matches!(p.change_type.as_deref(), Some("RENAMED" | "COPIED"))));
     let detail = PrDetail {
         reviews: latest,
         requested: requested.clone(),
@@ -157,10 +139,20 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
             .map(|i| super::issue_ref(&i.repository.name_with_owner, i.number))
             .collect(),
         author_login: login.clone(),
-        files: files.clone(),
+        files,
         changed_files: n.changed_files,
+        previous_files: Vec::new(),
+        renamed: super::renames::has_rename(n),
+        repo_id: None,
+        node_id: n.id.clone(),
+        base_strict: n
+            .base_ref
+            .as_ref()
+            .map(|b| b.branch_protection_rule.as_ref().is_some_and(|r| r.requires_strict_status_checks)),
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
+        head_tree: commit.and_then(|c| c.tree.as_ref()).map(|t| t.oid.clone()),
+        more_checks: rollup.is_some_and(|r| r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)),
         unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())
             .filter(|check| unrelated_push(check, &n.head_ref_name))
             .filter_map(|check| check.details_url.clone())
@@ -224,22 +216,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         }
         _ => None,
     };
-    Snapshot {
-        pr,
-        own,
-        closed_at: n.closed_at,
-        reviews,
-        body_rounds,
-        failed_checks,
-        files,
-        changed_files: n.changed_files,
-        commits,
-        ci_run,
-        base_oid: n.base_ref_oid.clone(),
-        renamed,
-        trunk_tips: Vec::new(),
-        default_branch: None,
-    }
+    Snapshot { pr, own, closed_at: n.closed_at, reviews, body_rounds, failed_checks, commits, ci_run }
 }
 
 /// GitHub's commit rollup can include deployment runs on a tag or branch other than the PR's head ref.
@@ -276,6 +253,8 @@ fn unrelated_push(check: &CheckContext, head_ref: &str) -> bool {
     })
 }
 
+/// The one verdict on a check: green (success, neutral, skipped), failed (any other conclusion, a failed or errored
+/// status), or still running.
 fn check_state(check: &CheckContext) -> CiState {
     match (check.state.as_deref(), check.status.as_deref(), check.conclusion.as_deref()) {
         (Some("SUCCESS"), _, _) | (_, Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED")) => CiState::Success,
@@ -297,11 +276,11 @@ fn review_state(s: &str) -> Option<PrReview> {
 /// wait on the owner unless only others were asked to review; another author's PR waits on the owner when
 /// the owner was asked, on the team when anyone else was, and on nobody otherwise. A PR that would wait on the
 /// owner but has been idle past `review.stale_days` is `Stale`.
-pub fn awaiting(state: PrState, own: bool, requested: &[String], self_login: Option<&str>, stale: bool) -> PrAwaiting {
+pub fn awaiting(state: PrState, own: bool, requested: &[String], self_logins: &[String], stale: bool) -> PrAwaiting {
     if state != PrState::Open {
         return PrAwaiting::None;
     }
-    let is_self = |r: &String| self_login.is_some_and(|s| r.eq_ignore_ascii_case(s));
+    let is_self = |r: &String| self_logins.iter().any(|s| r.eq_ignore_ascii_case(s));
     let asks_self = requested.iter().any(is_self);
     let asks_others = requested.iter().any(|r| !is_self(r));
     match (own, asks_self, asks_others) {
@@ -329,6 +308,17 @@ pub fn review_rounds_in(body: &str) -> u32 {
     count.max(highest)
 }
 
+/// The verdict `check_json` stored on a check (`check_state`); a check stored without one is still running.
+pub fn stored_state(check: &Value) -> CiState {
+    check.get("state").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(CiState::Pending)
+}
+
+/// GitHub's own note that it refused to start a job (`local_proof::NOT_STARTED`), in its words.
+fn not_started(c: &CheckContext) -> Option<String> {
+    let notes = c.annotations.as_ref().map(|a| a.nodes.as_slice()).unwrap_or_default();
+    notes.iter().filter_map(|a| a.message.as_deref()).find(|m| m.starts_with(NOT_STARTED)).map(str::to_string)
+}
+
 fn check_json(c: &CheckContext) -> Value {
     let lower = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
     match (&c.name, &c.context) {
@@ -339,6 +329,10 @@ fn check_json(c: &CheckContext) -> Value {
             "started_at": c.started_at,
             "completed_at": c.completed_at,
             "url": c.details_url,
+            "state": check_state(c),
+            "app": c.check_suite.as_ref().and_then(|s| s.app.as_ref()).map(|a| a.slug.clone()),
+            "steps": c.steps.as_ref().map(|s| s.total_count),
+            "not_started": not_started(c),
         }),
         (None, ctx) => {
             let state = c.state.as_deref().unwrap_or("PENDING");
@@ -350,6 +344,7 @@ fn check_json(c: &CheckContext) -> Value {
                 "started_at": c.created_at,
                 "completed_at": Value::Null,
                 "url": c.target_url,
+                "state": check_state(c),
             })
         }
     }
@@ -359,14 +354,47 @@ fn check_json(c: &CheckContext) -> Value {
 mod tests {
     use super::*;
 
+    /// One verdict per check, stored with it: every conclusion but success, neutral and skipped is a failure.
+    #[test]
+    fn every_non_success_conclusion_is_a_failure() {
+        let check = |conclusion: &str| -> CheckContext {
+            serde_json::from_value(json!({"name": "e2e", "status": "COMPLETED", "conclusion": conclusion})).unwrap()
+        };
+        for c in ["FAILURE", "CANCELLED", "STALE", "ACTION_REQUIRED", "TIMED_OUT"] {
+            assert_eq!(check_state(&check(c)), CiState::Failure, "{c}");
+            assert_eq!(check_json(&check(c))["state"], "failure", "{c}");
+        }
+        assert_eq!(check_state(&check("SKIPPED")), CiState::Success);
+        let running: CheckContext = serde_json::from_value(json!({"name": "e2e", "status": "IN_PROGRESS"})).unwrap();
+        assert_eq!(check_state(&running), CiState::Pending);
+    }
+
+    /// A job GitHub refused to start keeps GitHub's own words for it, whichever of its notes says so; any other note
+    /// is no refusal.
+    #[test]
+    fn a_job_keeps_githubs_refusal_in_its_words() {
+        let refusal = "The job was not started because recent account payments have failed.";
+        let job = |notes: Value| -> Value {
+            let c: CheckContext = serde_json::from_value(json!({"name": "build", "status": "COMPLETED",
+                "conclusion": "FAILURE", "steps": {"totalCount": 0}, "annotations": {"nodes": notes},
+                "checkSuite": {"app": {"slug": "github-actions"}}}))
+            .unwrap();
+            check_json(&c)
+        };
+        let refused = job(json!([{"message": "Queue times may be longer."}, {"message": refusal}]));
+        assert_eq!(refused["not_started"], refusal);
+        assert_eq!((refused["app"].as_str(), refused["steps"].as_u64()), (Some("github-actions"), Some(0)));
+        assert_eq!(job(json!([{"message": "Process completed with exit code 1."}]))["not_started"], Value::Null);
+        assert_eq!(job(json!([]))["not_started"], Value::Null);
+    }
+
     #[test]
     fn open_and_merged_prs_keep_their_changed_files() {
         let repos: Value = serde_json::from_str(include_str!("../../fixtures/gh/graphql-repos.json")).unwrap();
         let mut node = repos.pointer("/data/open/nodes/0").unwrap().clone();
         let now: Ts = "2026-11-04T12:00:00Z".parse().unwrap();
-        let who = || Who { self_login: None, author_id: None, work_id: None, stale_before: None };
+        let who = || Who { self_logins: &[], author_id: None, work_id: None, stale_before: None };
         let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now);
-        assert_eq!(open.files.len(), 2, "the gates still read them");
         assert_eq!(open.pr.detail.files.len(), 2, "the council reads an open PR's paths (migration numbers)");
         node["state"] = "MERGED".into();
         let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now);
@@ -382,8 +410,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pr_under_any_owner_login_is_his_own() {
+        let repos: Value = serde_json::from_str(include_str!("../../fixtures/gh/graphql-repos.json")).unwrap();
+        let mut node = repos.pointer("/data/open/nodes/0").unwrap().clone();
+        node["author"]["login"] = "OwnerPersonal".into();
+        let logins = vec!["owner-work".to_string(), "ownerpersonal".to_string()];
+        let who = Who { self_logins: &logins, author_id: None, work_id: None, stale_before: None };
+        let snap = snapshot("r", &serde_json::from_value(node).unwrap(), who, "2026-11-04T12:00:00Z".parse().unwrap());
+        assert!(snap.own, "a PR written under an alias is the owner's own");
+    }
+
+    #[test]
+    fn a_review_asked_of_any_owner_login_waits_on_him() {
+        let logins = vec!["owner-work".to_string(), "owner-personal".to_string()];
+        let asked = vec!["Owner-Personal".to_string()];
+        assert_eq!(awaiting(PrState::Open, false, &asked, &logins, false), PrAwaiting::Owner);
+    }
+
+    #[test]
     fn awaiting_follows_who_was_asked() {
-        let me = Some("owner-login");
+        let logins = vec!["owner-login".to_string()];
+        let me = logins.as_slice();
         let ask = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(awaiting(PrState::Open, true, &[], me, false), PrAwaiting::Owner);
         assert_eq!(awaiting(PrState::Open, true, &ask(&["CyOtherLogin"]), me, false), PrAwaiting::Team);

@@ -126,11 +126,9 @@ struct AskCard: View {
             .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")
             // Beside the answers it belongs to, not across the card.
             Menu {
-                if ask.gate != nil {
-                    Button("Reject…") { rejecting = true }
-                    if let url = ask.prURL { Link("Open the Pull Request", destination: url) }
-                    Divider()
-                }
+                if ask.gate != nil { Button("Reject…") { rejecting = true } }
+                if let url = ask.prURL { Link("Open the Pull Request", destination: url) }
+                if ask.gate != nil || ask.prURL != nil { Divider() }
                 if ask.card["explain_asked"].isNull {
                     Button("Explain in Plainer Words") {
                         Task { await model.act("decision.explain", ["id": .string(ask.id)], done: "Asked for a plainer explanation") }

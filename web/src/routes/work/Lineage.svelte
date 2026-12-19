@@ -32,11 +32,6 @@
     return null;
   }
   const stage = (ok: boolean) => (ok ? 'ok' : 'todo');
-  /** The open gates the sync opened for this PR (their `unblocks` ends in its URL), by stage. */
-  function gates(pr: Pr): { waiting: string[]; ready: string[] } {
-    const mine = view.decisions.filter((d) => d.state === 'open' && d.stage && d.unblocks.endsWith(`(${pr.url})`));
-    return { waiting: mine.filter((d) => d.stage === 'awaiting_review').map((d) => d.id), ready: mine.filter((d) => d.stage === 'ready').map((d) => d.id) };
-  }
 
   async function link(e: SubmitEvent) {
     e.preventDefault();
@@ -100,7 +95,6 @@
     {#each lin.prs as l (l.pr.url)}
       {@const pr = l.pr}
       {@const m = mergeWord(pr)}
-      {@const g = gates(pr)}
       <article class="pr" data-pr={pr.url}>
         <header>
           <a href={safeUrl(pr.url)} target="_blank" rel="noopener noreferrer" class="ref">{prName(pr.url)}</a>
@@ -113,8 +107,6 @@
           <span class="fact {pr.ci === 'failure' ? 'critical' : pr.ci === 'success' ? 'ok' : pr.ci === 'pending' ? 'warning' : ''}">CI {lower(pr.ci)}</span>
           {#if m}<span class="fact {m.tone}">{m.word}</span>{/if}
           {#if pr.awaiting !== 'none'}<span class="fact muted">waiting on {pr.awaiting}</span>{/if}
-          {#if g.waiting.length}<span class="fact warning" data-gate-waiting>gate {g.waiting.join(', ')} waiting on review</span>{/if}
-          {#if g.ready.length}<span class="fact">gate {g.ready.join(', ')} ready for you</span>{/if}
         </p>
         {#if pr.detail?.reviews.length || pr.detail?.requested.length}
           <p class="facts reviews">

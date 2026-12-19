@@ -71,7 +71,7 @@ fixtures! {
     "api/decision-task.json" => loom::domain::ops::decide::TaskView,
     "cli/decide-list.json" => Vec<Decision>,
     "cli/gate-check.json" => GateCheck,
-    "cli/gate-check-council.json" => GateCheck,
+    "cli/gate-check-merge.json" => GateCheck,
     "cli/train.json" => loom::domain::ops::train::Train,
     "cli/council.json" => Vec<loom::domain::ops::council::Verdict>,
     "cli/coord.json" => loom::domain::ops::coord::Coord,

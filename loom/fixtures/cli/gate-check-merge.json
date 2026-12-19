@@ -4,7 +4,14 @@
   "before": "merge",
   "ok": false,
   "open": [],
-  "council": {
+  "ready": {
+    "pr": "https://github.com/acme/acme-app/pull/560",
+    "label": "app#560",
+    "merger": "owner",
+    "ready": false,
+    "missing": ["Independent review on head: reviewed at aaaaaaa, head is now bbbbbbb; to clear: a reviewer (not the builder) records `loom evidence add --work CER-1 --kind review --revision bbbbbbb --ref app#560`"],
+    "owner_look": false,
+    "council": {
     "pr": "https://github.com/acme/acme-app/pull/560",
     "label": "app#560",
     "head": "bbbbbbb2222",
@@ -28,5 +35,6 @@
     ],
     "passed": false,
     "needs_owner": false
+  }
   }
 }

@@ -299,11 +299,6 @@ pub fn record(tx: &mut dyn Tx, ctx: &Ctx, session: &str, a: &Attempt) -> Result<
             d.id
         ));
     }
-    if super::skip_ci::is_question(&*tx, &d.id)? {
-        return refused(
-            "it asks to merge before CI finishes: the owner answers it on the board or in a terminal".to_string(),
-        );
-    }
     let Some(answer) = answer_for(&d, &a.said) else {
         if matches!(a.said, Said::Words(_)) && d.options.is_empty() {
             return Ok(None);
