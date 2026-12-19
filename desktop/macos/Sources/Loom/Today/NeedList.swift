@@ -76,6 +76,16 @@ private struct NeedRow: View {
 
     @State private var isClosing = false
     @State private var closing: Task<Void, Never>?
+    /// Whether its answer is built: on a click it comes the frame after the card opens, so the click itself shows in
+    /// its own frame, and the whole answer is laid out once, in the frame after.
+    @State private var isBuilt: Bool
+
+    init(model: TodayModel, need: Need, isFirst: Bool) {
+        self.model = model
+        self.need = need
+        self.isFirst = isFirst
+        _isBuilt = State(initialValue: model.openNeed == need.id)
+    }
 
     private var isOpen: Bool { model.openNeed == need.id }
 
@@ -106,7 +116,7 @@ private struct NeedRow: View {
             .accessibilityHint(isOpen ? "Closes it" : "Opens it to answer")
             // Closing, the content stays inside the card, so it moves with it, and fades with the card's own spring as
             // the card closes round it; it leaves the hierarchy once the card has closed.
-            if isOpen || isClosing {
+            if isBuilt && (isOpen || isClosing) {
                 content
                     .padding(.leading, 41)
                     .padding(.trailing, 14)
@@ -122,11 +132,17 @@ private struct NeedRow: View {
         .geometryGroup()
         .onChange(of: isOpen) { _, open in
             closing?.cancel()
-            guard !open else { return isClosing = false }
+            if open {
+                isClosing = false
+                if !isBuilt { afterThisFrame { if isOpen { withMotion(Motion.fold) { isBuilt = true } } } }
+                return
+            }
             isClosing = true
             closing = Task {
                 try? await Task.sleep(for: .milliseconds(240))
-                if !Task.isCancelled { isClosing = false }
+                guard !Task.isCancelled else { return }
+                isClosing = false
+                isBuilt = false
             }
         }
         // The fill and the outline belong to the card that clips: as it grows or closes, they follow its edge.
