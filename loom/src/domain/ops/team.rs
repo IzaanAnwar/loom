@@ -626,8 +626,23 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
 
 /// A team board outcome's id (`TEAM-12`): its prefix is the linked hub's.
 pub fn is_team_outcome(r: &dyn Reader, id: &str) -> Result<bool> {
-    let prefix = r.meta("link.prefix")?;
+    let prefix = hub_key(r)?;
     Ok(prefix.is_some_and(|p| id.split_once('-').is_some_and(|(x, n)| x == p && n.parse::<i64>().is_ok_and(|n| n > 0))))
+}
+
+/// The key the linked team hub gives its outcomes.
+pub fn hub_key(r: &dyn Reader) -> Result<Option<String>> {
+    r.meta("link.prefix")
+}
+
+/// Refuses `key` for local items when the linked hub's outcomes take it: a local label would then name a team id.
+pub fn refuse_hub_key(r: &dyn Reader, key: &str) -> Result<()> {
+    match hub_key(r)? {
+        Some(hub) if hub.eq_ignore_ascii_case(key) => Err(Error::usage(format!(
+            "{key} is the team hub's key: its outcomes are {hub}-n, so local items take another key"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Accepting a teammate's hand-over of an item this board doesn't have makes it here: a team outcome under

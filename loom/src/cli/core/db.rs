@@ -67,7 +67,8 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
                 .collect::<Vec<_>>()
                 .join("\n");
             let v = serde_json::json!({"rows": t.rows, "truncated": truncated, "total": t.total, "more": t.more});
-            Out::new(&v, text)
+            // Rows as stored: an item's id is its first id here, the one a next query matches.
+            Ok(Out::new(&v, text)?.as_written())
         }
         DbCmd::Schema { table } => {
             let name = table.unwrap_or_default();

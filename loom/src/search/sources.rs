@@ -122,7 +122,7 @@ fn doc(
 }
 
 fn item_title(w: &WorkSrc) -> String {
-    format!("{} {}", w.id, w.title)
+    format!("{} {}", w.label, w.title)
 }
 
 /// An item and its handoff, comments and evidence; the keys of its deleted comments.

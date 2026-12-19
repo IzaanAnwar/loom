@@ -430,6 +430,14 @@ pub struct ExecSummary {
     pub counts: BTreeMap<ExecState, u32>,
 }
 
+/// A label `loom work rekey` gave an item (`store::label`): what loom shows in place of the id it was created with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkLabel {
+    pub label: String,
+    pub work_id: String,
+    pub current: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Work {
     pub id: String,
@@ -656,6 +664,9 @@ pub struct WorkDetail {
     /// PRs naming the item whose author may not link it: shown, not applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposed_prs: Vec<crate::gh::sync::ProposedLink>,
+    /// The ids it was shown with before `loom work rekey` moved it, newest first; each still names it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_known_as: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

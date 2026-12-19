@@ -333,8 +333,8 @@ impl SqliteStore {
         // `user_version` alone: an older writer that ran across the migration left events they don't hold.
         if super::rollup::behind(&store.conn)? {
             store.conn.execute_batch("BEGIN IMMEDIATE")?;
-            let done = super::rollup::behind(&store.conn)
-                .and_then(|b| if b { rebuild_rollups(&store.conn) } else { Ok(0) });
+            let done =
+                super::rollup::behind(&store.conn).and_then(|b| if b { rebuild_rollups(&store.conn) } else { Ok(0) });
             match done {
                 Ok(_) => store.conn.execute_batch("COMMIT")?,
                 Err(e) => {
@@ -1639,33 +1639,30 @@ impl Reader for SqliteTx<'_> {
         self.memo(
             || format!("work {id}"),
             || {
-                let sql = format!("SELECT {WORK_COLS} FROM work WHERE id = ({})", super::rekey::RESOLVE);
+                let sql = format!("SELECT {WORK_COLS} FROM work WHERE id = ({})", super::label::RESOLVE);
                 self.one(&sql, [id], work_row)
             },
         )
     }
 
     fn resolve_work_id(&self, id: &str) -> Result<Option<String>> {
-        self.one(super::rekey::RESOLVE, [id], |r| r.get(0))
+        self.one(super::label::RESOLVE, [id], |r| r.get(0))
     }
 
-    fn work_aliases(&self, work_id: &str) -> Result<Vec<String>> {
-        self.strings("SELECT old_id FROM work_alias WHERE work_id = ? ORDER BY moved_at, old_id", work_id)
+    fn work_labels(&self) -> Result<Vec<WorkLabel>> {
+        super::label::all(self.c)
+    }
+
+    fn earlier_labels(&self, work_id: &str) -> Result<Vec<String>> {
+        super::label::earlier(self.c, work_id)
     }
 
     fn item_keys(&self) -> Result<Vec<String>> {
-        self.many(super::rekey::ITEM_KEYS, [], |r| r.get(0))
+        self.many(super::label::ITEM_KEYS, [], |r| r.get(0))
     }
 
     fn max_item_number(&self, key: &str) -> Result<u64> {
-        let n: i64 = self.c.query_row(
-            "SELECT COALESCE(MAX(CAST(substr(id, length(?1) + 2) AS INTEGER)), 0) FROM \
-             (SELECT id FROM work WHERE substr(id, 1, length(?1) + 1) = ?1 || '-' \
-              UNION ALL SELECT old_id FROM work_alias WHERE substr(old_id, 1, length(?1) + 1) = ?1 || '-')",
-            [key],
-            |r| r.get(0),
-        )?;
-        Ok(n.max(0) as u64)
+        super::label::max_number(self.c, key)
     }
 
     fn work_by_ext(&self, source: ExtSource, ext_ref: &str) -> Result<Option<Work>> {
@@ -2305,11 +2302,9 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>> {
-        let rows = self.many(
-            "SELECT work_id, fact_seq FROM work_activity WHERE fact_seq IS NOT NULL",
-            [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-        )?;
+        let rows = self.many("SELECT work_id, fact_seq FROM work_activity WHERE fact_seq IS NOT NULL", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
         Ok(rows.into_iter().collect())
     }
 
@@ -2476,7 +2471,6 @@ impl Reader for SqliteTx<'_> {
             None => self.many("SELECT work_id, at, from_stage, to_stage FROM stage_change ORDER BY seq", [], row),
         }
     }
-
 }
 
 /// A savepoint's name goes into SQL as is: letters, digits and `_` only.
@@ -2646,8 +2640,8 @@ impl Tx for SqliteTx<'_> {
         Ok(())
     }
 
-    fn rekey_work(&mut self, from: &str, to: &str, at: Ts) -> Result<()> {
-        super::rekey::rekey_work(self.c, from, to, at)
+    fn relabel_work(&mut self, work_id: &str, label: &str, at: Ts) -> Result<()> {
+        super::label::relabel(self.c, work_id, label, at)
     }
 
     fn update_work(&mut self, w: &Work) -> Result<()> {

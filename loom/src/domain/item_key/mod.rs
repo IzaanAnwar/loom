@@ -1,19 +1,21 @@
 //! Item ids are `<KEY>-<n>`. A project's items take its key (`[work.projects.<name>] key`) and count on their own;
 //! an item in a repo no project names takes `[work] prefix`. `ItemKeys` is the one reader of ids, in text, a
-//! branch or an argument, and `resolve` the one answer to which item an id names now: an id `loom work rekey` moved
-//! keeps naming its item through its alias.
+//! branch or an argument, and `resolve` the one answer to which item an id names: the id it was created with, or any
+//! label `loom work rekey` gave it (`Labels`).
 
+mod labels;
 mod plan;
 mod projects;
 
+pub use labels::{ALSO_KNOWN_AS, ITEM_ARGS, ITEM_FIELDS, KEEP_FIELDS, Labels};
 pub use plan::plan_ids;
-pub use projects::{key_for_repo, key_of, key_shaped, project, project_of, validate};
+pub use projects::{key_for_repo, key_of, key_shaped, normalize, project, project_of, validate};
 
 use crate::config::Config;
 use crate::error::Result;
 use crate::store::Reader;
 
-/// The keys ids are read with, longest first, each in its configured spelling.
+/// The keys ids are read with, upper case, longest first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ItemKeys {
     keys: Vec<String>,
@@ -25,7 +27,7 @@ impl ItemKeys {
         for k in keys {
             let k = k.as_ref();
             if !k.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(k)) {
-                out.push(k.to_string());
+                out.push(k.to_ascii_uppercase());
             }
         }
         out.sort_by_key(|k| std::cmp::Reverse(k.len()));
@@ -54,7 +56,7 @@ impl ItemKeys {
         &self.keys
     }
 
-    /// `word` in its configured spelling, when it is a key (any case).
+    /// `word` upper case, when it is a key (any case).
     pub fn canonical(&self, word: &str) -> Option<&str> {
         self.keys.iter().find(|k| k.eq_ignore_ascii_case(word)).map(String::as_str)
     }
@@ -108,12 +110,12 @@ impl ItemKeys {
     }
 }
 
-/// The id of the item `id` names now: `id` while an item has it, else the item an alias moved it to.
+/// The created id of the item `id` names: `id` itself, or a label it has or had.
 pub fn resolve(r: &dyn Reader, id: &str) -> Result<Option<String>> {
     r.resolve_work_id(id)
 }
 
-/// `ids` that name an item, each as the item's id now, distinct, in order.
+/// `ids` that name an item, each as the item's created id, distinct, in order.
 pub fn resolve_all(r: &dyn Reader, ids: impl IntoIterator<Item = String>) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for id in ids {
@@ -124,78 +126,6 @@ pub fn resolve_all(r: &dyn Reader, ids: impl IntoIterator<Item = String>) -> Res
         }
     }
     Ok(out)
-}
-
-/// An argument that names an item by an id `loom work rekey` moved, with the item's id now: a bare id,
-/// `--flag=<id>` or a comma list. `None` when nothing in it moved; an id is never only respelled.
-pub fn resolve_arg(r: &dyn Reader, keys: &ItemKeys, arg: &str) -> Result<Option<String>> {
-    let (head, list) = match arg.split_once('=') {
-        Some((flag, rest)) if flag.starts_with("--") => (format!("{flag}="), rest),
-        _ => (String::new(), arg),
-    };
-    let mut changed = false;
-    let mut parts = Vec::new();
-    for part in list.split(',') {
-        let now = match keys.parse(part) {
-            Some(id) => resolve(r, &id)?.filter(|now| *now != id),
-            None => None,
-        };
-        changed |= now.is_some();
-        parts.push(now.unwrap_or_else(|| part.to_string()));
-    }
-    Ok(changed.then(|| format!("{head}{}", parts.join(","))))
-}
-
-/// Every string in `v` that names an id `loom work rekey` moved, written as its item's id now (`resolve_arg`): a
-/// desktop call's arguments read the item an old id names, whichever field holds it.
-pub fn resolve_json(r: &dyn Reader, keys: &ItemKeys, v: &mut serde_json::Value) -> Result<()> {
-    use serde_json::Value;
-    match v {
-        Value::String(s) => {
-            if let Some(now) = resolve_arg(r, keys, s)? {
-                *s = now;
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                resolve_json(r, keys, item)?;
-            }
-        }
-        Value::Object(fields) => {
-            for field in fields.values_mut() {
-                resolve_json(r, keys, field)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// `target`, a URL path with its query, with each segment and query value that names a moved id written as its
-/// item's id now; `None` when nothing moved.
-pub fn resolve_target(r: &dyn Reader, keys: &ItemKeys, target: &str) -> Result<Option<String>> {
-    let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
-    let mut changed = false;
-    let mut segments = Vec::new();
-    for seg in path.split('/') {
-        let now = resolve_arg(r, keys, seg)?;
-        changed |= now.is_some();
-        segments.push(now.unwrap_or_else(|| seg.to_string()));
-    }
-    let mut out = segments.join("/");
-    if let Some(q) = query {
-        let mut pairs = Vec::new();
-        for pair in q.split('&') {
-            let now = match pair.split_once('=') {
-                Some((k, v)) => resolve_arg(r, keys, v)?.map(|v| format!("{k}={v}")),
-                None => None,
-            };
-            changed |= now.is_some();
-            pairs.push(now.unwrap_or_else(|| pair.to_string()));
-        }
-        out = format!("{out}?{}", pairs.join("&"));
-    }
-    Ok(changed.then_some(out))
 }
 
 #[cfg(test)]

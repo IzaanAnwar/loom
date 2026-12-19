@@ -18,7 +18,8 @@ use std::ffi::OsString;
 
 use clap::{Parser, Subcommand};
 
-use crate::error::Result;
+use crate::domain::item_key::{ITEM_ARGS, Labels};
+use crate::error::{Error, Result};
 use crate::server;
 use app::{App, Out};
 
@@ -114,14 +115,18 @@ pub fn flag_hint(args: &[String], e: &clap::Error) -> Option<String> {
     if path.len() == 1 {
         return None;
     }
-    let longs: Vec<String> =
-        at.get_arguments().filter_map(|a| a.get_long().map(str::to_string)).filter(|l| l != "help" && l != "json").collect();
+    let longs: Vec<String> = at
+        .get_arguments()
+        .filter_map(|a| a.get_long().map(str::to_string))
+        .filter(|l| l != "help" && l != "json")
+        .collect();
     let bad = match e.get(ContextKind::InvalidArg) {
         Some(ContextValue::String(s)) => s.split('=').next().unwrap_or_default().trim_start_matches('-').to_string(),
         _ => String::new(),
     };
     let like: Vec<String> = if e.kind() == K::UnknownArgument && !bad.is_empty() {
-        let synonyms: &[(&str, &str)] = &[("body", "message"), ("text", "message"), ("msg", "message"), ("m", "message"), ("f", "file")];
+        let synonyms: &[(&str, &str)] =
+            &[("body", "message"), ("text", "message"), ("msg", "message"), ("m", "message"), ("f", "file")];
         longs
             .iter()
             .filter(|l| {
@@ -415,31 +420,34 @@ pub enum DocCmd {
     Open(server::DocOpenArgs),
 }
 
-/// The arguments with every id `loom work rekey` moved written as its item's id now (`item_key::resolve_arg`), or
-/// `None` when none names a moved id: each command then reads the item an old id names, whichever argument holds it.
-/// Hooks name no item in their arguments and run on every tool call, so they are left as they are.
-pub fn with_moved_ids(app: &mut App, cmd: &Command, args: Vec<OsString>) -> Result<Option<Vec<OsString>>> {
-    use crate::domain::item_key::{ItemKeys, resolve_arg};
+/// `cmd` parsed again from `args` with each label in an item argument (`item_key::ITEM_ARGS`) as its item's created
+/// id, and the labels, which the output is shown with (`Out::labeled`). Only those arguments are read: a title, a
+/// body file's path or a child command's arguments after `--` stay as written. Hooks name no item in their arguments
+/// and run on every tool call, so they keep theirs.
+pub fn with_item_labels(app: &mut App, cmd: Command, args: Vec<OsString>) -> Result<(Command, Labels)> {
     use crate::store::Store;
-    if matches!(cmd, Command::Hook(_)) {
-        return Ok(None);
+    let labels = app.db.read(|r| Labels::load(r))?;
+    if labels.is_empty() || matches!(cmd, Command::Hook(_)) {
+        return Ok((cmd, labels));
     }
-    let cfg = &app.cfg;
-    app.db.read(|r| {
-        let keys = ItemKeys::load(cfg, r)?;
-        let mut moved = false;
-        let mut out = Vec::with_capacity(args.len());
-        for arg in args {
-            match arg.to_str().map(|a| resolve_arg(r, &keys, a)).transpose()?.flatten() {
-                Some(now) => {
-                    moved = true;
-                    out.push(OsString::from(now));
-                }
-                None => out.push(arg),
-            }
+    let labels = std::sync::Arc::new(labels);
+    let parser = item_args(<Cli as clap::CommandFactory>::command(), &labels);
+    let matches = parser.try_get_matches_from(args).map_err(|e| Error::usage(e.to_string()))?;
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).map_err(|e| Error::usage(e.to_string()))?;
+    Ok((cli.cmd, std::sync::Arc::unwrap_or_clone(labels)))
+}
+
+/// `cmd` with every `ITEM_ARGS` argument that takes text reading a label as its item's created id.
+fn item_args(cmd: clap::Command, labels: &std::sync::Arc<Labels>) -> clap::Command {
+    let cmd = cmd.mut_args(|arg| {
+        let text = arg.get_value_parser().type_id() == std::any::TypeId::of::<String>();
+        if !text || !ITEM_ARGS.contains(&arg.get_id().as_str()) {
+            return arg;
         }
-        Ok(moved.then_some(out))
-    })
+        let labels = labels.clone();
+        arg.value_parser(move |v: &str| Ok::<_, std::convert::Infallible>(labels.item(v).into_owned()))
+    });
+    cmd.mut_subcommands(|sub| item_args(sub, labels))
 }
 
 pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
@@ -534,7 +542,9 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Where { id } => core::work::where_cmd(app, &id),
         C::Digest => core::work::digest_cmd(app),
         C::Doctor => core::status::doctor(app),
-        C::Hub(crate::hub::HubCmd::Cards { column, person }) => crate::link::cards(app, column.as_deref(), person.as_deref()),
+        C::Hub(crate::hub::HubCmd::Cards { column, person }) => {
+            crate::link::cards(app, column.as_deref(), person.as_deref())
+        }
         C::Bench(_) | C::Hub(_) | C::Replay(_) => {
             Err(crate::error::Error::internal("this command runs before the database opens"))
         }
@@ -593,10 +603,17 @@ mod tests {
         assert!(comment.contains("`loom comment` takes:") && comment.contains("--file"), "{comment}");
         let unlink = hint(&["work", "unlink", "ITEM-1", "acme/app#4"]).unwrap();
         assert!(unlink.contains("--reason"), "a missing flag lists what the command takes: {unlink}");
-        let evidence = hint(&["evidence", "add", "--work", "ITEM-1", "--kind", "qa_verified", "--pass", "--fil", "x"]).unwrap();
+        let evidence =
+            hint(&["evidence", "add", "--work", "ITEM-1", "--kind", "qa_verified", "--pass", "--fil", "x"]).unwrap();
         assert!(evidence.starts_with("did you mean --file?"), "{evidence}");
-        assert!(Cli::try_parse_from(["loom", "comment", "ITEM-1", "--body", "hi"]).is_ok(), "--body is the message, as gh spells it");
-        assert!(Cli::try_parse_from(["loom", "evidence", "add", "--work", "ITEM-1", "--kind", "qa_verified", "-f", "x"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["loom", "comment", "ITEM-1", "--body", "hi"]).is_ok(),
+            "--body is the message, as gh spells it"
+        );
+        assert!(
+            Cli::try_parse_from(["loom", "evidence", "add", "--work", "ITEM-1", "--kind", "qa_verified", "-f", "x"])
+                .is_ok()
+        );
     }
 
     #[test]

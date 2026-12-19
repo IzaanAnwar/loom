@@ -30,7 +30,9 @@ pub enum WorkCmd {
     },
     /// The facts behind an item's stage: the event that set it, its PRs, evidence and release, and which of
     /// them are not its own (another item's PR, a deploy of none of its commits).
-    Why { id: String },
+    Why {
+        id: String,
+    },
     Show {
         id: String,
         /// One compact context packet for an agent (`ops::brief`).
@@ -440,7 +442,8 @@ fn jira(app: &mut App, cmd: JiraCmd) -> Result<Out> {
 pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
     match cmd {
         WorkCmd::Snooze { id, until } => {
-            let date = app.write(Source::Cli, |tx, ctx| crate::domain::ops::today_board::snooze(tx, ctx, &id, &until))?;
+            let date =
+                app.write(Source::Cli, |tx, ctx| crate::domain::ops::today_board::snooze(tx, ctx, &id, &until))?;
             Out::new(&serde_json::json!({"id": id, "until": date.to_string()}), format!("{id} snoozed until {date}"))
         }
         WorkCmd::Rekey { ids, project, to, dry_run } => {
@@ -450,7 +453,7 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 None => Rekey::Items(&ids),
             };
             let report = app.write(Source::Cli, |tx, ctx| rekey(tx, ctx, what, &to, dry_run))?;
-            Out::new(&report, text::rekey(&report))
+            Ok(Out::new(&report, text::rekey(&report))?.as_written())
         }
         WorkCmd::LinkShared { id, shared } => {
             app.write(Source::Cli, |tx, ctx| crate::domain::ops::today_board::link(tx, ctx, &id, shared))?;
@@ -461,7 +464,9 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
                 return Err(crate::error::Error::usage(crate::jira::NOT_SET_UP));
             }
             if a.jira && a.kind == WorkType::Bug {
-                return Err(crate::error::Error::usage("--jira is not for a bug: Jira carries the team's high-level work"));
+                return Err(crate::error::Error::usage(
+                    "--jira is not for a bug: Jira carries the team's high-level work",
+                ));
             }
             let (jira, jira_parent) = (a.jira, a.jira_parent.clone());
             let input = WorkCreate {
@@ -669,9 +674,8 @@ pub fn run(app: &mut App, cmd: WorkCmd) -> Result<Out> {
             if app.read(|r, _| r.pr(&pr))?.is_none() {
                 crate::cli::sync::sync_pr(app, &pr)?;
             }
-            let p = app.write(Source::Cli, |tx, ctx| {
-                crate::gh::sync::link_pr_why(tx, ctx, &id, &pr, reason.as_deref())
-            })?;
+            let p =
+                app.write(Source::Cli, |tx, ctx| crate::gh::sync::link_pr_why(tx, ctx, &id, &pr, reason.as_deref()))?;
             Out::new(&p, format!("{} linked to {id} (stage follows its facts now)", p.url))
         }
         WorkCmd::Unlink { id, pr, reason } => {
@@ -739,10 +743,7 @@ fn roadmap_text(map: &crate::domain::ops::roadmap::Roadmap) -> String {
     let mut t = Vec::new();
     for e in &map.epics {
         let p = &e.progress;
-        let mut facts = vec![
-            p.parts.words(),
-            format!("proofs {}/{}", p.proofs_met, p.proofs_total),
-        ];
+        let mut facts = vec![p.parts.words(), format!("proofs {}/{}", p.proofs_met, p.proofs_total)];
         if p.stuck > 0 {
             facts.push(format!("{} stuck", p.stuck));
         }
@@ -866,6 +867,9 @@ fn show_text(d: &WorkDetail, full: bool) -> String {
     }
     if let Some(n) = &d.next {
         t.push(n.line());
+    }
+    if !d.also_known_as.is_empty() {
+        t.push(format!("{}: {}", crate::domain::item_key::ALSO_KNOWN_AS, d.also_known_as.join(", ")));
     }
     t.push(format!(
         "type {} · repo {} · priority {} · risk {} · accountable {}",
@@ -1034,9 +1038,15 @@ fn facts_text(f: &crate::domain::ops::item_facts::ItemFacts) -> String {
         format!("  {} {} {}{failed}", &c.head[..c.head.len().min(8)], c.state, c.at)
     }));
     out.push(format!("QA deploys ({}):", f.deploys.len()));
-    out.extend(f.deploys.iter().map(|d| format!("  {} {}", d.revision.as_deref().unwrap_or("?"), if d.ok { "ok" } else { "failed" })));
+    out.extend(
+        f.deploys
+            .iter()
+            .map(|d| format!("  {} {}", d.revision.as_deref().unwrap_or("?"), if d.ok { "ok" } else { "failed" })),
+    );
     out.push(format!("Releases ({}):", f.releases.len()));
-    out.extend(f.releases.iter().map(|x| format!("  {} {} {}", x.id, x.tags, if x.checked { "prod checks passed" } else { "prod checks not recorded" })));
+    out.extend(f.releases.iter().map(|x| {
+        format!("  {} {} {}", x.id, x.tags, if x.checked { "prod checks passed" } else { "prod checks not recorded" })
+    }));
     if !f.rollback.is_empty() {
         out.push(format!("Rollback: {}", f.rollback.join(" → ")));
     }

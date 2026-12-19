@@ -178,11 +178,13 @@ fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input, runtime: Runtime) {
     let via = std::env::var("LOOM_FOUND_VIA").ok();
     let name = hook_name(cmd);
     // A read first: the write transaction is taken only when the mark is due (once a minute per hook).
-    let due = app.read(|r, ctx| crate::cli::core::setup::due(r, &folder, name, via.as_deref(), ctx.now)).unwrap_or(true);
+    let due =
+        app.read(|r, ctx| crate::cli::core::setup::due(r, &folder, name, via.as_deref(), ctx.now)).unwrap_or(true);
     if !due {
         return;
     }
-    let r = app.write(Source::Hook, |tx, ctx| crate::cli::core::setup::mark(tx, &folder, name, via.as_deref(), ctx.now));
+    let r =
+        app.write(Source::Hook, |tx, ctx| crate::cli::core::setup::mark(tx, &folder, name, via.as_deref(), ctx.now));
     if let Err(e) = r {
         eprintln!("loom hook: mark: {}", e.message);
     }
@@ -215,11 +217,11 @@ pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
 }
 
 fn silent() -> Out {
-    Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
+    Out { json: Value::Null, text: String::new(), exit: 0, raw: false, as_written: false }
 }
 
 fn reply(v: Value) -> Out {
-    Out { text: v.to_string(), json: v, exit: 0, raw: false }
+    Out { text: v.to_string(), json: v, exit: 0, raw: false, as_written: false }
 }
 
 fn added_context(input: &Input, default_event: &str, text: String) -> Out {
@@ -878,8 +880,10 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let mut notes =
-        vec![format!("loom recorded this as {}; the owner can also answer it on the board's Now page.", ids.join(", "))];
+    let mut notes = vec![format!(
+        "loom recorded this as {}; the owner can also answer it on the board's Now page.",
+        ids.join(", ")
+    )];
     notes.extend(questions.iter().filter_map(|q| ops::question::pop_up_warning(min, q)));
     notes.extend(asked.iter().filter_map(|a| match a {
         ops::cockpit::Asked::Opened { note: Some(n), decision } => Some(format!("{decision}: {n}")),
@@ -1539,7 +1543,8 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
         .clone()
         .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
     let handback = transcript.as_deref().and_then(system::last_handback);
-    let final_report = rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
+    let final_report =
+        rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
     let report = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
     // A builder that ends a turn with a progress note isn't done: its window and its check wait for the hand-back.
     if !final_report {

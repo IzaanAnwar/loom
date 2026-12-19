@@ -55,8 +55,10 @@ impl std::ops::AddAssign for Pass {
 pub fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
         // Windows names the home folder USERPROFILE.
-        Some(rest) => PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default())
-            .join(rest),
+        Some(rest) => {
+            PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default())
+                .join(rest)
+        }
         None => PathBuf::from(p),
     }
 }
@@ -78,7 +80,9 @@ pub fn account_dirs(pattern: &str) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| glob_match(&name, &n.to_string_lossy())) && p.join("projects").is_dir())
+        .filter(|p| {
+            p.file_name().is_some_and(|n| glob_match(&name, &n.to_string_lossy())) && p.join("projects").is_dir()
+        })
         .collect();
     out.sort();
     out
@@ -430,7 +434,7 @@ impl Dirty {
             "decision" if subject.starts_with("D-") => {
                 self.decisions.insert(subject);
             }
-            // A moved item's docs are under its old id: rebuilding that id finds no item and drops them.
+            // A moved item's docs title it by its label: rebuilding them shows the label now.
             "work" if e.kind == crate::domain::event::ty::WORK_REKEYED => {
                 self.work.insert(subject);
             }

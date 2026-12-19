@@ -105,7 +105,13 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                     hit.at,
                     hit.ms / 1000
                 );
-                return Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: 0, raw: false });
+                return Ok(Out {
+                    json: serde_json::Value::Null,
+                    text: String::new(),
+                    exit: 0,
+                    raw: false,
+                    as_written: false,
+                });
             }
             let started = Instant::now();
             let mut cmd = Command::new(&command[0]);
@@ -136,7 +142,7 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                     eprintln!("loom: could not remember the pass: {e}");
                 }
             }
-            Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false })
+            Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false, as_written: false })
         }
     }
 }
@@ -318,7 +324,12 @@ pub(in crate::cli::core) enum Turn {
     Lock(std::result::Result<crate::domain::model::Lock, (crate::domain::model::Lock, lock::Place)>),
 }
 
-pub(in crate::cli::core) fn take_turn(tx: &mut dyn crate::store::Tx, ctx: &crate::domain::ops::Ctx, claim: &Claim, priority: i64) -> Result<Turn> {
+pub(in crate::cli::core) fn take_turn(
+    tx: &mut dyn crate::store::Tx,
+    ctx: &crate::domain::ops::Ctx,
+    claim: &Claim,
+    priority: i64,
+) -> Result<Turn> {
     if claim.domain == HEAVY
         && let Some(pruner) = super::clean::cargo::cleaning(&*tx, ctx.now, claim.pid, claim.host)?
     {
@@ -330,7 +341,13 @@ pub(in crate::cli::core) fn take_turn(tx: &mut dyn crate::store::Tx, ctx: &crate
 }
 
 /// A run held back by another process's Cargo cleanup whose wait ran out leaves the queue and times out.
-pub(in crate::cli::core) fn give_up_on_cleanup(app: &mut App, domain: &str, pid: i64, host: &str, pruner: i64) -> Error {
+pub(in crate::cli::core) fn give_up_on_cleanup(
+    app: &mut App,
+    domain: &str,
+    pid: i64,
+    host: &str,
+    pruner: i64,
+) -> Error {
     let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, host));
     Error::new(ErrorCode::Timeout, format!("{domain} waits for pid {pruner}'s Cargo cleanup"))
 }
@@ -397,7 +414,8 @@ fn machine_wait_message(verdict: &crate::domain::health::Verdict, limit: Duratio
     };
     format!(
         "loom: waiting for the machine before this heavy run: {} (`loom health` shows it; up to {}s{cleanup})",
-        verdict.why, limit.as_secs()
+        verdict.why,
+        limit.as_secs()
     )
 }
 
@@ -407,7 +425,10 @@ mod wait_tests {
 
     #[test]
     fn the_first_low_disk_message_has_the_reason_and_cleanup_commands() {
-        let facts = crate::domain::health::Facts { disk_free_bytes: Some(8 * (1 << 30) + 300 * (1 << 20)), ..Default::default() };
+        let facts = crate::domain::health::Facts {
+            disk_free_bytes: Some(8 * (1 << 30) + 300 * (1 << 20)),
+            ..Default::default()
+        };
         let mut guard = crate::domain::health::GuardConfig::default();
         guard.min_disk_gb = 10.0;
         let verdict = crate::domain::health::verdict(&facts, &guard);

@@ -1,16 +1,22 @@
-//! Per-project keys and `loom work rekey`: items count per key, a rekey moves an item's id in every record, and
-//! its old id keeps naming it at every door (a lookup, an argument, a URL, a desktop call, a branch or a PR body).
+//! Per-project keys and `loom work rekey`: items count per key; a rekey gives an item a label under another key and
+//! changes no record: the item keeps the id it was created with in every row and event, and every label it ever
+//! had keeps naming it at every door (a lookup, a branch, a PR body, a search).
 
 mod common;
 
 use common::*;
 use loom::config::ProjectConfig;
-use loom::domain::input::WorkCreate;
-use loom::domain::item_key::{self, ItemKeys};
-use loom::domain::model::Source;
-use loom::domain::ops::{self, rekey::Rekey, rekey::RekeyMove, rekey::RekeyReport};
+use loom::domain::event::ty;
+use loom::domain::input::{WorkCreate, WorkEdit};
+use loom::domain::item_key::{ItemKeys, Labels};
+use loom::domain::model::*;
+use loom::domain::ops::msg::{Kind, Post};
+use loom::domain::ops::{self, msg, rekey::Rekey, rekey::RekeyMove, rekey::RekeyReport, room};
+use loom::domain::project;
 use loom::error::{ErrorCode, Result};
-use loom::store::readonly;
+use loom::search::index::Indexer;
+use loom::store::search::{Scope, SearchDb};
+use loom::store::{EventQuery, Store, readonly};
 use serde_json::json;
 
 fn project(env: &mut Env, name: &str, key: &str, repos: &[&str]) {
@@ -35,28 +41,44 @@ fn moves(r: &RekeyReport) -> Vec<(&str, &str)> {
     r.moves.iter().map(|m| (m.from.as_str(), m.to.as_str())).collect()
 }
 
-/// Every (table.column) that holds exactly `id`, read from the database file itself: a rekey leaves the old id
-/// only as its alias and as the subject of its own `work.rekeyed` event.
-fn holders(env: &Env, id: &str) -> Vec<String> {
+fn shown(env: &mut Env, id: &str) -> String {
+    env.db_read(|r| Ok(Labels::load(r)?.show(id).to_string()))
+}
+
+fn named(env: &mut Env, label: &str) -> Option<String> {
+    env.db_read(|r| r.resolve_work_id(label))
+}
+
+fn current_labels(env: &Env, id: &str) -> i64 {
     let path = env.dir.join("loom.db");
-    let q = |sql: &str, params: &[String]| readonly::query(&path, sql, params, 10_000).unwrap();
-    let tables = q("SELECT name FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'", &[]);
+    let sql = "SELECT count(*) AS n FROM work_label WHERE work_id = ?1 AND current = 1";
+    readonly::query(&path, sql, &[id.to_string()], 1).unwrap().rows[0]["n"].as_i64().unwrap()
+}
+
+/// Every row of every table but the log, the labels, meta and derived search and activity state, read from the
+/// database file itself: what a rekey must leave as it was.
+fn records(env: &Env) -> Vec<String> {
+    let path = env.dir.join("loom.db");
+    let q = |sql: &str| readonly::query(&path, sql, &[], 100_000).unwrap();
+    let tables =
+        q("SELECT name FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name");
     let mut out = Vec::new();
     for t in tables.rows.iter().filter_map(|r| r["name"].as_str()) {
-        if t.starts_with("sqlite_") || t.contains("_fts") || t.ends_with("_vocab") {
+        let derived =
+            t.starts_with("sqlite_") || t.starts_with("search") || t.contains("_fts") || t.ends_with("_vocab");
+        if derived || matches!(t, "event" | "work_label" | "meta" | "activity_day" | "work_activity") {
             continue;
         }
-        let cols = q("SELECT name FROM pragma_table_info(?1)", &[t.to_string()]);
-        for c in cols.rows.iter().filter_map(|r| r["name"].as_str()) {
-            let sql = format!("SELECT count(*) AS n FROM \"{t}\" WHERE \"{c}\" = ?1");
-            let n = q(&sql, &[id.to_string()]).rows[0]["n"].as_i64().unwrap();
-            let own = (t == "work_alias" && c == "old_id") || (t == "event" && c == "subject");
-            if n > 0 && !own {
-                out.push(format!("{t}.{c}"));
-            }
+        for row in q(&format!("SELECT * FROM \"{t}\"")).rows {
+            out.push(format!("{t} {}", serde_json::Value::Object(row)));
         }
     }
+    out.sort();
     out
+}
+
+fn meta(env: &mut Env, key: &str) -> Option<String> {
+    env.db_read(|r| r.meta(key))
 }
 
 #[test]
@@ -79,9 +101,22 @@ fn each_key_counts_its_own_items() {
     assert_eq!(keys.keys(), ["ITEM", "OPS"]);
 }
 
+/// S1: a key respelled in another case is the same key: its counter goes on and its ids keep naming their items.
 #[test]
-fn a_rekey_moves_the_id_everywhere_and_the_old_id_still_names_the_item() {
-    let mut env = Env::new("rekey-move");
+fn a_key_in_another_case_keeps_its_counter() {
+    let mut env = Env::new("rekey-case");
+    item(&mut env, "One", "acme-app");
+    item(&mut env, "Two", "acme-app");
+    env.cfg.work.prefix = "item".into();
+    assert_eq!(item(&mut env, "Three", "acme-app"), "ITEM-3");
+    for name in ["item-1", "Item-1", "ITEM-1"] {
+        assert_eq!(named(&mut env, name).as_deref(), Some("ITEM-1"), "{name}");
+    }
+}
+
+#[test]
+fn a_rekey_shows_a_label_and_changes_no_record() {
+    let mut env = Env::new("rekey-label");
     let parent = item(&mut env, "Parent", "acme-app");
     let child = env.work_with(WorkCreate {
         title: "Child".into(),
@@ -92,32 +127,90 @@ fn a_rekey_moves_the_id_everywhere_and_the_old_id_still_names_the_item() {
     env.as_(&human(), |tx, ctx| ops::work::comment(tx, ctx, &parent, "a note"));
     env.builder("s1", &parent).unwrap();
     project(&mut env, "ops", "OPS", &["infra"]);
+    let before = records(&env);
 
     let report = rekey(&mut env, &[&parent], "OPS");
     assert_eq!(report.moves, [RekeyMove { from: "ITEM-1".into(), to: "OPS-1".into(), title: "Parent".into() }]);
 
-    assert_eq!(env.state("ITEM-1").id, "OPS-1", "the old id reads the item");
-    assert_eq!(env.state(&child).parent_id.as_deref(), Some("OPS-1"));
-    assert_eq!(env.db_read(|r| r.deps(&child)), ["OPS-1"]);
-    assert_eq!(env.db_read(|r| r.work_aliases("OPS-1")), ["ITEM-1"]);
-    assert_eq!(env.db_read(|r| r.resolve_work_id("ITEM-1")).as_deref(), Some("OPS-1"));
-    assert_eq!(holders(&env, "ITEM-1"), Vec::<String>::new(), "no record keeps the old id");
-
+    assert_eq!(records(&env), before, "no record changes: the item keeps its id everywhere");
+    assert_eq!(shown(&mut env, "ITEM-1"), "OPS-1");
+    assert_eq!(env.state("OPS-1").id, "ITEM-1", "the label reads the item");
+    assert_eq!(env.state(&child).parent_id.as_deref(), Some("ITEM-1"));
+    assert_eq!(env.db_read(|r| r.earlier_labels("ITEM-1")), ["ITEM-1"]);
     let replay = env.as_(&human(), ops::rebuild::rebuild);
     assert_eq!(replay.changed, 0, "the projection after a rekey is what a replay of the log gives");
-    assert_eq!(env.state(&child).parent_id.as_deref(), Some("OPS-1"));
+    let events = env.db_read(|r| r.events(&EventQuery { kinds: vec![ty::WORK_REKEYED.into()], ..Default::default() }));
+    assert_eq!(events[0].work_id.as_deref(), Some("ITEM-1"));
+    assert_eq!(events[0].data, json!({"label": "OPS-1"}));
+}
+
+/// S2: per-item meta (`room.read.<id>`, an overlap cache by branch) is the item's by the id it was created with, so
+/// a rekey touches none of it, and an entry that happens to be named like the new label stays its own.
+#[test]
+fn a_rekey_leaves_every_meta_entry_as_it_was() {
+    let mut env = Env::new("rekey-meta");
+    let id = item(&mut env, "App", "acme-app");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    env.as_(&human(), |tx, _| {
+        tx.set_meta("room.read.ITEM-1", "a")?;
+        tx.set_meta("overlap.OPS-1", "the OPS-1 branch's cache")
+    });
+    rekey(&mut env, &[&id], "OPS");
+    assert_eq!(meta(&mut env, "room.read.ITEM-1").as_deref(), Some("a"));
+    assert_eq!(meta(&mut env, "room.read.OPS-1"), None);
+    assert_eq!(meta(&mut env, "overlap.OPS-1").as_deref(), Some("the OPS-1 branch's cache"));
 }
 
 #[test]
-fn an_old_id_is_never_given_to_another_item() {
+fn a_label_once_used_is_never_given_to_another_item() {
     let mut env = Env::new("rekey-counter");
     for t in ["One", "Two", "Three"] {
         item(&mut env, t, "acme-app");
     }
     project(&mut env, "ops", "OPS", &["infra"]);
     rekey(&mut env, &["ITEM-3"], "OPS");
-    assert_eq!(item(&mut env, "Four", "acme-app"), "ITEM-4", "ITEM-3 is an alias, so the next is ITEM-4");
-    assert_eq!(item(&mut env, "Infra", "acme-infra"), "OPS-4", "OPS-3 is taken");
+    assert_eq!(item(&mut env, "Four", "acme-app"), "ITEM-4", "ITEM-3 still names its item, so the next is ITEM-4");
+    assert_eq!(item(&mut env, "Infra", "acme-infra"), "OPS-4", "OPS-3 is a label");
+}
+
+/// Twice and back (ITEM-1 to OPS-1 to ITEM-1): one label shows at every step, and OPS-1, freed by the move back,
+/// still names the item and is never issued to another.
+#[test]
+fn twice_and_back_shows_one_label_and_never_reissues_the_freed_number() {
+    let mut env = Env::new("rekey-back");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    project(&mut env, "web", "WEB", &["landing"]);
+    let id = item(&mut env, "App", "acme-app");
+
+    assert_eq!(moves(&rekey(&mut env, &[&id], "OPS")), [("ITEM-1", "OPS-1")]);
+    assert_eq!((shown(&mut env, &id), current_labels(&env, &id)), ("OPS-1".into(), 1));
+    assert_eq!(moves(&rekey(&mut env, &["OPS-1"], "ITEM")), [("OPS-1", "ITEM-1")], "its own id is free to it");
+    assert_eq!((shown(&mut env, &id), current_labels(&env, &id)), ("ITEM-1".into(), 0), "its id shows again");
+    assert_eq!(named(&mut env, "OPS-1").as_deref(), Some("ITEM-1"));
+    assert_eq!(item(&mut env, "Infra", "acme-infra"), "OPS-2", "OPS-1 is never issued again");
+    assert_eq!(env.db_read(|r| r.earlier_labels(&id)), ["OPS-1"]);
+
+    rekey(&mut env, &[&id], "WEB");
+    assert_eq!(moves(&rekey(&mut env, &["WEB-1"], "OPS")), [("WEB-1", "OPS-1")], "its own old label is free to it");
+    assert_eq!((shown(&mut env, &id), current_labels(&env, &id)), ("OPS-1".into(), 1));
+    assert_eq!(env.db_read(|r| r.earlier_labels(&id)), ["WEB-1", "ITEM-1"]);
+    for label in ["ITEM-1", "item-1", "OPS-1", "WEB-1", "web-1"] {
+        assert_eq!(named(&mut env, label).as_deref(), Some("ITEM-1"), "{label}");
+    }
+    let replay = env.as_(&human(), ops::rebuild::rebuild);
+    assert_eq!(replay.changed, 0);
+}
+
+#[test]
+fn a_taken_number_takes_the_next_and_a_label_has_one_item() {
+    let mut env = Env::new("rekey-taken");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    item(&mut env, "Infra", "acme-infra");
+    let app = item(&mut env, "App", "acme-app");
+    assert_eq!(moves(&rekey(&mut env, &[&app], "OPS")), [("ITEM-1", "OPS-2")], "OPS-1 is taken");
+    let other = item(&mut env, "App two", "acme-app");
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| tx.relabel_work(&other, "ops-2", ctx.now)).unwrap_err();
+    assert!(err.message.contains("already names ITEM-1"), "{}", err.message);
 }
 
 #[test]
@@ -131,33 +224,13 @@ fn a_whole_project_moves_and_keeps_its_numbers_where_free() {
 
     let plan = try_rekey(&mut env, Rekey::Project("ops"), "OPS", true).unwrap();
     assert_eq!(moves(&plan), [("ITEM-2", "OPS-2"), ("ITEM-3", "OPS-3")]);
-    assert!(env.db_read(|r| r.work("ITEM-2")).is_some_and(|w| w.id == "ITEM-2"), "a dry run writes nothing");
+    assert_eq!(shown(&mut env, "ITEM-2"), "ITEM-2", "a dry run writes nothing");
 
     let done = try_rekey(&mut env, Rekey::Project("ops"), "OPS", false).unwrap();
     assert_eq!(moves(&done), moves(&plan));
-    assert_eq!(env.state("ITEM-1").id, "ITEM-1", "an item outside the project stays");
+    assert_eq!(shown(&mut env, "ITEM-1"), "ITEM-1", "an item outside the project stays");
     let again = try_rekey(&mut env, Rekey::Project("ops"), "OPS", false).unwrap();
     assert!(again.moves.is_empty(), "a second run has nothing to move");
-}
-
-#[test]
-fn a_taken_number_takes_the_next_and_a_move_back_frees_the_alias() {
-    let mut env = Env::new("rekey-chain");
-    project(&mut env, "ops", "OPS", &["infra"]);
-    project(&mut env, "web", "WEB", &["landing"]);
-    item(&mut env, "Infra", "acme-infra");
-    let app = item(&mut env, "App", "acme-app");
-    assert_eq!(app, "ITEM-1");
-
-    assert_eq!(moves(&rekey(&mut env, &[&app], "OPS")), [("ITEM-1", "OPS-2")], "OPS-1 is taken");
-    assert_eq!(moves(&rekey(&mut env, &["OPS-2"], "WEB")), [("OPS-2", "WEB-2")]);
-    for old in ["ITEM-1", "OPS-2"] {
-        assert_eq!(env.db_read(|r| r.resolve_work_id(old)).as_deref(), Some("WEB-2"), "{old} follows the chain");
-    }
-    assert_eq!(moves(&rekey(&mut env, &["ITEM-1"], "OPS")), [("WEB-2", "OPS-2")], "its own alias is free to it");
-    assert_eq!(env.db_read(|r| r.work_aliases("OPS-2")), ["ITEM-1", "WEB-2"]);
-    assert_eq!(holders(&env, "WEB-2"), Vec::<String>::new());
-    assert_eq!(item(&mut env, "Infra two", "infra"), "OPS-3");
 }
 
 #[test]
@@ -176,44 +249,201 @@ fn a_rekey_is_the_owners_and_only_to_a_configured_key() {
     let preview = env
         .try_as(&agent("s1", "a1"), Source::Cli, |tx, ctx| ops::rekey::rekey(tx, ctx, Rekey::Items(&ids), "OPS", true));
     assert_eq!(moves(&preview.unwrap()), [("ITEM-1", "OPS-1")], "a dry run is anyone's");
-    assert_eq!(env.state(&id).id, "ITEM-1");
+    assert_eq!(shown(&mut env, &id), "ITEM-1");
+}
+
+/// S10: the linked hub's outcomes are TEAM-n, so no local item takes TEAM: not by a rekey, not when created.
+#[test]
+fn the_team_hubs_key_is_never_a_local_key() {
+    let mut env = Env::new("rekey-hub");
+    let id = item(&mut env, "App", "acme-app");
+    env.link_hub("https://hub.example");
+    project(&mut env, "team", "TEAM", &["infra"]);
+    let ids = vec![id];
+    let err = try_rekey(&mut env, Rekey::Items(&ids), "team", false).unwrap_err();
+    assert!(err.message.contains("team hub's key"), "{}", err.message);
+    let made = env.try_as(&human(), Source::Cli, |tx, ctx| {
+        let input = WorkCreate {
+            title: "Infra".into(),
+            kind: Some(WorkType::Feature),
+            repo: Some("acme-infra".into()),
+            ..Default::default()
+        };
+        ops::work::create(tx, ctx, &input)
+    });
+    let err = made.err().expect("refused");
+    assert!(err.message.contains("team hub's key"), "{}", err.message);
+}
+
+/// S8: create and edit store the items' created ids, whichever label named them, and check cycles on those.
+#[test]
+fn parents_and_blockers_named_by_label_are_stored_by_id() {
+    let mut env = Env::new("rekey-refs");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    project(&mut env, "web", "WEB", &["landing"]);
+    let moved = item(&mut env, "Moved", "acme-app");
+    rekey(&mut env, &[&moved], "OPS");
+    rekey(&mut env, &["OPS-1"], "WEB");
+    let child = env.work_with(WorkCreate {
+        title: "Child".into(),
+        parent_id: Some("OPS-1".into()),
+        blocked_by: vec!["web-1".into()],
+        ..Default::default()
+    });
+    assert_eq!(env.state(&child).parent_id.as_deref(), Some("ITEM-1"));
+    assert_eq!(env.db_read(|r| r.deps(&child)), ["ITEM-1"]);
+
+    let other = item(&mut env, "Other", "acme-app");
+    let edit = WorkEdit {
+        parent_id: Some(Some("WEB-1".into())),
+        blocked_by: Some(vec!["OPS-1".into()]),
+        ..Default::default()
+    };
+    env.as_(&human(), |tx, ctx| ops::work::edit(tx, ctx, &other, &edit));
+    assert_eq!(env.state(&other).parent_id.as_deref(), Some("ITEM-1"));
+    assert_eq!(env.db_read(|r| r.deps(&other)), ["ITEM-1"]);
+
+    let own = WorkEdit { parent_id: Some(Some("OPS-1".into())), ..Default::default() };
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, "WEB-1", &own)).unwrap_err();
+    assert!(err.message.contains("own parent"), "{}", err.message);
+    let cycle = WorkEdit { blocked_by: Some(vec![child.clone()]), ..Default::default() };
+    let err = env.try_as(&human(), Source::Cli, |tx, ctx| ops::work::edit(tx, ctx, "OPS-1", &cycle)).unwrap_err();
+    assert!(err.message.contains("cycle"), "{}", err.message);
+}
+
+/// S5: an order made before a rekey stays a hold after it, and `--clear` removes its edge.
+#[test]
+fn an_order_survives_a_rekey_and_clears() {
+    let mut env = Env::new("rekey-order");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    let first = item(&mut env, "First", "acme-app");
+    let held = item(&mut env, "Held", "acme-app");
+    env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &held, Some(&first)));
+    rekey(&mut env, &[&first], "OPS");
+    assert_eq!(env.db_read(|r| ops::work::ordered_after(r, &held)).as_deref(), Some("ITEM-1"));
+    assert_eq!(env.db_read(|r| r.deps(&held)), ["ITEM-1"]);
+    env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &held, Some("OPS-1")));
+    assert_eq!(env.db_read(|r| r.deps(&held)), ["ITEM-1"], "the same hold by its label is no change");
+    env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &held, None));
+    assert_eq!(env.db_read(|r| r.deps(&held)), Vec::<String>::new(), "--clear removes the edge");
+}
+
+/// S3: a released item keeps its release and its stage through a rekey and a replay.
+#[test]
+fn a_released_item_keeps_its_release_and_stage() {
+    let mut env = Env::new("rekey-release");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    let id = item(&mut env, "Shipped", "acme-app");
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::RELEASE_RECORDED).subject("REL-1").data(json!({"tags": {"app": "v1"}, "work_ids": [&id]}))
+    });
+    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::RELEASE_VERIFIED).subject("REL-1"));
+    let stage = env.state(&id).stage;
+    rekey(&mut env, &[&id], "OPS");
+    assert_eq!(env.state("OPS-1").stage, stage);
+    assert_eq!(env.db_read(|r| project::releases_naming(r, &id)).len(), 1, "its release still names it");
+    let replay = env.as_(&human(), ops::rebuild::rebuild);
+    assert_eq!(replay.changed, 0);
+    assert_eq!(env.state(&id).stage, stage);
+}
+
+/// S4: a handoff sent before a rekey moves the item's claim when accepted after it, and the item's channel keeps
+/// the posts made before.
+#[test]
+fn a_handoff_sent_before_a_rekey_moves_the_claim() {
+    let mut env = Env::new("rekey-handoff");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    env.start_session("s1");
+    env.start_session("s2");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-12"));
+    env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, None, "acme-a0"));
+    let w = item(&mut env, "Handed over", "acme-app");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Auto, None));
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("acme-a0".into()),
+        text: "yours from here".into(),
+        work: Some(w.clone()),
+        ..Default::default()
+    };
+    let id = env.as_(&session("s1"), |tx, ctx| msg::post(tx, ctx, &p)).id;
+    rekey(&mut env, &[&w], "OPS");
+    let acked = env.as_(&session("s2"), |tx, ctx| room::ack(tx, ctx, &id, None));
+    assert_eq!(acked.transfer.unwrap().moved.len(), 1);
+    let (now, cfg) = (env.now(), env.cfg.clone());
+    let (owner, thread) = env
+        .db
+        .read(|r| {
+            let ctx = human().resolve(r, &cfg, now, Source::Cli)?;
+            let w = ops::need_work(r, "OPS-1")?;
+            Ok((ops::claim::owner(r, now, ClaimKind::Work, &w.id)?, room::thread(r, &ctx, &w.id)?))
+        })
+        .unwrap();
+    assert_eq!(owner.unwrap().claim.session_id, "s2");
+    assert_eq!(thread.iter().map(|m| m.kind).collect::<Vec<_>>(), vec![Kind::Handoff, Kind::Ack]);
+}
+
+/// S9: an item's mentions are found by any id or label it has or had.
+#[test]
+fn mentions_are_found_by_every_label() {
+    let mut env = Env::new("rekey-mentions");
+    project(&mut env, "ops", "OPS", &["infra"]);
+    let id = item(&mut env, "Mentioned", "acme-app");
+    let other = item(&mut env, "Other", "acme-app");
+    env.as_(&human(), |tx, ctx| ops::work::comment(tx, ctx, &other, "depends on ITEM-1 landing"));
+    rekey(&mut env, &[&id], "OPS");
+    env.as_(&human(), |tx, ctx| ops::work::comment(tx, ctx, &other, "and OPS-1 again"));
+    let db = env.dir.join("loom.db");
+    Indexer::new(SearchDb::open(&db, false).unwrap(), &env.cfg).unwrap().once(env.now()).unwrap();
+    let reader = SearchDb::open(&db, true).unwrap();
+    let comments = |name: &str| {
+        let hits = reader.mentions(name, &Scope::default(), 20).unwrap();
+        let mut keys: Vec<String> = hits.into_iter().filter(|d| d.kind == "comment").map(|d| d.key).collect();
+        keys.sort();
+        keys
+    };
+    let both = comments("ITEM-1");
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(comments("OPS-1"), both);
+    assert_eq!(comments("ops-1"), both);
 }
 
 #[test]
-fn every_door_reads_the_old_id() {
+fn every_door_reads_a_label() {
     let mut env = Env::new("rekey-doors");
     let a = item(&mut env, "Moved", "acme-app");
-    let b = item(&mut env, "Stays", "acme-app");
+    item(&mut env, "Stays", "acme-app");
     project(&mut env, "ops", "OPS", &["infra"]);
     rekey(&mut env, &[&a], "OPS");
     let cfg = env.cfg.clone();
     env.db_read(|r| {
         let keys = ItemKeys::load(&cfg, r)?;
         assert_eq!(keys.keys(), ["ITEM", "OPS"]);
-        // A command's arguments.
-        assert_eq!(item_key::resolve_arg(r, &keys, "ITEM-1")?.as_deref(), Some("OPS-1"));
-        assert_eq!(item_key::resolve_arg(r, &keys, "item-1")?.as_deref(), Some("OPS-1"));
-        assert_eq!(item_key::resolve_arg(r, &keys, "--work=ITEM-1")?.as_deref(), Some("--work=OPS-1"));
-        assert_eq!(item_key::resolve_arg(r, &keys, "ITEM-1,ITEM-2")?.as_deref(), Some("OPS-1,ITEM-2"));
-        assert_eq!(item_key::resolve_arg(r, &keys, &b)?, None, "an id that did not move is left");
-        assert_eq!(item_key::resolve_arg(r, &keys, "item-2")?, None, "an id is never only respelled");
-        assert_eq!(item_key::resolve_arg(r, &keys, "see ITEM-1")?, None, "text is not an argument");
-        // The board's URLs.
-        let url = item_key::resolve_target(r, &keys, "/api/work/ITEM-1/thread?work=ITEM-1&q=ITEM-1x")?;
-        assert_eq!(url.as_deref(), Some("/api/work/OPS-1/thread?work=OPS-1&q=ITEM-1x"));
-        assert_eq!(item_key::resolve_target(r, &keys, "/api/work/ITEM-2")?, None);
-        // A desktop call.
-        let mut args = json!({"id": "ITEM-1", "before": "ITEM-2", "ids": ["ITEM-1"]});
-        item_key::resolve_json(r, &keys, &mut args)?;
-        assert_eq!(args, json!({"id": "OPS-1", "before": "ITEM-2", "ids": ["OPS-1"]}));
-        // A branch, a PR title and body.
-        assert_eq!(loom::gh::link::existing_named(r, &keys, "item-1-fix", vec![], &[])?, ["OPS-1"]);
-        let named = loom::gh::link::work_from_text("Work: ITEM-1", &keys, loom::gh::link::PR_KEYWORDS);
-        assert_eq!(loom::gh::link::existing_named(r, &keys, "other", named, &[])?, ["OPS-1"]);
-        let mixed = loom::gh::link::work_from_text("Work: OPS-1, ITEM-2", &keys, loom::gh::link::PR_KEYWORDS);
-        assert_eq!(mixed, ["OPS-1", "ITEM-2"], "one line names items of two keys");
+        for name in ["OPS-1", "ops-1", "ITEM-1", "item-1"] {
+            assert_eq!(ops::need_work(r, name)?.id, "ITEM-1", "{name}");
+        }
+        assert_eq!(loom::gh::link::existing_named(r, &keys, "ops-1-fix", vec![], &[])?, ["ITEM-1"]);
+        assert_eq!(loom::gh::link::existing_named(r, &keys, "item-1-fix", vec![], &[])?, ["ITEM-1"]);
+        let named = loom::gh::link::work_from_text("Work: OPS-1", &keys, loom::gh::link::PR_KEYWORDS);
+        assert_eq!(loom::gh::link::existing_named(r, &keys, "other", named, &[])?, ["ITEM-1"]);
         Ok(())
     });
+}
+
+/// S11: a bare number counts under the one key of its list; in a list of two keys it ends the list.
+#[test]
+fn shorthand_numbers_belong_to_a_one_key_list() {
+    let keys = ItemKeys::new(["ITEM", "OPS"]);
+    let cases: &[(&str, &[&str])] = &[
+        ("Work: ITEM-1/2/3", &["ITEM-1", "ITEM-2", "ITEM-3"]),
+        ("Work: ITEM-1, 2 and ITEM-4", &["ITEM-1", "ITEM-2", "ITEM-4"]),
+        ("Work: ITEM-1, OPS-2/3", &["ITEM-1", "OPS-2"]),
+        ("Work: ITEM-1/2, OPS-3, 4", &["ITEM-1", "ITEM-2", "OPS-3"]),
+        ("Work: ITEM-1, OPS-2, ITEM-5", &["ITEM-1", "OPS-2", "ITEM-5"]),
+    ];
+    for (text, want) in cases {
+        assert_eq!(loom::gh::link::work_from_text(text, &keys, loom::gh::link::PR_KEYWORDS), *want, "{text}");
+    }
 }
 
 /// What the apps list (`agent.list`, the desktop's Today and agent board) carries each id as stored, whatever its

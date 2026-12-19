@@ -120,6 +120,41 @@ fn fixtures_hold_no_real_data() {
     assert!(bad.is_empty(), "real data in fixtures: {bad:?}");
 }
 
+/// The names of `names` that `text` holds, any case; a `word` name only where no letter joins it. A letter right
+/// after a backslash is an escape (`\n`, `\t`), not part of the word: `"\nNAME-1"` in a source string names NAME.
+fn names_in<'a>(text: &str, names: &'a [(String, bool)]) -> Vec<&'a str> {
+    let lower = text.to_lowercase();
+    let b = lower.as_bytes();
+    let joins_before =
+        |at: usize| at.checked_sub(1).is_some_and(|i| b[i].is_ascii_alphabetic() && !(i > 0 && b[i - 1] == b'\\'));
+    let joins_after = |end: usize| b.get(end).is_some_and(u8::is_ascii_alphabetic);
+    names
+        .iter()
+        .filter(|(name, word)| {
+            lower
+                .match_indices(name.as_str())
+                .any(|(at, _)| !word || !(joins_before(at) || joins_after(at + name.len())))
+        })
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// S12: a name right after an escape in a source string is caught; one inside a longer word is not.
+#[test]
+fn a_name_after_an_escape_is_caught() {
+    let names = vec![("zq".to_string(), true), ("plain".to_string(), false)];
+    let cases: &[(&str, &[&str])] = &[
+        ("Work: zq-42", &["zq"]),
+        (r#""\nZQ-42""#, &["zq"]),
+        (r#""\tzq-42 \\nzq""#, &["zq"]),
+        ("xzq-42 zqx", &[]),
+        ("an unplainly word", &["plain"]),
+    ];
+    for (text, want) in cases {
+        assert_eq!(names_in(text, &names), *want, "{text}");
+    }
+}
+
 /// No tracked or new file in the repo names one company: its org, product, owner, people or item key. The names are
 /// in scripts/neutral-names.txt (the file scripts/check-neutral.sh reads too), never in this file; `word:` matches a
 /// name only as a whole word. A name in code, a test, a fixture or a doc fails here, not only in the script.
@@ -143,24 +178,13 @@ fn repo_names_no_company() {
         .output()
         .expect("git runs");
     assert!(out.status.success(), "git ls-files: {}", String::from_utf8_lossy(&out.stderr));
-    let letter = |c: Option<u8>| c.is_some_and(|c| c.is_ascii_alphabetic());
     let mut bad = Vec::new();
     for f in String::from_utf8(out.stdout).unwrap().split('\0').filter(|f| !f.is_empty()) {
         if f == "scripts/neutral-names.txt" {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(repo.join(f)) else { continue };
-        let lower = text.to_lowercase();
-        for (name, word) in &names {
-            let hit = lower.match_indices(name.as_str()).any(|(at, _)| {
-                !word
-                    || !(letter(at.checked_sub(1).map(|i| lower.as_bytes()[i]))
-                        || letter(lower.as_bytes().get(at + name.len()).copied()))
-            });
-            if hit {
-                bad.push(format!("{f}: {name}"));
-            }
-        }
+        bad.extend(names_in(&text, &names).into_iter().map(|name| format!("{f}: {name}")));
     }
     assert!(bad.is_empty(), "a company's name is back (put the value in config instead): {bad:?}");
 }

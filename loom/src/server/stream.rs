@@ -14,6 +14,8 @@ use super::Shared;
 use super::api::ApiError;
 use super::worker::DbHandle;
 use crate::cli::app::App;
+use crate::domain::event::ty;
+use crate::domain::item_key::Labels;
 use crate::domain::model::Event;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Store};
@@ -96,6 +98,8 @@ struct Tail {
     last: i64,
     pending: VecDeque<Event>,
     catch_up: bool,
+    /// What the events' item ids are shown as, read again after each `work.rekeyed`.
+    labels: Arc<Labels>,
 }
 
 /// `GET /api/stream?after=<seq>`: every event after the cursor from the log, then live ones.
@@ -111,18 +115,22 @@ pub async fn sse(
         Some(seq) => seq,
         None => s.db.read(|r, _| r.last_seq()).await?,
     };
-    let tail = Tail { db: s.db.clone(), rx, last, pending: VecDeque::new(), catch_up: true };
-    let events = stream::unfold(tail, next_event).map(|e| Ok(to_sse(&e)));
+    let labels = Arc::new(s.db.read(|r, _| Labels::load(r)).await?);
+    let tail = Tail { db: s.db.clone(), rx, last, pending: VecDeque::new(), catch_up: true, labels };
+    let events = stream::unfold(tail, next_event).map(|(e, labels)| Ok(to_sse(&e, &labels)));
     let first = stream::once(async { Ok(SseEvent::default().retry(Duration::from_secs(2))) });
     Ok(Sse::new(first.chain(events)).keep_alive(KeepAlive::default()))
 }
 
-async fn next_event(mut t: Tail) -> Option<(Event, Tail)> {
+async fn next_event(mut t: Tail) -> Option<((Event, Arc<Labels>), Tail)> {
     loop {
         if let Some(e) = t.pending.pop_front() {
             if e.seq > t.last {
                 t.last = e.seq;
-                return Some((e, t));
+                if e.kind == ty::WORK_REKEYED {
+                    t.labels = Arc::new(t.db.read(|r, _| Labels::load(r)).await.ok()?);
+                }
+                return Some(((e, t.labels.clone()), t));
             }
             continue;
         }
@@ -141,8 +149,15 @@ async fn next_event(mut t: Tail) -> Option<(Event, Tail)> {
     }
 }
 
-fn to_sse(e: &Event) -> SseEvent {
-    let data = serde_json::to_string(e).unwrap_or_else(|_| "{}".into());
+/// An event as the board reads it: each moved item named by its label now.
+fn to_sse(e: &Event, labels: &Labels) -> SseEvent {
+    let data = if labels.is_empty() {
+        serde_json::to_string(e).unwrap_or_else(|_| "{}".into())
+    } else {
+        let mut v = serde_json::to_value(e).unwrap_or_else(|_| serde_json::json!({}));
+        labels.json(&mut v);
+        v.to_string()
+    };
     SseEvent::default().id(e.seq.to_string()).event(&e.kind).data(data)
 }
 

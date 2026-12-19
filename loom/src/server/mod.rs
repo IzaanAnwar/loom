@@ -7,10 +7,10 @@ mod background;
 mod desk;
 mod embed;
 mod guest;
+mod labels;
 mod login;
 pub mod machine;
 pub(crate) mod markdown;
-mod moved_ids;
 mod owner;
 pub mod perf;
 mod reader;
@@ -230,8 +230,8 @@ fn router(state: Shared) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
         .layer(middleware::map_response(security_headers))
         .with_state(state.clone());
-    // Ids are rewritten before the routes match (a layer on `routed` would run after), so `Path` reads them.
-    Router::new().fallback_service(routed).layer(middleware::from_fn_with_state(state, moved_ids::rewrite))
+    // Labels are read before the routes match (a layer on `routed` would run after), so `Path` reads created ids.
+    Router::new().fallback_service(routed).layer(middleware::from_fn_with_state(state, labels::labeled))
 }
 
 /// Every matched route timed by the server (`perf`), inside the sign-in guard.

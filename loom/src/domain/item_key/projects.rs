@@ -7,9 +7,17 @@ use crate::error::{Error, Result};
 use crate::gh::GhConfig;
 
 /// What other loom ids start with (decisions, messages, mistakes and their classes, releases, holds, findings,
-/// flakes, rules, pins, …): an item key that is one of them would make `D-3` read as an item.
-const RESERVED: &[&str] = &["A", "CC", "D", "F", "FL", "H", "LT", "M", "MC", "MD", "MK", "P", "R", "REL"];
+/// flakes, rules, pins, waits, …): an item key that is one of them would make `D-3` read as an item.
+const RESERVED: &[&str] = &["A", "CC", "D", "F", "FL", "H", "LT", "M", "MC", "MD", "MK", "P", "R", "REL", "W"];
 const KEY_MAX: usize = 10;
+
+/// The keys as loom writes them, upper case: `item` and `ITEM` are one key, one counter and one set of ids.
+pub fn normalize(cfg: &mut Config) {
+    cfg.work.prefix.make_ascii_uppercase();
+    for p in cfg.work.projects.values_mut() {
+        p.key.make_ascii_uppercase();
+    }
+}
 
 /// The key of `id` (`LOOM` of `LOOM-12`).
 pub fn key_of(id: &str) -> &str {
@@ -63,12 +71,6 @@ pub fn validate(cfg: &Config) -> Result<()> {
             )));
         }
         keys.push((name, &p.key));
-        if p.key != cfg.work.prefix && p.key.eq_ignore_ascii_case(&cfg.work.prefix) {
-            return Err(Error::usage(format!(
-                "loom.toml [work.projects.{name}] key {:?} differs from [work] prefix {:?} only in case",
-                p.key, cfg.work.prefix
-            )));
-        }
         let mut own = BTreeSet::new();
         for r in &p.repos {
             let repo = repo_name(&cfg.gh, r);

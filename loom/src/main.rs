@@ -39,11 +39,11 @@ fn main() -> ExitCode {
         cli::Command::Skills(cli::skills::SkillsCmd::Audit(a)) => cli::skills::audit(a),
         cli::Command::Hook(_) if !App::db_exists() || legacy_hook() => Ok(cli::app::Out::silent()),
         cmd => App::open(json).and_then(|mut app| {
-            let cmd = match cli::with_moved_ids(&mut app, &cmd, std::env::args_os().collect())? {
-                Some(args) => Cli::try_parse_from(args).map_err(|e| loom::error::Error::usage(e.to_string()))?.cmd,
-                None => cmd,
-            };
-            cli::dispatch(&mut app, cmd)
+            let (cmd, labels) = cli::with_item_labels(&mut app, cmd, std::env::args_os().collect())?;
+            cli::dispatch(&mut app, cmd).map(|out| out.labeled(&labels)).map_err(|mut e| {
+                e.message = labels.text(&e.message).into_owned();
+                e
+            })
         }),
     };
     let mut stdout = std::io::stdout().lock();

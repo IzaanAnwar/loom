@@ -627,6 +627,7 @@ impl Config {
         cfg.jira.interval()?;
         cfg.council.validate()?;
         cfg.gh.validate()?;
+        crate::domain::item_key::normalize(&mut cfg);
         crate::domain::item_key::validate(&cfg)?;
         cfg.coord.port_range()?;
         cfg.coord.process_idle()?;

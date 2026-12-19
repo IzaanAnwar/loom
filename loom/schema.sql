@@ -54,14 +54,21 @@ CREATE TABLE IF NOT EXISTS work (
 );
 CREATE INDEX IF NOT EXISTS work_parent ON work (parent_id);
 
--- v26 (LOOM-917): an id an item had before `loom work rekey` moved it to another key. Every lookup of the old id
--- reaches the item, and the old id is never given to another item.
-CREATE TABLE IF NOT EXISTS work_alias (
-  old_id   TEXT PRIMARY KEY,
+-- v26 (LOOM-917): the ids people see. An item keeps the id it was created with in every record and event; `loom work
+-- rekey` gives it a label under another key, and the label is what loom shows. Only moved items have rows: one
+-- per label other than that first id, `current` on the one shown (none: the first id is shown). A label is never
+-- given to another item, so every old label keeps naming its item.
+CREATE TABLE IF NOT EXISTS work_label (
+  label    TEXT PRIMARY KEY COLLATE NOCASE,
   work_id  TEXT NOT NULL REFERENCES work (id),
-  moved_at TEXT NOT NULL
+  key      TEXT NOT NULL COLLATE NOCASE,
+  n        INTEGER NOT NULL,
+  at       TEXT NOT NULL,
+  current  INTEGER NOT NULL DEFAULT 0 CHECK (current IN (0, 1))
 );
-CREATE INDEX IF NOT EXISTS work_alias_work ON work_alias (work_id);
+CREATE INDEX IF NOT EXISTS work_label_work ON work_label (work_id);
+CREATE UNIQUE INDEX IF NOT EXISTS work_label_current ON work_label (work_id) WHERE current = 1;
+CREATE INDEX IF NOT EXISTS work_label_key ON work_label (key, n);
 
 CREATE TABLE IF NOT EXISTS work_dep (
   work_id    TEXT NOT NULL REFERENCES work (id),

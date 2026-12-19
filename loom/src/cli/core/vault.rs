@@ -98,7 +98,11 @@ pub fn run(app: &mut App, cmd: SecretCmd) -> Result<Out> {
                 rows.iter()
                     .map(|r| {
                         let you = if r["yours"] == true { ", this session included" } else { "" };
-                        format!("{} · granted to {} session(s){you}", r["name"].as_str().unwrap_or(""), r["granted_sessions"])
+                        format!(
+                            "{} · granted to {} session(s){you}",
+                            r["name"].as_str().unwrap_or(""),
+                            r["granted_sessions"]
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -115,7 +119,7 @@ pub fn run(app: &mut App, cmd: SecretCmd) -> Result<Out> {
             let value = store.get(&name)?.ok_or_else(|| Error::not_found("secret", &name))?;
             app.write(Source::Cli, |tx, ctx| vault::record_use(tx, ctx, &name, &command))?;
             let code = vault::exec(&name, &value, &command)?;
-            Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false })
+            Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false, as_written: false })
         }
     }
 }

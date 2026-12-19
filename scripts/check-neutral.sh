@@ -11,7 +11,8 @@ pattern=""
 while IFS= read -r line; do
   case "$line" in '' | '#'*) continue ;; esac
   case "$line" in
-    word:*) alt="(^|[^a-z])${line#word:}([^a-z]|$)" ;;
+    # A letter after a backslash is an escape (`\n` in a source string), not part of the word.
+    word:*) alt="(^|[^a-z]|\\\\[a-z])${line#word:}([^a-z]|$)" ;;
     *) alt="$line" ;;
   esac
   pattern="${pattern:+$pattern|}$alt"

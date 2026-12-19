@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::{Config, TEST_CONFIG};
+use crate::domain::model::WorkLabel;
 
 fn keys() -> ItemKeys {
     ItemKeys::new(["ITEM", "LOOM", "VCS", "LOOMX"])
@@ -68,10 +69,19 @@ fn a_branch_names_the_item_it_starts_with() {
 }
 
 #[test]
-fn keys_keep_their_configured_spelling_and_drop_repeats() {
-    let k = ItemKeys::new(["Eng", "ENG", "", "Ops"]);
-    assert_eq!(k.keys(), ["Eng", "Ops"]);
-    assert_eq!(k.parse("ENG-3").as_deref(), Some("Eng-3"));
+fn keys_are_upper_case_and_one_per_spelling() {
+    let k = ItemKeys::new(["Eng", "ENG", "", "ops"]);
+    assert_eq!(k.keys(), ["ENG", "OPS"]);
+    assert_eq!(k.parse("eng-3").as_deref(), Some("ENG-3"));
+    assert_eq!(k.canonical("Ops"), Some("OPS"));
+}
+
+#[test]
+fn a_configured_key_in_any_case_is_one_key() {
+    let cfg = config("[work]\nprefix = \"item\"\n\n[work.projects.ops]\nkey = \"Ops\"\nrepos = [\"infra\"]\n").unwrap();
+    assert_eq!(cfg.work.prefix, "ITEM");
+    assert_eq!(cfg.work.projects["ops"].key, "OPS");
+    assert_eq!(ItemKeys::of(&cfg).keys(), ["ITEM", "OPS"]);
 }
 
 fn config(work: &str) -> Result<Config> {
@@ -116,7 +126,8 @@ fn config_refuses_keys_that_cannot_be_read_back() {
         (project("LO-OM", ""), Some("a letter, then letters or digits")),
         (project("ABCDEFGHIJK", ""), Some("at most 10")),
         (project("rel", ""), Some("already names other loom records")),
-        (project("item", ""), Some("only in case")),
+        (project("item", ""), None),
+        (project("w", ""), Some("already names other loom records")),
         ("[work]\nprefix = \"D\"\n".into(), Some("already names other loom records")),
         (format!("{}\n[work.projects.b]\nkey = \"loom\"\n", project("LOOM", "")), Some("both take the key")),
         (
@@ -161,4 +172,80 @@ fn rekey_keeps_numbers_while_free_and_counts_on_from_the_key_otherwise() {
         let want: Vec<(String, String)> = want.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         assert_eq!(got, want, "{items:?} to {key}");
     }
+}
+
+fn labels() -> Labels {
+    let row =
+        |label: &str, work_id: &str, current: bool| WorkLabel { label: label.into(), work_id: work_id.into(), current };
+    // ITEM-1 moved to OPS-1, then to WEB-1; ITEM-2 moved to OPS-2 and back to ITEM-2.
+    Labels::new([row("OPS-1", "ITEM-1", false), row("WEB-1", "ITEM-1", true), row("OPS-2", "ITEM-2", false)])
+}
+
+#[test]
+fn every_label_names_its_item_in_any_case() {
+    let l = labels();
+    let cases = [
+        ("WEB-1", "ITEM-1"),
+        ("ops-1", "ITEM-1"),
+        ("OPS-2", "ITEM-2"),
+        ("ITEM-1", "ITEM-1"),
+        ("ITEM-3", "ITEM-3"),
+        ("OPS-1,ITEM-3,web-1", "ITEM-1,ITEM-3,ITEM-1"),
+        ("see OPS-1", "see OPS-1"),
+        ("D-4", "D-4"),
+    ];
+    for (value, want) in cases {
+        assert_eq!(l.item(value), want, "{value:?}");
+    }
+}
+
+#[test]
+fn only_item_fields_of_a_request_read_labels() {
+    let l = labels();
+    let mut args = serde_json::json!({
+        "id": "WEB-1", "before": "OPS-2", "ids": ["OPS-1", "ITEM-3"], "title": "WEB-1", "body": "OPS-1",
+        "path": "docs/WEB-1/notes.md", "edit": {"parent_id": "WEB-1", "text": "WEB-1"},
+    });
+    l.resolve_fields(&mut args);
+    assert_eq!(
+        args,
+        serde_json::json!({
+            "id": "ITEM-1", "before": "ITEM-2", "ids": ["ITEM-1", "ITEM-3"], "title": "WEB-1", "body": "OPS-1",
+            "path": "docs/WEB-1/notes.md", "edit": {"parent_id": "ITEM-1", "text": "WEB-1"},
+        })
+    );
+}
+
+#[test]
+fn what_loom_shows_names_a_moved_item_by_its_label_now() {
+    let l = labels();
+    let cases = [
+        ("ITEM-1", "WEB-1"),
+        ("ITEM-1 blocked by ITEM-2, ITEM-3.", "WEB-1 blocked by ITEM-2, ITEM-3."),
+        ("(ITEM-1) [ITEM-1] `ITEM-1`: ok", "(WEB-1) [WEB-1] `WEB-1`: ok"),
+        ("open http://127.0.0.1:7070/work/ITEM-1", "open http://127.0.0.1:7070/work/WEB-1"),
+        ("docs/ITEM-1/notes.md and ITEM-1.md", "docs/ITEM-1/notes.md and ITEM-1.md"),
+        ("branch ITEM-1-fix, item-1-fix", "branch ITEM-1-fix, item-1-fix"),
+        (
+            "XITEM-1 a-ITEM-1 a_ITEM-1 ITEM-12 ITEM-1x room.read.ITEM-1",
+            "XITEM-1 a-ITEM-1 a_ITEM-1 ITEM-12 ITEM-1x room.read.ITEM-1",
+        ),
+        ("first\nITEM-1\talso", "first\nWEB-1\talso"),
+        ("ITEM-1\nalso known as: OPS-1, ITEM-1\nITEM-1", "WEB-1\nalso known as: OPS-1, ITEM-1\nWEB-1"),
+    ];
+    for (text, want) in cases {
+        assert_eq!(l.text(text), want, "{text:?}");
+    }
+    let mut v = serde_json::json!({
+        "id": "ITEM-1", "blocked_by": [{"id": "ITEM-1"}], "title": "Port ITEM-1",
+        "also_known_as": ["OPS-1", "ITEM-1"], "ext_ref": "ITEM-1", "by_id": {"ITEM-1": 1, "ITEM-2": 2},
+    });
+    l.json(&mut v);
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "id": "WEB-1", "blocked_by": [{"id": "WEB-1"}], "title": "Port WEB-1",
+            "also_known_as": ["OPS-1", "ITEM-1"], "ext_ref": "ITEM-1", "by_id": {"WEB-1": 1, "ITEM-2": 2},
+        })
+    );
 }

@@ -6,8 +6,8 @@
 #[doc(hidden)]
 pub mod fault;
 pub mod hub;
+mod label;
 pub mod readonly;
-mod rekey;
 mod rollup;
 pub mod search;
 mod sqlite;
@@ -191,11 +191,13 @@ pub trait Reader {
     fn works(&self, q: &WorkQuery) -> Result<Vec<Work>>;
 
     fn max_work_num(&self) -> Result<i64>;
-    /// The item an id names now: the id while an item has it, else the item its alias moved to.
+    /// The item an id names: the id it was created with (any case of the key), else one of its labels.
     fn resolve_work_id(&self, id: &str) -> Result<Option<String>>;
-    /// The ids `loom work rekey` moved this item from, oldest first.
-    fn work_aliases(&self, work_id: &str) -> Result<Vec<String>>;
-    /// The keys local items and aliases carry.
+    /// Every label of every moved item (`store::label`).
+    fn work_labels(&self) -> Result<Vec<WorkLabel>>;
+    /// The labels an item was shown with before its label now, newest first: also known as.
+    fn earlier_labels(&self, work_id: &str) -> Result<Vec<String>>;
+    /// The keys local items and labels carry, upper case.
     fn item_keys(&self) -> Result<Vec<String>>;
     /// The highest number under `key` that an item or an alias holds, 0 with none.
     fn max_item_number(&self, key: &str) -> Result<u64>;
@@ -397,8 +399,8 @@ pub trait Tx: Reader {
     /// Entity and projection columns, plus the search index.
     fn insert_work(&mut self, w: &Work, num: i64) -> Result<()>;
     fn update_work(&mut self, w: &Work) -> Result<()>;
-    /// Gives local item `from` the id `to` in every row that names it, and keeps `from` as its alias.
-    fn rekey_work(&mut self, from: &str, to: &str, at: Ts) -> Result<()>;
+    /// Shows local item `work_id` as `label` from now on (`store::label::relabel`); nothing else changes.
+    fn relabel_work(&mut self, work_id: &str, label: &str, at: Ts) -> Result<()>;
     fn set_deps(&mut self, work_id: &str, blocked_by: &[String]) -> Result<()>;
     fn set_work_domains(&mut self, work_id: &str, domains: &[String]) -> Result<()>;
     fn add_proof(&mut self, work_id: &str, text: &str) -> Result<u32>;

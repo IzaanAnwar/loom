@@ -14,11 +14,13 @@ pub const PR_KEYWORDS: &[&str] =
 pub const SHIPPED_KEYWORDS: &[&str] = &["work:", "closes", "close", "closed"];
 
 /// The ids of a list that starts at `at`, an id: `ITEM-146/140/147`, `ITEM-146, OPS-147`, `ITEM-1 and ITEM-2`.
-/// A bare number counts only after `/` or `,`, under the key of the id before it.
+/// A bare number counts only after `/` or `,` in a list of one key; in a list of two keys it ends the list, as
+/// `ITEM-1, OPS-2/3` can't say which key 3 is under.
 fn id_list(text: &str, at: usize, keys: &ItemKeys) -> Vec<String> {
     let mut out = Vec::new();
     let Some((first, len)) = keys.id_at(&text[at..]) else { return out };
     let key = item_key::key_of(&first).to_string();
+    let mut one_key = true;
     out.push(first);
     let mut rest = &text[at + len..];
     loop {
@@ -35,9 +37,10 @@ fn id_list(text: &str, at: usize, keys: &ItemKeys) -> Vec<String> {
         }
         let next = next.trim_start_matches(['[', '(', '`']);
         if let Some((id, len)) = keys.id_at(next) {
+            one_key &= item_key::key_of(&id) == key;
             out.push(id);
             rest = &next[len..];
-        } else if matches!(sep, Some('/' | ',')) && next.starts_with(|c: char| c.is_ascii_digit()) {
+        } else if one_key && matches!(sep, Some('/' | ',')) && next.starts_with(|c: char| c.is_ascii_digit()) {
             let digits = next.bytes().take_while(u8::is_ascii_digit).count();
             if next.as_bytes().get(digits).is_some_and(u8::is_ascii_alphanumeric) {
                 break;
