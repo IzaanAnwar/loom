@@ -386,6 +386,15 @@ exclude = []
 # CER-655: every Claude account folder's transcripts and memories too (`~/.claude`, `~/.claude-<name>`).
 accounts = "~/.claude*"
 
+# CER-851: whose history `loom skills audit` reads. Transcripts hold whoever typed into them, so only the folders
+# named here (or passed as --claude-dir / --codex-dir) are read as yours. `claude` takes account folders or a glob
+# (`["~/.claude", "~/.claude-work"]`, `["~/.claude*"]`); `codex` one folder (`"~/.codex"`). Unset, none is read.
+# `projects`: project folders whose `.claude/skills` and `.agents/skills` are read (a folder a log names never is);
+# the report names a session's project only when its folder is one of these or a [gh] repo, else `other`.
+[skills]
+claude = []
+projects = []
+
 # CER-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
 # the agents' scratch folder (/tmp/claude-<uid>) and these roots; never loom's data or config folders, dotfiles or .git.
 [doc]

@@ -15,6 +15,7 @@ pub mod owner;
 pub mod replay;
 pub mod search;
 pub mod server;
+pub mod skills;
 pub mod store;
 pub mod sys;
 pub mod system_store;

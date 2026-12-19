@@ -33,6 +33,7 @@ A lightweight, shared execution system for Claude Code, Codex, and human product
 - `skills/review-work`: the review loop (up to 3 independent rounds, a fix plan if bugs remain, a fresh final review), the one-PR vs grouped-PR choice, and a database and architecture lens.
 - `skills/execute-work`: autonomous execution, coordination, integration, evidence.
 - `skills/loom-work`: work items, runs, decisions, evidence, locks and releases in loom.
+- `skills/audit-skills`: audits the owner's skills from his history (`loom skills audit`: used, asked for and not used, mistakes recorded with it loaded, overlapping, never used, cost, worth shipping), proposes changes and applies the ones he confirms, recording each in loom.
 - `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`: Claude Code plugin packaging.
 - `templates/`: work item (`checkpoint.md`, used for parents and items), prod release (`release.md`), PR, and QA-verification evidence templates.
 - `scripts/merge-when-green.sh`: merges your own PR once loom says it is ready (its checks pass on a head that has the current base), you may merge it (`merge.agent_repos`) and no other live session claims it, then records the merge in loom; with a GitHub issue URL, closes that issue.

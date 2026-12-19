@@ -424,6 +424,18 @@ impl SqliteStore {
         Ok(store)
     }
 
+    /// A database file read so that nothing on disk changes (`readonly::untouched`): what `loom skills audit` reads.
+    pub fn open_untouched(path: &Path) -> Result<SqliteStore> {
+        let conn = super::readonly::untouched(path)?;
+        plan_once(&conn)?;
+        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let v = store.schema_version()?;
+        if v != SCHEMA_VERSION {
+            return Err(Error::usage(format!("{} has schema v{v}; this loom reads v{SCHEMA_VERSION}", path.display())));
+        }
+        Ok(store)
+    }
+
     /// The server's connections read the file through a memory map instead of copying each page out of the
     /// OS cache (SQLite's own page cache is 2 MB; the board's reads touch far more of an 870k-event log).
     pub fn map_for_reads(&self) -> Result<()> {

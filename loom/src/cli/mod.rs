@@ -10,6 +10,7 @@ pub mod pr;
 pub mod release;
 pub mod replay;
 pub mod search;
+pub mod skills;
 pub mod sync;
 pub mod transcript;
 
@@ -387,6 +388,10 @@ pub enum Command {
     /// The Room and Brief measures counted from loom's own log: `loom replay measure --from 2026-11-04`.
     #[command(subcommand)]
     Replay(replay::ReplayCmd),
+    /// Skills: `loom skills audit` (what is used, asked for and not used, mistakes recorded with each loaded,
+    /// overlaps, cost, candidates to ship), and `archive`, `restore`, `record` for the changes an audit led to.
+    #[command(subcommand)]
+    Skills(skills::SkillsCmd),
     /// Search items, sessions, PRs, commits, the room and docs: `loom search "words" [--json] [--explain]`.
     Search(search::SearchArgs),
     /// Serve the web board on 127.0.0.1.
@@ -504,6 +509,7 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
         C::Bench(_) | C::Hub(_) | C::Replay(_) => {
             Err(crate::error::Error::internal("this command runs before the database opens"))
         }
+        C::Skills(c) => skills::run(app, c),
         C::Link(c) => crate::link::run(app, c),
         C::Team(c) => crate::link::pins::run(app, c),
         C::Config(c) => core::config::run(c),
