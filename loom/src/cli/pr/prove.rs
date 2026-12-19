@@ -1,9 +1,10 @@
 //! `loom pr prove`: runs a PR's confirmed local-proof checks (`local_proof::plan`) on exactly its head commit and
 //! records each run (`local_proof::record`).
 //!
-//! The run never touches a working checkout: git writes the head commit's tree into a fresh folder from its own
-//! index, the files are made read-only, and each check runs there under the heavy lock with only the environment it
-//! names. A run that changed a file of the commit is recorded as failed.
+//! The run never touches a working checkout: for each check, git writes the head commit's tree into a fresh folder
+//! from its own index, the files are made read-only, and the check runs there under the heavy lock with only the
+//! environment it names. A run that changed a file of the commit is recorded as failed; the next check still gets the
+//! commit as it is.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,9 +40,9 @@ pub fn prove(app: &mut App, url: &str, wait: Option<Duration>) -> Result<Out> {
     }
     let inherited = |k: &str| std::env::var(k).ok();
     let envs: Vec<_> = plan.checks.iter().map(|c| c.environment(inherited)).collect::<Result<_>>()?;
-    let export = Export::new(&repo, &plan)?;
     let mut runs = Vec::new();
     for (check, env) in plan.checks.iter().zip(envs) {
+        let export = Export::new(&repo, &plan)?;
         let ran = run_one(app, &pr, &plan, &export, check, env, wait)?;
         app.write(Source::Cli, |tx, ctx| local_proof::record(tx, ctx, &ran))?;
         runs.push(ran);

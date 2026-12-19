@@ -62,7 +62,8 @@ const WORDS_MAX: usize = 2000;
 
 /// A check a repo's PRs need from a machine when GitHub refuses to run their CI: `argv` (the program by its full path,
 /// then each argument exactly) run in `dir`, a folder of the repo ("" for its top), with `BASE_ENV`, its own PATH
-/// (`path`), the variables `pass_env` names as loom's environment has them (each must be set), and `env` exactly.
+/// (`path`), the variables `pass_env` names as loom's environment has them (each set and not empty; never PATH), and
+/// `env` exactly.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalCheck {
@@ -86,6 +87,9 @@ impl LocalCheck {
         if dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return Some(format!("{:?} is no folder inside the repo", self.dir));
         }
+        if self.pass_env.iter().any(|n| n == "PATH") {
+            return Some("pass_env names PATH, which would be loom's own: pin PATH in env instead".into());
+        }
         None
     }
 
@@ -107,17 +111,17 @@ impl LocalCheck {
     }
 
     /// The environment it runs with, from `inherited` (loom's own): `BASE_ENV` where set, its PATH, each `pass_env`
-    /// variable, then `env`. Refused when a `pass_env` variable isn't set: a suite that skips its tests without one
-    /// would pass and prove nothing.
+    /// variable, then `env`. Refused when a `pass_env` variable is unset or empty: a suite that skips its tests
+    /// without one would pass and prove nothing.
     pub fn environment(&self, inherited: impl Fn(&str) -> Option<String>) -> Result<BTreeMap<String, String>> {
         let mut out: BTreeMap<String, String> =
             BASE_ENV.iter().filter_map(|n| Some((n.to_string(), inherited(n)?))).collect();
         out.insert("PATH".into(), self.path());
         for name in self.pass_env.iter().filter(|n| !self.env.contains_key(*n)) {
-            let value = inherited(name).ok_or_else(|| {
+            let value = inherited(name).filter(|v| !v.is_empty()).ok_or_else(|| {
                 Error::refused(format!(
-                    "{} takes {name} from the environment, which doesn't set it: set it, or the owner drops it from \
-                     the check's pass_env",
+                    "{} takes {name} from the environment, where it is unset or empty: set it, or the owner drops it \
+                     from the check's pass_env",
                     self.shown()
                 ))
             })?;
@@ -740,13 +744,21 @@ mod tests {
         for (case, c) in refused {
             assert!(c.problem().is_some(), "{case}");
         }
+        let loom_path = LocalCheck { pass_env: vec!["PATH".into()], ..check("loom", &["/bin/cargo"]) };
+        let problem = loom_path.problem().unwrap_or_default();
+        assert!(problem.contains("pin PATH in env"), "PATH is the check's own, never loom's: {problem:?}");
         let c = LocalCheck {
             env: BTreeMap::from([("RUST_TEST_THREADS".into(), "2".into())]),
             pass_env: vec!["CARGO_TARGET_DIR".into()],
             ..check("loom", &["/opt/rust/bin/cargo", "test"])
         };
-        let mine =
-            BTreeMap::from([("PATH", "/agent/bin"), ("CARGO_TARGET_DIR", "/t"), ("RUSTFLAGS", "-C x"), ("HOME", "/h")]);
+        let mine = BTreeMap::from([
+            ("PATH", "/agent/bin"),
+            ("CARGO_TARGET_DIR", "/t"),
+            ("RUSTFLAGS", "-C x"),
+            ("HOME", "/h"),
+            ("DATABASE_URL", ""),
+        ]);
         let inherited = |k: &str| mine.get(k).map(|v| v.to_string());
         let sep = if cfg!(windows) { ";" } else { ":" };
         let path = format!("/opt/rust/bin{sep}{}", SYSTEM_PATH.join(sep));
@@ -760,9 +772,12 @@ mod tests {
         let pinned = LocalCheck { env: BTreeMap::from([("PATH".into(), "/only".into())]), ..c.clone() };
         assert_eq!(pinned.environment(inherited).unwrap()["PATH"], "/only", "a PATH the check names");
 
-        let unset = LocalCheck { pass_env: vec!["DATABASE_URL".into()], ..c };
-        let e = unset.environment(inherited).unwrap_err();
-        assert!(e.message.contains("takes DATABASE_URL from the environment, which doesn't set it"), "{}", e.message);
+        for (case, name) in [("set to the empty string", "DATABASE_URL"), ("unset", "REDIS_URL")] {
+            let unset = LocalCheck { pass_env: vec![name.into()], ..c.clone() };
+            let e = unset.environment(inherited).expect_err(case);
+            let want = format!("takes {name} from the environment, where it is unset or empty");
+            assert!(e.message.contains(&want), "{case}: {}", e.message);
+        }
     }
 
     /// A check's identity is everything it runs with: its environment and PATH too, so two alike but for those are

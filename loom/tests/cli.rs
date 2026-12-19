@@ -361,9 +361,11 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
 
     let exact = "test \"$(cat main.rs)\" = 'fn main() {}' && test ! -e extra.txt && test -z \"$LEAK\" \
                  && test \"$KEEP\" = yes && test \"$PROVE_TOKEN\" = t && ! (echo x >> main.rs) 2>/dev/null";
+    // Runs after the check that changes main.rs, on a fresh export of the commit.
+    let after = "test \"$(cat main.rs)\" = 'fn main() {}'";
     let local_proof = format!(
         "\n[local_proof]\n\"acme/acme-app\" = [\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {exact:?}], env = {{ KEEP = \
-         \"yes\" }}, pass_env = [\"PROVE_TOKEN\"] }},\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", \"chmod u+w main.rs && echo more >> main.rs\"] }},\n]\n"
+         \"yes\" }}, pass_env = [\"PROVE_TOKEN\"] }},\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", \"chmod u+w main.rs && echo more >> main.rs\"] }},\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {after:?}] }},\n]\n"
     );
     let text = std::fs::read_to_string(cli.config()).unwrap() + &local_proof;
     std::fs::write(cli.config(), &text).unwrap();
@@ -399,7 +401,7 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     let out = prove().output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "PROVE_TOKEN isn't set: {stderr}");
-    assert!(stderr.contains("takes PROVE_TOKEN from the environment, which doesn't set it"), "{stderr}");
+    assert!(stderr.contains("takes PROVE_TOKEN from the environment, where it is unset or empty"), "{stderr}");
     assert!(db.read(|r| r.events(&q)).unwrap().is_empty(), "nothing ran");
 
     let out = prove().env("PROVE_TOKEN", "t").output().unwrap();
@@ -410,8 +412,10 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
 
     let mut ran = db.read(|r| r.events(&q)).unwrap();
     ran.sort_by_key(|e| e.seq);
-    assert_eq!(ran.len(), 2, "both runs, the one that changed the commit as failed: {ran:?}");
+    assert_eq!(ran.len(), 3, "every run, the one that changed the commit as failed: {ran:?}");
     assert_eq!((ran[1].data["exit"].as_i64(), ran[1].data["changed"].as_bool()), (Some(0), Some(true)));
+    let next = (ran[2].data["exit"].as_i64(), ran[2].data["changed"].as_bool());
+    assert_eq!(next, (Some(0), Some(false)), "the next check runs on its own export: {}", ran[2].data);
     assert_ne!(ran[0].data["check"], ran[1].data["check"], "each run names the check it ran as");
     let e = &ran[0];
     assert_eq!(e.data["changed"], false);
