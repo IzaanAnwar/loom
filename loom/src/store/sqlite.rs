@@ -384,37 +384,15 @@ impl SqliteStore {
         SqliteStore::read_only_store(path, Connection::open_with_flags(path, flags)?)
     }
 
-    /// A finalized snapshot (a rollback-journal file with no `-wal` or `-shm` beside it, as `VACUUM INTO` writes),
-    /// opened immutable: SQLite reads the one file and never opens, creates or locks anything beside it. A WAL file,
-    /// or one with sidecars, is refused: its last writes may sit in a sidecar, and opening it may touch them.
+    /// A finalized snapshot read so that it stays byte for byte (`readonly::snapshot`): what `loom replay --check`
+    /// reads.
     pub fn open_snapshot(path: &Path) -> Result<SqliteStore> {
-        for sidecar in ["-wal", "-shm", "-journal"] {
-            let mut side = path.as_os_str().to_owned();
-            side.push(sidecar);
-            if Path::new(&side).exists() {
-                return Err(Error::usage(format!(
-                    "{} has a {sidecar} file beside it, so it is no finalized snapshot: make one with `loom db \
-                     backup <file>`",
-                    path.display()
-                )));
-            }
-        }
-        if is_wal_file(path)? {
-            return Err(Error::usage(format!(
-                "{} is in WAL mode, so it is no finalized snapshot: make one with `loom db backup <file>`",
-                path.display()
-            )));
-        }
-        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_URI
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(format!("file:{}?immutable=1", uri_path(path)), flags)?;
-        SqliteStore::read_only_store(path, conn)
+        SqliteStore::read_only_store(path, super::readonly::snapshot(path)?)
     }
 
     fn read_only_store(path: &Path, conn: Connection) -> Result<SqliteStore> {
-        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "query_only", true)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         plan_once(&conn)?;
         let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
         let v = store.schema_version()?;
@@ -426,14 +404,7 @@ impl SqliteStore {
 
     /// A database file read so that nothing on disk changes (`readonly::untouched`): what `loom skills audit` reads.
     pub fn open_untouched(path: &Path) -> Result<SqliteStore> {
-        let conn = super::readonly::untouched(path)?;
-        plan_once(&conn)?;
-        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
-        let v = store.schema_version()?;
-        if v != SCHEMA_VERSION {
-            return Err(Error::usage(format!("{} has schema v{v}; this loom reads v{SCHEMA_VERSION}", path.display())));
-        }
-        Ok(store)
+        SqliteStore::read_only_store(path, super::readonly::untouched(path)?)
     }
 
     /// The server's connections read the file through a memory map instead of copying each page out of the
@@ -510,28 +481,6 @@ fn backfill_outcomes(conn: &Connection) -> Result<()> {
         conn.execute("UPDATE mistake SET outcome = ? WHERE id = ?", params![outcome, m.id])?;
     }
     Ok(())
-}
-
-/// Whether the file's header says WAL: bytes 18 and 19 (write and read format) are 2 in WAL mode, 1 otherwise.
-fn is_wal_file(path: &Path) -> Result<bool> {
-    use std::io::Read as _;
-    let mut header = [0u8; 20];
-    let mut file = std::fs::File::open(path).map_err(|e| Error::usage(format!("{}: {e}", path.display())))?;
-    file.read_exact(&mut header).map_err(|e| Error::usage(format!("{}: no SQLite database ({e})", path.display())))?;
-    Ok(header[18] == 2 || header[19] == 2)
-}
-
-/// `path` for a `file:` URI: every byte but unreserved ones and `/` percent-encoded, so `?`, `#` and `%` in a name
-/// stay part of it.
-fn uri_path(path: &Path) -> String {
-    let mut out = String::new();
-    for b in path.as_os_str().as_encoded_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(*b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// A cached statement is planned once. Without the planner stability guarantee SQLite marks nearly every
@@ -3534,6 +3483,23 @@ fn rebuild_rollups(c: &Connection) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review S6: a read-only store can't write even a temporary table: SQLite's read-only open alone allows one,
+    /// `query_only` refuses it.
+    #[test]
+    fn a_read_only_store_is_query_only() {
+        let dir = std::env::temp_dir().join(format!("loom-ro-query-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let store = SqliteStore::open_read_only(&path).unwrap();
+        let on: i64 = store.conn.query_row("pragma query_only", [], |r| r.get(0)).unwrap();
+        assert_eq!(on, 1);
+        assert!(store.conn.execute_batch("create temp table scratch (a integer)").is_err(), "wrote a temp table");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// How SQLite reads `q`'s events, step by step, on a fresh schema.
     fn plan_of(name: &str, q: &EventQuery) -> Vec<String> {

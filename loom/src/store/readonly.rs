@@ -35,9 +35,10 @@ fn sidecar(path: &Path, suffix: &str) -> std::path::PathBuf {
 /// database no loom has open is read as unchanging (`immutable=1`), so SQLite creates no `-wal` or `-shm`; one a live
 /// loom has open is read through its log with the shared-memory index opened read-only (`readonly_shm=1`), so this
 /// reader writes no lock marks into it either. A live database without its index is refused: SQLite would create one.
-/// A link is followed once, first: the sidecars checked and the file opened are the real database's.
+/// A link is followed once, first: the file opened and the sidecars checked are the real database's, and a sidecar
+/// beside the link's own name is refused (`linked_file`).
 pub fn untouched(path: &Path) -> Result<Connection> {
-    let path = &real_file(path)?;
+    let path = &linked_file(path)?;
     let live = live(path);
     if live && !sidecar(path, "-shm").exists() {
         return Err(Error::usage(format!(
@@ -45,12 +46,102 @@ pub fn untouched(path: &Path) -> Result<Connection> {
             path.display()
         )));
     }
-    let mode = if live { "mode=ro&readonly_shm=1" } else { "mode=ro&immutable=1" };
+    open_uri(path, if live { "mode=ro&readonly_shm=1" } else { "mode=ro&immutable=1" })
+}
+
+/// A finalized snapshot (a rollback-journal file with no `-wal`, `-shm` or `-journal` beside it, as `VACUUM INTO`
+/// writes), read immutable: SQLite reads the one file and never opens, creates or locks anything beside it. A WAL
+/// file, or one with sidecars, is refused: its last writes may sit in a sidecar, and opening it may touch them. A
+/// link is followed once, first, as in `untouched`.
+pub fn snapshot(path: &Path) -> Result<Connection> {
+    let path = &linked_file(path)?;
+    for suffix in SIDECARS {
+        if sidecar(path, suffix).exists() {
+            return Err(Error::usage(format!(
+                "{} has a {suffix} file beside it, so it is no finalized snapshot: make one with `loom db backup \
+                 <file>`",
+                path.display()
+            )));
+        }
+    }
+    if is_wal_file(path)? {
+        return Err(Error::usage(format!(
+            "{} is in WAL mode, so it is no finalized snapshot: make one with `loom db backup <file>`",
+            path.display()
+        )));
+    }
+    open_uri(path, "mode=ro&immutable=1")
+}
+
+/// The files SQLite may keep beside a database.
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// The one read-only open by `file:` URI that `untouched` and `snapshot` share, safe for every caller: `query_only`,
+/// and no attaching another file. A read-only open alone still lets `VACUUM INTO` write a whole copy, and
+/// `query_only` alone still lets it create an empty file; both attach their file first, which is refused as the
+/// statement is prepared.
+fn open_uri(path: &Path, query: &str) -> Result<Connection> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(format!("file:{}?{mode}", uri_path(path)), flags).map_err(internal)?;
+    let uri = file_uri(path.as_os_str().as_encoded_bytes());
+    let mut conn = Connection::open_with_flags(format!("{uri}?{query}"), flags).map_err(internal)?;
     conn.pragma_update(None, "query_only", true).map_err(internal)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(internal)?;
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Attach { .. } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .map_err(internal)?;
     Ok(conn)
+}
+
+/// The database file `path` names (`real_file`), refusing a sidecar beside the name given when that name is a link: a
+/// writer that opened the database through the link (Windows doesn't resolve it) left its journal or log there, and
+/// an open by the target's name would read past it. A sidecar that is the very file beside the target (the same name
+/// in other letters on a case-insensitive disk) is the database's own.
+pub fn linked_file(path: &Path) -> Result<std::path::PathBuf> {
+    let real = real_file(path)?;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let named = std::fs::canonicalize(dir).ok().zip(path.file_name()).map(|(d, name)| d.join(name));
+    if named.as_deref() == Some(real.as_path()) {
+        return Ok(real);
+    }
+    let foreign = |suffix: &str| {
+        let beside = sidecar(path, suffix);
+        beside.exists() && !same_file(&beside, &sidecar(&real, suffix))
+    };
+    match SIDECARS.into_iter().find(|suffix| foreign(suffix)) {
+        Some(suffix) => Err(Error::usage(format!(
+            "{} is a link with a {suffix} file beside it, left by a loom that opened the database through it; read a \
+             copy (`loom db backup <file>`)",
+            path.display()
+        ))),
+        None => Ok(real),
+    }
+}
+
+/// Whether `a` and `b` are one file: the same device and inode on Unix, the same resolved path elsewhere.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
+/// Whether the file's header says WAL: bytes 18 and 19 (write and read format) are 2 in WAL mode, 1 otherwise.
+fn is_wal_file(path: &Path) -> Result<bool> {
+    use std::io::Read as _;
+    let mut header = [0u8; 20];
+    let mut file = std::fs::File::open(path).map_err(|e| Error::usage(format!("{}: {e}", path.display())))?;
+    file.read_exact(&mut header).map_err(|e| Error::usage(format!("{}: no SQLite database ({e})", path.display())))?;
+    Ok(header[18] == 2 || header[19] == 2)
 }
 
 /// The database file `path` names, links resolved: what both the sidecar checks and the open use.
@@ -61,18 +152,27 @@ pub fn real_file(path: &Path) -> Result<std::path::PathBuf> {
     }
 }
 
-/// `path` as a `file:` URI's path: `/` separators (on Windows, its backslashes and verbatim prefix too), every byte
-/// but letters, digits and `/-._~` percent-encoded. A Unix name's backslash is a character and stays one.
-fn uri_path(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    let s = if cfg!(windows) { s.trim_start_matches(r"\\?\").replace('\\', "/") } else { s.into_owned() };
-    let s = if !s.starts_with('/') && path.is_absolute() { format!("/{s}") } else { s };
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
+/// A path's bytes as the OS holds them (a Unix name that is not UTF-8 keeps its bytes) as the `file:` URI SQLite
+/// opens, one rule on every OS: an absolute Unix path under an empty authority (`file:///...`), since SQLite refuses a
+/// host there; anything else right after `file:`. A Windows path stays verbatim (`\\?\C:\...`, as `canonicalize`
+/// gives it): SQLite decodes it back to these bytes and Windows opens them unnormalized, so a trailing dot or a device
+/// name like `NUL` is the file's own name, the very file `linked_file` checked.
+fn file_uri(bytes: &[u8]) -> String {
+    let path = encode_uri_path(bytes);
+    match path.starts_with('/') {
+        true => format!("file://{path}"),
+        false => format!("file:{path}"),
+    }
+}
+
+/// A path's bytes as a `file:` URI's path: every byte but letters, digits and `/-._~:` percent-encoded, so `?`, `#`,
+/// `%` and a backslash stay part of the name.
+fn encode_uri_path(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            b if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) => out.push(b as char),
+            b => out.push_str(&format!("%{b:02X}")),
         }
     }
     out
@@ -298,10 +398,203 @@ pub fn backup(path: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Verbatim Windows paths (`\\?\`) whose names Windows' path normalization would change: a superscript device
+    /// name, a trailing dot, a device, a device-named share folder, and URI characters. Kept verbatim, each names
+    /// exactly the file checked. The `..` row tests encoding only: `canonicalize` never produces one.
+    const VERBATIM: [(&str, &str); 5] = [
+        ("\\\\?\\C:\\d\\COM\u{b9}.db", "file:%5C%5C%3F%5CC:%5Cd%5CCOM%C2%B9.db"),
+        (r"\\?\C:\d\loom.db.", "file:%5C%5C%3F%5CC:%5Cd%5Cloom.db."),
+        (r"\\?\C:\d\NUL", "file:%5C%5C%3F%5CC:%5Cd%5CNUL"),
+        (r"\\?\UNC\server\NUL\loom.db", "file:%5C%5C%3F%5CUNC%5Cserver%5CNUL%5Cloom.db"),
+        ("\\\\?\\C:\\d\\..\\a b#c%d?\u{e9}.db", "file:%5C%5C%3F%5CC:%5Cd%5C..%5Ca%20b%23c%25d%3F%C3%A9.db"),
+    ];
+
+    /// A path's bytes become the whole `file:` URI SQLite opens, by one rule on every OS: an absolute Unix path under
+    /// an empty authority (`file:///...`), so a leading `//` never reads as an authority SQLite refuses or as a
+    /// relative path, and a verbatim Windows path with its prefix and backslashes percent-encoded, so SQLite hands
+    /// Windows the very bytes given.
+    #[test]
+    fn a_path_becomes_a_file_uri_byte_for_byte() {
+        let unix: &[(&[u8], &str)] = &[
+            (b"/d/loom.db", "file:///d/loom.db"),
+            (b"/d/a b.db", "file:///d/a%20b.db"),
+            (b"/d/a?b#c%d.db", "file:///d/a%3Fb%23c%25d.db"),
+            (b"/d/a\\b.db", "file:///d/a%5Cb.db"),
+            (b"/d/a:b.db", "file:///d/a:b.db"),
+            ("/d/caf\u{e9}.db".as_bytes(), "file:///d/caf%C3%A9.db"),
+            (b"/d/a\xffb.db", "file:///d/a%FFb.db"),
+            (b"//d/loom.db", "file:////d/loom.db"),
+            (b"rel/loom.db", "file:rel/loom.db"),
+        ];
+        let verbatim = VERBATIM.map(|(path, uri)| (path.as_bytes(), uri));
+        for (bytes, uri) in unix.iter().chain(&verbatim) {
+            assert_eq!(file_uri(bytes), *uri, "{:?}", String::from_utf8_lossy(bytes));
+        }
+    }
+
+    /// SQLite decodes each encoded verbatim path back to its exact bytes (its URI parser is the same code on every
+    /// OS) and names the database's journal and log by appending to them, prefix and all. On Unix a backslash is a
+    /// character, so each verbatim path is one file name here; reached by a relative path, its URI has the same
+    /// `file:` shape with no authority that a Windows path has.
     #[cfg(unix)]
     #[test]
-    fn a_unix_backslash_stays_part_of_the_name() {
-        assert_eq!(uri_path(Path::new("/d/a\\b c.db")), "/d/a%5Cb%20c.db");
+    fn sqlite_reads_a_verbatim_path_back_byte_for_byte() {
+        use rusqlite::ffi;
+        let dir = std::env::temp_dir().join(format!("loom-db-verbatim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let relative = Path::new(&"../".repeat(cwd.components().count() - 1)).join(dir.strip_prefix("/").unwrap());
+        let folder = encode_uri_path(relative.as_os_str().as_encoded_bytes());
+        for (name, uri) in VERBATIM {
+            let encoded = file_uri(relative.join(name).as_os_str().as_encoded_bytes());
+            assert_eq!(encoded, format!("file:{folder}/{}", uri.strip_prefix("file:").unwrap()));
+            let conn = Connection::open(&encoded).unwrap();
+            conn.execute_batch("create table t (a integer)").unwrap();
+            let path = dir.join(name);
+            let full = path.to_str().unwrap();
+            assert_eq!(conn.path(), Some(full));
+            // SAFETY: the connection is open, `main` exists, and SQLite owns the names it returns while it stays open.
+            let [journal, wal] = unsafe {
+                let main = ffi::sqlite3_db_filename(conn.handle(), c"main".as_ptr());
+                [ffi::sqlite3_filename_journal(main), ffi::sqlite3_filename_wal(main)]
+                    .map(|n| std::ffi::CStr::from_ptr(n).to_str().unwrap().to_owned())
+            };
+            assert_eq!([journal, wal], [format!("{full}-journal"), format!("{full}-wal")]);
+            drop(conn);
+            assert!(path.is_file(), "{name:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The `-wal`, `-shm` and `-journal` names loom checks beside a verbatim path are that path with the suffix, the
+    /// names SQLite opens beside it, and stay verbatim in the URI too.
+    #[test]
+    fn the_sidecars_of_a_verbatim_path_stay_verbatim() {
+        for (path, uri) in VERBATIM {
+            for suffix in SIDECARS {
+                let beside = sidecar(Path::new(path), suffix);
+                assert_eq!(beside.as_os_str(), format!("{path}{suffix}").as_str());
+                assert_eq!(file_uri(beside.as_os_str().as_encoded_bytes()), format!("{uri}{suffix}"));
+            }
+        }
+    }
+
+    /// SQLite's own reading of the shapes `file_uri` writes (its URI parser is the same on every OS): an empty
+    /// authority opens the path after it, two leading slashes kept (the same directory on Unix), while a host in the
+    /// authority is refused, never read as a relative path.
+    #[cfg(unix)] // `//dir` names `/dir` only on Unix; on Windows it is a share
+    #[test]
+    fn sqlite_opens_an_empty_authority_and_refuses_a_host() {
+        // A temp folder whose name holds `?` and `#`, which a URI would cut short unless encoded.
+        let dir = std::env::temp_dir().join(format!("loom-db-probe ?#-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = std::fs::canonicalize(&dir).unwrap().join("loom.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("create table t (a integer); insert into t values (7);")
+            .unwrap();
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        let unc_shaped = format!("file:///{}", encode_uri_path(path.as_os_str().as_encoded_bytes()));
+        assert!(unc_shaped.starts_with("file:////"), "{unc_shaped}");
+        let conn = Connection::open_with_flags(&unc_shaped, flags).unwrap();
+        assert_eq!(conn.query_row("select a from t", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        let encoded = encode_uri_path(path.as_os_str().as_encoded_bytes());
+        let host = Connection::open_with_flags(format!("file://server{encoded}"), flags).unwrap_err();
+        assert!(host.to_string().contains("authority"), "{host}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Both no-touch opens go through the one URI path: a name with URI characters and a non-ASCII letter opens
+    /// (`?` only where the OS allows it in a name), and so (on Linux, whose file names may be any bytes) does one that
+    /// is not UTF-8.
+    #[test]
+    fn untouched_and_snapshot_open_names_a_uri_would_misread() {
+        let dir = std::env::temp_dir().join(format!("loom-db-uri-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let odd = dir.join(if cfg!(windows) { "a #b%c \u{e9}" } else { "a ?b#c%d \u{e9}" });
+        std::fs::create_dir_all(&odd).unwrap();
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))] // only Linux adds a name that is not UTF-8
+        let mut names = vec![odd.join("loom.db")];
+        #[cfg(target_os = "linux")]
+        names.push(odd.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"lo\xffom.db")));
+        for path in &names {
+            let w = Connection::open(path).unwrap();
+            w.execute_batch("create table t (a integer); insert into t values (7);").unwrap();
+            drop(w);
+            for conn in [untouched(path).unwrap(), snapshot(path).unwrap()] {
+                assert_eq!(conn.query_row("select a from t", [], |r| r.get::<_, i64>(0)).unwrap(), 7, "{path:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every caller of a no-touch open gets a connection that writes no file: not a `VACUUM INTO` copy, which a
+    /// read-only open alone writes whole and `query_only` alone still creates empty, and no attached database.
+    #[test]
+    fn a_no_touch_open_writes_no_file() {
+        let dir = std::env::temp_dir().join(format!("loom-db-nowrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        Connection::open(&path).unwrap().execute_batch("create table t (a integer);").unwrap();
+        for (i, conn) in [untouched(&path).unwrap(), snapshot(&path).unwrap()].into_iter().enumerate() {
+            let out = dir.join(format!("out{i}.db"));
+            assert!(conn.execute("VACUUM INTO ?1", [out.to_string_lossy()]).is_err(), "open {i} wrote a copy");
+            let attach = conn.execute("ATTACH ?1 AS other", [dir.join(format!("new{i}.db")).to_string_lossy()]);
+            assert!(attach.is_err(), "open {i} attached a new file");
+            let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+            assert_eq!(files, [std::ffi::OsString::from("loom.db")], "open {i} wrote no file");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A link is read as its target, but sidecars beside the link's own name count too: a writer that opened the
+    /// database through the link (Windows doesn't resolve it) leaves its journal or log there.
+    #[cfg(unix)] // making a link
+    #[test]
+    fn sidecars_beside_a_links_name_are_refused() {
+        let dir = std::env::temp_dir().join(format!("loom-db-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (real, link) = (dir.join("real.db"), dir.join("link.db"));
+        Connection::open(&real).unwrap().execute_batch("create table t (a integer);").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(untouched(&link).is_ok() && snapshot(&link).is_ok(), "a clean link reads its target");
+        for suffix in ["-journal", "-wal"] {
+            let side = sidecar(&link, suffix);
+            std::fs::write(&side, b"").unwrap();
+            let refused = |r: Result<Connection>| r.err().map(|e| e.message).unwrap_or_default();
+            assert!(refused(untouched(&link)).contains(suffix), "untouched with {suffix} beside the link");
+            assert!(refused(snapshot(&link)).contains(suffix), "snapshot with {suffix} beside the link");
+            std::fs::remove_file(&side).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On a case-insensitive file system another spelling of the live database's name is the same file, and so are its
+    /// sidecars: no link, so they are read, never refused.
+    #[cfg(unix)]
+    #[test]
+    fn another_spelling_of_a_live_database_on_a_case_insensitive_disk_reads() {
+        let dir = std::env::temp_dir().join(format!("loom-db-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stored = dir.join("Loom.db");
+        let writer = Connection::open(&stored).unwrap();
+        writer.execute_batch("pragma journal_mode=wal; create table t (a integer); insert into t values (7);").unwrap();
+        let asked = dir.join("loom.db");
+        if !asked.exists() {
+            eprintln!("{} is case-sensitive: nothing to read under another spelling", dir.display());
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let conn = untouched(&asked).unwrap_or_else(|e| panic!("refused the database itself: {}", e.message));
+        assert_eq!(conn.query_row("select a from t", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        drop((conn, writer));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
