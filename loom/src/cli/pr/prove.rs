@@ -1,10 +1,11 @@
 //! `loom pr prove`: runs a PR's confirmed local-proof checks (`local_proof::plan`) on exactly its head commit and
 //! records each run (`local_proof::record`).
 //!
-//! The run never touches a working checkout: for each check, git writes the head commit's tree into a fresh folder
-//! from its own index, the files are made read-only, and the check runs there under the heavy lock with only the
-//! environment it names. A run that changed a file of the commit is recorded as failed; the next check still gets the
-//! commit as it is.
+//! The run never touches a working checkout: for each check, loom makes a fresh git checkout of exactly the head
+//! commit in a new folder (a repo of its own that borrows the source repo's objects, so git works there as in CI's
+//! checkout and nothing is written to the source repo), the commit's files are made read-only, and the check runs
+//! there under the heavy lock with only the environment it names. A run that changed a file of the commit is recorded
+//! as failed; the next check still gets the commit as it is.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -131,10 +132,14 @@ fn recorded_env(check: &LocalCheck, mut env: BTreeMap<String, String>) -> BTreeM
     env
 }
 
-/// The head commit's tree written into a folder made new for this run (never one left by another), from a private
-/// index, read-only; removed when dropped.
+/// A git checkout of exactly the head commit in a folder made new for this run (never one left by another), removed
+/// when dropped. Its repo (`tree/.git`) is its own: made empty (no template, so no hooks), its HEAD detached at the
+/// commit, no refs or remotes, and the source repo's object folder as its only alternate, read and never written. Its
+/// hooks folder is pinned to one that doesn't exist, so neither a user's `core.hooksPath` nor the source repo's hooks
+/// run there. The commit's files are read-only; its `.git` stays writable, as in any checkout. Whether the check changed
+/// a file of the commit is judged against loom's own index of the commit (`index`, outside the checkout), which a check
+/// that stages or commits in the export can't move.
 struct Export {
-    repo: PathBuf,
     dir: PathBuf,
     index: PathBuf,
 }
@@ -143,20 +148,35 @@ impl Export {
     fn new(repo: &Path, plan: &Plan) -> Result<Export> {
         let base = std::env::temp_dir().join(format!("loom-prove-{}-{}", short(&plan.tree), random_hex(8)?));
         std::fs::create_dir(&base).map_err(|e| Error::internal(format!("{}: {e}", base.display())))?;
-        let export = Export { repo: repo.to_path_buf(), dir: base.join("tree"), index: base.join("index") };
-        std::fs::create_dir(&export.dir).map_err(|e| Error::internal(format!("{}: {e}", export.dir.display())))?;
-        git(repo, &["read-tree", &plan.commit], Some(&export.index))?;
-        let prefix = format!("--prefix={}/", export.dir.display());
-        git(repo, &["checkout-index", "--all", "--force", &prefix], Some(&export.index))?;
+        let export = Export { dir: base.join("tree"), index: base.join("index") };
+        let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"], None)?);
+        let objects =
+            std::fs::canonicalize(&objects).map_err(|e| Error::internal(format!("{}: {e}", objects.display())))?;
+        git(&base, &["init", "--quiet", "--template=", "tree"], None)?;
+        let git_dir = export.dir.join(".git");
+        let alternates = git_dir.join("objects/info/alternates");
+        std::fs::create_dir_all(git_dir.join("objects/info"))
+            .and_then(|()| std::fs::write(&alternates, format!("{}\n", objects.display())))
+            .map_err(|e| Error::internal(format!("{}: {e}", alternates.display())))?;
+        let hooks = git_dir.join("no-hooks");
+        git(&export.dir, &["config", "core.hooksPath", &hooks.to_string_lossy()], None)?;
+        git(&export.dir, &["update-ref", "--no-deref", "HEAD", &plan.commit], None)?;
+        git(&export.dir, &["read-tree", "--reset", "-u", "HEAD"], None)?;
+        let tree = git(&export.dir, &["rev-parse", "HEAD^{tree}"], None)?;
+        if tree != plan.tree {
+            return Err(Error::internal(format!("the checkout of {} holds tree {tree}", short(&plan.commit))));
+        }
+        git(&export.dir, &["read-tree", "HEAD"], Some(&export.index))?;
         read_only(&export.dir).map_err(|e| Error::internal(format!("{}: {e}", export.dir.display())))?;
         Ok(export)
     }
 
     /// Whether every file of the commit is still as git wrote it.
     fn unchanged(&self) -> Result<bool> {
+        let git_dir = format!("--git-dir={}", self.dir.join(".git").display());
         let tree = format!("--work-tree={}", self.dir.display());
-        let _ = git(&self.repo, &[&tree, "update-index", "-q", "--refresh"], Some(&self.index));
-        Ok(git(&self.repo, &[&tree, "diff-files", "--quiet"], Some(&self.index)).is_ok())
+        let _ = git(&self.dir, &[&git_dir, &tree, "update-index", "-q", "--refresh"], Some(&self.index));
+        Ok(git(&self.dir, &[&git_dir, &tree, "diff-files", "--quiet"], Some(&self.index)).is_ok())
     }
 }
 
@@ -169,12 +189,14 @@ impl Drop for Export {
     }
 }
 
-/// Every file under `dir` read-only, so a check can't change the code it proves.
+/// Every file under `dir` read-only but its repo's own `.git`, so a check can't change the code it proves.
 fn read_only(dir: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        if kind.is_dir() {
+        if entry.file_name() == ".git" {
+            continue;
+        } else if kind.is_dir() {
             read_only(&entry.path())?;
         } else if kind.is_file() {
             let mut perms = entry.metadata()?.permissions();
@@ -231,9 +253,31 @@ fn repo_with(app: &App, pr: &Pr, commit: &str) -> Result<PathBuf> {
     )))
 }
 
+/// The variables that would point git at another repo, index or object store than the one at `-C`.
+const GIT_REPO_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+];
+
 fn git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
     let mut c = Command::new("git");
     c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
+    for name in GIT_REPO_ENV {
+        c.env_remove(name);
+    }
     if let Some(i) = index {
         c.env("GIT_INDEX_FILE", i);
     }

@@ -333,7 +333,9 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
 
 /// CER-918: `loom pr prove` runs the PR's confirmed checks in a fresh read-only export of exactly its head commit,
 /// never the working checkout, with only the environment each check names, and records each run with its program's
-/// file and digest. A run that changed a file of the commit proves nothing.
+/// file and digest. A run that changed a file of the commit proves nothing. The export is a git checkout of its own
+/// (git works there and `HEAD` is the head) that borrows the source repo's objects and writes nothing to its `.git`
+/// nor runs its hooks.
 #[cfg(unix)] // sh scripts
 #[test]
 fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
@@ -358,9 +360,28 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     // The working checkout moves on: neither change is in the commit.
     std::fs::write(repo.join("app/main.rs"), "fn main() { broken }\n").unwrap();
     std::fs::write(repo.join("app/extra.txt"), "not committed\n").unwrap();
+    // The source repo's hooks never run for a check, whatever git does in its export.
+    use std::os::unix::fs::PermissionsExt;
+    let hooked = cli.dir.join("hook.ran");
+    for hook in ["post-checkout", "pre-commit", "post-commit", "reference-transaction", "post-index-change"] {
+        let path = repo.join(".git/hooks").join(hook);
+        std::fs::write(&path, format!("#!/bin/sh\necho {hook} >> {}\n", hooked.display())).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let source_git = snapshot(&repo.join(".git"));
 
-    let exact = "test \"$(cat main.rs)\" = 'fn main() {}' && test ! -e extra.txt && test -z \"$LEAK\" \
-                 && test \"$KEEP\" = yes && test \"$PROVE_TOKEN\" = t && ! (echo x >> main.rs) 2>/dev/null";
+    // git works in the export as in CI's checkout: HEAD is the head, the commit's files are tracked, refreshing the
+    // export's own index changes nothing of the commit.
+    let exact = format!(
+        "test \"$(cat main.rs)\" = 'fn main() {{}}' && test ! -e extra.txt && test -z \"$LEAK\" \
+         && test \"$KEEP\" = yes && test \"$PROVE_TOKEN\" = t && ! (echo x >> main.rs) 2>/dev/null \
+         && test \"$(git rev-parse HEAD)\" = {head} && test \"$(git ls-files)\" = main.rs \
+         && test -z \"$(git status --porcelain)\""
+    );
+    // Changes a file of the commit and commits it in the export: still a change, since loom compares with its own
+    // index of the commit, not the export's.
+    let commits = "chmod u+w main.rs && echo more >> main.rs && git add main.rs \
+                   && git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm more";
     // Runs after the check that changes main.rs, on a fresh export of the commit.
     let after = "test \"$(cat main.rs)\" = 'fn main() {}'";
     let local_proof = format!(
@@ -411,6 +432,8 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     assert_eq!(std::fs::read_to_string(repo.join("app/main.rs")).unwrap(), "fn main() { broken }\n", "untouched");
 
     let mut ran = db.read(|r| r.events(&q)).unwrap();
+    assert!(snapshot(&repo.join(".git")) == source_git, "the source repo's .git is byte for byte as it was");
+    assert!(!hooked.exists(), "no hook of the source repo ran: {:?}", std::fs::read_to_string(&hooked));
     ran.sort_by_key(|e| e.seq);
     assert_eq!(ran.len(), 3, "every run, the one that changed the commit as failed: {ran:?}");
     assert_eq!((ran[1].data["exit"].as_i64(), ran[1].data["changed"].as_bool()), (Some(0), Some(true)));
@@ -424,11 +447,29 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     assert_eq!(e.subject.as_deref(), Some(format!("tree:{tree}").as_str()));
     assert_eq!(e.data["exit"], 0, "it ran on the commit, not the checkout, with only its environment: {}", e.data);
     assert_eq!((e.data["tree"].as_str(), e.data["commit"].as_str()), (Some(tree.as_str()), Some(head.as_str())));
-    assert_eq!((e.data["dir"].as_str(), e.data["argv"][2].as_str()), (Some("app"), Some(exact)));
+    assert_eq!((e.data["dir"].as_str(), e.data["argv"][2].as_str()), (Some("app"), Some(exact.as_str())));
     assert_eq!((e.data["env"]["KEEP"].as_str(), e.data["env"].get("LEAK")), (Some("yes"), None));
     assert!(e.data["program"].as_str().is_some_and(|p| p.ends_with("sh")), "{}", e.data);
     assert!(e.data["program_sha256"].as_str().is_some_and(|h| h.len() == 64), "{}", e.data);
     assert!(e.data["checks"].as_str().is_some_and(|d| !d.is_empty()), "bound to the checks the owner allowed");
+}
+
+/// Every file under `dir` with its bytes.
+#[cfg(unix)] // only Unix-only tests use it
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for entry in std::fs::read_dir(&d).unwrap().flatten() {
+            match entry.file_type().unwrap().is_dir() {
+                true => todo.push(entry.path()),
+                false => {
+                    files.insert(entry.path(), std::fs::read(entry.path()).unwrap_or_default());
+                }
+            }
+        }
+    }
+    files
 }
 
 #[cfg(unix)] // only Unix-only tests use it
