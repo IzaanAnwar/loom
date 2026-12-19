@@ -6,8 +6,9 @@ mod common;
 use common::*;
 use loom::clock::Ts;
 use loom::domain::event::{NewEvent, ty};
-use loom::domain::input::WorkCreate;
+use loom::domain::input::{RunStart, WorkCreate, WorkEdit};
 use loom::domain::model::*;
+use loom::domain::ops;
 use loom::domain::ops::feed::PAGE_MAX;
 use loom::domain::ops::moved_since::{self, Reason, SinceLooked};
 use loom::store::{FeedQuery, Store};
@@ -76,48 +77,65 @@ fn read(env: &mut Env, since: Ts) -> SinceLooked {
         .unwrap()
 }
 
-/// Failing CI over two hours, a day of building with no commit or message, and waiting on a stuck item are the
-/// reasons; an item with none is not stuck. Only what moved after the time is a change, newest move first.
+/// A builder on `work`, admitted whatever the slots allow: what is stuck does not depend on how many may build.
+fn on(env: &mut Env, sid: &str, work: &str) {
+    let input = RunStart { enforce: false, ..start(work) };
+    env.as_(&session(sid), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap();
+}
+
+/// Who is stuck and why, as a table. Only an item someone is on can be stuck; each line names its cause and how long
+/// it has held. Only what moved after the time is a change, newest move first.
 #[test]
-fn each_stuck_item_says_why_and_each_move_reads_as_one_line() {
+fn each_stuck_item_says_why_and_for_how_long() {
     let mut env = Env::new("work-since");
     let index = env.work("Index");
-    let search =
-        env.work_with(WorkCreate { title: "Search".into(), blocked_by: vec![index.clone()], ..Default::default() });
+    let search = env.work("Search");
+    env.work_with(WorkCreate { title: "Filters".into(), blocked_by: vec![index.clone()], ..Default::default() });
     let billing = env.work("Billing");
+    let backlog = env.work("Old invoices");
     let docs = env.work("Docs");
     let checkout = env.work("Checkout");
-    env.builder("s1", &index).unwrap();
-    env.builder("s2", &docs).unwrap();
+    on(&mut env, "s1", &index);
+    on(&mut env, "s2", &docs);
+    on(&mut env, "s3", &billing);
     env.advance(HOUR);
-    let failed_at = env.now();
+    let red_at = env.now();
     failing_pr(
         &mut env,
-        &[&billing],
+        &[&billing, &backlog],
         json!([
-            {"name": "test", "conclusion": "failure", "started_at": null, "completed_at": failed_at},
-            {"name": "lint", "conclusion": "success", "started_at": failed_at, "completed_at": null},
+            {"name": "test", "conclusion": "failure", "started_at": null, "completed_at": red_at},
+            {"name": "lint", "conclusion": "success", "started_at": red_at, "completed_at": null},
         ]),
     );
     env.advance(24 * HOUR);
     env.emit(&session("s2"), Source::Hook, |ctx| {
         ctx.event(ty::GIT_COMMIT).work(Some(docs.as_str())).subject("abc1234")
     });
+    env.emit(&session("s3"), Source::Hook, |ctx| {
+        ctx.event(ty::GIT_COMMIT).work(Some(billing.as_str())).subject("abc1235")
+    });
+    on(&mut env, "s4", &search);
+    // A blocker found once building began: Search waits on Index.
+    let blocked = WorkEdit { blocked_by: Some(vec![index.clone()]), ..Default::default() };
+    env.as_(&human(), |tx, ctx| ops::work::edit(tx, ctx, &search, &blocked));
     let since = env.now();
     env.advance(10);
-    env.builder("s3", &checkout).unwrap();
+    on(&mut env, "s5", &checkout);
     env.advance(HOUR);
 
     let view = read(&mut env, since);
     let moved: Vec<(&str, &str)> = view.moved.iter().map(|c| (c.id.as_str(), c.line.as_str())).collect();
-    assert_eq!(moved, [(checkout.as_str(), "Building started · 1h")]);
+    assert_eq!(moved, [(checkout.as_str(), "Building started · 1h"), (search.as_str(), "Building started · 1h")]);
     let mut stuck: Vec<(String, Reason, Option<String>, String)> =
         view.stuck.into_iter().map(|s| (s.id, s.reason, s.on, s.line)).collect();
     stuck.sort_by(|a, b| a.0.cmp(&b.0));
+    // Not stuck: Docs and Billing have a commit from the last hour, Checkout and Search began building an hour ago,
+    // and Filters and Old invoices are planned, with nobody on them, whatever they wait on or however red their PR.
     let mut want = vec![
-        (index.clone(), Reason::Silent, None, "No commit or message in a day".to_owned()),
-        (search.clone(), Reason::WaitingOn, Some(index.clone()), format!("Waiting on {index}, which is stuck")),
-        (billing.clone(), Reason::ChecksFailing, None, "CI failing for 25h".to_owned()),
+        (index.clone(), Reason::Silent, None, "No commit or message for 26h".to_owned()),
+        (search.clone(), Reason::WaitingOn, Some(index.clone()), format!("Waiting on {index}, stuck for 26h")),
+        (billing.clone(), Reason::ChecksFailing, None, "CI red on #9 for 25h".to_owned()),
     ];
     want.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(stuck, want);
@@ -208,6 +226,7 @@ fn a_ci_failure_moves_every_item_on_its_pr() {
 fn ci_is_failing_from_its_first_failed_check() {
     let mut env = Env::new("work-since-red");
     let billing = env.work("Billing");
+    env.builder("s1", &billing).unwrap();
     let red_at = env.now();
     env.advance(150);
     let passed_at = env.now();
@@ -224,7 +243,7 @@ fn ci_is_failing_from_its_first_failed_check() {
 
     let stuck: Vec<(String, Reason, String)> =
         read(&mut env, red_at).stuck.into_iter().map(|s| (s.id, s.reason, s.line)).collect();
-    assert_eq!(stuck, [(billing, Reason::ChecksFailing, "CI failing for 3h".to_owned())]);
+    assert_eq!(stuck, [(billing, Reason::ChecksFailing, "CI red on #9 for 3h".to_owned())]);
 }
 
 /// Only a sign from the last day keeps a built item from being silent, and the read takes the item's newest sign

@@ -1,5 +1,6 @@
 //! What moved since the owner last looked, and what is stuck and why: Work's "since you looked". A move is read by
-//! the same rule as Moved today; an item is stuck only for a reason it states.
+//! the same rule as Moved today. Only an item someone is on can be stuck, and only for a reason it states with how
+//! long it has held.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,8 +23,10 @@ const SILENT_MS: i64 = DAY_MS;
 /// What says someone is working on an item: a commit, a push, a commit GitHub saw, or a message about it.
 const SIGNS: &[&str] = &[ty::GIT_COMMIT, ty::GIT_PUSH, ty::COMMIT_SEEN, ty::MSG_SENT];
 const OPEN: &[WorkState] = &[WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview];
+/// The items someone is on: only these can be stuck. Planned work nobody holds is waiting its turn.
+const ACTIVE: &[WorkState] = &[WorkState::InProgress, WorkState::InReview];
 
-/// `work.since`: the open items that moved after `since`, newest first, and the open items that are stuck.
+/// `work.since`: the open items that moved after `since`, newest first, and the items someone is on that are stuck.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct SinceLooked {
     pub since: Ts,
@@ -40,7 +43,7 @@ pub struct Change {
     pub line: String,
 }
 
-/// An item that is stuck, and why: "CI failing for 3h".
+/// An item that is stuck, why, and since when: "CI red on #728 for 3h".
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stuck {
     pub id: String,
@@ -48,15 +51,18 @@ pub struct Stuck {
     /// The stuck item it waits on, for `waiting_on`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    /// When the reason began to hold: the first failed check, the last commit or message, or when what it waits on
+    /// became stuck.
+    pub since: Ts,
     pub line: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
-    /// Its open PR's CI has failed for over two hours.
+    /// Its open PR's CI has been red for over two hours.
     ChecksFailing,
-    /// Being built, with no commit or message for a day.
+    /// Being built, with no commit or message for over a day.
     Silent,
     /// It waits on an item that is stuck.
     WaitingOn,
@@ -71,9 +77,10 @@ pub fn read(r: &dyn Reader, ctx: &Ctx, since: Ts) -> Result<SinceLooked> {
         .filter(|change| is_open.contains(change.work.as_str()))
         .map(|change| Change::of(change, ctx.now))
         .collect();
-    let failing = failing_since(&r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })?);
-    let silent = silent(r, &open, ctx.now)?;
-    Ok(SinceLooked { since, moved, stuck: stuck(&open, &failing, &silent, ctx.now) })
+    let active: Vec<&Work> = open.iter().filter(|work| ACTIVE.contains(&work.state)).collect();
+    let red = red_since(&r.prs(&PrQuery { states: vec![PrState::Open], ..Default::default() })?);
+    let quiet = quiet_since(r, &active, ctx.now)?;
+    Ok(SinceLooked { since, moved, stuck: stuck(&active, &red, &quiet, ctx.now) })
 }
 
 impl Change {
@@ -83,16 +90,30 @@ impl Change {
     }
 }
 
-/// When each item's open PR went red on its current head. An item on several failing PRs keeps the earliest.
-fn failing_since(prs: &[Pr]) -> BTreeMap<String, Ts> {
-    let mut failing = BTreeMap::new();
+/// A PR whose checks are red on its current head, and since when.
+#[derive(Clone, Copy)]
+struct Red {
+    at: Ts,
+    number: i64,
+}
+
+/// Each item's open PR that went red first on its current head.
+fn red_since(prs: &[Pr]) -> BTreeMap<String, Red> {
+    let mut red: BTreeMap<String, Red> = BTreeMap::new();
     for pr in prs.iter().filter(|pr| pr.ci == CiState::Failure) {
         let Some(at) = went_red(&pr.checks) else { continue };
+        let this = Red { at, number: pr.number };
         for work in pr.work_id.iter().chain(&pr.also_work) {
-            failing.entry(work.clone()).and_modify(|kept: &mut Ts| *kept = (*kept).min(at)).or_insert(at);
+            red.entry(work.clone())
+                .and_modify(|kept| {
+                    if at < kept.at {
+                        *kept = this
+                    }
+                })
+                .or_insert(this);
         }
     }
-    failing
+    red
 }
 
 /// When a head's checks went red: the first failed check to finish (a status, which has no finish, when it was
@@ -110,56 +131,59 @@ fn failed(check: &Value) -> bool {
     check.get("conclusion").and_then(Value::as_str).is_some_and(|c| !matches!(c, "success" | "neutral" | "skipped"))
 }
 
-/// The items being built for a day or more with no commit, push or message about them in the last day. Only those
-/// built a day are read, each by its newest sign alone.
-fn silent(r: &dyn Reader, open: &[Work], now: Ts) -> Result<BTreeSet<String>> {
+/// The items built for over a day with no commit, push or message about them in the last day, and since when each
+/// has been quiet: its newest sign, or when building began if that came later. Only those built a day are read, each
+/// by its newest sign alone.
+fn quiet_since(r: &dyn Reader, active: &[&Work], now: Ts) -> Result<BTreeMap<String, Ts>> {
     let day_ago = Ts::from_unix_ms(now.unix_ms() - SILENT_MS);
-    let mut silent = BTreeSet::new();
-    let built_a_day =
-        open.iter().filter(|work| work.stage == Stage::Building && work.stage_since.is_some_and(|at| at <= day_ago));
-    for work in built_a_day {
-        if r.newest_at(&work.id, SIGNS)?.is_none_or(|at| at < day_ago) {
-            silent.insert(work.id.clone());
+    let mut quiet = BTreeMap::new();
+    for work in active.iter().filter(|work| work.stage == Stage::Building) {
+        let Some(building) = work.stage_since.filter(|at| *at <= day_ago) else { continue };
+        let sign = r.newest_at(&work.id, SIGNS)?;
+        if sign.is_none_or(|at| at < day_ago) {
+            quiet.insert(work.id.clone(), sign.map_or(building, |at| at.max(building)));
         }
     }
-    Ok(silent)
+    Ok(quiet)
 }
 
-/// The open items that are stuck: CI failing over two hours, built a day with no commit or message, or waiting on
-/// an item stuck itself. The first reason that holds is the one given.
-fn stuck(open: &[Work], failing: &BTreeMap<String, Ts>, silent: &BTreeSet<String>, now: Ts) -> Vec<Stuck> {
-    let mut stuck: Vec<Stuck> = open.iter().filter_map(|work| direct(work, failing, silent, now)).collect();
-    let mut found: BTreeSet<String> = stuck.iter().map(|item| item.id.clone()).collect();
+/// The items someone is on that are stuck: CI red over two hours, built over a day with no commit or message, or
+/// waiting on an item stuck itself. The first reason that holds is the one given.
+fn stuck(active: &[&Work], red: &BTreeMap<String, Red>, quiet: &BTreeMap<String, Ts>, now: Ts) -> Vec<Stuck> {
+    let mut stuck: Vec<Stuck> = active.iter().filter_map(|work| direct(work, red, quiet, now)).collect();
+    let mut found: BTreeMap<String, Ts> = stuck.iter().map(|item| (item.id.clone(), item.since)).collect();
     loop {
-        let waiting: Vec<Stuck> = open
+        let waiting: Vec<Stuck> = active
             .iter()
-            .filter(|work| !found.contains(&work.id))
+            .filter(|work| !found.contains_key(&work.id))
             .filter_map(|work| {
-                let on = waits_on(work).find(|dep| found.contains(*dep))?;
+                let (on, since) = waits_on(work).find_map(|dep| Some((dep, *found.get(dep)?)))?;
                 Some(Stuck {
                     id: work.id.clone(),
                     reason: Reason::WaitingOn,
-                    line: format!("Waiting on {on}, which is stuck"),
+                    line: format!("Waiting on {on}, stuck for {}", clock::span(now.unix_ms() - since.unix_ms())),
                     on: Some(on.to_owned()),
+                    since,
                 })
             })
             .collect();
         if waiting.is_empty() {
             return stuck;
         }
-        found.extend(waiting.iter().map(|item| item.id.clone()));
+        found.extend(waiting.iter().map(|item| (item.id.clone(), item.since)));
         stuck.extend(waiting);
     }
 }
 
-/// A reason of the item's own to be stuck.
-fn direct(work: &Work, failing: &BTreeMap<String, Ts>, silent: &BTreeSet<String>, now: Ts) -> Option<Stuck> {
-    let stuck = |reason, line| Some(Stuck { id: work.id.clone(), reason, on: None, line });
-    if let Some(at) = failing.get(&work.id).filter(|at| now.unix_ms() - at.unix_ms() > FAILING_MS) {
-        return stuck(Reason::ChecksFailing, format!("CI failing for {}", clock::span(now.unix_ms() - at.unix_ms())));
+/// A reason of the item's own to be stuck, worded with how long it has held.
+fn direct(work: &Work, red: &BTreeMap<String, Red>, quiet: &BTreeMap<String, Ts>, now: Ts) -> Option<Stuck> {
+    let held = |since: Ts| clock::span(now.unix_ms() - since.unix_ms());
+    let stuck = |reason, since, line| Some(Stuck { id: work.id.clone(), reason, on: None, since, line });
+    if let Some(red) = red.get(&work.id).filter(|red| now.unix_ms() - red.at.unix_ms() > FAILING_MS) {
+        return stuck(Reason::ChecksFailing, red.at, format!("CI red on #{} for {}", red.number, held(red.at)));
     }
-    if silent.contains(&work.id) {
-        return stuck(Reason::Silent, "No commit or message in a day".to_owned());
+    if let Some(&since) = quiet.get(&work.id) {
+        return stuck(Reason::Silent, since, format!("No commit or message for {}", held(since)));
     }
     None
 }
