@@ -10,6 +10,8 @@ use crate::error::{Error, Result};
 use crate::gh::SyncedPr;
 use crate::store::PrQuery;
 
+mod prove;
+
 #[derive(Debug, Subcommand)]
 pub enum PrCmd {
     /// PRs as last synced, newest opened first. No GitHub call.
@@ -48,6 +50,20 @@ pub enum PrCmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Run the PR's local-proof checks (loom.toml `[local_proof]`, as the owner allowed them with
+    /// `merge.local_proof_repos`) on exactly its head commit, and record each run: what lets it merge on local proof
+    /// when GitHub refuses to start its CI. Each check runs in a fresh read-only export of the commit, never a working
+    /// checkout, with only the environment it names, under the heavy lock. Exit 1 when a check failed.
+    #[command(after_help = "Examples:
+  loom pr prove app#41
+  loom pr prove https://github.com/acme/acme-app/pull/41 --wait 2h")]
+    Prove {
+        /// The PR: its URL, owner/name#N, or a [gh.repos] key or repo name with #N.
+        pr: String,
+        /// Give up waiting for a heavy slot after this long (exit 3); default waits forever.
+        #[arg(long)]
+        wait: Option<String>,
+    },
 }
 
 /// The merge script, built in so `loom pr merge` runs the same one from any folder.
@@ -65,6 +81,11 @@ pub enum StateFilter {
 pub fn run(app: &mut App, cmd: PrCmd) -> Result<Out> {
     let (mine, state, repo, limit) = match cmd {
         PrCmd::List { mine, state, repo, limit } => (mine, state, repo, limit),
+        PrCmd::Prove { pr, wait } => {
+            let url = app.cfg.gh.pr_url(&pr)?;
+            let wait = wait.as_deref().map(crate::clock::parse_duration).transpose()?;
+            return prove::prove(app, &url, wait);
+        }
         PrCmd::Merge { pr, relayed, context, args } => {
             return merge(app, &pr, context.as_deref().filter(|_| relayed), &args);
         }

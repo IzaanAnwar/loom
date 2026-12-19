@@ -23,17 +23,20 @@ Merges PR (merge commit) only when every check passed on a head that contains th
     closes that GitHub issue if it is still open.
   - No checks on the PR: exits 3 unless --no-ci is given (run the repo's local checks first). --no-ci is the owner's
     own: loom refuses it from an agent.
-  - Local proof: where the owner's merge.local_proof_repos allows it and GitHub started none of the PR's CI (jobs it
-    put on no runner, or no checks at all), loom's check passes on the repo's [local_proof] checks recorded by
-    `loom lock run heavy` on the head's exact tree; the script then merges over those unstarted checks and says on
-    the PR which checks ran where. A check that ran and failed still blocks.
+  - Local proof: where the owner's merge.local_proof_repos allows it and GitHub refused to start the PR's jobs (in its
+    own words, on each job), loom's check passes on the repo's [local_proof] checks that `loom pr prove` ran on the
+    head's exact tree. The script then merges over exactly the jobs loom names as refused, at once and never through
+    a merge queue or auto-merge, and says on the PR which checks ran where. Any other failed check still blocks, and
+    so does a PR with no checks at all.
   - --ignore-check NAME: a known-unrelated check that is neither awaited nor blocking (repeatable).
   - --owner-skip-ci: the owner's own merge before CI finishes, run by him: it asks nothing and merges over the
     checks still running or failed when loom checks the head it pins. loom refuses it from an agent (exit 5), which
     merges only on green CI.
-  - A merge commit when the repo allows one. A PR another open PR builds on (based on its branch, or containing its
-    head) is never squashed or rebased: either rewrites its commits, and the next PR then conflicts with its own
-    history. Without merge commits such a PR exits 1.
+  - A merge commit when the repo allows one. A PR in a stack with another open PR (one based on the other's branch,
+    or one's head containing the other's) is never squashed or rebased: either rewrites commits the other has, and it
+    then conflicts with its own history. Without merge commits such a PR exits 1. Every open PR is read.
+  - GitHub must report the PR merged, by the method asked, before the script says so; a merge GitHub only queued
+    exits 1.
   - After the merge, deletes the PR's branch, unless --keep-branch is given or the branch is long-lived: main,
     master, release, patch-release, develop, release/*, hotfix/*, the default branch, a protected branch, a
     fork's branch, or the base of another open PR. The reason a branch is kept is printed.
@@ -80,7 +83,7 @@ merge_method() {
   read -r merge squash rebase <<<"$allowed"
   if [[ "$merge" == true ]]; then echo "--merge"; return; fi
   if stacked_on; then
-    echo "$repo#$pr has another open PR built on it, and $repo allows no merge commits: a squash or rebase would rewrite the commits that PR builds on; not merging." >&2
+    echo "$repo#$pr is in a stack with another open PR, and $repo allows no merge commits: a squash or rebase would rewrite commits the other has; not merging." >&2
     return 1
   fi
   if [[ "$squash" == true ]]; then echo "--squash"
@@ -88,20 +91,57 @@ merge_method() {
   else echo "--merge"; fi
 }
 
-# Whether another open PR builds on this one: based on its branch, or its head contains this PR's head. A list or
-# compare that fails counts as built on, so a stack is never squashed by a lookup that failed.
+# Whether this PR is in a stack with another open PR, either way: the other is based on this branch, or one head
+# contains the other (and not only because the base already has it). Every open PR is read, page by page. A lookup
+# that fails counts as a stack, so a stack is never squashed by a lookup that failed.
 stacked_on() {
   local branch others number other_head other_base status
   branch="$(gh pr view "$pr" -R "$repo" --json headRefName --jq .headRefName)" || return 0
-  others="$(gh pr list -R "$repo" --state open --json number,headRefOid,baseRefName \
-    --jq '.[] | "\(.number) \(.headRefOid) \(.baseRefName)"')" || return 0
+  others="$(gh api --paginate "repos/$repo/pulls?state=open&per_page=100" \
+    --jq '.[] | "\(.number) \(.head.sha) \(.base.ref)"')" || return 0
   while read -r number other_head other_base; do
     [[ -n "$number" && "$number" != "$pr" ]] || continue
     [[ "$other_base" != "$branch" ]] || return 0
     status="$(gh api "repos/$repo/compare/$head...$other_head" --jq .status)" || return 0
-    [[ "$status" != ahead && "$status" != identical ]] || return 0
+    case "$status" in
+      ahead|identical) return 0;;
+      behind)
+        status="$(gh api "repos/$repo/compare/$base...$other_head" --jq .status)" || return 0
+        [[ "$status" == behind || "$status" == identical ]] || return 0;;
+    esac
   done <<<"$others"
   return 1
+}
+
+# A merge on local proof happens now, by the method chosen here: never through a merge queue or auto-merge, which
+# merge later, by their own method, once CI that GitHub refuses to start passes.
+merges_later() {
+  local found
+  found="$(gh api graphql -F pr="$pr" -f owner="${repo%%/*}" -f name="${repo#*/}" -f base="$base" -f query='
+    query($owner: String!, $name: String!, $pr: Int!, $base: String!) { repository(owner: $owner, name: $name) {
+      mergeQueue(branch: $base) { id } pullRequest(number: $pr) { autoMergeRequest { enabledAt } } } }' \
+    --jq '"\(.data.repository.mergeQueue != null) \(.data.repository.pullRequest.autoMergeRequest != null)"')" \
+    || { echo "Could not read whether $base uses a merge queue; not merging on local proof." >&2; return 0; }
+  case "$found" in
+    "false false") return 1;;
+    "true "*) echo "$base merges through a merge queue, which runs CI GitHub refuses to start; not merging on local proof." >&2;;
+    *) echo "$repo#$pr has auto-merge on, which merges later by its own method; not merging on local proof." >&2;;
+  esac
+  return 0
+}
+
+# GitHub merged the PR at once, by the method asked: a merge commit has the head as its second parent; a squash or
+# rebase leaves one parent.
+merged_as_asked() {
+  local method=$1 info state sha parents
+  info="$(gh pr view "$pr" -R "$repo" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid // "")"')" || return 1
+  read -r state sha <<<"$info"
+  [[ "$state" == MERGED && -n "$sha" ]] || { echo "GitHub has not merged $repo#$pr (it may have queued it)." >&2; return 1; }
+  parents="$(gh api "repos/$repo/commits/$sha" --jq '[.parents[].sha] | join(" ")')" || return 1
+  case "$method" in
+    --merge) [[ "$parents" == *" $head" ]];;
+    *) [[ "$parents" != *" "* ]];;
+  esac || { echo "GitHub merged $repo#$pr as $sha, not with $method as asked." >&2; return 1; }
 }
 
 # A failed delete only warns: the merge already happened, and a re-run tries again.
@@ -274,14 +314,18 @@ while (( $(date +%s) < deadline )); do
       sleep 30; continue
     fi
     echo "No CI on this PR."
-    $no_ci || [[ -n "$local_proof" ]] || { echo "Run the repo's local checks, then re-run with --no-ci." >&2; exit 3; }
+    $no_ci || { echo "Run the repo's local checks, then re-run with --no-ci." >&2; exit 3; }
   else
     notice="$(jq -r --argjson ig "$ignored_json" '.[] | select(.name as $n | $ig | index($n)) | select(.bucket == "fail" or .bucket == "cancel")
       | "Ignoring \(.bucket)ed check: \(.name)"' <<<"$checks" | sort -u)"
     [[ -z "$notice" || "$notice" == "$shown_notice" ]] || { echo "$notice"; shown_notice="$notice"; }
     blocking="$(jq -c --argjson ig "$ignored_json" 'map(select(.name as $n | $ig | index($n) | not))' <<<"$checks")"
-    failed="$(jq -r "$check_id"' .[] | select(.bucket == "fail" or .bucket == "cancel") | id' <<<"$blocking" | sort -u)"
-    if [[ -n "$failed" ]] && ! $owner_skip && [[ -z "$local_proof" ]]; then
+    # Local proof stands in for exactly the jobs loom names as refused, each by its name and its own link.
+    refused='[]'
+    [[ -z "$local_proof" ]] || refused="$(jq -c '.refused // []' <<<"$local_proof")"
+    failed="$(jq -r --argjson refused "$refused" "$check_id"' .[] | select(.bucket == "fail" or .bucket == "cancel")
+      | select(. as $c | $refused | any(.name == $c.name and .url == $c.link) | not) | id' <<<"$blocking" | sort -u)"
+    if [[ -n "$failed" ]] && ! $owner_skip; then
       printf 'Failing checks, not merging:\n%s\n' "$failed" >&2; exit 1
     fi
     if ! $owner_skip && jq -e 'any(.[]; .bucket == "pending")' <<<"$blocking" >/dev/null; then sleep 30; continue; fi
@@ -301,7 +345,9 @@ while (( $(date +%s) < deadline )); do
   # Only branch protection's "Require branches to be up to date before merging" closes that window (GitHub refuses
   # the merge while the PR is behind); without it a base push in these few seconds lands untested beside this PR.
   method="$(merge_method)" || exit 1
+  if [[ -n "$local_proof" ]] && merges_later; then exit 1; fi
   gh pr merge "$pr" -R "$repo" "$method" --match-head-commit "$head" >/dev/null
+  merged_as_asked "$method" || exit 1
   if [[ -n "$local_proof" ]]; then
     gh pr comment "$pr" -R "$repo" --body "$(jq -r .summary <<<"$local_proof")" >/dev/null \
       || echo "Could not say on $repo#$pr which checks ran where; loom recorded it on the PR's items." >&2

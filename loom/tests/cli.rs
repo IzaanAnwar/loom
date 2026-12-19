@@ -331,11 +331,12 @@ fn a_second_heavy_run_waits_and_reclaims_after_kill_9() {
     assert_eq!(heavy_held(&cli), None);
 }
 
-/// CER-918: `loom lock run heavy` records each command it ran as local proof of the tree it ran on, from the run
-/// itself: the folder, the command, its exit code and the machine. A command that changed the files proves nothing.
+/// CER-918: `loom pr prove` runs the PR's confirmed checks in a fresh read-only export of exactly its head commit,
+/// never the working checkout, with only the environment each check names, and records each run with its program's
+/// file and digest. A run that changed a file of the commit proves nothing.
 #[cfg(unix)] // sh scripts
 #[test]
-fn a_heavy_run_records_what_ran_on_which_tree() {
+fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     let cli = Cli::new("cli-local-proof");
     let repo = cli.dir.join("repo");
     std::fs::create_dir_all(repo.join("app")).unwrap();
@@ -354,29 +355,59 @@ fn a_heavy_run_records_what_ran_on_which_tree() {
     git(&["add", "."]);
     git(&["commit", "-qm", "one"]);
     let (tree, head) = (git(&["rev-parse", "HEAD^{tree}"]), git(&["rev-parse", "HEAD"]));
-    let run = |script: &str| {
-        let args = ["lock", "run", "heavy", "--", "sh", "-c", script];
-        cli.cmd(T0, &args).current_dir(repo.join("app")).output().unwrap()
-    };
-    assert_eq!(run("exit 0").status.code(), Some(0));
-    assert_eq!(run("exit 7").status.code(), Some(7), "a failure is recorded too");
-    let changed = run("echo '// more' >> main.rs");
-    assert_eq!(changed.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&changed.stderr).contains("no local proof"), "says why it wasn't recorded");
+    // The working checkout moves on: neither change is in the commit.
+    std::fs::write(repo.join("app/main.rs"), "fn main() { broken }\n").unwrap();
+    std::fs::write(repo.join("app/extra.txt"), "not committed\n").unwrap();
 
+    let exact = "test \"$(cat main.rs)\" = 'fn main() {}' && test ! -e extra.txt && test -z \"$LEAK\" \
+                 && test \"$KEEP\" = yes && ! (echo x >> main.rs) 2>/dev/null";
+    let local_proof = format!(
+        "\n[local_proof]\n\"acme/acme-app\" = [\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {exact:?}], env = {{ KEEP = \
+         \"yes\" }} }},\n  {{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", \"chmod u+w main.rs && echo more >> main.rs\"] }},\n]\n"
+    );
+    let text = std::fs::read_to_string(cli.config()).unwrap() + &local_proof;
+    std::fs::write(cli.config(), &text).unwrap();
+    let cfg = Config::parse(&text, "test").unwrap();
+    let url = "https://github.com/acme/acme-app/pull/7";
     let mut db = Db::open(&cli.db()).unwrap();
+    let mut pr: loom::domain::model::Pr = serde_json::from_value(json!({
+        "url": url, "repo": "acme/acme-app", "number": 7, "author_id": null, "branch": null, "base": "main",
+        "work_id": null, "title": null, "state": "open", "review": "none", "awaiting": "none", "review_rounds": 0,
+        "ci": "failure", "checks": [], "head_sha": head, "merge_sha": null, "opened_at": null, "merged_at": null,
+        "synced_at": "2026-11-03T10:00:00.000Z", "detail": {}
+    }))
+    .unwrap();
+    pr.detail.repo_id = Some(101);
+    pr.detail.head_tree = Some(tree.clone());
+    let key = ops::local_proof::LOCAL_PROOF_REPOS;
+    let ids = ops::merge::RepoIds::from([("acme/acme-app".into(), 101)]);
+    let c = ops::settings::confirmation(&cfg, key, Some("acme/acme-app"), &ids).unwrap();
+    db.write(|tx| {
+        tx.upsert_pr(&pr)?;
+        let ctx = loom::cli::app::Caller::default().resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Ui)?;
+        let confirmed = ops::settings::Confirmed { confirmation: &c, proven: None, ids_after: &ids };
+        ops::settings::set_confirmed(tx, &ctx, key, Some("acme/acme-app"), None, &confirmed)
+    })
+    .unwrap();
+
+    let out = cli.cmd(T0, &["pr", "prove", url]).current_dir(repo.join("app")).env("LEAK", "1").output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "one check changed the commit's files: {stderr}");
+    assert!(stderr.contains("changed files of the commit while it ran, so it proves nothing"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(repo.join("app/main.rs")).unwrap(), "fn main() { broken }\n", "untouched");
+
     let q = EventQuery { kinds: vec![ty::CHECK_RAN_LOCALLY.into()], ..Default::default() };
     let ran = db.read(|r| r.events(&q)).unwrap();
-    let seen: Vec<_> =
-        ran.iter().map(|e| (e.data["command"].as_str().unwrap(), e.data["exit"].as_i64().unwrap())).collect();
-    assert_eq!(seen, [("sh -c exit 0", 0), ("sh -c exit 7", 7)], "the run that changed main.rs is not there");
-    for e in &ran {
-        assert_eq!(e.subject.as_deref(), Some(format!("tree:{tree}").as_str()));
-        assert_eq!((e.data["tree"].as_str(), e.data["dir"].as_str()), (Some(tree.as_str()), Some("app/")));
-        assert_eq!(e.data["head"].as_str(), Some(head.as_str()));
-        assert!(e.data["machine"].as_str().is_some_and(|m| !m.is_empty()), "{}", e.data);
-        assert!(e.data["program"].as_str().is_some_and(|p| p.ends_with("/sh")), "{}", e.data);
-    }
+    assert_eq!(ran.len(), 1, "only the check that left the commit as it was: {ran:?}");
+    let e = &ran[0];
+    assert_eq!(e.subject.as_deref(), Some(format!("tree:{tree}").as_str()));
+    assert_eq!(e.data["exit"], 0, "it ran on the commit, not the checkout, with only its environment: {}", e.data);
+    assert_eq!((e.data["tree"].as_str(), e.data["commit"].as_str()), (Some(tree.as_str()), Some(head.as_str())));
+    assert_eq!((e.data["dir"].as_str(), e.data["argv"][2].as_str()), (Some("app"), Some(exact)));
+    assert_eq!((e.data["env"]["KEEP"].as_str(), e.data["env"].get("LEAK")), (Some("yes"), None));
+    assert!(e.data["program"].as_str().is_some_and(|p| p.ends_with("sh")), "{}", e.data);
+    assert!(e.data["program_sha256"].as_str().is_some_and(|h| h.len() == 64), "{}", e.data);
+    assert!(e.data["checks"].as_str().is_some_and(|d| !d.is_empty()), "bound to the checks the owner allowed");
 }
 
 #[cfg(unix)] // only Unix-only tests use it

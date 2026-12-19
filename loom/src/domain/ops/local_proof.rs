@@ -1,12 +1,24 @@
-//! Local proof: when GitHub can't start a repo's CI, its PR merges on the checks loom saw pass on this machine, on
-//! exactly the head's tree. `loom lock run heavy` records each command it ran (`record`), keyed by the tree it ran on,
-//! never by branch or commit: a rebase onto the same tree keeps its proof. The owner names each repo's checks in
-//! loom.toml (`[local_proof]`) and allows it per repo (`LOCAL_PROOF_REPOS`, confirmed like who merges): what he confirms
-//! binds the exact checks he was shown, since an agent can write a config file. Only CI that never started gives way: a
-//! job GitHub put on no runner, or no check at all. A red check that ran still blocks.
+//! Local proof: when GitHub refuses to start a repo's CI, its PR merges on the checks loom itself ran on this machine,
+//! on exactly the head commit's tree.
+//!
+//! What it guards against is an agent cutting corners (tests skipped, the wrong tree, a stale run, a check list
+//! changed), not a deliberately malicious one: an agent runs as the owner's OS user, so nothing on this machine is
+//! unforgeable against it. loom's database is guarded as everywhere else, by the hook that refuses direct writes to it.
+//!
+//! - The owner names each repo's checks in loom.toml (`[local_proof]`: the program by its full path, the exact
+//!   arguments, the folder, the environment) and allows local proof per repo (`LOCAL_PROOF_REPOS`, confirmed like who
+//!   merges). What he confirms binds a digest of exactly those checks and the repo's GitHub id, since an agent can
+//!   write a config file: a check changed afterwards counts for nothing until he confirms again.
+//! - `loom pr prove` runs them (`plan`, then `record` per check): in a fresh read-only export of the head commit, never
+//!   a working checkout, with only the environment the check names, each under the heavy lock.
+//! - A PR passes CI on local proof (`ci_on`) only when every check GitHub left red is one it refused to start, in its
+//!   own words (`NOT_STARTED`), and every confirmed check's latest run on the head's tree passed. A check that ran
+//!   and failed, one still running, no checks at all, or more checks than the sync reads all still block.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::evidence;
 use super::gate::short;
@@ -19,8 +31,8 @@ use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
 
-/// The repos whose PRs may merge on local proof when GitHub can't start their CI, each stored as `owner/name@id#checks`
-/// (`stored_grant`), comma separated, or `*#checks`. The owner confirms the exact repos and checks, as for who merges.
+/// The repos whose PRs may merge on local proof when GitHub refuses to start their CI, each stored as
+/// `owner/name@id#digest` (`stored_grant`), comma separated. The owner confirms the exact repos and checks.
 pub const LOCAL_PROOF_REPOS: &str = "merge.local_proof_repos";
 
 /// The flag on the passing CI evidence a merge on local proof leaves on the PR's items.
@@ -29,68 +41,127 @@ pub const MERGED_ON_LOCAL_PROOF: &str = "merged_on_local_proof";
 /// The app whose check runs are a workflow's jobs.
 const ACTIONS: &str = "github-actions";
 
-/// A check a repo's PRs need from a machine when GitHub can't run its CI: `run`, the command as given to `loom lock
-/// run heavy --`, in `dir`, a folder of the repo ("" for its top).
+/// How GitHub's annotation on a job it refused to start begins its reason (a failed payment, a spending limit, a
+/// locked account): "The job was not started because ...". The sync keeps it as the check's `not_started`.
+pub const NOT_STARTED: &str = "The job was not started because";
+
+/// Variables every check gets from loom's environment: who and where it runs, its locale and the search path.
+pub const BASE_ENV: &[&str] =
+    &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE"];
+
+/// The most the owner is asked to read in one confirmation of the checks.
+const WORDS_MAX: usize = 2000;
+
+/// A check a repo's PRs need from a machine when GitHub refuses to run their CI: `argv` (the program by its full path,
+/// then each argument exactly) run in `dir`, a folder of the repo ("" for its top), with `BASE_ENV`, the variables
+/// `pass_env` names as loom's environment has them, and `env` exactly.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocalCheck {
     #[serde(default)]
     pub dir: String,
-    pub run: String,
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass_env: Vec<String>,
 }
 
 impl LocalCheck {
-    /// Whether `ran` is this check: the same folder and the same words.
-    fn is(&self, ran: &Ran) -> bool {
-        let words = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-        folder(&self.dir) == folder(&ran.dir) && words(&self.run) == words(&ran.command)
+    /// Why the check can't be run as given, if it can't.
+    pub fn problem(&self) -> Option<String> {
+        let Some(program) = self.argv.first() else { return Some("a check has an empty argv".into()) };
+        if !std::path::Path::new(program).is_absolute() {
+            return Some(format!("{program:?} is no full path: name each check's program by its full path"));
+        }
+        let dir = std::path::Path::new(&self.dir);
+        if dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Some(format!("{:?} is no folder inside the repo", self.dir));
+        }
+        None
     }
 
+    /// The folder it runs in, without slashes at either end ("" at the top).
+    pub fn folder(&self) -> &str {
+        self.dir.trim_matches('/')
+    }
+
+    /// The environment it runs with, from `inherited` (loom's own): `BASE_ENV` and `pass_env` where set, then `env`.
+    pub fn environment(&self, inherited: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
+        let names = BASE_ENV.iter().copied().chain(self.pass_env.iter().map(String::as_str));
+        let mut out: BTreeMap<String, String> = names.filter_map(|n| Some((n.to_string(), inherited(n)?))).collect();
+        out.extend(self.env.clone());
+        out
+    }
+
+    /// Every value as it is, controls and invisible characters written out, for the owner's confirmation.
+    fn exact(&self) -> String {
+        let q = |s: &str| super::proven::shown(&format!("{s:?}"));
+        let argv: Vec<String> = self.argv.iter().map(|a| q(a)).collect();
+        let mut out = format!("[{}] in {}", argv.join(", "), q(&format!("{}/", self.folder())));
+        if !self.env.is_empty() {
+            let env: Vec<String> = self.env.iter().map(|(k, v)| format!("{}={}", q(k), q(v))).collect();
+            out.push_str(&format!(" with {}", env.join(", ")));
+        }
+        if !self.pass_env.is_empty() {
+            let pass: Vec<String> = self.pass_env.iter().map(|n| q(n)).collect();
+            out.push_str(&format!(" passing {}", pass.join(", ")));
+        }
+        out
+    }
+
+    /// Short, for a PR comment.
     fn shown(&self) -> String {
-        match folder(&self.dir) {
-            "" => format!("`{}`", self.run),
-            dir => format!("`{}` in {dir}/", self.run),
+        let program = self.argv.first().map(|p| p.rsplit('/').next().unwrap_or(p)).unwrap_or_default();
+        let words: Vec<&str> = std::iter::once(program).chain(self.argv.iter().skip(1).map(String::as_str)).collect();
+        match self.folder() {
+            "" => format!("`{}`", words.join(" ")),
+            dir => format!("`{}` in {dir}/", words.join(" ")),
         }
     }
 }
 
-fn folder(dir: &str) -> &str {
-    dir.trim_matches('/')
-}
-
-/// One command `loom lock run heavy` ran on a tree: the files were the same before and after it.
+/// One check `loom pr prove` ran, in a fresh export of `commit`, whose tree is `tree`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ran {
+    /// `owner/name`.
+    pub repo: String,
+    pub commit: String,
     pub tree: String,
-    /// The folder it ran in, from the top of the repo ("" at the top).
+    /// The digest of the confirmed checks it ran as one of (`fingerprint`).
+    pub checks: String,
     pub dir: String,
-    pub command: String,
-    /// The file the command's program resolved to, so a look can tell the real tool from a stand-in on PATH.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program: Option<String>,
+    pub argv: Vec<String>,
+    /// The whole environment it ran with.
+    pub env: BTreeMap<String, String>,
+    /// The program file `argv[0]` resolved to (links followed), and its SHA-256.
+    pub program: String,
+    pub program_sha256: String,
     pub exit: i32,
     pub ms: i64,
     pub machine: String,
     pub os: String,
-    /// The commit checked out; the tree is what counts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub head: Option<String>,
     /// When loom recorded it (the fact's time).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub at: Option<Ts>,
 }
 
 impl Ran {
+    fn is(&self, check: &LocalCheck) -> bool {
+        self.dir == check.folder() && self.argv == check.argv
+    }
+
     fn shown(&self) -> String {
         let secs = self.ms / 1000;
-        let check = LocalCheck { dir: self.dir.clone(), run: self.command.clone() };
+        let check = LocalCheck { dir: self.dir.clone(), argv: self.argv.clone(), ..Default::default() };
         let at = self.at.map(|t| format!(" at {t}")).unwrap_or_default();
         format!("{} passed on {} ({}){at} in {}m{:02}s", check.shown(), self.machine, self.os, secs / 60, secs % 60)
     }
 }
 
-/// Records that `ran` ran: by `loom lock run heavy` only, from the run itself.
+/// Records that `ran` ran: by `loom pr prove` only, from the run itself.
 pub fn record(tx: &mut dyn Tx, ctx: &Ctx, ran: &Ran) -> Result<()> {
-    let ev = ctx.event(ty::CHECK_RAN_LOCALLY).subject(&subject(&ran.tree)).data(serde_json::to_value(ran)?);
+    let ev = ctx.event(ty::CHECK_RAN_LOCALLY).subject(subject(&ran.tree)).data(serde_json::to_value(ran)?);
     emit(tx, ctx, ev).map(|_| ())
 }
 
@@ -98,8 +169,8 @@ fn subject(tree: &str) -> String {
     format!("tree:{tree}")
 }
 
-/// The commands recorded on `tree`, newest first.
-pub fn runs_on(r: &dyn Reader, tree: &str) -> Result<Vec<Ran>> {
+/// The checks recorded on `tree` by `as_of` (all when None), newest first.
+pub fn runs_on(r: &dyn Reader, tree: &str, as_of: Option<Ts>) -> Result<Vec<Ran>> {
     let q = EventQuery {
         kinds: vec![ty::CHECK_RAN_LOCALLY.into()],
         subject: Some(subject(tree)),
@@ -108,10 +179,17 @@ pub fn runs_on(r: &dyn Reader, tree: &str) -> Result<Vec<Ran>> {
     };
     Ok(r.events(&q)?
         .into_iter()
-        .filter(|e| e.source == Source::Cli)
+        .filter(|e| e.source == Source::Cli && as_of.is_none_or(|t| e.ts <= t))
         .filter_map(|e| Some(Ran { at: Some(e.ts), ..serde_json::from_value(e.data).ok()? }))
         .filter(|ran| ran.tree == tree)
         .collect())
+}
+
+/// A check GitHub refused to start: its name and its link, as both GitHub and the merge script name it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Refused {
+    pub name: String,
+    pub url: Option<String>,
 }
 
 /// How the checks on a PR's head stand, for a merge on local proof.
@@ -119,11 +197,12 @@ pub fn runs_on(r: &dyn Reader, tree: &str) -> Result<Vec<Ran>> {
 pub enum CiStart {
     Green,
     Running,
-    /// Checks that ran and failed, by name: a red CI that ran blocks.
+    /// GitHub reported no check: nothing says it refused one.
+    NoChecks,
+    /// Checks that failed without GitHub's refusal, by name: they ran, or nothing says they didn't.
     Failed(Vec<String>),
-    /// GitHub started none of the checks that aren't green: the jobs it never put on a runner, by name; none when it
-    /// reported no check at all.
-    NotStarted(Vec<String>),
+    /// Every check that isn't green is one GitHub refused to start.
+    Refused(Vec<Refused>),
     /// GitHub lists more checks than loom reads, so it can't tell that none of the rest ran.
     Unread,
 }
@@ -132,7 +211,7 @@ pub enum CiStart {
 pub fn ci_start(pr: &Pr) -> CiStart {
     match pr.ci {
         CiState::Success => return CiStart::Green,
-        CiState::None => return CiStart::NotStarted(Vec::new()),
+        CiState::None => return CiStart::NoChecks,
         CiState::Pending => return CiStart::Running,
         CiState::Failure if pr.detail.more_checks => return CiStart::Unread,
         CiState::Failure => {}
@@ -143,7 +222,9 @@ pub fn ci_start(pr: &Pr) -> CiStart {
         match crate::gh::snapshot::stored_state(c) {
             CiState::Success | CiState::None => {}
             CiState::Pending => running = true,
-            CiState::Failure if never_started(c) => refused.push(name),
+            CiState::Failure if refused_to_start(c) => {
+                refused.push(Refused { name, url: c.get("url").and_then(Value::as_str).map(str::to_string) })
+            }
             CiState::Failure => failed.push(name),
         }
     }
@@ -151,30 +232,31 @@ pub fn ci_start(pr: &Pr) -> CiStart {
         (false, _, _) => CiStart::Failed(failed),
         (true, true, _) => CiStart::Running,
         (true, false, true) => CiStart::Failed(Vec::new()),
-        (true, false, false) => CiStart::NotStarted(refused),
+        (true, false, false) => CiStart::Refused(refused),
     }
 }
 
-/// A workflow job that failed without running a single step: GitHub never put it on a runner (billing, a spending
-/// limit, no runner for its labels). Another app's check reports no steps at all, so only a job's count tells.
-fn never_started(check: &Value) -> bool {
+/// A workflow job GitHub refused to start, by its own account: failed with no step run and GitHub's annotation saying
+/// the job was not started. Zero steps alone is no proof.
+fn refused_to_start(check: &Value) -> bool {
     check.get("app").and_then(Value::as_str) == Some(ACTIONS)
         && check.get("conclusion").and_then(Value::as_str) == Some("failure")
         && check.get("steps").and_then(Value::as_u64) == Some(0)
+        && check.get("not_started").and_then(Value::as_str).is_some_and(|a| a.starts_with(NOT_STARTED))
 }
 
-/// What a merge on local proof stands on: the head's tree, the jobs GitHub never started, and each required check's
-/// passing run on that tree.
+/// What a merge on local proof stands on: the head's tree, the checks GitHub refused to start, and each confirmed
+/// check's passing run on that tree.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalProof {
     pub tree: String,
-    pub refused: Vec<String>,
+    pub refused: Vec<Refused>,
     pub runs: Vec<Ran>,
     /// Which checks ran where, as the PR and its items say it.
     pub summary: String,
 }
 
-/// The verdict on CI for `pr`'s head: green, or local proof standing in for CI GitHub couldn't start.
+/// The verdict on CI for `pr`'s head: green, or local proof standing in for CI GitHub refused to start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CiOn {
     pub ok: bool,
@@ -182,24 +264,28 @@ pub struct CiOn {
     pub proof: Option<LocalProof>,
 }
 
-/// CI on `pr`'s head: green; or, where the owner allows it, GitHub started none of it and every check `[local_proof]`
-/// names for the repo passed on the head's exact tree, its latest run on that tree deciding.
+/// CI on `pr`'s head now.
 pub fn ci_on(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<CiOn> {
+    ci_on_as_of(r, cfg, pr, None)
+}
+
+/// CI on `pr`'s head with the runs recorded by `as_of`: green; or, where the owner allows it with the checks in force,
+/// GitHub refused to start every check it left red and every confirmed check's latest run on the head's tree passed.
+pub fn ci_on_as_of(r: &dyn Reader, cfg: &Config, pr: &Pr, as_of: Option<Ts>) -> Result<CiOn> {
     let at = pr.head_sha.as_deref().map(short).unwrap_or("its head");
     let no = |why: String| Ok(CiOn { ok: false, why, proof: None });
     let refused = match ci_start(pr) {
         CiStart::Green => return Ok(CiOn { ok: true, why: format!("checks green on {at}"), proof: None }),
         CiStart::Running => return no(format!("checks still running on {at}")),
+        CiStart::NoChecks => return no(format!("no checks ran on {at}")),
         CiStart::Failed(names) if names.is_empty() => return no(format!("checks failed on {at}")),
         CiStart::Failed(names) => return no(format!("checks failed on {at}: {}", names.join(", "))),
         CiStart::Unread => return no(format!("checks failed on {at}, among more checks than loom reads")),
-        CiStart::NotStarted(refused) => refused,
+        CiStart::Refused(refused) => refused,
     };
-    let unstarted = match refused.as_slice() {
-        [] => format!("no checks ran on {at}"),
-        names => format!("checks failed on {at}: GitHub never started {}", names.join(", ")),
-    };
-    match granted(cfg, &super::settings::get(r, cfg, LOCAL_PROOF_REPOS)?, pr) {
+    let names: Vec<&str> = refused.iter().map(|c| c.name.as_str()).collect();
+    let unstarted = format!("checks failed on {at}: GitHub refused to start {}", names.join(", "));
+    let digest = match granted(r, cfg, pr)? {
         Grant::None => return no(unstarted),
         Grant::Changed => {
             return no(format!(
@@ -208,46 +294,78 @@ pub fn ci_on(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<CiOn> {
                 pr.repo
             ));
         }
-        Grant::Holds => {}
-    }
-    let required = checks_for(cfg, &pr.repo);
-    if required.is_empty() {
-        return no(format!("{unstarted}; local proof needs the repo's checks: {}", how_to_name(&repo_key(cfg, pr))));
-    }
+        Grant::Holds(digest) => digest,
+    };
     let Some(tree) = pr.detail.head_tree.clone() else {
         return no(format!("{unstarted}; loom hasn't read the tree of {at} yet: `loom sync gh --pr {}`", pr.url));
     };
-    let ran = runs_on(r, &tree)?;
+    let ran: Vec<Ran> = runs_on(r, &tree, as_of)?.into_iter().filter(|x| x.checks == digest).collect();
     let (mut runs, mut missing) = (Vec::new(), Vec::new());
-    for check in &required {
-        match ran.iter().find(|x| check.is(x)) {
+    for check in &checks_for(cfg, &pr.repo) {
+        match ran.iter().find(|x| x.is(check)) {
             Some(x) if x.exit == 0 => runs.push(x.clone()),
             Some(x) => missing.push(format!("{} failed (exit {}) on tree {}", check.shown(), x.exit, short(&tree))),
             None => missing.push(format!("{} hasn't run on tree {}", check.shown(), short(&tree))),
         }
     }
     if !missing.is_empty() {
-        return no(format!(
-            "{unstarted}; local proof: {}. Run each with `loom lock run heavy -- <command>` in a clean checkout of {at}",
-            missing.join("; ")
-        ));
+        return no(format!("{unstarted}; local proof: {}. Run them: `loom pr prove {}`", missing.join("; "), pr.url));
     }
-    let summary = summary(pr, &tree, &refused, &runs);
-    let why = format!("GitHub couldn't start CI on {at}; local proof on tree {}", short(&tree));
+    let summary = summary(pr, &tree, &names, &runs);
+    let why = format!("GitHub refused to start CI on {at}; local proof on tree {}", short(&tree));
     Ok(CiOn { ok: true, why, proof: Some(LocalProof { tree, refused, runs, summary }) })
 }
 
-fn summary(pr: &Pr, tree: &str, refused: &[String], runs: &[Ran]) -> String {
+fn summary(pr: &Pr, tree: &str, refused: &[&str], runs: &[Ran]) -> String {
     let at = pr.head_sha.as_deref().map(short).unwrap_or("the head");
-    let ci = match refused {
-        [] => "GitHub reported no checks".to_string(),
-        names => format!("GitHub never started {}", names.join(", ")),
-    };
-    let mut out = format!("Merged on local proof: {ci} on {at}. These ran on its exact tree ({}):", short(tree));
+    let mut out = format!(
+        "Merged on local proof: GitHub refused to start {} on {at}. These ran on its exact tree ({}), in a fresh export \
+         of the commit:",
+        refused.join(", "),
+        short(tree)
+    );
     for run in runs {
         out.push_str(&format!("\n- {}", run.shown()));
     }
     out
+}
+
+/// What `loom pr prove` runs for `pr`: its head commit and tree, the checks the owner confirmed, and their digest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub repo: String,
+    pub commit: String,
+    pub tree: String,
+    pub checks: Vec<LocalCheck>,
+    pub digest: String,
+}
+
+/// The run `loom pr prove` makes for `pr`: refused unless loom synced its head and tree and the owner's grant holds
+/// for exactly the checks in force.
+pub fn plan(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Plan> {
+    let (Some(commit), Some(tree)) = (pr.head_sha.clone(), pr.detail.head_tree.clone()) else {
+        return Err(Error::usage(format!(
+            "loom hasn't read {}'s head and tree yet: `loom sync gh --pr {}`",
+            pr.url, pr.url
+        )));
+    };
+    let digest = match granted(r, cfg, pr)? {
+        Grant::Holds(digest) => digest,
+        Grant::None => {
+            return Err(Error::refused(format!(
+                "the owner hasn't allowed local proof for {} (`{LOCAL_PROOF_REPOS}`)",
+                pr.repo
+            )));
+        }
+        Grant::Changed => {
+            return Err(Error::refused(format!(
+                "the [local_proof] checks for {} changed since the owner allowed them: he confirms \
+                 `{LOCAL_PROOF_REPOS}` again",
+                pr.repo
+            )));
+        }
+    };
+    Ok(Plan { repo: pr.repo.clone(), commit, tree, checks: checks_for(cfg, &pr.repo), digest })
 }
 
 /// The checks `[local_proof]` names for the repo `full` (`owner/name`), keyed by its `[gh.repos]` key, name or
@@ -261,107 +379,130 @@ fn checks_for(cfg: &Config, full: &str) -> Vec<LocalCheck> {
     found.map(|(_, checks)| checks.clone()).unwrap_or_default()
 }
 
-fn repo_key(cfg: &Config, pr: &Pr) -> String {
-    cfg.gh.resolve(&pr.repo).map(|(k, _)| k).unwrap_or_else(|| pr.repo.clone())
-}
-
 fn how_to_name(key: &str) -> String {
-    format!("`[local_proof] {key} = [{{ dir = \"...\", run = \"...\" }}]` in loom.toml")
+    format!("`[local_proof] {key} = [{{ dir = \"...\", argv = [\"/full/path/to/program\", \"...\"] }}]` in loom.toml")
 }
 
-/// The checks the owner confirmed: a digest of each check's folder and words, in order.
-fn fingerprint(checks: &[LocalCheck]) -> String {
+/// The digest the owner's confirmation binds: the repo, its GitHub id and its checks, each value exactly.
+fn fingerprint(full: &str, id: i64, checks: &[LocalCheck]) -> String {
     use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    for c in checks {
-        let words: Vec<&str> = c.run.split_whitespace().collect();
-        h.update(format!("{}\u{1f}{}\u{1e}", folder(&c.dir), words.join(" ")).as_bytes());
-    }
-    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
-/// Every repo's checks, for a grant of `*`.
-fn fingerprint_all(cfg: &Config) -> String {
-    let each: Vec<LocalCheck> = cfg
-        .local_proof
-        .iter()
-        .flat_map(|(key, checks)| {
-            std::iter::once(LocalCheck { dir: String::new(), run: key.clone() }).chain(checks.clone())
-        })
-        .collect();
-    fingerprint(&each)
+    let exact = json!({"repo": full.to_ascii_lowercase(), "id": id, "checks": checks});
+    Sha256::digest(exact.to_string().as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The grant as loom stores it once the owner confirms `repos` (`merge::canonical_repos`): each `owner/name@id` with
-/// the fingerprint of the checks he was shown for it, or `*` with every repo's. A repo with no checks is refused: there
-/// would be nothing to prove.
+/// the digest of the checks he was shown for it. `*` is refused, as is a repo with no checks or one that can't run.
 pub fn stored_grant(cfg: &Config, repos: &str) -> Result<String> {
     if repos.trim() == "*" {
-        return Ok(format!("*#{}", fingerprint_all(cfg)));
+        return Err(Error::usage("local proof binds each repo's own checks: name each repo, not *"));
     }
     let entry = |e: &str| {
-        let full = e.split('@').next().unwrap_or(e);
-        match checks_for(cfg, full) {
-            none if none.is_empty() => Err(Error::usage(format!(
-                "{full} has no checks for local proof; name them first: {}",
-                how_to_name(cfg.gh.resolve(full).map(|(k, _)| k).as_deref().unwrap_or(full))
-            ))),
-            checks => Ok(format!("{e}#{}", fingerprint(&checks))),
+        let Some((full, id)) = e.split_once('@').and_then(|(f, id)| Some((f, id.parse::<i64>().ok()?))) else {
+            return Err(Error::internal(format!("{e} is no owner/name@id")));
+        };
+        let checks = checks_for(cfg, full);
+        if checks.is_empty() {
+            let key = cfg.gh.resolve(full).map(|(k, _)| k).unwrap_or_else(|| full.to_string());
+            let how = how_to_name(&key);
+            return Err(Error::usage(format!("{full} has no checks for local proof; name them first: {how}")));
         }
+        if let Some(problem) = checks.iter().find_map(LocalCheck::problem) {
+            return Err(Error::usage(format!("{full}'s [local_proof]: {problem}")));
+        }
+        Ok(format!("{e}#{}", fingerprint(full, id, &checks)))
     };
     let entries: Vec<String> =
         repos.split(',').map(str::trim).filter(|e| !e.is_empty()).map(entry).collect::<Result<_>>()?;
     Ok(entries.join(","))
 }
 
-/// loom's words for the grant `stored` (`stored_grant`) as the owner confirms it: each repo and its exact checks.
-pub fn grant_words(cfg: &Config, stored: &str) -> String {
-    let shown = |checks: &[LocalCheck]| checks.iter().map(LocalCheck::shown).collect::<Vec<_>>().join(", ");
-    let repos: Vec<(String, Vec<LocalCheck>)> = match stored.split('#').next() {
-        Some("*") => cfg.local_proof.iter().map(|(k, c)| (k.clone(), c.clone())).collect(),
-        _ => stored
-            .split(',')
-            .filter_map(|e| e.trim().split('@').next().filter(|n| !n.is_empty()))
-            .map(|full| (super::proven::shown(full), checks_for(cfg, full)))
-            .collect(),
-    };
+/// loom's words for the grant `stored` (`stored_grant`) as the owner confirms it: each repo and its checks, every value
+/// exactly. Refused when too long to read whole in one confirmation.
+pub fn grant_words(cfg: &Config, stored: &str) -> Result<String> {
+    let repos: Vec<String> = stored
+        .split(',')
+        .filter_map(|e| e.trim().split('@').next().filter(|n| !n.is_empty()))
+        .map(|full| {
+            let checks: Vec<String> = checks_for(cfg, full).iter().map(LocalCheck::exact).collect();
+            format!("{}: {}", super::proven::shown(full), checks.join("; "))
+        })
+        .collect();
     if repos.is_empty() {
-        return "Merge PRs only on green CI (no local proof)".to_string();
+        return Ok("Merge PRs only on green CI (no local proof)".to_string());
     }
-    let each: Vec<String> = repos.iter().map(|(repo, checks)| format!("{repo}: {}", shown(checks))).collect();
-    let every = if stored.starts_with('*') { " (every repo; these checks)" } else { "" };
-    format!(
-        "Let PRs merge when GitHub can't start their CI, on loom's recorded passes on the head's exact tree of{every}: {}",
-        each.join("; ")
-    )
+    let words = format!(
+        "Let PRs merge when GitHub refuses to start their CI, on loom's own passing runs, in a fresh export of the head \
+         commit, of: {}",
+        repos.join(" | ")
+    );
+    match words.chars().count() > WORDS_MAX {
+        true => Err(Error::usage(format!(
+            "these checks are too long to show whole in one confirmation ({} characters, at most {WORDS_MAX})",
+            words.chars().count()
+        ))),
+        false => Ok(words),
+    }
 }
 
-/// The owner's grant for `pr`'s repo.
+/// The owner's grant for a PR's repo.
 #[derive(Debug, PartialEq)]
 enum Grant {
     None,
-    /// It names the repo, but the checks are no longer the ones he confirmed.
+    /// It names the repo, but the checks in force are not the ones he confirmed.
     Changed,
-    /// It names the repo, with the checks he confirmed.
-    Holds,
+    /// It names the repo with the checks in force: their digest.
+    Holds(String),
 }
 
-/// Whether the stored `grant` holds for `pr`: `*`, or the same GitHub repo by name and id, with the checks in force
-/// still the ones the owner confirmed.
-fn granted(cfg: &Config, grant: &str, pr: &Pr) -> Grant {
+/// Whether the owner's grant holds for `pr`: the same GitHub repo by name and id, with the checks in force still the
+/// ones he confirmed.
+fn granted(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Grant> {
+    let grant = super::settings::get(r, cfg, LOCAL_PROOF_REPOS)?;
+    let Some(id) = pr.detail.repo_id else { return Ok(Grant::None) };
     for e in grant.split(',').map(str::trim) {
         let Some((who, confirmed)) = e.rsplit_once('#') else { continue };
-        let same_repo = who.split_once('@').is_some_and(|(name, id)| {
-            name.eq_ignore_ascii_case(&pr.repo) && pr.detail.repo_id.is_some_and(|r| id.parse() == Ok(r))
-        });
-        let now = match (who, same_repo) {
-            ("*", _) => fingerprint_all(cfg),
-            (_, true) => fingerprint(&checks_for(cfg, &pr.repo)),
-            _ => continue,
-        };
-        return if now == confirmed { Grant::Holds } else { Grant::Changed };
+        let same =
+            who.split_once('@').is_some_and(|(name, i)| name.eq_ignore_ascii_case(&pr.repo) && i.parse() == Ok(id));
+        if !same {
+            continue;
+        }
+        let now = fingerprint(&pr.repo, id, &checks_for(cfg, &pr.repo));
+        return Ok(if now == confirmed { Grant::Holds(now) } else { Grant::Changed });
     }
-    Grant::None
+    Ok(Grant::None)
+}
+
+/// The local proof a merge gate passed on, for `head`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Authorized {
+    pub head: String,
+    pub proof: LocalProof,
+}
+
+/// The merge gate for `pr` at its head passed on `proof`: kept, so the merge is recorded on what authorized it, not
+/// on what holds when the merge is seen.
+pub fn authorize(tx: &mut dyn Tx, ctx: &Ctx, pr: &Pr, proof: &LocalProof) -> Result<()> {
+    let Some(head) = pr.head_sha.clone() else { return Ok(()) };
+    let data = serde_json::to_value(Authorized { head, proof: proof.clone() })?;
+    emit(tx, ctx, ctx.event(ty::MERGE_ON_LOCAL_PROOF).subject(pr_subject(&pr.url)).data(data)).map(|_| ())
+}
+
+fn pr_subject(url: &str) -> String {
+    format!("pr:{url}")
+}
+
+/// The local proof the latest merge gate for `pr` passed on, when it was for the head that merged.
+pub fn authorized(r: &dyn Reader, pr: &Pr) -> Result<Option<LocalProof>> {
+    let Some(head) = pr.head_sha.as_deref() else { return Ok(None) };
+    let q = EventQuery {
+        kinds: vec![ty::MERGE_ON_LOCAL_PROOF.into()],
+        subject: Some(pr_subject(&pr.url)),
+        newest_first: true,
+        ..Default::default()
+    };
+    let latest = r.events(&q)?.into_iter().find(|e| e.source == Source::Cli);
+    let latest = latest.and_then(|e| serde_json::from_value::<Authorized>(e.data).ok());
+    Ok(latest.filter(|a| a.head == head).map(|a| a.proof))
 }
 
 /// The PR merged on local proof: one passing CI fact on each of its items, naming that head, the tree and which checks
@@ -394,7 +535,6 @@ pub fn record_merged(tx: &mut dyn Tx, ctx: &Ctx, pr: &Pr, proof: &LocalProof) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn pr(ci: CiState, checks: Value) -> Pr {
         let mut p: Pr = serde_json::from_value(json!({
@@ -410,51 +550,76 @@ mod tests {
         p
     }
 
-    fn job(name: &str, conclusion: Option<&str>, steps: Option<u64>) -> Value {
+    const BILLING: &str = "The job was not started because recent account payments have failed or your spending \
+                           limit needs to be increased.";
+
+    fn job(name: &str, conclusion: Option<&str>, steps: Option<u64>, annotation: Option<&str>) -> Value {
         let state = match conclusion {
             Some("success" | "skipped") => "success",
             Some(_) => "failure",
             None => "pending",
         };
-        json!({"name": name, "conclusion": conclusion, "state": state, "app": ACTIONS, "steps": steps})
+        json!({"name": name, "conclusion": conclusion, "state": state, "app": ACTIONS, "steps": steps,
+            "not_started": annotation, "url": format!("https://ci.example/{name}")})
     }
 
-    /// Only jobs GitHub put on no runner give way to local proof; a red check that ran blocks, and so does any check
-    /// still running, a check of another app, or one stored before loom read step counts.
+    fn refused(name: &str) -> Value {
+        job(name, Some("failure"), Some(0), Some(BILLING))
+    }
+
+    fn by(names: &[&str]) -> CiStart {
+        let each = names.iter().map(|n| Refused { name: n.to_string(), url: Some(format!("https://ci.example/{n}")) });
+        CiStart::Refused(each.collect())
+    }
+
+    /// Only jobs GitHub itself says it refused to start give way to local proof. A red check that ran blocks, and so
+    /// does a job with no steps but no refusal, another app's check, a status context, one still running, no checks
+    /// at all, and one stored before loom read steps and annotations.
     #[test]
-    fn ci_start_tells_refused_jobs_from_checks_that_ran() {
-        let refused = |n: &str| job(n, Some("failure"), Some(0));
+    fn ci_start_takes_only_githubs_own_refusal() {
         let cases: Vec<(&str, CiState, Value, CiStart)> = vec![
-            ("green", CiState::Success, json!([job("build", Some("success"), Some(9))]), CiStart::Green),
-            ("none reported", CiState::None, json!([]), CiStart::NotStarted(vec![])),
-            (
-                "every job refused",
-                CiState::Failure,
-                json!([refused("a"), refused("b")]),
-                CiStart::NotStarted(vec!["a".into(), "b".into()]),
-            ),
+            ("green", CiState::Success, json!([job("build", Some("success"), Some(9), None)]), CiStart::Green),
+            ("none reported", CiState::None, json!([]), CiStart::NoChecks),
+            ("every job refused", CiState::Failure, json!([refused("a"), refused("b")]), by(&["a", "b"])),
             (
                 "refused beside green and skipped",
                 CiState::Failure,
-                json!([refused("a"), job("lint", Some("success"), Some(3)), job("deploy", Some("skipped"), Some(0))]),
-                CiStart::NotStarted(vec!["a".into()]),
+                json!([
+                    refused("a"),
+                    job("lint", Some("success"), Some(3), None),
+                    job("deploy", Some("skipped"), Some(0), None)
+                ]),
+                by(&["a"]),
             ),
             (
                 "a job that ran and failed",
                 CiState::Failure,
-                json!([refused("a"), job("test", Some("failure"), Some(4))]),
+                json!([refused("a"), job("test", Some("failure"), Some(4), None)]),
                 CiStart::Failed(vec!["test".into()]),
+            ),
+            (
+                "no steps but no refusal",
+                CiState::Failure,
+                json!([job("a", Some("failure"), Some(0), None)]),
+                CiStart::Failed(vec!["a".into()]),
+            ),
+            (
+                "another annotation",
+                CiState::Failure,
+                json!([job("a", Some("failure"), Some(0), Some("Process completed with exit code 1."))]),
+                CiStart::Failed(vec!["a".into()]),
             ),
             (
                 "a cancelled job",
                 CiState::Failure,
-                json!([job("test", Some("cancelled"), Some(0))]),
+                json!([job("test", Some("cancelled"), Some(0), Some(BILLING))]),
                 CiStart::Failed(vec!["test".into()]),
             ),
             (
-                "another app's red check has no steps",
+                "another app's red check",
                 CiState::Failure,
-                json!([{"name": "coverage", "conclusion": "failure", "state": "failure", "app": "codecov", "steps": 0}]),
+                json!([{"name": "coverage", "conclusion": "failure", "state": "failure", "app": "codecov", "steps": 0,
+                    "not_started": BILLING}]),
                 CiStart::Failed(vec!["coverage".into()]),
             ),
             (
@@ -469,12 +634,12 @@ mod tests {
                 json!([{"name": "a", "conclusion": "failure", "state": "failure", "app": ACTIONS}]),
                 CiStart::Failed(vec!["a".into()]),
             ),
-            ("still running", CiState::Pending, json!([refused("a"), job("test", None, None)]), CiStart::Running),
+            ("still running", CiState::Pending, json!([refused("a"), job("t", None, None, None)]), CiStart::Running),
             ("pending with no check listed", CiState::Pending, json!([refused("a")]), CiStart::Running),
             (
                 "failed while a job is still queued",
                 CiState::Failure,
-                json!([refused("a"), job("test", None, None)]),
+                json!([refused("a"), job("test", None, None, None)]),
                 CiStart::Running,
             ),
             ("failed with no check listed", CiState::Failure, json!([]), CiStart::Failed(vec![])),
@@ -487,31 +652,65 @@ mod tests {
         assert_eq!(ci_start(&unread), CiStart::Unread, "a check loom never read may have run");
     }
 
-    /// A check is its folder and its words: a run elsewhere in the repo, or of another command, is not it.
+    /// A check runs exactly as named: its program by full path, inside the repo, with only the environment it names.
     #[test]
-    fn a_run_is_a_check_by_folder_and_words() {
-        let check = LocalCheck { dir: "loom/".into(), run: "cargo test  --locked".into() };
-        let ran = |dir: &str, command: &str| Ran {
-            tree: "t".into(),
+    fn a_check_runs_only_as_named() {
+        let check = |dir: &str, argv: &[&str]| LocalCheck {
             dir: dir.into(),
-            command: command.into(),
-            program: None,
-            exit: 0,
-            ms: 1,
-            machine: "m".into(),
-            os: "macos".into(),
-            head: None,
-            at: None,
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            ..Default::default()
         };
-        let cases = [
-            ("same", "loom", "cargo test --locked", true),
-            ("slashes", "/loom/", "cargo test --locked", true),
-            ("another folder", "", "cargo test --locked", false),
-            ("fewer words", "loom", "cargo test", false),
-            ("more words", "loom", "cargo test --locked -- skills", false),
+        assert_eq!(check("loom", &["/bin/cargo", "test"]).problem(), None);
+        let refused = [
+            ("relative program", check("", &["cargo", "test"])),
+            ("empty argv", check("", &[])),
+            ("absolute dir", check("/tmp", &["/bin/cargo"])),
+            ("dir outside the repo", check("loom/../..", &["/bin/cargo"])),
         ];
-        for (case, dir, command, want) in cases {
-            assert_eq!(check.is(&ran(dir, command)), want, "{case}");
+        for (case, c) in refused {
+            assert!(c.problem().is_some(), "{case}");
         }
+        let c = LocalCheck {
+            env: BTreeMap::from([("RUST_TEST_THREADS".into(), "2".into())]),
+            pass_env: vec!["CARGO_TARGET_DIR".into()],
+            ..check("loom", &["/bin/cargo", "test"])
+        };
+        let mine =
+            BTreeMap::from([("PATH", "/bin"), ("CARGO_TARGET_DIR", "/t"), ("RUSTFLAGS", "-C x"), ("HOME", "/h")]);
+        let env = c.environment(|k| mine.get(k).map(|v| v.to_string()));
+        let want = BTreeMap::from([
+            ("CARGO_TARGET_DIR".to_string(), "/t".to_string()),
+            ("HOME".into(), "/h".into()),
+            ("PATH".into(), "/bin".into()),
+            ("RUST_TEST_THREADS".into(), "2".into()),
+        ]);
+        assert_eq!(env, want, "RUSTFLAGS isn't named, so it doesn't reach the check");
+    }
+
+    /// The digest changes with any byte of any value, an argument's spaces and boundaries included, and with the
+    /// repo's GitHub id; the words show every value with controls written out.
+    #[test]
+    fn the_digest_binds_every_exact_value() {
+        let check =
+            |argv: &[&str]| LocalCheck { argv: argv.iter().map(|a| a.to_string()).collect(), ..Default::default() };
+        let base = fingerprint("acme/app", 1, &[check(&["/bin/sh", "-c", "cargo test"])]);
+        let variants = [
+            fingerprint("acme/app", 1, &[check(&["/bin/sh", "-c", "cargo  test"])]),
+            fingerprint("acme/app", 1, &[check(&["/bin/sh", "-c", "cargo", "test"])]),
+            fingerprint("acme/app", 1, &[check(&["/bin/sh", "-c cargo test"])]),
+            fingerprint("acme/app", 2, &[check(&["/bin/sh", "-c", "cargo test"])]),
+            fingerprint("acme/other", 1, &[check(&["/bin/sh", "-c", "cargo test"])]),
+        ];
+        for v in variants {
+            assert_ne!(v, base);
+        }
+        assert_eq!(
+            base,
+            fingerprint("ACME/app", 1, &[check(&["/bin/sh", "-c", "cargo test"])]),
+            "a name's case is not"
+        );
+        let shown = check(&["/bin/sh", "-c", "echo\u{1b}[2Jok\u{202e}"]).exact();
+        assert!(!shown.contains('\u{1b}') && !shown.contains('\u{202e}'), "{shown}");
+        assert!(shown.contains("\\u{202e}"), "{shown}");
     }
 }

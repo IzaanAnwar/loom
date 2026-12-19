@@ -107,7 +107,7 @@ pub const SPECS: &[Spec] = &[
         key: super::local_proof::LOCAL_PROOF_REPOS,
         kind: Kind::Text,
         fallback: "",
-        about: "Repos (keys or names, comma separated, * for all) whose PRs may merge when GitHub can't start their CI, on loom's recorded runs of the repo's [local_proof] checks on the head's exact tree; a red CI that ran still blocks",
+        about: "Repos (keys or names, comma separated) whose PRs may merge when GitHub refuses to start their CI, on loom's own passing runs of the repo's [local_proof] checks in a fresh export of the head commit (`loom pr prove`); a red CI that ran still blocks",
     },
     Spec {
         key: "cockpit.away_after",
@@ -395,10 +395,10 @@ pub fn confirmation(cfg: &Config, key: &str, value: Option<&str>, ids: &merge::R
         None => String::new(),
     };
     let words = match key {
-        super::local_proof::LOCAL_PROOF_REPOS => Some(super::local_proof::grant_words(cfg, &stored)),
-        _ => super::proven::setting_prompt(key, &stored),
+        super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::grant_words(cfg, &stored)?,
+        _ => super::proven::setting_prompt(key, &stored)
+            .ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?,
     };
-    let words = words.ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?;
     Ok(Confirmation { words, identity: stored })
 }
 

@@ -20,6 +20,9 @@ const OTHER: &str = "https://github.com/acme/acme-app/pull/561";
 const HEAD: &str = "1234567abcd";
 /// The tree of `HEAD`.
 const TREE: &str = "7ree0000aaaa";
+/// GitHub's note on a job it refused to start.
+const BILLING: &str = "The job was not started because recent account payments have failed or your spending limit \
+                       needs to be increased. Please check the 'Billing & plans' section in your settings";
 /// The tip of `main` every sync reads.
 const BASE_OID: &str = "ba5e0000";
 /// GitHub's ids for the repos the tests' PRs live in.
@@ -63,8 +66,10 @@ struct Pull<'a> {
     failed: &'a [&'a str],
     /// Checks still running on the head, by name, each with its own link.
     running: &'a [&'a str],
-    /// Workflow jobs GitHub never started on the head (no runner, no step), by name: a billing refusal.
+    /// Workflow jobs GitHub refused to start on the head, in its own words (`BILLING`), by name.
     refused: &'a [&'a str],
+    /// Workflow jobs that failed with no step run but no word from GitHub why, by name.
+    stepless: &'a [&'a str],
     /// The head commit's tree.
     tree: &'a str,
     /// GitHub's node id for the PR; empty: `PR_<number>`.
@@ -76,25 +81,30 @@ struct Pull<'a> {
     strict: Option<bool>,
 }
 
+impl Pull<'static> {
+    const DEFAULT: Pull<'static> = Pull {
+        url: PR,
+        head: HEAD,
+        rollup: "SUCCESS",
+        files: &["src/lib/payments/invoice.ts"],
+        copied: &[],
+        renamed: &[],
+        failed: &[],
+        running: &[],
+        refused: &[],
+        stepless: &[],
+        tree: TREE,
+        pr_id: "",
+        opened_at: "2026-11-03T09:00:00Z",
+        state: "OPEN",
+        author: "owner-login",
+        strict: None,
+    };
+}
+
 impl Default for Pull<'_> {
     fn default() -> Self {
-        Pull {
-            url: PR,
-            head: HEAD,
-            rollup: "SUCCESS",
-            files: &["src/lib/payments/invoice.ts"],
-            copied: &[],
-            renamed: &[],
-            failed: &[],
-            running: &[],
-            refused: &[],
-            tree: TREE,
-            pr_id: "",
-            opened_at: "2026-11-03T09:00:00Z",
-            state: "OPEN",
-            author: "owner-login",
-            strict: None,
-        }
+        Pull::DEFAULT
     }
 }
 
@@ -106,20 +116,19 @@ fn sync(env: &mut Env, work: &str, p: Pull) {
     let rollup = match p.rollup {
         "" => json!(null),
         state => {
-            let job = |name: &str, status: &str, conclusion: Option<&str>, steps: u32, link: String| {
+            let job = |name: &str, status: &str, conclusion: Option<&str>, steps: u32, link: String, note: &str| {
                 json!({"name": name, "status": status, "conclusion": conclusion, "detailsUrl": link,
-                    "steps": {"totalCount": steps}, "checkSuite": {"app": {"slug": "github-actions"}}})
+                    "steps": {"totalCount": steps}, "annotations": {"nodes": [{"message": note}]},
+                    "checkSuite": {"app": {"slug": "github-actions"}}})
             };
-            let failed =
-                p.failed.iter().enumerate().map(|(i, n)| job(n, "COMPLETED", Some("FAILURE"), 4, check_link("run", i)));
-            let running =
-                p.running.iter().enumerate().map(|(i, n)| job(n, "IN_PROGRESS", None, 1, check_link("live", i)));
-            let refused = p
-                .refused
-                .iter()
-                .enumerate()
-                .map(|(i, n)| job(n, "COMPLETED", Some("FAILURE"), 0, check_link("job", i)));
-            let nodes: Vec<_> = failed.chain(running).chain(refused).collect();
+            let ran = |kind: &'static str, status: &'static str, conclusion, steps, note: &'static str| {
+                move |(i, n): (usize, &&str)| job(n, status, conclusion, steps, check_link(kind, i), note)
+            };
+            let failed = p.failed.iter().enumerate().map(ran("run", "COMPLETED", Some("FAILURE"), 4, "exit code 1"));
+            let running = p.running.iter().enumerate().map(ran("live", "IN_PROGRESS", None, 1, ""));
+            let refused = p.refused.iter().enumerate().map(ran("job", "COMPLETED", Some("FAILURE"), 0, BILLING));
+            let stepless = p.stepless.iter().enumerate().map(ran("none", "COMPLETED", Some("FAILURE"), 0, ""));
+            let nodes: Vec<_> = failed.chain(running).chain(refused).chain(stepless).collect();
             json!({"state": state, "contexts": {"nodes": nodes, "pageInfo": {"hasNextPage": false}}})
         }
     };
@@ -1289,36 +1298,57 @@ fn a_merge_before_ci_was_green_is_recorded_on_the_item() {
     assert!(flagged(&mut env, &green).is_empty(), "a green merge records nothing");
 }
 
-/// The one check the app repo's PRs need from a machine: `run` in `loom/`.
-fn app_check(env: &mut Env, run: &str) {
-    let check = ops::local_proof::LocalCheck { dir: "loom".into(), run: run.into() };
+/// The program every check here runs, by its full path.
+const CARGO: &str = "/opt/tools/bin/cargo";
+/// The check the owner names for both repos: `cargo test --locked` in `loom/`.
+const TEST: &[&str] = &[CARGO, "test", "--locked"];
+
+fn argv(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+/// The one check the app repo's PRs need from a machine: `check` in `loom/`.
+fn app_check(env: &mut Env, check: ops::local_proof::LocalCheck) {
     env.cfg.local_proof.insert("app".into(), vec![check]);
 }
 
-/// The owner names `cargo test --locked` in `loom/` as the app repo's check and the same for domains, then lets
-/// `repos` merge on local proof, having been shown exactly which repos and checks.
+fn in_loom(words: &[&str]) -> ops::local_proof::LocalCheck {
+    ops::local_proof::LocalCheck { dir: "loom".into(), argv: argv(words), ..Default::default() }
+}
+
+/// The owner names `TEST` as the app repo's check and the same for domains, then lets `repos` merge on local proof,
+/// having been shown exactly which repos and checks.
 fn local_proof_allowed(env: &mut Env, repos: &str) {
     seen_repos(env);
-    app_check(env, "cargo test --locked");
-    let check = ops::local_proof::LocalCheck { dir: "loom".into(), run: "cargo test --locked".into() };
-    env.cfg.local_proof.insert("acme/acme-domains".into(), vec![check]);
+    app_check(env, in_loom(TEST));
+    env.cfg.local_proof.insert("acme/acme-domains".into(), vec![in_loom(TEST)]);
     let key = ops::local_proof::LOCAL_PROOF_REPOS;
     let c = repo_grant_confirmation(env, key, repos, no_github);
     set_repo_grant(env, key, &human(), repos, &c, None, no_github).unwrap();
 }
 
-/// What `loom lock run heavy` records after running `command` in `dir` on `tree`.
-fn ran(env: &mut Env, tree: &str, dir: &str, command: &str, exit: i32) {
+/// What `loom pr prove` records after running `words` in `dir` on `tree`, as one of the checks the owner allows for
+/// `PR` now (none when he allows none).
+fn ran(env: &mut Env, tree: &str, dir: &str, words: &[&str], exit: i32) {
+    let cfg = env.cfg.clone();
+    let checks = env.db_read(|r| {
+        let p = r.pr(PR)?.expect("PR synced");
+        Ok(ops::local_proof::plan(r, &cfg, &p).map(|p| p.digest).unwrap_or_default())
+    });
     let ran = ops::local_proof::Ran {
+        repo: "acme/acme-app".into(),
+        commit: HEAD.into(),
         tree: tree.into(),
+        checks,
         dir: dir.into(),
-        command: command.into(),
-        program: Some("/opt/tools/bin/cargo".into()),
+        argv: argv(words),
+        env: [("PATH".to_string(), "/usr/bin".to_string())].into(),
+        program: "/opt/tools/lib/cargo-1.92".into(),
+        program_sha256: "ab".repeat(32),
         exit,
         ms: 754_000,
         machine: "build-mac".into(),
         os: "macos aarch64".into(),
-        head: Some(HEAD.into()),
         at: None,
     };
     env.advance(1);
@@ -1329,79 +1359,152 @@ fn missing(c: &GateCheck) -> String {
     c.ready.as_ref().map(|r| r.missing.join(" | ")).unwrap_or_default()
 }
 
-/// CER-918: where the owner allows it and GitHub never started the PR's jobs, its agent merges once loom recorded the
-/// repo's check passing on the head's exact tree; a failing run, a run on another tree or folder, or no grant is no
-/// proof.
+/// What GitHub reports when it refused to start the PR's jobs `build` and `lint`.
+const REFUSED: Pull = Pull { rollup: "FAILURE", refused: &["build", "lint"], ..Pull::DEFAULT };
+
+/// CER-918: where the owner allows it and GitHub refused to start the PR's jobs, its agent merges once `loom pr
+/// prove` recorded the repo's check passing on the head's exact tree; a failing run, a run on another tree, folder or
+/// argv (to the byte and the argument boundary), or no grant is no proof.
 #[test]
-fn an_agent_merges_on_local_proof_when_github_never_started_ci() {
+fn an_agent_merges_on_local_proof_when_github_refused_to_start_ci() {
     let mut env = Env::new("merge-local-proof");
     env.start_session("s1");
     let w = env.work("Invoices");
     agents_merge(&mut env, "app");
-    let refused = Pull { rollup: "FAILURE", refused: &["build", "lint"], ..Pull::default() };
-    sync(&mut env, &w, refused);
+    sync(&mut env, &w, REFUSED);
     evidence(&mut env, &w, HEAD, &[]);
-    ran(&mut env, TREE, "loom", "cargo test --locked", 0);
     let c = check_as(&mut env, &session("s1"), PR);
-    assert!(!c.ok, "the owner hasn't allowed local proof");
-    assert!(missing(&c).contains("GitHub never started build, lint"), "{}", missing(&c));
+    assert!(!c.ok && missing(&c).contains("GitHub refused to start build, lint"), "no grant: {}", missing(&c));
 
     local_proof_allowed(&mut env, "app");
+    let c = check_as(&mut env, &session("s1"), PR);
+    let want = format!("`cargo test --locked` in loom/ hasn't run on tree 7ree000. Run them: `loom pr prove {PR}`");
+    assert!(!c.ok && missing(&c).contains(&want), "{}", missing(&c));
+    ran(&mut env, TREE, "loom", TEST, 0);
     assert!(check_as(&mut env, &session("s1"), PR).ok, "the recorded pass on the head's tree stands in for CI");
-    ran(&mut env, TREE, "loom", "cargo test --locked", 101);
+    ran(&mut env, TREE, "loom", TEST, 101);
     let c = check_as(&mut env, &session("s1"), PR);
     assert!(!c.ok && missing(&c).contains("failed (exit 101) on tree 7ree000"), "the latest run decides: {c:?}");
-    ran(&mut env, "07her0000", "loom", "cargo test --locked", 0);
-    ran(&mut env, TREE, "", "cargo test --locked", 0);
-    ran(&mut env, TREE, "loom", "cargo test", 0);
-    assert!(!check_as(&mut env, &session("s1"), PR).ok, "another tree, folder or command proves nothing here");
+    ran(&mut env, "07her0000", "loom", TEST, 0);
+    ran(&mut env, TREE, "", TEST, 0);
+    ran(&mut env, TREE, "loom", &["cargo", "test", "--locked"], 0);
+    ran(&mut env, TREE, "loom", &[CARGO, "test --locked"], 0);
+    ran(&mut env, TREE, "loom", &[CARGO, "test", "--locked "], 0);
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "another tree, folder, program or argv proves nothing");
 
-    ran(&mut env, TREE, "loom", "cargo  test --locked", 0);
+    ran(&mut env, TREE, "loom", TEST, 0);
     let c = check_as(&mut env, &session("s1"), PR);
     assert!(c.ok, "{c:?}");
     let proof = c.ready.unwrap().local_proof.expect("the merge says it stands on local proof");
-    assert_eq!((proof.tree.as_str(), proof.refused.as_slice()), (TREE, &["build".to_string(), "lint".into()][..]));
+    let refused: Vec<&str> = proof.refused.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!((proof.tree.as_str(), refused), (TREE, vec!["build", "lint"]));
     assert!(
-        proof.summary.contains("GitHub never started build, lint on 1234567")
-            && proof.summary.contains("`cargo  test --locked` in loom/ passed on build-mac (macos aarch64)")
+        proof.summary.contains("GitHub refused to start build, lint on 1234567")
+            && proof.summary.contains("`cargo test --locked` in loom/ passed on build-mac (macos aarch64)")
             && !proof.summary.contains("/opt/tools"),
         "{}",
         proof.summary
     );
 }
 
-/// A red CI that ran blocks whatever ran locally, and so does a check still running; a review of another head
-/// counts for nothing.
+/// Local proof stands in only for checks GitHub itself refused to start. A red check that ran blocks, and so do a
+/// check still running, a job with no steps but no word from GitHub why, and no checks at all.
 #[test]
-fn local_proof_never_covers_a_red_ci_that_ran_or_another_heads_review() {
+fn local_proof_covers_only_checks_github_refused_to_start() {
     let mut env = Env::new("merge-local-proof-red");
     env.start_session("s1");
     let w = env.work("Invoices");
     agents_merge(&mut env, "app");
     local_proof_allowed(&mut env, "app");
-    ran(&mut env, TREE, "loom", "cargo test --locked", 0);
-    let red = Pull { rollup: "FAILURE", refused: &["build"], failed: &["test"], ..Pull::default() };
-    sync(&mut env, &w, red);
+    sync(&mut env, &w, REFUSED);
     evidence(&mut env, &w, HEAD, &[]);
-    let c = check_as(&mut env, &session("s1"), PR);
-    assert!(!c.ok && missing(&c).contains("checks failed on 1234567: test"), "{c:?}");
-    let pending = Pull { rollup: "PENDING", refused: &["build"], running: &["test"], ..Pull::default() };
-    sync(&mut env, &w, pending);
-    assert!(!check_as(&mut env, &session("s1"), PR).ok, "a check still running may yet fail");
+    ran(&mut env, TREE, "loom", TEST, 0);
+    assert!(check_as(&mut env, &session("s1"), PR).ok);
 
-    let other = "bbbbbbb2222";
-    sync(&mut env, &w, Pull { rollup: "FAILURE", refused: &["build"], head: other, ..Pull::default() });
-    let c = check_as(&mut env, &session("s1"), PR);
-    assert!(!c.ok && missing(&c).contains("head is now bbbbbbb"), "the review was of another head: {c:?}");
-    evidence(&mut env, &w, other, &[]);
-    assert!(
-        check_as(&mut env, &session("s1"), PR).ok,
-        "a new head with the same tree (a rebase onto the same code) keeps its proof"
-    );
+    let cases = [
+        ("a red check that ran", Pull { failed: &["test"], ..REFUSED }, "checks failed on 1234567: test"),
+        (
+            "a check still running",
+            Pull { rollup: "PENDING", running: &["test"], ..REFUSED },
+            "checks still running on 1234567",
+        ),
+        ("no steps, no refusal", Pull { stepless: &["e2e"], ..REFUSED }, "checks failed on 1234567: e2e"),
+        ("no checks at all", Pull { rollup: "", refused: &[], ..REFUSED }, "no checks ran on 1234567"),
+    ];
+    for (case, pull, why) in cases {
+        sync(&mut env, &w, pull);
+        let c = check_as(&mut env, &session("s1"), PR);
+        assert!(!c.ok && missing(&c).contains(why), "{case}: {}", missing(&c));
+    }
+    sync(&mut env, &w, REFUSED);
+    assert!(check_as(&mut env, &session("s1"), PR).ok, "GitHub's refusal again");
 }
 
-/// No checks at all is CI that never started too; the repo needs its checks named, and a repo the owner didn't
-/// allow (by GitHub's id) gets nothing.
+/// A merge on local proof stands on a review of exactly its head: a review of an earlier head that only merged the
+/// base in carries over for green CI, never for local proof.
+#[test]
+fn a_merge_on_local_proof_needs_a_review_of_exactly_its_head() {
+    let mut env = Env::new("merge-local-proof-review");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    agents_merge(&mut env, "app");
+    local_proof_allowed(&mut env, "app");
+    let (reviewed, merged_base) = pr_clone_with_base_merged(&mut env);
+    sync(&mut env, &w, Pull { head: &reviewed, ..Pull::default() });
+    evidence(&mut env, &w, &reviewed, &[]);
+    sync(&mut env, &w, Pull { head: &merged_base, ..Pull::default() });
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(c.ok, "green CI: the review carries over a head that only merged the base in: {c:?}");
+
+    sync(&mut env, &w, Pull { head: &merged_base, ..REFUSED });
+    ran(&mut env, TREE, "loom", TEST, 0);
+    let c = check_as(&mut env, &session("s1"), PR);
+    let want = format!("head is now {}: a merge on local proof needs a review of exactly its head", &merged_base[..7]);
+    assert!(!c.ok && missing(&c).contains(&want), "{}", missing(&c));
+    evidence(&mut env, &w, &merged_base, &[]);
+    assert!(check_as(&mut env, &session("s1"), PR).ok, "reviewed at the head itself");
+}
+
+/// A clone of the app repo where `PR`'s reviewed head is followed by a head that only merges `main` in, both
+/// fetched as the PR's head: (reviewed, merged).
+fn pr_clone_with_base_merged(env: &mut Env) -> (String, String) {
+    let git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let (root, origin, work) = (env.dir.join("clones"), env.dir.join("origin.git"), env.dir.join("work"));
+    std::fs::create_dir_all(&root).unwrap();
+    git(&env.dir, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    git(&env.dir, &["clone", "-q", origin.to_str().unwrap(), work.to_str().unwrap()]);
+    git(&work, &["config", "user.email", "t@example.com"]);
+    git(&work, &["config", "user.name", "t"]);
+    let commit = |name: &str, msg: &str| {
+        std::fs::write(work.join(name), msg).unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", msg]);
+        git(&work, &["rev-parse", "HEAD"])
+    };
+    git(&work, &["checkout", "-q", "-b", "main"]);
+    commit("a.txt", "base");
+    git(&work, &["push", "-q", "origin", "main"]);
+    git(&work, &["checkout", "-q", "-b", "invoices"]);
+    let reviewed = commit("b.txt", "the change");
+    git(&work, &["push", "-q", "origin", "HEAD:refs/pull/560/head"]);
+    git(&env.dir, &["clone", "-q", origin.to_str().unwrap(), root.join("acme-app").to_str().unwrap()]);
+    git(&work, &["checkout", "-q", "main"]);
+    commit("c.txt", "main moves on");
+    git(&work, &["push", "-q", "origin", "main"]);
+    git(&work, &["checkout", "-q", "invoices"]);
+    git(&work, &["merge", "-q", "--no-edit", "main"]);
+    let merged = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["push", "-q", "-f", "origin", "HEAD:refs/pull/560/head"]);
+    env.cfg.gh.clones = Some(root.to_string_lossy().into_owned());
+    (reviewed, merged)
+}
+
+/// The repo needs its checks named, each program by its full path; the owner names each repo (no `*`), is shown
+/// every value exactly, and a repo he didn't allow (by GitHub's id) gets nothing.
 #[test]
 fn local_proof_needs_the_repos_checks_and_its_own_grant() {
     let mut env = Env::new("merge-local-proof-grant");
@@ -1409,12 +1512,12 @@ fn local_proof_needs_the_repos_checks_and_its_own_grant() {
     let w = env.work("Invoices");
     agents_merge(&mut env, "app");
     local_proof_allowed(&mut env, "app");
-    sync(&mut env, &w, Pull { rollup: "", ..Pull::default() });
+    sync(&mut env, &w, REFUSED);
     evidence(&mut env, &w, HEAD, &[]);
-    let c = check_as(&mut env, &session("s1"), PR);
-    assert!(!c.ok && missing(&c).contains("hasn't run on tree 7ree000"), "{c:?}");
-    ran(&mut env, TREE, "loom/", "cargo test --locked", 0);
-    assert!(check_as(&mut env, &session("s1"), PR).ok, "no checks reported, the local run stands in");
+    ran(&mut env, TREE, "loom/", TEST, 0);
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "the folder as recorded is `loom`, exactly");
+    ran(&mut env, TREE, "loom", TEST, 0);
+    assert!(check_as(&mut env, &session("s1"), PR).ok);
 
     local_proof_allowed(&mut env, "domains");
     assert!(!check_as(&mut env, &session("s1"), PR).ok, "the grant names another repo now");
@@ -1422,21 +1525,29 @@ fn local_proof_needs_the_repos_checks_and_its_own_grant() {
     let words = repo_grant_confirmation(&mut env, key, "app", no_github).words;
     assert_eq!(
         words,
-        "Let PRs merge when GitHub can't start their CI, on loom's recorded passes on the head's exact tree of: \
-         acme/acme-app: `cargo test --locked` in loom/",
+        "Let PRs merge when GitHub refuses to start their CI, on loom's own passing runs, in a fresh export of the head \
+         commit, of: acme/acme-app: [\"/opt/tools/bin/cargo\", \"test\", \"--locked\"] in \"loom/\"",
         "the exact repos and checks"
     );
     let refused =
         env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::settings::set(tx, ctx, key, Some("app"), None));
     assert_eq!(refused.unwrap_err().code, ErrorCode::Refused, "an agent never sets it without the owner's proof");
-    env.cfg.local_proof.clear();
     let (cfg, ids) = (env.cfg.clone(), loom::domain::ops::merge::RepoIds::from([("acme/acme-app".into(), APP_ID)]));
+    let star = ops::settings::confirmation(&cfg, key, Some("*"), &ids).unwrap_err();
+    assert!(star.message.contains("name each repo, not *"), "{}", star.message);
+    app_check(&mut env, in_loom(&["cargo", "test"]));
+    let cfg = env.cfg.clone();
+    let relative = ops::settings::confirmation(&cfg, key, Some("app"), &ids).unwrap_err();
+    assert!(relative.message.contains("no full path"), "{}", relative.message);
+    env.cfg.local_proof.clear();
+    let cfg = env.cfg.clone();
     let none = ops::settings::confirmation(&cfg, key, Some("app"), &ids).unwrap_err();
-    assert!(none.message.contains("no checks for local proof"), "nothing to prove: {}", none.message);
+    assert!(none.message.contains("has no checks for local proof"), "nothing to prove: {}", none.message);
 }
 
-/// The checks are the owner's: what he confirmed binds them, so a check changed in the config file afterwards (an
-/// agent can write one) proves nothing until he confirms them again.
+/// The checks are the owner's: what he confirmed binds every byte of them, so a check changed in the config file
+/// afterwards (an agent can write one) proves nothing until he confirms again, and runs made as the old checks don't
+/// count for the new ones.
 #[test]
 fn a_check_changed_after_the_owner_allowed_it_proves_nothing() {
     let mut env = Env::new("merge-local-proof-bound");
@@ -1444,33 +1555,53 @@ fn a_check_changed_after_the_owner_allowed_it_proves_nothing() {
     let w = env.work("Invoices");
     agents_merge(&mut env, "app");
     local_proof_allowed(&mut env, "app");
-    sync(&mut env, &w, Pull { rollup: "FAILURE", refused: &["build"], ..Pull::default() });
+    sync(&mut env, &w, REFUSED);
     evidence(&mut env, &w, HEAD, &[]);
-    ran(&mut env, TREE, "loom", "true", 0);
-    app_check(&mut env, "true");
-    let c = check_as(&mut env, &session("s1"), PR);
-    assert!(!c.ok && missing(&c).contains("checks changed since the owner allowed local proof"), "{c:?}");
-    app_check(&mut env, "cargo  test   --locked");
-    ran(&mut env, TREE, "loom", "cargo test --locked", 0);
-    assert!(check_as(&mut env, &session("s1"), PR).ok, "the same words, spaced otherwise, are the same check");
+    ran(&mut env, TREE, "loom", TEST, 0);
+    assert!(check_as(&mut env, &session("s1"), PR).ok);
+    let with_env = ops::local_proof::LocalCheck { env: [("RUSTFLAGS".into(), "-C x".into())].into(), ..in_loom(TEST) };
+    let passing = ops::local_proof::LocalCheck { pass_env: vec!["CARGO_TARGET_DIR".into()], ..in_loom(TEST) };
+    for changed in [in_loom(&[CARGO, "test", "--locked "]), in_loom(&[CARGO, "test  --locked"]), with_env, passing] {
+        app_check(&mut env, changed.clone());
+        let c = check_as(&mut env, &session("s1"), PR);
+        assert!(!c.ok && missing(&c).contains("checks changed since the owner allowed"), "{changed:?}: {c:?}");
+    }
+    app_check(&mut env, in_loom(TEST));
+    assert!(check_as(&mut env, &session("s1"), PR).ok, "the checks he confirmed, byte for byte");
 
-    local_proof_allowed(&mut env, "*");
-    assert!(check_as(&mut env, &session("s1"), PR).ok, "every repo, with these checks");
-    env.cfg.local_proof.remove("acme/acme-domains");
-    assert!(!check_as(&mut env, &session("s1"), PR).ok, "for * too, any check changed means he confirms again");
+    let key = ops::local_proof::LOCAL_PROOF_REPOS;
+    let with_env =
+        ops::local_proof::LocalCheck { env: [("RUST_TEST_THREADS".into(), "2".into())].into(), ..in_loom(TEST) };
+    app_check(&mut env, with_env);
+    let c = repo_grant_confirmation(&mut env, key, "app", no_github);
+    assert!(c.words.contains("with \"RUST_TEST_THREADS\"=\"2\""), "{}", c.words);
+    set_repo_grant(&mut env, key, &human(), "app", &c, None, no_github).unwrap();
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(!c.ok && missing(&c).contains("hasn't run on tree"), "a run as the old checks: {c:?}");
+    ran(&mut env, TREE, "loom", TEST, 0);
+    assert!(check_as(&mut env, &session("s1"), PR).ok, "run as the checks he confirmed now");
 }
 
-/// A merge on local proof leaves one passing CI fact on the item saying which checks ran where, instead of the
-/// failing one a merge before green CI leaves.
+/// A merge on local proof is recorded on the proof its gate passed on, whatever holds when the merge is seen; a merge
+/// whose gate never passed on local proof is a merge before green CI.
 #[test]
-fn a_merge_on_local_proof_is_recorded_on_the_item() {
+fn a_merge_is_recorded_on_the_proof_that_authorized_it() {
     let mut env = Env::new("merge-local-proof-retire");
     env.start_session("s1");
     let w = env.work("Invoices");
+    agents_merge(&mut env, "app");
     local_proof_allowed(&mut env, "app");
-    ran(&mut env, TREE, "loom", "cargo test --locked", 0);
-    let merged = Pull { state: "MERGED", rollup: "FAILURE", refused: &["build"], ..Pull::default() };
-    sync(&mut env, &w, Pull { state: "OPEN", ..merged });
+    sync(&mut env, &w, REFUSED);
+    evidence(&mut env, &w, HEAD, &[]);
+    ran(&mut env, TREE, "loom", TEST, 0);
+    let proof =
+        check_as(&mut env, &session("s1"), PR).ready.and_then(|r| r.local_proof).expect("passes on local proof");
+    env.as_(&session("s1"), |tx, ctx| {
+        let p = tx.pr(PR)?.expect("synced");
+        ops::local_proof::authorize(tx, ctx, &p, &proof)
+    });
+    ran(&mut env, TREE, "loom", TEST, 1);
+    let merged = Pull { state: "MERGED", ..REFUSED };
     sync(&mut env, &w, merged);
     sync(&mut env, &w, merged);
     let all = env.db.read(|r| r.evidence(&w)).unwrap();
@@ -1480,4 +1611,15 @@ fn a_merge_on_local_proof_is_recorded_on_the_item() {
     assert_eq!(facts.len(), 1, "once");
     assert!(facts[0].ok && facts[0].kind == EvidenceKind::Ci && facts[0].revision.as_deref() == Some(HEAD));
     assert!(facts[0].body_md.contains("`cargo test --locked` in loom/ passed on build-mac"), "{}", facts[0].body_md);
+
+    let other = env.work("Reports");
+    sync(&mut env, &other, Pull { url: OTHER, ..REFUSED });
+    ran(&mut env, TREE, "loom", TEST, 0);
+    sync(&mut env, &other, Pull { url: OTHER, state: "MERGED", ..REFUSED });
+    let all = env.db.read(|r| r.evidence(&other)).unwrap();
+    let flags: Vec<&str> = all.iter().flat_map(|e| e.flags.iter().map(String::as_str)).collect();
+    assert!(
+        flags.contains(&ops::merge::MERGED_BEFORE_GREEN) && !flags.contains(&ops::local_proof::MERGED_ON_LOCAL_PROOF),
+        "its gate never passed on local proof: {flags:?}"
+    );
 }

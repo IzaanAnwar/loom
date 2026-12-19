@@ -102,8 +102,8 @@ pub struct Config {
     pub rollback: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub qa: QaConfig,
-    /// Per `[gh.repos]` key (or `owner/name`), the checks a PR's head tree must pass on a machine before it merges on
-    /// local proof, where `merge.local_proof_repos` allows that while GitHub can't start the repo's CI.
+    /// Per `[gh.repos]` key (or `owner/name`), the checks `loom pr prove` runs on a PR's head commit, which must pass
+    /// before it merges on local proof where `merge.local_proof_repos` allows that while GitHub refuses its CI.
     #[serde(default)]
     pub local_proof: BTreeMap<String, Vec<crate::domain::ops::local_proof::LocalCheck>>,
     /// Defaults for the runtime settings (`ops::settings`), by key.

@@ -11,13 +11,17 @@ case "$*" in
   "pr view"*"state,isDraft"*) echo "OPEN false CLEAN release abc123";;
   "pr view"*"--json headRefName --jq"*) echo cer-131-alerts;;
   "api repos/acme/w -q"*) [[ -n "${FAKE_METHODS:-}" ]] || exit 1; printf '%s\n' "$FAKE_METHODS";;
+  "api repos/"*"/compare/release..."*"--jq .status") echo "${FAKE_BASE_COMPARE:-diverged}";;
   "api repos/"*"/compare/"*"--jq .status") echo "${FAKE_COMPARE:-diverged}";;
   "api repos/"*"/compare/"*) echo 0;;
+  "api repos/"*"/commits/m3rg3d --jq"*) echo "${FAKE_PARENTS:-p4r3nt abc123}";;
   "api repos/"*"/commits/"*) echo 2020-01-01T00:00:00Z;;
+  "api --paginate repos/acme/w/pulls?state=open&per_page=100"*) printf '%s' "${FAKE_OPEN:-}";;
+  "api graphql"*) echo "${FAKE_LATER:-false false}";;
+  "pr view"*"state,mergeCommit"*) echo "${FAKE_MERGED:-MERGED m3rg3d}";;
   "pr checks"*) green='[{"name":"build","bucket":"pass"}]'; echo "${FAKE_CHECKS:-$green}";;
   "pr merge"*) echo merged;;
   "pr comment"*) ;;
-  "pr list"*"headRefOid,baseRefName"*) printf '%s' "${FAKE_OPEN:-}";;
   "pr view"*"baseRefName,mergeCommit"*) echo "release m3rg3d false abc123 cer-131-alerts";;
   "repo view"*) echo main;;
   "api repos/"*"/branches/"*) echo false;;
@@ -39,7 +43,8 @@ case "$*" in
     elif [[ "$FAKE_GATE" == 5 || -f "$FAKE_DIR/opens" ]]; then
       echo '{"ok":false,"ready":{"ready":false,"missing":["Rollback note: no evidence flagged rollback_note; to clear: loom evidence add --flag rollback_note"]}}'
     elif [[ -n "${FAKE_PROOF:-}" ]]; then
-      echo "{\"ok\":true,\"ready\":{\"ready\":true,\"missing\":[],\"local_proof\":{\"summary\":\"$FAKE_PROOF\"}}}"
+      refused='[{"name":"build","url":"https://ci.example/job/1"},{"name":"lint","url":"https://ci.example/job/2"}]'
+      echo "{\"ok\":true,\"ready\":{\"ready\":true,\"missing\":[],\"local_proof\":{\"summary\":\"$FAKE_PROOF\",\"refused\":$refused}}}"
     else echo '{"ok":true}'; fi
     # FAKE_OPENS: not ready for that many checks, then ready.
     if [[ -f "$FAKE_DIR/opens" ]]; then
@@ -106,7 +111,7 @@ FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=1 mwg
 chk "a failing merge check exits 1" "$code" 1
 
 # CER-918: GitHub refused every job (billing). Without loom's local proof the red checks stop the merge; with it, the
-# PR merges over them and says on the PR which checks ran where.
+# PR merges over exactly the jobs loom names as refused and says on the PR which checks ran where.
 refused='[{"name":"build","bucket":"fail","link":"https://ci.example/job/1"},{"name":"lint","bucket":"fail","link":"https://ci.example/job/2"}]'
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_CHECKS="$refused" mwg
 chk "refused jobs without local proof exit 1" "$code" 1
@@ -117,8 +122,35 @@ chk "merges once" "$(grep -c 'gh pr merge' "$t/log")" 1
 grep -q 'gh pr comment 42 -R acme/w --body Merged on local proof: cargo test passed' "$t/log" \
   && ok "says on the PR which checks ran where" || bad "no local proof comment"
 chk "after the merge" "$(grep -E 'gh pr (merge|comment)' "$t/log" | head -1 | cut -d' ' -f2-3)" "pr merge"
-FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_CHECKS='[]' FAKE_PROOF="Merged on local proof: no checks" mwg
-chk "no CI at all with local proof merges without --no-ci" "$code" 0
+proved() { FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_PROOF="Merged on local proof: cargo test passed" "$@"; }
+ran_red='[{"name":"build","bucket":"fail","link":"https://ci.example/job/1"},{"name":"test","bucket":"fail","link":"https://ci.example/run/7"}]'
+FAKE_CHECKS="$ran_red" proved mwg
+chk "a failed check loom didn't name as refused still exits 1" "$code" 1
+chk "and is not merged" "$(grep -c 'gh pr merge' "$t/log" || true)" 0
+grep -q 'test (https://ci.example/run/7)' "$t/err" && ok "names the check that ran and failed" || bad "$(cat "$t/err")"
+same_name='[{"name":"build","bucket":"fail","link":"https://ci.example/run/9"}]'
+FAKE_CHECKS="$same_name" proved mwg
+chk "a refused job's name on another check's link is no waiver" "$code" 1
+FAKE_CHECKS='[]' proved mwg
+chk "no CI at all is no refusal: exits 3 without --no-ci" "$code" 3
+chk "and is not merged" "$(grep -c 'gh pr merge' "$t/log" || true)" 0
+
+# A merge on local proof happens at once, by the method asked: never through a merge queue or auto-merge.
+FAKE_CHECKS="$refused" FAKE_LATER='true false' proved mwg
+chk "a base with a merge queue exits 1 on local proof" "$code" 1
+chk "and is not merged" "$(grep -c 'gh pr merge' "$t/log" || true)" 0
+grep -q 'merge queue' "$t/err" && ok "says the queue is why" || bad "queue message: $(cat "$t/err")"
+FAKE_CHECKS="$refused" FAKE_LATER='false true' proved mwg
+chk "a PR with auto-merge on exits 1 on local proof" "$code" 1
+grep -q 'auto-merge' "$t/err" && ok "says auto-merge is why" || bad "auto-merge message: $(cat "$t/err")"
+FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_MERGED='OPEN ' mwg
+chk "a merge GitHub only queued exits 1" "$code" 1
+grep -q 'has not merged' "$t/err" && ok "says GitHub has not merged it" || bad "queued message: $(cat "$t/err")"
+chk "and nothing is recorded as merged" "$(grep -c 'loom sync gh --pr https' "$t/log" || true)" 0
+FAKE_CHECKS="$refused" FAKE_PARENTS='p4r3nt' proved mwg
+chk "a merge commit GitHub made otherwise exits 1" "$code" 1
+grep -q 'not with --merge as asked' "$t/err" && ok "says how it merged" || bad "method message: $(cat "$t/err")"
+chk "and posts no proof" "$(grep -c 'gh pr comment' "$t/log" || true)" 0
 
 # A stacked PR is never squashed or rebased: both rewrite the commits the next PR builds on.
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'true\ttrue\ttrue' FAKE_OPEN=$'43 def456 cer-131-alerts\n' mwg
@@ -127,10 +159,15 @@ grep -q 'gh pr merge 42 -R acme/w --merge --match-head-commit abc123' "$t/log" &
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'false\ttrue\ttrue' FAKE_OPEN=$'43 def456 cer-131-alerts\n' mwg
 chk "a PR another is based on, in a repo without merge commits, exits 1" "$code" 1
 chk "and is never squashed" "$(grep -c 'gh pr merge' "$t/log" || true)" 0
-grep -q 'another open PR built on it' "$t/err" && ok "says why" || bad "stack message: $(cat "$t/err")"
+grep -q 'in a stack with another open PR' "$t/err" && ok "says why" || bad "stack message: $(cat "$t/err")"
+grep -q 'gh api --paginate repos/acme/w/pulls?state=open&per_page=100' "$t/log" && ok "reads every open PR" || bad "not paginated"
 FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'false\ttrue\ttrue' FAKE_OPEN=$'43 def456 release\n' FAKE_COMPARE=ahead mwg
 chk "a PR whose head another PR contains is stacked too" "$code" 1
-FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'false\ttrue\ttrue' FAKE_OPEN=$'43 def456 release\n' mwg
+FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'false\ttrue\ttrue' FAKE_OPEN=$'43 def456 release\n' FAKE_COMPARE=behind mwg
+chk "a PR whose head contains another open PR's head is stacked too" "$code" 1
+FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'false\ttrue\ttrue' FAKE_OPEN=$'43 def456 release\n' FAKE_COMPARE=behind FAKE_BASE_COMPARE=behind FAKE_PARENTS=p4r3nt mwg
+chk "an open PR whose head the base already has is no stack" "$code" 0
+FAKE_OWN=true FAKE_AUTHOR=owner FAKE_GATE=0 FAKE_METHODS=$'false\ttrue\ttrue' FAKE_OPEN=$'43 def456 release\n' FAKE_PARENTS=p4r3nt mwg
 chk "an unrelated open PR leaves the squash" "$code" 0
 grep -q 'gh pr merge 42 -R acme/w --squash' "$t/log" && ok "squashed" || bad "not --squash"
 

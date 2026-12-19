@@ -311,6 +311,16 @@ pub struct StepCount {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct Annotations {
+    pub nodes: Vec<Annotation>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Annotation {
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CheckBranch {
     pub name: String,
 }
@@ -332,6 +342,8 @@ pub struct CheckContext {
     pub details_url: Option<String>,
     /// How many steps a job ran: none for a job GitHub never started on a runner.
     pub steps: Option<StepCount>,
+    /// What GitHub noted on a job: why it never started, for one it refused.
+    pub annotations: Option<Annotations>,
     pub check_suite: Option<CheckSuite>,
     pub context: Option<String>,
     pub state: Option<String>,

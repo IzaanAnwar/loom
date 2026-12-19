@@ -145,12 +145,12 @@ pub(super) fn close(tx: &mut dyn Tx, loom: &Ctx, d: &Decision, kind: &str, why: 
     emit(tx, loom, ev.data(json!({"reason": why}))).map(|_| ())
 }
 
-/// The PR merged or closed: its open lines go, a Ready line done once the PR merged; a merge on local proof
-/// (`local_proof::record_merged`) or before CI was green (`waiver::record_merged_before_green`) is recorded on its
-/// items.
+/// The PR merged or closed: its open lines go, a Ready line done once the PR merged; a merge on the local proof its
+/// gate passed on (`local_proof::authorized`, `record_merged`) or before CI was green
+/// (`waiver::record_merged_before_green`) is recorded on its items.
 pub fn retire(tx: &mut dyn Tx, ctx: &Ctx, url: &str, merged: bool) -> Result<()> {
     if let (true, Some(pr)) = (merged, tx.pr(url)?) {
-        match super::super::local_proof::ci_on(&*tx, ctx.cfg, &pr)?.proof {
+        match super::super::local_proof::authorized(&*tx, &pr)? {
             Some(proof) => super::super::local_proof::record_merged(tx, ctx, &pr, &proof)?,
             None => super::waiver::record_merged_before_green(tx, ctx, &pr)?,
         }

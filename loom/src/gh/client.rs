@@ -15,7 +15,7 @@ const PR_FIELDS: &str =
     reviews(first: 50) { nodes { id state submittedAt author { login } } }
     commits(last: 1) { nodes { commit { oid tree { oid } statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes {
       ... on CheckRun { name status conclusion startedAt completedAt detailsUrl steps(first: 1) { totalCount }
-        checkSuite { app { slug } branch { name } workflowRun { event } } }
+        annotations(first: 5) { nodes { message } } checkSuite { app { slug } branch { name } workflowRun { event } } }
       ... on StatusContext { context state createdAt targetUrl } } } } } } }
     recent: commits(last: 10) { totalCount nodes { commit { oid messageHeadline committedDate
       author { name user { login } } } } }
