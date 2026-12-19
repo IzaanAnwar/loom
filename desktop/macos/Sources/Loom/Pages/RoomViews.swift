@@ -206,10 +206,13 @@ struct RoomQuestion: View {
                                         question.at.loomDate.map { ago($0) }].compactMap { $0 }.joined(separator: " "))
                     QuestionCard(message: question, model: model)
                         .surface(Radius.group)
+                    // The item the ask itself names, never one its thread mentions; none, no About.
                     if let work = question.work {
+                        let card = model.agents.first { $0.id == work }
                         SectionLabel("About")
-                        ItemReportRow(model: model, id: work, title: model.agents.first { $0.id == work }?.title) {
-                            StageTrack(stage: model.agents.first { $0.id == work }?.stage ?? "")
+                        ItemReportRow(model: model, id: work, title: card?.short ?? card?.title) {
+                            // The panel's steps, the current one in the item's status colour.
+                            Steps(stage: card?.stage ?? "", hue: card?.place?.hue ?? Ink.accent).frame(width: 84)
                         }
                     }
                 }
@@ -277,6 +280,8 @@ struct RoomSessionChat: View {
 struct RoomSessions: View {
     let sessions: [RoomMember]
     let live: [AgentBoard.LiveSession]
+    /// Its name as the room calls it: a session never named goes by its first item or repo.
+    let name: (RoomMember) -> String
     let work: (RoomMember) -> String?
     /// How many of its asks wait on the owner.
     let asks: (RoomMember) -> Int
@@ -339,8 +344,13 @@ struct RoomSessions: View {
                                         Image(systemName: "apple.terminal").font(Glyph.session).foregroundStyle(Ink.tertiary)
                                             .frame(width: 28, height: 28)
                                     }
-                                    Text(member.name).font(TextStyle.rowTitle).foregroundStyle(Ink.label).fixedSize()
-                                    if let work = work(member) { Text(work).foregroundStyle(Ink.secondary).lineLimit(1) }
+                                    let title = name(member)
+                                    Text(title).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(1)
+                                        .layoutPriority(1)
+                                    // A session named for its only item says it once.
+                                    if let work = work(member), member.name == member.handle || member.work.count > 1 {
+                                        Text(work).foregroundStyle(Ink.secondary).lineLimit(1)
+                                    }
                                     Spacer(minLength: 8)
                                     if member.unread > 0 {
                                         Text("\(member.unread) unread").font(TextStyle.detail).foregroundStyle(Ink.label).fixedSize()
@@ -360,7 +370,7 @@ struct RoomSessions: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.row())
-                            .accessibilityLabel([member.name, standing.group.lowercased(), work(member),
+                            .accessibilityLabel([name(member), standing.group.lowercased(), work(member),
                                                  member.unread > 0 ? "\(member.unread) unread" : nil].compactMap { $0 }.joined(separator: ", "))
                         }
                     }

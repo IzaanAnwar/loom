@@ -175,11 +175,13 @@ nonisolated enum AvatarColors {
 struct FactMark: View {
     let symbol: String
     var isFailure = false
+    /// A check that passed: its tick in the finished green, as a failed one is red.
+    var isPass = false
 
     var body: some View {
         Image(systemName: symbol)
             .font(Glyph.fact)
-            .foregroundStyle(isFailure ? Ink.bad : Ink.tertiary)
+            .foregroundStyle(isFailure ? Ink.bad : isPass ? Ink.ok : Ink.tertiary)
             .frame(width: 16)
     }
 }

@@ -40,14 +40,14 @@ nonisolated enum LinkPolicy {
             let file = url.standardizedFileURL.resolvingSymlinksInPath()
             let kind = file.pathExtension.lowercased()
             if runnableKinds.contains(kind) || isProgram(file) {
-                return .refused("It links to a program or a script, which Loom never opens.")
+                return .refused("It links to a program or a script, which loom never opens.")
             }
             guard roots.contains(where: { contains(root: $0, file.path) }) else {
-                return .refused("Loom opens files only from the folders Docs reads.")
+                return .refused("loom opens files only from the folders Docs reads.")
             }
             return documentKinds.contains(kind) ? .document(file.path) : .reveal(file.path)
         case let scheme?:
-            return .refused("Loom doesn’t open \(scheme): links.")
+            return .refused("loom doesn’t open \(scheme): links.")
         case nil:
             return .refused("It doesn’t say where it goes.")
         }
@@ -61,7 +61,7 @@ nonisolated enum LinkPolicy {
         case .loom: await model.open(url)
         case .document(let path): model.openDocument(path)
         case .reveal(let path): NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-        case .refused(let why): model.notice = "Loom didn’t open that link. \(why)"
+        case .refused(let why): model.notice = "loom didn’t open that link. \(why)"
         }
     }
 

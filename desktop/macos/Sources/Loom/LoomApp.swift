@@ -5,7 +5,7 @@ struct LoomApp: App {
     @State private var model = TodayModel()
 
     var body: some Scene {
-        Window("Loom", id: "main") {
+        Window("loom", id: "main") {
             WorkspaceView(model: model)
                 .environment(\.openURL, LinkPolicy.action(model))
                 .frame(minWidth: 820, minHeight: 520)

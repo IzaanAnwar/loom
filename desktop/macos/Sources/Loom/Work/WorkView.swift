@@ -55,15 +55,22 @@ struct WorkView: View {
 
     private func subtitle(_ groups: [WorkGroup]) -> String {
         let count = groups.reduce(0) { $0 + $1.items.count }
+        // Filtered to nothing: how many it looked through, so an empty page never reads as no work.
+        if count == 0, shell.grouping != .finished, shell.hasFilters || shell.space != nil {
+            return "0 of \(model.boardItems.filter { !$0.isDone }.count) match"
+        }
         switch shell.grouping {
         case .finished: return plural(count, "finished item")
         case .shared:
             if case .failing = model.hub { return "Hub not reachable, showing the last copy" }
             return "\(count) shared"
         case .status:
-            // What the page shows: the started groups, then the planned ones the board leaves out.
+            // Each number is one place the page shows: the moving groups (the board's columns), then the two the board
+            // leaves to the list.
             let planned = groups.first { $0.id == WorkGroup.notStarted }?.items.count ?? 0
-            return "\(count - planned) in flight · \(planned) planned"
+            let still = groups.first { $0.id == Place.notMoving.rawValue }?.items.count ?? 0
+            return ["\(count - planned - still) in flight", still > 0 ? "\(still) not moving" : nil, "\(planned) planned"]
+                .compactMap { $0 }.joined(separator: " · ")
         case .changes:
             if model.workSinceFailure != nil { return "Can’t read what moved" }
             let moved = groups.first { $0.id == WorkGroup.moved }?.items.count ?? 0

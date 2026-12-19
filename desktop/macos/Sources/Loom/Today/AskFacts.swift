@@ -57,13 +57,13 @@ struct AskFacts: View {
         let ciOK = ci == "green" || ci == "success" || ci == "passed"
         let ciBad = ci == "red" || ci == "failure" || ci == "failed"
         HStack(spacing: 6) {
-            fact(ciOK ? "checkmark" : ciBad ? "xmark" : "clock", isFailure: ciBad,
+            fact(ciOK ? "checkmark" : ciBad ? "xmark" : "clock", isFailure: ciBad, isPass: ciOK,
                  ciOK ? "CI passed" : ciBad ? "CI failed" : "CI \(ci == "unknown" ? "not reported" : ci.words)")
             if let url = gate["pr_url"].string.flatMap(URL.init(string:)) {
                 Link(gate["pr_label"].string ?? "the PR", destination: url).font(TextStyle.callout)
             }
         }
-        fact(gate["review_ok"].bool ? "checkmark" : "circle.dashed",
+        fact(gate["review_ok"].bool ? "checkmark" : "circle.dashed", isPass: gate["review_ok"].bool,
              "Review: \(gate["review"].text)" + ((gate["rounds"].int ?? 0) > 0 ? " · \(plural(gate["rounds"].int ?? 0, "round"))" : ""))
         if let reason = gate["reason"].string?.nilIfEmpty { fact("info.circle", reason) }
         if let files = gate["files_changed"].int {
@@ -78,9 +78,9 @@ struct AskFacts: View {
         }
     }
 
-    private func fact(_ symbol: String, isFailure: Bool = false, _ text: String) -> some View {
+    private func fact(_ symbol: String, isFailure: Bool = false, isPass: Bool = false, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            FactMark(symbol: symbol, isFailure: isFailure)
+            FactMark(symbol: symbol, isFailure: isFailure, isPass: isPass)
             Text(text).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

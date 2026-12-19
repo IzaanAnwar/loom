@@ -4,6 +4,8 @@ import SwiftUI
 struct Properties: View {
     let model: TodayModel
     let item: BoardItem
+    /// Its stage, from the item's own record once read.
+    let stage: String
     let card: SharedCard?
     let detail: AgentDetail?
     let since: Date?
@@ -21,7 +23,7 @@ struct Properties: View {
     /// it: "Being worked on · 2d", "In review · quiet 1d".
     private var whereItIs: String {
         if let ended = item.ended { return ended.sentence }
-        let step = Steps.names[Steps.step(item.stage)]
+        let step = Steps.names[Steps.step(stage)]
         guard let since else { return step }
         return "\(step) · \(item.place == .notMoving ? "quiet " : "")\(age(since))"
     }

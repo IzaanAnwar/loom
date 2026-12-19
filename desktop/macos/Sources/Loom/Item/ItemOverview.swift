@@ -153,7 +153,7 @@ struct ItemOverview: View {
                     .help("Open \(pr.url.absoluteString)")
                 }
                 ForEach(EvidenceInfo.byKind(evidence), id: \.latest.id) { line in
-                    let mark = fact(line.latest.ok ? "checkmark" : "xmark", isFailure: !line.latest.ok, line.words)
+                    let mark = fact(line.latest.ok ? "checkmark" : "xmark", isFailure: !line.latest.ok, isPass: line.latest.ok, line.words)
                     if let link = line.link {
                         ListRow(inset: 0, action: { openURL(link) }) { mark }
                             .help([line.latest.body, link.absoluteString].filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -187,9 +187,9 @@ struct ItemOverview: View {
         }
     }
 
-    private func fact(_ symbol: String, isFailure: Bool, _ text: String) -> some View {
+    private func fact(_ symbol: String, isFailure: Bool, isPass: Bool = false, _ text: String) -> some View {
         HStack(spacing: 10) {
-            FactMark(symbol: symbol, isFailure: isFailure)
+            FactMark(symbol: symbol, isFailure: isFailure, isPass: isPass)
             Text(text).foregroundStyle(Ink.secondary).lineLimit(2)
             Spacer(minLength: 0)
         }

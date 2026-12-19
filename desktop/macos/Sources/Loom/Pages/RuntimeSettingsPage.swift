@@ -13,7 +13,7 @@ struct RuntimeSettingsPage: View {
 
     var body: some View {
         PageBody(data: settings, title: "loom’s settings") { list in
-            SettingsPane(title: "Loom", lead: "Limits and rules for the agents on this Mac. Each change asks for your Touch ID.") {
+            SettingsPane(title: "loom", lead: "Limits and rules for the agents on this Mac. Each change asks for your Touch ID.") {
                 if let value = info.value { capacity(value["capacity"]) }
                 ForEach(PlainWords.Setting.groups, id: \.title) { group in
                     let rows = list.array.filter { PlainWords.Setting.group(of: $0["key"].text) == group.title }

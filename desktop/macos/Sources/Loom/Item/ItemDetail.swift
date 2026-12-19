@@ -33,8 +33,8 @@ struct ItemDetail: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         TitleLine(model: model, item: item)
-                        Steps(stage: item.stage, hue: item.place?.hue ?? Ink.accent).padding(.top, 2)
-                        Properties(model: model, item: item, card: shared, detail: detail, since: since, cause: detail?.movedBy)
+                        Steps(stage: stage(of: item), hue: item.place?.hue ?? Ink.accent).padding(.top, 2)
+                        Properties(model: model, item: item, stage: stage(of: item), card: shared, detail: detail, since: since, cause: detail?.movedBy)
                         Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
                         switch tab {
                         case .overview: ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
@@ -80,6 +80,13 @@ struct ItemDetail: View {
     private var since: Date? {
         if case .agent = selection { return detail?.detail.work.stageSince?.loomDate ?? item?.stageSince }
         return nil
+    }
+
+    /// Its stage from the item's own record when read, as its time in the step and its PR line are, so the steps,
+    /// "Where it is" and the pull request never come from two reads.
+    private func stage(of item: BoardItem) -> String {
+        if case .agent = selection, let stage = detail?.detail.work.stage { return stage }
+        return item.stage
     }
 
     private var activity: [TimelineEntry] {

@@ -172,6 +172,8 @@ final class Shell {
     var stageFilter: Set<String> = []
     /// The board shows archived items only, instead of the open ones.
     var showsArchived = false
+    /// Work shows only the items with an ask waiting on the owner (⇧⌘A).
+    var asksOnly = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -206,13 +208,13 @@ final class Shell {
     var space: Space? { spaces.first { $0.key == spaceKey } }
 
     var hasFilters: Bool {
-        !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived
+        !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived || asksOnly
     }
 
     /// The filters that narrow the page, in words: "label vcs", "assigned to kai", "module CER-868", "in In review".
     var filterWords: [String] {
         var words: [String] = []
-        if !labelFilter.isEmpty { words.append((labelFilter.count == 1 ? "label " : "labels ") + labelFilter.sorted().joined(separator: ", ")) }
+        if !labelFilter.isEmpty { words.append((labelFilter.count == 1 ? "label " : "labels ") + labelFilter.sorted().map { "“\($0)”" }.joined(separator: ", ")) }
         if !assigneeFilter.isEmpty { words.append("assigned to " + assigneeFilter.sorted().joined(separator: ", ")) }
         if let moduleFilter { words.append("module \(moduleFilter)") }
         if !stageFilter.isEmpty { words.append("in " + stageFilter.sorted().map(StageTrack.name).joined(separator: ", ")) }
@@ -221,7 +223,7 @@ final class Shell {
 
     /// The Group menu's title: the repo, and how many filters narrow it, so an empty page never hides why.
     var filterSummary: String {
-        let count = filterWords.count + (showsArchived ? 1 : 0)
+        let count = filterWords.count + (showsArchived ? 1 : 0) + (asksOnly ? 1 : 0)
         return [space?.name ?? "All repos", count > 0 ? plural(count, "filter") : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -229,7 +231,8 @@ final class Shell {
     var nothingMatches: String {
         let place = space.map { " in \($0.name)" } ?? ""
         let filters = filterWords.joined(separator: ", ")
-        return "No \(showsArchived ? "archived" : "open") item\(place)\(filters.isEmpty ? "" : " matches \(filters)")."
+        let asks = asksOnly ? (filters.isEmpty ? " asks you" : " asks you and") : ""
+        return "No \(showsArchived ? "archived" : "open") item\(place)\(asks)\(filters.isEmpty ? "" : " matches \(filters)")."
     }
 
     func clearFilters() {
@@ -238,6 +241,7 @@ final class Shell {
         moduleFilter = nil
         stageFilter = []
         showsArchived = false
+        asksOnly = false
     }
 
     func inSpace(_ item: BoardItem) -> Bool {
@@ -251,6 +255,7 @@ final class Shell {
         if !labelFilter.isEmpty, labelFilter.isDisjoint(with: item.labels) { return false }
         if let moduleFilter, item.module != moduleFilter { return false }
         if !stageFilter.isEmpty, !stageFilter.contains(item.stage) { return false }
+        if asksOnly, item.ask == nil { return false }
         return true
     }
 }

@@ -118,7 +118,9 @@ struct WeekBars: View {
                         .foregroundStyle(color(point.series))
                         .position(by: .value("Series", stacked ? "" : point.series))
                         .cornerRadius(3)
-                        .opacity(hovered == nil || Calendar.current.isDate(point.week, equalTo: hovered!, toGranularity: .weekOfYear) ? 1 : 0.45)
+                        // This week is not over: its bar is drawn lighter, and its tip says "so far".
+                        .opacity((hovered == nil || Calendar.current.isDate(point.week, equalTo: hovered!, toGranularity: .weekOfYear) ? 1 : 0.45)
+                                 * (Self.isThisWeek(point.week) ? 0.4 : 1))
                 }
                 if let hovered {
                     RuleMark(x: .value("Week", hovered, unit: .weekOfYear))
@@ -165,7 +167,8 @@ struct WeekBars: View {
             points.first { $0.series == name && Calendar.current.isDate($0.week, equalTo: week, toGranularity: .weekOfYear) }
         }
         return VStack(alignment: .leading, spacing: 3) {
-            Text("Week of \(week.formatted(.dateTime.day().month(.wide)))").font(TextStyle.eyebrow).foregroundStyle(Ink.label)
+            Text("Week of \(week.formatted(.dateTime.day().month(.wide)))\(Self.isThisWeek(week) ? ", so far" : "")")
+                .font(TextStyle.eyebrow).foregroundStyle(Ink.label)
             ForEach(rows) { row in
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 2).fill(color(row.series)).frame(width: 8, height: 8)
@@ -181,6 +184,8 @@ struct WeekBars: View {
         .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.card).elevation(.raised))
         .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Ink.line))
     }
+
+    private static func isThisWeek(_ week: Date) -> Bool { Calendar.current.isDate(week, equalTo: Date(), toGranularity: .weekOfYear) }
 
     /// What the chart shows, for VoiceOver: each series' total and its busiest week.
     private var summary: String {

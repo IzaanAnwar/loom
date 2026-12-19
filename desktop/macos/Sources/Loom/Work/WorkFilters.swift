@@ -9,7 +9,7 @@ struct GroupMenu: View {
         @Bindable var shell = model.shell
         BarMenu(title: shell.filterSummary,
                 symbol: shell.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease",
-                help: "Group by status, plan, shared items or finished; pick a repo") {
+                help: "Group by status, plan, shared items or finished; pick a repo; show only what asks you") {
             Picker("Group", selection: $shell.grouping) {
                 ForEach(Shell.Grouping.allCases) { grouping in
                     Text(grouping.title).tag(grouping)
@@ -23,6 +23,8 @@ struct GroupMenu: View {
                 }
                 .pickerStyle(.inline)
             }
+            Divider()
+            Toggle("Asks You", isOn: $shell.asksOnly)
             if shell.grouping == .shared { SharedFilters(model: model) }
             if shell.hasFilters {
                 Divider()

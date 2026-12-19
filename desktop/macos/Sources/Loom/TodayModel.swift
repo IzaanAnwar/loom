@@ -302,7 +302,14 @@ final class TodayModel {
     var insightsTab: InsightsPage.Tab?
 
     /// Who this laptop's loom belongs to.
-    var me: TodaySnapshot.Person { snapshot?.me ?? TodaySnapshot.Person(id: "", name: "You") }
+    /// Who this laptop's loom belongs to; while loom can't be read, who it last said, so a failed read never turns
+    /// the owner into "You".
+    var me: TodaySnapshot.Person {
+        if let me = snapshot?.me { return me }
+        let defaults = UserDefaults.standard
+        guard let name = defaults.string(forKey: Preference.ownerName.rawValue) else { return TodaySnapshot.Person(id: "", name: "You") }
+        return TodaySnapshot.Person(id: defaults.string(forKey: Preference.ownerID.rawValue) ?? "", name: name)
+    }
     var selection: Selection?
     /// The ask whose plan the item panel shows, instead of an item.
     private(set) var shownPlan: String?
@@ -424,6 +431,10 @@ final class TodayModel {
             }
             let today = answer.today, board = answer.agents
             Avatar.owner = (today.me.id, today.me.name)
+            if snapshot?.me != today.me {
+                UserDefaults.standard.set(today.me.id, for: .ownerID)
+                UserDefaults.standard.set(today.me.name, for: .ownerName)
+            }
             if snapshot != today {
                 snapshot = today
                 let needs = Need.all(today)
@@ -602,7 +613,7 @@ final class TodayModel {
     /// the same thing is not sent, and the window says why.
     func run<Args: Encodable & Sendable, Answer: Decodable & Sendable>(_ operation: String, _ args: Args, on: String?) async -> Answer? {
         guard let client else {
-            failure = Failure(on: on, text: "Loom is still opening its database.")
+            failure = Failure(on: on, text: "loom is still opening its database.")
             return nil
         }
         let key = on ?? operation
@@ -628,7 +639,7 @@ final class TodayModel {
     func newItem(
         title: String, body: String, assignee: String?, parent: String?, horizon: String, labels: [String] = []
     ) async -> String? {
-        guard let client else { return "Loom is still opening." }
+        guard let client else { return "loom is still opening." }
         do {
             let item: SharedCard = try await client.call("shared.create", arguments: SharedDraft(
                 title: title, body: body, assignee: assignee, parent: parent, horizon: horizon, labels: labels

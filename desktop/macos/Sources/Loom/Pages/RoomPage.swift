@@ -97,7 +97,7 @@ struct RoomPage: View {
         case .person, .teammateSession: RoomConversation(model: model, target: target, title: name(of: target), work: nil)
         case .session(let id): RoomSessionChat(model: model, id: id, name: name(of: target))
         case .secrets: RoomSecrets(model: model, waiting: waiting)
-        case .sessions: RoomSessions(sessions: list.sessions, live: model.liveSessions, work: list.work,
+        case .sessions: RoomSessions(sessions: list.sessions, live: model.liveSessions, name: list.name, work: list.work,
                                      asks: { model.askCount(from: $0.handle) }) { pick(.session($0)) }
         }
     }
@@ -110,7 +110,7 @@ struct RoomPage: View {
             if let work = list.work(of: id) { model.agents.first { $0.id == work }?.short ?? work }
             else { list.channel(id)?.name ?? (id == "all" ? "Everyone" : id) }
         case .person(let id): model.person(id)
-        case .session(let id): list.session(id)?.name ?? "Session"
+        case .session(let id): list.session(id).map(list.name) ?? "Session"
         case .teammateSession(let address): address
         case .secrets: "Secrets for you"
         case .sessions: "Sessions"
@@ -161,6 +161,8 @@ struct RoomDirectory {
     private var channels: [String: RoomChannel] = [:]
     /// The title of the item each session is on, or last worked on, by session; none when loom has no title for it.
     private var workTitles: [String: String] = [:]
+    /// What a session never named goes by: its first item's short name, else "Session in <repo>"; by session.
+    private var unnamed: [String: String] = [:]
 
     init() {}
 
@@ -184,6 +186,12 @@ struct RoomDirectory {
             if let title = live[member.handle] { return (member.sessionId, title) }
             return member.work.last.flatMap { id in titles[id] ?? channels[id]?.label }.map { (member.sessionId, $0) }
         }) { first, _ in first }
+        let cards = Dictionary(model.agents.map { ($0.id, $0) }) { first, _ in first }
+        unnamed = Dictionary(sessions.compactMap { member -> (String, String)? in
+            guard member.name != member.handle, let first = member.work.first else { return nil }
+            if let short = cards[first]?.short { return (member.sessionId, short) }
+            return cards[first]?.repo.map { (member.sessionId, "Session in \($0)") }
+        }) { first, _ in first }
         order = [.catchUp] + (secrets > 0 ? [.secrets] : []) + asks.map { .question($0.id) } + shared.map { .channel($0.id) }
             + (sessions.isEmpty ? [] : [.sessions]) + people.map { .person($0) }
             + teammateSessions.map { .teammateSession($0.address) } + threads.map { .channel($0.id) }
@@ -196,6 +204,9 @@ struct RoomDirectory {
     func work(of channel: String) -> String? {
         ["all", "owner"].contains(channel) || channel.hasPrefix("repo:") ? nil : channel
     }
+
+    /// A session's name: its own, else what it first worked on, else the day it started.
+    func name(_ member: RoomMember) -> String { unnamed[member.sessionId] ?? member.name }
 
     /// The item a session works on, by its title.
     func work(_ member: RoomMember) -> String? { workTitles[member.sessionId] }
@@ -211,6 +222,8 @@ private struct RoomList: View {
     let pick: (RoomTarget) -> Void
     /// Written here when a pick lands on a hidden thread; only `ThreadRows` reads it.
     @State private var allThreads = false
+    /// Whether the quiet repo channels are unfolded; remembered, closed at first.
+    @AppStorage("roomChannelsOpen") private var channelsOpen = false
 
     var body: some View {
         ScrollViewReader { reader in
@@ -235,12 +248,25 @@ private struct RoomList: View {
                     }
                 }
                 label("Channels")
-                ForEach(list.shared) { channel in
-                    let id = channel.id
-                    RoomRow(title: channel.name, count: channel.unread, isOn: target == .channel(id)) {
-                        Image(systemName: symbol(channel.kind)).foregroundStyle(Ink.secondary)
-                    } action: { pick(.channel(id)) }
-                    .id(RoomTarget.channel(id))
+                // Everyone, to you and what has unread stay in view; the quiet repo channels fold away.
+                let split = channelsInView
+                let folded = split.folded
+                ForEach(split.inView) { channelRow($0) }
+                if !folded.isEmpty {
+                    Button {
+                        withMotion(channelsOpen ? Motion.shut : Motion.fold) { channelsOpen.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(channelsOpen ? "Fewer Channels" : "\(plural(folded.count, "more channel"))")
+                            Image(systemName: "chevron.right").font(Glyph.fold).rotationEffect(.degrees(channelsOpen ? 90 : 0))
+                        }
+                    }
+                    .buttonStyle(.quietLink)
+                    .font(TextStyle.label)
+                    .padding(.leading, 36)
+                    .padding(.vertical, 6)
+                    .accessibilityValue(channelsOpen ? "open" : "folded")
+                    if channelsOpen { ForEach(folded) { channelRow($0) } }
                 }
                 if !list.threads.isEmpty {
                     label("Item threads")
@@ -287,6 +313,19 @@ private struct RoomList: View {
             reader.scrollTo(target, anchor: .center)
         }
         }
+    }
+
+    /// The channels shown at once, and those under the fold: a repo channel with nothing unread folds unless picked.
+    private var channelsInView: (inView: [RoomChannel], folded: [RoomChannel]) {
+        let quiet = { (c: RoomChannel) in c.kind == "repo" && c.unread == 0 && target != .channel(c.id) }
+        return (list.shared.filter { !quiet($0) }, list.shared.filter(quiet))
+    }
+
+    private func channelRow(_ channel: RoomChannel) -> some View {
+        RoomRow(title: channel.name, count: channel.unread, isOn: target == .channel(channel.id)) {
+            Image(systemName: symbol(channel.kind)).foregroundStyle(Ink.secondary)
+        } action: { pick(.channel(channel.id)) }
+        .id(RoomTarget.channel(channel.id))
     }
 
     /// The sessions by group, as the list it opens files them.

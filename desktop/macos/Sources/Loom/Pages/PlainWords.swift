@@ -18,8 +18,8 @@ enum PlainWords {
     ]
 
     /// A capacity limit's name: "review.owner" is "Reviews waiting on you".
-    static func limit(_ key: String) -> String {
-        if key.hasPrefix("pool:") { return "\(String(key.dropFirst(5)).capitalized)’s builders" }
+    static func limit(_ key: String, people: [String: String] = [:]) -> String {
+        if key.hasPrefix("pool:") { return "\(owner(String(key.dropFirst(5)), people: people))’s builders" }
         return [
             "builders": "Builders", "laptop": "This laptop, every pool together", "devserver": "Dev server runs", "heavy": "Heavy runs",
             "qa": "QA slot", "review.owner": "Reviews waiting on you", "review.team": "Reviews waiting on the team",
@@ -39,15 +39,21 @@ enum PlainWords {
     }
 
     /// A model account by its folder: "" and ".claude" are the main one.
-    static func account(_ folder: String) -> String {
+    static func account(_ folder: String, people: [String: String] = [:]) -> String {
         switch folder {
         case "": return "Default account"
         case ".claude": return "Main account"
         case ".claude-alt": return "Second account"
-        default:
-            let name = folder.replacingOccurrences(of: ".claude-", with: "").replacingOccurrences(of: "-", with: " ")
-            return "\(name.capitalized) account"
+        default: return "\(owner(folder.replacingOccurrences(of: ".claude-", with: ""), people: people))’s account"
         }
+    }
+
+    /// Whose a pool or account is, by loom's people list (id to display name): "owais-a" is "Owais" when loom knows
+    /// an "owais", so a person has one name on every page; else its words, "Owais A".
+    static func owner(_ handle: String, people: [String: String]) -> String {
+        let parts = handle.split(separator: "-").map(String.init)
+        if let first = parts.first, let name = people[first.lowercased()] { return name }
+        return parts.map(\.capitalized).joined(separator: " ")
     }
 
     /// A lock's domain and how it is shared.

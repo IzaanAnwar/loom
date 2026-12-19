@@ -13,7 +13,7 @@ struct SettingsView: View {
         var title: String {
             switch self {
             case .general: "General"
-            case .loom: "Loom"
+            case .loom: "loom"
             case .github: "GitHub"
             }
         }
@@ -157,7 +157,7 @@ private struct GeneralSettingsView: View {
     @AppStorage(Preference.accent.rawValue) private var accent = Accent.system
 
     var body: some View {
-        SettingsPane(title: "General", lead: "How Loom looks on this Mac.") {
+        SettingsPane(title: "General", lead: "How loom looks on this Mac.") {
             SettingsGroup {
                 SettingsLine(title: "Appearance", detail: appearance == .system ? "Follows macOS" : nil) {
                     Segments(selection: $appearance, options: Appearance.allCases.map { ($0, $0.title) })

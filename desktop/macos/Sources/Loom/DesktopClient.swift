@@ -12,7 +12,7 @@ actor DesktopClient {
         guard let envelope = defaults as? [String: Any], let options = envelope["ok"] else {
             let failure = (defaults as? [String: Any])?["error"] as? [String: Any]
             throw ClientError.message(failure?["message"] as? String
-                ?? "Loom could not locate its database. Check your loom configuration.")
+                ?? "loom could not locate its database. Check your loom configuration.")
         }
         let encoded = try JSONSerialization.data(withJSONObject: options)
         core = try DesktopCore.open(options: String(decoding: encoded, as: UTF8.self))
@@ -34,7 +34,7 @@ actor DesktopClient {
     private func decode<T: Decodable>(_ response: String) throws -> T {
         let envelope = try decoder.decode(Envelope<T>.self, from: Data(response.utf8))
         if let result = envelope.ok { return result }
-        throw ClientError.message(envelope.error?.message ?? "Loom returned an empty response.")
+        throw ClientError.message(envelope.error?.message ?? "loom returned an empty response.")
     }
 }
 

@@ -173,7 +173,7 @@ struct GitHubSettingsView: View {
     @State private var github = GitHubModel()
 
     var body: some View {
-        SettingsPane(title: "GitHub", lead: "Loom reads pull requests, checks and releases from GitHub for the repos you add.") {
+        SettingsPane(title: "GitHub", lead: "loom reads pull requests, checks and releases from GitHub for the repos you add.") {
             SettingsGroup(title: "Account", note: github.message) { account }
             if let code = github.signIn { signIn(code) }
             if github.connected { repositories }
@@ -186,12 +186,12 @@ struct GitHubSettingsView: View {
         if let status = github.status {
             switch status.via {
             case "api":
-                SettingsLine(title: "Signed in as \(status.login ?? "you")", detail: status.error ?? "On \(status.host). Loom syncs by itself.") {
+                SettingsLine(title: "Signed in as \(status.login ?? "you")", detail: status.error ?? "On \(status.host). loom syncs by itself.") {
                     ActionButton("Disconnect") { await github.disconnect(model.client) }.buttonStyle(.secondary)
                 }
             case "gh":
                 SettingsLine(title: "Using the gh command as \(status.login ?? "you")",
-                             detail: "Connect GitHub so Loom syncs on its own, without the gh command.") { connectButton(status) }
+                             detail: "Connect GitHub so loom syncs on its own, without the gh command.") { connectButton(status) }
             default:
                 SettingsLine(title: "Not connected to \(status.host)", detail: status.error) { connectButton(status) }
             }
@@ -210,7 +210,7 @@ struct GitHubSettingsView: View {
     }
 
     private func signIn(_ code: GitHubSignIn) -> some View {
-        SettingsGroup(title: "Sign in on GitHub", note: "Enter the code on the page that opened. Loom waits for GitHub and finishes by itself.") {
+        SettingsGroup(title: "Sign in on GitHub", note: "Enter the code on the page that opened. loom waits for GitHub and finishes by itself.") {
             HStack(spacing: 12) {
                 Text(code.userCode)
                     .font(TextStyle.codeDisplay)

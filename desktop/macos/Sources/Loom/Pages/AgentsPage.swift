@@ -23,7 +23,7 @@ struct AgentTree: View {
             InsightsColumn {
                 PageHeadline(title: working.isEmpty ? "No helper is at work" : "\(plural(working.count, "helper")) at work",
                              lead: runs.isEmpty ? "Helpers show here while sessions start them."
-                                 : "Started by \(plural(sessions.count, "session")). Room counts the sessions themselves. Open a helper to see what it is on and what it used.")
+                                 : "Started by \(plural(sessions.count, "session")). Open one to see what it is on and what it used.")
                 ForEach(order, id: \.self) { session in
                     let inSession = sessions[session] ?? []
                     let ids = Set(inSession.compactMap { $0["id"].string })
@@ -82,7 +82,13 @@ private struct RunRow: View {
                     if state == .quiet {
                         StateWord(run["last_seen_at"].date.map { "Quiet \(age($0))" } ?? "Quiet")
                     } else if let word = StateWord(state: run["exec_state"].string) {
-                        word
+                        // A live run says how long since it last reported, so one silent for hours never reads as
+                        // one that wrote a minute ago.
+                        if state == .working, let seen = run["last_seen_at"].date {
+                            StateWord("\(word.text) · \(age(seen))")
+                        } else {
+                            word
+                        }
                     }
                 }
                 .padding(.leading, 10 + CGFloat(depth) * 18)
@@ -241,19 +247,34 @@ struct AgentsCapacity: View {
         _data = State(initialValue: PageData(Self.reading, answered: model))
     }
 
+    /// loom's people list, so a pool or account goes by its person's name as on every other page.
+    @State private var team = PageData("team.get")
+
+    private var people: [String: String] {
+        (team.value?["people"].array ?? []).reduce(into: [:]) { names, person in
+            if let id = person["id"].string { names[id.lowercased()] = person["name"].string ?? id }
+        }
+    }
+
+    /// A limit's name inside the headline: lower case, but a person's name keeps its capital.
+    private func inLine(_ key: String) -> String {
+        let name = PlainWords.limit(key, people: people)
+        return key.hasPrefix("pool:") ? name : name.lowercased()
+    }
+
     var body: some View {
         PageBody(data: data, title: "Capacity") { capacity in
             let limits = capacity["limits"].array
             let full = limits.filter { $0["status"].string == "full" }
             InsightsColumn {
                 PageHeadline(title: full.isEmpty ? "There is room for more work"
-                                 : "No room left: \(full.map { PlainWords.limit($0["name"].text).lowercased() }.joined(separator: " and "))",
+                                 : "No room left: \(full.map { inLine($0["name"].text) }.joined(separator: " and "))",
                              lead: "New builders wait while a limit is full; heavy runs go one at a time.")
                 SectionLabel("Limits", top: 0)
                 ForEach(limits, id: \.["name"]) { limit in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(PlainWords.limit(limit["name"].text)).foregroundStyle(Ink.label)
+                            Text(PlainWords.limit(limit["name"].text, people: people)).foregroundStyle(Ink.label)
                             Spacer()
                             Text(limit["limit"].isNull ? "\(limit["load"].text), no limit" : "\(limit["load"].text) of \(limit["limit"].text)")
                                 .monospacedDigit().foregroundStyle(limit["status"].string == "full" ? Ink.label : Ink.secondary)
@@ -274,7 +295,7 @@ struct AgentsCapacity: View {
                     ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(PlainWords.account(account["account"].text == "—" ? "" : account["account"].text)).foregroundStyle(Ink.label)
+                                Text(PlainWords.account(account["account"].text == "—" ? "" : account["account"].text, people: people)).foregroundStyle(Ink.label)
                                 Spacer()
                                 Text("\(Int(account["pct"].double ?? 0))% used").monospacedDigit().foregroundStyle(Ink.secondary)
                                 if let resets = account["resets_at"].date, resets > Date() {
@@ -309,5 +330,6 @@ struct AgentsCapacity: View {
             }
         }
         .keepsFresh(data, model, every: 6)
+        .keepsFresh(team, model, every: 300)
     }
 }

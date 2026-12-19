@@ -75,6 +75,10 @@ extension TodayModel {
                       isEnabled: picksRepo) { [self] in
                 shell.spaceKey = nil
             },
+            AppAction(id: "space.asks", menu: .space, title: shell.asksOnly ? "Show Every Item" : "Show Only Items That Ask You",
+                      symbol: "questionmark.bubble", key: "a", modifiers: [.command, .shift], isEnabled: page == .work) { [self] in
+                shell.asksOnly.toggle()
+            },
             AppAction(id: "space.next", menu: .space, title: "Next Repo", symbol: "chevron.right", key: .rightArrow,
                       modifiers: [.command, .option], isEnabled: picksRepo) { [self] in showAdjacentSpace(1) },
             AppAction(id: "space.previous", menu: .space, title: "Previous Repo", symbol: "chevron.left", key: .leftArrow,

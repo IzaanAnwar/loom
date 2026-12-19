@@ -126,7 +126,7 @@ private struct OpenedByAgent: View {
             .labelStyle(.titleAndIcon)
             .foregroundStyle(Ink.ask)
             .padding(.horizontal, 8)
-            .help("\(session) started this copy of Loom from a terminal. Your decisions are hidden here.")
+            .help("\(session) started this copy of loom from a terminal. Your decisions are hidden here.")
     }
 }
 

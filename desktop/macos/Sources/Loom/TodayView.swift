@@ -75,8 +75,11 @@ struct TodayView: View {
         VStack(alignment: .leading, spacing: 0) {
             ItemSection(model: model, title: "Being worked on", items: model.agentItems.filter { $0.place == .workedOn },
                         none: "No agent is on an item right now.", narrow: narrow)
-            ItemSection(model: model, title: "Finished today", items: model.finishedToday,
-                        none: "Nothing has finished yet today.", finished: true, narrow: narrow)
+            // Nothing finished yet is no news: the heading comes with the first item that finishes.
+            if !model.finishedToday.isEmpty {
+                ItemSection(model: model, title: "Finished today", items: model.finishedToday,
+                            none: "", finished: true, narrow: narrow)
+            }
         }
     }
 

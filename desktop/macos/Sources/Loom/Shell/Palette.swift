@@ -116,6 +116,15 @@ private struct PaletteCard: View {
         .clipShape(shape)
         .onChange(of: model.query) { highlighted = 0 }
         .onAppear { focused = true }
+        // A field that takes focus selects its text; a query already there keeps the caret at its end instead, so the
+        // next key adds to it rather than replacing it.
+        .onChange(of: focused) { _, isFocused in
+            guard isFocused, !model.query.isEmpty else { return }
+            Task { @MainActor in
+                guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
+                editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Search")
         .accessibilityAddTraits(.isModal)

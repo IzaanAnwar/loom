@@ -5,6 +5,8 @@ import SwiftUI
 enum Preference: String {
     case appearance, accent, workLayout, workGrouping, lastSpace, sidebarShown, sidebarWidth, panelWidth, workLookedAt
     case avatarColors
+    /// The owner's id and name as loom last said them, for a window that can't read loom yet.
+    case ownerID, ownerName
 }
 
 extension UserDefaults {

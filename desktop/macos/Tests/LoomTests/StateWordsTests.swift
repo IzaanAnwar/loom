@@ -50,4 +50,13 @@ import Testing
         #expect(lines.map(\.words) == ["Review", "QA check · run 41"])
         #expect(lines.map(\.link?.absoluteString) == ["https://github.com/o/r/pull/728", nil])
     }
+
+    /// A pool and an account go by their person's name from loom's people list, as the PR report names him.
+    @Test func aPoolAndAnAccountTakeTheirPersonsName() {
+        let people = ["owais": "Owais"]
+        #expect(PlainWords.limit("pool:owais-a", people: people) == "Owais’s builders")
+        #expect(PlainWords.account(".claude-owais-a", people: people) == "Owais’s account")
+        #expect(PlainWords.account(".claude-owais-a") == "Owais A’s account", "before the list is read: its words, no hyphen")
+        #expect(PlainWords.account(".claude") == "Main account")
+    }
 }

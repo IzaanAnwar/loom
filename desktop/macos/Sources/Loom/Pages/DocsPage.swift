@@ -57,7 +57,7 @@ struct DocsPage: View {
 
     private var folders: String {
         let roots = recent.value?["roots"].array.compactMap(\.string) ?? []
-        return roots.isEmpty ? "Open a file" : "Open a file from a folder Loom may read:\n" + roots.joined(separator: "\n")
+        return roots.isEmpty ? "Open a file" : "Open a file from a folder loom may read:\n" + roots.joined(separator: "\n")
     }
 
     private func choose() {
@@ -184,7 +184,8 @@ private struct DocsReader: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(doc["name"].text).font(TextStyle.headline).foregroundStyle(Ink.label).lineLimit(1)
                 HStack(spacing: 6) {
-                    Text(doc["dir"].text).lineLimit(1).truncationMode(.middle)
+                    // Home as ~, as Finder and Terminal say it; a long path loses its middle, never its ends.
+                    Text((doc["dir"].text as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
                     if let size = doc["size"].double { Text("· \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))").fixedSize() }
                     if let changed = doc["modified"].date { Text("· changed \(ago(changed))").fixedSize() }
                 }
@@ -393,7 +394,7 @@ private struct DocsImage: View {
                         .padding(24)
                 }
             case .some(.none):
-                EmptyState(symbol: "photo", title: "This image can’t be shown", detail: "Loom could not read it as a picture.")
+                EmptyState(symbol: "photo", title: "This image can’t be shown", detail: "loom could not read it as a picture.")
             case .none:
                 LoadingMark()
             }

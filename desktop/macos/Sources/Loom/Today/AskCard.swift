@@ -124,7 +124,7 @@ struct AskCard: View {
             }
             .buttonStyle(.aside)
             .help(ask.plan == nil ? "Answer in your own words" : "Say what should change; nothing is created")
-            Spacer(minLength: 8)
+            // Beside the answers it belongs to, not across the card.
             Menu {
                 if ask.gate != nil {
                     Button("Reject…") { rejecting = true }
@@ -154,20 +154,27 @@ struct AskCard: View {
             .buttonStyle(.icon)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(ask.gate != nil ? "Reject, open the pull request, explain, drop and copy" : "Explain, drop and copy")
+            .help("More")
+            .accessibilityHint(ask.gate != nil ? "Reject, open the pull request, explain, drop and copy" : "Explain, drop and copy")
             .popover(isPresented: $rejecting, arrowEdge: .bottom) {
                 RejectForm(cancel: { rejecting = false }) { reason in
                     rejecting = false
                     Task { await answer(reason.isEmpty ? "Reject" : "Reject: \(reason)") }
                 }
             }
+            Spacer(minLength: 0)
         }
     }
 
     @ViewBuilder
     private func primary(_ title: String, symbol: String?, isPlain: Bool = false, action: @escaping () async -> Void) -> some View {
+        // The first ask answers with ⌘↩, and its button says so once there is something to send.
+        let hint = isFirst && !isPlain
         let button = ActionButton(action: action) {
-            if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
+            HStack(spacing: 6) {
+                if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
+                if hint { Text("⌘↩").font(TextStyle.footnote).opacity(0.6).accessibilityHidden(true) }
+            }
         }
         .buttonStyle(isPlain ? .secondary : .primary)
         if isFirst { button.keyboardShortcut(.return, modifiers: .command) } else { button }

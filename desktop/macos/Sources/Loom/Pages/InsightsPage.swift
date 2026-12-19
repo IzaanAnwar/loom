@@ -199,7 +199,9 @@ private struct InsightsLocal: View {
                     .init(value: short(total("tokens_out")), label: "tokens written by agents"),
                 ])
                 ChartCard(title: "Finished each week", note: "Items done, and pull requests merged, per week.") {
-                    WeekBars(points: points(weeks, [("done", "Items done"), ("merged_prs", "PRs merged")]), series: ["Items done", "PRs merged"], stacked: false)
+                    // Done in the finished green; merged PRs only compare, so grey: no other status colour is borrowed.
+                    WeekBars(points: points(weeks, [("done", "Items done"), ("merged_prs", "PRs merged")]), series: ["Items done", "PRs merged"],
+                             colors: ["Items done": Ink.ok, "PRs merged": Series.neutral], stacked: false)
                 }
                 ChartCard(title: "Agent runs each week", note: "Runs that ended well, and those that failed or were lost.") {
                     WeekBars(points: weeks.flatMap { week -> [WeekPoint] in
@@ -207,7 +209,7 @@ private struct InsightsLocal: View {
                         let failed = week["runs_failed"].double ?? 0
                         return [WeekPoint(week: start, series: "Ended well", value: (week["runs"].double ?? 0) - failed),
                                 WeekPoint(week: start, series: "Failed", value: failed)]
-                    }, series: ["Ended well", "Failed"], colors: ["Failed": Series.failed])
+                    }, series: ["Ended well", "Failed"], colors: ["Ended well": Series.neutral, "Failed": Series.failed])
                 }
                 SectionLabel("How long work takes")
                 ForEach([("idea_to_merged", "Created to merged"), ("idea_to_done", "Created to verified"), ("idea_to_prod", "Created to prod"),
@@ -291,10 +293,10 @@ private struct InsightsTeam: View {
                 .init(value: "\(people.count)", label: people.count == 1 ? "member" : "members"),
             ])
             ChartCard(title: "Verified on QA", note: "Items each member had verified on QA, per week.") {
-                WeekBars(points: charts["flow"]["verified"].array.flatMap { JSON.weekly(weeks, $0["values"], $0["person"].text) }, series: people)
+                WeekBars(points: charts["flow"]["verified"].array.flatMap { JSON.weekly(weeks, $0["values"], $0["person"].text) }, series: people, colors: hues(people))
             }
             ChartCard(title: "Shipped to prod", note: "Items each member shipped, per week.") {
-                WeekBars(points: charts["flow"]["shipped"].array.flatMap { JSON.weekly(weeks, $0["values"], $0["person"].text) }, series: people)
+                WeekBars(points: charts["flow"]["shipped"].array.flatMap { JSON.weekly(weeks, $0["values"], $0["person"].text) }, series: people, colors: hues(people))
             }
             SectionLabel("Each member")
             ForEach(insights["people"].entries, id: \.key) { person in
@@ -316,9 +318,16 @@ private struct InsightsTeam: View {
             }
             ChartCard(title: "Cost", note: "Estimated US dollars of model use by each member, per week.") {
                 WeekBars(points: charts["cost"]["cost_usd_by_person"].array.flatMap { JSON.weekly(weeks, $0["values"], $0["person"].text) },
-                         series: people, unit: { String(format: "$%.0f", $0) })
+                         series: people, colors: hues(people), unit: { String(format: "$%.0f", $0) })
             }
         }
+    }
+}
+
+extension InsightsTeam {
+    /// Each member in their avatar's colour, as the sidebar and Room draw them, never the accent or a status colour.
+    fileprivate func hues(_ people: [String]) -> [String: Color] {
+        Dictionary(people.map { ($0, AvatarColors.hues[AvatarColors.look(of: $0, in: model.avatarHues).hue]) }) { first, _ in first }
     }
 }
 
@@ -404,14 +413,15 @@ private struct InsightsKpi: View {
     }
 }
 
-/// Each person's merged and open pull requests.
+/// Each person's and each agent's merged pull requests, and what is still open, over the days the bar picks.
 private struct InsightsPullRequests: View {
     let model: TodayModel
     let days: Int
     @State private var data: PageData
 
-    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn.
-    static func reading(days: Int) -> PageRead { PageRead("team.get") }
+    /// What it reads first; picking it in Insights reads the same ahead, so it opens drawn. loom counts the same
+    /// days Overview does, so both say one total.
+    static func reading(days: Int) -> PageRead { PageRead("team.get", ["days": .number(Double(days))]) }
 
     init(model: TodayModel, days: Int) {
         self.model = model
@@ -422,35 +432,44 @@ private struct InsightsPullRequests: View {
     @State private var kpis = PageData("kpi.get")
     @State private var open: String?
 
-    /// One author's pull requests merged in the window.
+    /// One author's pull requests merged in the window: loom's count, and its newest few.
     private struct Author {
         let person: JSON
-        let merged: [JSON]
         var id: String { person["id"].text }
+        var count: Int { person["merged_count"].int ?? 0 }
+        var merged: [JSON] { person["merged"].array }
         /// A bot or loom's own service account, which goes under Automation.
         var isAutomation: Bool { id.hasPrefix("service:") || id.hasSuffix("[bot]") }
     }
 
     var body: some View {
         PageBody(data: data, title: "Pull requests") { team in
-            let authors = team["people"].array.map { Author(person: $0, merged: $0["merged"].array.filter { within($0["merged_at"], days: days) }) }
-                .filter { !$0.merged.isEmpty }
-                .sorted { $0.merged.count > $1.merged.count }
+            let authors = team["people"].array.map(Author.init).filter { $0.count > 0 }.sorted { $0.count > $1.count }
             let people = authors.filter { !$0.isAutomation }
             let automation = authors.filter(\.isAutomation)
+            let agents = byAgent(team["sessions"].array)
             InsightsColumn {
-                PageHeadline(title: "\(plural(authors.map(\.merged.count).reduce(0, +), "pull request")) merged in \(days) days",
+                PageHeadline(title: "\(plural(team["merged_count"].int ?? 0, "pull request")) merged in \(days) days",
                              lead: lead(open: team["people"].array.compactMap { $0["open_count"].int }.reduce(0, +)))
-                if authors.isEmpty {
+                if authors.isEmpty && agents.isEmpty {
                     EmptyState(symbol: "arrow.triangle.pull", title: "No pull requests", detail: "None merged in this window.")
                 } else {
-                    // Merged by person only: a count of what agents opened beside it would compare two measures, and
-                    // credit agents' work to whoever merged it.
-                    ChartCard(title: "By person", note: "Pull requests each person merged, counted from GitHub. Agent counts return when loom reports merged pull requests per agent.") {
-                        CountBars(rows: people.map { (name(of: $0), Double($0.merged.count)) })
+                    // One measure on both charts, merged in the same days; an agent's PR counts under the agent,
+                    // never again under the person its agents write as.
+                    if !people.isEmpty {
+                        ChartCard(title: "By person", note: "Pull requests each person opened that merged.") {
+                            CountBars(rows: people.map { (name(of: $0), Double($0.count)) })
+                        }
                     }
-                    SectionLabel("People")
-                    ForEach(people, id: \.id) { list($0) }
+                    if !agents.isEmpty {
+                        ChartCard(title: "By agent", note: "Pull requests each agent opened that merged.") {
+                            CountBars(rows: agents) { AvatarColors.hues[AvatarColors.look(of: $0, in: model.avatarHues).hue] }
+                        }
+                    }
+                    if !people.isEmpty {
+                        SectionLabel("People")
+                        ForEach(people, id: \.id) { list($0) }
+                    }
                     if !automation.isEmpty {
                         SectionLabel("Automation")
                         ForEach(automation, id: \.id) { list($0) }
@@ -459,10 +478,19 @@ private struct InsightsPullRequests: View {
             }
         }
         .onChange(of: days, initial: true) { _, value in
+            data.args = Self.reading(days: value).args
             kpis.args = ["window": .string("\(value)d")]
         }
-        .keepsFresh(data, model, every: 30)
+        .keepsFresh(data, model, every: 30, key: "\(days)")
         .keepsFresh(kpis, model, every: 60, key: "\(days)")
+    }
+
+    /// Each agent's merged pull requests, its sessions together: an agent that started again is still one agent.
+    private func byAgent(_ sessions: [JSON]) -> [(name: String, count: Double)] {
+        let counts = sessions.reduce(into: [String: Double]()) { counts, session in
+            counts[session["name"].text, default: 0] += session["merged_count"].double ?? 0
+        }
+        return counts.filter { $0.value > 0 }.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 || ($0.1 == $1.1 && $0.0 < $1.0) }
     }
 
     private func lead(open: Int) -> String {
@@ -477,7 +505,7 @@ private struct InsightsPullRequests: View {
 
     private func list(_ author: Author) -> some View {
         FoldRow(isOpen: open == author.id) {
-            FoldHead(title: name(of: author), count: author.merged.count, isOpen: open == author.id) {
+            FoldHead(title: name(of: author), count: author.count, isOpen: open == author.id) {
                 withMotion(open == author.id ? Motion.shut : Motion.fold) { open = open == author.id ? nil : author.id }
             }
         } content: {
@@ -487,6 +515,11 @@ private struct InsightsPullRequests: View {
                     Ago(value: pr["merged_at"])
                 }
                 .padding(.leading, 22)
+            }
+            if author.count > author.merged.count {
+                Text("The newest \(author.merged.count) of \(author.count)")
+                    .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                    .padding(.leading, 32).padding(.vertical, 6)
             }
         }
     }
