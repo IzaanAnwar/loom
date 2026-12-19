@@ -13,7 +13,7 @@ fn shown(l: &mut Log) {
 }
 
 fn answered(l: &mut Log, minutes: f64, id: &str) {
-    l.decision(minutes, ty::DECISION_ANSWERED, "izaan", id);
+    l.decision(minutes, ty::DECISION_ANSWERED, "owner", id);
 }
 
 fn cases() -> Vec<Case> {
@@ -156,7 +156,7 @@ fn cases() -> Vec<Case> {
             "a join after a reword shows the new words: another question (S35)",
             |l| {
                 shown(l);
-                l.push(3.0, ty::DECISION_REWORDED, "izaan", |e| {
+                l.push(3.0, ty::DECISION_REWORDED, "owner", |e| {
                     e.decision_id = Some("D-1".into());
                     e.data = json!({"question_key": "k2"});
                 });
@@ -169,7 +169,7 @@ fn cases() -> Vec<Case> {
             "the old words asked again after a reword: they were shown",
             |l| {
                 shown(l);
-                l.push(3.0, ty::DECISION_REWORDED, "izaan", |e| {
+                l.push(3.0, ty::DECISION_REWORDED, "owner", |e| {
                     e.decision_id = Some("D-1".into());
                     e.data = json!({"question_key": "k2"});
                 });
