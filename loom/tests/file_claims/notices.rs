@@ -57,18 +57,30 @@ fn a_merged_pr_is_one_notice_per_rival_branch_from_loom_and_older_merges_are_not
     b.bash(S1, &root, "true");
     b.at(2);
     b.stop("s1");
+    // Every check is made before any fails, so a run names each one that broke.
+    let mut wrong: Vec<String> = Vec::new();
     let late = b.events("claim.late");
     let of = |n: &str| late.iter().filter(|e| e["pr"].as_str().is_some_and(|p| p.ends_with(n))).collect::<Vec<_>>();
-    assert!(of("/11").is_empty(), "a merge from before claims began is judged: {late:?}");
+    if !of("/11").is_empty() {
+        wrong.push(format!("a merge from before claims began is judged: {:?}", of("/11")));
+    }
     let twelve = of("/12");
-    assert_eq!(twelve.len(), 2, "{late:?}");
-    assert!(twelve.iter().all(|e| e["_session"].is_null()), "recorded by loom, not s1: {twelve:?}");
+    if twelve.len() != 2 || !twelve.iter().all(|e| e["_session"].is_null()) {
+        wrong.push(format!("two conflicts, recorded by loom, not s1: {twelve:?}"));
+    }
     let told: Vec<_> =
         b.events("msg.sent").into_iter().filter(|m| m["text"].as_str().is_some_and(|t| t.contains("#12"))).collect();
-    assert_eq!(told.len(), 1, "one notice for the PR and the rival branch: {told:?}");
-    let text = told[0]["text"].as_str().unwrap();
-    for named in [FILE, OTHER, "item-2-b", "item-12-m"] {
-        assert!(text.contains(named), "{named} in {text}");
+    if told.len() != 1 {
+        wrong.push(format!("one notice for the PR and the rival branch: {told:?}"));
     }
-    assert!(told[0]["_session"].is_null(), "sent by loom, not the session whose hook swept: {told:?}");
+    if let Some(m) = told.first() {
+        let text = m["text"].as_str().unwrap_or_default();
+        if told.len() == 1 && ![FILE, OTHER, "item-2-b", "item-12-m"].iter().all(|n| text.contains(n)) {
+            wrong.push(format!("the notice names both files, both branches: {text}"));
+        }
+        if !m["_session"].is_null() {
+            wrong.push(format!("sent by loom, not the session whose hook swept: {m}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
