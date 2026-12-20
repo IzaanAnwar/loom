@@ -351,6 +351,10 @@ struct Report {
     author: Option<String>,
 }
 
+/// Who a late notice goes to and about what: the rival's handle, the merged PR's URL (or the commit), and the rival's
+/// branch.
+type Told = (String, String, Option<String>);
+
 /// `claim.late` per conflict, once per (path, version, rival) whatever reported it first (a conflict in the command's
 /// own check shares the key), recorded and sent by loom itself, never by the session whose hook ran the sweep. Each
 /// rival hears once per merged PR or commit and branch of theirs, every file it conflicts on in one message.
@@ -359,7 +363,8 @@ fn report_all(tx: &mut dyn Tx, ctx: &Ctx, reports: &[Report]) -> Result<()> {
         return Ok(());
     }
     let loom = crate::domain::ops::overlap::as_loom(tx, ctx)?;
-    let mut tell: BTreeMap<(String, String, Option<String>), (&Report, Vec<&str>)> = BTreeMap::new();
+    // Per rival handle, merged PR (or commit) and rival branch: the first report and every file it names.
+    let mut tell: BTreeMap<Told, (&Report, Vec<&str>)> = BTreeMap::new();
     for r in reports {
         let key = format!("claim-report:{}:{}:{}:{}", r.repo, r.path, r.blob.as_deref().unwrap_or("-"), r.rival);
         if tx.has_dedupe(&key)? {
