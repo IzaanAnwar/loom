@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Ctx, claim_events, subject};
@@ -72,6 +73,8 @@ pub enum State {
 pub struct Reservation {
     /// The `claim.take` event's id.
     pub id: String,
+    /// Its place in the log: what `hold_id` names it by.
+    pub seq: i64,
     pub holder: Holder,
     pub repo: String,
     pub path: String,
@@ -108,34 +111,13 @@ pub fn on(r: &dyn Reader, repo: &str, path: &str) -> Result<Vec<Reservation>> {
 /// Reservations from one file's claim events, oldest first: per holder and worktree the newest landed one and every
 /// pending one newer than it.
 pub fn fold(events: &[Event]) -> Vec<Reservation> {
-    let mut takes: Vec<Reservation> = Vec::new();
-    let mut settled: BTreeMap<&str, (State, Option<String>)> = BTreeMap::new();
-    for e in events {
-        let take_id = e.data.get("take").and_then(Value::as_str);
-        let commit = e.data.get("commit").and_then(Value::as_str).map(str::to_string);
-        match (e.kind.as_str(), take_id) {
-            (ty::CLAIM_TAKE, _) => takes.extend(parse(e)),
-            (ty::CLAIM_HELD, Some(id)) => {
-                settled.insert(id, (State::Held, commit));
-            }
-            (ty::CLAIM_CLEARED, Some(id)) => {
-                settled.insert(id, (State::Cleared, None));
-            }
-            _ => {}
-        }
-    }
+    let takes = takes(events);
     // A commit's reservation and an edit's are kept apart: a commit never hides the unstaged rest of an edit (P7).
     let key = |t: &Reservation| (t.holder.clone(), t.dir.clone(), t.path.clone(), t.by == "commit");
     let mut newest_held: BTreeMap<(Holder, String, String, bool), Ts> = BTreeMap::new();
-    for t in &mut takes {
-        if let Some((state, commit)) = settled.get(t.id.as_str()) {
-            t.state = *state;
-            t.commit = commit.clone().or(t.commit.take());
-        }
-        if t.state == State::Held {
-            let at = newest_held.entry(key(t)).or_insert(t.at);
-            *at = (*at).max(t.at);
-        }
+    for t in takes.iter().filter(|t| t.state == State::Held) {
+        let at = newest_held.entry(key(t)).or_insert(t.at);
+        *at = (*at).max(t.at);
     }
     let mut out: Vec<Reservation> = takes
         .into_iter()
@@ -152,12 +134,40 @@ pub fn fold(events: &[Event]) -> Vec<Reservation> {
     out
 }
 
+/// Every take in one file's claim events with how it settled so far, in log order.
+fn takes(events: &[Event]) -> Vec<Reservation> {
+    let mut takes: Vec<Reservation> = Vec::new();
+    let mut settled: BTreeMap<&str, (State, Option<String>)> = BTreeMap::new();
+    for e in events {
+        let take_id = e.data.get("take").and_then(Value::as_str);
+        let commit = e.data.get("commit").and_then(Value::as_str).map(str::to_string);
+        match (e.kind.as_str(), take_id) {
+            (ty::CLAIM_TAKE, _) => takes.extend(parse(e)),
+            (ty::CLAIM_HELD, Some(id)) => {
+                settled.insert(id, (State::Held, commit));
+            }
+            (ty::CLAIM_CLEARED, Some(id)) => {
+                settled.insert(id, (State::Cleared, None));
+            }
+            _ => {}
+        }
+    }
+    for t in &mut takes {
+        if let Some((state, commit)) = settled.get(t.id.as_str()) {
+            t.state = *state;
+            t.commit = commit.clone().or(t.commit.take());
+        }
+    }
+    takes
+}
+
 /// A take as reserved: pending, or landed already when a commit made it (P5: one event per path, not two).
 pub fn parse(e: &Event) -> Option<Reservation> {
     let s = |k: &str| e.data.get(k).and_then(Value::as_str).map(str::to_string);
     let commit = s("commit");
     Some(Reservation {
         id: e.id.clone(),
+        seq: e.seq,
         holder: Holder::of_event(e)?,
         repo: s("repo")?,
         path: s("path")?,
@@ -251,4 +261,141 @@ pub fn mine_in(r: &dyn Reader, ctx: &Ctx, dir: &str) -> Result<Vec<Reservation>>
         out.extend(on(r, &repo, &path)?.into_iter().filter(|x| x.holder == me && x.dir == dir));
     }
     Ok(out)
+}
+
+/// The id a file hold is listed and dropped by (`loom coord`, `loom claim drop`): its take's place in the log.
+pub fn hold_id(res: &Reservation) -> String {
+    format!("FH-{}", res.seq)
+}
+
+/// The take's place in the log a file hold's id names; `None` for any other id.
+pub fn seq_of(id: &str) -> Option<i64> {
+    let id = id.trim();
+    id.strip_prefix("FH-").or_else(|| id.strip_prefix("fh-"))?.parse().ok()
+}
+
+/// A file hold as `loom coord` lists it: what is held, where, by whom, and the id that drops it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FileHold {
+    pub id: String,
+    pub repo: String,
+    pub path: String,
+    pub branch: Option<String>,
+    /// The worktree it was made in.
+    pub dir: String,
+    /// What made it: `edit`, `patch` or `commit`.
+    pub by: String,
+    /// Landed (`held`) or still pending its tool.
+    pub landed: bool,
+    pub work: Option<String>,
+    pub session_id: String,
+    pub run_id: Option<String>,
+    /// The holder's room handle.
+    pub holder: String,
+    pub held_at: Ts,
+}
+
+/// Every live file hold, the caller's own included, oldest first: each live session's reservations still in force
+/// (`active`).
+pub fn live(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<FileHold>> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for s in r.live_sessions()? {
+        if session_live(r, &s.id, ctx.now)?.is_none() {
+            continue;
+        }
+        let q = EventQuery { kinds: vec![ty::CLAIM_TAKE.into()], session_id: Some(s.id.clone()), ..Default::default() };
+        for e in r.events(&q)? {
+            let at = |k: &str| e.data.get(k).and_then(Value::as_str).map(str::to_string);
+            if let (Some(repo), Some(path)) = (at("repo"), at("path"))
+                && !files.contains(&(repo.clone(), path.clone()))
+            {
+                files.push((repo, path));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (repo, path) in files {
+        for res in on(r, &repo, &path)? {
+            if active(r, ctx, &res)? {
+                out.push(FileHold {
+                    id: hold_id(&res),
+                    holder: res.holder.handle(r)?,
+                    landed: res.state == State::Held,
+                    repo: res.repo,
+                    path: res.path,
+                    branch: res.branch,
+                    dir: res.dir,
+                    by: res.by,
+                    work: res.work,
+                    session_id: res.holder.session,
+                    run_id: res.holder.run,
+                    held_at: res.at,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| (a.held_at, &a.id).cmp(&(b.held_at, &b.id)));
+    Ok(out)
+}
+
+/// Drops the file hold `id` (`FH-n`), and for a landed one its holder's older versions of the file in that worktree,
+/// so none comes back in its place: its holder's session or the owner may (exit 3 for anyone else while it holds). A hold no
+/// longer in force is answered as it is, nothing written.
+pub fn drop(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: Option<&str>) -> Result<FileHold> {
+    use crate::error::Error;
+    let seq = seq_of(id).ok_or_else(|| Error::not_found("file hold", id))?;
+    let q = EventQuery {
+        kinds: vec![ty::CLAIM_TAKE.into()],
+        after_seq: Some(seq - 1),
+        before_seq: Some(seq + 1),
+        ..Default::default()
+    };
+    let take = tx.events(&q)?.into_iter().next().ok_or_else(|| Error::not_found("file hold", id))?;
+    let res = parse(&take).ok_or_else(|| Error::not_found("file hold", id))?;
+    let all = takes(&tx.events(&claim_events(&res.repo, &res.path))?);
+    let now = all.iter().find(|t| t.id == res.id).cloned().unwrap_or(res);
+    let view = FileHold {
+        id: hold_id(&now),
+        holder: now.holder.handle(&*tx)?,
+        landed: now.state == State::Held,
+        repo: now.repo.clone(),
+        path: now.path.clone(),
+        branch: now.branch.clone(),
+        dir: now.dir.clone(),
+        by: now.by.clone(),
+        work: now.work.clone(),
+        session_id: now.holder.session.clone(),
+        run_id: now.holder.run.clone(),
+        held_at: now.at,
+    };
+    if now.state == State::Cleared {
+        return Ok(view);
+    }
+    if !ctx.is_human() && ctx.session_id.as_deref() != Some(now.holder.session.as_str()) {
+        return Err(Error::refused(format!(
+            "{id} is {}'s; only its session or the owner drops it. Ask them in the room (`loom room ask --to {} \"...\"`)",
+            view.holder,
+            crate::domain::ops::home::shell_quote(&view.holder)
+        )));
+    }
+    let why = format!("dropped: {}", why.map(str::trim).filter(|w| !w.is_empty()).unwrap_or("by hand"));
+    // A landed hold hides its holder's older versions of the file there (`fold`): they go with it. A pending one
+    // goes alone; the landed one before it is listed, and dropped, by its own id.
+    let same = |t: &Reservation| {
+        t.id == now.id
+            || (now.state == State::Held
+                && t.holder == now.holder
+                && t.dir == now.dir
+                && (t.by == "commit") == (now.by == "commit")
+                && t.at <= now.at)
+    };
+    for t in all.iter().filter(|t| t.state != State::Cleared && same(t)) {
+        let once = match t.state {
+            State::Held => format!("claim-dropped:{}", t.id),
+            _ => format!("claim-settled:{}", t.id),
+        };
+        let ev = ctx.event(ty::CLAIM_CLEARED).subject(subject(&t.repo, &t.path)).data(json!({"take": t.id, "why": why}));
+        emit(tx, ctx, ev.dedupe(once))?;
+    }
+    Ok(view)
 }

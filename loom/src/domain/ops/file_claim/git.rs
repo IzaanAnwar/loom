@@ -493,6 +493,66 @@ pub fn unheld(dir: &Path, shas: &[String], b: &Budget) -> Result<BTreeSet<String
     Ok(gone)
 }
 
+/// Where a reservation's version of one path stands, as the caller's repo sees it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// The caller's head has it already: the same blob at the path, or the commit it landed in. Nothing to judge.
+    Contained,
+    /// Its branch's tip here (`refs/heads/`, else `origin/`) still holds that blob: judge against the tip, not the
+    /// base it was made on, which a rebase left behind.
+    Tip { head: String, tree: String },
+    /// Neither: judge it as it was reserved.
+    Unknown,
+}
+
+/// Where the reserved `blob` of `path` (landed in `commit`, on `branch`) stands from `ours`'s repo: one
+/// `cat-file --batch-check` for the blobs and tips, and one `merge-base --is-ancestor` when a commit is named.
+pub fn since(
+    ours: &Tree,
+    path: &str,
+    blob: Option<&str>,
+    commit: Option<&str>,
+    branch: Option<&str>,
+    b: &Budget,
+) -> Result<Since, NoAnswer> {
+    if path.contains('\n') {
+        return Ok(Since::Unknown);
+    }
+    let tips: Vec<String> =
+        branch.map(|br| vec![format!("refs/heads/{br}"), format!("refs/remotes/origin/{br}")]).unwrap_or_default();
+    let mut names = vec![format!("{}:{path}", ours.head)];
+    for t in &tips {
+        names.extend([t.clone(), format!("{t}^{{tree}}"), format!("{t}:{path}")]);
+    }
+    let input: String = names.iter().map(|n| format!("{n}\n")).collect();
+    let text = need(&ours.dir, &["cat-file", "--batch-check=%(objectname)"], &[], Some(input.as_bytes()), b)?;
+    let ids: Vec<Option<&str>> = text.lines().map(|l| Some(l.trim()).filter(|l| is_oid(l))).collect();
+    let id = |i: usize| ids.get(i).copied().flatten();
+    if blob.is_some() && id(0) == blob {
+        return Ok(Since::Contained);
+    }
+    if let Some(c) = commit
+        && is_oid(c)
+        && out(&ours.dir, &["merge-base", "--is-ancestor", c, &ours.head], &[], None, b)?.is_some()
+    {
+        return Ok(Since::Contained);
+    }
+    for i in 0..tips.len() {
+        let (head, tree, at) = (id(1 + 3 * i), id(2 + 3 * i), id(3 + 3 * i));
+        if let (Some(head), Some(tree)) = (head, tree)
+            && blob.is_some()
+            && at == blob
+        {
+            return Ok(Since::Tip { head: head.to_string(), tree: tree.to_string() });
+        }
+    }
+    Ok(Since::Unknown)
+}
+
+fn is_oid(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
 /// The merge base of two commits, when git finds one.
 pub fn merge_base(dir: &Path, a: &str, b2: &str, b: &Budget) -> Result<Option<String>, NoAnswer> {
     Ok(out(dir, &["merge-base", a, b2], &[], None, b)?.map(|s| s.trim().to_string()))

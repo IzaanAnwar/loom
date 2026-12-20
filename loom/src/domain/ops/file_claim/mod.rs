@@ -103,6 +103,9 @@ pub struct Who {
     pub head: Option<String>,
     /// A reservation's object directory.
     pub objects: Option<String>,
+    /// A reservation's file hold id (`FH-n`): what `loom claim drop` takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
 }
 
 /// A live rival version of one of the files.
@@ -112,6 +115,8 @@ struct Rival {
     key: String,
     who: Who,
     theirs: git::Theirs,
+    /// The reservation it is, judged where its version stands now (`current`); `None` for a PR's head.
+    res: Option<Reservation>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -171,7 +176,16 @@ pub fn claim(l: &mut impl Ledger, p: &Proposal, b: &Budget) -> Result<Verdict> {
             if judged.contains(&rival.key) {
                 continue;
             }
-            match git::conflicts(&p.tree, &rival.theirs, b) {
+            let theirs = match current(&p.tree, rival, b) {
+                Ok(Some(t)) => t,
+                Ok(None) => {
+                    judged.insert(rival.key.clone());
+                    continue;
+                }
+                Err(NoAnswer::OutOfTime) => return refuse(l, p, Why::OutOfTime(rivals.len())),
+                Err(_) => rival.theirs.clone(),
+            };
+            match git::conflicts(&p.tree, &theirs, b) {
                 Ok(true) => return refuse(l, p, Why::Conflict(rival.who.clone())),
                 Ok(false) => {}
                 Err(NoAnswer::Unreadable) => return refuse(l, p, Why::Unreadable(rival.who.clone())),
@@ -344,14 +358,15 @@ fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>) -> Re
                 session: Some(res.holder.session.clone()),
                 head: None,
                 objects: Some(res.objects.display().to_string()),
+                hold: Some(held::hold_id(&res)),
             };
             let theirs = git::Theirs {
                 head: res.base().to_string(),
                 tree: res.tree.clone(),
                 objects: Some(res.objects.clone()),
             };
-            if !settled(r, ctx, p, &who, &bases)? {
-                out.push(Rival { key: res.id.clone(), who, theirs });
+            if !settled(r, ctx, p, &who, &bases, me.map(|h| h.session.as_str()))? {
+                out.push(Rival { key: res.id.clone(), who, theirs, res: Some(res) });
             }
         }
     }
@@ -425,7 +440,13 @@ pub fn judge_made(
     let mut v = MadeVerdict::default();
     let mine: Vec<String> = p.paths().into_iter().map(str::to_string).collect();
     for rival in &rivals {
-        match git::conflicted(&p.tree, &rival.theirs, b) {
+        let judged = match current(&p.tree, rival, b) {
+            Ok(None) => continue,
+            Ok(Some(theirs)) => git::conflicted(&p.tree, &theirs, b),
+            Err(NoAnswer::OutOfTime) => Err(NoAnswer::OutOfTime),
+            Err(_) => git::conflicted(&p.tree, &rival.theirs, b),
+        };
+        match judged {
             Ok(paths) => {
                 for path in paths {
                     if !v.conflicts.iter().any(|(x, _, _)| *x == path) {
@@ -448,6 +469,21 @@ pub fn judge_made(
     Ok(v)
 }
 
+/// A rival's version as it stands now, from the caller's repo: `None` when the caller already has a reservation's
+/// version of its file (the same blob at the path, or the commit it landed in: a stack, however its base was
+/// rebased since), else the reservation judged at its branch's current tip when that tip still holds it, not at the
+/// base it was made on. A PR's head is judged as synced.
+fn current(ours: &git::Tree, rival: &Rival, b: &Budget) -> std::result::Result<Option<git::Theirs>, NoAnswer> {
+    let Some(res) = &rival.res else { return Ok(Some(rival.theirs.clone())) };
+    let since =
+        git::since(ours, &res.path, res.blob.as_deref(), res.commit.as_deref(), res.branch.as_deref(), b)?;
+    Ok(match since {
+        git::Since::Contained => None,
+        git::Since::Tip { head, tree } => Some(git::Theirs { head, tree, objects: None }),
+        git::Since::Unknown => Some(rival.theirs.clone()),
+    })
+}
+
 /// Open PRs changing one of `p`'s files, each at its head, other than one the caller's session holds, less the
 /// pairs settled. Read again inside the take's transaction: a PR that moved since it was judged is judged again.
 fn pr_rivals(r: &dyn Reader, ctx: &Ctx, p: &Proposal) -> Result<Vec<Rival>> {
@@ -467,7 +503,7 @@ fn pr_rivals_in(
     let mut out = Vec::new();
     for pr in prs {
         if let Some(rival) = pr_rival(r, ctx, pr, &paths, session)?
-            && !settled(r, ctx, p, &rival.who, bases)?
+            && !settled(r, ctx, p, &rival.who, bases, session)?
         {
             out.push(rival);
         }
@@ -497,15 +533,17 @@ fn pr_rival(
         holder: side.holder.clone(),
         head: Some(head.clone()),
         objects: None,
+        hold: None,
     };
     let theirs = git::Theirs { tree: head.clone(), head: head.clone(), objects: None };
-    Ok(Some(Rival { key: format!("{}@{head}", pr.url), who, theirs }))
+    Ok(Some(Rival { key: format!("{}@{head}", pr.url), who, theirs, res: None }))
 }
 
 /// A pair the sessions settled: acknowledged (`loom coord ack`), stacked one on the other (K4: a stack is an order,
 /// the upper branch lands after the lower and rebases on it, so at an edit, a commit or the gate neither stops the
-/// other), or its work ordered either way.
-fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases) -> Result<bool> {
+/// other), its work ordered either way, or one session's own branches for one item (`me`, the caller's session: it
+/// stacks them itself; another session on the same item still meets it).
+fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases, me: Option<&str>) -> Result<bool> {
     if let (Some(mine), Some(other)) = (p.tree.branch.as_deref(), theirs.branch.as_deref())
         && (r.has_dedupe(&super::overlap::ack_key(&p.repo, mine, other))?
             || stacked_on(bases, mine, other)
@@ -515,6 +553,9 @@ fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases)
     }
     let Some(other) = theirs.work.clone() else { return Ok(false) };
     let Some(mine) = p.work(r, ctx) else { return Ok(false) };
+    if mine == other && me.is_some() && theirs.session.as_deref() == me {
+        return Ok(true);
+    }
     let after = |a: &str| super::work::ordered_after(r, a);
     Ok(after(&mine)?.as_deref() == Some(other.as_str()) || after(&other)?.as_deref() == Some(mine.as_str()))
 }
@@ -627,6 +668,9 @@ fn refusal(p: &Proposal, theirs: &Who, mine: Option<&str>) -> String {
         _ => String::new(),
     };
     ways.push(format!("agree who lands first ({}){ack}", talk(theirs)));
+    if let Some(id) = &theirs.hold {
+        ways.push(format!("if their hold is stale, its holder or the owner drops it (`loom claim drop {id}`)"));
+    }
     format!(
         "loom: {} would conflict with {}: git can't merge the two. Nothing was changed. Settle it first: {}.",
         what(p),

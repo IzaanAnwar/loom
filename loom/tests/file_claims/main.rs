@@ -8,6 +8,7 @@ mod bench;
 mod common;
 mod cost;
 mod gate;
+mod holds;
 mod hooks;
 mod push;
 mod reflog;
