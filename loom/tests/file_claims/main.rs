@@ -10,6 +10,7 @@ mod cost;
 mod gate;
 mod holds;
 mod hooks;
+mod notices;
 mod push;
 mod reflog;
 mod repo;

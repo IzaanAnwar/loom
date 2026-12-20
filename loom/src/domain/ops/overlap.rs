@@ -463,7 +463,9 @@ pub fn text(o: &Overlap, mine: &Side, other: &Side) -> String {
 /// One notice per pair of branches: a file more in common later is on the board, not a new message.
 /// The dedupe key of an acknowledgement of the overlap between two branches, in either order.
 /// The one key an ack is stored and found under (K8): the repo's short name, as overlaps name repos, whichever form
-/// (`owner/name`, a configured name) the caller holds.
+/// (`owner/name`, a configured name) the caller holds. So an ack of two branches settles them in every repo of that
+/// name, two owners' included: overlaps can't tell those apart either, and keying by owner would orphan the acks
+/// already stored.
 pub(super) fn ack_key(repo: &str, a: &str, b: &str) -> String {
     let (x, y) = if a <= b { (a, b) } else { (b, a) };
     format!("overlap-ack:{}:{x}|{y}", short_repo(repo))
@@ -526,6 +528,14 @@ fn key(o: &Overlap) -> String {
     format!("overlap:{}:{}|{}", o.repo, x.branch, y.branch)
 }
 
+/// `ctx` as loom itself, the service: what it records and sends in its own name, whichever session's hook ran it.
+pub(crate) fn as_loom<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
+    if tx.actor(ACTOR)?.is_none() {
+        tx.upsert_actor(&service())?;
+    }
+    Ok(Ctx { actor: service(), session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() })
+}
+
 pub(crate) fn service() -> Actor {
     Actor {
         id: ACTOR.to_string(),
@@ -550,11 +560,7 @@ pub fn warn(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Vec<Overlap>> {
         if tx.has_dedupe(&k)? {
             continue;
         }
-        if tx.actor(ACTOR)?.is_none() {
-            tx.upsert_actor(&service())?;
-        }
-        let loom =
-            Ctx { actor: service(), session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() };
+        let loom = as_loom(tx, ctx)?;
         let data = json!({
             "a": {"branch": o.a.branch, "pr": o.a.pr, "work": o.a.work_id, "session": o.a.session_id},
             "b": {"branch": o.b.branch, "pr": o.b.pr, "work": o.b.work_id, "session": o.b.session_id},

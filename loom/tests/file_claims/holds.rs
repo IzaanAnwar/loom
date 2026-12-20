@@ -111,3 +111,42 @@ fn file_holds_are_listed_and_dropped_by_id() {
     env.as_(&human(), |tx, ctx| held::drop(tx, ctx, &held_by_s1, Some("owner")));
     assert_eq!(edit(&mut env, "s3", &third, 3, "third"), Verdict::Free);
 }
+
+/// A branch whose PR merged, whenever, with no open PR of it now, holds nothing: a squash merge leaves its head out
+/// of the base, so its leftover worktree's reservations made after the merge would collide with every later change.
+/// A new PR of the branch makes them hold again.
+#[test]
+fn a_merged_branchs_leftover_worktree_holds_nothing() {
+    let Two { mut env, mine, theirs, .. } = two("claims-merged-leftover");
+    let mut merged = pr("item-2-b", PrState::Merged, None);
+    merged.merged_at = Some(env.now().minus(std::time::Duration::from_secs(3600)));
+    env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
+    assert_eq!(edit(&mut env, "s2", &theirs, 3, "leftover"), Verdict::Free);
+    assert_eq!(edit(&mut env, "s1", &mine, 3, "mine"), Verdict::Free);
+    let mut again = pr("item-2-b", PrState::Open, None);
+    (again.url, again.number) = ("https://github.com/acme/acme-app/pull/10".into(), 10);
+    env.as_(&human(), |tx, _| tx.upsert_pr(&again));
+    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine again")).contains("item-2-b"));
+}
+
+/// A branch named with an item's label after a rekey is that item (its created id): work ordered by the ids stays
+/// settled.
+#[test]
+fn a_branch_named_with_a_rekeyed_label_is_its_item() {
+    let mut env = Env::new("claims-rekeyed");
+    env.start_session("s1");
+    env.start_session("s2");
+    let (one, other) = (env.work("invoices"), env.work("totals"));
+    let project = loom::config::ProjectConfig { key: "OPS".into(), repos: vec![REPO.into()] };
+    env.cfg.work.projects.insert("app".into(), project);
+    let ids = [other.clone()];
+    let moved = env.as_(&human(), |tx, ctx| ops::rekey::rekey(tx, ctx, ops::rekey::Rekey::Items(&ids), "OPS", false));
+    let label = moved.moves[0].to.to_ascii_lowercase();
+    let repo = Repo::new(&env.dir);
+    let mine = repo.branch("item-1-a", "main");
+    let theirs = repo.branch(&format!("{label}-b"), "main");
+    edit(&mut env, "s2", &theirs, 3, "theirs");
+    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains(&format!("{label}-b")));
+    env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &one, Some(other.as_str())));
+    assert_eq!(edit(&mut env, "s1", &mine, 3, "mine"), Verdict::Free);
+}

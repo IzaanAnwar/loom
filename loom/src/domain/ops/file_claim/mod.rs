@@ -295,7 +295,8 @@ pub fn subject(repo: &str, path: &str) -> String {
 
 /// The repo a GitHub `owner/name` is, as claims name it: the configured repo it is (`[gh.repos]`, matched without
 /// regard to case, as GitHub matches it), else `owner/name` itself in lower case. One repo has one name whichever
-/// clone or spelling of its remote a session works in, and two owners' repos of one name are two repos.
+/// clone or spelling of its remote a session works in, and two owners' repos of one name are two repos for
+/// reservations; a settled pair (`overlap::ack_key`) is keyed by the short name, as overlaps name repos.
 pub fn repo_of_slug(ctx: &Ctx, slug: &str) -> String {
     match ctx.cfg.gh.resolve(slug) {
         Some((_, name)) => name,
@@ -475,8 +476,8 @@ pub fn judge_made(
 /// base it was made on. A PR's head is judged as synced.
 fn current(ours: &git::Tree, rival: &Rival, b: &Budget) -> std::result::Result<Option<git::Theirs>, NoAnswer> {
     let Some(res) = &rival.res else { return Ok(Some(rival.theirs.clone())) };
-    let since =
-        git::since(ours, &res.path, res.blob.as_deref(), res.commit.as_deref(), res.branch.as_deref(), b)?;
+    let (blob, mode) = (res.blob.as_deref(), res.mode.as_deref());
+    let since = git::since(ours, &res.path, blob, mode, res.commit.as_deref(), res.branch.as_deref(), b)?;
     Ok(match since {
         git::Since::Contained => None,
         git::Since::Tip { head, tree } => Some(git::Theirs { head, tree, objects: None }),
@@ -623,8 +624,9 @@ fn refuse(l: &mut impl Ledger, p: &Proposal, why: Why) -> Result<Verdict> {
     Ok(Verdict::Refused { reason, theirs: who.map(Box::new), text })
 }
 
-/// The item `branch` is named for (`<key>-n-…`, any key the config or the store's ids carry), by its id now when it
-/// was moved; the id as named when no item has it.
+/// The item `branch` is named for (`<key>-n-…`, any key the config or the store's ids carry), as its created id
+/// whichever of its labels the branch uses (what PRs, reservations and `work order` record); the id as named when no
+/// item has it.
 pub(super) fn work_of(r: &dyn Reader, ctx: &Ctx, branch: &str) -> Option<String> {
     let id = crate::domain::item_key::ItemKeys::load(&ctx.cfg, r).ok()?.from_branch(branch)?;
     Some(crate::domain::item_key::resolve(r, &id).ok().flatten().unwrap_or(id))

@@ -89,6 +89,8 @@ pub struct Reservation {
     pub head: String,
     pub tree: String,
     pub blob: Option<String>,
+    /// Its git mode (`100644`, `100755`, `120000`), when the take recorded one.
+    pub mode: Option<String>,
     pub tool_use: Option<String>,
     /// The commit git recorded it in, once a commit landed it: the rival's merge base from then on.
     pub commit: Option<String>,
@@ -180,6 +182,7 @@ pub fn parse(e: &Event) -> Option<Reservation> {
         head: s("head")?,
         tree: s("tree")?,
         blob: s("blob"),
+        mode: s("mode"),
         tool_use: s("tool_use"),
         state: if commit.is_some() { State::Held } else { State::Pending },
         commit,
@@ -187,22 +190,27 @@ pub fn parse(e: &Event) -> Option<Reservation> {
     })
 }
 
-/// Whether a reservation still holds its file: not cleared, its holder live (`Holder::live`), and no PR of its branch
-/// merged or closed (`merged_at`, else its last update) at or after it was taken: one that finished before it, or
-/// whose finish loom doesn't know, says nothing of it. A closed PR's finish is GitHub's `closedAt` (S29); its last
-/// update stands in only for a PR synced before loom kept it.
+/// Whether a reservation still holds its file: not cleared, its holder live (`Holder::live`), and its branch not
+/// released by a PR. A PR of its branch that merged or closed (`merged_at`, else its last update) at or after it was
+/// taken releases it; one that closed before it, or whose finish loom doesn't know, says nothing of it. A branch
+/// whose PR merged, whenever, with no open PR of it now, is released too: its change is in the base, judged by the
+/// PR state loom syncs, not by ancestry, which a squash merge leaves out, so a merged branch's leftover worktree
+/// holds nothing. A closed PR's finish is GitHub's `closedAt` (S29); its last update stands in only for a PR synced
+/// before loom kept it.
 pub fn active(r: &dyn Reader, ctx: &Ctx, res: &Reservation) -> Result<bool> {
     if res.state == State::Cleared || !res.holder.live(r, ctx.now)? {
         return Ok(false);
     }
     let Some(branch) = &res.branch else { return Ok(true) };
-    let q =
-        PrQuery { states: vec![PrState::Merged, PrState::Closed], branch: Some(branch.clone()), ..Default::default() };
-    let finished = r.prs(&q)?.iter().any(|pr| {
+    let q = PrQuery { branch: Some(branch.clone()), ..Default::default() };
+    let prs: Vec<_> = r.prs(&q)?.into_iter().filter(|pr| super::repo_of_slug(ctx, &pr.repo) == res.repo).collect();
+    let finished = prs.iter().filter(|pr| matches!(pr.state, PrState::Merged | PrState::Closed)).any(|pr| {
         let ended = pr.merged_at.or(pr.detail.closed_at).or(pr.detail.updated_at);
-        super::repo_of_slug(ctx, &pr.repo) == res.repo && ended.is_some_and(|t| t >= res.at)
+        ended.is_some_and(|t| t >= res.at)
     });
-    Ok(!finished)
+    let open = prs.iter().any(|pr| matches!(pr.state, PrState::Open | PrState::Draft));
+    let merged = prs.iter().any(|pr| pr.state == PrState::Merged);
+    Ok(!finished && !(merged && !open))
 }
 
 /// How a reservation settles: landed (with the commit git recorded it in, for a commit), or cleared and why.
@@ -344,13 +352,7 @@ pub fn live(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<FileHold>> {
 pub fn drop(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: Option<&str>) -> Result<FileHold> {
     use crate::error::Error;
     let seq = seq_of(id).ok_or_else(|| Error::not_found("file hold", id))?;
-    let q = EventQuery {
-        kinds: vec![ty::CLAIM_TAKE.into()],
-        after_seq: Some(seq - 1),
-        before_seq: Some(seq + 1),
-        ..Default::default()
-    };
-    let take = tx.events(&q)?.into_iter().next().ok_or_else(|| Error::not_found("file hold", id))?;
+    let take = tx.event(seq)?.filter(|e| e.kind == ty::CLAIM_TAKE).ok_or_else(|| Error::not_found("file hold", id))?;
     let res = parse(&take).ok_or_else(|| Error::not_found("file hold", id))?;
     let all = takes(&tx.events(&claim_events(&res.repo, &res.path))?);
     let now = all.iter().find(|t| t.id == res.id).cloned().unwrap_or(res);
@@ -394,7 +396,8 @@ pub fn drop(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: Option<&str>) -> Result<F
             State::Held => format!("claim-dropped:{}", t.id),
             _ => format!("claim-settled:{}", t.id),
         };
-        let ev = ctx.event(ty::CLAIM_CLEARED).subject(subject(&t.repo, &t.path)).data(json!({"take": t.id, "why": why}));
+        let ev =
+            ctx.event(ty::CLAIM_CLEARED).subject(subject(&t.repo, &t.path)).data(json!({"take": t.id, "why": why}));
         emit(tx, ctx, ev.dedupe(once))?;
     }
     Ok(view)

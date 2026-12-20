@@ -16,6 +16,9 @@
     {"id": "H-4", "kind": "migration", "repo": "acme-domains", "value": "180", "label": "000180", "session_id": "sid-1", "branch": "item-12-ds", "held_at": "2026-11-07T09:20:00.000Z", "holder": "Kaze"},
     {"id": "H-5", "kind": "port", "value": "7301", "label": "app dev server", "session_id": "sid-1", "host": "mac", "held_at": "2026-11-07T09:30:00.000Z", "holder": "Kaze"}
   ],
+  "files": [
+    {"id": "FH-2832476", "repo": "acme-app", "path": "src/app.rs", "branch": "item-12-ds", "dir": "/Users/owner/Work/acme/acme-app-item-12-ds", "by": "edit", "landed": true, "work": "ITEM-12", "session_id": "sid-1", "run_id": null, "holder": "Kaze", "held_at": "2026-11-07T09:40:00.000Z"}
+  ],
   "processes": [
     {"pid": 5173, "name": "node", "ports": [5173], "cwd": "/Users/owner/Work/acme/acme-app/web", "rss_bytes": 220000000, "hold": null, "session_id": "sid-1", "holder": "Kaze", "alive": true, "stop_hint": "Kaze has been idle 3h: stop it with `kill 5173`"}
   ],

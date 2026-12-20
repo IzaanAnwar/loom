@@ -296,15 +296,23 @@ pub fn stat(path: &Path) -> Option<(u64, u64)> {
 
 /// A git dir's identity: a worktree removed and added again at the same path gets a new one, so a watch or cursor
 /// of the old one is never taken for the new (K1). The directory's inode with its birth time where the system keeps
-/// one; on other systems the birth time alone (a directory's modified time changes with its entries).
+/// one; on other systems the birth time alone (a directory's modified time changes with its entries). Where the
+/// filesystem keeps no birth time (tmpfs, NFS, older overlayfs), which reuse inodes, it is `made_at`.
 pub fn dir_id(gitdir: &Path) -> Option<u64> {
     let meta = std::fs::metadata(gitdir).ok()?;
-    let born = meta
-        .created()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos() as u64);
+    let born = nanos(meta.created().ok()).or_else(|| made_at(gitdir)).unwrap_or(0);
     Some(dir_key(&meta, born))
+}
+
+/// When git wrote the git dir's own files: `commondir` (a linked worktree's, written once by `worktree add`), else
+/// `description` (the repo's, written once by `init` or `clone`). A worktree made again gets them written again. Not
+/// HEAD, which every checkout rewrites, nor the device, which a worktree made again at the same path keeps.
+pub fn made_at(gitdir: &Path) -> Option<u64> {
+    ["commondir", "description"].iter().find_map(|f| nanos(std::fs::metadata(gitdir.join(f)).ok()?.modified().ok()))
+}
+
+fn nanos(t: Option<std::time::SystemTime>) -> Option<u64> {
+    t?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos() as u64)
 }
 
 #[cfg(unix)]

@@ -149,8 +149,10 @@ fn gate(b: &Bench, n: u32, head: &str) -> (i32, serde_json::Value) {
         "main",
     ]);
     let out = c.output().unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
-    (out.status.code().unwrap_or(-1), v["claims"].clone())
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("the gate gave no answer ({e}): {}", String::from_utf8_lossy(&out.stderr)));
+    assert!(v.get("ok").is_some_and(serde_json::Value::is_boolean), "the gate gave no verdict: {v}");
+    (out.status.code().unwrap_or(-1), v)
 }
 
 /// K4: a stack. PR 20 (item-1-a into main) and PR 21 (item-2-b, cut from item-1-a, into item-1-a) both change line 3.
@@ -171,8 +173,9 @@ fn k4_a_pr_stacked_on_this_one_never_stops_it() {
     let a2 = head(&one);
     seed(&b, &[pr(20, "item-1-a", "main", &a2), pr(21, "item-2-b", "item-1-a", &b1)]);
     // The claims part (exit 5 also means "not ready": this seeded PR has no CI or review yet).
-    let (_, claims) = gate(&b, 20, &a2);
-    assert!(claims.is_null(), "the PR stacked on it refused it: {claims}");
+    let (code, v) = gate(&b, 20, &a2);
+    assert_eq!((code, &v["ok"]), (5, &serde_json::json!(false)), "not ready only for its missing CI: {v}");
+    assert!(v["claims"].is_null(), "the PR stacked on it refused it: {}", v["claims"]);
 }
 
 /// K5: a commit made on a detached HEAD, then given a branch in the same command, is judged and reported as being

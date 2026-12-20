@@ -505,12 +505,15 @@ pub enum Since {
     Unknown,
 }
 
-/// Where the reserved `blob` of `path` (landed in `commit`, on `branch`) stands from `ours`'s repo: one
-/// `cat-file --batch-check` for the blobs and tips, and one `merge-base --is-ancestor` when a commit is named.
+/// Where the reserved `blob` of `path` (of `mode`, landed in `commit`, on `branch`) stands from `ours`'s repo: one
+/// `cat-file --batch-check` for the blobs, their modes and the tips, and one `merge-base --is-ancestor` when a commit
+/// is named. The same bytes as another type (a file where a link was reserved) are not the same version. A git too
+/// old for `%(objectmode)` (before 2.43) gives no answer, and the reservation is judged as reserved.
 pub fn since(
     ours: &Tree,
     path: &str,
     blob: Option<&str>,
+    mode: Option<&str>,
     commit: Option<&str>,
     branch: Option<&str>,
     b: &Budget,
@@ -525,10 +528,21 @@ pub fn since(
         names.extend([t.clone(), format!("{t}^{{tree}}"), format!("{t}:{path}")]);
     }
     let input: String = names.iter().map(|n| format!("{n}\n")).collect();
-    let text = need(&ours.dir, &["cat-file", "--batch-check=%(objectname)"], &[], Some(input.as_bytes()), b)?;
-    let ids: Vec<Option<&str>> = text.lines().map(|l| Some(l.trim()).filter(|l| is_oid(l))).collect();
-    let id = |i: usize| ids.get(i).copied().flatten();
-    if blob.is_some() && id(0) == blob {
+    let format = "--batch-check=%(objectname) %(objectmode)";
+    let text = need(&ours.dir, &["cat-file", format], &[], Some(input.as_bytes()), b)?;
+    let found: Vec<Option<(&str, &str)>> = text
+        .lines()
+        .map(|l| {
+            let (id, mode) = l.trim_end().split_once(' ').unwrap_or((l.trim_end(), ""));
+            is_oid(id).then_some((id, mode))
+        })
+        .collect();
+    let id = |i: usize| found.get(i).copied().flatten().map(|(id, _)| id);
+    let same = |i: usize| match (found.get(i).copied().flatten(), blob) {
+        (Some((id, m)), Some(want)) => id == want && mode.is_none_or(|x| x == m),
+        _ => false,
+    };
+    if same(0) {
         return Ok(Since::Contained);
     }
     if let Some(c) = commit
@@ -538,10 +552,8 @@ pub fn since(
         return Ok(Since::Contained);
     }
     for i in 0..tips.len() {
-        let (head, tree, at) = (id(1 + 3 * i), id(2 + 3 * i), id(3 + 3 * i));
-        if let (Some(head), Some(tree)) = (head, tree)
-            && blob.is_some()
-            && at == blob
+        if let (Some(head), Some(tree)) = (id(1 + 3 * i), id(2 + 3 * i))
+            && same(3 + 3 * i)
         {
             return Ok(Since::Tip { head: head.to_string(), tree: tree.to_string() });
         }
