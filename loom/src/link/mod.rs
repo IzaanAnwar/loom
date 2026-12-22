@@ -1403,7 +1403,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             Out::new(&v, format!("{card} split into {}{story}", ids.join(", ")))
         }
         LinkCmd::Leave => {
-            app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
+            let words = "unlink this laptop from the team hub and forget its token";
+            let refusal = "only the owner unlinks this laptop";
+            app.write(Source::Cli, |_, ctx| ctx.as_owner_for(crate::owner::Act::Delete, words, refusal).map(|_| ()))?;
             let token = token_secret(app.db.path());
             let cleared = system_store::delete(app.secret_store()?, &token)?;
             remove_unfinished_tokens(&token.file);

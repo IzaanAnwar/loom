@@ -143,10 +143,7 @@ fn merge(app: &mut App, pr: &str, handover: Option<&str>, args: &[String]) -> Re
                 crate::owner::prove_act(crate::owner::Act::Ordinary, &confirmation.words)?;
                 None
             }
-            false => {
-                let ordinary = |w: &str| crate::owner::prove_fresh(crate::owner::Act::Ordinary, w);
-                Some(proven::Proven::by(confirmation.words.clone(), None, &ordinary)?)
-            }
+            false => Some(proven::Proven::relayed(confirmation.words.clone(), None, crate::owner::Act::Ordinary)?),
         };
         app.write(Source::Cli, |tx, ctx| merge::hand_over(tx, ctx, &url, words, &confirmation, proven.as_ref()))?;
         crate::errln!("Recorded the owner's word: {url} merges once ready.");

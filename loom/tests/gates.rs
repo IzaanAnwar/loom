@@ -182,7 +182,7 @@ fn an_owner_config_proof_shows_the_exact_change_and_closes_only_its_own_decision
     };
     let mine = ask(&mut env, command);
     let longer = ask(&mut env, &format!("{command} && loom config set 'self.gh_login' 'x'"));
-    let closed = env.as_(&session("s1"), |tx, ctx| ops::proven::config_applied(tx, ctx, command));
+    let closed = env.as_(&session("s1"), |tx, ctx| ops::proven::config_applied(tx, ctx, command, false));
     assert_eq!(closed, vec![mine.clone()], "equality, never a substring");
     assert_eq!(env.db_decision(&mine).state, DecisionState::Done);
     assert_eq!(env.db_decision(&longer).state, DecisionState::Open);

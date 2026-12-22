@@ -36,12 +36,15 @@ pub struct Spec {
     pub about: &'static str,
 }
 
+/// The longest one proof may unlock ordinary owner acts for.
+const UNLOCK_FOR_MAX: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 pub const SPECS: &[Spec] = &[
     Spec {
         key: crate::owner::UNLOCK_FOR,
         kind: Kind::Duration,
         fallback: "8h",
-        about: "One Touch ID (or password) unlocks your everyday owner acts on this Mac for this long, in every terminal; critical acts (grants, full throttle, prod, secrets, money, deletes, who you are) still ask each time. 0 asks once per command",
+        about: "One Touch ID (or password) unlocks your everyday owner acts on this Mac for this long, in every terminal; critical acts (grants, full throttle, prod, secrets, money, who merges, deletes, who you are) still ask each time. At most 24h; 0 asks once per command",
     },
     Spec {
         key: "cards.fresh_for",
@@ -353,7 +356,10 @@ fn check(s: &Spec, value: &str) -> Result<String> {
     let v = value.trim();
     match s.kind {
         Kind::Duration => {
-            parse_duration(v)?;
+            let d = parse_duration(v)?;
+            if s.key == crate::owner::UNLOCK_FOR && d > UNLOCK_FOR_MAX {
+                return Err(Error::usage(format!("{} is at most 24h", s.key)));
+            }
         }
         Kind::Count => {
             v.parse::<u64>().map_err(|_| Error::usage(format!("{} is a whole number, not {v:?}", s.key)))?;
@@ -459,8 +465,11 @@ fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, value: Option<&str>) -> Result<C
                 "{key} is the owner's own: he changes it in a terminal or on the board's Settings"
             )));
         }
-        let words = format!("change loom's setting {key} to {}", value.unwrap_or("its default"));
-        ctx.prove_owner_for(act, &words)?;
+        // Who merges was already shown with its exact repos (`confirmation`) before this write.
+        if !needs_confirmation(key) {
+            let words = format!("change loom's setting {key} to {}", value.unwrap_or("its default"));
+            ctx.prove_owner_for(act, &words)?;
+        }
         return Ok(ctx.clone());
     }
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
@@ -525,4 +534,17 @@ pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>>
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One proof unlocks ordinary acts for a day at most.
+    #[test]
+    fn the_unlock_window_is_at_most_a_day() {
+        assert_eq!(normalized(crate::owner::UNLOCK_FOR, "24h").unwrap(), "24h");
+        assert!(normalized(crate::owner::UNLOCK_FOR, "30h").is_err());
+        assert!(normalized(crate::owner::UNLOCK_FOR, "30d").is_err());
+    }
 }

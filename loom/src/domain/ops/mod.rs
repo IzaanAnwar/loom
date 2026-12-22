@@ -163,12 +163,17 @@ impl<'a> Ctx<'a> {
         )))
     }
 
-    /// The context for a critical owner act (`owner::Act`): as `as_owner`, a human at the terminal asked every time
-    /// with `words`, loom's words for the act.
+    /// The context for an owner act (`owner::Act`): a human at the terminal asked with `words`, loom's words for the
+    /// act. A critical act is never an agent's, even under full access.
     pub fn as_owner_for(&self, act: crate::owner::Act, words: &str, refusal: &str) -> Result<Ctx<'a>> {
         if self.is_human() {
             self.prove_owner_for(act, words)?;
             return Ok(self.clone());
+        }
+        if act.critical() {
+            return Err(Error::refused(format!(
+                "{refusal}: it is a critical act, never an agent's, even with full access"
+            )));
         }
         self.as_owner(refusal)
     }

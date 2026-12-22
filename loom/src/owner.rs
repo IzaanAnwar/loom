@@ -2,11 +2,11 @@
 //! environment: a process with no terminal is refused without a dialog, and a dialog the owner did not expect is
 //! theirs to decline. The board proves the owner by its signed-in cookie instead.
 //!
-//! How often: every proof names its act (`Act`, the one list in `act`). A critical
-//! act asks every time, with loom's words for it. An ordinary act asks only when the owner's unlock window is closed
-//! (`window`): one yes opens it for `owner.unlock_for` (8h by default) for every process on this Mac, and the board
-//! takes ordinary acts with no dialog at all. Each dialog loom shows is logged (`take_proofs`) and recorded as an
-//! `owner.proof` event, so the prompts per day are counted, not remembered.
+//! How often: every proof names its act (`Act`, the one list in `act`). A critical act asks every time, with loom's
+//! words for it; critical acts are the boundary. An ordinary act asks only when the owner's unlock window is closed
+//! (`window`, a convenience, not a boundary): one yes opens it for `owner.unlock_for` for every process on this Mac.
+//! An agent's relayed act that passes on the window is recorded as the agent's, under the window. The board takes
+//! ordinary acts with no dialog. Each dialog is logged (`take_proofs`) and recorded as an `owner.proof` event.
 //!
 //! macOS asks for Touch ID or the Mac password (LocalAuthentication, below). Windows asks Windows Hello, Linux asks
 //! polkit for the user's password, and Linux under WSL asks Windows Hello (the `owner-proof` crate); any
@@ -187,21 +187,44 @@ pub fn prove() -> Result<()> {
     asked.map_err(Error::refused)
 }
 
-/// One owner proof for the one act an agent's command asks for, the system's dialog showing
-/// `words`, loom's own words for that act. Asked with or without a terminal (the dialog needs the person, and a
-/// program can't answer it). An ordinary act goes through on the open window; a critical one always asks.
+/// How an agent's relayed act was let through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// The owner saw its words in a dialog and said yes.
+    Shown,
+    /// It went through on the owner's open unlock window: the agent's act, not the owner's confirmation.
+    Window,
+}
+
+/// The owner's proof for an agent's command, the system's dialog showing `words`, loom's own words for that act.
+/// Asked with or without a terminal (the dialog needs the person, and a program can't answer it). Never passes on
+/// the unlock window.
 pub fn prove_fresh(act: Act, words: &str) -> Result<()> {
-    // A database that never asks has no proof to give, so an agent's act is never confirmed there.
+    relayed_allowed()?;
+    if confirmed_before(act, words) {
+        return Ok(());
+    }
+    confirm(act, words)
+}
+
+/// As `prove_fresh`, except an ordinary act goes through on the open window (`Pass::Window`).
+pub fn prove_relayed(act: Act, words: &str) -> Result<Pass> {
+    relayed_allowed()?;
+    if on_window(act, words) {
+        return Ok(Pass::Window);
+    }
+    prove_fresh(act, words).map(|_| Pass::Shown)
+}
+
+/// A database that never asks has no proof to give, so an agent's act is never confirmed there.
+fn relayed_allowed() -> Result<()> {
     if mode() == Mode::Off {
         return Err(Error::refused(
             "this database never asks for owner proof, so nothing can confirm an agent's command: the owner does it \
              on the board or in their own terminal",
         ));
     }
-    if on_window(act, words) || confirmed_before(act, words) {
-        return Ok(());
-    }
-    confirm(act, words)
+    Ok(())
 }
 
 /// An owner act from a terminal (a gate, an owner config key, a secret) asks with loom's words for that act, as an

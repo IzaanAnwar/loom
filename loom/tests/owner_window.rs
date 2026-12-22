@@ -21,27 +21,29 @@ enum Step {
     Plain,
     /// The owner's own terminal act with loom's words: a gate answer, a config key, who merges.
     Terminal(Act, &'static str),
-    /// An agent's command the owner said yes to in chat: a gate, a look, a handover, a setting.
+    /// An agent's command that needs the owner's yes in a dialog: a gate approval, a look.
+    Confirmed(Act, &'static str),
+    /// An agent's command that may pass on the window: a handover the owner gave in chat.
     Relayed(Act, &'static str),
 }
 
-/// A realistic day: 15 owner commands, two of them critical (a secret, a grant).
+/// A realistic day: 15 owner commands, three of them critical (who merges, a secret, a grant).
 fn day() -> Vec<Step> {
     use Step::*;
     vec![
         Plain,
-        Terminal(Act::Ordinary, "answer the merge gate D-2 for acme/app#5"),
-        Relayed(Act::Ordinary, "approve the merge gate D-3 for acme/app#6 at 1a2b3c4"),
+        Terminal(Act::Ordinary, "answer the done gate D-2 for acme/app#5"),
+        Confirmed(Act::Ordinary, "approve the done gate D-3 for acme/app#6 at 1a2b3c4"),
         Plain,
         Terminal(Act::Ordinary, "change loom's owner config: capacity.builders = 4"),
-        Relayed(Act::Ordinary, "Let agents merge ready PRs in acme/app"),
+        Terminal(Act::Merge, "Let agents merge ready PRs in acme/app"),
         Plain,
         Plain,
-        Relayed(Act::Ordinary, "Look at acme/app#7 before it merges"),
+        Confirmed(Act::Ordinary, "It looks good: acme/app#7 may merge once its checks pass"),
         Relayed(Act::Ordinary, "Let main (session 01AB) merge acme/app#8 when its checks pass"),
         Terminal(Act::Secret, "put the secret DEPLOY_KEY in loom's vault"),
         Plain,
-        Relayed(Act::Ordinary, "approve the merge gate D-9 for acme/app#9 at 5d6e7f8"),
+        Relayed(Act::Ordinary, "Let main (session 01AB) merge acme/app#9 when its checks pass"),
         Terminal(Act::Grant, "give agents full access for 12h"),
         Plain,
     ]
@@ -58,7 +60,10 @@ fn run_day(unlock_for: Duration, start: i64) -> usize {
         match step {
             Step::Plain => owner::prove().unwrap(),
             Step::Terminal(act, words) => owner::prove_act(act, words).unwrap(),
-            Step::Relayed(act, words) => owner::prove_fresh(act, words).unwrap(),
+            Step::Confirmed(act, words) => owner::prove_fresh(act, words).unwrap(),
+            Step::Relayed(act, words) => {
+                owner::prove_relayed(act, words).unwrap();
+            }
         }
     }
     DIALOGS.load(Ordering::SeqCst)
@@ -72,23 +77,22 @@ fn one_proof_unlocks_ordinary_acts_and_critical_acts_always_ask() {
     testing::set_terminal(true);
     let start = 1_800_000_000_000;
 
-    // Before: each process asks once (an unlock of 0 is the old behaviour) and every act with words asks again.
+    // With no window every command asks; with 8h the first ordinary act, the dialogs and the critical acts do.
     let before = run_day(Duration::ZERO, start);
-    // After: the day's first ordinary act asks and unlocks 8h; only the two critical acts ask again.
     let after = run_day(Duration::from_secs(8 * 3600), start);
-    println!("owner-proof dialogs over a day of 15 owner commands: before {before}, after {after}");
-    assert_eq!((before, after), (15, 3));
+    println!("owner-proof dialogs over a day of 15 owner commands: no window {before}, 8h window {after}");
+    assert_eq!((before, after), (15, 6));
 
     // Each dialog is logged for the `owner.proof` record; the ordinary one says what it unlocks.
     let logged = owner::take_proofs();
     let dialogs: Vec<_> = logged.iter().filter(|p| p.asked).collect();
-    assert_eq!(dialogs.len(), 15 + 3);
+    assert_eq!(dialogs.len(), 15 + 6);
     let opened = dialogs.iter().rev().find(|p| !p.critical).unwrap();
     assert!(opened.words.ends_with("(and unlock everyday owner acts on this Mac for 8h)"), "{}", opened.words);
     assert!(opened.unlocked_until.is_some());
     assert!(logged.iter().any(|p| !p.asked && p.unlocked_until.is_some()), "a pass on the window is logged");
 
-    // A critical act asks even with the window open, and its yes doesn't open the window.
+    // With the window closed, a critical act's yes doesn't open it.
     window::close();
     testing::new_process();
     DIALOGS.store(0, Ordering::SeqCst);
@@ -117,7 +121,7 @@ fn one_proof_unlocks_ordinary_acts_and_critical_acts_always_ask() {
     testing::new_process();
     owner::prove().unwrap();
     assert_eq!(DIALOGS.load(Ordering::SeqCst), 5, "a far-off end is ignored");
-    testing::set_boot(2);
+    testing::set_boot(10_000);
     testing::new_process();
     owner::prove().unwrap();
     assert_eq!(DIALOGS.load(Ordering::SeqCst), 6, "a restart ends the window");
@@ -128,9 +132,19 @@ fn one_proof_unlocks_ordinary_acts_and_critical_acts_always_ask() {
     assert!(owner::prove().is_err());
     assert!(owner::prove_act(Act::Ordinary, "answer the merge gate D-2").is_err());
     assert_eq!(DIALOGS.load(Ordering::SeqCst), 6);
-    // An agent's relayed ordinary act goes through on it (the owner is unlocked); a critical one asks.
-    owner::prove_fresh(Act::Ordinary, "approve the merge gate D-3").unwrap();
+    // On the open window an agent's relayed handover passes as the agent's; a gate approval still shows a dialog.
+    let handover = "Let main (session 01AB) merge acme/app#10 when its checks pass";
+    assert_eq!(owner::prove_relayed(Act::Ordinary, handover).unwrap(), owner::Pass::Window);
     assert_eq!(DIALOGS.load(Ordering::SeqCst), 6);
-    owner::prove_fresh(Act::Grant, "give agents full access for 12h").unwrap();
+    owner::prove_fresh(Act::Ordinary, "approve the done gate D-3").unwrap();
     assert_eq!(DIALOGS.load(Ordering::SeqCst), 7);
+    owner::prove_relayed(Act::Grant, "give agents full access for 12h").unwrap();
+    assert_eq!(DIALOGS.load(Ordering::SeqCst), 8);
+    // One owner proof never lets an agent widen who merges: that asks every time.
+    let widen = Act::of_key("merge.agent_repos");
+    assert_eq!(
+        owner::prove_relayed(widen, "Let agents merge ready PRs in acme/app, other/pay").unwrap(),
+        owner::Pass::Shown
+    );
+    assert_eq!(DIALOGS.load(Ordering::SeqCst), 9);
 }

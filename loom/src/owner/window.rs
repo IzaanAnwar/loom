@@ -3,8 +3,11 @@
 //!
 //! It is a Keychain item (service "loom", account `<database>#owner-unlock`) written only after the system check
 //! says yes, and read with Keychain prompts off. A record from another boot, or ending later than
-//! `owner.unlock_for` from now, is ignored. Agents run as the same user and could replace the item, but the same
-//! move already takes the board's token, and critical acts never read the window. Other systems have no window.
+//! `owner.unlock_for` from now, is ignored.
+//!
+//! The window is a convenience and a tripwire, not a security boundary against code running as the same user: any
+//! Keychain client can plant a record, and the pre-bash hook only blocks the `security` CLI. Critical acts never
+//! read it, so they are the boundary. Other systems have no window.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -20,9 +23,13 @@ static CFG: Mutex<Option<Cfg>> = Mutex::new(None);
 
 /// Set once the database is known (`App::open`): its item's account and `owner.unlock_for`.
 pub fn configure(account: String, unlock_for: Duration) {
+    let unlock_for = unlock_for.min(MAX);
     *CFG.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(Cfg { account, unlock_for_ms: i64::try_from(unlock_for.as_millis()).unwrap_or(i64::MAX) });
 }
+
+/// The longest window, whatever the setting says.
+const MAX: Duration = Duration::from_secs(24 * 3600);
 
 /// How long one proof unlocks ordinary acts for: 0 when there is no window here.
 pub fn unlock_for_ms() -> i64 {
@@ -64,6 +71,9 @@ pub fn close() -> bool {
     account().is_some_and(|a| keep::delete(&a))
 }
 
+/// How far macOS may move `kern.boottime` within one boot (a clock correction after sleep), in seconds.
+const BOOT_DRIFT: i64 = 60;
+
 /// `v1;until=<unix ms>;boot=<boot id>`, taken only for this boot.
 fn parse(record: &str, boot: i64) -> Option<i64> {
     let mut parts = record.trim().split(';');
@@ -72,7 +82,7 @@ fn parse(record: &str, boot: i64) -> Option<i64> {
     }
     let until = parts.next()?.strip_prefix("until=")?.parse::<i64>().ok()?;
     let made_in = parts.next()?.strip_prefix("boot=")?.parse::<i64>().ok()?;
-    (made_in == boot && parts.next().is_none()).then_some(until)
+    ((made_in - boot).abs() <= BOOT_DRIFT && parts.next().is_none()).then_some(until)
 }
 
 /// The test suites' Keychain: memory, and a boot they set.
@@ -161,7 +171,7 @@ mod keep {
         }
 
         /// A new item made by this binary: the old one (perhaps a former build's, which this one can't change
-        /// without a prompt) is deleted first.
+        /// without a prompt) is deleted first. Two proofs at once can race here; the loser only asks again later.
         pub fn write(account: &str, value: &str) -> bool {
             let _quiet = SecKeychain::disable_user_interaction().ok();
             let _ = delete_generic_password(SERVICE, account);
@@ -199,7 +209,8 @@ mod tests {
     #[test]
     fn a_record_holds_only_in_its_own_boot() {
         assert_eq!(parse("v1;until=5000;boot=7", 7), Some(5000));
-        assert_eq!(parse("v1;until=5000;boot=7", 8), None, "made before a restart");
+        assert_eq!(parse("v1;until=5000;boot=7", 37), Some(5000), "a clock correction moves the boot time a little");
+        assert_eq!(parse("v1;until=5000;boot=7", 700), None, "made before a restart");
         assert_eq!(parse("v1;until=5000", 7), None);
         assert_eq!(parse("v2;until=5000;boot=7", 7), None);
         assert_eq!(parse("v1;until=5000;boot=7;x", 7), None);

@@ -7,6 +7,7 @@ use crate::domain::input::RunStart;
 use crate::domain::model::*;
 use crate::domain::ops::{self, run};
 use crate::error::{Error, Result};
+use crate::owner::Act;
 use crate::store::RunQuery;
 
 /// How often a blocking command (`room wait`, `decide wait`, `loom wait`) tells loom its caller's run is alive.
@@ -310,13 +311,14 @@ fn rerun_github(app: &mut App, url: &str) -> Result<Out> {
     let (key, _) = app.cfg.gh.resolve(repo).ok_or_else(|| Error::usage("the run's repository is not configured"))?;
     let repo = app.cfg.gh.repo_full(&app.cfg.gh.repos[&key])?;
     let deadline = app.read(|r, ctx| Ok(crate::gh::cmd::timeout(r, ctx.cfg)))?;
-    // Outside pull_request CI only the owner reruns a workflow, proven at the terminal like any owner act.
-    let owner = || {
+    // Outside pull_request CI only the owner reruns a workflow; one that deploys is a prod act.
+    let owner = |workflow: &str, branch: &str| {
         app.read(|_, ctx| {
             if !ctx.is_human() {
                 return Err(Error::refused("only the owner can rerun a workflow outside pull_request CI"));
             }
-            ctx.prove_owner()
+            let act = rerun_act(&ctx.cfg.deploy, Some(&key), workflow, branch);
+            ctx.prove_owner_for(act, &format!("rerun the workflow {workflow} on {branch} in {repo}"))
         })
     };
     retry_startup_failure(&repo, id, owner, |args| {
@@ -327,25 +329,41 @@ fn rerun_github(app: &mut App, url: &str) -> Result<Out> {
     Out::new(&serde_json::json!({"url": url}), format!("Requested a full rerun of {url}"))
 }
 
+/// A rerun is a prod act when the workflow deploys: a `[deploy]` workflow, or a name or branch naming deploy,
+/// release or prod.
+fn rerun_act(deploy: &crate::config::DeployConfig, repo_key: Option<&str>, workflow: &str, branch: &str) -> Act {
+    let named = |s: &str| ["deploy", "release", "prod"].iter().any(|w| s.to_ascii_lowercase().contains(w));
+    match deploy.is_qa_deploy(repo_key, workflow) || named(workflow) || named(branch) {
+        true => Act::Prod,
+        false => Act::Ordinary,
+    }
+}
+
 fn retry_startup_failure(
     repo: &str,
     id: &str,
-    owner: impl FnOnce() -> Result<()>,
+    owner: impl FnOnce(&str, &str) -> Result<()>,
     mut gh: impl FnMut(&[&str]) -> Result<Vec<u8>>,
 ) -> Result<()> {
     #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct RunState {
         conclusion: String,
         event: String,
+        #[serde(default)]
+        workflow_name: String,
+        #[serde(default)]
+        head_branch: String,
     }
 
-    let output = gh(&["run", "view", id, "--repo", repo, "--json", "conclusion,event"])?;
+    let fields = "conclusion,event,workflowName,headBranch";
+    let output = gh(&["run", "view", id, "--repo", repo, "--json", fields])?;
     let state: RunState = serde_json::from_slice(&output)?;
     if state.conclusion != "startup_failure" {
         return Err(Error::refused(format!("run {id} did not fail at startup")));
     }
     if state.event != "pull_request" {
-        owner()?;
+        owner(&state.workflow_name, &state.head_branch)?;
     }
     // A startup failure can have zero failed jobs. Omit --failed so GitHub starts the entire workflow again.
     gh(&["run", "rerun", id, "--repo", repo])?;
@@ -356,14 +374,20 @@ fn retry_startup_failure(
 #[test]
 fn a_startup_failure_reruns_the_whole_workflow() {
     let mut calls = Vec::new();
-    retry_startup_failure("acme/project", "42", || panic!("a PR run needs no owner"), |args| {
-        calls.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
-        if args[1] == "view" {
-            Ok(br#"{"conclusion":"startup_failure","event":"pull_request"}"#.to_vec())
-        } else {
-            Ok(Vec::new())
-        }
-    }).unwrap();
+    retry_startup_failure(
+        "acme/project",
+        "42",
+        |_, _| panic!("a PR run needs no owner"),
+        |args| {
+            calls.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+            if args[1] == "view" {
+                Ok(br#"{"conclusion":"startup_failure","event":"pull_request"}"#.to_vec())
+            } else {
+                Ok(Vec::new())
+            }
+        },
+    )
+    .unwrap();
     assert_eq!(calls[1], ["run", "rerun", "42", "--repo", "acme/project"]);
 }
 
@@ -376,12 +400,39 @@ fn a_rerun_outside_pr_ci_needs_the_owners_proof() {
         Ok(if args[1] == "view" { br#"{"conclusion":"startup_failure","event":"push"}"#.to_vec() } else { Vec::new() })
     };
     let mut calls = Vec::new();
-    let refused = retry_startup_failure("acme/project", "42", || Err(Error::refused("not confirmed")), |a| push(a, &mut calls));
+    let refused = retry_startup_failure(
+        "acme/project",
+        "42",
+        |_, _| Err(Error::refused("not confirmed")),
+        |a| push(a, &mut calls),
+    );
     assert!(refused.is_err() && calls == ["view"], "{calls:?}");
     let mut calls = Vec::new();
     let mut asked = false;
-    retry_startup_failure("acme/project", "42", || { asked = true; Ok(()) }, |a| push(a, &mut calls)).unwrap();
+    retry_startup_failure(
+        "acme/project",
+        "42",
+        |_, _| {
+            asked = true;
+            Ok(())
+        },
+        |a| push(a, &mut calls),
+    )
+    .unwrap();
     assert!(asked && calls == ["view", "rerun"], "{calls:?}");
+}
+
+/// Rerunning a workflow that deploys is a prod act; any other rerun is ordinary.
+#[cfg(test)]
+#[test]
+fn rerunning_a_deploy_workflow_is_a_prod_act() {
+    let mut deploy = crate::config::DeployConfig::default();
+    deploy.repos.insert("app".into(), vec!["Ship QA".into()]);
+    assert_eq!(rerun_act(&deploy, Some("app"), "Ship QA", "main"), Act::Prod, "a [deploy] workflow");
+    assert_eq!(rerun_act(&deploy, Some("app"), "Deploy web", "main"), Act::Prod);
+    assert_eq!(rerun_act(&deploy, Some("app"), "Build", "release/2.1"), Act::Prod);
+    assert_eq!(rerun_act(&deploy, Some("app"), "Nightly prod sync", "main"), Act::Prod);
+    assert_eq!(rerun_act(&deploy, Some("app"), "Lint", "main"), Act::Ordinary);
 }
 
 /// Whether a worktree has uncommitted changes; None when it isn't a git checkout.

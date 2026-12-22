@@ -9,11 +9,13 @@
 //! - `Secret`: the vault (put, grant, the owner's own `secret exec`), a teammate's sealed secret or file, trusting a
 //!   teammate's laptop keys, sending a message that looked like it carried a credential.
 //! - `Money`: a setting or config key about money, pricing or payments.
-//! - `Delete`: deleting data or other people's work.
+//! - `Merge`: who merges, or the checks that guard a merge (`merge.*`, `[council]`, `[local_proof]`, `[deploy]`,
+//!   `agent.ancestors`).
+//! - `Delete`: deleting data or other people's work (`search forget`, `link leave`).
 //! - `OwnerIdentity`: who the owner is (`[self]`) or how he is proven (`owner.*` settings).
 //!
-//! Ordinary: answering decisions and merge or done gates, the owner's look, settings and config keys not named above
-//! (who merges included), rules, the roadmap, plans, capacity, sync writes, rekey, moves, links, session rests.
+//! Ordinary: answering decisions and merge or done gates, the owner's look, other settings and config keys, rules,
+//! the roadmap, plans, capacity, sync writes, rekey, moves, links, session rests.
 
 use serde::Serialize;
 
@@ -27,10 +29,14 @@ pub enum Act {
     Prod,
     Secret,
     Money,
+    Merge,
     Delete,
     OwnerIdentity,
     Ordinary,
 }
+
+/// Key prefixes for who merges and the checks that guard a merge.
+const MERGE_KEYS: [&str; 5] = ["merge", "council", "local_proof", "deploy", "agent.ancestors"];
 
 /// Words in a setting or config key that make it about money.
 const MONEY_WORDS: [&str; 9] =
@@ -48,6 +54,7 @@ impl Act {
             Act::Prod => "prod",
             Act::Secret => "secret",
             Act::Money => "money",
+            Act::Merge => "merge",
             Act::Delete => "delete",
             Act::OwnerIdentity => "owner_identity",
             Act::Ordinary => "ordinary",
@@ -62,7 +69,7 @@ impl Act {
         }
     }
 
-    /// A setting or a dotted config key: who the owner is or how he is proven, money, else ordinary.
+    /// A setting or a dotted config key: who the owner is or how he is proven, money, who merges, else ordinary.
     pub fn of_key(key: &str) -> Act {
         let key = key.to_ascii_lowercase();
         if key == "self" || key.starts_with("self.") || key.starts_with("owner.") {
@@ -70,6 +77,9 @@ impl Act {
         }
         if MONEY_WORDS.iter().any(|w| key.contains(w)) {
             return Act::Money;
+        }
+        if MERGE_KEYS.iter().any(|k| key == *k || key.starts_with(&format!("{k}."))) {
+            return Act::Merge;
         }
         Act::Ordinary
     }
@@ -94,7 +104,14 @@ mod tests {
         assert_eq!(Act::of_key("owner.unlock_for"), Act::OwnerIdentity);
         assert_eq!(Act::of_key("billing.plan"), Act::Money);
         assert_eq!(Act::of_key("app.stripe_mode"), Act::Money);
-        assert_eq!(Act::of_key("merge.agent_repos"), Act::Ordinary);
+        for key in
+            ["merge.agent_repos", "merge.local_proof_repos", "council.check", "local_proof.commands", "deploy.repos"]
+        {
+            assert_eq!(Act::of_key(key), Act::Merge, "{key}");
+        }
+        assert_eq!(Act::of_key("agent.ancestors"), Act::Merge);
+        assert_eq!(Act::of_key("agent.names"), Act::Ordinary);
+        assert_eq!(Act::of_key("merger.x"), Act::Ordinary);
         assert_eq!(Act::of_key("capacity.builders"), Act::Ordinary);
         assert_eq!(Act::of_keys(["capacity.builders", "self.name"]), Act::OwnerIdentity);
         assert!(!Act::Ordinary.critical() && Act::Grant.critical());

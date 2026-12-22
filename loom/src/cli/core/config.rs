@@ -354,7 +354,7 @@ fn write_checked_by(
     let after = Config::layered(&text, &file.display().to_string())?;
     let touched = owner_changes(&next, file)?;
     let act = crate::owner::Act::of_keys(touched.iter().map(|(k, _)| k.as_str()));
-    let mut applied: Option<(App, String)> = None;
+    let mut applied: Option<(App, String, bool)> = None;
     if let Writer::Desktop { confirm, .. } = &writer {
         if !touched.is_empty() {
             let words = proven::config_prompt(&touched).ok_or_else(|| {
@@ -408,11 +408,11 @@ fn write_checked_by(
         }
         // The owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
         let proof = match proven::config_prompt(&touched) {
-            Some(prompt) => crate::owner::prove_fresh(act, &prompt).map_err(|e| e.message),
+            Some(prompt) => crate::owner::prove_relayed(act, &prompt).map_err(|e| e.message),
             None => Err("the change is too large to show whole in one owner dialog".to_string()),
         };
-        if proof.is_ok() {
-            applied = Some((app, command));
+        if let Ok(pass) = proof {
+            applied = Some((app, command, pass == crate::owner::Pass::Window));
         } else {
             let why = proof.err().unwrap_or_default();
             let extra = json!({"command": command});
@@ -443,8 +443,8 @@ fn write_checked_by(
     if moved {
         with_app(&mut writer, |app| app.write(Source::Cli, |tx, _| tx.delete_meta(crate::gh::release::KEYS_MOVING)))?;
     }
-    if let Some((mut app, command)) = applied {
-        app.write(Source::Cli, |tx, ctx| proven::config_applied(tx, ctx, &command))?;
+    if let Some((mut app, command, on_window)) = applied {
+        app.write(Source::Cli, |tx, ctx| proven::config_applied(tx, ctx, &command, on_window))?;
     }
     Ok(())
 }

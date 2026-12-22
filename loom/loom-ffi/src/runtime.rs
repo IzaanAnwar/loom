@@ -180,7 +180,11 @@ impl Runtime {
         // Each Touch ID the call asked for is recorded (`owner.proof`), whatever the call did.
         let proofs = loom::owner::take_proofs();
         if !proofs.is_empty() {
-            let _ = self.app.write(Source::Ui, |tx, ctx| loom::domain::ops::owner_proof::record(tx, ctx, &proofs));
+            let recorded =
+                self.app.write(Source::Ui, |tx, ctx| loom::domain::ops::owner_proof::record(tx, ctx, &proofs));
+            if let Err(e) = recorded {
+                loom::errln!("loom: the owner proofs this call took were not recorded: {}", e.message);
+            }
         }
         let mut answer = ran.map_err(|mut e| {
             e.message = labels.text(&e.message).into_owned();
@@ -462,8 +466,7 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
         loom::owner::confirm_action(loom::owner::Act::of_key(&args.key), &confirmation.words)?;
     }
     let ids_after = repo_ids(app)?;
-    // The desktop's owner is signed in like the board's: who merges changes on his click, a critical key on his
-    // system check too.
+    // A critical key, who merges included, takes the owner's system check; any other takes his click.
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
         match native {
@@ -673,6 +676,8 @@ mod tests {
         assert_eq!(dialogs(), 2, "dropping a release gate lets it through");
         set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
         assert_eq!(dialogs(), 3, "how the owner is proven");
+        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });
+        assert_eq!(dialogs(), 4, "who merges");
         let _ = std::fs::remove_dir_all(dir);
     }
 
