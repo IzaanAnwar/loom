@@ -1292,6 +1292,7 @@ fn a_tag_deploy_failure_never_counts_as_the_prs_ci() {
         serde_json::from_str(include_str!("../fixtures/gh/graphql-repos.json")).unwrap();
     let mut node = fixture["data"]["open"]["nodes"][1].clone();
     node["body"] = json!(format!("Work: {work}"));
+    node["createdAt"] = json!("2026-11-03T09:00:00Z");
     node["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = json!([{
         "name": "Deploy",
         "status": "COMPLETED",

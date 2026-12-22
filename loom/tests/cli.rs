@@ -2016,11 +2016,15 @@ fn evidence_shows_the_revision_and_work_list_filters_by_accountable() {
     assert!(String::from_utf8_lossy(&listed.stdout).contains(sha));
 }
 
-/// `wait ci`: an unknown repo exits non-zero; a PR URL needs no config and waits for queued Actions workflows.
-#[cfg(unix)] // a fake gh as a shell script on PATH
-#[test]
-fn wait_ci_exits_non_zero_on_an_unknown_repo_and_waits_for_every_workflow_from_a_pr_url() {
-    let cli = Cli::new("cli-wait-ci");
+/// A fake `gh` on PATH that answers every GraphQL read with the file `answer`, for `wait ci`.
+#[cfg(unix)]
+struct FakeGh {
+    answer: std::path::PathBuf,
+    path: String,
+}
+
+#[cfg(unix)]
+fn fake_gh(cli: &Cli) -> FakeGh {
     let bin = cli.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let gh = bin.join("gh");
@@ -2029,18 +2033,36 @@ fn wait_ci_exits_non_zero_on_an_unknown_repo_and_waits_for_every_workflow_from_a
         .unwrap();
     std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    let wait = |args: &[&str]| {
-        let out = cli.cmd(T0, args).env("PATH", &path).env("LOOM_SESSION", "s1").output().unwrap();
-        (
-            out.status.code(),
-            String::from_utf8_lossy(&out.stdout).to_string(),
-            String::from_utf8_lossy(&out.stderr).to_string(),
-        )
-    };
+    FakeGh { answer, path }
+}
 
-    let (code, _, err) = wait(&["wait", "ci", "unlisted-app#38", "--for", "10s"]);
+/// Runs loom with the fake `gh`, as session s1: exit code, stdout, stderr.
+#[cfg(unix)]
+fn with_gh(cli: &Cli, gh: &FakeGh, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = cli.cmd(T0, args).env("PATH", &gh.path).env("LOOM_SESSION", "s1").output().unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+/// `wait ci` on a repo missing from loom.toml exits non-zero and says how to name the PR.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn wait_ci_exits_non_zero_on_an_unknown_repo() {
+    let cli = Cli::new("cli-wait-ci-unknown");
+    let gh = fake_gh(&cli);
+    let (code, _, err) = with_gh(&cli, &gh, &["wait", "ci", "unlisted-app#38", "--for", "10s"]);
     assert_ne!(code, Some(0), "a wait that never armed never looks finished: {err}");
     assert!(err.contains("unlisted-app") && err.contains("URL"), "says how to name it: {err}");
+}
+
+/// `wait ci` on a PR URL needs no config and waits for a queued Actions workflow.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn wait_ci_from_a_pr_url_waits_for_a_queued_workflow() {
+    let cli = Cli::new("cli-wait-ci-url");
+    let gh = fake_gh(&cli);
+    let answer = gh.answer.clone();
+    let wait = |args: &[&str]| with_gh(&cli, &gh, args);
 
     // Pushed at 09:55, five minutes before T0: past the settle.
     let pr = |actions: &str, checks: Value| {

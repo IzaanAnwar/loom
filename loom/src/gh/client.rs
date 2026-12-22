@@ -10,7 +10,8 @@ const DONE_LIMIT: u32 = 30;
 const PR_FIELDS: &str =
     "id number title url state isDraft createdAt updatedAt mergedAt closedAt body headRefName headRefOid headRepository { nameWithOwner } baseRefName baseRefOid
     baseRef { branchProtectionRule { requiresStrictStatusChecks requiredStatusCheckContexts }
-      rules(first: 20) { nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } }
+      rules(first: 20) { pageInfo { hasNextPage }
+        nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } }
     author { login __typename } mergeCommit { oid } reviewDecision mergeable mergeStateStatus
     closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
     reviews(first: 50) { nodes { id state submittedAt author { login } } }
@@ -18,7 +19,8 @@ const PR_FIELDS: &str =
       ... on CheckRun { name status conclusion startedAt completedAt detailsUrl steps(first: 1) { totalCount }
         annotations(first: 5) { nodes { message } } checkSuite { app { slug } branch { name } workflowRun { event } } }
       ... on StatusContext { context state createdAt targetUrl } } } }
-      checkSuites(first: 50) { nodes { status createdAt app { slug } branch { name } workflowRun { event } } } } } }
+      checkSuites(first: 50) { pageInfo { hasNextPage }
+        nodes { status conclusion createdAt app { slug } branch { name } workflowRun { event } } } } } }
     recent: commits(last: 10) { totalCount nodes { commit { oid messageHeadline committedDate
       author { name user { login } } } } }
     changedFiles files(first: 100) { nodes { path changeType } }";
@@ -93,7 +95,8 @@ mod tests {
             q.contains("baseRef { branchProtectionRule { requiresStrictStatusChecks requiredStatusCheckContexts }")
         );
         assert!(q.contains("requiredStatusChecks { context }"), "{q}");
-        assert!(q.contains("checkSuites(first: 50) { nodes { status createdAt app { slug }"), "{q}");
+        assert!(q.contains("checkSuites(first: 50) { pageInfo { hasNextPage }"), "{q}");
+        assert!(q.contains("nodes { status conclusion createdAt app { slug }"), "{q}");
         assert!(q.contains("\"is:pr is:open sort:updated-desc repo:acme/acme-app repo:acme/acme-cert-manager\""));
         assert!(q.contains("is:pr is:closed sort:updated-desc updated:>=2026-11-03T10:00:00Z repo:"));
         c.repos.insert("loom".into(), "otherowner/loom".into());

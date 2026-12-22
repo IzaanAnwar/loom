@@ -245,11 +245,62 @@ fn a_sync_ends_waits_whose_waiter_is_gone() {
     let resp: loom::gh::node::Response = serde_json::from_value(json!({"data": {"r0": {
         "nameWithOwner": "acme/acme-app", "databaseId": 101, "pullRequest": node}}}))
     .unwrap();
-    let renames = loom::gh::sync::prefetch(&env.cfg.gh, &env.cfg.me.logins(), &resp, at);
-    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &renames, at, Some(PR)));
+    sync_read(&mut env, &resp, at, Some(PR));
     let ended = env.db_read(|r| wait::get(r, &w.id));
     assert_eq!(ended.state, WaitState::Fired, "ended by the sync itself, with no settle call");
     assert_eq!(ended.found.unwrap().outcome, "merged");
+}
+
+/// Applies a GitHub read made at `at`, as `loom sync gh` does.
+fn sync_read(env: &mut Env, resp: &loom::gh::node::Response, at: Ts, only: Option<&str>) {
+    let renames = loom::gh::sync::prefetch(&env.cfg.gh, &env.cfg.me.logins(), resp, at);
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, resp, &renames, at, only));
+}
+
+/// A sync times out every wait past its deadline, of any kind, though nothing else settles it.
+#[test]
+fn a_sync_times_out_waits_past_their_deadline() {
+    let mut env = Env::new("waits-synced-deadline");
+    env.start_session("s1");
+    let fake = Fake::default();
+    let later = Trigger::Timer { at: env.now().plus(Duration::from_secs(7200)) };
+    let w = arm_as(&mut env, "s1", Arm { deadline: Duration::from_secs(600), ..arm(later) }, &fake);
+    assert_eq!(w.state, WaitState::Armed);
+    env.advance(11);
+    let empty: loom::gh::node::Response = serde_json::from_value(json!({"data": {"open": {"nodes": []}}})).unwrap();
+    let at = env.now();
+    sync_read(&mut env, &empty, at, None);
+    assert_eq!(env.db_read(|r| wait::get(r, &w.id)).state, WaitState::TimedOut);
+}
+
+/// A CI wait held by a required check that never reports ends as held once its checks are done for a while.
+#[test]
+fn a_ci_wait_held_on_a_missing_required_check_ends_as_held() {
+    let mut env = Env::new("waits-ci-held");
+    env.start_session("s1");
+    let (now, fake) = (env.now(), Fake::default());
+    let hold = |env: &mut Env, at: Ts| {
+        set_pr(env, "aaaaaaa1", CiState::Pending, vec![check("lint", "success", Some(now))], at);
+        env.as_(&human(), |tx, _| {
+            let mut p = tx.pr(PR)?.unwrap();
+            p.detail.ci_hold = Some("required checks not reported yet: e2e".into());
+            p.detail.ci_blocked = true;
+            tx.upsert_pr(&p)
+        });
+    };
+    hold(&mut env, now);
+    let w = arm_as(&mut env, "s1", ci_wait("aaaaaaa1", now), &fake);
+    assert_eq!(w.state, WaitState::Armed);
+    env.advance(5);
+    let at = env.now();
+    hold(&mut env, at);
+    assert_eq!(settle(&mut env, "s1", &w.id, &fake).state, WaitState::Armed, "a required check may still come");
+    env.advance(6);
+    let at = env.now();
+    hold(&mut env, at);
+    let found = settle(&mut env, "s1", &w.id, &fake).found.unwrap();
+    assert_eq!(found.outcome, "held");
+    assert!(found.detail.contains("required checks not reported yet: e2e"), "{}", found.detail);
 }
 
 /// A cancelled CI run ends a CI wait as cancelled, never as a failure or a pass.

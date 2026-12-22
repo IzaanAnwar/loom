@@ -36,6 +36,8 @@ pub const DEADLINE_MAX: Duration = Duration::from_secs(7 * 86_400);
 /// move even when GitHub never showed the pin. GitHub normally shows a push within seconds; this bounds how late a
 /// real move is reported when it doesn't.
 pub const HEAD_SETTLE: Duration = Duration::from_secs(120);
+/// How long a CI wait stays on a blocked hold after its checks finished before it ends as held.
+pub const HELD_AFTER: Duration = Duration::from_secs(600);
 
 /// Where a PR wait's commit came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

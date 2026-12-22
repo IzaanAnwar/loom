@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::ci::CiTiming;
 use super::node::{PrNode, Response};
 use super::renames::Renames;
 use super::snapshot::{Snapshot, Who, snapshot};
@@ -33,7 +34,7 @@ pub fn prefetch(gh: &super::GhConfig, self_logins: &[String], resp: &Response, a
     for (repo, node) in data.prs() {
         let who = Who { self_logins, author_id: None, work_id: None, stale_before: None };
         // Only the PR's state and head are read here, never its CI.
-        let snap = snapshot(repo, node, who, at, Duration::ZERO);
+        let snap = snapshot(repo, node, who, at, CiTiming::default());
         if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
             continue;
         }
@@ -246,7 +247,8 @@ fn sync_one(
     let work_id = works.first().cloned();
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
     let who = Who { self_logins: &self_logins, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
-    let mut snap = snapshot(repo, node, who, fetched_at, known.ci_settle);
+    let timing = CiTiming { settle: known.ci_settle, head_seen: head_seen(old.as_ref(), node, fetched_at) };
+    let mut snap = snapshot(repo, node, who, fetched_at, timing);
     snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));
     let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
     if let (true, (Some(head), Some(base))) = (snap.pr.detail.renamed, revisions)
@@ -281,6 +283,16 @@ fn sync_one(
     }
     ops::merge::settle(tx, ctx, &snap.pr.url)?;
     Ok(Some(snap))
+}
+
+/// When loom first saw `node`'s head replace another, where GitHub's own times can't date it: kept while the
+/// head stays.
+fn head_seen(old: Option<&Pr>, node: &PrNode, now: Ts) -> Option<Ts> {
+    let old = old?;
+    if old.head_sha == node.head_ref_oid {
+        return old.detail.head_seen_at;
+    }
+    super::ci::needs_sighting(node, old.synced_at).then_some(now)
 }
 
 /// A PR is linked when it is first synced, and a closed or merged one is never fetched again, so a PR stored
@@ -855,7 +867,7 @@ mod tests {
             let work = ItemKeys::new(["ITEM"]).from_branch(&n.head_ref_name);
             let stale_before = Some("2026-10-20T12:00:00Z".parse().unwrap());
             let who = Who { self_logins: &logins, author_id: None, work_id: work, stale_before };
-            out.push(snapshot(repo, n, who, now, Duration::from_secs(60)));
+            out.push(snapshot(repo, n, who, now, CiTiming { settle: Duration::from_secs(60), head_seen: None }));
         }
         out
     }

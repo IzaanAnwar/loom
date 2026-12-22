@@ -330,9 +330,7 @@ const NO_CHECKS: &str = "this repo runs no checks on pull requests: add one, or 
 
 /// Every failed check on the head was cancelled or superseded.
 fn only_cancelled(pr: &Pr) -> bool {
-    let checks = pr.checks.as_array().into_iter().flatten();
-    let failed: Vec<&Value> = checks.filter(|c| crate::gh::snapshot::stored_state(c) == CiState::Failure).collect();
-    !failed.is_empty() && failed.iter().all(|c| crate::gh::snapshot::cancelled(c))
+    crate::gh::snapshot::only_cancelled(pr.checks.as_array().map_or(&[], Vec::as_slice))
 }
 
 /// CI on `pr`'s head now.
@@ -348,11 +346,15 @@ pub fn ci_on_as_of(r: &dyn Reader, cfg: &Config, pr: &Pr, as_of: Option<Ts>) -> 
     let refused = match ci_start(pr) {
         CiStart::Green => return Ok(CiOn { ok: true, why: format!("checks green on {at}"), proof: None }),
         CiStart::Running => match &pr.detail.ci_hold {
+            Some(hold) if pr.detail.ci_blocked => return no(format!("CI held on {at}: {hold}")),
             Some(hold) => return no(format!("checks still running on {at}: {hold}")),
             None => return no(format!("checks still running on {at}")),
         },
         CiStart::NoChecks => return no(format!("no checks ran on {at}: {NO_CHECKS}")),
-        CiStart::Failed(names) if names.is_empty() => return no(format!("checks failed on {at}")),
+        CiStart::Failed(names) if names.is_empty() => match &pr.detail.ci_hold {
+            Some(hold) => return no(format!("checks failed on {at}: {hold}")),
+            None => return no(format!("checks failed on {at}")),
+        },
         CiStart::Failed(names) if only_cancelled(pr) => {
             return no(format!("CI was cancelled on {at}: {}; re-run it", names.join(", ")));
         }

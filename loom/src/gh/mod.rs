@@ -2,6 +2,7 @@
 //! `gate` opens the policy gates, `release` reads shipped work from local clones.
 
 pub mod api;
+pub mod ci;
 pub mod client;
 pub mod cmd;
 pub mod glob;
@@ -242,12 +243,10 @@ impl GhConfig {
         let full = if repo.contains('/') {
             self.repo_full(repo).map_err(|_| bad())?
         } else {
-            let (key, _) = self
-                .resolve_service(repo)
-                .ok_or_else(|| {
-                    Error::usage(format!(
-                        "no repo {repo:?} in loom.toml [gh.repos]: name the PR by its URL or owner/name#N, which \
-                         need no config"
+            let (key, _) = self.resolve_service(repo).ok_or_else(|| {
+                Error::usage(format!(
+                    "no repo {repo:?} in loom.toml [gh.repos]: name the PR by its URL or owner/name#N, which need no \
+                     config"
                 ))
             })?;
             self.repo_full(&self.repos[&key])?

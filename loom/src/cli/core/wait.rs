@@ -222,15 +222,21 @@ fn refuse_detached_subagent(app: &mut App) -> Result<()> {
 fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
     let mut heartbeat = Heartbeat::start(app.clock.now());
     let mut asked_github = app.clock.now();
+    let mut shown_hold = None;
     while w.state == WaitState::Armed {
         std::thread::sleep(LOOK_EVERY.min(left_before(w.deadline, app.clock.now())));
         heartbeat.beat(app)?;
         let now = app.clock.now();
-        let synced = match w.trigger.pr() {
-            Some(pr) => app.read(|r, _| Ok(r.pr(pr)?.map(|p| p.synced_at)))?,
+        let row = match w.trigger.pr() {
+            Some(pr) => app.read(|r, _| r.pr(pr))?,
             None => None,
         };
-        let github_due = asks_github(asked_github, synced, now);
+        let hold = row.as_ref().filter(|_| w.trigger.on() == "ci").and_then(|p| p.detail.ci_hold.clone());
+        if hold.is_some() && hold != shown_hold {
+            crate::errln!("loom wait: {}: {}", w.trigger.describe(), hold.as_deref().unwrap_or_default());
+            shown_hold = hold;
+        }
+        let github_due = asks_github(asked_github, row.map(|p| p.synced_at), now);
         if let Some(pr) = w.trigger.pr().filter(|_| github_due).map(str::to_string) {
             asked_github = now;
             let left = left_before(w.deadline, app.clock.now());
