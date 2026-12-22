@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The item's room thread: who is on it, the messages with read receipts, agent status notes folded, and a
-/// composer that reaches everyone on it.
+/// composer that reaches the sessions working on the item (`work:<ID>`), never the whole room.
 struct ItemThread: View {
     let model: TodayModel
     let item: BoardItem
@@ -28,7 +28,7 @@ struct ItemThread: View {
                     Text(people.joined(separator: ", ")).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(2)
                 }
                 if messages.isEmpty {
-                    Text("No messages about this item yet. A message here reaches its sessions and teammates.")
+                    Text("No messages about this item yet. A message here reaches the sessions working on it.")
                         .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                 }
                 ForEach(messages.filter { showsNotes || !isNote($0) }.map(RoomPost.init)) { message in
@@ -71,8 +71,9 @@ struct ItemThread: View {
             .padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(Ink.card))
             .overlay(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).strokeBorder(Ink.strongLine))
-            Text(card == nil ? "Everyone on the thread gets it, its sessions included." : "Everyone on the shared board sees it.")
+            Text(card == nil ? reachCaption : "Everyone on the shared board sees it.")
                 .font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                .lineLimit(3)
         }
         .padding(.top, 4)
     }
@@ -83,10 +84,38 @@ struct ItemThread: View {
         Task {
             if let card {
                 if await model.comment(on: card.id, text: text) { draft = "" }
-            } else if await model.act("room.post", ["text": .string(text), "to": "all", "work": .string(item.id)], done: "Sent to the thread") {
+            } else if await model.act("room.post", ["text": .string(text), "to": .string("work:" + item.id), "work": .string(item.id)], done: "Sent to the thread") {
                 draft = ""
                 await load()
             }
+        }
+    }
+
+    /// Who a message here reaches now, as loom works it out from its own facts (`room.thread`'s `reaches`).
+    private var reachCaption: String {
+        guard let reaches = thread?["reaches"], !reaches.isNull else { return "Goes to the sessions working on this item." }
+        let names = reaches["members"].array.compactMap { member -> String? in
+            guard let handle = member["handle"].string else { return nil }
+            guard let why = member["why"][0].string.flatMap(Self.reason) else { return handle }
+            return "\(handle) (\(why))"
+        }
+        if names.isEmpty {
+            return "Nobody is on this item now: it waits and reaches the next session that takes it."
+        }
+        return "Goes to " + (ListFormatter.localizedString(byJoining: names)) + ". Nobody else gets it."
+    }
+
+    /// Why a session counts as on the item, in a few words.
+    private static func reason(_ why: String) -> String? {
+        switch why {
+        case "runs": "working on it"
+        case "holds": "holds it"
+        case "pr": "holds its PR"
+        case "branch": "on its branch"
+        case "files": "editing its files"
+        case "handoff": "wrote its handoff"
+        case "thread": "wrote here"
+        default: nil
         }
     }
 
