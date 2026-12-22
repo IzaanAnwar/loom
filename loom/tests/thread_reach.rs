@@ -178,7 +178,8 @@ fn a_message_from_the_only_session_on_the_item_waits_for_the_next() {
     env.builder("s-alone", &c).unwrap();
     let sent = post(&mut env, &session("s-alone"), Some(&format!("work:{c}")), None, "the VAT table is stale");
     assert!(sent.recipients.is_empty(), "{sent:?}");
-    env.as_(&session("s-alone"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-alone"));
+    take_file(&mut env, "s-alone", &c, "src/vat.rs");
+    assert!(!got(&mut env, "s-alone", &sent.id), "never to its own sender");
     assert_eq!(read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &c)).waiting, 1, "still waiting");
     env.builder("s-next", &c).unwrap();
     env.as_(&session("s-next"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-next"));
@@ -213,8 +214,7 @@ fn a_file_hold_for_the_item_counts() {
     assert_eq!(reach.members[0].why, [ops::item_reach::Why::Files]);
 }
 
-/// A file still held from a take older than the claim window counts its session once the file is taken for the item
-/// again; that new take is what puts its taker on the item and hands it the waiting mail.
+/// An old file hold counts once the file is taken for the item again.
 #[test]
 fn an_old_file_hold_counts_once_the_file_is_taken_again() {
     let mut env = Env::new("reach-old-hold");
@@ -345,8 +345,7 @@ fn a_claim_for_an_ended_session_leaves_the_mail_waiting() {
     assert!(got(&mut env, "s-next", &sent.id));
 }
 
-/// A session an event does not put on the item gets none of its mail: an earlier handoff writer, writing elsewhere
-/// or claiming the item's closed PR.
+/// A session no event puts on the item gets none of its mail.
 #[test]
 fn a_session_not_on_the_item_gets_none_of_its_mail() {
     let mut env = Env::new("reach-not-on");
@@ -409,4 +408,138 @@ fn a_subagents_question_to_its_item_does_not_chase_its_session() {
     };
     assert_eq!(chases(&mut env, "s1"), 0, "no reminder about its own subagent's question");
     assert_eq!(chases(&mut env, "s2"), 1);
+}
+
+/// A session that comes back after the claim window gets the waiting mail of the item it holds.
+#[test]
+fn a_session_coming_back_gets_its_items_waiting_mail() {
+    let mut env = Env::new("reach-back");
+    env.start_session("s-a");
+    let x = env.work("Invoices");
+    env.builder("s-a", &x).unwrap();
+    env.advance(13 * 60);
+    let sent = post(&mut env, &human(), Some(&format!("work:{x}")), None, "stop before you push");
+    assert!(sent.recipients.is_empty(), "{sent:?}");
+    env.start_session("s-a");
+    assert!(got(&mut env, "s-a", &sent.id));
+}
+
+/// A run bound to the item later puts its session on it.
+#[test]
+fn a_run_bound_to_the_item_takes_its_waiting_mail() {
+    let mut env = Env::new("reach-bound");
+    env.start_session("s-b");
+    let x = env.work("Invoices");
+    let y = env.work("Exports");
+    let run = env.subagent("s-b", "ag-0aa1bb2c", &y);
+    let sent = post(&mut env, &human(), Some(&format!("work:{x}")), None, "review this one too");
+    assert!(sent.recipients.is_empty(), "{sent:?}");
+    env.as_(&human(), |tx, ctx| ops::run::bind(tx, ctx, &run.id, &x, None, None));
+    assert!(got(&mut env, "s-b", &sent.id));
+}
+
+/// A session that takes an item back after releasing it gets its waiting mail.
+#[test]
+fn a_session_taking_the_item_back_gets_its_waiting_mail() {
+    let mut env = Env::new("reach-again");
+    env.start_session("s-c");
+    let x = env.work("Invoices");
+    let claim = |env: &mut Env| {
+        env.as_(&session("s-c"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &x, ClaimHow::Explicit, None))
+    };
+    claim(&mut env);
+    env.as_(&session("s-c"), |tx, ctx| ops::claim::release(tx, ctx, ClaimKind::Work, &x));
+    let sent = post(&mut env, &human(), Some(&format!("work:{x}")), None, "it's yours again");
+    assert!(sent.recipients.is_empty(), "{sent:?}");
+    claim(&mut env);
+    assert!(got(&mut env, "s-c", &sent.id));
+}
+
+/// Expired item mail is dropped at the next join on any item.
+#[test]
+fn expired_item_mail_is_dropped_at_any_join() {
+    let mut env = Env::new("reach-expire-any");
+    let x = env.work("Archive");
+    let y = env.work("Exports");
+    post(&mut env, &human(), Some(&format!("work:{x}")), None, "old news");
+    env.advance(8 * 24 * 60);
+    env.start_session("s-y");
+    env.as_(&session("s-y"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &y, ClaimHow::Explicit, None));
+    let held = read(&mut env, |r, _| r.mailbox(&ops::item_reach::mailbox(&x)));
+    assert!(held.is_empty(), "{held:?}");
+}
+
+/// Every event kind that changes what `people()` reads is a join, the revival path, or can't put a session on an item.
+#[cfg(feature = "test-fault")]
+#[test]
+fn every_event_people_reads_is_a_join() {
+    let (mut env, a, _) = two_items("reach-joins");
+    take_file(&mut env, "s-run", &a, "src/a.rs");
+    let url = put_pr(&mut env, &a, &[], PrState::Open);
+    env.as_(&session("s-run"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &url, ClaimHow::Explicit, None));
+    read(&mut env, |r, ctx| ops::item_reach::people(r, ctx, &a));
+    let consulted = ops::item_reach::consulted();
+    let kinds: Vec<&str> = include_str!("../src/domain/event.rs")
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("pub const ")?.split_once(": &str = \"")?.1.strip_suffix("\";"))
+        .collect();
+    let revival = ["session.started"];
+    let cannot = [
+        ("run.queued", "a queued run is not live"),
+        ("run.refused", "no run starts"),
+        ("run.check_started", "a live run's step"),
+        ("run.check_finished", "a live run's step"),
+        ("run.error", "a run's failure"),
+        ("run.ended", "ends a run"),
+        ("run.lost", "ends a run"),
+        ("run.usage", "token counts"),
+        ("claim.released", "removes a claim"),
+        ("claim.held", "a take landing; the take counted"),
+        ("claim.cleared", "ends a file hold"),
+        ("claim.refused", "a judgment on a take"),
+        ("claim.conflict", "a judgment on a take"),
+        ("claim.late", "a judgment on a take"),
+        ("claim.unjudged", "a judgment on a take"),
+        ("claim.gate", "a judgment on a take"),
+        ("pr.linked", "who holds a PR changes only through claim.set"),
+        ("pr.merged", "ends a PR"),
+        ("pr.closed", "ends a PR"),
+        ("pr.unlinked", "takes an item off a PR"),
+        ("pr.link_proposed", "a proposal links nothing"),
+        ("pr.link_dismissed", "a proposal links nothing"),
+        ("pr.handed_over", "who holds a PR changes only through claim.set"),
+        ("pr.ci", "no holder, item or branch change"),
+        ("pr.jira_noted", "no holder, item or branch change"),
+        ("pr.jira_note_failed", "no holder, item or branch change"),
+        ("session.ended", "ends a session"),
+        ("session.orchestrator_claimed", "a role, not liveness"),
+        ("session.process", "a process record, not liveness"),
+        ("session.named", "a name"),
+        ("session.rested", "rest doesn't change liveness"),
+        ("session.woke", "rest doesn't change liveness"),
+        ("session.works_as", "a role, not liveness"),
+        ("session.unreachable", "a delivery note"),
+        ("guest.added", "makes a guest, never on an item"),
+        ("guest.revoked", "ends a guest"),
+    ];
+    for family in ["run", "claim", "pr", "session"] {
+        assert!(consulted.contains(family), "people() reads {family}: {consulted:?}");
+    }
+    for read in &consulted {
+        if read.contains('.') {
+            assert!(ops::item_reach::JOINS.contains(&read.as_str()), "people() reads {read}, so it is a join");
+            continue;
+        }
+        let families = if read == "session" { vec!["guest.".to_string()] } else { vec![] };
+        let families: Vec<String> = families.into_iter().chain([format!("{read}.")]).collect();
+        for kind in kinds.iter().filter(|k| families.iter().any(|f| k.starts_with(f.as_str()))) {
+            let known = ops::item_reach::JOINS.contains(kind)
+                || revival.contains(kind)
+                || cannot.iter().any(|(k, _)| k == kind);
+            assert!(
+                known,
+                "{kind} changes what people() reads ({read}): make it a join or say why it can't add a session"
+            );
+        }
+    }
 }

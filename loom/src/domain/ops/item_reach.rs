@@ -94,11 +94,27 @@ pub fn preview(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Reach> {
     Ok(Reach { to: mailbox(&work), members: people(r, ctx, &work)?, waiting })
 }
 
+/// The events that can put a session among an item's people: each changes something `people()` reads.
+pub const JOINS: &[&str] = &[
+    ty::RUN_STARTED,
+    ty::RUN_BOUND,
+    ty::RUN_REVIVED,
+    ty::RUN_REOPENED,
+    ty::RUN_RESUMED,
+    ty::CLAIM_SET,
+    ty::CLAIM_TAKE,
+    ty::PR_OPENED,
+    ty::PR_UPDATED,
+    ty::WORK_HANDOFF,
+    ty::MSG_SENT,
+];
+
 /// The live sessions on `work_id` (its created id), in the order found: strongest reason first.
 pub fn people(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Reached>> {
     #[cfg(feature = "test-fault")]
     PEOPLE_READS.with(|n| n.set(n.get() + 1));
     let mut out = People { r, ctx, found: Vec::new() };
+    consult(&["run", "claim", "pr"]);
     let live_runs = r.runs(&RunQuery { states: super::live_states(), ..Default::default() })?;
     for run in live_runs.iter().filter(|run| run.work_id.as_deref() == Some(work_id)) {
         out.add(run.session_id.as_deref(), Why::Runs)?;
@@ -143,6 +159,7 @@ pub fn people(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Reached>> 
         out.add(Some(&session), Why::Files)?;
     }
     let wrote = |kind: &str, limit: Option<usize>| {
+        consult(&[kind]);
         r.events(&EventQuery {
             kinds: vec![kind.to_string()],
             work_id: Some(work_id.to_string()),
@@ -163,6 +180,7 @@ pub fn people(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Reached>> 
 
 /// Sessions holding files for the item, read only from takes for it within the claim window to keep each call cheap.
 fn file_holders(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
+    consult(&[ty::CLAIM_TAKE, "claim", "pr", "session", "run"]);
     let takes = r.events(&EventQuery {
         kinds: vec![ty::CLAIM_TAKE.to_string()],
         since: Some(ctx.now.minus(claim::CLAIM_TTL)),
@@ -205,6 +223,24 @@ thread_local! {
     static PEOPLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(feature = "test-fault")]
+thread_local! {
+    static CONSULTED: std::cell::RefCell<BTreeSet<String>> = const { std::cell::RefCell::new(BTreeSet::new()) };
+}
+
+/// Notes what `people()` reads: an event kind, or a family of rows (`run`, `claim`, `pr`, `session`).
+fn consult(_what: &[&str]) {
+    #[cfg(feature = "test-fault")]
+    CONSULTED.with(|c| c.borrow_mut().extend(_what.iter().map(|w| w.to_string())));
+}
+
+/// Everything `people()` has read on this thread.
+#[cfg(feature = "test-fault")]
+#[doc(hidden)]
+pub fn consulted() -> BTreeSet<String> {
+    CONSULTED.with(|c| c.borrow().clone())
+}
+
 /// How many times this thread has worked out an item's people.
 #[cfg(feature = "test-fault")]
 #[doc(hidden)]
@@ -232,6 +268,7 @@ impl People<'_> {
             }
             return Ok(());
         }
+        consult(&["session"]);
         match session_live(self.r, session, self.ctx.now)? {
             Some(s) if !s.is_guest() => {
                 let handle = msg::handle(self.r, &msg::Member::main(session))?;
@@ -243,14 +280,9 @@ impl People<'_> {
     }
 }
 
-/// Hands waiting item mail to the session an event puts on an item: a run, a claim, a file take, a handoff, a post
-/// in its thread, or a PR that names it. Runs once for each event loom records.
+/// Hands an item's waiting mail to the session an event puts on it.
 pub fn on_event(tx: &mut dyn Tx, ctx: &Ctx, e: &Event) -> Result<()> {
-    if !matches!(
-        e.kind.as_str(),
-        ty::RUN_STARTED | ty::CLAIM_SET | ty::CLAIM_TAKE | ty::WORK_HANDOFF | ty::MSG_SENT | ty::PR_OPENED
-    ) || !mail_waits(&*tx)?
-    {
+    if !JOINS.contains(&e.kind.as_str()) || !mail_waits(tx, ctx)? {
         return Ok(());
     }
     let (items, session) = joined(&*tx, ctx, e)?;
@@ -262,9 +294,26 @@ pub fn on_event(tx: &mut dyn Tx, ctx: &Ctx, e: &Event) -> Result<()> {
     Ok(())
 }
 
-/// Whether any item has mail waiting.
-fn mail_waits(r: &dyn Reader) -> Result<bool> {
-    Ok(r.mailbox_names()?.iter().any(|(name, _)| item_of(name).is_some()))
+/// Hands a session that comes back to life the waiting mail of every item it is on.
+pub fn on_revived(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<()> {
+    if !mail_waits(tx, ctx)? {
+        return Ok(());
+    }
+    let waiting: Vec<String> =
+        tx.mailbox_names()?.iter().filter_map(|(name, _)| item_of(name).map(str::to_string)).collect();
+    for work in waiting {
+        deliver_waiting(tx, ctx, &work, session)?;
+    }
+    Ok(())
+}
+
+/// Whether any item has mail waiting, once mail older than `msg::WAITS_FOR` is dropped.
+fn mail_waits(tx: &mut dyn Tx, ctx: &Ctx) -> Result<bool> {
+    if !tx.mail_held_under(PREFIX)? {
+        return Ok(false);
+    }
+    tx.drop_mail_before(PREFIX, ctx.now.minus(msg::WAITS_FOR))?;
+    tx.mail_held_under(PREFIX)
 }
 
 /// The items an event ties to a session, and that session.
@@ -282,11 +331,22 @@ fn joined(r: &dyn Reader, ctx: &Ctx, e: &Event) -> Result<(BTreeSet<String>, Opt
                 None => {}
             }
         }
-        // A PR names the item by sync or link, with no session: its claim holder is the one it ties.
-        ty::PR_OPENED => {
-            items.extend(e.work_id.clone());
+        // Sync and links write PR facts with no session: the PR's holder is the one they tie.
+        ty::PR_OPENED | ty::PR_UPDATED => {
             let url = e.subject.as_deref().unwrap_or_default();
+            items.extend(e.work_id.clone());
+            items.extend(r.pr(url)?.into_iter().flat_map(pr_items));
             session = claim::owner(r, ctx.now, ClaimKind::Pr, url)?.map(|o| o.claim.session_id);
+        }
+        ty::RUN_STARTED | ty::RUN_BOUND | ty::RUN_REVIVED | ty::RUN_REOPENED | ty::RUN_RESUMED => {
+            items.extend(e.work_id.clone());
+            if let Some(run) = e.run_id.as_deref().map(|id| r.run(id)).transpose()?.flatten() {
+                items.extend(run.work_id.clone());
+                if let Some(b) = run.branch.as_deref() {
+                    items.extend(branch_items(r, ctx, b)?);
+                }
+                session = session.or(run.session_id);
+            }
         }
         _ => items.extend(e.work_id.clone()),
     }
@@ -306,14 +366,9 @@ fn branch_items(r: &dyn Reader, ctx: &Ctx, branch: &str) -> Result<BTreeSet<Stri
     Ok(items)
 }
 
-/// Delivers the item's waiting mail to `session` when it is now one of the item's people; a message stays waiting
-/// for someone else when `session` sent it. Mail older than `msg::WAITS_FOR` is dropped first.
-pub fn deliver_waiting(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, session: &str) -> Result<u32> {
+/// Delivers the item's waiting mail to `session` if it is on the item, keeping its own messages waiting.
+fn deliver_waiting(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, session: &str) -> Result<u32> {
     let name = mailbox(work_id);
-    if tx.mailbox(&name)?.is_empty() {
-        return Ok(0);
-    }
-    tx.drop_mail_before(PREFIX, ctx.now.minus(msg::WAITS_FOR))?;
     let me = msg::Member::main(session);
     let mut mail = Vec::new();
     for seq in tx.mailbox(&name)? {

@@ -309,6 +309,8 @@ pub trait Reader {
     /// The `msg.received` seqs held for a name or role no live session has.
     fn mailbox(&self, name: &str) -> Result<Vec<i64>>;
     fn mailbox_names(&self) -> Result<Vec<(String, i64)>>;
+    /// Whether any mail is held under a name starting with `prefix`.
+    fn mail_held_under(&self, prefix: &str) -> Result<bool>;
     /// The scheduler's queue for a domain, in turn order: priority, then first come.
     fn lock_waits(&self, domain: &str) -> Result<Vec<LockWait>>;
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
