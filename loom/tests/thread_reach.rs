@@ -213,86 +213,72 @@ fn a_file_hold_for_the_item_counts() {
     assert_eq!(reach.members[0].why, [ops::item_reach::Why::Files]);
 }
 
-/// A file still held from a take older than the claim window puts its session on the item at its prompt.
+/// A file still held from a take older than the claim window counts its session once the file is taken for the item
+/// again; that new take is what puts its taker on the item and hands it the waiting mail.
 #[test]
-fn an_old_file_hold_takes_the_items_waiting_mail() {
+fn an_old_file_hold_counts_once_the_file_is_taken_again() {
     let mut env = Env::new("reach-old-hold");
     env.start_session("s-old");
-    env.start_session("s-new");
     let a = env.work("Invoices");
     take_file(&mut env, "s-old", &a, "src/a.rs");
     env.advance(13 * 60);
+    env.start_session("s-new");
     let sent = post(&mut env, &human(), Some(&format!("work:{a}")), None, "careful with src/a.rs");
     assert!(sent.recipients.is_empty(), "{sent:?}");
     take_file(&mut env, "s-new", &a, "src/a.rs");
+    assert!(got(&mut env, "s-new", &sent.id), "the take put s-new on the item");
     env.as_(&session("s-old"), |tx, ctx| tx.touch_session("s-old", ctx.now));
-    let reach = read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &a));
-    assert!(reach.members.iter().any(|m| m.session == "s-old"), "{reach:?}");
-    let n = env.as_(&session("s-old"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-old"));
-    assert_eq!(n, 1);
-    assert!(got(&mut env, "s-old", &sent.id), "the same hold that counts it on the item delivers the mail");
+    let next = post(&mut env, &human(), Some(&format!("work:{a}")), None, "both of you");
+    let mut reached = next.recipients.clone();
+    reached.sort();
+    assert_eq!(reached, ["s-new", "s-old"]);
 }
 
-/// A prompt reads the hold history of its own session's files only, however many other files are held.
-#[cfg(feature = "test-fault")]
-#[test]
-fn a_prompt_reads_only_its_own_file_holds() {
-    let mut env = Env::new("reach-own-holds");
-    env.start_session("s-idle");
-    env.start_session("s-own");
-    let busy = env.work("Busy");
-    let quiet = env.work("Quiet");
-    for n in 0..30 {
-        let sid = format!("s-{n}");
-        env.start_session(&sid);
-        take_file(&mut env, &sid, &busy, &format!("src/f{n}.rs"));
-    }
-    take_file(&mut env, "s-own", &busy, "src/own.rs");
-    post(&mut env, &human(), Some(&format!("work:{quiet}")), None, "for whoever takes it");
-    let mut files_read = |sid: &str| {
-        read(&mut env, |r, ctx| {
-            let before = ops::item_reach::files_read();
-            ops::item_reach::candidates(r, ctx, sid)?;
-            Ok(ops::item_reach::files_read() - before)
-        })
-    };
-    assert_eq!(files_read("s-idle"), 0, "a session on nothing reads no one's holds");
-    assert_eq!(files_read("s-own"), 1, "a session reads only the file it took");
-}
-
-/// Item mail nobody took within `msg::WAITS_FOR` is dropped.
+/// Item mail nobody took within `msg::WAITS_FOR` is dropped, and a later taker doesn't get it.
 #[test]
 fn waiting_item_mail_expires() {
     let mut env = Env::new("reach-expires");
-    env.start_session("s-idle");
     let c = env.work("Archive");
-    post(&mut env, &human(), Some(&format!("work:{c}")), None, "old news");
+    let sent = post(&mut env, &human(), Some(&format!("work:{c}")), None, "old news");
     env.advance(8 * 24 * 60);
-    env.as_(&session("s-idle"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-idle"));
     assert_eq!(read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &c)).waiting, 0);
+    env.start_session("s-late");
+    env.builder("s-late", &c).unwrap();
+    assert!(!got(&mut env, "s-late", &sent.id), "expired mail is never delivered");
 }
 
-/// A prompt checks only the waiting items its session is on, however many others wait.
-#[test]
-fn a_prompt_checks_only_its_own_waiting_items() {
-    let mut env = Env::new("reach-many");
-    env.start_session("s-on");
-    let mine = env.work("Mine");
-    for n in 0..40 {
-        let other = env.work(&format!("Other {n}"));
-        post(&mut env, &human(), Some(&format!("work:{other}")), None, "for later");
-    }
-    post(&mut env, &human(), Some(&format!("work:{mine}")), None, "for me");
-    env.as_(&session("s-on"), |tx, ctx| {
-        ops::claim::claim(tx, ctx, ClaimKind::Branch, &format!("{}-fix", mine.to_lowercase()), ClaimHow::Explicit, None)
-    });
-    let checked = read(&mut env, |r, ctx| ops::item_reach::candidates(r, ctx, "s-on"));
-    assert_eq!(checked, [mine], "one people() call, not one per waiting item");
-    let n = env.as_(&session("s-on"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-on"));
-    assert_eq!(n, 1, "its branch put it on the item");
+/// A synced PR for `work`, also for `also`, on branch `feature-x`.
+fn put_pr(env: &mut Env, work: &str, also: &[&str], state: PrState) -> String {
+    let now = env.now();
+    let url = "https://github.com/acme/acme-app/pull/7".to_string();
+    let pr = Pr {
+        url: url.clone(),
+        repo: "acme/acme-app".into(),
+        number: 7,
+        author_id: None,
+        branch: Some("feature-x".into()),
+        base: Some("main".into()),
+        work_id: Some(work.to_string()),
+        also_work: also.iter().map(|w| w.to_string()).collect(),
+        title: Some("Invoices and exports".into()),
+        state,
+        review: PrReview::None,
+        awaiting: PrAwaiting::None,
+        review_rounds: 0,
+        ci: CiState::None,
+        checks: serde_json::json!([]),
+        head_sha: None,
+        merge_sha: None,
+        opened_at: Some(now),
+        merged_at: None,
+        synced_at: now,
+        detail: Default::default(),
+    };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+    url
 }
 
-/// A PR linked to a second item puts the session that claims it, or its branch, on that item too.
+/// A claim on a PR linked to a second item, or on its branch, puts the session on that item too.
 #[test]
 fn a_pr_linked_to_another_item_takes_that_items_waiting_mail() {
     for (n, kind) in [ClaimKind::Pr, ClaimKind::Branch].into_iter().enumerate() {
@@ -300,38 +286,127 @@ fn a_pr_linked_to_another_item_takes_that_items_waiting_mail() {
         env.start_session("s-pr");
         let a = env.work("Invoices");
         let b = env.work("Exports");
-        let now = env.now();
-        let url = "https://github.com/acme/acme-app/pull/7".to_string();
-        let pr = Pr {
-            url: url.clone(),
-            repo: "acme/acme-app".into(),
-            number: 7,
-            author_id: None,
-            branch: Some("feature-x".into()),
-            base: Some("main".into()),
-            work_id: Some(a.clone()),
-            also_work: vec![b.clone()],
-            title: Some("Invoices and exports".into()),
-            state: PrState::Open,
-            review: PrReview::None,
-            awaiting: PrAwaiting::None,
-            review_rounds: 0,
-            ci: CiState::None,
-            checks: serde_json::json!([]),
-            head_sha: None,
-            merge_sha: None,
-            opened_at: Some(now),
-            merged_at: None,
-            synced_at: now,
-            detail: Default::default(),
-        };
-        env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+        let url = put_pr(&mut env, &a, &[&b], PrState::Open);
         let sent = post(&mut env, &human(), Some(&format!("work:{b}")), None, "exports change too");
         assert!(sent.recipients.is_empty(), "{sent:?}");
         let target = if kind == ClaimKind::Pr { url } else { "feature-x".to_string() };
         env.as_(&session("s-pr"), |tx, ctx| ops::claim::claim(tx, ctx, kind, &target, ClaimHow::Explicit, None));
-        let n = env.as_(&session("s-pr"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-pr"));
-        assert_eq!(n, 1, "{kind:?}");
         assert!(got(&mut env, "s-pr", &sent.id), "{kind:?}");
     }
+}
+
+/// Linking a PR to the item puts the PR's claim holder on it.
+#[test]
+fn a_pr_linked_later_takes_the_items_waiting_mail() {
+    let mut env = Env::new("reach-link-later");
+    env.start_session("s-pr");
+    let a = env.work("Invoices");
+    let b = env.work("Exports");
+    let url = put_pr(&mut env, &a, &[], PrState::Open);
+    env.as_(&session("s-pr"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &url, ClaimHow::Explicit, None));
+    let sent = post(&mut env, &human(), Some(&format!("work:{b}")), None, "exports change too");
+    assert!(sent.recipients.is_empty(), "{sent:?}");
+    env.as_(&human(), |tx, ctx| loom::gh::sync::link_pr(tx, ctx, &b, &url));
+    assert!(got(&mut env, "s-pr", &sent.id));
+}
+
+/// A prompt does no work for item mail: waiting mail moves only when a session joins the item.
+#[cfg(feature = "test-fault")]
+#[test]
+fn a_prompt_does_no_item_mail_work() {
+    let mut env = Env::new("reach-prompt");
+    env.start_session("s-on");
+    let mine = env.work("Mine");
+    let other = env.work("Other");
+    env.builder("s-on", &mine).unwrap();
+    post(&mut env, &session("s-on"), Some(&format!("work:{mine}")), None, "tests green");
+    post(&mut env, &human(), Some(&format!("work:{other}")), None, "for later");
+    let reads = env.as_(&session("s-on"), |tx, ctx| {
+        let before = ops::item_reach::people_reads();
+        msg::deliver_pending(tx, ctx, "s-on")?;
+        Ok(ops::item_reach::people_reads() - before)
+    });
+    assert_eq!(reads, 0);
+}
+
+/// The owner's claim for an ended session leaves the mail waiting for the next session that takes the item.
+#[test]
+fn a_claim_for_an_ended_session_leaves_the_mail_waiting() {
+    let mut env = Env::new("reach-claim-ended");
+    env.start_session("s-gone");
+    env.start_session("s-next");
+    let c = env.work("Ledger");
+    env.as_(&session("s-gone"), |tx, ctx| ops::session::end(tx, ctx, "s-gone", "exit", None));
+    let sent = post(&mut env, &human(), Some(&format!("work:{c}")), None, "the ledger is frozen");
+    env.as_(&human(), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &c, ClaimHow::Explicit, Some("s-gone")));
+    assert!(!got(&mut env, "s-gone", &sent.id));
+    assert_eq!(read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &c)).waiting, 1);
+    env.builder("s-next", &c).unwrap();
+    assert!(got(&mut env, "s-next", &sent.id));
+}
+
+/// A session an event does not put on the item gets none of its mail: an earlier handoff writer, writing elsewhere
+/// or claiming the item's closed PR.
+#[test]
+fn a_session_not_on_the_item_gets_none_of_its_mail() {
+    let mut env = Env::new("reach-not-on");
+    env.start_session("s-first");
+    env.start_session("s-second");
+    let x = env.work("Invoices");
+    let y = env.work("Exports");
+    env.as_(&session("s-first"), |tx, ctx| ops::handoff::write(tx, ctx, &x, "first notes", false));
+    env.advance(1);
+    env.as_(&session("s-second"), |tx, ctx| ops::handoff::write(tx, ctx, &x, "second notes", false));
+    env.as_(&session("s-second"), |tx, ctx| ops::session::end(tx, ctx, "s-second", "exit", None));
+    let sent = post(&mut env, &human(), Some(&format!("work:{x}")), None, "for whoever is on it");
+    assert!(sent.recipients.is_empty(), "{sent:?}");
+    env.as_(&session("s-first"), |tx, ctx| ops::handoff::write(tx, ctx, &y, "other notes", false));
+    let url = put_pr(&mut env, &x, &[], PrState::Closed);
+    env.as_(&session("s-first"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &url, ClaimHow::Explicit, None));
+    env.as_(&session("s-first"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-first"));
+    assert!(!got(&mut env, "s-first", &sent.id));
+    assert_eq!(read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &x)).waiting, 1);
+}
+
+/// A subagent's waiting message reaches its own session when that session takes the item.
+#[test]
+fn a_subagents_waiting_message_reaches_its_session() {
+    let mut env = Env::new("reach-sub-parent");
+    env.start_session("s1");
+    let x = env.work("Invoices");
+    let y = env.work("Exports");
+    env.subagent("s1", "ag-0aa1bb2c", &y);
+    let sent = post(&mut env, &agent("s1", "ag-0aa1bb2c"), Some(&format!("work:{x}")), None, "x needs a look");
+    assert!(sent.recipients.is_empty(), "{sent:?}");
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &x, ClaimHow::Explicit, None));
+    assert!(got(&mut env, "s1", &sent.id));
+}
+
+/// A subagent's question to its item doesn't get its own session reminded to answer it.
+#[test]
+fn a_subagents_question_to_its_item_does_not_chase_its_session() {
+    let mut env = Env::new("reach-sub-chase");
+    env.start_session("s1");
+    env.start_session("s2");
+    let x = env.work("Invoices");
+    env.subagent("s1", "ag-0aa1bb2c", &x);
+    env.builder("s2", &x).unwrap();
+    let p = Post {
+        kind: msg::Kind::Request,
+        to: Some(format!("work:{x}")),
+        text: "is the qa lock free?".into(),
+        ..Default::default()
+    };
+    let sent = env.as_(&agent("s1", "ag-0aa1bb2c"), |tx, ctx| msg::post(tx, ctx, &p));
+    let mut reached = sent.recipients.clone();
+    reached.sort();
+    assert_eq!(reached, ["s1", "s2"]);
+    env.advance(24 * 60);
+    env.as_(&human(), |tx, ctx| ops::room::chase(tx, ctx));
+    let chases = |env: &mut Env, sid: &str| {
+        let items = env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid));
+        items.into_iter().filter(|i| i.kind == loom::domain::event::ty::MSG_CHASED).count()
+    };
+    assert_eq!(chases(&mut env, "s1"), 0, "no reminder about its own subagent's question");
+    assert_eq!(chases(&mut env, "s2"), 1);
 }

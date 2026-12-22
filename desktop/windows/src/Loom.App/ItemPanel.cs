@@ -217,28 +217,31 @@ public sealed class ItemPanel
     private static string ReachCaption(JsonElement data)
     {
         if (data.Field("reaches") is not { } reaches) return "A message here goes to the sessions working on this item.";
-        var names = reaches.List("members")
-            .Select(member => member.Str("handle") is { } handle
-                ? member.List("why").FirstOrDefault() is { ValueKind: JsonValueKind.String } why && Reason(why.GetString()) is { } words
-                    ? $"{handle} ({words})"
-                    : handle
-                : null)
-            .OfType<string>()
-            .ToList();
+        var names = reaches.List("members").Select(MemberLabel).OfType<string>().ToList();
         return names.Count == 0
             ? "Nobody is on this item now: a message here waits and reaches the next session that takes it."
             : $"A message here goes to {string.Join(", ", names)}. Nobody else gets it.";
     }
 
+    /// <summary>A member's handle and its first reason, as "Kai (runs on it)".</summary>
+    private static string? MemberLabel(JsonElement member)
+    {
+        if (member.Str("handle") is not { } handle) return null;
+        var first = member.List("why").FirstOrDefault();
+        var words = first.ValueKind == JsonValueKind.String ? Reason(first.GetString()) : null;
+        return words is null ? handle : $"{handle} ({words})";
+    }
+
+    /// <summary>The words core gives each reason (<c>item_reach::Why::words</c>).</summary>
     private static string? Reason(string? why) => why switch
     {
-        "runs" => "working on it",
+        "runs" => "runs on it",
         "holds" => "holds it",
         "pr" => "holds its PR",
-        "branch" => "on its branch",
-        "files" => "editing its files",
+        "branch" => "is on its branch",
+        "files" => "holds files for it",
         "handoff" => "wrote its handoff",
-        "thread" => "wrote here",
+        "thread" => "wrote in its thread",
         _ => null,
     };
 

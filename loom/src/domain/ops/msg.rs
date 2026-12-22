@@ -177,8 +177,8 @@ impl To {
         if spec.starts_with("repo:") {
             return Ok(To::Repo(area::repo_name(ctx.cfg, spec)?));
         }
-        if let Some(id) = spec.get(..item_reach::PREFIX.len()).filter(|p| p.eq_ignore_ascii_case(item_reach::PREFIX)) {
-            return Ok(To::Work(need_work(r, spec[id.len()..].trim())?.id));
+        if let Some(item) = item_reach::item_of(spec) {
+            return Ok(To::Work(need_work(r, item.trim())?.id));
         }
         if spec.eq_ignore_ascii_case("owner") || names_owner(ctx.cfg, spec) {
             return Ok(To::Owner(ctx.cfg.me.id.clone()));
@@ -981,7 +981,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         )),
         None if held_for_item.is_some() => Some(format!(
             "nobody is on {} now: it waits in the item's mailbox and reaches the next session that takes the item \
-             (a run, a claim or an accepted handoff on it)",
+             (a run, a claim, a file edit, a handoff or a post on it)",
             work.as_deref().unwrap_or_default()
         )),
         None if matches!(to, Some(To::Mailbox(_))) => Some(format!(
@@ -1225,8 +1225,8 @@ pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32>
             continue;
         }
         let Some(to) = m.data.get("to").and_then(Value::as_str) else { continue };
-        // Item mail is delivered at send or from the item's mailbox, never replayed here.
-        if to.starts_with(item_reach::PREFIX) {
+        // Item mail is delivered at send or when a session joins the item, never replayed here.
+        if item_reach::item_of(to).is_some() {
             continue;
         }
         let to = if to == "all" {
@@ -1245,7 +1245,6 @@ pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32>
             n += 1;
         }
     }
-    n += item_reach::deliver_waiting_for(tx, ctx, session)?;
     Ok(n)
 }
 

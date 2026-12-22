@@ -464,7 +464,7 @@ pub trait Tx: Reader {
     fn hold_mail(&mut self, seq: i64, name: &str, at: Ts) -> Result<()>;
     /// Removes and returns the mail held for a name.
     fn take_mail(&mut self, name: &str) -> Result<Vec<i64>>;
-    /// Drops the mail held under names starting with `prefix` since before `before`.
+    /// Drops the mail held under names starting with `prefix` before `before`.
     fn drop_mail_before(&mut self, prefix: &str, before: Ts) -> Result<usize>;
     /// Joins the queue, or refreshes a waiter's place (its first `queued_at` stays).
     fn put_lock_wait(&mut self, w: &LockWait) -> Result<()>;

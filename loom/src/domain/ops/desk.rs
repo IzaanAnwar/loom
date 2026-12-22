@@ -59,7 +59,7 @@ pub fn thread_by(owner: &str, e: &Event, parents: &BTreeMap<String, String>) -> 
         return Some(EVERYONE.to_string());
     }
     // Item mail stays in the item's thread, never a private desk thread.
-    if to.starts_with("repo:") || to.starts_with(super::item_reach::PREFIX) {
+    if to.starts_with("repo:") || super::item_reach::item_of(to).is_some() {
         return None;
     }
     let sessions: BTreeSet<&str> = e

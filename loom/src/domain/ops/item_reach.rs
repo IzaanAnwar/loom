@@ -15,6 +15,12 @@ use crate::store::{EventQuery, PrQuery, Reader, RunQuery, Tx};
 /// The address an item's people are reached by: `work:<ID>`.
 pub const PREFIX: &str = "work:";
 
+/// The item an address names: what follows `work:`, in any case; None for any other address.
+pub fn item_of(label: &str) -> Option<&str> {
+    let head = label.get(..PREFIX.len())?;
+    head.eq_ignore_ascii_case(PREFIX).then(|| &label[PREFIX.len()..])
+}
+
 /// Why a session counts as on the item, strongest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,7 +37,7 @@ pub enum Why {
     Files,
     /// It wrote the item's handoff last.
     Handoff,
-    /// It already wrote in the item's thread.
+    /// It wrote in the item's thread in the last `msg::WAITS_FOR`, among the thread's newest `THREAD_READ` messages.
     Thread,
 }
 
@@ -69,6 +75,9 @@ pub struct Reach {
     pub waiting: usize,
 }
 
+/// How many of the item's newest messages are read for the sessions that wrote in its thread.
+const THREAD_READ: usize = 200;
+
 /// Where a message waits while nobody is on the item; no session name holds a `:`.
 pub fn mailbox(work_id: &str) -> String {
     format!("{PREFIX}{work_id}")
@@ -77,11 +86,18 @@ pub fn mailbox(work_id: &str) -> String {
 /// What `room.thread` shows its composer: who a message would reach now, and what already waits.
 pub fn preview(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Reach> {
     let work = super::need_work(r, work_id)?.id;
-    Ok(Reach { to: mailbox(&work), members: people(r, ctx, &work)?, waiting: r.mailbox(&mailbox(&work))?.len() })
+    let cutoff = ctx.now.minus(msg::WAITS_FOR);
+    let mut waiting = 0;
+    for seq in r.mailbox(&mailbox(&work))? {
+        waiting += usize::from(r.event(seq)?.is_some_and(|e| e.ts >= cutoff));
+    }
+    Ok(Reach { to: mailbox(&work), members: people(r, ctx, &work)?, waiting })
 }
 
 /// The live sessions on `work_id` (its created id), in the order found: strongest reason first.
 pub fn people(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Reached>> {
+    #[cfg(feature = "test-fault")]
+    PEOPLE_READS.with(|n| n.set(n.get() + 1));
     let mut out = People { r, ctx, found: Vec::new() };
     let live_runs = r.runs(&RunQuery { states: super::live_states(), ..Default::default() })?;
     for run in live_runs.iter().filter(|run| run.work_id.as_deref() == Some(work_id)) {
@@ -139,23 +155,36 @@ pub fn people(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Reached>> 
     if let Some(e) = wrote(ty::WORK_HANDOFF, Some(1))?.into_iter().next() {
         out.add(e.session_id.as_deref(), Why::Handoff)?;
     }
-    for e in wrote(ty::MSG_SENT, Some(200))? {
+    for e in wrote(ty::MSG_SENT, Some(THREAD_READ))? {
         out.add(e.session_id.as_deref(), Why::Thread)?;
     }
     Ok(out.found)
 }
 
-/// Sessions holding files for the item, found from takes for it within the claim window.
+/// Sessions holding files for the item, read only from takes for it within the claim window to keep each call cheap.
 fn file_holders(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
     let takes = r.events(&EventQuery {
         kinds: vec![ty::CLAIM_TAKE.to_string()],
         since: Some(ctx.now.minus(claim::CLAIM_TTL)),
         ..Default::default()
     })?;
+    let mut files: BTreeSet<(String, String)> = BTreeSet::new();
+    for e in &takes {
+        let at = |k: &str| e.data.get(k).and_then(serde_json::Value::as_str);
+        if let (Some(repo), Some(path)) = (at("repo"), at("path"))
+            && take_item(r, e)?.as_deref() == Some(work_id)
+        {
+            files.insert((repo.to_string(), path.to_string()));
+        }
+    }
     let mut out: Vec<String> = Vec::new();
-    for (repo, path) in taken_files(r, &takes, Some(work_id))? {
-        for res in holds_on(r, &repo, &path)? {
-            if !out.contains(&res.holder.session) && held_item(r, ctx, &res)?.as_deref() == Some(work_id) {
+    for (repo, path) in files {
+        for res in file_claim::held::on(r, &repo, &path)? {
+            let item = res.work.as_deref().map(|w| r.resolve_work_id(w)).transpose()?.flatten();
+            if item.as_deref() == Some(work_id)
+                && !out.contains(&res.holder.session)
+                && file_claim::held::active(r, ctx, &res)?
+            {
                 out.push(res.holder.session);
             }
         }
@@ -163,68 +192,24 @@ fn file_holders(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>>
     Ok(out)
 }
 
-/// Items the session still holds files for, from its own takes since it started, at most `msg::WAITS_FOR` back.
-fn own_holds(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<BTreeSet<String>> {
-    let window = ctx.now.minus(msg::WAITS_FOR);
-    let since = r.session(session)?.map_or(window, |s| s.started_at.max(window));
-    let takes = r.events(&EventQuery {
-        kinds: vec![ty::CLAIM_TAKE.to_string()],
-        session_id: Some(session.to_string()),
-        since: Some(since),
-        ..Default::default()
-    })?;
-    let mut out = BTreeSet::new();
-    for (repo, path) in taken_files(r, &takes, None)? {
-        for res in holds_on(r, &repo, &path)? {
-            if res.holder.session == session {
-                out.extend(held_item(r, ctx, &res)?);
-            }
-        }
+/// The item a file take was made for, by its created id.
+fn take_item(r: &dyn Reader, take: &Event) -> Result<Option<String>> {
+    match take.data.get("work").and_then(serde_json::Value::as_str) {
+        Some(w) => r.resolve_work_id(w),
+        None => Ok(None),
     }
-    Ok(out)
-}
-
-/// The files the takes name, only those taken for `work_id` when one is given.
-fn taken_files(r: &dyn Reader, takes: &[Event], work_id: Option<&str>) -> Result<BTreeSet<(String, String)>> {
-    let mut files = BTreeSet::new();
-    for e in takes {
-        let at = |k: &str| e.data.get(k).and_then(serde_json::Value::as_str);
-        let (Some(repo), Some(path)) = (at("repo"), at("path")) else { continue };
-        if let Some(w) = work_id
-            && at("work").map(|t| r.resolve_work_id(t)).transpose()?.flatten().as_deref() != Some(w)
-        {
-            continue;
-        }
-        files.insert((repo.to_string(), path.to_string()));
-    }
-    Ok(files)
-}
-
-/// The item a reservation holds its file for, while the reservation is still active.
-fn held_item(r: &dyn Reader, ctx: &Ctx, res: &file_claim::held::Reservation) -> Result<Option<String>> {
-    let Some(item) = res.work.as_deref().map(|w| r.resolve_work_id(w)).transpose()?.flatten() else {
-        return Ok(None);
-    };
-    Ok(file_claim::held::active(r, ctx, res)?.then_some(item))
-}
-
-/// A file's hold history; tests count the calls to bound the work.
-fn holds_on(r: &dyn Reader, repo: &str, path: &str) -> Result<Vec<file_claim::held::Reservation>> {
-    #[cfg(feature = "test-fault")]
-    FILES_READ.with(|n| n.set(n.get() + 1));
-    file_claim::held::on(r, repo, path)
 }
 
 #[cfg(feature = "test-fault")]
 thread_local! {
-    static FILES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PEOPLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many file hold histories this thread has read.
+/// How many times this thread has worked out an item's people.
 #[cfg(feature = "test-fault")]
 #[doc(hidden)]
-pub fn files_read() -> usize {
-    FILES_READ.with(std::cell::Cell::get)
+pub fn people_reads() -> usize {
+    PEOPLE_READS.with(std::cell::Cell::get)
 }
 
 /// Every item a PR is for: its own and those linked to it.
@@ -258,105 +243,102 @@ impl People<'_> {
     }
 }
 
-/// Hands the item's waiting mail to `session`, which just took the item.
-pub fn deliver_waiting(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, session: &str) -> Result<u32> {
-    take_held(tx, ctx, &mailbox(work_id), session)
-}
-
-/// Delivers a mailbox to `session`, keeping its own messages waiting for someone else.
-fn take_held(tx: &mut dyn Tx, ctx: &Ctx, name: &str, session: &str) -> Result<u32> {
-    let held = tx.mailbox(name)?;
-    if held.is_empty() {
-        return Ok(0);
+/// Hands waiting item mail to the session an event puts on an item: a run, a claim, a file take, a handoff, a post
+/// in its thread, or a PR that names it. Runs once for each event loom records.
+pub fn on_event(tx: &mut dyn Tx, ctx: &Ctx, e: &Event) -> Result<()> {
+    if !matches!(
+        e.kind.as_str(),
+        ty::RUN_STARTED | ty::CLAIM_SET | ty::CLAIM_TAKE | ty::WORK_HANDOFF | ty::MSG_SENT | ty::PR_OPENED
+    ) || !mail_waits(&*tx)?
+    {
+        return Ok(());
     }
-    tx.take_mail(name)?;
-    let mut n = 0;
-    for seq in held {
-        let Some(sent) = tx.event(seq)? else { continue };
-        if sent.session_id.as_deref() == Some(session) {
-            tx.hold_mail(seq, name, sent.ts)?;
-            continue;
+    let (items, session) = joined(&*tx, ctx, e)?;
+    if let Some(session) = session {
+        for work in items {
+            deliver_waiting(tx, ctx, &work, &session)?;
         }
-        msg::deliver(tx, ctx, &sent, &msg::Member::main(session))?;
-        n += 1;
     }
-    Ok(n)
+    Ok(())
 }
 
-/// Delivers the waiting mail of the items `session` is on now, and drops item mail older than `msg::WAITS_FOR`.
-pub fn deliver_waiting_for(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32> {
-    if waiting_items(&*tx)?.is_empty() {
+/// Whether any item has mail waiting.
+fn mail_waits(r: &dyn Reader) -> Result<bool> {
+    Ok(r.mailbox_names()?.iter().any(|(name, _)| item_of(name).is_some()))
+}
+
+/// The items an event ties to a session, and that session.
+fn joined(r: &dyn Reader, ctx: &Ctx, e: &Event) -> Result<(BTreeSet<String>, Option<String>)> {
+    let mut items: BTreeSet<String> = BTreeSet::new();
+    let mut session = e.session_id.clone();
+    match e.kind.as_str() {
+        ty::CLAIM_TAKE => items.extend(take_item(r, e)?),
+        ty::CLAIM_SET => {
+            let target = e.subject.as_deref().unwrap_or_default();
+            match e.data.get("kind").cloned().and_then(|k| serde_json::from_value(k).ok()) {
+                Some(ClaimKind::Work) => items.extend(r.resolve_work_id(target)?),
+                Some(ClaimKind::Pr) => items.extend(r.pr(target)?.into_iter().flat_map(pr_items)),
+                Some(ClaimKind::Branch) => items.extend(branch_items(r, ctx, target)?),
+                None => {}
+            }
+        }
+        // A PR names the item by sync or link, with no session: its claim holder is the one it ties.
+        ty::PR_OPENED => {
+            items.extend(e.work_id.clone());
+            let url = e.subject.as_deref().unwrap_or_default();
+            session = claim::owner(r, ctx.now, ClaimKind::Pr, url)?.map(|o| o.claim.session_id);
+        }
+        _ => items.extend(e.work_id.clone()),
+    }
+    Ok((items, session))
+}
+
+/// The items a branch is for: its PRs' items, and the item its name carries.
+fn branch_items(r: &dyn Reader, ctx: &Ctx, branch: &str) -> Result<BTreeSet<String>> {
+    let mut items: BTreeSet<String> = BTreeSet::new();
+    if let Some(id) = ItemKeys::load(ctx.cfg, r)?.from_branch(branch.trim_start_matches("refs/heads/"))
+        && let Some(w) = item_key::resolve(r, &id)?
+    {
+        items.insert(w);
+    }
+    let q = PrQuery { branch: Some(branch.to_string()), ..Default::default() };
+    items.extend(r.prs(&q)?.into_iter().flat_map(pr_items));
+    Ok(items)
+}
+
+/// Delivers the item's waiting mail to `session` when it is now one of the item's people; a message stays waiting
+/// for someone else when `session` sent it. Mail older than `msg::WAITS_FOR` is dropped first.
+pub fn deliver_waiting(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, session: &str) -> Result<u32> {
+    let name = mailbox(work_id);
+    if tx.mailbox(&name)?.is_empty() {
         return Ok(0);
     }
     tx.drop_mail_before(PREFIX, ctx.now.minus(msg::WAITS_FOR))?;
+    let me = msg::Member::main(session);
+    let mut mail = Vec::new();
+    for seq in tx.mailbox(&name)? {
+        if let Some(sent) = tx.event(seq)?
+            && msg::sender(&sent).as_ref() != Some(&me)
+        {
+            mail.push(sent);
+        }
+    }
+    if mail.is_empty() || !people(&*tx, ctx, work_id)?.iter().any(|p| p.session == session) {
+        return Ok(0);
+    }
+    let held = tx.take_mail(&name)?;
     let mut n = 0;
-    for work in candidates(&*tx, ctx, session)? {
-        if people(&*tx, ctx, &work)?.iter().any(|p| p.session == session) {
-            n += take_held(tx, ctx, &mailbox(&work), session)?;
+    for seq in held {
+        match mail.iter().find(|m| m.seq == seq) {
+            Some(sent) => {
+                msg::deliver(tx, ctx, sent, &me)?;
+                n += 1;
+            }
+            None => {
+                let ts = tx.event(seq)?.map_or(ctx.now, |e| e.ts);
+                tx.hold_mail(seq, &name, ts)?;
+            }
         }
     }
     Ok(n)
-}
-
-/// The items with mail waiting.
-fn waiting_items(r: &dyn Reader) -> Result<BTreeSet<String>> {
-    Ok(r.mailbox_names()?
-        .into_iter()
-        .filter_map(|(name, _)| {
-            name.get(PREFIX.len()..).filter(|_| name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)).map(str::to_string)
-        })
-        .collect())
-}
-
-/// The waiting items `session` may be on, found from its own facts so each check costs one `people` call.
-pub fn candidates(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<Vec<String>> {
-    let waiting = waiting_items(r)?;
-    if waiting.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut mine: BTreeSet<String> = BTreeSet::new();
-    let keys = ItemKeys::load(ctx.cfg, r)?;
-    let by_branch = |branch: &str, mine: &mut BTreeSet<String>| -> Result<()> {
-        if let Some(id) = keys.from_branch(branch.trim_start_matches("refs/heads/"))
-            && let Some(w) = item_key::resolve(r, &id)?
-        {
-            mine.insert(w);
-        }
-        let q = PrQuery { branch: Some(branch.to_string()), ..Default::default() };
-        mine.extend(r.prs(&q)?.into_iter().flat_map(pr_items));
-        Ok(())
-    };
-    let runs = r.runs(&RunQuery {
-        session_id: Some(session.to_string()),
-        states: super::live_states(),
-        ..Default::default()
-    })?;
-    for run in &runs {
-        mine.extend(run.work_id.clone());
-        if let Some(b) = run.branch.as_deref() {
-            by_branch(b, &mut mine)?;
-        }
-    }
-    for c in r.claims(Some(session))? {
-        match c.kind {
-            ClaimKind::Work => {
-                mine.insert(c.target);
-            }
-            ClaimKind::Pr => mine.extend(r.pr(&c.target)?.into_iter().flat_map(pr_items)),
-            ClaimKind::Branch => by_branch(&c.target, &mut mine)?,
-        }
-    }
-    mine.extend(own_holds(r, ctx, session)?);
-    for kind in [ty::WORK_HANDOFF, ty::MSG_SENT] {
-        let q = EventQuery {
-            kinds: vec![kind.to_string()],
-            session_id: Some(session.to_string()),
-            since: Some(ctx.now.minus(msg::WAITS_FOR)),
-            ..Default::default()
-        };
-        for e in r.events(&q)? {
-            mine.extend(e.work_id.map(|w| r.resolve_work_id(&w)).transpose()?.flatten());
-        }
-    }
-    Ok(mine.into_iter().filter(|w| waiting.contains(w)).collect())
 }

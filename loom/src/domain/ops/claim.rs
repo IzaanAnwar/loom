@@ -104,9 +104,6 @@ pub fn claim(
         .data(json!({"kind": kind, "how": how}))
         .dedupe(format!("{}:{}:{target}:{session}", ty::CLAIM_SET, kind.as_str()));
     emit(tx, ctx, ev)?;
-    if kind == ClaimKind::Work {
-        super::item_reach::deliver_waiting(tx, ctx, target, session)?;
-    }
     Ok(Some(c))
 }
 
@@ -232,9 +229,6 @@ pub fn transfer(
             .data(json!({"kind": kind, "how": "handoff", "from": held.map(|h| h.session_id), "msg": why}))
             .dedupe(format!("handoff:{why}:{}:{target}", kind.as_str()));
         emit(tx, ctx, ev)?;
-        if *kind == ClaimKind::Work {
-            super::item_reach::deliver_waiting(tx, ctx, target, to)?;
-        }
         out.moved.push(c);
     }
     Ok(out)
