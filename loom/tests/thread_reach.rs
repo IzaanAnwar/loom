@@ -185,27 +185,52 @@ fn a_message_from_the_only_session_on_the_item_waits_for_the_next() {
     assert!(got(&mut env, "s-next", &sent.id), "the next session on the item got it");
 }
 
-/// A file hold for the item counts, without a run or claim.
-#[test]
-fn a_file_hold_for_the_item_counts() {
+/// Takes `path` for `work` as `sid` and holds it.
+fn take_file(env: &mut Env, sid: &str, work: &str, path: &str) {
     use loom::domain::event::ty;
     use loom::domain::ops::file_claim;
-    let mut env = Env::new("reach-files");
-    env.start_session("s-files");
-    env.start_session("s-idle");
-    let a = env.work("Invoices");
-    let data = serde_json::json!({"repo": "acme-app", "branch": "b", "path": "src/a.rs", "by": "edit",
-        "dir": "/w/s-files", "objects": "/w/.git/objects", "head": "h", "tree": "t", "work": a});
-    env.as_(&session("s-files"), |tx, ctx| {
-        let ev = ctx.event(ty::CLAIM_TAKE).subject("file:acme-app:src/a.rs").data(data);
+    let data = serde_json::json!({"repo": "acme-app", "branch": "b", "path": path, "by": "edit",
+        "dir": format!("/w/{sid}"), "objects": "/w/.git/objects", "head": "h", "tree": "t", "work": work});
+    env.as_(&session(sid), |tx, ctx| {
+        let ev = ctx.event(ty::CLAIM_TAKE).subject(&format!("file:acme-app:{path}")).data(data);
         let take = ops::emit(tx, ctx, ev)?.expect("taken");
         let res = file_claim::held::parse(&take).expect("a reservation");
         file_claim::held::settle(tx, ctx, &res, &file_claim::Settle::Land(None))
     });
+}
+
+/// A file hold for the item counts, without a run or claim.
+#[test]
+fn a_file_hold_for_the_item_counts() {
+    let mut env = Env::new("reach-files");
+    env.start_session("s-files");
+    env.start_session("s-idle");
+    let a = env.work("Invoices");
+    take_file(&mut env, "s-files", &a, "src/a.rs");
     let sent = post(&mut env, &human(), Some(&format!("work:{a}")), None, "careful with src/a.rs");
     assert_eq!(sent.recipients, ["s-files"], "{sent:?}");
     let reach = read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &a));
     assert_eq!(reach.members[0].why, [ops::item_reach::Why::Files]);
+}
+
+/// A file still held from a take older than the claim window puts its session on the item at its prompt.
+#[test]
+fn an_old_file_hold_takes_the_items_waiting_mail() {
+    let mut env = Env::new("reach-old-hold");
+    env.start_session("s-old");
+    env.start_session("s-new");
+    let a = env.work("Invoices");
+    take_file(&mut env, "s-old", &a, "src/a.rs");
+    env.advance(13 * 60);
+    let sent = post(&mut env, &human(), Some(&format!("work:{a}")), None, "careful with src/a.rs");
+    assert!(sent.recipients.is_empty(), "{sent:?}");
+    take_file(&mut env, "s-new", &a, "src/a.rs");
+    env.as_(&session("s-old"), |tx, ctx| tx.touch_session("s-old", ctx.now));
+    let reach = read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &a));
+    assert!(reach.members.iter().any(|m| m.session == "s-old"), "{reach:?}");
+    let n = env.as_(&session("s-old"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-old"));
+    assert_eq!(n, 1);
+    assert!(got(&mut env, "s-old", &sent.id), "the same hold that counts it on the item delivers the mail");
 }
 
 /// Item mail nobody took within `msg::WAITS_FOR` is dropped.
@@ -238,4 +263,48 @@ fn a_prompt_checks_only_its_own_waiting_items() {
     assert_eq!(checked, [mine.clone()], "one people() call, not one per waiting item");
     let n = env.as_(&session("s-on"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-on"));
     assert_eq!(n, 1, "its branch put it on the item");
+}
+
+/// A PR linked to a second item puts the session that claims it, or its branch, on that item too.
+#[test]
+fn a_pr_linked_to_another_item_takes_that_items_waiting_mail() {
+    for (n, kind) in [ClaimKind::Pr, ClaimKind::Branch].into_iter().enumerate() {
+        let mut env = Env::new(&format!("reach-linked-pr-{n}"));
+        env.start_session("s-pr");
+        let a = env.work("Invoices");
+        let b = env.work("Exports");
+        let now = env.now();
+        let url = "https://github.com/acme/acme-app/pull/7".to_string();
+        let pr = Pr {
+            url: url.clone(),
+            repo: "acme/acme-app".into(),
+            number: 7,
+            author_id: None,
+            branch: Some("feature-x".into()),
+            base: Some("main".into()),
+            work_id: Some(a.clone()),
+            also_work: vec![b.clone()],
+            title: Some("Invoices and exports".into()),
+            state: PrState::Open,
+            review: PrReview::None,
+            awaiting: PrAwaiting::None,
+            review_rounds: 0,
+            ci: CiState::None,
+            checks: serde_json::json!([]),
+            head_sha: None,
+            merge_sha: None,
+            opened_at: Some(now),
+            merged_at: None,
+            synced_at: now,
+            detail: Default::default(),
+        };
+        env.as_(&human(), |tx, _| tx.upsert_pr(&pr));
+        let sent = post(&mut env, &human(), Some(&format!("work:{b}")), None, "exports change too");
+        assert!(sent.recipients.is_empty(), "{sent:?}");
+        let target = if kind == ClaimKind::Pr { url } else { "feature-x".to_string() };
+        env.as_(&session("s-pr"), |tx, ctx| ops::claim::claim(tx, ctx, kind, &target, ClaimHow::Explicit, None));
+        let n = env.as_(&session("s-pr"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-pr"));
+        assert_eq!(n, 1, "{kind:?}");
+        assert!(got(&mut env, "s-pr", &sent.id), "{kind:?}");
+    }
 }

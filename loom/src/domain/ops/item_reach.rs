@@ -145,41 +145,49 @@ pub fn people(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Reached>> 
     Ok(out.found)
 }
 
-/// Sessions holding files for the item, read only from takes within the claim window to keep each call cheap.
+/// Sessions holding files for the item.
 fn file_holders(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for (item, session) in file_holds(r, ctx)? {
+        if item == work_id && !out.contains(&session) {
+            out.push(session);
+        }
+    }
+    Ok(out)
+}
+
+/// Live file holds as (item, session), on files taken within the claim window to keep each call cheap.
+fn file_holds(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<(String, String)>> {
     let takes = r.events(&EventQuery {
         kinds: vec![ty::CLAIM_TAKE.to_string()],
         since: Some(ctx.now.minus(claim::CLAIM_TTL)),
         ..Default::default()
     })?;
-    let for_item = |w: Option<&str>| -> Result<bool> {
-        Ok(match w {
-            Some(w) => r.resolve_work_id(w)?.as_deref() == Some(work_id),
-            None => false,
-        })
-    };
-    let mut files: Vec<(String, String)> = Vec::new();
+    let mut files: BTreeSet<(String, String)> = BTreeSet::new();
     for e in &takes {
         let at = |k: &str| e.data.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
-        if let (Some(repo), Some(path)) = (at("repo"), at("path"))
-            && !files.contains(&(repo.clone(), path.clone()))
-            && for_item(at("work").as_deref())?
-        {
-            files.push((repo, path));
+        if let (Some(repo), Some(path)) = (at("repo"), at("path")) {
+            files.insert((repo, path));
         }
     }
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for (repo, path) in files {
         for res in file_claim::held::on(r, &repo, &path)? {
-            if for_item(res.work.as_deref())?
-                && !out.contains(&res.holder.session)
-                && file_claim::held::active(r, ctx, &res)?
-            {
-                out.push(res.holder.session);
+            let Some(item) = res.work.as_deref().map(|w| r.resolve_work_id(w)).transpose()?.flatten() else {
+                continue;
+            };
+            let hold = (item, res.holder.session.clone());
+            if !out.contains(&hold) && file_claim::held::active(r, ctx, &res)? {
+                out.push(hold);
             }
         }
     }
     Ok(out)
+}
+
+/// Every item a PR is for: its own and those linked to it.
+fn pr_items(p: Pr) -> impl Iterator<Item = String> {
+    p.work_id.into_iter().chain(p.also_work)
 }
 
 struct People<'a> {
@@ -273,7 +281,7 @@ pub fn candidates(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<Vec<String
             mine.insert(w);
         }
         let q = PrQuery { branch: Some(branch.to_string()), ..Default::default() };
-        mine.extend(r.prs(&q)?.into_iter().filter_map(|p| p.work_id));
+        mine.extend(r.prs(&q)?.into_iter().flat_map(pr_items));
         Ok(())
     };
     let runs = r.runs(&RunQuery {
@@ -292,27 +300,20 @@ pub fn candidates(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<Vec<String
             ClaimKind::Work => {
                 mine.insert(c.target);
             }
-            ClaimKind::Pr => mine.extend(r.pr(&c.target)?.and_then(|p| p.work_id)),
+            ClaimKind::Pr => mine.extend(r.pr(&c.target)?.into_iter().flat_map(pr_items)),
             ClaimKind::Branch => by_branch(&c.target, &mut mine)?,
         }
     }
-    for (kind, since) in
-        [(ty::CLAIM_TAKE, claim::CLAIM_TTL), (ty::WORK_HANDOFF, msg::WAITS_FOR), (ty::MSG_SENT, msg::WAITS_FOR)]
-    {
+    mine.extend(file_holds(r, ctx)?.into_iter().filter(|(_, s)| s == session).map(|(w, _)| w));
+    for kind in [ty::WORK_HANDOFF, ty::MSG_SENT] {
         let q = EventQuery {
             kinds: vec![kind.to_string()],
             session_id: Some(session.to_string()),
-            since: Some(ctx.now.minus(since)),
+            since: Some(ctx.now.minus(msg::WAITS_FOR)),
             ..Default::default()
         };
         for e in r.events(&q)? {
-            let named = e
-                .work_id
-                .clone()
-                .or_else(|| e.data.get("work").and_then(serde_json::Value::as_str).map(str::to_string));
-            if let Some(w) = named.map(|w| r.resolve_work_id(&w)).transpose()?.flatten() {
-                mine.insert(w);
-            }
+            mine.extend(e.work_id.map(|w| r.resolve_work_id(&w)).transpose()?.flatten());
         }
     }
     Ok(mine.into_iter().filter(|w| waiting.contains(w)).collect())
