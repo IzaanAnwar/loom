@@ -300,15 +300,22 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
                 ops::session::end(tx, ctx, other, "process gone", Some(&format!("session.gone:{other}:{pid}")))?;
             }
         }
-        if !session_is_live(&*tx, sid)? {
+        let was_live = session_is_live(&*tx, sid)?;
+        if !was_live {
             ops::session::start(tx, ctx, sid, input.cwd.as_deref(), how, None)?;
+        }
+        if how == "resume" {
+            ops::resume::reopened(tx, ctx, sid, "resume")?;
         }
         keep_transcript(tx, sid, input.transcript_path.as_deref())?;
         name_if_unnamed(tx, ctx, sid)?;
         ops::room::set_presence(tx, sid, "idle", ctx.now)?;
         // The runtime and account a resume needs, with the process when found.
         let account = account_folder(runtime, input.transcript_path.as_deref());
-        tx.set_session_account(sid, &account)?;
+        // A live session keeps the account it started under; only a fresh start or a resume records one.
+        if !was_live || how == "resume" {
+            tx.set_session_account(sid, &account)?;
+        }
         let (data, key) = match &me {
             Some((pid, comm)) => (
                 json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account}),
@@ -350,7 +357,8 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
             rows.extend(id.clone().map(|id| (id, start..messages.len())));
         }
         let mut parts = vec![named(b.head)?];
-        if ops::resume::awaits_person(r, sid)? {
+        let reopened = ops::resume::awaits_person(r, sid)?;
+        if reopened {
             parts.push(text::RESUMED.to_string());
         }
         parts.extend(warning);
@@ -369,7 +377,7 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
         parts.push(text::resumable(&runs, more));
         parts.push(named(b.rest)?);
         parts.push(format!("loom: {}", ops::capacity::compute(r, ctx)?.line));
-        parts.push(text::room_join(&ops::room::who(r, ctx, false)?));
+        parts.push(text::room_join(&ops::room::who(r, ctx, false)?, reopened));
         parts.extend(crate::cli::core::plugin::stale_note());
         let full = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
         Ok((text::capped(&full, BRIEF_CAP), text::rows_kept(&full, BRIEF_CAP, &rows)))
@@ -520,17 +528,7 @@ fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Resu
 /// live, so one loom never saw start (it began before the plugin's hooks were installed) or wrongly ended is started
 /// here.
 fn context(app: &mut App, input: &Input) -> Result<Out> {
-    let wake = input.prompt.as_deref().is_some_and(|p| ops::cockpit::is_loom_prompt(p) || only_mail_prompt(p));
     let main = input.session_id.as_deref().filter(|_| input.agent_id.is_none());
-    if let Some(sid) = main
-        && wake
-        && app.read(|r, _| ops::resume::awaits_person(r, sid))?
-    {
-        return Ok(reply(json!({
-            "decision": "block",
-            "reason": "loom: this session was resumed; what queued for it waits for its person's first prompt",
-        })));
-    }
     let answered = owner_prompt_answers(app, input);
     let (decisions, messages, repeated, named, waited) = app.write(Source::Hook, |tx, ctx| {
         if let Some(sid) = input.session_id.as_deref()
@@ -545,9 +543,11 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         if input.agent_id.is_none() && input.prompt.as_deref().is_some_and(|p| !ops::cockpit::is_loom_prompt(p)) {
             ops::cockpit::saw_owner_prompt(tx, ctx.now)?;
         }
+        // loom sends no prompt of its own while a reopened session waits (its inbox is empty), so this one is
+        // its person's.
         let waited = match main {
-            Some(sid) if !wake => ops::resume::prompted(tx, ctx, sid)?,
-            _ => false,
+            Some(sid) => ops::resume::prompted(tx, ctx, sid)?,
+            None => false,
         };
         let messages = match input.session_id.as_deref() {
             Some(sid) => {

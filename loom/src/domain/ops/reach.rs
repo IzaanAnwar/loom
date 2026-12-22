@@ -155,8 +155,7 @@ pub(crate) fn resume_command(r: &dyn Reader, s: &Session) -> Result<String> {
         .pop()
         .and_then(|e| e.data["comm"].as_str().and_then(Runtime::by_process))
         .unwrap_or(runtime::CLAUDE_CODE);
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    Ok(super::resume::command(runtime, s.account.as_deref(), s.cwd.as_deref(), &s.id, &home))
+    Ok(super::resume::command(runtime, s.account.as_deref(), s.cwd.as_deref(), &s.id))
 }
 
 /// The command that reopens a session in a terminal, safe to paste into a POSIX shell: the folder, the account

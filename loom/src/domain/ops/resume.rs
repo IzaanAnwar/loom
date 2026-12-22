@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::clock::Ts;
 use crate::domain::event::ty;
@@ -26,8 +27,9 @@ pub const LIST_FOR: Duration = Duration::from_secs(7 * 86_400);
 /// How far back `session resume` looks up a name or id.
 const FIND_FOR: Duration = Duration::from_secs(60 * 86_400);
 /// End reasons a person chose (`/exit`, `/clear`, logout, `/resume`); any other end means it was cut off.
-const LEFT_ON_PURPOSE: &[&str] =
-    &["prompt_input_exit", "clear", "logout", "resume", "bypass_permissions_disabled", "guest expired"];
+const LEFT_ON_PURPOSE: &[&str] = &["prompt_input_exit", "clear", "logout", "resume", "bypass_permissions_disabled"];
+/// A tab loom opened this recently may still be starting: it is not opened again.
+const OPENING_FOR: Duration = Duration::from_secs(120);
 /// Process records read per session: a resumed session has one per process it ran in.
 const PROCESS_RECORDS: usize = 10;
 
@@ -40,6 +42,9 @@ pub struct Resume {
     pub runtime: String,
     /// The account folder under the home folder (`.claude-work`, `.codex`); `None` when nothing says.
     pub account: Option<String>,
+    /// The conversation file the account was read from, when loom had none on record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_from: Option<String>,
     pub cwd: Option<String>,
     /// The conversation's file, when found.
     pub transcript: Option<String>,
@@ -52,6 +57,15 @@ pub struct Resume {
     /// The program that started a Codex conversation when not the CLI (`Codex Desktop`, `codex_exec`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_by: Option<String>,
+    /// When loom last opened a tab for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened_at: Option<Ts>,
+    /// The owner put it to rest.
+    #[serde(default)]
+    pub resting: bool,
+    /// A process was recorded for it.
+    #[serde(skip)]
+    pub has_process: bool,
     /// Whether `session restore` reopens it.
     pub restore: bool,
     /// Why it is, or is not, reopened by a restore.
@@ -128,13 +142,10 @@ impl Resume {
 
 /// The shell line that continues conversation `id`, every word quoted. The account variable is set only for a
 /// non-default folder: Claude Code moves its settings file when `CLAUDE_CONFIG_DIR` is set at all.
-pub fn command(rt: Runtime, account: Option<&str>, cwd: Option<&str>, id: &str, home: &Path) -> String {
-    let dir = account.filter(|a| *a != rt.home_dir()).map(|a| {
-        if a.starts_with('/') {
-            super::home::shell_quote(a)
-        } else {
-            super::reach::home_word(&home.join(a), Some(home))
-        }
+pub fn command(rt: Runtime, account: Option<&str>, cwd: Option<&str>, id: &str) -> String {
+    let dir = account.filter(|a| *a != rt.home_dir()).map(|a| match a.starts_with('/') {
+        true => super::home::shell_quote(a),
+        false => format!("~/{}", super::home::shell_quote(a)),
     });
     super::reach::resume_line(cwd, dir.as_deref().map(|d| (rt.config_dir_var, d)), rt.resume_command(""), id)
 }
@@ -183,13 +194,14 @@ fn account_dirs(home: &Path, prefix: &str) -> Vec<PathBuf> {
     dirs
 }
 
-/// A Claude transcript of `id` in any account folder: `~/.claude*/projects/*/<id>.jsonl`.
+/// The newest Claude transcript of `id` in any account folder: `~/.claude*/projects/*/<id>.jsonl`.
 fn claude_transcript(home: &Path, id: &str) -> Option<PathBuf> {
     let file = format!("{id}.jsonl");
-    account_dirs(home, ".claude").into_iter().find_map(|acct| {
+    let found = account_dirs(home, ".claude").into_iter().filter_map(|acct| {
         let projects = std::fs::read_dir(acct.join("projects")).ok()?;
         projects.filter_map(|p| p.ok()).map(|p| p.path().join(&file)).find(|f| f.is_file())
-    })
+    });
+    found.max_by_key(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
 }
 
 /// A Codex rollout of `id`: the day folders around `around` (they use local dates), then the archive.
@@ -264,6 +276,29 @@ fn file_runtime(path: &Path) -> Runtime {
     }
 }
 
+/// Whether `id` has a conversation id's form: 8-4-4-4-12 hex digits, as Claude Code and Codex both use.
+fn valid_id(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('-').collect();
+    parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Whether `s` holds a character a terminal acts on (a control character).
+fn has_control(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+/// When loom last opened a tab for session `id`.
+fn last_reopen(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
+    let q = EventQuery {
+        kinds: vec![ty::SESSION_REOPENED.to_string()],
+        session_id: Some(id.to_string()),
+        newest_first: true,
+        limit: Some(5),
+        ..Default::default()
+    };
+    Ok(r.events(&q)?.into_iter().find(|e| e.data["by"] == "loom").map(|e| e.ts))
+}
+
 /// What resuming `s` takes; [`list`] fills the restore fields.
 pub fn of(r: &dyn Reader, s: &Session, probe: &Probe) -> Result<Resume> {
     let procs = processes(r, &s.id)?;
@@ -281,17 +316,22 @@ pub fn of(r: &dyn Reader, s: &Session, probe: &Probe) -> Result<Resume> {
     let known = rt.or_else(|| found.as_ref().map(|p| file_runtime(p)));
     let rt = known.unwrap_or(runtime::CLAUDE_CODE);
     let opened_by = found.as_deref().filter(|_| rt == runtime::CODEX).and_then(codex_originator);
-    let account = s.account.clone().or_else(|| found.as_deref().and_then(|p| account_of(p, probe.home)));
+    let from_file = found.as_deref().filter(|_| s.account.is_none()).and_then(|p| account_of(p, probe.home));
+    let account_from = from_file.as_ref().and(found.as_ref()).map(|p| p.display().to_string());
+    let account = s.account.clone().or(from_file);
     let cwd = s.cwd.clone().filter(|c| !c.is_empty()).or_else(|| found.as_deref().and_then(transcript_cwd));
     let missing = match (&cwd, &account) {
         _ if known.is_none() => Some("its conversation file was not found and no runtime was recorded".to_string()),
+        _ if !valid_id(&s.id) => Some("its id is not a conversation id".to_string()),
         (None, _) => Some("loom has no folder for it and its conversation file was not found".to_string()),
+        (Some(c), _) if has_control(c) || !c.starts_with('/') => Some("its folder is not a plain absolute path".into()),
+        (_, Some(a)) if has_control(a) => Some("its account folder has control characters".to_string()),
         (Some(_), Some(a)) if !a.starts_with('/') && !probe.home.join(a).is_dir() => {
             Some(format!("its account folder ~/{a} is not on this machine"))
         }
         _ => None,
     };
-    let command = missing.is_none().then(|| command(rt, account.as_deref(), cwd.as_deref(), &s.id, probe.home));
+    let command = missing.is_none().then(|| command(rt, account.as_deref(), cwd.as_deref(), &s.id));
     Ok(Resume {
         session_id: s.id.clone(),
         name: s.name.clone(),
@@ -305,6 +345,10 @@ pub fn of(r: &dyn Reader, s: &Session, probe: &Probe) -> Result<Resume> {
         end_reason: s.end_reason.clone(),
         running: live_process(&procs, probe).or_else(|| probe.live.get(&s.id).copied()),
         opened_by,
+        reopened_at: last_reopen(r, &s.id)?,
+        resting: s.rest_since.is_some(),
+        has_process: procs.iter().any(|e| e.data["pid"].is_i64()),
+        account_from,
         restore: false,
         why: String::new(),
         command,
@@ -314,11 +358,17 @@ pub fn of(r: &dyn Reader, s: &Session, probe: &Probe) -> Result<Resume> {
 
 /// `Ok(why)` when a restore reopens `x`, `Err(why)` when not. Reopened: not running, not left on purpose, not
 /// owned by the Codex app, lived at least `MIN_LIFE`, and resumable.
-pub fn restore_reason(x: &Resume, has_process: bool, now: Ts) -> std::result::Result<String, String> {
+pub fn restore_reason(x: &Resume, now: Ts) -> std::result::Result<String, String> {
     if let Some(pid) = x.running {
         return Err(format!("running now (process {pid})"));
     }
-    if !has_process && now.secs_since(x.last_seen_at) < QUIET_FOR.as_secs() as i64 {
+    if let Some(at) = x.reopened_at.filter(|at| now.secs_since(*at) < OPENING_FOR.as_secs() as i64) {
+        return Err(format!("opening now: loom opened a tab for it at {at}"));
+    }
+    if x.resting {
+        return Err("put to rest by the owner".into());
+    }
+    if !x.has_process && now.secs_since(x.last_seen_at) < QUIET_FOR.as_secs() as i64 {
         return Err("seen in the last minutes with no process on record: it may still be running".into());
     }
     if let Some(reason) = x.end_reason.as_deref().filter(|r| LEFT_ON_PURPOSE.contains(r)) {
@@ -352,8 +402,7 @@ pub fn list(r: &dyn Reader, now: Ts, within: Duration, probe: &Probe) -> Result<
     sessions.sort_by(|a, b| b.last_seen_at.cmp(&a.last_seen_at).then(a.id.cmp(&b.id)));
     for s in &sessions {
         let mut x = of(r, s, probe)?;
-        let has_process = processes(r, &s.id)?.iter().any(|e| e.data["pid"].is_i64());
-        match restore_reason(&x, has_process, now) {
+        match restore_reason(&x, now) {
             Ok(why) => {
                 x.why = why;
                 eligible.push(out.len());
@@ -402,8 +451,9 @@ pub fn find(r: &dyn Reader, now: Ts, spec: &str, probe: &Probe) -> Result<Resume
     }
 }
 
-/// The command to open, refused while the conversation runs: a second copy would fork it.
-pub fn openable(x: &Resume) -> Result<&str> {
+/// The command to open, refused while the conversation runs or a tab for it is still opening: a second copy
+/// would fork it.
+pub fn openable(x: &Resume, now: Ts) -> Result<&str> {
     let label = x.name.as_deref().unwrap_or(&x.session_id);
     if let Some(pid) = x.running {
         return Err(Error::refused(format!(
@@ -411,10 +461,48 @@ pub fn openable(x: &Resume) -> Result<&str> {
              `loom session resume {label} --print` shows the command"
         )));
     }
+    if let Some(at) = x.reopened_at.filter(|at| now.secs_since(*at) < OPENING_FOR.as_secs() as i64) {
+        return Err(Error::refused(format!("{label} is opening now: loom opened a tab for it at {at}")));
+    }
+    let cwd = x.cwd.as_deref().unwrap_or_default();
     match (&x.command, &x.missing) {
+        (Some(_), _) if !Path::new(cwd).is_dir() => Err(Error::usage(format!("{label}'s folder {cwd} is gone"))),
         (Some(c), _) => Ok(c),
         (None, m) => Err(Error::usage(format!("{label} can't be resumed: {}", m.as_deref().unwrap_or("unknown")))),
     }
+}
+
+/// Marks a session reopened: loom wakes it only after its person's first prompt, and with `by` `loom` no second
+/// tab opens for it for a while. Written before the tab opens, so the session's first start finds it.
+pub fn reopened(tx: &mut dyn Tx, ctx: &Ctx, session: &str, by: &str) -> Result<()> {
+    super::emit(tx, ctx, ctx.event(ty::SESSION_REOPENED).session(Some(session)).data(json!({"by": by})))?;
+    Ok(())
+}
+
+/// Finds session `spec` and marks it opening, in one write: two callers can't both open it.
+pub fn claim_one(tx: &mut dyn Tx, ctx: &Ctx, spec: &str, probe: &Probe) -> Result<Resume> {
+    let x = find(&*tx, ctx.now, spec, probe)?;
+    openable(&x, ctx.now)?;
+    reopened(tx, ctx, &x.session_id, "loom")?;
+    Ok(x)
+}
+
+/// The restore set (only `ids` when given), each marked opening, in one write: two restores can't both open it.
+pub fn claim_restore(
+    tx: &mut dyn Tx,
+    ctx: &Ctx,
+    within: Duration,
+    ids: Option<&[String]>,
+    probe: &Probe,
+) -> Result<Vec<Resume>> {
+    let mut set = restore_set(&*tx, ctx.now, within, probe)?;
+    if let Some(ids) = ids {
+        set.retain(|x| ids.contains(&x.session_id));
+    }
+    for x in &set {
+        reopened(tx, ctx, &x.session_id, "loom")?;
+    }
+    Ok(set)
 }
 
 /// Records the account found on disk for sessions recorded without one.
@@ -430,18 +518,17 @@ pub fn backfill(tx: &mut dyn Tx, found: &[Resume]) -> Result<usize> {
     Ok(n)
 }
 
-/// Whether `session` came back through a resume and its person has not prompted it since. Until then loom never
-/// wakes it: what queued while it was closed waits for the person.
+/// Whether `session` was reopened and its person has not prompted it since. Until then loom never wakes it:
+/// what queued while it was closed waits for the person.
 pub fn awaits_person(r: &dyn Reader, session: &str) -> Result<bool> {
     let q = EventQuery {
-        kinds: vec![ty::SESSION_STARTED.to_string(), ty::SESSION_PROMPTED.to_string()],
+        kinds: vec![ty::SESSION_REOPENED.to_string(), ty::SESSION_PROMPTED.to_string()],
         session_id: Some(session.to_string()),
         newest_first: true,
         limit: Some(1),
         ..Default::default()
     };
-    let last = r.events(&q)?.pop();
-    Ok(last.is_some_and(|e| e.kind == ty::SESSION_STARTED && e.data["how"] == "resume"))
+    Ok(r.events(&q)?.pop().is_some_and(|e| e.kind == ty::SESSION_REOPENED))
 }
 
 /// Records the person's first prompt to a resumed session; false when it wasn't waiting for one.

@@ -80,5 +80,5 @@
   "capacity.set": {"builders": 3, "heavy": 1, "why": "laptop short on memory"},
   "sessions.list": {},
   "session.resume": {"id": "6f1c2d3e-0000-4000-8000-000000000001"},
-  "sessions.restore": {}
+  "sessions.restore": {"ids": ["6f1c2d3e-0000-4000-8000-000000000001"]}
 }

@@ -162,6 +162,13 @@ pub struct ItemArgs {
     pub id: String,
 }
 
+/// `sessions.restore`: the session ids the page showed in its restore banner; only those still due are opened.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionsRestoreArgs {
+    pub ids: Vec<String>,
+}
+
 /// `agent.order`: moves a local item to a plan lane (`now`, `next`, `later`), before `before` or at the lane's end.
 /// It changes the plan and the order only; the stage stays what the facts say.
 #[derive(Debug, Serialize, Deserialize)]

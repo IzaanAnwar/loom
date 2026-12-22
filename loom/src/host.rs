@@ -185,14 +185,58 @@ pub fn alive(pid: u32) -> bool {
     crate::sys::alive(pid)
 }
 
-/// Whether `pid` runs `comm` now; true when `ps` can't answer, so nothing is reopened on a guess.
-pub fn runs(pid: i64, comm: &str) -> bool {
-    if cfg!(windows) {
-        return u32::try_from(pid).is_ok_and(alive);
+/// The home folder that holds the runtimes' account folders.
+pub fn home_dir() -> std::path::PathBuf {
+    std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default()
+}
+
+/// Every process's program name by pid, read with one `ps` call.
+pub struct Processes(Option<std::collections::BTreeMap<i64, String>>);
+
+impl Processes {
+    pub fn snapshot() -> Processes {
+        let out = Command::new("ps").args(["-axo", "pid=,comm="]).output().ok().filter(|o| o.status.success());
+        Processes(out.map(|o| parse_processes(&String::from_utf8_lossy(&o.stdout))))
     }
-    match Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output() {
-        Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == comm,
-        Err(_) => true,
+
+    /// Whether `pid` runs `comm`; true when `ps` couldn't answer, so nothing is reopened on a guess.
+    pub fn runs(&self, pid: i64, comm: &str) -> bool {
+        self.0.as_ref().is_none_or(|all| all.get(&pid).is_some_and(|c| c == comm))
+    }
+}
+
+fn parse_processes(text: &str) -> std::collections::BTreeMap<i64, String> {
+    text.lines()
+        .filter_map(|l| {
+            let (pid, comm) = l.trim().split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, comm.trim().to_string()))
+        })
+        .collect()
+}
+
+/// The machine facts a resume reads, gathered once per call.
+pub struct ResumeFacts {
+    pub home: std::path::PathBuf,
+    booted_at: Option<crate::clock::Ts>,
+    runs: Box<dyn Fn(i64, &str) -> bool>,
+    live: std::collections::BTreeMap<String, i64>,
+}
+
+impl ResumeFacts {
+    pub fn read() -> ResumeFacts {
+        let (home, procs) = (home_dir(), Processes::snapshot());
+        let live = crate::domain::ops::resume::live_registry(&home, &|pid, comm| procs.runs(pid, comm));
+        let runs = Box::new(move |pid: i64, comm: &str| procs.runs(pid, comm));
+        ResumeFacts { home, booted_at: booted_at(), runs, live }
+    }
+
+    pub fn probe(&self) -> crate::domain::ops::resume::Probe<'_> {
+        crate::domain::ops::resume::Probe {
+            home: &self.home,
+            booted_at: self.booted_at,
+            runs: &*self.runs,
+            live: &self.live,
+        }
     }
 }
 
@@ -237,5 +281,7 @@ mod tests {
         assert_eq!(l[1].command, "OrbStack");
         assert_eq!(parse_boottime("{ sec = 1797837343, usec = 167927 } Mon Dec 21 12:45:43 2026"), Some(1797837343));
         assert_eq!(parse_boottime("nonsense"), None);
+        let procs = parse_processes("  1 /sbin/launchd\n6297 claude\n");
+        assert_eq!((procs.get(&6297).map(String::as_str), procs.len()), (Some("claude"), 2));
     }
 }

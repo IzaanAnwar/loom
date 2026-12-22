@@ -111,7 +111,7 @@ pub fn commands(t: Terminal, dir: &str, line: &str) -> Vec<(String, Vec<String>)
         Terminal::Terminal => APPLE_TERMINAL,
         Terminal::Iterm => ITERM,
     };
-    let osascript = ("osascript".to_string(), vec!["-e".into(), script.into(), dir.into(), line.into()]);
+    let osascript = ("osascript".to_string(), vec!["-e".into(), script.into(), "--".into(), dir.into(), line.into()]);
     let mut out = vec![osascript];
     if t == Terminal::Ghostty {
         // Without Automation permission: a new Ghostty window running the line in a login shell.
@@ -133,13 +133,25 @@ pub fn commands(t: Terminal, dir: &str, line: &str) -> Vec<(String, Vec<String>)
             ],
         ));
         // Without Ghostty: Terminal.
-        out.push(("osascript".into(), vec!["-e".into(), APPLE_TERMINAL.into(), dir.into(), line.into()]));
+        out.push(("osascript".into(), vec!["-e".into(), APPLE_TERMINAL.into(), "--".into(), dir.into(), line.into()]));
     }
     out
 }
 
 /// Opens `line` in a new tab of `t`, starting in `dir`.
+/// Refuses a folder that isn't an existing absolute directory, and control characters a terminal would act on.
+pub fn check(dir: &str, line: &str) -> Result<()> {
+    if dir.chars().chain(line.chars()).any(char::is_control) {
+        return Err(Error::usage("refusing to type control characters into a terminal"));
+    }
+    if !dir.starts_with('/') || !std::path::Path::new(dir).is_dir() {
+        return Err(Error::usage(format!("{dir:?} is not an existing absolute folder")));
+    }
+    Ok(())
+}
+
 pub fn open(t: Terminal, dir: &str, line: &str) -> Result<()> {
+    check(dir, line)?;
     if !cfg!(target_os = "macos") {
         return Err(Error::usage(format!("opening a terminal is macOS only for now; run it yourself: {line}")));
     }
@@ -178,13 +190,27 @@ mod tests {
             let cmds = commands(t, "/w/a \"b\" $(id)", line);
             let (program, args) = &cmds[0];
             assert_eq!(program, "osascript");
-            assert_eq!(args.len(), 4);
+            assert_eq!(args.len(), 5);
             assert!(!args[1].contains("$(id)"), "the script holds no value");
-            assert_eq!(args[2], "/w/a \"b\" $(id)");
-            assert_eq!(args[3], line);
+            assert_eq!(args[2], "--", "a value starting with -e is never read as more script");
+            assert_eq!(args[3], "/w/a \"b\" $(id)");
+            assert_eq!(args[4], line);
         }
         let ghostty = commands(Terminal::Ghostty, "/w", "codex resume 'x'");
         assert_eq!(ghostty.len(), 3, "Ghostty falls back to a new window without AppleScript, then to Terminal");
         assert!(ghostty[1].1.last().unwrap().starts_with("codex resume 'x'; exec "));
+        assert_eq!(ghostty[2].1[2], "--");
+    }
+
+    /// A folder that is an option or holds control characters is refused before any terminal runs.
+    #[test]
+    fn option_like_folders_and_control_characters_are_refused() {
+        let tmp = std::env::temp_dir();
+        let dir = tmp.to_str().unwrap();
+        assert!(check(dir, "claude --resume x").is_ok());
+        assert!(check("-eproperty p : (do shell script \"touch /tmp/x\")", "claude").is_err());
+        assert!(check("/w\u{3}touch PWNED\n", "claude").is_err());
+        assert!(check(dir, "cd /w && claude\u{3}touch PWNED").is_err());
+        assert!(check("/no/such/folder", "claude").is_err());
     }
 }

@@ -16,7 +16,8 @@ struct SessionsPage: View {
                                   systemImage: "arrow.clockwise.circle")
                             Spacer()
                             Button("Restore \(restore.count)") {
-                                Task { await data.act(model, "sessions.restore", [:], done: "Reopened \(restore.count)") }
+                                let ids = JSON.array(restore.map { $0["session_id"] })
+                                Task { await data.act(model, "sessions.restore", ["ids": ids], done: "Opening \(restore.count)") }
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(data.acting)

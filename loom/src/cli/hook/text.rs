@@ -182,7 +182,7 @@ pub fn mid_turn(shown: &[crate::domain::ops::msg::Message], more: usize) -> Stri
 }
 
 /// What a session sees of the room when it starts: its own handle and who else is here.
-pub fn room_join(room: &crate::domain::ops::room::Room) -> String {
+pub fn room_join(room: &crate::domain::ops::room::Room, reopened: bool) -> String {
     let Some(me) = &room.me else { return String::new() };
     let others: Vec<String> = room
         .members
@@ -195,12 +195,16 @@ pub fn room_join(room: &crate::domain::ops::room::Room) -> String {
         })
         .collect();
     let here = if others.is_empty() { "nobody else yet".to_string() } else { others.join("; ") };
+    let wake = match reopened {
+        true => "Messages reach you after each tool call once your person has prompted you.",
+        false => "Messages reach you after each tool call and wake you when idle.",
+    };
     format!(
         "loom room: you are \"{me}\", an orchestrator (rename: `loom session name \"...\"`). You own your items. \
          Check `loom capacity` and start your own subagents beneath you: builders, reviewers and researchers. \
          Here: {here}. Listed sessions are peers with their own subagents. Ask a peer with `loom room ask --to <name>` \
          or hand off a whole item with `loom room handoff --to <name> --work <id>`. Use your own subagents for smaller \
-         tasks and keep working while peers reply. Messages reach you after each tool call and wake you when idle. \
+         tasks and keep working while peers reply. {wake} \
          `loom room who` shows the session tree. Never send a secret: `loom room secret`."
     )
 }
@@ -399,7 +403,7 @@ mod tests {
     #[test]
     fn session_join_names_the_orchestrator_and_its_peers() {
         let room = serde_json::from_str(include_str!("../../../fixtures/cli/room-who.json")).unwrap();
-        let text = room_join(&room);
+        let text = room_join(&room, false);
         assert!(text.starts_with("loom room: you are \"acme-12\", an orchestrator"), "{text}");
         assert!(text.contains("You own your items. Check `loom capacity` and start your own subagents"), "{text}");
         assert!(text.contains("Here: \"acme-a0\" idle. Listed sessions are peers with their own subagents."), "{text}");
