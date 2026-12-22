@@ -507,7 +507,7 @@ pub enum Since {
 
 /// Where the reserved `blob` of `path` (of `mode`, landed in `commit`, on `branch`) stands from `ours`'s repo.
 ///
-/// One `cat-file --batch-check` reads the blobs, their modes and the tips; a named commit adds a few
+/// One `cat-file --batch-check` reads the blobs, their modes and the tips; a named commit adds up to three
 /// `merge-base --is-ancestor` calls. The same bytes as another type (a file where a link was reserved) are not the
 /// same version. A git too old for `%(objectmode)` (before 2.43) gives no answer, and the reservation is judged as
 /// reserved.
