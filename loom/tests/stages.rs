@@ -130,7 +130,7 @@ fn syncing_second_owner_pr_into_non_default_base_moves_item_to_merged() {
             "defaultBranchRef": {"name": "main", "target": {"oid": "1111111111"}}
         },
         "number": 7, "title": "Desktop app", "url": pr_url, "state": "OPEN", "isDraft": false,
-        "createdAt": env.now().to_string(), "body": format!("Work: {work}"),
+        "createdAt": "2026-11-03T09:00:00Z", "body": format!("Work: {work}"),
         "headRefName": format!("{}-desktop", work.to_lowercase()), "headRefOid": "aaaaaaa0001",
         "baseRefName": "desktop-app", "author": {"login": "owner-login", "__typename": "User"},
         "reviewDecision": "APPROVED",

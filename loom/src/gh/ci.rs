@@ -47,10 +47,11 @@ impl Hold {
 
 /// CI on `n`'s head at `now`. A failed check, or an Actions workflow that failed before running a job, is red at
 /// once. Green needs every shown check passed, no held workflow or required check, and the settle window passed.
+/// A merged or closed PR is never held: its checks stand as GitHub shows them.
 pub fn verdict<'a>(n: &'a PrNode, commit: Option<&'a Commit>, now: Ts, timing: CiTiming) -> Verdict<'a> {
     let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
     let (state, contexts) = pr_checks(rollup, &n.head_ref_name);
-    if state == CiState::Failure {
+    if state == CiState::Failure || n.state != "OPEN" {
         return Verdict { state, contexts, hold: None, blocked: false };
     }
     let suites = head_suites(commit, &n.head_ref_name);
@@ -405,6 +406,19 @@ mod tests {
         let (ci, hold, _) = ci_at(&pr, NOW);
         assert_eq!(ci, CiState::Pending);
         assert!(hold.as_deref().is_some_and(|h| h.contains("more check suites")), "{hold:?}");
+    }
+
+    /// A merged or closed PR is never held by unfinished workflows or the settle window.
+    #[test]
+    fn a_merged_or_closed_pr_is_never_held() {
+        let mut suites = done_suites();
+        suites.push(suite(ACTIONS_APP, "QUEUED", PUSHED));
+        for state in ["MERGED", "CLOSED"] {
+            let mut pr = pr_on(Some("SUCCESS"), green_checks(), suites.clone(), json!(null));
+            pr["state"] = state.into();
+            pr["createdAt"] = NOW.into();
+            assert_eq!(ci_at(&pr, NOW), (CiState::Success, None, false), "{state}");
+        }
     }
 
     /// A failed check is red at once, even with suites running or inside the settle window.
