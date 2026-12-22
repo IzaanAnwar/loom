@@ -309,7 +309,7 @@ pub(crate) fn is_human(cfg: &Config) -> bool {
 /// words, its own database; never `App::open`, which sets process-wide owner state and reads the default config).
 pub enum Writer<'a> {
     Cli,
-    Desktop { app: &'a mut App, confirm: &'a dyn Fn(&str) -> Result<()> },
+    Desktop { app: &'a mut App, confirm: &'a dyn Fn(crate::owner::Act, &str) -> Result<()> },
 }
 
 /// The repo picker's entries (`key = "owner/name"`) added to `[gh.repos]` in `file`, with the same checks
@@ -353,20 +353,21 @@ fn write_checked_by(
     let text = toml::to_string(&next).map_err(|e| Error::internal(e.to_string()))?;
     let after = Config::layered(&text, &file.display().to_string())?;
     let touched = owner_changes(&next, file)?;
+    let act = crate::owner::Act::of_keys(touched.iter().map(|(k, _)| k.as_str()));
     let mut applied: Option<(App, String)> = None;
     if let Writer::Desktop { confirm, .. } = &writer {
         if !touched.is_empty() {
             let words = proven::config_prompt(&touched).ok_or_else(|| {
                 Error::refused("this change is too large to show whole in one dialog: run it in your terminal")
             })?;
-            confirm(&words)?;
+            confirm(act, &words)?;
         }
     } else if !touched.is_empty() && is_human(cfg) && cfg.store.db_path()?.is_file() {
         // The owner's own change asks their proof with loom's words for it, so a command another
         // program typed into a terminal shows what it changes. (No database yet: nothing to prove against.)
         let _mode = App::open(false)?;
         let words = proven::config_prompt(&touched).unwrap_or_else(|| proven::config_summary(&touched));
-        crate::owner::prove_act(&words)?;
+        crate::owner::prove_act(act, &words)?;
     }
     if !touched.is_empty() && !is_human(cfg) && matches!(writer, Writer::Cli) {
         let command = command()?;
@@ -407,7 +408,7 @@ fn write_checked_by(
         }
         // The owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
         let proof = match proven::config_prompt(&touched) {
-            Some(prompt) => crate::owner::prove_fresh(&prompt).map_err(|e| e.message),
+            Some(prompt) => crate::owner::prove_fresh(act, &prompt).map_err(|e| e.message),
             None => Err("the change is too large to show whole in one owner dialog".to_string()),
         };
         if proof.is_ok() {
@@ -671,7 +672,7 @@ mod tests {
             json: true,
         };
         let seen = std::cell::RefCell::new(Vec::new());
-        let confirm = |words: &str| {
+        let confirm = |_: crate::owner::Act, words: &str| {
             seen.borrow_mut().push(words.to_string());
             Ok(())
         };
@@ -679,7 +680,7 @@ mod tests {
         add_repos_with(&cfg, &file, &x, Writer::Desktop { app: &mut app, confirm: &confirm }).unwrap();
         assert_eq!(*seen.borrow(), ["change loom's owner config: gh.repos.x = \"stranger/x\""]);
         assert!(std::fs::read_to_string(&file).unwrap().contains("stranger/x"));
-        let refuse = |_: &str| Err(Error::refused("cancelled"));
+        let refuse = |_: crate::owner::Act, _: &str| Err(Error::refused("cancelled"));
         let y = [("y".to_string(), "other/y".to_string())];
         assert!(add_repos_with(&cfg, &file, &y, Writer::Desktop { app: &mut app, confirm: &refuse }).is_err());
         assert!(!std::fs::read_to_string(&file).unwrap().contains("other/y"), "nothing written without the owner");

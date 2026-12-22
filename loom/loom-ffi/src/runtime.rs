@@ -176,7 +176,13 @@ impl Runtime {
         let operation = Operation::parse(name).ok_or_else(|| Error::usage("unknown desktop operation"))?;
         let args = decode::<Value>(raw)?;
         let labels = self.app.db.read(|r| Labels::load(r))?;
-        let mut answer = self.run(operation, args).map_err(|mut e| {
+        let ran = self.run(operation, args);
+        // Each Touch ID the call asked for is recorded (`owner.proof`), whatever the call did.
+        let proofs = loom::owner::take_proofs();
+        if !proofs.is_empty() {
+            let _ = self.app.write(Source::Ui, |tx, ctx| loom::domain::ops::owner_proof::record(tx, ctx, &proofs));
+        }
+        let mut answer = ran.map_err(|mut e| {
             e.message = labels.text(&e.message).into_owned();
             e
         })?;
@@ -338,7 +344,9 @@ impl Runtime {
                     // A repo under a new owner is the owner's to add: this app's own system check
                     // with loom's words, on this instance's config and database; never `App::open`.
                     let cfg = self.app.cfg.clone();
-                    let confirm = |words: &str| if ask { loom::owner::confirm_action(words) } else { Ok(()) };
+                    let confirm = |act: loom::owner::Act, words: &str| {
+                        if ask { loom::owner::confirm_action(act, words) } else { Ok(()) }
+                    };
                     let writer = loom::cli::core::config::Writer::Desktop { app: &mut self.app, confirm: &confirm };
                     loom::cli::core::config::add_repos_with(&cfg, &file, &entries, writer)?;
                     self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
@@ -411,8 +419,13 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
     let proof = gate
         .as_ref()
         .map(|(text, head)| {
+            // Approving a release or prod gate is critical; turning a gate down is ordinary (`owner::Act`).
+            let act = match decide::gate_approves(decision.kind, &decision.options, &args.answer) {
+                true => loom::owner::Act::of_gate(decision.gate_for),
+                false => loom::owner::Act::Ordinary,
+            };
             proven::Proven::by(text.clone(), head.clone(), &|text| {
-                if ask { loom::owner::confirm_action(text) } else { Ok(()) }
+                if ask { loom::owner::confirm_action(act, text) } else { Ok(()) }
             })
         })
         .transpose()?;
@@ -446,10 +459,11 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     let ids = repo_ids(app)?;
     let confirmation = settings::confirmation(&app.cfg, &args.key, Some(&args.value), &ids)?;
     if native {
-        loom::owner::confirm_action(&confirmation.words)?;
+        loom::owner::confirm_action(loom::owner::Act::of_key(&args.key), &confirmation.words)?;
     }
     let ids_after = repo_ids(app)?;
-    // Only a dialog the owner saw counts as his confirmation: who merges never changes without one.
+    // The desktop's owner is signed in like the board's: who merges changes on his click, a critical key on his
+    // system check too.
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
         match native {
@@ -588,6 +602,78 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("loom-ffi-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    static DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn counted(_: &str) -> bool {
+        DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+
+    /// The app shows a system check only for critical acts.
+    #[test]
+    fn only_critical_desktop_acts_ask_for_touch_id() {
+        use loom::domain::model::{DecisionKind, GateFor};
+        use std::sync::atomic::Ordering;
+        let dir = scratch("critical-only");
+        let mut app = App::open_embedded(
+            Config::layered("", "test").unwrap(),
+            &dir.join("loom.db"),
+            Caller::default(),
+            Box::new(SystemClock),
+        )
+        .unwrap();
+        app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+        loom::owner::testing::fake(counted);
+        let gate = |app: &mut App, gate: GateFor| {
+            app.write(Source::Ui, |tx, ctx| {
+                let ask = loom::domain::input::DecisionAsk {
+                    kind: DecisionKind::Approval,
+                    what: format!("The {gate} gate"),
+                    ask: "Let it through?".into(),
+                    unblocks: "the release".into(),
+                    options: vec!["Approve".into(), "Reject".into()],
+                    gate_for: Some(gate),
+                    work_id: None,
+                };
+                Ok(decide::ask(tx, ctx, &ask)?.id)
+            })
+            .unwrap()
+        };
+        let dialogs = || DIALOGS.load(Ordering::SeqCst);
+        let release = gate(&mut app, GateFor::Release);
+        answer(&mut app, DecisionAnswerArgs { id: release.clone(), answer: "Reject".into() }).unwrap();
+        assert_eq!(dialogs(), 0, "turning a gate down");
+        set_setting(&mut app, SettingArgs { key: "room.page".into(), value: "40".into() }).unwrap();
+        assert_eq!(dialogs(), 0, "a setting");
+        let rule = app
+            .write(Source::Ui, |tx, ctx| {
+                let n = loom::domain::ops::rule::NewRule {
+                    text: "Name ids with what they are".into(),
+                    source: "test".into(),
+                    scope: "all".into(),
+                    when_words: vec![],
+                    answer: None,
+                    proposed: true,
+                };
+                Ok(loom::domain::ops::rule::add(tx, ctx, &n)?.id)
+            })
+            .unwrap();
+        crate::pages::dispatch(&mut app, Operation::RuleConfirm, json!({"id": rule})).unwrap().unwrap();
+        assert_eq!(dialogs(), 0, "a rule");
+        let done = gate(&mut app, GateFor::Done);
+        answer(&mut app, DecisionAnswerArgs { id: done.clone(), answer: "Approve".into() }).unwrap();
+        assert_eq!(dialogs(), 0, "approving a done gate");
+        let other = gate(&mut app, GateFor::Release);
+        answer(&mut app, DecisionAnswerArgs { id: other, answer: "Approve".into() }).unwrap();
+        assert_eq!(dialogs(), 1, "approving a release gate");
+        let dropped = gate(&mut app, GateFor::Release);
+        crate::pages::dispatch(&mut app, Operation::DecisionDrop, json!({"id": dropped})).unwrap().unwrap();
+        assert_eq!(dialogs(), 2, "dropping a release gate lets it through");
+        set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
+        assert_eq!(dialogs(), 3, "how the owner is proven");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Each configured repo is a space, named by its key, its bare name and its owner/name slug.

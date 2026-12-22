@@ -1289,7 +1289,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
     match cmd {
         LinkCmd::Join { url } => {
             app.write(Source::Cli, |_, ctx| {
-                ctx.as_owner("only the owner links this laptop to a team hub").map(|_| ())
+                let words = format!("link this laptop to the team hub at {url}");
+                ctx.as_owner_for(crate::owner::Act::Grant, &words, "only the owner links this laptop to a team hub")
+                    .map(|_| ())
             })?;
             let token = crate::sys::read_secret("The laptop token")?.trim().to_string();
             if !token.starts_with(crate::hub::TOKEN_PREFIX) {

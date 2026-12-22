@@ -38,6 +38,12 @@ pub struct Spec {
 
 pub const SPECS: &[Spec] = &[
     Spec {
+        key: crate::owner::UNLOCK_FOR,
+        kind: Kind::Duration,
+        fallback: "8h",
+        about: "One Touch ID (or password) unlocks your everyday owner acts on this Mac for this long, in every terminal; critical acts (grants, full throttle, prod, secrets, money, deletes, who you are) still ask each time. 0 asks once per command",
+    },
+    Spec {
         key: "cards.fresh_for",
         kind: Kind::Duration,
         fallback: "30m",
@@ -293,7 +299,7 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
     // Who merges is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an agent can
     // write one.
-    if needs_confirmation(s.key) {
+    if needs_confirmation(s.key) || crate::owner::Act::of_key(s.key).critical() {
         return s.fallback.to_string();
     }
     cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
@@ -370,7 +376,7 @@ fn check(s: &Spec, value: &str) -> Result<String> {
 /// read.
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
     spec(key)?;
-    let ctx = owners_setting(ctx, key)?;
+    let ctx = owners_setting(ctx, key, value)?;
     if needs_confirmation(key) {
         return Err(Error::refused(format!(
             "{key} changes only once the owner confirmed the exact repos it names: in a terminal, on the board's \
@@ -435,7 +441,7 @@ pub fn set_confirmed(
     ids.extend(merge::synced_repo_ids(&*tx)?);
     let now = confirmation(ctx.cfg, key, value, &ids)?;
     let ctx = match ctx.is_human() {
-        true => owners_setting(ctx, key)?,
+        true => owners_setting(ctx, key, value)?,
         false => ctx.clone(),
     };
     let owner = super::proven::owner_confirmed(&ctx, confirmed.confirmation, &now, confirmed.proven)?;
@@ -444,7 +450,19 @@ pub fn set_confirmed(
 }
 
 /// The owner's own context to change `key`.
-fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str) -> Result<Ctx<'a>> {
+fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, value: Option<&str>) -> Result<Ctx<'a>> {
+    let act = crate::owner::Act::of_key(key);
+    if act.critical() {
+        // Who the owner is, how he is proven, money: his own, asked every time, never an agent's, whatever access.
+        if !ctx.is_human() {
+            return Err(Error::refused(format!(
+                "{key} is the owner's own: he changes it in a terminal or on the board's Settings"
+            )));
+        }
+        let words = format!("change loom's setting {key} to {}", value.unwrap_or("its default"));
+        ctx.prove_owner_for(act, &words)?;
+        return Ok(ctx.clone());
+    }
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
     if needs_confirmation(key) && !ctx.is_human() {
         return Err(Error::refused(format!(

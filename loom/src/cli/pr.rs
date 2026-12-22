@@ -140,10 +140,13 @@ fn merge(app: &mut App, pr: &str, handover: Option<&str>, args: &[String]) -> Re
             app.read(|r, ctx| Ok((merge::handover(r, ctx, &url)?.confirmation, ctx.is_human())))?;
         let proven = match human {
             true => {
-                crate::owner::prove_act(&confirmation.words)?;
+                crate::owner::prove_act(crate::owner::Act::Ordinary, &confirmation.words)?;
                 None
             }
-            false => Some(proven::Proven::by(confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
+            false => {
+                let ordinary = |w: &str| crate::owner::prove_fresh(crate::owner::Act::Ordinary, w);
+                Some(proven::Proven::by(confirmation.words.clone(), None, &ordinary)?)
+            }
         };
         app.write(Source::Cli, |tx, ctx| merge::hand_over(tx, ctx, &url, words, &confirmation, proven.as_ref()))?;
         crate::errln!("Recorded the owner's word: {url} merges once ready.");
