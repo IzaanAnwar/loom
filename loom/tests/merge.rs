@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use loom::cli::app::Caller;
-use loom::domain::input::{DecisionAsk, EvidenceAdd, WorkCreate};
+use loom::domain::input::{DecisionAsk, EvidenceAdd, RunStart, WorkCreate};
 use loom::domain::model::*;
 use loom::domain::ops;
 use loom::domain::ops::merge::{GATES_GONE, LOOK, Pin, READY};
@@ -675,7 +675,8 @@ fn an_alias_changed_later_grants_nothing() {
     let mut cfg = env.cfg.clone();
     cfg.gh.repos.insert("app".into(), "acme-domains".into());
     let pr = |repo: &str, id: i64| Pr { state: PrState::Open, ..pr_row(PR, repo, id) };
-    let mut by = |repo: &str, id: i64| env.db_read(|r| ops::merge::merger(r, &cfg, &pr(repo, id)));
+    let now = env.now();
+    let mut by = |repo: &str, id: i64| env.db_read(|r| ops::merge::merger(r, &cfg, &pr(repo, id), now));
     assert_eq!(by("acme/acme-app", APP_ID), ops::merge::Merger::Agent);
     assert_eq!(by("acme/acme-domains", DOMAINS_ID), ops::merge::Merger::Owner, "the alias now names another repo");
     assert_eq!(by("other-org/acme-app", APP_ID), ops::merge::Merger::Owner, "the same name elsewhere");
@@ -844,7 +845,7 @@ fn the_look_follows_the_files_and_renames() {
         env.db
             .read(|r| {
                 let ctx = session("s1").resolve(r, &cfg, now, Source::Cli)?;
-                ops::merge::readiness(r, ctx.cfg, &r.pr(url)?.unwrap(), ops::merge::Merger::Agent, false)
+                ops::merge::readiness(r, ctx.cfg, &r.pr(url)?.unwrap(), ops::merge::Merger::Agent, false, false)
             })
             .unwrap()
             .owner_look
@@ -1058,8 +1059,8 @@ fn a_repo_with_no_synced_pr_gets_its_id_from_github() {
     let moved = set_grant(&mut env, &human(), "app", &c, None, |_| Ok(556));
     assert_eq!(moved.unwrap_err().code, ErrorCode::Refused, "the write reads GitHub's id again, not the one confirmed");
     let pr = Pr { state: PrState::Open, ..pr_row(PR, "acme/acme-app", 555) };
-    let cfg = env.cfg.clone();
-    assert_eq!(env.db_read(|r| ops::merge::merger(r, &cfg, &pr)), ops::merge::Merger::Agent);
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    assert_eq!(env.db_read(|r| ops::merge::merger(r, &cfg, &pr, now)), ops::merge::Merger::Agent);
 }
 
 /// S4: the owner's handover binds the whole session id he confirmed, not the eight characters and the name he was
@@ -1685,4 +1686,70 @@ fn a_merge_is_recorded_on_the_proof_that_authorized_it() {
         flags.contains(&ops::merge::MERGED_BEFORE_GREEN) && !flags.contains(&ops::local_proof::MERGED_ON_LOCAL_PROOF),
         "its gate never passed on local proof: {flags:?}"
     );
+}
+
+/// Full throttle lets an agent merge in the owner's own repo with no owner wait, while CI and review still hold.
+#[test]
+fn full_throttle_drops_the_owners_waits_and_keeps_the_quality_checks() {
+    let mut env = Env::new("merge-throttle");
+    env.cfg.me.gh_login = Some("acme".into());
+    env.start_session("s1");
+    let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    let ui = || Pull { files: &["web/src/Pricing.svelte"], ..Pull::default() };
+    sync(&mut env, &w, ui());
+    evidence(&mut env, &w, HEAD, &[]);
+    evidence(&mut env, &w, HEAD, &["ui_rubric"]);
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "off: the owner merges");
+    assert_eq!(lines(&mut env, READY, DecisionState::Open).len(), 1);
+
+    let agent_on = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::throttle::on(tx, ctx, None));
+    assert_eq!(agent_on.unwrap_err().code, ErrorCode::Refused, "an agent never turns it on");
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, None));
+    sync(&mut env, &w, ui());
+    assert!(lines(&mut env, READY, DecisionState::Open).is_empty(), "no Ready line for the owner");
+    assert!(lines(&mut env, LOOK, DecisionState::Open).is_empty(), "no look asked");
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(c.ok, "its agent merges it: {c:?}");
+
+    sync(&mut env, &w, Pull { rollup: "FAILURE", ..ui() });
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "a red CI still holds it");
+
+    env.cfg.me.gh_login = Some("someone-else".into());
+    sync(&mut env, &w, ui());
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "an organisation's repo keeps who merges as set");
+    env.cfg.me.gh_login = Some("acme".into());
+
+    env.as_(&session("s1"), |tx, ctx| ops::throttle::off(tx, ctx)).unwrap();
+    sync(&mut env, &w, ui());
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "off again: the owner's waits are back");
+}
+
+/// A reviewer run's verdict report counts as the head's review; a builder run's report records nothing.
+#[test]
+fn a_reviewers_final_report_is_its_review_evidence() {
+    let mut env = Env::new("merge-review-report");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, Pull::default());
+    let missing = check_as(&mut env, &human(), PR);
+    assert!(!missing.ok, "no review yet: {missing:?}");
+    let report = format!("No blockers.\n\nReview verdict: pass\nReviewed: app#560@{HEAD}\n");
+
+    let run = |env: &mut Env, kind: RunKind| {
+        let input = RunStart { kind, enforce: false, session_id: Some("s1".into()), ..start(&w) };
+        env.as_(&session("s1"), |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap()
+    };
+    let builder = run(&mut env, RunKind::Builder);
+    let none = env.as_(&session("s1"), |tx, ctx| ops::review_report::record(tx, ctx, &builder, &report));
+    assert_eq!(none, None, "a builder's report is never a review");
+
+    let reviewer = run(&mut env, RunKind::Reviewer);
+    let id = env.as_(&session("s1"), |tx, ctx| ops::review_report::record(tx, ctx, &reviewer, &report));
+    let id = id.expect("recorded");
+    let e = env.db_read(|r| Ok(r.evidence(&w)?.into_iter().find(|e| e.id == id).unwrap()));
+    assert_eq!((e.kind, e.ok, e.run_id.as_deref()), (EvidenceKind::Review, true, Some(reviewer.id.as_str())));
+    let again = env.as_(&session("s1"), |tx, ctx| ops::review_report::record(tx, ctx, &reviewer, &report));
+    assert_eq!(again, None, "the same report is recorded once");
+    let c = check_as(&mut env, &human(), PR);
+    assert!(c.ok, "the reviewer's verdict passes the review on the head: {c:?}");
 }

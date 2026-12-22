@@ -56,6 +56,9 @@ pub struct Briefing {
     /// The GitHub sync's stall warning (`SyncHealth::stalled`), when PR data may be stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_stalled: Option<String>,
+    /// Full throttle's line while it is on (`throttle::line`): merge and deploy to QA without asking the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<String>,
     /// The open mistake classes and leaks in its repos, and a guard missing its lever.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lessons: Vec<String>,
@@ -404,6 +407,7 @@ pub fn brief(tx: &mut dyn Tx, ctx: &Ctx, session: Option<&str>, mark: bool) -> R
         others,
         left,
         sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
+        throttle: super::throttle::active(r, ctx.now)?.as_ref().map(super::throttle::line),
         lessons,
         rules,
         text: String::new(),
@@ -476,6 +480,7 @@ pub fn parts(b: &Briefing, now: Ts) -> Parts {
         None => "first brief: the last 24h".to_string(),
     };
     let mut head = vec![format!("loom brief for {who} ({since})")];
+    head.extend(b.throttle.clone());
     head.extend(b.sync_stalled.clone());
     if !b.rules.is_empty() {
         head.push("The owner's rules (`loom rule list`; follow them, never ask what one answers):".into());

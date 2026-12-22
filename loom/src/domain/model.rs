@@ -1647,7 +1647,20 @@ pub struct Status {
     /// The GitHub sync's stall warning (`SyncHealth::stalled`), when PR data may be stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_stalled: Option<String>,
+    /// Full throttle, while it is on (`loom throttle`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<Throttle>,
     pub line: String,
+}
+
+/// Full throttle (`loom throttle full`): while on, agents carry the owner's ask through review, merge and QA with
+/// no owner waits; only quality checks and critical acts hold. `id` is the `throttle.on` event's id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Throttle {
+    pub id: String,
+    pub by: String,
+    pub since: Ts,
+    pub until: Option<Ts>,
 }
 
 /// Full access for agents (`loom grant`): while it is active, agent callers pass the owner-only checks,

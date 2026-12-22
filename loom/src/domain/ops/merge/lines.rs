@@ -91,8 +91,10 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
     if !matches!(pr.state, PrState::Open | PrState::Draft) {
         return Ok(());
     }
-    let merger = who::line_merger(&*tx, ctx.cfg, &pr)?;
-    let r = readiness(&*tx, ctx.cfg, &pr, merger, false)?;
+    let merger = who::line_merger(&*tx, ctx.cfg, &pr, ctx.now)?;
+    // Full throttle: no look is asked, and none holds an agent's merge (`throttle`).
+    let throttled = super::super::throttle::is_on(&*tx, ctx.now)?;
+    let r = readiness(&*tx, ctx.cfg, &pr, merger, false, throttled)?;
     if let Some(v) = &r.council {
         council::record(tx, ctx, &work, v)?;
     }
@@ -112,7 +114,7 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx, url: &str) -> Result<()> {
         }
     }
     let others_pass = r.council.as_ref().is_some_and(|v| v.checks.iter().all(|c| c.mark != Mark::Fail));
-    look::settle(tx, &loom, &pr, &work, &r, merger == Merger::Agent && others_pass)
+    look::settle(tx, &loom, &pr, &work, &r, merger == Merger::Agent && others_pass && !throttled)
 }
 
 fn ready_line(pr: &Pr, r: &Readiness) -> DecisionAsk {

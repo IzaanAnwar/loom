@@ -10,6 +10,7 @@ use serde_json::json;
 use super::super::proven::{self, Confirmation, Proven};
 use super::super::{Ctx, emit};
 use super::Merger;
+use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
@@ -130,12 +131,20 @@ pub fn grant_words(stored: &str) -> String {
 }
 
 /// Who presses merge on `pr` by the owner's setting: its agent in a repo he gave agents (the same GitHub repo, by
-/// id), else the owner.
-pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
+/// id), else the owner. Under full throttle (`throttle`) its agent also merges in a repo of the owner's own GitHub
+/// account: his ask is the approval.
+pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
     let grant = super::super::settings::get(r, cfg, AGENT_REPOS)?;
     let all = grant.trim() == "*";
     let given = pr.detail.repo_id.is_some_and(|id| ids_in(&grant).get(&pr.repo.to_ascii_lowercase()) == Some(&id));
-    Ok(if all || given { Merger::Agent } else { Merger::Owner })
+    let throttled = owners_own_repo(cfg, pr) && super::super::throttle::is_on(r, now)?;
+    Ok(if all || given || throttled { Merger::Agent } else { Merger::Owner })
+}
+
+/// `pr` is in a repo under the owner's own GitHub account (`[self] gh_login` or an alias), not an organisation's.
+pub fn owners_own_repo(cfg: &Config, pr: &Pr) -> bool {
+    let Some((owner, _)) = pr.repo.split_once('/') else { return false };
+    cfg.me.gh_login.iter().chain(cfg.me.aliases.iter()).any(|l| l.eq_ignore_ascii_case(owner))
 }
 
 /// GitHub's node id for `pr`, which binds the owner's word to it: another PR that later takes its URL never has it.
@@ -163,8 +172,8 @@ pub fn handed_to(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
 }
 
 /// Who merges `pr` as its owner line sees it: its agent when the setting or a handover gives it one.
-pub(super) fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
-    match merger(r, cfg, pr)? {
+pub(super) fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
+    match merger(r, cfg, pr, now)? {
         Merger::Owner if handed_to(r, pr)?.is_none() => Ok(Merger::Owner),
         _ => Ok(Merger::Agent),
     }

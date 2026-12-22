@@ -27,7 +27,7 @@ pub use old_gates::{GATES_GONE, drop_old_gates};
 pub use waiver::{MERGED_BEFORE_GREEN, Pin};
 pub use who::{
     AGENT_REPOS, GrantIds, Handover, RepoIds, canonical_repos, grant_ids, grant_words, hand_over, handed_to, handover,
-    merger, synced_repo_ids,
+    merger, owners_own_repo, synced_repo_ids,
 };
 
 /// Who presses merge on a ready PR.
@@ -57,9 +57,17 @@ pub struct Readiness {
 }
 
 /// Where `pr` stands for a merge by `merger`: ready once it is open and every merge check passes on its head. A
-/// check only the owner's look passes holds an agent's merge until he looked; the owner looks when he merges.
+/// check only the owner's look passes holds an agent's merge until he looked, unless full throttle is on
+/// (`throttled`: the owner's ask is his look); the owner looks when he merges.
 /// `ci_waived`: the merge may go without green CI on this head (`waiver::ci_waiver`).
-pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waived: bool) -> Result<Readiness> {
+pub fn readiness(
+    r: &dyn Reader,
+    cfg: &Config,
+    pr: &Pr,
+    merger: Merger,
+    ci_waived: bool,
+    throttled: bool,
+) -> Result<Readiness> {
     let mut missing = Vec::new();
     match pr.state {
         PrState::Open => {}
@@ -84,7 +92,7 @@ pub fn readiness(r: &dyn Reader, cfg: &Config, pr: &Pr, merger: Merger, ci_waive
         let holds = match c.mark {
             Mark::Pass => false,
             Mark::Fail => !(ci_waived && c.kind == CheckKind::CiOnHead),
-            Mark::Owner => merger == Merger::Agent,
+            Mark::Owner => merger == Merger::Agent && !throttled,
         };
         if holds {
             let fix = c.fix.as_deref().map(|f| format!("; to clear: {f}")).unwrap_or_default();
@@ -112,7 +120,8 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::resul
     }
     let merger = if ctx.is_human() { Merger::Owner } else { Merger::Agent };
     let waiver = waiver::ci_waiver(pr, pin);
-    let mut ready = readiness(r, ctx.cfg, pr, merger, waiver == Ok(true))?;
+    let throttled = super::throttle::is_on(r, ctx.now)?;
+    let mut ready = readiness(r, ctx.cfg, pr, merger, waiver == Ok(true), throttled)?;
     ready.missing.extend(waiver.err());
     ready.missing.extend(pin_mismatches(pr, pin));
     ready.ready = ready.missing.is_empty();
@@ -129,7 +138,7 @@ fn refusal(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<Option<Strin
         return Ok(None);
     }
     let full = format!("{}#{}", pr.repo, pr.number);
-    if merger(r, ctx.cfg, pr)? == Merger::Owner {
+    if merger(r, ctx.cfg, pr, ctx.now)? == Merger::Owner {
         let label = super::proof::label(ctx.cfg, pr);
         match handed_to(r, pr)? {
             Some(s) if ctx.session_id.as_deref() == Some(s.as_str()) => {}

@@ -107,6 +107,12 @@ pub const SPECS: &[Spec] = &[
         about: "While you are away, a session's question waits this long for your answer on the Now page",
     },
     Spec {
+        key: super::decide::CRITICAL_ONLY,
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Agents ask you only critical things (prod, money, secrets, deletes, grants, outside messages, or what they mark --critical): any other question is answered at once with its recommended option and listed in `loom decide digest`; off: every ask waits for you",
+    },
+    Spec {
         key: merge::AGENT_REPOS,
         kind: Kind::Text,
         fallback: "",

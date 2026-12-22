@@ -91,8 +91,19 @@ pub enum DecideCmd {
         /// A file shown inside the task on the board (Markdown rendered, images inline); kept as an artefact.
         #[arg(long = "attach")]
         attach: Vec<std::path::PathBuf>,
+        /// Why this is critical though its words don't show it: it waits for the owner. Without it, an agent's
+        /// question that names no prod, money, secret, delete, grant or outside message is answered at once with
+        /// its first (recommended) option and listed in `loom decide digest`.
+        #[arg(long)]
+        critical: Option<String>,
         #[command(flatten)]
         shown: Box<ShownArgs>,
+    },
+    /// What loom decided for the owner: agents' non-critical asks answered with their recommended option.
+    Digest {
+        /// How far back: a duration (24h, 7d).
+        #[arg(long, default_value = "24h")]
+        since: String,
     },
     /// Record your check of a task the owner marked done: `--pass` closes it, `--fail` tells the owner on their
     /// desk what you saw, and the task stays answered. Only the asking session checks.
@@ -272,6 +283,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             work,
             body_file,
             attach,
+            critical,
             shown,
         } => {
             let ShownArgs { fields, verify, before_file, after_file } = *shown;
@@ -331,6 +343,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 fields: decide::parse_fields(&fields)?,
                 verify,
                 diff,
+                critical,
             };
             let asked = app.write(Source::Cli, |tx, ctx| {
                 let asked = decide::ask_owner(tx, ctx, &input, &extra)?;
@@ -360,6 +373,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     Out::new(&d, hint)
                 }
                 decide::Asked::Refused(_, why) => Err(Error::refused(why)),
+                decide::Asked::Decided(d, line) => Out::new(&d, format!("{}\n{line}", text::decision_line(&d))),
                 decide::Asked::Existing(d, line) => {
                     let text = format!("{}\nNot asked again: {line}.", text::decision_line(&d));
                     Out::new(&d, text)
@@ -500,6 +514,19 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             let q = DecisionQuery { states, work_id: work, ..Default::default() };
             let ds = app.read(|r, _| decide::list(r, &q))?;
             Out::new(&ds, text::lines(&ds, text::decision_line, "No open decisions."))
+        }
+        DecideCmd::Digest { since } => {
+            let since = app.clock.now().minus(parse_duration(&since)?);
+            let all = app.read(|r, _| decide::digest(r, since))?;
+            let lines: Vec<String> = all
+                .iter()
+                .map(|a| format!("{} {} · \"{}\" (asked by {}, {})", a.id, a.what, a.option, a.asked_by, a.at))
+                .collect();
+            let text = match lines.is_empty() {
+                true => "loom decided nothing for you in that time.".to_string(),
+                false => format!("Decided for you (not critical, their recommended option):\n{}", lines.join("\n")),
+            };
+            Out::new(&all, text)
         }
         DecideCmd::Show { id } => {
             let (d, steps, files, brief) = app.read(|r, _| {

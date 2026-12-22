@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
+use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::input::DecisionAsk;
 use crate::domain::item_key::ItemKeys;
@@ -137,6 +138,8 @@ pub struct AskContext {
     pub verify: Option<String>,
     /// The before and after text an approval is about.
     pub diff: Option<super::question::Diff>,
+    /// The asker's word that this is critical though its words don't show it (`--critical "<why>"`): it waits.
+    pub critical: Option<String>,
 }
 
 const FIELDS_MAX: usize = 12;
@@ -198,6 +201,89 @@ pub enum Asked {
     New(Decision),
     Existing(Decision, String),
     Refused(Decision, String),
+    /// Not critical: answered at once with its recommended option (`auto_decide`).
+    Decided(Decision, String),
+}
+
+/// The setting: agents' non-critical asks are decided at once.
+pub const CRITICAL_ONLY: &str = "decide.critical_only";
+
+/// Words that make an ask critical: prod, money, secrets and logins, deleting, grants, and what leaves loom.
+const CRITICAL_WORDS: &str = "prod production release customer customers payment payments pricing price prices \
+     billing stripe money refund invoice secret secrets credential credentials password token login delete deletes \
+     deleting destroy wipe purge irreversible drop grant access legal contract email publish public announce post";
+
+/// Why an agent's ask waits for the owner, or `None` when loom decides it. Gates, commands, tasks and notes always
+/// wait; a question waits when it names something critical or is marked `--critical`.
+pub fn critical_why(input: &DecisionAsk, extra: &AskContext) -> Option<String> {
+    if let Some(g) = input.gate_for {
+        return Some(format!("a {g} gate"));
+    }
+    if matches!(input.kind, DecisionKind::Command | DecisionKind::Task | DecisionKind::Note) {
+        return Some(format!("a {} for the owner", input.kind));
+    }
+    if let Some(why) = extra.critical.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        return Some(format!("marked critical: {why}"));
+    }
+    let text = format!(
+        "{} {} {} {}",
+        input.what,
+        input.ask,
+        extra.situation.as_deref().unwrap_or_default(),
+        input.options.join(" ")
+    )
+    .to_lowercase();
+    let words: std::collections::BTreeSet<&str> =
+        text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    CRITICAL_WORDS.split_whitespace().find(|w| words.contains(w)).map(|w| format!("it names \"{w}\""))
+}
+
+/// Answers a non-critical ask with its first option, as loom, and records it for the owner's digest.
+fn auto_decide(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<Decision> {
+    let option = d.options.first().cloned().ok_or_else(|| Error::internal("an auto-decided ask has no option"))?;
+    let why = "not critical, so the asker's recommended option stands (R-135); the owner reads it in the digest";
+    let loom = super::gate::loom_ctx(tx, ctx)?;
+    let how = How { relayed: false, context: Some(why.into()), head: None };
+    answer_with(tx, &loom, &d.id, &option, &how)??;
+    let ev = loom.event(ty::DECISION_AUTO).decision(&d.id).work(d.work_id.as_deref());
+    emit(tx, &loom, ev.data(json!({"option": option, "asked_by": d.asked_by, "why": why})))?;
+    need_decision(tx, &d.id)
+}
+
+/// One ask loom decided for the owner, for `loom decide digest`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct AutoDecided {
+    pub id: String,
+    pub what: String,
+    pub option: String,
+    pub asked_by: String,
+    pub at: Ts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+}
+
+/// What loom decided for the owner since `since`, newest first.
+pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
+    let q = EventQuery {
+        kinds: vec![ty::DECISION_AUTO.into()],
+        since: Some(since),
+        newest_first: true,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for e in r.events(&q)? {
+        let Some(id) = e.decision_id.clone() else { continue };
+        let Some(d) = r.decision(&id)? else { continue };
+        out.push(AutoDecided {
+            what: d.what,
+            option: e.data.get("option").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+            asked_by: d.asked_by,
+            at: e.ts,
+            work_id: d.work_id,
+            id,
+        });
+    }
+    Ok(out)
 }
 
 /// `decide ask`. An agent's question carries its four parts (what and where from, the situation, why it
@@ -288,8 +374,31 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     if !follows.is_empty() {
         data["follows"] = json!(follows);
     }
+    // An agent's non-critical question is decided now instead of waiting for the owner.
+    let decides = agent
+        && question
+        && super::settings::flag(&*tx, ctx.cfg, CRITICAL_ONLY)?
+        && critical_why(input, extra).is_none();
+    if decides && input.options.is_empty() {
+        return Err(Error::refused(
+            "this isn't critical (no prod, money, secrets, deletes, grants or outside messages in it), so the owner \
+             isn't asked: decide it yourself (R-135) and say what you chose in your report. If it is critical in a way \
+             its words don't show, ask again with --critical \"<why>\"; or give options with your recommended one \
+             first and loom records your choice for the owner's digest",
+        ));
+    }
     let d = ask_with(tx, ctx, input, data)?;
     record_distinct(tx, ctx, &d, &extra.distinct_from)?;
+    if decides {
+        let decided = auto_decide(tx, ctx, &d)?;
+        let line = format!(
+            "{} is not critical, so loom answered it with your recommended option \"{}\": act on it now. The owner \
+             reads it in `loom decide digest`; ask again with --critical \"<why>\" only if it really is critical.",
+            decided.id,
+            decided.answer.clone().unwrap_or_default()
+        );
+        return Ok(Asked::Decided(decided, line));
+    }
     Ok(Asked::New(d))
 }
 
