@@ -22,6 +22,8 @@ struct RoomConversation: View {
     @State private var isColumnOpen = false
     @State private var draft = ""
     @State private var asRequest = false
+    /// Who a message in an item's channel reaches now (`room.thread`'s `reaches`).
+    @State private var reaches: JSON?
     /// Too narrow for the feed and a thread side by side: the thread takes the feed's place, with a way back.
     @State private var isNarrow = false
 
@@ -64,13 +66,13 @@ struct RoomConversation: View {
         return "all"
     }
 
-    /// Who a message goes to: a person, a teammate's session, a repo's channel, or everyone.
+    /// Who a message goes to: a person, a teammate's session, a repo's channel, an item's sessions, or everyone.
     private var to: String {
         switch target {
         case .person(let id): id
         case .teammateSession(let address): address
         case .channel(let id) where id.hasPrefix("repo:"): id
-        default: "all"
+        default: work.map(ItemReach.address) ?? "all"
         }
     }
 
@@ -92,7 +94,8 @@ struct RoomConversation: View {
         switch target {
         case .person: "They get it on their laptops at once."
         case .teammateSession: "That session reads it after its next step."
-        default: work == nil ? "Everyone in the room gets it." : "Everyone on the thread gets it, its sessions included."
+        default:
+            if work == nil || to == "all" { "Everyone in the room gets it." } else { ItemReach.caption(reaches) }
         }
     }
 
@@ -118,6 +121,10 @@ struct RoomConversation: View {
         .task(id: data.value?["posts"].array.last?["id"].string) {
             guard case .channel(let id) = target, data.value != nil else { return }
             _ = await data.fetch(model, "room.read", ["channel": .string(id)])
+        }
+        .task(id: "\(work ?? "")|\(model.refreshCount)|\(data.value?["posts"].array.last?["id"].string ?? "")") {
+            guard let work, to != "all", let client = model.client else { reaches = nil; return }
+            reaches = (try? await client.call("room.thread", arguments: ["id": JSON.string(work)]))?["reaches"]
         }
         .keepsFresh(data, model, every: 4, key: "\(notes)")
         .onChange(of: data.revision) { lines = Self.lines(target, older: older, page: data.value) }

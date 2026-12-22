@@ -84,25 +84,40 @@ struct ItemThread: View {
         Task {
             if let card {
                 if await model.comment(on: card.id, text: text) { draft = "" }
-            } else if await model.act("room.post", ["text": .string(text), "to": .string("work:" + item.id), "work": .string(item.id)], done: "Sent to the thread") {
+            } else if await model.act("room.post", ["text": .string(text), "to": .string(ItemReach.address(item.id)), "work": .string(item.id)], done: "Sent to the thread") {
                 draft = ""
                 await load()
             }
         }
     }
 
-    /// Who a message here reaches now, as loom works it out from its own facts (`room.thread`'s `reaches`).
-    private var reachCaption: String {
-        guard let reaches = thread?["reaches"], !reaches.isNull else { return "Goes to the sessions working on this item." }
+    private var reachCaption: String { ItemReach.caption(thread?["reaches"]) }
+
+    private func load() async {
+        guard card == nil, let client = model.client else { return }
+        thread = try? await client.call("room.thread", arguments: ["id": JSON.string(item.id)])
+    }
+}
+
+/// Who a message on an item reaches: its address (`work:<ID>`, the sessions working on it, never the whole room) and
+/// the caption that names them, from `room.thread`'s `reaches`, which loom works out from its own facts.
+enum ItemReach {
+    /// The address a message on `work` goes to; a teammate's shared item has no local sessions and keeps the room's.
+    static func address(_ work: String) -> String {
+        work.hasPrefix("shared:") ? "all" : "work:" + work
+    }
+
+    static func caption(_ reaches: JSON?) -> String {
+        guard let reaches, !reaches.isNull else { return "Goes to the sessions working on this item." }
         let names = reaches["members"].array.compactMap { member -> String? in
             guard let handle = member["handle"].string else { return nil }
-            guard let why = member["why"][0].string.flatMap(Self.reason) else { return handle }
+            guard let why = member["why"][0].string.flatMap(reason) else { return handle }
             return "\(handle) (\(why))"
         }
         if names.isEmpty {
             return "Nobody is on this item now: it waits and reaches the next session that takes it."
         }
-        return "Goes to " + (ListFormatter.localizedString(byJoining: names)) + ". Nobody else gets it."
+        return "Goes to " + ListFormatter.localizedString(byJoining: names) + ". Nobody else gets it."
     }
 
     /// Why a session counts as on the item, in a few words.
@@ -117,10 +132,5 @@ struct ItemThread: View {
         case "thread": "wrote here"
         default: nil
         }
-    }
-
-    private func load() async {
-        guard card == nil, let client = model.client else { return }
-        thread = try? await client.call("room.thread", arguments: ["id": JSON.string(item.id)])
     }
 }
