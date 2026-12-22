@@ -3,7 +3,7 @@ use clap::Subcommand;
 use crate::cli::app::{App, Out};
 use crate::domain::model::{ClaimHow, ClaimKind, Source};
 use crate::domain::ops::resume::{self, Resume};
-use crate::domain::ops::{area, claim, names, session, settings};
+use crate::domain::ops::{area, claim, describe, names, session, settings};
 use crate::error::{Error, Result};
 use crate::terminal::{self, Terminal};
 
@@ -87,6 +87,15 @@ pub enum SessionCmd {
         within: Option<String>,
         #[arg(long)]
         terminal: Option<String>,
+    },
+    /// What a session is working on: `--refresh` asks a small model, `--set` writes it by hand.
+    Describe {
+        /// A name (the newest session with it), id or id prefix.
+        session: String,
+        #[arg(long)]
+        refresh: bool,
+        #[arg(long, conflicts_with = "refresh")]
+        set: Option<String>,
     },
     /// Claims, all or one session's (`--areas`: the area claims that hold, as JSON too).
     Claims {
@@ -194,6 +203,7 @@ pub fn run(app: &mut App, cmd: SessionCmd) -> Result<Out> {
             Out::new(&o, text)
         }
         SessionCmd::Resume { session: spec, print, terminal } => resume_one(app, &spec, print, terminal.as_deref()),
+        SessionCmd::Describe { session: spec, refresh, set } => describe_one(app, &spec, refresh, set),
         SessionCmd::Restore { dry_run, within, terminal } => {
             restore(app, dry_run, within.as_deref(), terminal.as_deref())
         }
@@ -291,6 +301,49 @@ pub fn restore_sessions(
         }
     }
     Ok(done)
+}
+
+/// Shows, refreshes or writes session `spec`'s description: the one path for the CLI and the app.
+pub fn describe_session(
+    app: &mut App,
+    source: Source,
+    spec: &str,
+    refresh: bool,
+    text: Option<String>,
+) -> Result<describe::Description> {
+    let home = crate::host::home_dir();
+    let live = Default::default();
+    let probe = resume::Probe { home: &home, booted_at: None, runs: &|_, _| false, live: &live };
+    let x = app.read(|r, ctx| resume::find(r, ctx.now, spec, &probe))?;
+    let sid = x.session_id.clone();
+    let words = match (text, refresh) {
+        (Some(text), _) => Some((text, "hand")),
+        (None, true) => {
+            let req = app.read(|r, ctx| {
+                describe::may_write(r, ctx, &sid)?;
+                describe::request(r, ctx.cfg, &x, &home)
+            })?;
+            let model = match req.runtime == crate::domain::runtime::CODEX {
+                true => crate::model_call::Model::Codex { home: req.account },
+                false => crate::model_call::Model::Claude { config_dir: req.account },
+            };
+            Some((crate::model_call::ask(&model, &req.prompt)?, "model"))
+        }
+        (None, false) => None,
+    };
+    match words {
+        Some((text, by)) => app.write(source, |tx, ctx| describe::set(tx, ctx, &sid, &text, by)),
+        None => app.read(|r, _| {
+            let s = r.session(&sid)?.ok_or_else(|| Error::not_found("session", &sid))?;
+            describe::current(r, &s)
+        }),
+    }
+}
+
+fn describe_one(app: &mut App, spec: &str, refresh: bool, set: Option<String>) -> Result<Out> {
+    let d = describe_session(app, Source::Cli, spec, refresh, set)?;
+    let text = d.text.clone();
+    Out::new(&d, text)
 }
 
 fn print_one(app: &mut App, spec: &str) -> Result<Out> {

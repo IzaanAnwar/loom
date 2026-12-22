@@ -260,6 +260,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SessionsList => empty(args).and_then(|()| sessions_list(app)),
         SessionResume => arguments::<ItemArgs>(args).and_then(|a| session_resume(app, &a.id)),
         SessionsRestore => arguments::<SessionsRestoreArgs>(args).and_then(|a| sessions_restore(app, &a.ids)),
+        SessionDescribe => arguments::<SessionDescribeArgs>(args).and_then(|a| session_describe(app, a)),
 
         _ => return None,
     })
@@ -270,8 +271,21 @@ fn sessions_list(app: &mut App) -> Result<Value> {
     let facts = loom::host::ResumeFacts::read();
     app.read(|r, ctx| {
         let within = ops::settings::duration(r, ctx.cfg, "session.restore_within")?;
-        value(ops::resume::list(r, ctx.now, within, &facts.probe())?)
+        let mut rows = Vec::new();
+        for x in ops::resume::list(r, ctx.now, within, &facts.probe())? {
+            let mut row = value(&x)?;
+            if let Some(s) = r.session(&x.session_id)? {
+                row["description"] = value(ops::describe::current(r, &s)?)?;
+            }
+            rows.push(row);
+        }
+        Ok(Value::Array(rows))
     })
+}
+
+/// A session's description: shown, refreshed by its runtime's small model, or written by the owner.
+fn session_describe(app: &mut App, a: SessionDescribeArgs) -> Result<Value> {
+    value(loom::cli::core::session::describe_session(app, Source::Ui, &a.id, a.refresh, a.text)?)
 }
 
 /// The `session.terminal` setting, else Ghostty or iTerm when installed, else Terminal.

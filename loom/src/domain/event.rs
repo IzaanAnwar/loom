@@ -204,6 +204,8 @@ pub mod ty {
     pub const SESSION_REOPENED: &str = "session.reopened";
     /// A reopened session's first prompt from its person: loom may wake it again.
     pub const SESSION_PROMPTED: &str = "session.prompted";
+    /// A session's description, by hand or by a model refresh.
+    pub const SESSION_DESCRIBED: &str = "session.described";
     /// The owner set a session to work as a teammate's login (data: login; empty clears it; LOOM-481 review B3).
     pub const SESSION_WORKS_AS: &str = "session.works_as";
     /// An unanswered request escalated (subject: its M-n; data: to whom).

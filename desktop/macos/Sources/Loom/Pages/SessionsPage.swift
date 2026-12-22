@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Recent sessions: Resume opens a terminal tab on the same conversation; Restore reopens every one cut off.
+/// Recent sessions with what each is on: Resume opens a terminal tab on the same conversation; Restore reopens
+/// every one cut off; Regenerate rewrites a description from the session's recent work.
 struct SessionsPage: View {
     let model: TodayModel
     @State private var data = PageData("sessions.list")
@@ -45,6 +46,8 @@ private struct SessionRow: View {
     let session: JSON
     let data: PageData
     let model: TodayModel
+    @State private var editing = false
+    @State private var draft = ""
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -59,6 +62,7 @@ private struct SessionRow: View {
                         StateChip("cut off", tint: .orange)
                     }
                 }
+                description
                 Text(session["cwd"].string ?? "folder unknown").font(.caption.monospaced()).foregroundStyle(.secondary)
                 Text("Last seen \(session["last_seen_at"].text) · \(session["why"].text)").font(.caption).foregroundStyle(.tertiary)
                 if let command = session["command"].string {
@@ -74,5 +78,40 @@ private struct SessionRow: View {
                   : session["missing"].string ?? "Open a terminal tab on this conversation")
         }
         .pagePanel()
+    }
+
+    private var id: JSON { session["session_id"] }
+
+    @ViewBuilder private var description: some View {
+        let described = session["description"]
+        if editing {
+            HStack(spacing: 6) {
+                TextField("What this session is on", text: $draft, axis: .vertical).lineLimit(1...2)
+                Button("Save") {
+                    Task {
+                        if await data.act(model, "session.describe", ["id": id, "text": .string(draft)], done: "Saved") {
+                            editing = false
+                        }
+                    }
+                }
+                .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty || data.acting)
+                Button("Cancel") { editing = false }
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(described["text"].string ?? "No description yet").font(.callout).lineLimit(2)
+                if described["stale"].bool { StateChip("items changed", tint: .orange) }
+                Button("Regenerate") {
+                    Task { await data.act(model, "session.describe", ["id": id, "refresh": true], done: "Description updated") }
+                }
+                .buttonStyle(.link).disabled(data.acting)
+                .help("Rewrite it from the session's recent messages, items and handoffs with a small model")
+                Button("Edit") {
+                    draft = described["text"].string ?? ""
+                    editing = true
+                }
+                .buttonStyle(.link)
+            }
+        }
     }
 }
