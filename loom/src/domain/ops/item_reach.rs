@@ -145,44 +145,86 @@ pub fn people(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<Reached>> 
     Ok(out.found)
 }
 
-/// Sessions holding files for the item.
+/// Sessions holding files for the item, found from takes for it within the claim window.
 fn file_holders(r: &dyn Reader, ctx: &Ctx, work_id: &str) -> Result<Vec<String>> {
-    let mut out: Vec<String> = Vec::new();
-    for (item, session) in file_holds(r, ctx)? {
-        if item == work_id && !out.contains(&session) {
-            out.push(session);
-        }
-    }
-    Ok(out)
-}
-
-/// Live file holds as (item, session), on files taken within the claim window to keep each call cheap.
-fn file_holds(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<(String, String)>> {
     let takes = r.events(&EventQuery {
         kinds: vec![ty::CLAIM_TAKE.to_string()],
         since: Some(ctx.now.minus(claim::CLAIM_TTL)),
         ..Default::default()
     })?;
-    let mut files: BTreeSet<(String, String)> = BTreeSet::new();
-    for e in &takes {
-        let at = |k: &str| e.data.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
-        if let (Some(repo), Some(path)) = (at("repo"), at("path")) {
-            files.insert((repo, path));
-        }
-    }
-    let mut out: Vec<(String, String)> = Vec::new();
-    for (repo, path) in files {
-        for res in file_claim::held::on(r, &repo, &path)? {
-            let Some(item) = res.work.as_deref().map(|w| r.resolve_work_id(w)).transpose()?.flatten() else {
-                continue;
-            };
-            let hold = (item, res.holder.session.clone());
-            if !out.contains(&hold) && file_claim::held::active(r, ctx, &res)? {
-                out.push(hold);
+    let mut out: Vec<String> = Vec::new();
+    for (repo, path) in taken_files(r, &takes, Some(work_id))? {
+        for res in holds_on(r, &repo, &path)? {
+            if !out.contains(&res.holder.session) && held_item(r, ctx, &res)?.as_deref() == Some(work_id) {
+                out.push(res.holder.session);
             }
         }
     }
     Ok(out)
+}
+
+/// Items the session still holds files for, from its own takes since it started, at most `msg::WAITS_FOR` back.
+fn own_holds(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<BTreeSet<String>> {
+    let window = ctx.now.minus(msg::WAITS_FOR);
+    let since = r.session(session)?.map_or(window, |s| s.started_at.max(window));
+    let takes = r.events(&EventQuery {
+        kinds: vec![ty::CLAIM_TAKE.to_string()],
+        session_id: Some(session.to_string()),
+        since: Some(since),
+        ..Default::default()
+    })?;
+    let mut out = BTreeSet::new();
+    for (repo, path) in taken_files(r, &takes, None)? {
+        for res in holds_on(r, &repo, &path)? {
+            if res.holder.session == session {
+                out.extend(held_item(r, ctx, &res)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The files the takes name, only those taken for `work_id` when one is given.
+fn taken_files(r: &dyn Reader, takes: &[Event], work_id: Option<&str>) -> Result<BTreeSet<(String, String)>> {
+    let mut files = BTreeSet::new();
+    for e in takes {
+        let at = |k: &str| e.data.get(k).and_then(serde_json::Value::as_str);
+        let (Some(repo), Some(path)) = (at("repo"), at("path")) else { continue };
+        if let Some(w) = work_id
+            && at("work").map(|t| r.resolve_work_id(t)).transpose()?.flatten().as_deref() != Some(w)
+        {
+            continue;
+        }
+        files.insert((repo.to_string(), path.to_string()));
+    }
+    Ok(files)
+}
+
+/// The item a reservation holds its file for, while the reservation is still active.
+fn held_item(r: &dyn Reader, ctx: &Ctx, res: &file_claim::held::Reservation) -> Result<Option<String>> {
+    let Some(item) = res.work.as_deref().map(|w| r.resolve_work_id(w)).transpose()?.flatten() else {
+        return Ok(None);
+    };
+    Ok(file_claim::held::active(r, ctx, res)?.then_some(item))
+}
+
+/// A file's hold history; tests count the calls to bound the work.
+fn holds_on(r: &dyn Reader, repo: &str, path: &str) -> Result<Vec<file_claim::held::Reservation>> {
+    #[cfg(feature = "test-fault")]
+    FILES_READ.with(|n| n.set(n.get() + 1));
+    file_claim::held::on(r, repo, path)
+}
+
+#[cfg(feature = "test-fault")]
+thread_local! {
+    static FILES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many file hold histories this thread has read.
+#[cfg(feature = "test-fault")]
+#[doc(hidden)]
+pub fn files_read() -> usize {
+    FILES_READ.with(std::cell::Cell::get)
 }
 
 /// Every item a PR is for: its own and those linked to it.
@@ -304,7 +346,7 @@ pub fn candidates(r: &dyn Reader, ctx: &Ctx, session: &str) -> Result<Vec<String
             ClaimKind::Branch => by_branch(&c.target, &mut mine)?,
         }
     }
-    mine.extend(file_holds(r, ctx)?.into_iter().filter(|(_, s)| s == session).map(|(w, _)| w));
+    mine.extend(own_holds(r, ctx, session)?);
     for kind in [ty::WORK_HANDOFF, ty::MSG_SENT] {
         let q = EventQuery {
             kinds: vec![kind.to_string()],

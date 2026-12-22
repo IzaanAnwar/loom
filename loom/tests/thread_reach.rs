@@ -192,7 +192,7 @@ fn take_file(env: &mut Env, sid: &str, work: &str, path: &str) {
     let data = serde_json::json!({"repo": "acme-app", "branch": "b", "path": path, "by": "edit",
         "dir": format!("/w/{sid}"), "objects": "/w/.git/objects", "head": "h", "tree": "t", "work": work});
     env.as_(&session(sid), |tx, ctx| {
-        let ev = ctx.event(ty::CLAIM_TAKE).subject(&format!("file:acme-app:{path}")).data(data);
+        let ev = ctx.event(ty::CLAIM_TAKE).subject(format!("file:acme-app:{path}")).data(data);
         let take = ops::emit(tx, ctx, ev)?.expect("taken");
         let res = file_claim::held::parse(&take).expect("a reservation");
         file_claim::held::settle(tx, ctx, &res, &file_claim::Settle::Land(None))
@@ -233,6 +233,33 @@ fn an_old_file_hold_takes_the_items_waiting_mail() {
     assert!(got(&mut env, "s-old", &sent.id), "the same hold that counts it on the item delivers the mail");
 }
 
+/// A prompt reads the hold history of its own session's files only, however many other files are held.
+#[cfg(feature = "test-fault")]
+#[test]
+fn a_prompt_reads_only_its_own_file_holds() {
+    let mut env = Env::new("reach-own-holds");
+    env.start_session("s-idle");
+    env.start_session("s-own");
+    let busy = env.work("Busy");
+    let quiet = env.work("Quiet");
+    for n in 0..30 {
+        let sid = format!("s-{n}");
+        env.start_session(&sid);
+        take_file(&mut env, &sid, &busy, &format!("src/f{n}.rs"));
+    }
+    take_file(&mut env, "s-own", &busy, "src/own.rs");
+    post(&mut env, &human(), Some(&format!("work:{quiet}")), None, "for whoever takes it");
+    let mut files_read = |sid: &str| {
+        read(&mut env, |r, ctx| {
+            let before = ops::item_reach::files_read();
+            ops::item_reach::candidates(r, ctx, sid)?;
+            Ok(ops::item_reach::files_read() - before)
+        })
+    };
+    assert_eq!(files_read("s-idle"), 0, "a session on nothing reads no one's holds");
+    assert_eq!(files_read("s-own"), 1, "a session reads only the file it took");
+}
+
 /// Item mail nobody took within `msg::WAITS_FOR` is dropped.
 #[test]
 fn waiting_item_mail_expires() {
@@ -260,7 +287,7 @@ fn a_prompt_checks_only_its_own_waiting_items() {
         ops::claim::claim(tx, ctx, ClaimKind::Branch, &format!("{}-fix", mine.to_lowercase()), ClaimHow::Explicit, None)
     });
     let checked = read(&mut env, |r, ctx| ops::item_reach::candidates(r, ctx, "s-on"));
-    assert_eq!(checked, [mine.clone()], "one people() call, not one per waiting item");
+    assert_eq!(checked, [mine], "one people() call, not one per waiting item");
     let n = env.as_(&session("s-on"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-on"));
     assert_eq!(n, 1, "its branch put it on the item");
 }
