@@ -76,3 +76,9 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 pub fn numbered(line: impl Fn(usize) -> Option<String>) -> String {
     (1..=40).map(|n| line(n).unwrap_or_else(|| format!("line {n}")) + "\n").collect()
 }
+
+/// The file `path` in `dir` with line `n` rewritten as `text`.
+pub fn with_line_of(dir: &Path, path: &str, n: usize, text: &str) -> String {
+    let now = std::fs::read_to_string(dir.join(path)).unwrap();
+    now.lines().enumerate().map(|(i, l)| if i + 1 == n { format!("{text}\n") } else { format!("{l}\n") }).collect()
+}

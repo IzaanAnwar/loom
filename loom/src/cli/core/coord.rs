@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 use crate::cli::app::{App, Out};
 use crate::domain::model::*;
 use crate::domain::ops::reserve::Taken;
-use crate::domain::ops::{coord, hold, overlap, process, reserve, topic};
+use crate::domain::ops::{coord, file_claim, hold, overlap, process, reserve, topic};
 use crate::error::{Error, Result};
 use crate::server::machine;
 
@@ -23,7 +23,8 @@ pub enum ClaimCmd {
     },
     /// The live topics, every session's.
     Topics,
-    /// Drop a topic, reservation or registered process (H-n): your own, or any as the owner.
+    /// Drop a topic, reservation or registered process (H-n), or a file hold (FH-n, from `loom coord`): your own, or
+    /// any as the owner.
     Drop {
         id: String,
         #[arg(long)]
@@ -158,6 +159,11 @@ pub fn claim(app: &mut App, cmd: ClaimCmd) -> Result<Out> {
 }
 
 fn drop_hold(app: &mut App, id: &str, why: Option<&str>) -> Result<Out> {
+    if file_claim::held::seq_of(id).is_some() {
+        let f = app.write(Source::Cli, |tx, ctx| file_claim::held::drop(tx, ctx, id, why))?;
+        let text = format!("{} released: {} in {} ({})", f.id, f.path, f.repo, f.holder);
+        return Out::new(&f, text);
+    }
     let h = app.write(Source::Cli, |tx, ctx| hold::release(tx, ctx, id, why))?;
     let text = format!("{} released ({})", h.id, h.released_why.as_deref().unwrap_or("released"));
     Out::new(&h, text)
@@ -420,6 +426,14 @@ pub fn coord(app: &mut App, a: CoordArgs) -> Result<Out> {
     }
     lines.extend(c.topics.iter().map(hold_line));
     lines.extend(c.reservations.iter().map(hold_line));
+    for f in &c.files {
+        let on = f.branch.as_deref().map(|b| format!(" on {b}")).unwrap_or_else(|| format!(" in {}", f.dir));
+        let state = if f.landed { "landed" } else { "pending" };
+        lines.push(format!(
+            "{:<6} {:<16} file {}:{}{on} ({state} {}) since {}",
+            f.id, f.holder, f.repo, f.path, f.by, f.held_at
+        ));
+    }
     for p in &c.processes {
         lines.push(format!("process {} pid {} · {}", p.name, p.pid, p.holder.as_deref().unwrap_or("nobody")));
     }

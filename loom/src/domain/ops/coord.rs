@@ -1,4 +1,4 @@
-//! One read of what sessions share: file overlaps, topics, reservations, processes and the builder
+//! One read of what sessions share: file overlaps, topics, reservations, file holds, processes and the builder
 //! queue, for `loom coord` and the board's Coordination page.
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,9 @@ pub struct Coord {
     pub overlaps: Vec<Overlap>,
     pub topics: Vec<HoldView>,
     pub reservations: Vec<HoldView>,
+    /// Files reserved before edits (`file_claim`), every live session's, each droppable by its id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<super::file_claim::held::FileHold>,
     pub processes: Vec<ProcessView>,
     pub queue: Vec<Waiting>,
     /// Builders live against the limit.
@@ -124,6 +127,7 @@ pub fn view(r: &dyn Reader, ctx: &Ctx, processes: Vec<ProcessView>) -> Result<Co
         overlaps: super::overlap::find(r, ctx)?,
         topics: holds(r, ctx, &[HoldKind::Topic])?,
         reservations: holds(r, ctx, &[HoldKind::Migration, HoldKind::Port])?,
+        files: super::file_claim::held::live(r, ctx)?,
         processes,
         queue: super::queue::view(r, ctx)?,
         builders: live.len() as u32,

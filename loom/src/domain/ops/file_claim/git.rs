@@ -493,6 +493,78 @@ pub fn unheld(dir: &Path, shas: &[String], b: &Budget) -> Result<BTreeSet<String
     Ok(gone)
 }
 
+/// Where a reservation's version of one path stands, as the caller's repo sees it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// The caller's head has it already: the same blob at the path, or the commit it landed in. Nothing to judge.
+    Contained,
+    /// Its branch's tip here (`refs/heads/`, else `origin/`) still holds that blob: judge against the tip, not the
+    /// base it was made on, which a rebase left behind.
+    Tip { head: String, tree: String },
+    /// Neither: judge it as it was reserved.
+    Unknown,
+}
+
+/// Where the reserved `blob` of `path` (of `mode`, landed in `commit`, on `branch`) stands from `ours`'s repo: one
+/// `cat-file --batch-check` for the blobs, their modes and the tips, and one `merge-base --is-ancestor` when a commit
+/// is named. The same bytes as another type (a file where a link was reserved) are not the same version. A git too
+/// old for `%(objectmode)` (before 2.43) gives no answer, and the reservation is judged as reserved.
+pub fn since(
+    ours: &Tree,
+    path: &str,
+    blob: Option<&str>,
+    mode: Option<&str>,
+    commit: Option<&str>,
+    branch: Option<&str>,
+    b: &Budget,
+) -> Result<Since, NoAnswer> {
+    if path.contains('\n') {
+        return Ok(Since::Unknown);
+    }
+    let tips: Vec<String> =
+        branch.map(|br| vec![format!("refs/heads/{br}"), format!("refs/remotes/origin/{br}")]).unwrap_or_default();
+    let mut names = vec![format!("{}:{path}", ours.head)];
+    for t in &tips {
+        names.extend([t.clone(), format!("{t}^{{tree}}"), format!("{t}:{path}")]);
+    }
+    let input: String = names.iter().map(|n| format!("{n}\n")).collect();
+    let format = "--batch-check=%(objectname) %(objectmode)";
+    let text = need(&ours.dir, &["cat-file", format], &[], Some(input.as_bytes()), b)?;
+    let found: Vec<Option<(&str, &str)>> = text
+        .lines()
+        .map(|l| {
+            let (id, mode) = l.trim_end().split_once(' ').unwrap_or((l.trim_end(), ""));
+            is_oid(id).then_some((id, mode))
+        })
+        .collect();
+    let id = |i: usize| found.get(i).copied().flatten().map(|(id, _)| id);
+    let same = |i: usize| match (found.get(i).copied().flatten(), blob) {
+        (Some((id, m)), Some(want)) => id == want && mode.is_none_or(|x| x == m),
+        _ => false,
+    };
+    if same(0) {
+        return Ok(Since::Contained);
+    }
+    if let Some(c) = commit
+        && is_oid(c)
+        && out(&ours.dir, &["merge-base", "--is-ancestor", c, &ours.head], &[], None, b)?.is_some()
+    {
+        return Ok(Since::Contained);
+    }
+    for i in 0..tips.len() {
+        if let (Some(head), Some(tree)) = (id(1 + 3 * i), id(2 + 3 * i))
+            && same(3 + 3 * i)
+        {
+            return Ok(Since::Tip { head: head.to_string(), tree: tree.to_string() });
+        }
+    }
+    Ok(Since::Unknown)
+}
+
+fn is_oid(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
 /// The merge base of two commits, when git finds one.
 pub fn merge_base(dir: &Path, a: &str, b2: &str, b: &Budget) -> Result<Option<String>, NoAnswer> {
     Ok(out(dir, &["merge-base", a, b2], &[], None, b)?.map(|s| s.trim().to_string()))

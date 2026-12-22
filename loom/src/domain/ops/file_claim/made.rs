@@ -688,9 +688,12 @@ fn window_off(l: &mut impl Ledger, files: &Files, seen: &Seen, b: &Budget) -> Re
         tips.push((sha.clone(), head.branch.clone(), None));
     }
     let Some(commits) = commits else {
-        // No answer within the hook's budget (K7): each new tip goes to the late list as busy, and the snapshot moves on.
+        // No answer within the hook's budget (K7): each new tip goes to the late list as busy, and the snapshot moves on;
+        // a tip another worktree or a fetch accounts for is no one's new work here.
         let now = l.read(|_, ctx| Ok(ctx.now.to_string()))?;
-        for (tip, branch, pre) in tips.into_iter().filter(|(t, _, _)| !known.contains(t)) {
+        let spans: BTreeSet<String> = starts.iter().filter_map(|(b, _)| b.clone()).chain(head.branch.clone()).collect();
+        let x = explainers(files, &refs, &spans);
+        for (tip, branch, pre) in tips.into_iter().filter(|(t, _, _)| !known.contains(t) && !x.contains(t)) {
             let u = Unjudged {
                 kind: "busy".into(),
                 gitdir: files.gitdir.display().to_string(),
@@ -869,9 +872,18 @@ fn judge_entries(
             None => {
                 // git gave no answer within the hook's budget (K7, §2.4 "busy"): what the window brought goes to the late
                 // list, held by the calls that covered it, and the cursor moves on, so no later call runs the same git.
+                // A move to what another worktree or a fetch accounts for (a rebase's start onto a fetched tip) is no
+                // one's new work here, as on the normal path, so it is not listed: judged late, it would report
+                // upstream's change as this branch's.
+                let moved = kinds.contains(&Kind::Move);
+                let spans_of: BTreeSet<String> = labels.iter().flatten().cloned().chain(head.branch.clone()).collect();
+                let x = if moved { explainers(files, &refs, &spans_of) } else { BTreeSet::new() };
                 let mut spans: Vec<(Unjudged, Vec<Member>)> = Vec::new();
                 for (i, (e, k)) in entries.iter().zip(&kinds).enumerate() {
                     if *k == Kind::Noop || reflog::is_zero(&e.new) || known.contains(&e.new) {
+                        continue;
+                    }
+                    if *k == Kind::Move && x.contains(&e.new) {
                         continue;
                     }
                     let holding = matches!(k, Kind::Made(_)).then(|| reflog::holder(e.start, open)).flatten();

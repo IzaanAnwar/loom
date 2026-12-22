@@ -818,3 +818,63 @@ fn a_long_rebase_takes_one_reservation_per_path() {
     assert!(takes.len() <= 50, "{} takes", takes.len());
     assert!(!takes.is_empty());
 }
+
+/// A git that gives no answer for the window's `git log` (as one past the hook's budget does), so the check takes its
+/// busy path; everything else goes to the real git. It goes first on every bench process's PATH.
+fn busy_git(b: &Bench) {
+    let wrap = b.dir.join("busygit");
+    std::fs::create_dir_all(&wrap).unwrap();
+    let real =
+        String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout)
+            .unwrap();
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in log.showRoot=true) exit 1;; esac; done\nexec '{}' \"$@\"\n",
+        real.trim()
+    );
+    std::fs::write(wrap.join("git"), script).unwrap();
+    std::fs::set_permissions(wrap.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    *b.path_front.borrow_mut() = Some(wrap);
+}
+
+/// In a busy window, a rebase's start onto a tip another worktree holds (main moved on line 3) is upstream's change,
+/// not this branch's (whose own commit adds notes.md): judged late, it would tell s2, who holds line 3, that
+/// item-1-a conflicts with it.
+#[test]
+fn a_busy_rebase_onto_an_explained_tip_reports_nothing_false() {
+    let b = Bench::new("reflog-busy-rebase");
+    b.rival_on_line3("item-2-b");
+    let one = b.repo.branch("item-1-a", "main");
+    std::fs::write(one.join("notes.md"), "mine\n").unwrap();
+    b.bash(S1, &one, "git add notes.md && git commit -qm mine");
+    sed(&b.repo.root, 3, "upstream");
+    git(&b.repo.root, &["commit", "-qam", "upstream"]);
+    busy_git(&b);
+    b.bash(S1, &one, "git rebase -q main");
+    *b.path_front.borrow_mut() = None;
+    assert!(b.unjudged_kinds().contains(&"busy".to_string()), "the window was busy: {:?}", b.unjudged_kinds());
+    b.at(12);
+    b.stop("s1");
+    let late: Vec<_> = b.events("claim.late").into_iter().filter(|e| e["kind"] == "busy").collect();
+    assert!(late.is_empty(), "upstream's change reported as item-1-a's: {late:?}");
+}
+
+/// Where a filesystem keeps no birth time, a git dir made again at the same path is told apart by when git wrote its
+/// `commondir`; a checkout, which rewrites HEAD, keeps it.
+#[test]
+fn a_git_dir_made_again_is_told_apart_without_a_birth_time() {
+    use loom::domain::ops::file_claim::reflog::made_at;
+    let g = super::common::temp_dir("reflog-made-at").join("wt");
+    let make = |secs: u64| {
+        std::fs::create_dir_all(&g).unwrap();
+        let f = std::fs::File::create(g.join("commondir")).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        std::fs::write(g.join("HEAD"), "ref: refs/heads/x\n").unwrap();
+        made_at(&g)
+    };
+    let first = make(1_000);
+    assert!(first.is_some());
+    std::fs::write(g.join("HEAD"), "ref: refs/heads/y\n").unwrap();
+    assert_eq!(made_at(&g), first, "a checkout keeps it");
+    std::fs::remove_dir_all(&g).unwrap();
+    assert_ne!(make(2_000), first, "made again");
+}

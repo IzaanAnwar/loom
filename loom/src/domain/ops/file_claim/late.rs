@@ -18,7 +18,7 @@ use crate::domain::event::ty;
 use crate::domain::model::{ClaimsVerdict, Pr, PrState};
 use crate::domain::ops::{Ctx, emit};
 use crate::error::Result;
-use crate::store::{PrQuery, Tx};
+use crate::store::{EventQuery, PrQuery, Tx};
 
 /// When the store was last swept (loom's clock).
 pub const SWEEP: &str = "claims.sweep";
@@ -298,6 +298,8 @@ fn judge_late(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
                 branch: u.branch.clone(),
                 kind: u.kind.clone(),
                 pr: None,
+                pr_label: None,
+                author: None,
             });
         }
         if let Some(h) = holder {
@@ -309,9 +311,7 @@ fn judge_late(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
         judged.push(u);
     }
     l.write(|tx, ctx| {
-        for r in &reports {
-            report(tx, ctx, r)?;
-        }
+        report_all(tx, ctx, &reports)?;
         for (p, holder, u) in &takes {
             let made = made::Made { holder, branch: u.branch.as_deref(), tip: &u.to, how: "late" };
             for c in &p.tree.changes {
@@ -345,58 +345,105 @@ struct Report {
     commit: String,
     branch: Option<String>,
     kind: String,
+    /// A merged PR's URL, and how people name it and who opened it.
     pr: Option<String>,
+    pr_label: Option<String>,
+    author: Option<String>,
 }
 
-/// `claim.late`, once per (path, version, rival) whatever reported it first (a conflict in the command's own check
-/// shares the key), and the rival told in the room.
-fn report(tx: &mut dyn Tx, ctx: &Ctx, r: &Report) -> Result<()> {
-    let key = format!("claim-report:{}:{}:{}:{}", r.repo, r.path, r.blob.as_deref().unwrap_or("-"), r.rival);
-    if tx.has_dedupe(&key)? {
+/// Who a late notice goes to and about what: the rival's handle, the merged PR's URL (or the commit), and the rival's
+/// branch.
+type Told = (String, String, Option<String>);
+
+/// `claim.late` per conflict, once per (path, version, rival) whatever reported it first (a conflict in the command's
+/// own check shares the key), recorded and sent by loom itself, never by the session whose hook ran the sweep. Each
+/// rival hears once per merged PR or commit and branch of theirs, every file it conflicts on in one message.
+fn report_all(tx: &mut dyn Tx, ctx: &Ctx, reports: &[Report]) -> Result<()> {
+    if reports.is_empty() {
         return Ok(());
     }
-    let data = json!({"repo": r.repo, "path": r.path, "commit": r.commit, "branch": r.branch, "kind": r.kind,
-        "theirs": made::who_value(&r.who), "pr": r.pr});
-    let ev = ctx.event(ty::CLAIM_LATE).run(None).subject(subject(&r.repo, &r.path)).data(data).dedupe(key);
-    emit(tx, ctx, ev)?;
-    if let Some(handle) = r.who.holder.as_deref().filter(|_| r.who.session.is_some()) {
-        let what = match &r.pr {
-            Some(pr) => format!("{pr}, merged with no gate pass,"),
-            None => format!(
-                "commit {} on {} (made outside any agent's command)",
-                &r.commit[..r.commit.len().min(10)],
-                r.branch.as_deref().unwrap_or("a detached HEAD")
-            ),
-        };
-        let text = format!(
-            "loom: {what} changes {} in {}, which git can't merge with your reserved change. Check it before you \
-             land yours.",
-            r.path, r.repo
-        );
-        if let Err(e) = crate::domain::ops::msg::send(tx, ctx, handle, &text) {
+    let loom = crate::domain::ops::overlap::as_loom(tx, ctx)?;
+    // Per rival handle, merged PR (or commit) and rival branch: the first report and every file it names.
+    let mut tell: BTreeMap<Told, (&Report, Vec<&str>)> = BTreeMap::new();
+    for r in reports {
+        let key = format!("claim-report:{}:{}:{}:{}", r.repo, r.path, r.blob.as_deref().unwrap_or("-"), r.rival);
+        if tx.has_dedupe(&key)? {
+            continue;
+        }
+        let data = json!({"repo": r.repo, "path": r.path, "commit": r.commit, "branch": r.branch, "kind": r.kind,
+            "theirs": made::who_value(&r.who), "pr": r.pr});
+        let ev = loom.event(ty::CLAIM_LATE).subject(subject(&r.repo, &r.path)).data(data).dedupe(key);
+        emit(tx, &loom, ev)?;
+        if let Some(handle) = r.who.holder.clone().filter(|_| r.who.session.is_some()) {
+            let what = r.pr.clone().unwrap_or_else(|| r.commit.clone());
+            let (_, paths) = tell.entry((handle, what, r.who.branch.clone())).or_insert((r, Vec::new()));
+            if !paths.contains(&r.path.as_str()) {
+                paths.push(&r.path);
+            }
+        }
+    }
+    for ((handle, _, theirs), (r, paths)) in tell {
+        let text = late_text(r, &paths, theirs.as_deref());
+        if let Err(e) = crate::domain::ops::msg::send(tx, &loom, &handle, &text) {
             crate::errln!("loom: late claim report to {handle}: {}", e.message);
         }
     }
     Ok(())
 }
 
-/// PRs of this repo merged with no gate pass for their head, judged afterwards (R11): the head's change since the
-/// merge's first parent, against the live rivals; each recorded once (`claim.gate`, after_merge).
+/// What a rival reads: which merge or commit, every file of theirs it conflicts on, and their branch.
+fn late_text(r: &Report, paths: &[&str], theirs: Option<&str>) -> String {
+    let what = match (&r.pr, &r.pr_label) {
+        (Some(url), label) => {
+            let mut pr = label.clone().unwrap_or_else(|| url.clone());
+            if let Some(b) = &r.branch {
+                pr.push_str(&format!(" ({b})"));
+            }
+            if let Some(a) = &r.author {
+                pr.push_str(&format!(", opened by {a},"));
+            }
+            format!("{pr} merged with no gate pass and")
+        }
+        (None, _) => format!(
+            "commit {} on {} (made outside any agent's command)",
+            &r.commit[..r.commit.len().min(10)],
+            r.branch.as_deref().unwrap_or("a detached HEAD")
+        ),
+    };
+    let mine = theirs.map(|b| format!(" on {b}")).unwrap_or_default();
+    format!(
+        "loom: {what} changes {} in {}, which git can't merge with your reserved change{mine}. Check it before you \
+         land yours.",
+        paths.join(", "),
+        r.repo
+    )
+}
+
+/// PRs of this repo merged since claims began in this store (its first reservation, in any repo) with no gate pass
+/// for their head, judged afterwards (R11): the head's change since the merge's first parent, against the live
+/// rivals, each rival told once per PR (`report_all`); each recorded once (`claim.gate`, after_merge).
 fn post_merge(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
     let Some(repo) = repo_of(l, files, b)? else { return Ok(()) };
-    let prs: Vec<Pr> = l.read(|r, ctx| {
+    let prs: Vec<(Pr, String, Option<String>)> = l.read(|r, ctx| {
+        // A merge from before claims began had no claims gate to pass, so it is not judged afterwards (the first
+        // install reported every recent merge as unjudged). Claims begin at the store's first reservation, in any
+        // repo: one store-wide start, which can only move earlier, so no merge after it goes unjudged.
+        let first = EventQuery { kinds: vec![ty::CLAIM_TAKE.into()], limit: Some(1), ..Default::default() };
+        let Some(since) = r.events(&first)?.first().map(|e| e.ts) else { return Ok(Vec::new()) };
         let q = PrQuery { states: vec![PrState::Merged], ..Default::default() };
         let mut out = Vec::new();
         for pr in r.prs(&q)? {
-            let recent = pr.merged_at.is_some_and(|t| ctx.now.secs_since(t) <= MERGED_WITHIN);
+            let recent = pr.merged_at.is_some_and(|t| ctx.now.secs_since(t) <= MERGED_WITHIN && t >= since);
             let (Some(head), Some(_)) = (&pr.head_sha, &pr.merge_sha) else { continue };
             if recent && repo_of_slug(ctx, &pr.repo) == repo && !r.has_dedupe(&gate_key(&pr.url, head))? {
-                out.push(pr);
+                let label = crate::domain::ops::proof::label(ctx.cfg, &pr);
+                let author = crate::domain::ops::overlap::holder(r, None, Some(&pr))?;
+                out.push((pr, label, author));
             }
         }
         Ok(out)
     })?;
-    for pr in prs {
+    for (pr, label, author) in prs {
         if b.left().is_none() {
             break;
         }
@@ -448,12 +495,12 @@ fn post_merge(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
                 branch: pr.branch.clone(),
                 kind: "merged".into(),
                 pr: Some(pr.url.clone()),
+                pr_label: Some(label.clone()),
+                author: author.clone(),
             })
             .collect();
         l.write(|tx, ctx| {
-            for r in &reports {
-                report(tx, ctx, r)?;
-            }
+            report_all(tx, ctx, &reports)?;
             record_gate(tx, ctx, &pr.url, &head, true, None)
         })?;
     }

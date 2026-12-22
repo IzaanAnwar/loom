@@ -12,7 +12,7 @@ use super::bench::{S1, S2, id, sed};
 use super::hooks::{Bench, NOW, denied};
 use super::repo::{FILE, git};
 
-fn merged_pr(n: u32, head_branch: &str, head: &str, merge_sha: &str) -> Pr {
+pub(super) fn merged_pr(n: u32, head_branch: &str, head: &str, merge_sha: &str) -> Pr {
     let t = |s: &str| s.parse().unwrap();
     Pr {
         also_work: vec![],
@@ -39,7 +39,7 @@ fn merged_pr(n: u32, head_branch: &str, head: &str, merge_sha: &str) -> Pr {
     }
 }
 
-fn seed(b: &Bench, p: &Pr) {
+pub(super) fn seed(b: &Bench, p: &Pr) {
     let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
     db.write(|tx| tx.upsert_pr(p)).unwrap();
 }
