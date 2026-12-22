@@ -509,6 +509,10 @@ pub enum Since {
 /// `cat-file --batch-check` for the blobs, their modes and the tips, and one `merge-base --is-ancestor` when a commit
 /// is named. The same bytes as another type (a file where a link was reserved) are not the same version. A git too
 /// old for `%(objectmode)` (before 2.43) gives no answer, and the reservation is judged as reserved.
+///
+/// `moved_from` is the head a commit reservation was taken on. Once the branch tip has moved past it, the tip is the
+/// branch's current state and is judged instead of the reservation's snapshot.
+#[allow(clippy::too_many_arguments)]
 pub fn since(
     ours: &Tree,
     path: &str,
@@ -516,6 +520,7 @@ pub fn since(
     mode: Option<&str>,
     commit: Option<&str>,
     branch: Option<&str>,
+    moved_from: Option<&str>,
     b: &Budget,
 ) -> Result<Since, NoAnswer> {
     if path.contains('\n') {
@@ -556,6 +561,16 @@ pub fn since(
             && same(3 + 3 * i)
         {
             return Ok(Since::Tip { head: head.to_string(), tree: tree.to_string() });
+        }
+    }
+    if let Some(from) = moved_from.filter(|h| is_oid(h)) {
+        for i in 0..tips.len() {
+            if let (Some(head), Some(tree)) = (id(1 + 3 * i), id(2 + 3 * i))
+                && head != from
+                && out(&ours.dir, &["merge-base", "--is-ancestor", from, head], &[], None, b)?.is_some()
+            {
+                return Ok(Since::Tip { head: head.to_string(), tree: tree.to_string() });
+            }
         }
     }
     Ok(Since::Unknown)
@@ -796,7 +811,61 @@ fn sweep_stale() {
 
 #[cfg(test)]
 mod tests {
-    use super::conflicts_on;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Duration;
+
+    use super::{Budget, Since, Tree, conflicts_on, since};
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(dir: &Path, text: &str) -> String {
+        std::fs::write(dir.join("f"), text).unwrap();
+        git(dir, &["commit", "-qam", text]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn a_commit_reservation_is_judged_at_a_tip_that_moved_past_it() {
+        let repo = std::env::temp_dir().join(format!("loom-since-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("f"), "base\n").unwrap();
+        git(&repo, &["add", "f"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["switch", "-qc", "rival"]);
+        let reserved = commit(&repo, "reserved\n");
+        let blob = git(&repo, &["rev-parse", "HEAD:f"]);
+        let tip = commit(&repo, "later\n");
+        let tip_tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+        git(&repo, &["switch", "-q", "main"]);
+        let ours = Tree {
+            dir: repo.clone(),
+            objects: repo.join(".git/objects"),
+            branch: Some("main".into()),
+            head: commit(&repo, "mine\n"),
+            tree: String::new(),
+            changes: Vec::new(),
+            staged: None,
+        };
+        let b = Budget::new(Duration::from_secs(10), u64::MAX);
+        let judge = |moved_from| since(&ours, "f", Some(&blob), None, None, Some("rival"), moved_from, &b).unwrap();
+        assert_eq!(judge(Some(&reserved)), Since::Tip { head: tip, tree: tip_tree });
+        assert_eq!(judge(None), Since::Unknown);
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
 
     #[test]
     fn a_conflict_counts_when_any_path_it_involves_is_mine() {
