@@ -408,7 +408,10 @@ fn write_checked_by(
         }
         // The owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
         let proof = match proven::config_prompt(&touched) {
-            Some(prompt) => crate::owner::prove_relayed(act, &prompt).map_err(|e| e.message),
+            Some(prompt) => {
+                let keys: Vec<&str> = touched.iter().map(|(k, _)| k.as_str()).collect();
+                crate::owner::prove_relayed_keys(&keys, &prompt).map_err(|e| e.message)
+            }
             None => Err("the change is too large to show whole in one owner dialog".to_string()),
         };
         if let Ok(pass) = proof {

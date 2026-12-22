@@ -72,7 +72,7 @@ pub fn close() -> bool {
 }
 
 /// How far macOS may move `kern.boottime` within one boot (a clock correction after sleep), in seconds.
-const BOOT_DRIFT: i64 = 60;
+const BOOT_DRIFT: u64 = 60;
 
 /// `v1;until=<unix ms>;boot=<boot id>`, taken only for this boot.
 fn parse(record: &str, boot: i64) -> Option<i64> {
@@ -82,7 +82,7 @@ fn parse(record: &str, boot: i64) -> Option<i64> {
     }
     let until = parts.next()?.strip_prefix("until=")?.parse::<i64>().ok()?;
     let made_in = parts.next()?.strip_prefix("boot=")?.parse::<i64>().ok()?;
-    ((made_in - boot).abs() <= BOOT_DRIFT && parts.next().is_none()).then_some(until)
+    (made_in.abs_diff(boot) <= BOOT_DRIFT && parts.next().is_none()).then_some(until)
 }
 
 /// The test suites' Keychain: memory, and a boot they set.
@@ -211,6 +211,7 @@ mod tests {
         assert_eq!(parse("v1;until=5000;boot=7", 7), Some(5000));
         assert_eq!(parse("v1;until=5000;boot=7", 37), Some(5000), "a clock correction moves the boot time a little");
         assert_eq!(parse("v1;until=5000;boot=7", 700), None, "made before a restart");
+        assert_eq!(parse(&format!("v1;until=5000;boot={}", i64::MIN), 7), None, "a planted extreme boot");
         assert_eq!(parse("v1;until=5000", 7), None);
         assert_eq!(parse("v2;until=5000;boot=7", 7), None);
         assert_eq!(parse("v1;until=5000;boot=7;x", 7), None);

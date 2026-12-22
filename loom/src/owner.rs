@@ -216,6 +216,16 @@ pub fn prove_relayed(act: Act, words: &str) -> Result<Pass> {
     prove_fresh(act, words).map(|_| Pass::Shown)
 }
 
+/// An agent's relayed config change of `keys`: on the window only when every key may pass on it
+/// (`act::passes_on_window`), else the owner's dialog.
+pub fn prove_relayed_keys(keys: &[&str], words: &str) -> Result<Pass> {
+    let act = Act::of_keys(keys.iter().copied());
+    if keys.iter().all(|k| act::passes_on_window(k)) {
+        return prove_relayed(act, words);
+    }
+    prove_fresh(act, words).map(|_| Pass::Shown)
+}
+
 /// A database that never asks has no proof to give, so an agent's act is never confirmed there.
 fn relayed_allowed() -> Result<()> {
     if mode() == Mode::Off {

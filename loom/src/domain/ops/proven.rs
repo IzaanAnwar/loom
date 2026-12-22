@@ -30,10 +30,9 @@ impl Proven {
         Ok(Proven { prompt, head, window: false })
     }
 
-    /// An agent's relayed act: the owner's dialog, or for an ordinary act his open unlock window.
-    pub fn relayed(prompt: String, head: Option<String>, act: crate::owner::Act) -> Result<Proven> {
-        let pass = crate::owner::prove_relayed(act, &prompt)?;
-        Ok(Proven { prompt, head, window: pass == crate::owner::Pass::Window })
+    /// An agent's relayed handover of the owner's PR: who merges it, so the owner's dialog every time.
+    pub fn handover(prompt: String) -> Result<Proven> {
+        Proven::by(prompt, None, &|w| crate::owner::prove_fresh(crate::owner::Act::Merge, w))
     }
 
     /// Whether it passed on the unlock window rather than a dialog.
