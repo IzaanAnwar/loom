@@ -41,8 +41,8 @@ pub enum Act {
 /// Key prefixes for who merges and the checks that guard a merge.
 const MERGE_KEYS: [&str; 6] = ["merge", "council", "local_proof", "deploy", "domain", "agent.ancestors"];
 
-/// Config keys harmless enough for an agent's relayed change to pass on the owner's window: display and timing.
-const WINDOW_KEYS: [&str; 4] = ["today", "capacity", "runs.lost_after", "sync.interval"];
+/// Config keys harmless enough for an agent's relayed change to pass on the owner's window: what the board shows.
+const WINDOW_KEYS: [&str; 2] = ["today", "kpi"];
 
 /// Whether `key` is under one of `prefixes` (the key itself or a dotted child).
 fn under(key: &str, prefixes: &[&str]) -> bool {
@@ -131,8 +131,9 @@ mod tests {
         assert_eq!(Act::of_key("agent.ancestors"), Act::Merge);
         assert_eq!(Act::of_key("domain.schema.paths"), Act::Merge, "the paths that select checks");
         assert_eq!(Act::of_key("link.private.paths"), Act::Secret);
-        assert!(passes_on_window("capacity.builders") && passes_on_window("today.utc_offset_minutes"));
-        for key in ["domain.schema.paths", "review.high.model", "store.path", "qa.e2e.app.workflow", "gh.owner"] {
+        assert!(passes_on_window("today.utc_offset_minutes") && passes_on_window("kpi.e2e_checks"));
+        let asks = ["domain.schema.paths", "review.high.model", "store.path", "qa.e2e.app.workflow", "gh.owner"];
+        for key in asks.into_iter().chain(["link.private.paths", "capacity.builders", "sync.interval", "todayx"]) {
             assert!(!passes_on_window(key), "{key}");
         }
         assert_eq!(Act::of_key("agent.names"), Act::Ordinary);
