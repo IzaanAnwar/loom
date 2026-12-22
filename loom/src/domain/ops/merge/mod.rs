@@ -112,11 +112,12 @@ pub fn readiness(
     })
 }
 
-/// Whether full throttle lets an agent merge past check `c`: a look at UI customers see, never money or pricing UI
-/// and never a check that ran and failed.
+/// The owner's plain look before a merge: the one check full throttle drops.
+pub const PLAIN_LOOK: &str = "customer-ui";
+
+/// Whether full throttle lets an agent merge past check `c`: only the plain look, never any other check.
 pub fn throttle_drops(c: &council::CheckResult) -> bool {
-    use crate::owner::act::names_money;
-    c.kind == CheckKind::Owner && !names_money(&c.id) && !names_money(&c.name)
+    c.kind == CheckKind::Owner && c.id == PLAIN_LOOK
 }
 
 /// Before a merge of `pr` by the caller, from one read: refused (`refusal`), or where it stands at exactly the head

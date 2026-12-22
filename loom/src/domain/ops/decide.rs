@@ -212,21 +212,34 @@ pub enum Asked {
 /// The setting: agents' non-critical asks are decided at once.
 pub const CRITICAL_ONLY: &str = "decide.critical_only";
 
-/// Stems that make an ask critical where a word starts with one: prod and live systems, migrations, deleting,
-/// history rewrites, secrets, money, what leaves loom, access, and releases.
-const CRITICAL_STEMS: &str = "prod live migrat drop delet remov truncat wipe purg eras destroy irreversib restor \
-     backup force history main master secret key token password credential rotat login money spend pay pric billing \
-     invoice stripe refund cost send email slack post publish external customer vendor upload visib everyone public \
-     announc grant permission access admin deploy releas tag ship legal contract";
+/// Whole words that make an ask critical.
+const CRITICAL_WORDS: &str = "prod drop drops dropping users database databases wipe rebase grant grants everyone \
+     ship email emails slack tweet post money pay payout funds funding secret secrets legal vendor vendors";
 
-/// The critical stem `text` holds at the start of a word (or a `$` anywhere), if any.
+/// Stems that make an ask critical at the start of a word.
+const CRITICAL_STEMS: &str = "production migrat delet truncat purg destroy irreversib eras backup credential \
+     password rotat billing invoice stripe refund pric payment spend charg publish announc permission deploy releas \
+     customer contract upload invit force-push";
+
+/// Phrases that make an ask critical.
+const CRITICAL_PHRASES: &str = "force push|git log|git history|rewrite history|rewritten history|api key|api keys|\
+     api token|access token|private key|ssh key|to main|into main|to master|into master|main branch|go live|to live|\
+     on live|live database|live site|admin on|admin access|admin rights|access to|release tag|git tag|public repo|\
+     repo public|make it public";
+
+/// The critical word, stem or phrase `text` holds, or a `$` in it, if any.
 pub fn critical_stem(text: &str) -> Option<&'static str> {
     if text.contains('$') {
         return Some("$");
     }
     let text = text.to_lowercase();
-    let starts = |i: usize| i == 0 || !text[..i].chars().next_back().is_some_and(char::is_alphanumeric);
-    CRITICAL_STEMS.split_whitespace().find(|s| text.match_indices(s).any(|(i, _)| starts(i)))
+    let words: Vec<&str> =
+        text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).filter(|w| !w.is_empty()).collect();
+    let joined = format!(" {} ", words.join(" "));
+    let word = CRITICAL_WORDS.split_whitespace().find(|c| words.contains(c));
+    let stem = || CRITICAL_STEMS.split_whitespace().find(|c| words.iter().any(|w| w.starts_with(c)));
+    let phrase = || CRITICAL_PHRASES.split('|').find(|p| joined.contains(&format!(" {p} ")));
+    word.or_else(stem).or_else(phrase)
 }
 
 /// An ask loom may sort into critical or routine: a decision or approval that gates nothing.

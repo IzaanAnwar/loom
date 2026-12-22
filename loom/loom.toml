@@ -218,6 +218,7 @@ paths = ["**/backfill*", "**/stripe/**"]
 id = "customer-ui"
 name = "UI customers see"
 kind = "owner"
+# The owner's plain look (`merge::PLAIN_LOOK`): the one check full throttle drops.
 paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
 why = "UI customers see: the owner looks at its screenshots once before it merges"
 

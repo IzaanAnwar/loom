@@ -71,7 +71,8 @@ fn an_agents_routine_ask_is_decided_at_once_and_a_critical_one_waits() {
         "on the board"
     );
 
-    // Critical: its words name prod, money, secrets, deletes, grants or what leaves loom; or the asker says why.
+    // Critical: its words name prod, money, secrets, deletes, grants or what leaves loom, whatever --routine says; or
+    // the asker says why.
     let prod = ask("the rollout", "Turn the cache on in prod tonight?", &["Tonight", "Tomorrow"]);
     let waits = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &prod, &context(2)));
     assert!(matches!(&waits, Asked::New(d) if d.state == DecisionState::Open), "a prod ask waits");
@@ -114,9 +115,9 @@ fn other_ask() -> DecisionAsk {
     ask("the warm-up", "Warm the cache at start or lazily?", &["At start", "Lazily"])
 }
 
-/// Every risky phrasing is critical even when its asker calls it routine; naming is not.
+/// Every risky phrasing is critical even when its asker calls it routine; everyday coding asks stay routine.
 #[test]
-fn risky_phrasings_are_critical_even_when_called_routine() {
+fn risky_phrasings_are_critical_and_everyday_asks_stay_routine() {
     use ops::decide::critical_why;
     let routine = AskContext { routine: Some("looks small".into()), ..Default::default() };
     assert!(critical_why(&ask("names", "Call it cache or store?", &["cache", "store"]), &routine).is_none());
@@ -136,9 +137,31 @@ fn risky_phrasings_are_critical_even_when_called_routine() {
         "Upload the users' data to the vendor?",
         "Make the repo visible to everyone?",
         "Ship v2 to users tonight?",
+        "Wire the funds to the supplier?",
+        "Rewrite the git log of the shared branch?",
+        "Charge the card again?",
+        "Invite the freelancer to the org?",
+        "Tweet the launch?",
     ];
     for q in probes {
         assert!(critical_why(&ask("x", q, &["Yes", "No"]), &routine).is_some(), "{q}");
+    }
+    let routine_asks = [
+        "Key the cache by item id or by label?",
+        "Show the dropdown list of products sorted by name?",
+        "Rename parse_payload to decode_body?",
+        "Split the main loop into two functions?",
+        "Show token counts in the footer?",
+        "Raise the Postgres pool size to 20?",
+        "Tag the test as slow?",
+        "Keep live-reloading on in dev?",
+        "Add a history view to the item page?",
+        "Move the admin section of the docs?",
+        "Remove the unused import?",
+        "Force-unwrap the optional here?",
+    ];
+    for q in routine_asks {
+        assert_eq!(critical_why(&ask("x", q, &["Yes", "No"]), &routine), None, "{q}");
     }
     let in_option = ask("x", "Which way?", &["Keep it", "Wipe it"]);
     assert!(critical_why(&in_option, &routine).is_some(), "an option names it");

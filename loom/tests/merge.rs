@@ -1782,6 +1782,25 @@ fn full_throttle_keeps_money_ui_failed_checks_and_org_looks() {
     );
 }
 
+/// Full throttle drops only the plain look: any other owner check, a custom one included, still holds.
+#[test]
+fn full_throttle_keeps_every_owner_check_but_the_plain_look() {
+    let mut env = Env::new("merge-throttle-owner-checks");
+    let auth =
+        json!({"id": "auth-look", "kind": "owner", "name": "Auth changes the owner reads", "paths": ["**/auth/**"]});
+    env.cfg.council.check.push(serde_json::from_value(auth).unwrap());
+    own_logins(&mut env, "acme");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, None));
+    let w = env.work("Login");
+    let pull = || Pull { files: &["src/auth/login.ts"], ..Pull::default() };
+    sync(&mut env, &w, pull());
+    evidence(&mut env, &w, HEAD, &[]);
+    sync(&mut env, &w, pull());
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("Auth changes")), "an owner check holds");
+}
+
 /// Full throttle ends when its time runs out: the owner's waits come back.
 #[test]
 fn full_throttle_ends_when_its_time_runs_out() {

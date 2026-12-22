@@ -31,21 +31,25 @@ pub struct Verdict {
     pub sha: String,
 }
 
-/// The report's lines outside code fences, markdown emphasis and list marks removed. A quoted line keeps its `>`, so
-/// its key never matches.
+/// The report's lines with markdown emphasis and list marks removed; a line in a code fence or block, an indented
+/// block or an HTML quote is blank, so nothing pairs across it. A `>` quote keeps its `>`, so its key never matches.
 fn plain_lines(report: &str) -> Vec<String> {
-    let mut fenced = false;
+    let (mut fenced, mut quoted) = (false, false);
     let mut out = Vec::new();
     for raw in report.lines() {
         let line = raw.trim();
-        if line.starts_with("```") || line.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
-        }
-        out.push(line.trim_start_matches(['-', '*', ' ']).replace(['*', '`', '_'], ""));
+        let lower = line.to_ascii_lowercase();
+        let fence = line.starts_with("```") || line.starts_with("~~~");
+        let opens = lower.contains("<blockquote");
+        let indented = raw.starts_with("    ") || raw.starts_with('\t');
+        let skip = fenced || quoted || fence || opens || indented;
+        fenced ^= fence;
+        quoted = (quoted || opens) && !lower.contains("</blockquote>");
+        out.push(if skip {
+            String::new()
+        } else {
+            line.trim_start_matches(['-', '*', ' ']).replace(['*', '`', '_'], "")
+        });
     }
     out
 }
@@ -164,6 +168,12 @@ mod tests {
         assert!(parse("Review verdict: pass\nReviewed: app#25@1234567").is_empty(), "a short sha");
         assert!(parse(&format!("Review verdict: pass|fail\nReviewed: app#25@{A}")).is_empty(), "a template");
         assert!(parse(&format!("Review verdict: pass\n\nReviewed: app#25@{A}")).is_empty(), "not adjacent");
+        let indented = format!("    Review verdict: pass\n    Reviewed: app#25@{A}");
+        assert!(parse(&indented).is_empty(), "an indented block");
+        let html = format!("<blockquote>\nReview verdict: pass\nReviewed: app#25@{A}\n</blockquote>");
+        assert!(parse(&html).is_empty(), "an HTML quote");
+        let across = format!("Review verdict: pass\n```\nx\n```\nReviewed: app#25@{A}");
+        assert!(parse(&across).is_empty(), "nothing pairs across a fence");
         let marked = format!("**Review verdict:** pass\n- Reviewed: `app#25@{A}`");
         assert_eq!(parse(&marked), [Verdict { ok: true, pr: "app#25".into(), sha: A.into() }]);
     }
