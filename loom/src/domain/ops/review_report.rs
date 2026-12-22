@@ -31,7 +31,8 @@ pub struct Verdict {
     pub sha: String,
 }
 
-/// The report's lines that count: not quoted, not inside a code fence, markdown emphasis and list marks removed.
+/// The report's lines outside code fences, markdown emphasis and list marks removed. A quoted line keeps its `>`, so
+/// its key never matches.
 fn plain_lines(report: &str) -> Vec<String> {
     let mut fenced = false;
     let mut out = Vec::new();
@@ -41,7 +42,7 @@ fn plain_lines(report: &str) -> Vec<String> {
             fenced = !fenced;
             continue;
         }
-        if fenced || line.starts_with('>') {
+        if fenced {
             continue;
         }
         out.push(line.trim_start_matches(['-', '*', ' ']).replace(['*', '`', '_'], ""));
