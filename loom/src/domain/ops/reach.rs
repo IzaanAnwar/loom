@@ -141,8 +141,8 @@ pub enum FixedBy {
     Owner,
 }
 
-/// The command that reopens the session in the runtime its recorded process is (Claude Code when none was).
-fn resume_command(r: &dyn Reader, s: &Session) -> Result<String> {
+/// The command that reopens the session under its recorded runtime (default Claude Code) and account.
+pub(crate) fn resume_command(r: &dyn Reader, s: &Session) -> Result<String> {
     let q = EventQuery {
         session_id: Some(s.id.clone()),
         kinds: vec![ty::SESSION_PROCESS.into()],
@@ -155,21 +155,22 @@ fn resume_command(r: &dyn Reader, s: &Session) -> Result<String> {
         .pop()
         .and_then(|e| e.data["comm"].as_str().and_then(Runtime::by_process))
         .unwrap_or(runtime::CLAUDE_CODE);
-    Ok(resume_line(s.cwd.as_deref(), None, runtime.resume_command(""), &s.id))
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    Ok(super::resume::command(runtime, s.account.as_deref(), s.cwd.as_deref(), &s.id, &home))
 }
 
 /// The command that reopens a session in a terminal, safe to paste into a POSIX shell: the folder, the account
 /// folder and the session id are each one quoted word, whatever they hold (a cwd with `$( )`, a space or
 /// a `'` ran or broke the pasted command). `resume` is the runtime's command without the id (`claude --resume `);
-/// `config_dir`, when given, is set as `CLAUDE_CONFIG_DIR` for that one command.
-pub fn resume_line(cwd: Option<&str>, config_dir: Option<&str>, resume: String, sid: &str) -> String {
+/// `config_dir` is the runtime's config variable and the folder word it is set to for that command.
+pub fn resume_line(cwd: Option<&str>, config_dir: Option<(&str, &str)>, resume: String, sid: &str) -> String {
     let q = super::home::shell_quote;
     let mut out = String::new();
     if let Some(cwd) = cwd {
         out.push_str(&format!("cd {} && ", q(cwd)));
     }
-    if let Some(dir) = config_dir {
-        out.push_str(&format!("CLAUDE_CONFIG_DIR={dir} "));
+    if let Some((var, dir)) = config_dir {
+        out.push_str(&format!("{var}={dir} "));
     }
     out.push_str(resume.trim_end());
     out.push(' ');
@@ -196,7 +197,8 @@ mod resume_tests {
         let cwd = "/w/it's a $(touch pwned) dir";
         let home = std::path::Path::new("/Users/me");
         let account = home.join(".claude it's $(id)");
-        let line = resume_line(Some(cwd), Some(&home_word(&account, Some(home))), "claude --resume ".into(), "s-1");
+        let word = home_word(&account, Some(home));
+        let line = resume_line(Some(cwd), Some(("CLAUDE_CONFIG_DIR", &word)), "claude --resume ".into(), "s-1");
         assert_eq!(
             line,
             "cd '/w/it'\\''s a $(touch pwned) dir' && CLAUDE_CONFIG_DIR=~/'.claude it'\\''s $(id)' claude --resume s-1"

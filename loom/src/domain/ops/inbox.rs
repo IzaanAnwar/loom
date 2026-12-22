@@ -9,11 +9,14 @@ use super::Ctx;
 
 /// Undelivered owner actions for the session, oldest first (a detached wait's end is one: `loom inbox` settles the
 /// session's waits first); also a liveness touch for the session, and the wake module's heartbeat (the hooks module
-/// polls this every few seconds; `ops::reach`).
+/// polls this every few seconds; `ops::reach`). Empty while a resumed session waits for its person.
 pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxItem>> {
     own(ctx, session_id)?;
     tx.touch_session(session_id, ctx.now)?;
     super::reach::heartbeat(tx, session_id, ctx.now)?;
+    if super::resume::awaits_person(&*tx, session_id)? {
+        return Ok(Vec::new());
+    }
     let events = tx.events(&EventQuery { inbox_for: Some(session_id.to_string()), ..Default::default() })?;
     let mut out = Vec::new();
     let mut stale = Vec::new();

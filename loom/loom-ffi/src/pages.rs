@@ -265,8 +265,72 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SettingsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::settings::list(r, ctx.cfg)?))),
         CapacitySet => arguments::<CapacityArgs>(args).and_then(|a| capacity_set(app, a)),
 
+        // Sessions.
+        SessionsList => empty(args).and_then(|()| sessions_list(app)),
+        SessionResume => arguments::<ItemArgs>(args).and_then(|a| session_resume(app, &a.id)),
+        SessionsRestore => empty(args).and_then(|()| sessions_restore(app)),
+
         _ => return None,
     })
+}
+
+/// Runs `f` with this machine's resume facts.
+fn with_probe<T>(f: impl FnOnce(&ops::resume::Probe) -> T) -> T {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let live = ops::resume::live_registry(&home, &loom::host::runs);
+    let probe = ops::resume::Probe {
+        home: &home,
+        booted_at: loom::host::booted_at(),
+        runs: &loom::host::runs,
+        live: &live,
+    };
+    f(&probe)
+}
+
+/// The `session.terminal` setting, else Ghostty or iTerm when installed, else Terminal.
+fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
+    let setting = app.read(|r, ctx| ops::settings::get(r, ctx.cfg, "session.terminal"))?;
+    loom::terminal::choose(&setting, None, &loom::terminal::installed)
+}
+
+/// Recent sessions with their resume command and restore mark.
+fn sessions_list(app: &mut App) -> Result<Value> {
+    with_probe(|probe| {
+        app.read(|r, ctx| {
+            let within = ops::settings::duration(r, ctx.cfg, "session.restore_within")?;
+            value(ops::resume::list(r, ctx.now, within, probe)?)
+        })
+    })
+}
+
+/// Opens one session in a new terminal tab; refused while it runs.
+fn session_resume(app: &mut App, id: &str) -> Result<Value> {
+    let x = with_probe(|probe| app.read(|r, ctx| ops::resume::find(r, ctx.now, id, probe)))?;
+    let line = ops::resume::openable(&x)?.to_string();
+    let terminal = session_terminal(app)?;
+    owner_write(app, |tx, _| value(ops::resume::backfill(tx, std::slice::from_ref(&x))?))?;
+    loom::terminal::open(terminal, x.cwd.as_deref().unwrap_or("/"), &line)?;
+    value(x)
+}
+
+/// Opens each session a restore reopens, one tab each; returns those opened.
+fn sessions_restore(app: &mut App) -> Result<Value> {
+    let set = with_probe(|probe| {
+        app.read(|r, ctx| {
+            let within = ops::settings::duration(r, ctx.cfg, "session.restore_within")?;
+            ops::resume::restore_set(r, ctx.now, within, probe)
+        })
+    })?;
+    let terminal = session_terminal(app)?;
+    owner_write(app, |tx, _| value(ops::resume::backfill(tx, &set)?))?;
+    let mut opened = Vec::new();
+    for x in set {
+        let line = ops::resume::openable(&x)?.to_string();
+        if loom::terminal::open(terminal, x.cwd.as_deref().unwrap_or("/"), &line).is_ok() {
+            opened.push(x);
+        }
+    }
+    value(opened)
 }
 
 fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {

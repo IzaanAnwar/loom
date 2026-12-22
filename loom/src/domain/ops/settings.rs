@@ -140,6 +140,18 @@ pub const SPECS: &[Spec] = &[
         about: "A session whose wake module (the plugin's hooks module) is silent this long shows as unreachable on Home and Now, with the cause and the fix",
     },
     Spec {
+        key: "session.terminal",
+        kind: Kind::Text,
+        fallback: "",
+        about: "Terminal `loom session resume` and `restore` open tabs in: ghostty, terminal or iterm; empty picks one",
+    },
+    Spec {
+        key: "session.restore_within",
+        kind: Kind::Duration,
+        fallback: "24h",
+        about: "`loom session restore` reopens sessions cut off within this long of the latest one cut off",
+    },
+    Spec {
         key: "scheduler.cache_ttl",
         kind: Kind::Duration,
         fallback: "24h",

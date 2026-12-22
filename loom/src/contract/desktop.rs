@@ -135,6 +135,10 @@ operations! {
     SettingsGet => "settings.get",
     SettingsList => "settings.list",
     CapacitySet => "capacity.set",
+    // Sessions: resume one in a terminal, or restore every one cut off.
+    SessionsList => "sessions.list",
+    SessionResume => "session.resume",
+    SessionsRestore => "sessions.restore",
 }
 
 /// The agent board: work still going, or with `done` the newest finished items.

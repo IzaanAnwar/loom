@@ -185,6 +185,31 @@ pub fn alive(pid: u32) -> bool {
     crate::sys::alive(pid)
 }
 
+/// Whether `pid` runs `comm` now; true when `ps` can't answer, so nothing is reopened on a guess.
+pub fn runs(pid: i64, comm: &str) -> bool {
+    if cfg!(windows) {
+        return u32::try_from(pid).is_ok_and(alive);
+    }
+    match Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output() {
+        Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == comm,
+        Err(_) => true,
+    }
+}
+
+/// When this machine booted (`sysctl kern.boottime` on macOS, `/proc/stat`'s btime on Linux).
+pub fn booted_at() -> Option<crate::clock::Ts> {
+    let secs = run("sysctl", &["-n", "kern.boottime"]).and_then(|t| parse_boottime(&t)).or_else(|| {
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        stat.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()
+    })?;
+    Some(crate::clock::Ts::from_unix_ms(secs * 1000))
+}
+
+/// `{ sec = 1797837343, usec = 167927 } Mon Dec 21 12:45:43 2026` to its seconds.
+fn parse_boottime(t: &str) -> Option<i64> {
+    t.split("sec =").nth(1)?.split(',').next()?.trim().parse().ok()
+}
+
 /// Nothing listens on the loopback port.
 pub fn port_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
@@ -210,5 +235,7 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].ports, vec![7000, 5000]);
         assert_eq!(l[1].command, "OrbStack");
+        assert_eq!(parse_boottime("{ sec = 1797837343, usec = 167927 } Mon Dec 21 12:45:43 2026"), Some(1797837343));
+        assert_eq!(parse_boottime("nonsense"), None);
     }
 }

@@ -190,6 +190,8 @@ pub mod ty {
     /// The owner put a session to rest, and it woke (data: why).
     pub const SESSION_RESTED: &str = "session.rested";
     pub const SESSION_WOKE: &str = "session.woke";
+    /// A resumed session's first prompt from its person: loom may wake it again.
+    pub const SESSION_PROMPTED: &str = "session.prompted";
     /// The owner set a session to work as a teammate's login (data: login; empty clears it; LOOM-481 review B3).
     pub const SESSION_WORKS_AS: &str = "session.works_as";
     /// An unanswered request escalated (subject: its M-n; data: to whom).

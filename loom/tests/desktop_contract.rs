@@ -73,9 +73,11 @@ fn page_operation_args_round_trip() {
         match op {
             NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | SecretWaiting | AgentsList
             | CoordGet | TeamGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
-            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList => empty(name, value),
+            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList
+            | SessionsRestore => empty(name, value),
             DecisionGet | DecisionCard | DecisionDone | DecisionDrop | RoomMessage | RoomThread | SecretOpen | RunGet
-            | SessionGet | WorkGet | WorkWhy | WorkPlanLive | WorkPlanReport | WorkBurnUp | RuleConfirm => {
+            | SessionGet | SessionResume | WorkGet | WorkWhy | WorkPlanLive | WorkPlanReport | WorkBurnUp
+            | RuleConfirm => {
                 args::<ItemArgs>(name, value)
             }
             DecisionList => args::<DecisionListArgs>(name, value),

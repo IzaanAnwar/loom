@@ -2,8 +2,10 @@ use clap::Subcommand;
 
 use crate::cli::app::{App, Out};
 use crate::domain::model::{ClaimHow, ClaimKind, Source};
-use crate::domain::ops::{area, claim, names, session};
+use crate::domain::ops::resume::{self, Probe, Resume};
+use crate::domain::ops::{area, claim, names, session, settings};
 use crate::error::{Error, Result};
+use crate::terminal::{self, Terminal};
 
 fn kind_target(what: &str, target: Option<String>) -> Result<(ClaimKind, String)> {
     let kind: ClaimKind = what.parse()?;
@@ -63,6 +65,28 @@ pub enum SessionCmd {
     Owner {
         kind: ClaimKind,
         target: String,
+    },
+    /// Open a terminal tab that continues a session's conversation in its folder and account. Refused while it runs.
+    Resume {
+        /// A name (the newest session with it), id or id prefix.
+        session: String,
+        /// Print the command instead of opening it.
+        #[arg(long)]
+        print: bool,
+        /// ghostty, terminal or iterm; default: the `session.terminal` setting, else this terminal.
+        #[arg(long)]
+        terminal: Option<String>,
+    },
+    /// Reopen every session cut off by a reboot or a closed terminal, one tab each, newest first.
+    Restore {
+        /// List them, and why each other recent session stays closed.
+        #[arg(long)]
+        dry_run: bool,
+        /// Window back from the latest cut-off session (default: `session.restore_within`).
+        #[arg(long)]
+        within: Option<String>,
+        #[arg(long)]
+        terminal: Option<String>,
     },
     /// Claims, all or one session's (`--areas`: the area claims that hold, as JSON too).
     Claims {
@@ -169,6 +193,10 @@ pub fn run(app: &mut App, cmd: SessionCmd) -> Result<Out> {
             };
             Out::new(&o, text)
         }
+        SessionCmd::Resume { session: spec, print, terminal } => resume_one(app, &spec, print, terminal.as_deref()),
+        SessionCmd::Restore { dry_run, within, terminal } => {
+            restore(app, dry_run, within.as_deref(), terminal.as_deref())
+        }
         SessionCmd::Claims { session: flag, areas: true } => {
             let all = app.read(|r, ctx| area::active(r, ctx.now, flag.as_deref()))?;
             let text: Vec<String> = all
@@ -189,4 +217,104 @@ pub fn run(app: &mut App, cmd: SessionCmd) -> Result<Out> {
             Out::new(&cs, if text.is_empty() { "No claims.".to_string() } else { text.join("\n") })
         }
     }
+}
+
+/// The home folder that holds the account folders.
+fn home() -> std::path::PathBuf {
+    std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default()
+}
+
+/// `--terminal`, else the setting, else the terminal loom runs in.
+fn pick_terminal(app: &mut App, flag: Option<&str>) -> Result<Terminal> {
+    let setting = match flag {
+        Some(f) => f.to_string(),
+        None => app.read(|r, ctx| settings::get(r, ctx.cfg, "session.terminal"))?,
+    };
+    terminal::choose(&setting, std::env::var("TERM_PROGRAM").ok().as_deref(), &terminal::installed)
+}
+
+fn label(x: &Resume) -> String {
+    x.name.clone().unwrap_or_else(|| x.session_id.chars().take(8).collect())
+}
+
+fn resume_one(app: &mut App, spec: &str, print: bool, flag: Option<&str>) -> Result<Out> {
+    let (home, booted) = (home(), crate::host::booted_at());
+    let live = resume::live_registry(&home, &crate::host::runs);
+    let probe = Probe { home: &home, booted_at: booted, runs: &crate::host::runs, live: &live };
+    let x = app.read(|r, ctx| resume::find(r, ctx.now, spec, &probe))?;
+    if print {
+        let text = match (&x.command, x.running) {
+            (Some(c), Some(pid)) => {
+                format!("{c}\n# {} is running now (process {pid}): don't open a second copy", label(&x))
+            }
+            (Some(c), None) => c.clone(),
+            (None, _) => format!("# {} can't be resumed: {}", label(&x), x.missing.as_deref().unwrap_or("unknown")),
+        };
+        return Out::new(&x, text);
+    }
+    let line = resume::openable(&x)?.to_string();
+    let t = pick_terminal(app, flag)?;
+    app.write(Source::Cli, |tx, _| resume::backfill(tx, std::slice::from_ref(&x)))?;
+    terminal::open(t, x.cwd.as_deref().unwrap_or("/"), &line)?;
+    let text = format!("Opened {} in {}: {line}", label(&x), t.name());
+    Out::new(&x, text)
+}
+
+fn restore(app: &mut App, dry_run: bool, within: Option<&str>, flag: Option<&str>) -> Result<Out> {
+    let (home, booted) = (home(), crate::host::booted_at());
+    let live = resume::live_registry(&home, &crate::host::runs);
+    let probe = Probe { home: &home, booted_at: booted, runs: &crate::host::runs, live: &live };
+    let all = app.read(|r, ctx| {
+        let within = match within {
+            Some(w) => crate::clock::parse_duration(w)?,
+            None => settings::duration(r, ctx.cfg, "session.restore_within")?,
+        };
+        resume::list(r, ctx.now, within, &probe)
+    })?;
+    let set: Vec<&Resume> = all.iter().filter(|x| x.restore).collect();
+    let row = |x: &Resume| {
+        format!(
+            "{} ({}, {}, {}) last seen {}: {}",
+            label(x),
+            x.runtime,
+            x.account.as_deref().unwrap_or("account unknown"),
+            x.cwd.as_deref().unwrap_or("folder unknown"),
+            x.last_seen_at,
+            x.why
+        )
+    };
+    if dry_run {
+        let mut text = match set.len() {
+            0 => "Nothing to restore: no session was cut off.".to_string(),
+            n => format!(
+                "{n} to restore:\n{}",
+                set.iter().map(|x| format!("  {}", row(x))).collect::<Vec<_>>().join("\n")
+            ),
+        };
+        let rest: Vec<String> = all.iter().filter(|x| !x.restore).map(|x| format!("  {}", row(x))).collect();
+        if !rest.is_empty() {
+            text.push_str(&format!("\nStaying closed:\n{}", rest.join("\n")));
+        }
+        return Out::new(&all, text);
+    }
+    let t = pick_terminal(app, flag)?;
+    let found: Vec<Resume> = set.iter().map(|x| (*x).clone()).collect();
+    app.write(Source::Cli, |tx, _| resume::backfill(tx, &found))?;
+    let mut opened = Vec::new();
+    let mut lines = Vec::new();
+    for x in &found {
+        let line = resume::openable(x)?;
+        match terminal::open(t, x.cwd.as_deref().unwrap_or("/"), line) {
+            Ok(()) => {
+                lines.push(format!("  {}: {line}", label(x)));
+                opened.push(x.clone());
+            }
+            Err(e) => lines.push(format!("  {} not opened: {}", label(x), e.message)),
+        }
+    }
+    let text = match found.len() {
+        0 => "Nothing to restore: no session was cut off.".to_string(),
+        n => format!("Reopened {} of {n} in {}:\n{}", opened.len(), t.name(), lines.join("\n")),
+    };
+    Out::new(&opened, text)
 }

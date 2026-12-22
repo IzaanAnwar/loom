@@ -8,6 +8,9 @@ use crate::store::{Reader, RunQuery, Tx};
 
 use super::{Ctx, emit, live_states, run};
 
+/// What resuming a session takes, and which sessions a restore reopens (`ops::resume`).
+pub use super::resume::{Probe, Resume, ResumeSpec, restore_set};
+
 /// `session.started` plus the session's run (reused on resume, clear and compact); also sweeps lost runs.
 /// A hook passes `dedupe`, so a re-fire changes nothing.
 pub fn start(
