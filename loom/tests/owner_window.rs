@@ -155,4 +155,11 @@ fn one_proof_unlocks_ordinary_acts_and_critical_acts_always_ask() {
     let paths = "change loom's owner config: domain.schema.paths = []";
     assert_eq!(owner::prove_relayed_keys(&["domain.schema.paths"], paths).unwrap(), owner::Pass::Shown);
     assert_eq!(DIALOGS.load(Ordering::SeqCst), 11);
+    // Only display keys pass on the window: every other relayed key asks.
+    let others = ["review.high.model", "store.path", "gh.owner", "qa.e2e.app.workflow", "capacity.builders"];
+    for (n, key) in others.into_iter().enumerate() {
+        let words = format!("change loom's owner config: {key}");
+        assert_eq!(owner::prove_relayed_keys(&[key], &words).unwrap(), owner::Pass::Shown, "{key}");
+        assert_eq!(DIALOGS.load(Ordering::SeqCst), 12 + n);
+    }
 }
