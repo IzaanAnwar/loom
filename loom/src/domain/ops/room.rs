@@ -776,7 +776,7 @@ pub fn thread(r: &dyn Reader, ctx: &Ctx, work: &str) -> Result<Vec<Message>> {
     Ok(out)
 }
 
-/// An item's thread as the apps show it: its messages, pins and files, and who a message posted to it reaches now.
+/// An item's thread as the apps show it, with who a new message would reach.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ItemThread {
     pub work: String,
@@ -784,8 +784,7 @@ pub struct ItemThread {
     pub messages: Vec<Message>,
     pub pins: Vec<pin::Pin>,
     pub artefacts: Vec<artefact::Artefact>,
-    /// The thread composer's address (`work:<ID>`) and the sessions it reaches now; none means a message waits
-    /// for the next session that takes the item.
+    /// Who a message posted to the thread reaches now.
     pub reaches: super::item_reach::Reach,
 }
 

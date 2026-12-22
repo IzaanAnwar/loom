@@ -40,8 +40,7 @@ pub enum RoomCmd {
     /// Tell a member something (fyi).
     Say {
         /// A session name, id or 6+ character id prefix; session/subagent; parent; repo:NAME; work:ID (the sessions
-        /// on that item); all. A subagent without it reaches its parent session; a main agent without it but with
-        /// --work reaches the item's sessions.
+        /// on that item); all. A subagent without it reaches its parent session.
         #[arg(long)]
         to: Option<String>,
         text: String,

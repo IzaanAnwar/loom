@@ -1686,7 +1686,7 @@ export interface RoomThread {
   reaches?: Reach;
 }
 
-/** The sessions on an item, as loom works them out when a message is sent; none: it waits for the next one. */
+/** The live sessions a message to an item reaches; none means it waits for the next one. */
 export interface Reach {
   to: string;
   members: { session: string; handle: string; why: string[] }[];

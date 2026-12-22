@@ -3451,6 +3451,14 @@ impl Tx for SqliteTx<'_> {
         Ok(seqs)
     }
 
+    fn drop_mail_before(&mut self, prefix: &str, before: Ts) -> Result<usize> {
+        let n = self.c.execute(
+            "DELETE FROM mailbox WHERE substr(name, 1, length(?1)) = ?1 AND held_at < ?2",
+            params![prefix, before],
+        )?;
+        Ok(n)
+    }
+
     fn put_lock_wait(&mut self, w: &LockWait) -> Result<()> {
         self.c.execute(
             &format!(

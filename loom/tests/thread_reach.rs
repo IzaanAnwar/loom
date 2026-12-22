@@ -1,6 +1,4 @@
-//! A message in an item's thread (`work:<ID>`) reaches the sessions working on that item, never the whole room:
-//! sessions with live runs on it, holding its claims, that wrote its handoff or already posted in its thread. With
-//! nobody on it, it waits in the item's mailbox for the next session that takes the item.
+//! A message to `work:<ID>` reaches only the live sessions on that item, or waits for the next one.
 
 mod common;
 
@@ -60,11 +58,16 @@ fn a_thread_message_reaches_the_items_sessions_and_nobody_elses() {
 
     let on_b = post(&mut env, &human(), Some(&format!("work:{b}")), None, "exports are fine");
     assert_eq!(on_b.recipients, ["s-other"]);
+    let desk = read(&mut env, |r, ctx| {
+        let e = msg::original(r, &on_b.id)?;
+        Ok(ops::desk::thread_of(ctx.cfg, &e, &Default::default()))
+    });
+    assert_eq!(desk, None, "a message to one session on the item is still the item's, not a private desk thread");
     let thread = read(&mut env, |r, ctx| ops::room::thread(r, ctx, &b));
     assert!(thread.iter().any(|m| m.id == on_b.id), "an item's address puts the message in its thread");
 }
 
-/// The owner's thread composer names only the item: no `to` with an item is the item's people, never everyone.
+/// The owner's message on an item with no `to` reaches the item's sessions; an agent must name its audience.
 #[test]
 fn an_item_without_a_to_means_its_people() {
     let (mut env, a, _) = two_items("reach-no-to");
@@ -72,13 +75,15 @@ fn an_item_without_a_to_means_its_people() {
     assert_eq!(sent.to, format!("work:{a}"));
     assert!(got(&mut env, "s-run", &sent.id));
     assert!(!got(&mut env, "s-other", &sent.id) && !got(&mut env, "s-idle", &sent.id));
-    let from_main = post(&mut env, &session("s-run"), None, Some(&a), "taking the totals");
+    let p = Post { work: Some(a.clone()), text: "tests green".into(), ..Default::default() };
+    let err = env.try_as(&session("s-run"), Source::Cli, |tx, ctx| msg::post(tx, ctx, &p)).unwrap_err();
+    assert!(err.message.contains("--to work:"), "an agent names its audience: {err:?}");
+    let from_main = post(&mut env, &session("s-run"), Some(&format!("work:{a}")), None, "taking the totals");
     assert!(!from_main.recipients.contains(&"s-run".to_string()), "never to the sender itself");
     assert!(from_main.recipients.contains(&"s-sub".to_string()));
 }
 
-/// Nobody live on the item: the message waits in the item's mailbox, and the next session that takes the item gets
-/// it; an idle session never does.
+/// With nobody on the item, the message waits for the next session that takes it.
 #[test]
 fn with_nobody_on_the_item_it_waits_for_the_next_session_that_takes_it() {
     let mut env = Env::new("reach-waits");
@@ -98,7 +103,7 @@ fn with_nobody_on_the_item_it_waits_for_the_next_session_that_takes_it() {
     assert_eq!(read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &c)).waiting, 0, "delivered once");
 }
 
-/// A session that ended no longer counts as on the item: the message waits until one is back on it.
+/// An ended session is not reached; a later claim on the item takes the waiting mail.
 #[test]
 fn an_ended_session_is_not_reached_and_the_message_waits() {
     let mut env = Env::new("reach-ended");
@@ -136,7 +141,7 @@ fn an_earlier_label_addresses_the_item() {
     assert_eq!(by_work.recipients, ["s-run"]);
 }
 
-/// What the app's thread shows before sending: who a message would reach now, and why each.
+/// The thread preview names who a message would reach and why.
 #[test]
 fn the_thread_says_who_a_message_would_reach() {
     let (mut env, a, _) = two_items("reach-preview");
@@ -154,7 +159,7 @@ fn the_thread_says_who_a_message_would_reach() {
     assert_eq!(view.work, a);
 }
 
-/// An unknown item is refused, never sent anywhere.
+/// An unknown item is refused.
 #[test]
 fn an_unknown_item_is_refused() {
     let (mut env, _, _) = two_items("reach-unknown");
@@ -163,8 +168,7 @@ fn an_unknown_item_is_refused() {
     assert_eq!(err.code, loom::error::ErrorCode::NotFound, "{err:?}");
 }
 
-/// A session alone on the item that writes in its thread reaches nobody: its message waits for the next session that
-/// takes the item, and its own prompts never use it up.
+/// The only session on the item keeps its own message waiting for the next one.
 #[test]
 fn a_message_from_the_only_session_on_the_item_waits_for_the_next() {
     let mut env = Env::new("reach-alone");
@@ -172,7 +176,7 @@ fn a_message_from_the_only_session_on_the_item_waits_for_the_next() {
     env.start_session("s-next");
     let c = env.work("Taxes");
     env.builder("s-alone", &c).unwrap();
-    let sent = post(&mut env, &session("s-alone"), None, Some(&c), "the VAT table is stale");
+    let sent = post(&mut env, &session("s-alone"), Some(&format!("work:{c}")), None, "the VAT table is stale");
     assert!(sent.recipients.is_empty(), "{sent:?}");
     env.as_(&session("s-alone"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-alone"));
     assert_eq!(read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &c)).waiting, 1, "still waiting");
@@ -181,7 +185,7 @@ fn a_message_from_the_only_session_on_the_item_waits_for_the_next() {
     assert!(got(&mut env, "s-next", &sent.id), "the next session on the item got it");
 }
 
-/// A session that holds files reserved for the item is on it, though it has no run or claim there.
+/// A file hold for the item counts, without a run or claim.
 #[test]
 fn a_file_hold_for_the_item_counts() {
     use loom::domain::event::ty;
@@ -202,4 +206,36 @@ fn a_file_hold_for_the_item_counts() {
     assert_eq!(sent.recipients, ["s-files"], "{sent:?}");
     let reach = read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &a));
     assert_eq!(reach.members[0].why, [ops::item_reach::Why::Files]);
+}
+
+/// Item mail nobody took within `msg::WAITS_FOR` is dropped.
+#[test]
+fn waiting_item_mail_expires() {
+    let mut env = Env::new("reach-expires");
+    env.start_session("s-idle");
+    let c = env.work("Archive");
+    post(&mut env, &human(), Some(&format!("work:{c}")), None, "old news");
+    env.advance(8 * 24 * 60);
+    env.as_(&session("s-idle"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-idle"));
+    assert_eq!(read(&mut env, |r, ctx| ops::item_reach::preview(r, ctx, &c)).waiting, 0);
+}
+
+/// A prompt checks only the waiting items its session is on, however many others wait.
+#[test]
+fn a_prompt_checks_only_its_own_waiting_items() {
+    let mut env = Env::new("reach-many");
+    env.start_session("s-on");
+    let mine = env.work("Mine");
+    for n in 0..40 {
+        let other = env.work(&format!("Other {n}"));
+        post(&mut env, &human(), Some(&format!("work:{other}")), None, "for later");
+    }
+    post(&mut env, &human(), Some(&format!("work:{mine}")), None, "for me");
+    env.as_(&session("s-on"), |tx, ctx| {
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, &format!("{}-fix", mine.to_lowercase()), ClaimHow::Explicit, None)
+    });
+    let checked = read(&mut env, |r, ctx| ops::item_reach::candidates(r, ctx, "s-on"));
+    assert_eq!(checked, [mine.clone()], "one people() call, not one per waiting item");
+    let n = env.as_(&session("s-on"), |tx, ctx| msg::deliver_pending(tx, ctx, "s-on"));
+    assert_eq!(n, 1, "its branch put it on the item");
 }

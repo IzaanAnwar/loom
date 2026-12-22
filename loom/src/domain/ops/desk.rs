@@ -58,7 +58,7 @@ pub fn thread_by(owner: &str, e: &Event, parents: &BTreeMap<String, String>) -> 
     if to == "all" {
         return Some(EVERYONE.to_string());
     }
-    // An item's thread (`work:<ID>`) is the item's, never a desk thread, however many it reached.
+    // Item mail stays in the item's thread, never a private desk thread.
     if to.starts_with("repo:") || to.starts_with(super::item_reach::PREFIX) {
         return None;
     }

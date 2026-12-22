@@ -278,8 +278,7 @@
   }
 
   function defaults(): { to: string; work?: string } {
-    // An item's channel reaches the sessions on that item (`work:<ID>`), never the whole room; a teammate's shared
-    // item has no local sessions, so it keeps its old address.
+    // A local item's channel posts to its sessions; a teammate's shared item has none here.
     if (current?.kind === 'item' || isItem) {
       if (channel && !channel.startsWith('shared:')) return { to: `work:${channel}`, work: channel };
       return { to: 'all', work: channel ?? undefined };

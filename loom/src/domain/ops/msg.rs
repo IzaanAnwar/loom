@@ -154,8 +154,7 @@ pub enum To {
     /// A teammate on another laptop (`person`) or one of their sessions (`person/session`): the message is
     /// queued as a team envelope, under this laptop's outbound rules.
     Team(crate::domain::team::Address),
-    /// The sessions on a work item (its created id), `work:<ID>`: resolved when sent (`item_reach::people`); with
-    /// nobody on it, the message waits in the item's mailbox for the next session that takes the item.
+    /// The live sessions on a work item (its created id), `work:<ID>`, found when the message is sent.
     Work(String),
 }
 
@@ -648,10 +647,10 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 })?),
                 (Some(spec), _) => To::parse(&*tx, ctx, spec)?,
                 (None, Some(session)) => To::Session(session),
-                // A main agent's or the owner's message on an item, with nobody named, is for the item's people.
+                // Only the owner's apps leave `to` out on an item; an agent names its audience.
                 (None, None) => match &work {
-                    Some(w) => To::Work(w.clone()),
-                    None => return Err(Error::usage(NO_TO)),
+                    Some(w) if ctx.is_human() => To::Work(w.clone()),
+                    _ => return Err(Error::usage(NO_TO)),
                 },
             };
             if let To::Work(id) = &to {
@@ -1108,8 +1107,8 @@ fn repeated(
 }
 
 const NO_TO: &str = "who is it for? `--to <name>` reaches one member (`loom room who` lists them), `--to all` \
-                     everyone, `--to repo:NAME` the sessions working in a repo, `--work ITEM-n` alone the sessions on \
-                     that item; from a subagent, no --to reaches its parent session";
+                     everyone, `--to repo:NAME` the sessions working in a repo, `--to work:ITEM-n` the sessions on an \
+                     item; from a subagent, no --to reaches its parent session";
 
 const OWNER_REQUEST: &str = "the owner reads this in the board's inbox; a decision you need answered goes through \
                              `loom decide ask`";
@@ -1226,7 +1225,7 @@ pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32>
             continue;
         }
         let Some(to) = m.data.get("to").and_then(Value::as_str) else { continue };
-        // An item's message reached its people when sent; one that waits is in the item's mailbox (below).
+        // Item mail is delivered at send or from the item's mailbox, never replayed here.
         if to.starts_with(item_reach::PREFIX) {
             continue;
         }

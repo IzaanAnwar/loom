@@ -1069,8 +1069,7 @@ fn comments_the_brief_the_thread_and_next_claim_through_the_binary() {
     );
 }
 
-/// `room say --work ITEM-n` with no --to, from a main agent, reaches the sessions on that item and nobody else;
-/// `--to work:ITEM-n` is the same address.
+/// `room say --to work:ITEM-n` reaches only that item's sessions; only the owner may leave `--to` out.
 #[test]
 fn room_say_on_an_item_reaches_its_sessions() {
     let cli = Cli::new("cli-item-reach");
@@ -1085,11 +1084,16 @@ fn room_say_on_an_item_reaches_its_sessions() {
     }
     as_session("s-on-a", &["session", "claim", "work", &a]);
     as_session("s-on-b", &["session", "claim", "work", &b]);
-    let sent = as_session("s-asker", &["room", "say", "--work", &a, "which fixture has the March totals?"]);
-    assert_eq!(sent["to"], format!("work:{a}"), "{sent}");
+    let to_a = format!("work:{a}");
+    let sent = as_session("s-asker", &["room", "say", "--to", &to_a, "which fixture has the March totals?"]);
+    assert_eq!(sent["to"], to_a, "{sent}");
     assert_eq!(sent["recipients"], json!(["s-on-a"]), "{sent}");
-    let named = as_session("s-asker", &["room", "say", "--to", &format!("work:{b}"), "exports look fine"]);
-    assert_eq!(named["recipients"], json!(["s-on-b"]), "{named}");
+    let agent =
+        cli.cmd(T0, &["room", "say", "--work", &a, "tests green"]).env("LOOM_SESSION", "s-asker").output().unwrap();
+    assert_eq!(agent.status.code(), Some(2), "an agent names its audience");
+    assert!(String::from_utf8_lossy(&agent.stderr).contains("--to work:"));
+    let owner = cli.ok(T0, &["room", "say", "--work", &b, "exports look fine"]);
+    assert_eq!(owner["recipients"], json!(["s-on-b"]), "{owner}");
     let unread = |sid: &str| as_session(sid, &["room", "read"]).to_string();
     assert!(unread("s-on-a").contains("March totals") && !unread("s-on-b").contains("March totals"));
     assert!(!unread("s-idle").contains("March totals"));
