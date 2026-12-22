@@ -226,7 +226,11 @@ fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
         std::thread::sleep(LOOK_EVERY.min(left_before(w.deadline, app.clock.now())));
         heartbeat.beat(app)?;
         let now = app.clock.now();
-        let github_due = now.secs_since(asked_github) >= GITHUB_EVERY.as_secs() as i64;
+        let synced = match w.trigger.pr() {
+            Some(pr) => app.read(|r, _| Ok(r.pr(pr)?.map(|p| p.synced_at)))?,
+            None => None,
+        };
+        let github_due = asks_github(asked_github, synced, now);
         if let Some(pr) = w.trigger.pr().filter(|_| github_due).map(str::to_string) {
             asked_github = now;
             let left = left_before(w.deadline, app.clock.now());
@@ -240,6 +244,13 @@ fn block(app: &mut App, mut w: Wait) -> Result<Wait> {
         w = app.write(Source::Cli, |tx, ctx| wait::settle(tx, ctx, &w.id, &probes))?;
     }
     Ok(w)
+}
+
+/// Whether a blocking wait reads its PR from GitHub now: `GITHUB_EVERY` after the latest read by anyone (this wait,
+/// another wait, the sync), so every waiter on a PR shares one read.
+fn asks_github(asked: Ts, synced: Option<Ts>, now: Ts) -> bool {
+    let last = synced.map_or(asked, |s| s.max(asked));
+    now.secs_since(last) >= GITHUB_EVERY.as_secs() as i64
 }
 
 fn left_before(deadline: Ts, now: Ts) -> Duration {
@@ -283,6 +294,18 @@ mod tests {
             WaitCmd::Timer { opts, .. } => opts.deadline.0,
             _ => unreachable!(),
         }
+    }
+
+    /// A waiter skips its GitHub read when anyone read the PR within `GITHUB_EVERY`.
+    #[test]
+    fn a_waiter_asks_github_only_when_nobody_read_the_pr_lately() {
+        let t0: Ts = "2026-12-22T18:00:00Z".parse().unwrap();
+        let at = |secs: u64| t0.plus(Duration::from_secs(secs));
+        assert!(asks_github(t0, None, at(30)), "nobody else read it: its own turn");
+        assert!(!asks_github(t0, None, at(10)));
+        assert!(!asks_github(t0, Some(at(20)), at(30)), "another poller read it 10 s ago");
+        assert!(asks_github(t0, Some(at(20)), at(50)));
+        assert!(asks_github(at(20), Some(t0), at(50)), "an older row is no fresher read");
     }
 
     /// Review S61: `--for` defaults to the domain's `DEADLINE_DEFAULT`, so the two cannot drift.

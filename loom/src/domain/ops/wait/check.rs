@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::domain::model::*;
 use crate::domain::ops::{desk, msg, room};
 use crate::error::Result;
-use crate::gh::snapshot::stored_state;
+use crate::gh::snapshot::{cancelled, stored_state};
 use crate::gh::sync::commit_seen_key;
 use crate::store::{EventQuery, Reader};
 
@@ -99,14 +99,18 @@ fn ci_finished(p: &Pr) -> Option<Happened> {
     if p.ci == CiState::Pending || checks.iter().any(|c| stored_state(c) == CiState::Pending) {
         return None;
     }
-    let name = |c: &Value| c.get("name").and_then(Value::as_str).unwrap_or("a check").to_string();
-    let failed: Vec<String> = checks.iter().filter(|c| stored_state(c) == CiState::Failure).map(name).collect();
+    let name = |c: &&Value| c.get("name").and_then(Value::as_str).unwrap_or("a check").to_string();
+    let failing: Vec<&Value> = checks.iter().filter(|c| stored_state(c) == CiState::Failure).collect();
+    let failed: Vec<String> = failing.iter().map(name).collect();
     let completed: Option<Vec<Ts>> = checks
         .iter()
         .map(|c| c.get("completed_at").cloned().and_then(|v| serde_json::from_value(v).ok()))
         .collect();
     let at = completed.and_then(|ts| ts.into_iter().max()).unwrap_or(p.synced_at);
     match (failed.is_empty(), p.ci) {
+        (false, _) if failing.iter().all(|c| cancelled(c)) => {
+            Happened::new("cancelled", format!("CI cancelled: {}", failed.join(", ")), at)
+        }
         (false, _) => Happened::new("failure", format!("CI failed: {}", failed.join(", ")), at),
         (true, CiState::Failure) => Happened::new("failure", "CI failed", at),
         (true, CiState::Success) => {

@@ -733,7 +733,10 @@ fn no_ci_never_makes_a_pr_ready_for_an_agent() {
     sync(&mut env, &w, Pull { rollup: "", ..Pull::default() });
     evidence(&mut env, &w, HEAD, &[]);
     let c = check_as(&mut env, &session("s1"), PR);
-    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("no checks ran on 1234567")));
+    let missing = c.ready.unwrap().missing;
+    assert!(!c.ok && missing.iter().any(|m| m.contains("no checks ran on 1234567")));
+    let how = "this repo runs no checks on pull requests: add one, or merge with the owner's approval";
+    assert!(missing.iter().any(|m| m.contains(how)), "says how to clear it: {missing:?}");
     let waived = Pin { no_ci: true, ..Pin::default() };
     let agent = check_pinned(&mut env, &session("s1"), PR, &waived);
     assert!(!agent.ok && agent.refused.as_deref().is_some_and(|r| r.contains("never merges")), "{agent:?}");

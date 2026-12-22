@@ -462,6 +462,7 @@ roots = []
 [settings]
 "cards.fresh_for" = "30m"
 "sync.gh_timeout" = "60s"
+"sync.ci_settle" = "60s"
 "sync.stale_after" = "15m"
 "room.window" = "7d"
 "room.page" = "50"

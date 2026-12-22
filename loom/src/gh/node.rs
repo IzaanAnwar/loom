@@ -244,6 +244,9 @@ pub struct FileNode {
 #[serde(rename_all = "camelCase")]
 pub struct BaseRef {
     pub branch_protection_rule: Option<ProtectionRule>,
+    /// The repository rules (rulesets) on the branch that GitHub shows to anyone who may read the repo.
+    #[serde(default)]
+    pub rules: Option<Nodes<BranchRule>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -252,6 +255,29 @@ pub struct ProtectionRule {
     /// GitHub's "Require branches to be up to date before merging".
     #[serde(default)]
     pub requires_strict_status_checks: bool,
+    /// The checks the rule requires to pass, by name.
+    #[serde(default)]
+    pub required_status_check_contexts: Option<Vec<Option<String>>>,
+}
+
+/// One ruleset rule on the base branch; only a required-checks rule has `required_status_checks`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchRule {
+    #[serde(default)]
+    pub parameters: Option<RuleParameters>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleParameters {
+    #[serde(default)]
+    pub required_status_checks: Option<Vec<RequiredCheck>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RequiredCheck {
+    pub context: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,6 +292,21 @@ pub struct Commit {
     /// The commit's tree: the code itself, whatever commit or branch carries it.
     pub tree: Option<Oid>,
     pub status_check_rollup: Option<Rollup>,
+    /// The head's check suites, which GitHub makes at the push before their checks exist.
+    #[serde(default)]
+    pub check_suites: Option<Nodes<HeadSuite>>,
+}
+
+/// A check suite on the head commit.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadSuite {
+    /// REQUESTED, QUEUED, IN_PROGRESS, WAITING, PENDING or COMPLETED.
+    pub status: String,
+    pub created_at: Option<Ts>,
+    pub app: Option<CheckApp>,
+    pub branch: Option<CheckBranch>,
+    pub workflow_run: Option<CheckWorkflowRun>,
 }
 
 #[derive(Debug, Deserialize)]

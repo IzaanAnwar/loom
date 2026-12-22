@@ -28,7 +28,7 @@ use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
 
-pub use settle::{Machine, Probes, ThisMachine, pr_targets, settle, settle_session, sweep};
+pub use settle::{Machine, Probes, ThisMachine, pr_targets, settle, settle_session, settle_synced, sweep};
 
 pub const DEADLINE_DEFAULT: Duration = Duration::from_secs(24 * 3600);
 pub const DEADLINE_MAX: Duration = Duration::from_secs(7 * 86_400);

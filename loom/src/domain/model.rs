@@ -969,6 +969,10 @@ pub struct PrDetail {
     /// The head has more checks than the sync reads (`checks` holds the first page).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more_checks: bool,
+    /// Why the head's CI is still pending though every check it shows passed: a workflow GitHub has queued but not
+    /// yet started, a required check not reported, or the settle after the push (`gh::snapshot::ci_verdict`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_hold: Option<String>,
 }
 
 impl PrDetail {

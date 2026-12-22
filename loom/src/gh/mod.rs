@@ -244,7 +244,12 @@ impl GhConfig {
         } else {
             let (key, _) = self
                 .resolve_service(repo)
-                .ok_or_else(|| Error::usage(format!("no repo {repo:?} in loom.toml [gh.repos]")))?;
+                .ok_or_else(|| {
+                    Error::usage(format!(
+                        "no repo {repo:?} in loom.toml [gh.repos]: name the PR by its URL or owner/name#N, which \
+                         need no config"
+                ))
+            })?;
             self.repo_full(&self.repos[&key])?
         };
         Ok(format!("{}/{full}/pull/{n}", self.web()))

@@ -198,3 +198,79 @@ fn answers_processes_ports_and_time_fire_their_waits() {
     assert!(states(&mut env, &fake).iter().all(|s| *s == WaitState::Fired));
     assert_eq!(env.db_read(|r| wait::get(r, &ids[0])).found.unwrap().detail, "east");
 }
+
+/// A CI wait ends, and says so, when its PR merges or closes.
+#[test]
+fn a_ci_wait_ends_when_its_pr_merges_or_closes_and_says_so() {
+    for (state, outcome) in [(PrState::Merged, "merged"), (PrState::Closed, "closed")] {
+        let mut env = Env::new(&format!("waits-ci-{outcome}"));
+        env.start_session("s1");
+        let (now, fake) = (env.now(), Fake::default());
+        set_pr(&mut env, "aaaaaaa1", CiState::Pending, vec![check("test", "pending", None)], now);
+        let w = arm_as(&mut env, "s1", ci_wait("aaaaaaa1", now), &fake);
+        assert_eq!(w.state, WaitState::Armed);
+        env.advance(1);
+        let at = env.now();
+        set_pr(&mut env, "aaaaaaa1", CiState::Pending, vec![check("test", "pending", None)], at);
+        env.as_(&human(), |tx, _| {
+            let mut p = tx.pr(PR)?.unwrap();
+            p.state = state;
+            tx.upsert_pr(&p)
+        });
+        let found = settle(&mut env, "s1", &w.id, &fake).found.unwrap();
+        assert_eq!(found.outcome, outcome);
+        assert!(found.detail.contains(&format!("{PR} {outcome}")), "{}", found.detail);
+    }
+}
+
+/// A sync ends the waits on the PRs it read, even when the `loom wait` that armed them is gone.
+#[test]
+fn a_sync_ends_waits_whose_waiter_is_gone() {
+    let mut env = Env::new("waits-ci-synced");
+    env.start_session("s1");
+    let (now, fake) = (env.now(), Fake::default());
+    set_pr(&mut env, "aaaaaaa1", CiState::Pending, vec![check("test", "pending", None)], now);
+    let w = arm_as(&mut env, "s1", ci_wait("aaaaaaa1", now), &fake);
+    assert_eq!(w.state, WaitState::Armed);
+
+    env.advance(5);
+    let at = env.now();
+    let node = json!({
+        "id": "PR_77", "number": 77, "title": "Invoices", "url": PR, "state": "MERGED", "isDraft": false,
+        "createdAt": "2026-11-03T09:00:00Z", "mergedAt": at, "closedAt": at, "headRefName": "item-1-invoices",
+        "headRefOid": "aaaaaaa1", "baseRefName": "main", "author": {"login": "owner-login", "__typename": "User"},
+        "mergeCommit": {"oid": "m3rg3d0000"},
+        "commits": {"nodes": [{"commit": {"oid": "aaaaaaa1", "statusCheckRollup": null}}]}
+    });
+    let resp: loom::gh::node::Response = serde_json::from_value(json!({"data": {"r0": {
+        "nameWithOwner": "acme/acme-app", "databaseId": 101, "pullRequest": node}}}))
+    .unwrap();
+    let renames = loom::gh::sync::prefetch(&env.cfg.gh, &env.cfg.me.logins(), &resp, at);
+    env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &renames, at, Some(PR)));
+    let ended = env.db_read(|r| wait::get(r, &w.id));
+    assert_eq!(ended.state, WaitState::Fired, "ended by the sync itself, with no settle call");
+    assert_eq!(ended.found.unwrap().outcome, "merged");
+}
+
+/// A cancelled CI run ends a CI wait as cancelled, never as a failure or a pass.
+#[test]
+fn a_cancelled_ci_run_is_reported_as_cancelled() {
+    let mut env = Env::new("waits-ci-cancelled");
+    env.start_session("s1");
+    let (now, fake) = (env.now(), Fake::default());
+    let cancelled =
+        |name: &str| json!({"name": name, "state": "failure", "conclusion": "cancelled", "completed_at": now});
+    let jobs = vec![cancelled("Plan ent-prod"), cancelled("Plan access")];
+    set_pr(&mut env, "aaaaaaa1", CiState::Failure, jobs.clone(), now);
+    let found = arm_as(&mut env, "s1", ci_wait("aaaaaaa1", now), &fake).found.unwrap();
+    assert_eq!(
+        (found.outcome.as_str(), found.detail.as_str()),
+        ("cancelled", "CI cancelled: Plan ent-prod, Plan access")
+    );
+
+    let mut mixed = jobs;
+    mixed.push(check("lint", "failure", Some(now)));
+    set_pr(&mut env, "bbbbbbb2", CiState::Failure, mixed, now);
+    let found = arm_as(&mut env, "s1", ci_wait("bbbbbbb2", now), &fake).found.unwrap();
+    assert_eq!(found.outcome, "failure", "a real failure beside a cancelled job is a failure");
+}

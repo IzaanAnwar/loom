@@ -325,6 +325,16 @@ pub struct CiOn {
     pub proof: Option<LocalProof>,
 }
 
+/// What the gate says when no check ran on a PR's head.
+const NO_CHECKS: &str = "this repo runs no checks on pull requests: add one, or merge with the owner's approval";
+
+/// Every failed check on the head was cancelled or superseded.
+fn only_cancelled(pr: &Pr) -> bool {
+    let checks = pr.checks.as_array().into_iter().flatten();
+    let failed: Vec<&Value> = checks.filter(|c| crate::gh::snapshot::stored_state(c) == CiState::Failure).collect();
+    !failed.is_empty() && failed.iter().all(|c| crate::gh::snapshot::cancelled(c))
+}
+
 /// CI on `pr`'s head now.
 pub fn ci_on(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<CiOn> {
     ci_on_as_of(r, cfg, pr, None)
@@ -337,9 +347,15 @@ pub fn ci_on_as_of(r: &dyn Reader, cfg: &Config, pr: &Pr, as_of: Option<Ts>) -> 
     let no = |why: String| Ok(CiOn { ok: false, why, proof: None });
     let refused = match ci_start(pr) {
         CiStart::Green => return Ok(CiOn { ok: true, why: format!("checks green on {at}"), proof: None }),
-        CiStart::Running => return no(format!("checks still running on {at}")),
-        CiStart::NoChecks => return no(format!("no checks ran on {at}")),
+        CiStart::Running => match &pr.detail.ci_hold {
+            Some(hold) => return no(format!("checks still running on {at}: {hold}")),
+            None => return no(format!("checks still running on {at}")),
+        },
+        CiStart::NoChecks => return no(format!("no checks ran on {at}: {NO_CHECKS}")),
         CiStart::Failed(names) if names.is_empty() => return no(format!("checks failed on {at}")),
+        CiStart::Failed(names) if only_cancelled(pr) => {
+            return no(format!("CI was cancelled on {at}: {}; re-run it", names.join(", ")));
+        }
         CiStart::Failed(names) => return no(format!("checks failed on {at}: {}", names.join(", "))),
         CiStart::Unread => return no(format!("checks failed on {at}, among more checks than loom reads")),
         CiStart::Refused(refused) => refused,

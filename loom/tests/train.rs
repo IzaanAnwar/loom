@@ -1310,5 +1310,5 @@ fn a_tag_deploy_failure_never_counts_as_the_prs_ci() {
     assert!(owner.ok, "{:?}", owner.ready);
     let matrix = matrix(&mut env, &work);
     assert!(matrix.council.iter().flat_map(|verdict| &verdict.checks)
-        .any(|check| check.why == "no checks ran on 3f9a2c1"));
+        .any(|check| check.why.starts_with("no checks ran on 3f9a2c1")));
 }

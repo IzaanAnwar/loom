@@ -1,11 +1,16 @@
 //! A GraphQL PR node as loom's `pr` row plus the facts its events carry. Pure: no store access.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
-use super::node::{CheckContext, PrNode};
+use super::node::{CheckBranch, CheckContext, CheckWorkflowRun, Commit, HeadSuite, PrNode};
 use crate::clock::Ts;
 use crate::domain::model::*;
 use crate::domain::ops::local_proof::NOT_STARTED;
+
+/// The setting for how long after GitHub first showed a head its CI may count as green.
+pub const CI_SETTLE_KEY: &str = "sync.ci_settle";
 
 /// What one PR looks like now, before it is compared with the stored row.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +70,8 @@ pub struct Who<'a> {
     pub stale_before: Option<Ts>,
 }
 
-pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
+/// `settle`: how long after GitHub first showed the head its CI may count as green (`sync.ci_settle`).
+pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, settle: Duration) -> Snapshot {
     let login = n.author.as_ref().map(|a| a.login.clone());
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let own = login.as_deref().is_some_and(|a| who.self_logins.iter().any(|s| same(a, s)));
@@ -98,7 +104,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     };
     let commit = n.commits.iter().next().map(|c| &c.commit);
     let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
-    let (ci, contexts) = pr_checks(rollup, &n.head_ref_name);
+    let Verdict { state: ci, contexts, hold: ci_hold } = ci_verdict(n, commit, now, settle);
     let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
     let failed_checks = contexts
         .iter()
@@ -154,6 +160,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         named: Vec::new(),
         head_tree: commit.and_then(|c| c.tree.as_ref()).map(|t| t.oid.clone()),
         more_checks: rollup.is_some_and(|r| r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)),
+        ci_hold,
         unrelated_check_urls: rollup
             .into_iter()
             .flat_map(|r| r.contexts.checks.iter())
@@ -249,10 +256,92 @@ fn pr_checks<'a>(rollup: Option<&'a super::node::Rollup>, head_ref: &str) -> (Ci
 }
 
 fn unrelated_push(check: &CheckContext, head_ref: &str) -> bool {
-    check.check_suite.as_ref().is_some_and(|suite| {
-        suite.workflow_run.as_ref().and_then(|run| run.event.as_deref()) == Some("push")
-            && suite.branch.as_ref().is_some_and(|branch| branch.name != head_ref)
-    })
+    let suite = check.check_suite.as_ref();
+    suite.is_some_and(|s| pushed_elsewhere(s.branch.as_ref(), s.workflow_run.as_ref(), head_ref))
+}
+
+/// A suite run by a push to a ref other than the PR's head branch (a tag's deploy).
+fn pushed_elsewhere(branch: Option<&CheckBranch>, run: Option<&CheckWorkflowRun>, head_ref: &str) -> bool {
+    run.and_then(|r| r.event.as_deref()) == Some("push") && branch.is_some_and(|b| b.name != head_ref)
+}
+
+/// GitHub Actions' app: each of its suites is one workflow run, made at the push before its jobs exist.
+const ACTIONS_APP: &str = "github-actions";
+
+/// The head's CI: the verdict, the checks read, and what holds back a head whose checks all passed.
+struct Verdict<'a> {
+    state: CiState,
+    contexts: Vec<&'a CheckContext>,
+    hold: Option<String>,
+}
+
+/// CI on the head at `now`. A failed check is red at once. Green needs every shown check passed, no unfinished
+/// Actions workflow, every required check reported, and `settle` since GitHub first showed the head.
+fn ci_verdict<'a>(n: &'a PrNode, commit: Option<&'a Commit>, now: Ts, settle: Duration) -> Verdict<'a> {
+    let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
+    let (state, contexts) = pr_checks(rollup, &n.head_ref_name);
+    if state == CiState::Failure {
+        return Verdict { state, contexts, hold: None };
+    }
+    let suites = head_suites(commit, &n.head_ref_name);
+    let more = rollup.is_some_and(|r| r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page));
+    let hold = unfinished_workflows(&suites)
+        .or_else(|| (!more).then(|| missing_required(n, &contexts)).flatten())
+        .or_else(|| {
+            let from = visible_since(&suites, &contexts)?.plus(settle);
+            (state == CiState::Success && now < from)
+                .then(|| format!("GitHub showed this head moments ago; green from {from}"))
+        });
+    match hold {
+        Some(hold) => Verdict { state: CiState::Pending, contexts, hold: Some(hold) },
+        None => Verdict { state, contexts, hold: None },
+    }
+}
+
+/// The head's suites, without those of a push of the same commit to another ref.
+fn head_suites<'a>(commit: Option<&'a Commit>, head_ref: &str) -> Vec<&'a HeadSuite> {
+    let suites = commit.and_then(|c| c.check_suites.as_ref()).into_iter().flat_map(|s| s.iter());
+    suites.filter(|s| !pushed_elsewhere(s.branch.as_ref(), s.workflow_run.as_ref(), head_ref)).collect()
+}
+
+/// Actions workflows not finished yet. Other apps' suites don't count: hosting apps leave one queued on every push.
+fn unfinished_workflows(suites: &[&HeadSuite]) -> Option<String> {
+    let is_actions = |s: &HeadSuite| s.workflow_run.is_some() || s.app.as_ref().is_some_and(|a| a.slug == ACTIONS_APP);
+    let running = suites.iter().filter(|s| is_actions(s) && s.status != "COMPLETED").count();
+    match running {
+        0 => None,
+        1 => Some("GitHub Actions has 1 workflow on this head not finished".into()),
+        n => Some(format!("GitHub Actions has {n} workflows on this head not finished")),
+    }
+}
+
+/// The base branch's required checks the head doesn't show yet.
+fn missing_required(n: &PrNode, contexts: &[&CheckContext]) -> Option<String> {
+    let shown = |name: &str| contexts.iter().any(|c| c.name.as_deref().or(c.context.as_deref()) == Some(name));
+    let missing: Vec<&str> = required_checks(n).into_iter().filter(|name| !shown(name)).collect();
+    (!missing.is_empty()).then(|| format!("required checks not reported yet: {}", missing.join(", ")))
+}
+
+/// The checks the base branch requires: its protection rule's and its rulesets', each once.
+fn required_checks(n: &PrNode) -> Vec<&str> {
+    let base = n.base_ref.as_ref();
+    let rule = base.and_then(|b| b.branch_protection_rule.as_ref());
+    let classic = rule.and_then(|r| r.required_status_check_contexts.as_ref()).into_iter().flatten().flatten();
+    let rules = base.and_then(|b| b.rules.as_ref()).into_iter().flat_map(|r| r.iter());
+    let rulesets = rules.filter_map(|r| r.parameters.as_ref()?.required_status_checks.as_ref()).flatten();
+    let mut out: Vec<&str> = Vec::new();
+    for name in classic.map(String::as_str).chain(rulesets.map(|c| c.context.as_str())) {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// When GitHub first showed the head: its earliest suite (made at the push) or check.
+fn visible_since(suites: &[&HeadSuite], contexts: &[&CheckContext]) -> Option<Ts> {
+    let checks = contexts.iter().filter_map(|c| c.started_at.or(c.created_at).or(c.completed_at));
+    suites.iter().filter_map(|s| s.created_at).chain(checks).min()
 }
 
 /// The one verdict on a check: green (success, neutral, skipped), failed (any other conclusion, a failed or errored
@@ -308,6 +397,11 @@ pub fn review_rounds_in(body: &str) -> u32 {
         }
     }
     count.max(highest)
+}
+
+/// A failed check that was cancelled or superseded rather than failing.
+pub fn cancelled(check: &Value) -> bool {
+    matches!(check.get("conclusion").and_then(Value::as_str), Some("cancelled" | "stale"))
 }
 
 /// The verdict `check_json` stored on a check (`check_state`); a check stored without one is still running.
@@ -396,12 +490,134 @@ mod tests {
         let mut node = repos.pointer("/data/open/nodes/0").unwrap().clone();
         let now: Ts = "2026-11-04T12:00:00Z".parse().unwrap();
         let who = || Who { self_logins: &[], author_id: None, work_id: None, stale_before: None };
-        let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now);
+        let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now, SETTLE);
         assert_eq!(open.pr.detail.files.len(), 2, "the council reads an open PR's paths (migration numbers)");
         node["state"] = "MERGED".into();
-        let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now);
+        let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now, SETTLE);
         assert_eq!(merged.pr.detail.files, vec!["internal/dnssec/rollover.go", "migrations/0042_ds.sql"]);
         assert_eq!(merged.pr.detail.changed_files, Some(2));
+    }
+
+    const SETTLE: Duration = Duration::from_secs(60);
+    /// Three minutes after the push at 17:37.
+    const NOW: &str = "2026-12-22T17:40:00Z";
+
+    /// A check run by `app`, started at 17:37:05.
+    fn run(name: &str, app: &str, status: &str, conclusion: Option<&str>) -> Value {
+        json!({"name": name, "status": status, "conclusion": conclusion, "startedAt": "2026-12-22T17:37:05Z",
+            "checkSuite": {"app": {"slug": app}}})
+    }
+
+    /// A check suite of `app` on the head, made at `at`; an Actions suite has its workflow run (a PR event).
+    fn suite(app: &str, status: &str, at: &str) -> Value {
+        let run = (app == "github-actions").then(|| json!({"event": "pull_request"}));
+        json!({"status": status, "createdAt": at, "app": {"slug": app}, "branch": null, "workflowRun": run})
+    }
+
+    const PUSHED: &str = "2026-12-22T17:37:00Z";
+
+    /// PR 37 on head 6e0167e with its rollup, suites and base branch rules.
+    fn pr_on(state: Option<&str>, checks: Vec<Value>, suites: Vec<Value>, base: Value) -> PrNode {
+        let rollup =
+            state.map(|s| json!({"state": s, "contexts": {"nodes": checks, "pageInfo": {"hasNextPage": false}}}));
+        serde_json::from_value(json!({
+            "number": 37, "title": "t", "url": "https://github.com/o/r/pull/37", "state": "OPEN", "isDraft": false,
+            "createdAt": "2026-12-22T17:00:00Z", "headRefName": "fix", "headRefOid": "6e0167e", "baseRefName": "main",
+            "baseRef": base,
+            "commits": {"nodes": [{"commit": {"oid": "6e0167e", "statusCheckRollup": rollup,
+                "checkSuites": {"nodes": suites}}}]}
+        }))
+        .unwrap()
+    }
+
+    /// The CI state, hold and finished run a sync at `now` records for `node`.
+    fn ci_at(node: &PrNode, now: &str) -> (CiState, Option<String>, bool) {
+        let who = Who { self_logins: &[], author_id: None, work_id: None, stale_before: None };
+        let s = snapshot("o/r", node, who, now.parse().unwrap(), SETTLE);
+        (s.pr.ci, s.pr.detail.ci_hold.clone(), s.ci_run.is_some())
+    }
+
+    fn green_checks() -> Vec<Value> {
+        vec![
+            run("dependabot.yml", "dependabot", "COMPLETED", Some("SUCCESS")),
+            run("Type check and test", "github-actions", "COMPLETED", Some("SUCCESS")),
+            run("Lint changed files", "github-actions", "COMPLETED", Some("SUCCESS")),
+        ]
+    }
+
+    fn done_suites() -> Vec<Value> {
+        vec![suite("dependabot", "COMPLETED", PUSHED), suite("github-actions", "COMPLETED", PUSHED)]
+    }
+
+    /// One finished check beside a queued Actions suite is pending, not success.
+    #[test]
+    fn one_finished_check_beside_a_queued_actions_suite_is_pending() {
+        let only = vec![run("dependabot.yml", "dependabot", "COMPLETED", Some("SUCCESS"))];
+        for status in ["QUEUED", "REQUESTED", "IN_PROGRESS", "PENDING", "WAITING"] {
+            let suites = vec![suite("dependabot", "COMPLETED", PUSHED), suite("github-actions", status, PUSHED)];
+            let (ci, hold, run) = ci_at(&pr_on(Some("SUCCESS"), only.clone(), suites.clone(), json!(null)), NOW);
+            assert_eq!(ci, CiState::Pending, "{status}");
+            assert!(hold.as_deref().is_some_and(|h| h.contains("GitHub Actions")), "{status}: {hold:?}");
+            assert!(!run, "no finished CI run is recorded for a pending head");
+            let (ci, ..) = ci_at(&pr_on(None, vec![], suites, json!(null)), NOW);
+            assert_eq!(ci, CiState::Pending, "{status}: no rollup yet, but Actions has queued a workflow");
+        }
+    }
+
+    /// A required check the head doesn't show yet keeps it pending; unreadable rules are skipped.
+    #[test]
+    fn a_required_check_not_reported_is_pending() {
+        let lint = vec![run("Lint changed files", "github-actions", "COMPLETED", Some("SUCCESS"))];
+        let classic = json!({"branchProtectionRule": {"requiresStrictStatusChecks": false,
+            "requiredStatusCheckContexts": ["Lint changed files", "Type check and test"]}});
+        let ruleset = json!({"branchProtectionRule": null, "rules": {"nodes": [{"parameters": {}},
+            {"parameters": {"requiredStatusChecks": [{"context": "Type check and test"}]}}]}});
+        for base in [classic.clone(), ruleset] {
+            let (ci, hold, _) = ci_at(&pr_on(Some("SUCCESS"), lint.clone(), done_suites(), base.clone()), NOW);
+            assert_eq!(ci, CiState::Pending, "{base}");
+            assert!(hold.as_deref().is_some_and(|h| h.contains("Type check and test")), "{hold:?}");
+            let (ci, hold, _) = ci_at(&pr_on(Some("SUCCESS"), green_checks(), done_suites(), base), NOW);
+            assert_eq!((ci, hold), (CiState::Success, None), "every required check reported and passed");
+        }
+        let unreadable = json!({"branchProtectionRule": null, "rules": null});
+        assert_eq!(ci_at(&pr_on(Some("SUCCESS"), lint, done_suites(), unreadable), NOW).0, CiState::Success);
+    }
+
+    /// A green head inside the settle window is pending; past it, it is green.
+    #[test]
+    fn a_head_pushed_inside_the_settle_window_is_pending() {
+        let node = pr_on(Some("SUCCESS"), green_checks(), done_suites(), json!(null));
+        let (ci, hold, _) = ci_at(&node, "2026-12-22T17:37:40Z");
+        assert_eq!(ci, CiState::Pending);
+        assert!(hold.as_deref().is_some_and(|h| h.contains("17:38:00")), "says when it may count: {hold:?}");
+        assert_eq!(ci_at(&node, "2026-12-22T17:38:00Z").0, CiState::Success);
+    }
+
+    /// Completed suites and green checks are success; idle app suites and other refs' suites don't count.
+    #[test]
+    fn every_suite_completed_and_green_is_success() {
+        let mut suites = done_suites();
+        suites.push(suite("netlify", "QUEUED", PUSHED));
+        suites.push(suite("vercel", "QUEUED", PUSHED));
+        let mut deploy = suite("github-actions", "IN_PROGRESS", PUSHED);
+        deploy["workflowRun"] = json!({"event": "push"});
+        deploy["branch"] = json!({"name": "v1.2.3"});
+        suites.push(deploy);
+        let (ci, hold, run) = ci_at(&pr_on(Some("SUCCESS"), green_checks(), suites, json!(null)), NOW);
+        assert_eq!((ci, hold, run), (CiState::Success, None, true));
+    }
+
+    /// A failed check is red at once, even with suites running or inside the settle window.
+    #[test]
+    fn a_failure_anywhere_is_red() {
+        let mut checks = green_checks();
+        checks[1] = run("Type check and test", "github-actions", "COMPLETED", Some("FAILURE"));
+        let mut suites = done_suites();
+        suites.push(suite("github-actions", "IN_PROGRESS", PUSHED));
+        let required = json!({"branchProtectionRule": {"requiredStatusCheckContexts": ["Type check and test", "e2e"]}});
+        let node = pr_on(Some("FAILURE"), checks, suites, required);
+        assert_eq!(ci_at(&node, NOW).0, CiState::Failure);
+        assert_eq!(ci_at(&node, "2026-12-22T17:37:10Z").0, CiState::Failure, "inside the settle");
     }
 
     #[test]
@@ -418,7 +634,8 @@ mod tests {
         node["author"]["login"] = "OwnerPersonal".into();
         let logins = vec!["owner-work".to_string(), "ownerpersonal".to_string()];
         let who = Who { self_logins: &logins, author_id: None, work_id: None, stale_before: None };
-        let snap = snapshot("r", &serde_json::from_value(node).unwrap(), who, "2026-11-04T12:00:00Z".parse().unwrap());
+        let snap =
+            snapshot("r", &serde_json::from_value(node).unwrap(), who, "2026-11-04T12:00:00Z".parse().unwrap(), SETTLE);
         assert!(snap.own, "a PR written under an alias is the owner's own");
     }
 
