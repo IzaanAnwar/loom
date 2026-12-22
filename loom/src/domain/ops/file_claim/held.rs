@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{Ctx, claim_events, subject};
 use crate::clock::Ts;
 use crate::domain::event::ty;
-use crate::domain::model::{Event, PrState};
+use crate::domain::model::{Event, Pr, PrState};
 use crate::domain::ops::claim::session_live;
 use crate::domain::ops::emit;
 use crate::domain::ops::msg::Member;
@@ -192,25 +192,46 @@ pub fn parse(e: &Event) -> Option<Reservation> {
 
 /// Whether a reservation still holds its file: not cleared, its holder live (`Holder::live`), and its branch not
 /// released by a PR. A PR of its branch that merged or closed (`merged_at`, else its last update) at or after it was
-/// taken releases it; one that closed before it, or whose finish loom doesn't know, says nothing of it. A branch
-/// whose PR merged, whenever, with no open PR of it now, is released too: its change is in the base, judged by the
-/// PR state loom syncs, not by ancestry, which a squash merge leaves out, so a merged branch's leftover worktree
-/// holds nothing. A closed PR's finish is GitHub's `closedAt` (S29); its last update stands in only for a PR synced
-/// before loom kept it.
+/// taken releases it; one that closed before it, or whose finish loom doesn't know, says nothing of it. A merged
+/// branch's leftover worktree holds nothing either: a reservation taken after its PR merged, with no open PR of the
+/// branch now, is released while it sits on the merged head (taken there, and not since landed in a new commit). That
+/// is judged by the PR state loom syncs, not by ancestry, which a squash merge leaves out. Work that goes on past the
+/// merged head is new work and holds, so a branch that lives on after a merge (a long-lived one, or one reused) keeps
+/// its later edits held. A closed PR's finish is GitHub's `closedAt` (S29); its last update stands in only for a PR
+/// synced before loom kept it.
 pub fn active(r: &dyn Reader, ctx: &Ctx, res: &Reservation) -> Result<bool> {
+    active_among(r, ctx, res, &mut BTreeMap::new())
+}
+
+/// The PRs of each (repo, branch) read so far, so judging many reservations reads each branch's PRs once.
+type BranchPrs = BTreeMap<(String, String), Vec<Pr>>;
+
+/// `active`, reading each branch's PRs once across calls that share `seen`.
+fn active_among(r: &dyn Reader, ctx: &Ctx, res: &Reservation, seen: &mut BranchPrs) -> Result<bool> {
     if res.state == State::Cleared || !res.holder.live(r, ctx.now)? {
         return Ok(false);
     }
     let Some(branch) = &res.branch else { return Ok(true) };
-    let q = PrQuery { branch: Some(branch.clone()), ..Default::default() };
-    let prs: Vec<_> = r.prs(&q)?.into_iter().filter(|pr| super::repo_of_slug(ctx, &pr.repo) == res.repo).collect();
+    let key = (res.repo.clone(), branch.clone());
+    if !seen.contains_key(&key) {
+        let q = PrQuery { branch: Some(branch.clone()), ..Default::default() };
+        let prs = r.prs(&q)?.into_iter().filter(|pr| super::repo_of_slug(ctx, &pr.repo) == res.repo).collect();
+        seen.insert(key.clone(), prs);
+    }
+    let prs = &seen[&key];
     let finished = prs.iter().filter(|pr| matches!(pr.state, PrState::Merged | PrState::Closed)).any(|pr| {
         let ended = pr.merged_at.or(pr.detail.closed_at).or(pr.detail.updated_at);
         ended.is_some_and(|t| t >= res.at)
     });
     let open = prs.iter().any(|pr| matches!(pr.state, PrState::Open | PrState::Draft));
-    let merged = prs.iter().any(|pr| pr.state == PrState::Merged);
-    Ok(!finished && !(merged && !open))
+    let leftover = !open && prs.iter().any(|pr| pr.state == PrState::Merged && at_merged_head(res, pr));
+    Ok(!finished && !leftover)
+}
+
+/// Whether `res` sits on `pr`'s merged head: taken there, and landed (if it has) in that commit, not a newer one.
+fn at_merged_head(res: &Reservation, pr: &Pr) -> bool {
+    let Some(merged) = pr.head_sha.as_deref() else { return false };
+    res.head == merged && res.commit.as_deref().is_none_or(|c| c == merged)
 }
 
 /// How a reservation settles: landed (with the commit git recorded it in, for a commit), or cleared and why.
@@ -321,10 +342,10 @@ pub fn live(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<FileHold>> {
             }
         }
     }
-    let mut out = Vec::new();
+    let (mut out, mut seen) = (Vec::new(), BranchPrs::new());
     for (repo, path) in files {
         for res in on(r, &repo, &path)? {
-            if active(r, ctx, &res)? {
+            if active_among(r, ctx, &res, &mut seen)? {
                 out.push(FileHold {
                     id: hold_id(&res),
                     holder: res.holder.handle(r)?,

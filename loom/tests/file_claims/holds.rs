@@ -42,7 +42,7 @@ fn rebased_stack(name: &str) -> (Env, Repo, PathBuf, PathBuf) {
     (env, repo, mine, theirs)
 }
 
-/// The vcs-publish case: a branch that already holds the hold's version of the file edits it freely, though the
+/// A published branch's case: a branch that already holds the hold's version of the file edits it freely, though the
 /// hold's branch was rebased since; a sibling cut from main without it is still refused.
 #[test]
 fn a_branch_holding_a_holds_version_edits_it_after_a_rebase() {
@@ -99,7 +99,7 @@ fn file_holds_are_listed_and_dropped_by_id() {
     let text = refused(&edit(&mut env, "s1", &mine, 3, "mine")).to_string();
     assert!(text.contains(&format!("loom claim drop {id}")), "{text}");
     let theirs_drop = env.try_as(&session("s1"), Source::Cli, |tx, ctx| held::drop(tx, ctx, &id, None));
-    assert!(theirs_drop.is_err(), "another session drops it");
+    assert_eq!(theirs_drop.expect_err("another session drops it").code, loom::error::ErrorCode::Refused);
     env.as_(&session("s2"), |tx, ctx| held::drop(tx, ctx, &id, Some("stale")));
     assert!(view(&mut env, "s1").files.is_empty());
     assert_eq!(edit(&mut env, "s1", &mine, 3, "mine"), Verdict::Free);
@@ -112,13 +112,13 @@ fn file_holds_are_listed_and_dropped_by_id() {
     assert_eq!(edit(&mut env, "s3", &third, 3, "third"), Verdict::Free);
 }
 
-/// A branch whose PR merged, whenever, with no open PR of it now, holds nothing: a squash merge leaves its head out
-/// of the base, so its leftover worktree's reservations made after the merge would collide with every later change.
-/// A new PR of the branch makes them hold again.
+/// A branch whose PR merged, with no open PR of it now, holds nothing while its worktree sits on the merged head: a
+/// squash merge leaves that head out of the base, so a leftover worktree's edits made after the merge would collide
+/// with every later change. A new PR of the branch makes them hold again.
 #[test]
 fn a_merged_branchs_leftover_worktree_holds_nothing() {
     let Two { mut env, mine, theirs, .. } = two("claims-merged-leftover");
-    let mut merged = pr("item-2-b", PrState::Merged, None);
+    let mut merged = pr("item-2-b", PrState::Merged, Some(super::repo::git(&theirs, &["rev-parse", "HEAD"])));
     merged.merged_at = Some(env.now().minus(std::time::Duration::from_secs(3600)));
     env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
     assert_eq!(edit(&mut env, "s2", &theirs, 3, "leftover"), Verdict::Free);
@@ -127,6 +127,19 @@ fn a_merged_branchs_leftover_worktree_holds_nothing() {
     (again.url, again.number) = ("https://github.com/acme/acme-app/pull/10".into(), 10);
     env.as_(&human(), |tx, _| tx.upsert_pr(&again));
     assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine again")).contains("item-2-b"));
+}
+
+/// A branch that goes on past its merged head is new work, though its PR merged and none is open: a long-lived or
+/// reused branch's later edits hold, so a rival's clash with them is refused, not passed and missed at merge.
+#[test]
+fn a_branch_that_commits_after_its_merge_still_holds() {
+    let Two { mut env, mine, theirs, .. } = two("claims-merged-goes-on");
+    let mut merged = pr("item-2-b", PrState::Merged, Some(super::repo::git(&theirs, &["rev-parse", "HEAD"])));
+    merged.merged_at = Some(env.now().minus(std::time::Duration::from_secs(3600)));
+    env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
+    super::repo::git(&theirs, &["commit", "--allow-empty", "-m", "more after the merge"]);
+    assert_eq!(edit(&mut env, "s2", &theirs, 3, "after the merge"), Verdict::Free);
+    assert!(refused(&edit(&mut env, "s1", &mine, 3, "mine")).contains("item-2-b"));
 }
 
 /// A branch named with an item's label after a rekey is that item (its created id): work ordered by the ids stays

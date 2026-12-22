@@ -419,14 +419,15 @@ fn late_text(r: &Report, paths: &[&str], theirs: Option<&str>) -> String {
     )
 }
 
-/// PRs of this repo merged since claims began here with no gate pass for their head, judged afterwards (R11): the
-/// head's change since the merge's first parent, against the live rivals, each rival told once per PR
-/// (`report_all`); each recorded once (`claim.gate`, after_merge).
+/// PRs of this repo merged since claims began in this store (its first reservation, in any repo) with no gate pass
+/// for their head, judged afterwards (R11): the head's change since the merge's first parent, against the live
+/// rivals, each rival told once per PR (`report_all`); each recorded once (`claim.gate`, after_merge).
 fn post_merge(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
     let Some(repo) = repo_of(l, files, b)? else { return Ok(()) };
     let prs: Vec<(Pr, String, Option<String>)> = l.read(|r, ctx| {
-        // A merge from before claims began here had no claims gate to pass, so it is not judged afterwards (the
-        // first install reported every recent merge as unjudged). Claims begin at the store's first reservation.
+        // A merge from before claims began had no claims gate to pass, so it is not judged afterwards (the first
+        // install reported every recent merge as unjudged). Claims begin at the store's first reservation, in any
+        // repo: one store-wide start, which can only move earlier, so no merge after it goes unjudged.
         let first = EventQuery { kinds: vec![ty::CLAIM_TAKE.into()], limit: Some(1), ..Default::default() };
         let Some(since) = r.events(&first)?.first().map(|e| e.ts) else { return Ok(Vec::new()) };
         let q = PrQuery { states: vec![PrState::Merged], ..Default::default() };
