@@ -163,6 +163,7 @@ public sealed class ItemPanel
                 column.Children.Add(Comment(message.First("from_name", "who", "from_actor") ?? "", message.Str("text") ?? "", message.Str("at"))
                     .Id($"thread-message-{message.Str("id")}"));
             }
+            column.Children.Add(Ui.Caption(ReachCaption(data)).Id("thread-reach"));
         }
         threadMessages.Content = column;
         return threadView;
@@ -197,7 +198,8 @@ public sealed class ItemPanel
             }
             else
             {
-                await Model.CallAsync("room.post", new { to = "all", text, work });
+                // The item's address reaches the sessions working on it, never the whole room.
+                await Model.CallAsync("room.post", new { to = $"work:{work}", text, work });
             }
             reply.Text = "";
             threadError = null;
@@ -210,6 +212,35 @@ public sealed class ItemPanel
             Render();
         }
     }
+
+    /// <summary>Who a message here reaches now, from loom's own facts (<c>room.thread</c>'s <c>reaches</c>).</summary>
+    private static string ReachCaption(JsonElement data)
+    {
+        if (data.Field("reaches") is not { } reaches) return "A message here goes to the sessions working on this item.";
+        var names = reaches.List("members")
+            .Select(member => member.Str("handle") is { } handle
+                ? member.List("why").FirstOrDefault() is { ValueKind: JsonValueKind.String } why && Reason(why.GetString()) is { } words
+                    ? $"{handle} ({words})"
+                    : handle
+                : null)
+            .OfType<string>()
+            .ToList();
+        return names.Count == 0
+            ? "Nobody is on this item now: a message here waits and reaches the next session that takes it."
+            : $"A message here goes to {string.Join(", ", names)}. Nobody else gets it.";
+    }
+
+    private static string? Reason(string? why) => why switch
+    {
+        "runs" => "working on it",
+        "holds" => "holds it",
+        "pr" => "holds its PR",
+        "branch" => "on its branch",
+        "files" => "editing its files",
+        "handoff" => "wrote its handoff",
+        "thread" => "wrote here",
+        _ => null,
+    };
 
     private static FrameworkElement Comment(string author, string text, string? at) =>
         Ui.Column(2, Ui.Columns("*, auto", Ui.BodyStrong(author), Ui.Caption(Ui.Ago(at))), Ui.Prose(text));

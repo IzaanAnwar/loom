@@ -776,6 +776,31 @@ pub fn thread(r: &dyn Reader, ctx: &Ctx, work: &str) -> Result<Vec<Message>> {
     Ok(out)
 }
 
+/// An item's thread as the apps show it: its messages, pins and files, and who a message posted to it reaches now.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ItemThread {
+    pub work: String,
+    pub title: String,
+    pub messages: Vec<Message>,
+    pub pins: Vec<pin::Pin>,
+    pub artefacts: Vec<artefact::Artefact>,
+    /// The thread composer's address (`work:<ID>`) and the sessions it reaches now; none means a message waits
+    /// for the next session that takes the item.
+    pub reaches: super::item_reach::Reach,
+}
+
+pub fn item_thread(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemThread> {
+    let w = super::need_work(r, id)?;
+    Ok(ItemThread {
+        messages: thread(r, ctx, &w.id)?,
+        pins: pin::list(r, Some(&w.id), false)?,
+        artefacts: artefact::list(r, Some(&w.id))?,
+        reaches: super::item_reach::preview(r, ctx, &w.id)?,
+        work: w.id,
+        title: w.title,
+    })
+}
+
 /// `loom room secret`: the owner is asked (a command decision) to paste `what` into a session themselves, and
 /// that session hears it is coming. The secret itself never passes through loom.
 pub fn secret(

@@ -1069,6 +1069,32 @@ fn comments_the_brief_the_thread_and_next_claim_through_the_binary() {
     );
 }
 
+/// `room say --work ITEM-n` with no --to, from a main agent, reaches the sessions on that item and nobody else;
+/// `--to work:ITEM-n` is the same address.
+#[test]
+fn room_say_on_an_item_reaches_its_sessions() {
+    let cli = Cli::new("cli-item-reach");
+    let (a, b) = (cli.work("Invoices", "high"), cli.work("Exports", "high"));
+    let as_session = |sid: &str, args: &[&str]| -> Value {
+        let out = cli.cmd(T0, &[&["--json"][..], args].concat()).env("LOOM_SESSION", sid).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    for (sid, name) in [("s-on-a", "Ayo"), ("s-on-b", "Bea"), ("s-idle", "Cid"), ("s-asker", "Dov")] {
+        as_session(sid, &["session", "name", name]);
+    }
+    as_session("s-on-a", &["session", "claim", "work", &a]);
+    as_session("s-on-b", &["session", "claim", "work", &b]);
+    let sent = as_session("s-asker", &["room", "say", "--work", &a, "which fixture has the March totals?"]);
+    assert_eq!(sent["to"], format!("work:{a}"), "{sent}");
+    assert_eq!(sent["recipients"], json!(["s-on-a"]), "{sent}");
+    let named = as_session("s-asker", &["room", "say", "--to", &format!("work:{b}"), "exports look fine"]);
+    assert_eq!(named["recipients"], json!(["s-on-b"]), "{named}");
+    let unread = |sid: &str| as_session(sid, &["room", "read"]).to_string();
+    assert!(unread("s-on-a").contains("March totals") && !unread("s-on-b").contains("March totals"));
+    assert!(!unread("s-idle").contains("March totals"));
+}
+
 /// The owner is no session; a message to the owner, by login or alias, or a reply to the owner's message,
 /// lands in the owner's inbox on the board instead of waiting for "a live member".
 #[test]

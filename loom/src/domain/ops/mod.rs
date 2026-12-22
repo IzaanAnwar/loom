@@ -43,6 +43,7 @@ pub mod improve;
 pub mod inbox;
 pub mod issue;
 pub mod item_facts;
+pub mod item_reach;
 pub mod lanes;
 pub mod learning;
 pub mod lineage;
