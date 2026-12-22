@@ -120,16 +120,16 @@ enum ItemReach {
         return "Goes to " + ListFormatter.localizedString(byJoining: names) + ". Nobody else gets it."
     }
 
-    /// Why a session counts as on the item, in a few words.
+    /// Why a session counts as on the item, in core's words (`item_reach::Why::words`).
     private static func reason(_ why: String) -> String? {
         switch why {
-        case "runs": "working on it"
+        case "runs": "runs on it"
         case "holds": "holds it"
         case "pr": "holds its PR"
-        case "branch": "on its branch"
-        case "files": "editing its files"
+        case "branch": "is on its branch"
+        case "files": "holds files for it"
         case "handoff": "wrote its handoff"
-        case "thread": "wrote here"
+        case "thread": "wrote in its thread"
         default: nil
         }
     }
