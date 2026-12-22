@@ -1,12 +1,16 @@
-//! Full throttle: while on, the merge gate keeps its quality checks (CI or local proof, an independent review on
-//! the head, the council's evidence checks) and drops the owner's waits (the look before an agent's merge, and the
-//! merge allowlist for the owner's own repos). Only the owner turns it on; anyone may turn it off.
+//! Full throttle: while on, in repos under the owner's own GitHub logins, the merge gate keeps its quality checks
+//! (CI or local proof, an independent review on the head, the council's evidence checks, money UI) and drops the
+//! owner's own waits (the look at UI customers see, the Ready line, the handover and the merge allowlist). Only the
+//! owner turns it on, confirming which logins; anyone may turn it off.
+
+use std::time::Duration;
 
 use serde_json::json;
 
 use crate::clock::Ts;
+use crate::config::Config;
 use crate::domain::event::ty;
-use crate::domain::model::Throttle;
+use crate::domain::model::{Pr, Throttle};
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
 
@@ -28,22 +32,39 @@ pub fn active(r: &dyn Reader, now: Ts) -> Result<Option<Throttle>> {
     if until.is_some_and(|u| u <= now) {
         return Ok(None);
     }
-    Ok(Some(Throttle { id: newest.id, by: newest.actor_id, since: newest.ts, until }))
+    let owners = serde_json::from_value(newest.data.get("owners").cloned().unwrap_or_default()).unwrap_or_default();
+    Ok(Some(Throttle { id: newest.id, by: newest.actor_id, since: newest.ts, until, owners }))
 }
 
 pub fn is_on(r: &dyn Reader, now: Ts) -> Result<bool> {
     Ok(active(r, now)?.is_some())
 }
 
+/// How long it lasts when no end is given.
+pub const DEFAULT_FOR: Duration = Duration::from_secs(24 * 3600);
+/// The longest it may last.
+pub const MAX_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
+/// The setting naming the owner's own GitHub logins; without it, `[self]` in loom.toml. He confirms them when he
+/// turns full throttle on.
+pub const OWN_LOGINS: &str = "self.github_logins";
+
 /// The owner's words for turning it on, as his system check shows them.
-pub fn words(until: Option<Ts>) -> String {
-    match until {
-        Some(u) => format!("turn on full throttle until {u}: agents merge and deploy to QA without asking you"),
-        None => "turn on full throttle with no end: agents merge and deploy to QA without asking you".into(),
-    }
+pub fn words(until: Ts, owners: &[String]) -> String {
+    format!(
+        "turn on full throttle until {until}: agents merge in repos under {} and deploy to QA without asking you",
+        owners.join(", ")
+    )
 }
 
-/// Turns it on (or moves its end): the owner's own critical act.
+/// The logins full throttle would cover: the `self.github_logins` setting, else `[self]` in loom.toml.
+fn own_logins(r: &dyn Reader, cfg: &Config) -> Result<Vec<String>> {
+    let set = super::settings::get(r, cfg, OWN_LOGINS)?;
+    let set: Vec<String> = set.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    Ok(if set.is_empty() { cfg.me.logins() } else { set })
+}
+
+/// Turns it on (or moves its end) until `until`, 24h from now by default and 7 days at most: the owner's own
+/// critical act.
 pub fn on(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Throttle> {
     if !ctx.is_human() {
         return Err(Error::refused(
@@ -51,12 +72,31 @@ pub fn on(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Throttle> {
              agent never does, whatever access it has",
         ));
     }
-    if until.is_some_and(|u| u <= ctx.now) {
+    let until = until.unwrap_or_else(|| ctx.now.plus(DEFAULT_FOR));
+    if until <= ctx.now {
         return Err(Error::usage("--for ends in the past"));
     }
-    ctx.prove_owner_for(crate::owner::Act::FullThrottle, &words(until))?;
-    emit(tx, ctx, ctx.event(ty::THROTTLE_ON).subject("full").data(json!({"until": until})).notify(None))?;
+    if until > ctx.now.plus(MAX_FOR) {
+        return Err(Error::usage("full throttle lasts at most 7 days: give a shorter --for"));
+    }
+    let owners = own_logins(&*tx, ctx.cfg)?;
+    if owners.is_empty() {
+        return Err(Error::usage(
+            "loom doesn't know your GitHub login: `loom setting set self.github_logins <login>`, then this again",
+        ));
+    }
+    ctx.prove_owner_for(crate::owner::Act::FullThrottle, &words(until, &owners))?;
+    let data = json!({"until": until, "owners": owners});
+    emit(tx, ctx, ctx.event(ty::THROTTLE_ON).subject("full").data(data).notify(None))?;
     active(tx, ctx.now)?.ok_or_else(|| Error::internal("full throttle was not recorded"))
+}
+
+/// Whether full throttle covers `pr`: it is on, and the PR's repo is under one of the logins the owner confirmed
+/// when he turned it on, never an organisation's.
+pub fn covers(r: &dyn Reader, pr: &Pr, now: Ts) -> Result<bool> {
+    let Some(t) = active(r, now)? else { return Ok(false) };
+    let Some((owner, _)) = pr.repo.split_once('/') else { return Ok(false) };
+    Ok(t.owners.iter().any(|l| l.eq_ignore_ascii_case(owner)))
 }
 
 /// Turns it off; with it off already it changes nothing. Anyone may.
@@ -70,9 +110,11 @@ pub fn off(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Option<Throttle>> {
 pub fn line(t: &Throttle) -> String {
     let until = t.until.map(|u| format!(" until {u}")).unwrap_or_default();
     format!(
-        "Full throttle on{until} (since {}, by {}): merge your own ready PRs and deploy to QA without asking the \
-         owner; decide non-critical things yourself and log them; only critical acts and asks (prod, money, secrets, \
-         deletes, grants) wait for him.",
-        t.since, t.by
+        "Full throttle on{until} (since {}, by {}) in repos under {}: merge your own ready PRs there and deploy to \
+         QA without asking the owner; money UI, failed checks, critical acts and critical asks (prod, money, \
+         secrets, deletes, access) still wait for him.",
+        t.since,
+        t.by,
+        t.owners.join(", ")
     )
 }

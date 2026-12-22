@@ -47,6 +47,12 @@ pub const SPECS: &[Spec] = &[
         about: "One Touch ID (or password) unlocks your everyday owner acts on this Mac for this long, in every terminal; critical acts (grants, full throttle, prod, secrets, money, who merges, deletes, who you are) still ask each time. At most 24h; 0 asks once per command",
     },
     Spec {
+        key: super::throttle::OWN_LOGINS,
+        kind: Kind::Text,
+        fallback: "",
+        about: "Your own GitHub logins, comma-separated: full throttle lets agents merge only in repos under these, never an organisation's",
+    },
+    Spec {
         key: "cards.fresh_for",
         kind: Kind::Duration,
         fallback: "30m",

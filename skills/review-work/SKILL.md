@@ -87,12 +87,14 @@ A finding that came from an agent's wrong assumption, a claim it retracted, a re
 ## 6. Merge and evidence
 
 - Merge only when CI is green on the current base, and with the repo's merge tool if it has one. Merge, never rebase or force-push.
-- Record the review in loom. A reviewer subagent ends its final report with two lines, and loom records them as its run's review evidence when the run ends (the SubagentStop hook), so it needn't run anything itself:
+- Record the review in loom. A reviewer subagent ends its final report with two adjacent lines per PR it reviewed, and loom records each pair as its run's review evidence for that PR when the run ends (the SubagentStop hook), so it needn't run anything itself:
 
   ```text
   Review verdict: pass        (or fail)
-  Reviewed: <repo>#<pr>@<head sha it read>
+  Reviewed: <owner>/<repo>#<pr>@<full 40-character head sha it read>
   ```
+
+  Write them unquoted and outside code blocks. A pair counts only while that sha is still the PR's head.
 
   Anyone else records it with `loom evidence add --work ITEM-n --kind review --pass --ref <repo>#<pr> --revision <sha> --file <ledger>`, for the head that was reviewed. Recorded by the builder's own run it doesn't count as independent. Once every check passes on that head the PR is ready to merge, with no approval asked (`loom gate check --pr <PR> --before merge` says what is missing).
 - PR bodies say "Review round N", with no tool or model names. Models and usage belong in the ledger.

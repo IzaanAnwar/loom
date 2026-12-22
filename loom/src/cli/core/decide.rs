@@ -91,11 +91,15 @@ pub enum DecideCmd {
         /// A file shown inside the task on the board (Markdown rendered, images inline); kept as an artefact.
         #[arg(long = "attach")]
         attach: Vec<std::path::PathBuf>,
-        /// Why this is critical though its words don't show it: it waits for the owner. Without it, an agent's
-        /// question that names no prod, money, secret, delete, grant or outside message is answered at once with
-        /// its first (recommended) option and listed in `loom decide digest`.
-        #[arg(long)]
+        /// Why this is critical: it waits for the owner. An agent's decision or approval says --critical or
+        /// --routine.
+        #[arg(long, conflicts_with = "routine")]
         critical: Option<String>,
+        /// Why this is not critical: loom answers it with its first (recommended) option and lists it in
+        /// `loom decide digest`, unless its words name prod, money, secrets, deletes, access or anything that
+        /// leaves loom.
+        #[arg(long)]
+        routine: Option<String>,
         #[command(flatten)]
         shown: Box<ShownArgs>,
     },
@@ -284,6 +288,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             body_file,
             attach,
             critical,
+            routine,
             shown,
         } => {
             let ShownArgs { fields, verify, before_file, after_file } = *shown;
@@ -304,8 +309,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 does,
                 work: work.clone(),
             };
-            if let Some(path) = body_file {
-                body_into(&mut parts, &read(&path)?, kind);
+            let body = body_file.map(|path| read(&path)).transpose()?;
+            if let Some(text) = &body {
+                body_into(&mut parts, text, kind);
             }
             let incomplete = parts.what.trim().is_empty() || parts.ask.trim().is_empty() || parts.why.trim().is_empty();
             // An agent's missing parts are named one by one (`decide::ask_owner`); anyone else gets the usage.
@@ -344,6 +350,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 verify,
                 diff,
                 critical,
+                routine,
+                body,
             };
             let asked = app.write(Source::Cli, |tx, ctx| {
                 let asked = decide::ask_owner(tx, ctx, &input, &extra)?;

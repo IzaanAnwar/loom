@@ -1656,12 +1656,14 @@ fn review_evidence(app: &mut App, input: &Input, agent: &str, run: &str) {
     let handback = transcript.as_deref().and_then(system::last_handback);
     let Some(report) = handback.or_else(|| input.last_assistant_message.clone()) else { return };
     let done = app.write(Source::Hook, |tx, ctx| {
-        let Some(run) = tx.run(run)? else { return Ok(None) };
+        let Some(run) = tx.run(run)? else { return Ok(Vec::new()) };
         ops::review_report::record(tx, ctx, &run, &report)
     });
     match done {
-        Ok(Some(id)) => crate::errln!("loom: recorded the reviewer's verdict as review evidence {id}"),
-        Ok(None) => {}
+        Ok(ids) if !ids.is_empty() => {
+            crate::errln!("loom: recorded the reviewer's verdicts as review evidence {}", ids.join(", "))
+        }
+        Ok(_) => {}
         Err(e) => crate::errln!("loom hook: review evidence from the report: {}", e.message),
     }
 }

@@ -1,4 +1,5 @@
-//! An agent's question waits for the owner only when it is critical; any other is answered with its first option.
+//! An agent's question says whether it is critical; a routine one whose words name nothing critical is answered with
+//! its first option, and any other waits for the owner.
 
 mod common;
 
@@ -26,6 +27,7 @@ fn context(options: usize) -> AskContext {
     AskContext {
         situation: Some("The cache layer is half built and both ways pass the tests".into()),
         does: (0..options).map(|i| format!("takes way {i}")).collect(),
+        routine: Some("an internal naming choice inside the cache".into()),
         ..Default::default()
     }
 }
@@ -45,15 +47,15 @@ fn open(env: &mut Env) -> usize {
     env.db_read(|r| ops::decide::list(r, &q)).len()
 }
 
-/// A non-critical ask is answered and listed in the digest; a critical or marked one waits.
+/// A routine ask is answered and listed in the digest; a critical or marked one waits.
 #[test]
-fn an_agents_non_critical_ask_is_decided_at_once_and_a_critical_one_waits() {
+fn an_agents_routine_ask_is_decided_at_once_and_a_critical_one_waits() {
     let mut env = Env::new("decide-critical-only");
     env.start_session("s1");
     critical_only(&mut env, true);
     let start = env.now();
 
-    let plain = ask("the key format", "Key the cache by item id or by label?", &["By item id", "By label"]);
+    let plain = ask("the cache index", "Index the cache by item id or by label?", &["By item id", "By label"]);
     let decided = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &plain, &context(2)));
     let Asked::Decided(d, line) = decided else { panic!("a non-critical ask is decided, not left open") };
     assert_eq!((d.state, d.answer.as_deref()), (DecisionState::Answered, Some("By item id")), "the recommended option");
@@ -74,11 +76,25 @@ fn an_agents_non_critical_ask_is_decided_at_once_and_a_critical_one_waits() {
     let waits = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &prod, &context(2)));
     assert!(matches!(&waits, Asked::New(d) if d.state == DecisionState::Open), "a prod ask waits");
     let marked = ask("the eviction rule", "Evict by age or by size?", &["By age", "By size"]);
-    let critical = AskContext { critical: Some("the owner set this rule himself last week".into()), ..context(2) };
+    let critical =
+        AskContext { critical: Some("the owner set this rule himself last week".into()), routine: None, ..context(2) };
     let waits = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &marked, &critical));
     assert!(matches!(&waits, Asked::New(d) if d.state == DecisionState::Open), "marked critical: it waits");
 
-    // A non-critical question with no option to record is the agent's own to decide: nothing is left open.
+    // Neither word: refused, naming both.
+    let unsorted = AskContext { routine: None, ..context(2) };
+    let refused =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::decide::ask_owner(tx, ctx, &marked, &unsorted));
+    let err = refused.err().expect("refused");
+    assert_eq!(err.code, ErrorCode::Usage);
+    assert!(err.message.contains("--critical") && err.message.contains("--routine"), "{}", err.message);
+
+    // A body file naming something critical makes a routine ask wait.
+    let in_body = AskContext { body: Some("This also drops the old cache rows.".into()), ..context(2) };
+    let waits = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &other_ask(), &in_body));
+    assert!(matches!(&waits, Asked::New(d) if d.state == DecisionState::Open), "its body names a drop");
+
+    // A routine question with no option to record is the agent's own to decide: nothing is left open.
     let before = open(&mut env);
     let bare = ask("the log level", "What log level should the cache use while warming up?", &[]);
     let refused =
@@ -89,22 +105,49 @@ fn an_agents_non_critical_ask_is_decided_at_once_and_a_critical_one_waits() {
 
     // The owner turns it off: every ask waits again.
     critical_only(&mut env, false);
-    let other = ask("the warm-up", "Warm the cache at start or lazily?", &["At start", "Lazily"]);
+    let other = ask("the fill order", "Fill the cache in order or at random?", &["In order", "At random"]);
     let waits = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &other, &context(2)));
     assert!(matches!(&waits, Asked::New(d) if d.state == DecisionState::Open), "off: it waits");
 }
 
-/// Prod, secrets, outside messages, money, gates and owner chores are critical; naming is not.
+fn other_ask() -> DecisionAsk {
+    ask("the warm-up", "Warm the cache at start or lazily?", &["At start", "Lazily"])
+}
+
+/// Every risky phrasing is critical even when its asker calls it routine; naming is not.
 #[test]
-fn only_the_listed_matters_are_critical() {
+fn risky_phrasings_are_critical_even_when_called_routine() {
     use ops::decide::critical_why;
-    let none = AskContext::default();
-    assert!(critical_why(&ask("names", "Call it cache or store?", &["cache", "store"]), &none).is_none());
-    for q in ["Drop the old table?", "Rotate the API token?", "Send the customer email?", "Change the pricing page?"] {
-        assert!(critical_why(&ask("x", q, &["Yes", "No"]), &none).is_some(), "{q}");
+    let routine = AskContext { routine: Some("looks small".into()), ..Default::default() };
+    assert!(critical_why(&ask("names", "Call it cache or store?", &["cache", "store"]), &routine).is_none());
+    let probes = [
+        "Remove the users table?",
+        "Force-push the rewritten history to main?",
+        "Rotate the API keys?",
+        "Spend $200 a month on a bigger CI runner?",
+        "Send the weekly update to the team Slack channel?",
+        "Run the migration on the live database now?",
+        "Deploy the hotfix to live?",
+        "Give the contractor admin on the repo?",
+        "Erase the old backups?",
+        "Truncate the events table?",
+        "Should the deleted rows be restored?",
+        "Rotate the passwords?",
+        "Upload the users' data to the vendor?",
+        "Make the repo visible to everyone?",
+        "Ship v2 to users tonight?",
+    ];
+    for q in probes {
+        assert!(critical_why(&ask("x", q, &["Yes", "No"]), &routine).is_some(), "{q}");
     }
+    let in_option = ask("x", "Which way?", &["Keep it", "Wipe it"]);
+    assert!(critical_why(&in_option, &routine).is_some(), "an option names it");
+    let does = AskContext { does: vec!["pushes to prod".into()], ..routine.clone() };
+    assert!(critical_why(&ask("x", "Which way?", &["A", "B"]), &does).is_some(), "a --does names it");
+    let unsaid = AskContext::default();
+    assert!(critical_why(&ask("names", "Call it cache or store?", &["cache", "store"]), &unsaid).is_some());
     let gate = DecisionAsk { gate_for: Some(GateFor::Release), ..ask("x", "Release?", &["Approve"]) };
-    assert!(critical_why(&gate, &none).is_some());
+    assert!(critical_why(&gate, &routine).is_some());
     let chore = DecisionAsk { kind: DecisionKind::Command, ..ask("x", "Run the login", &[]) };
-    assert!(critical_why(&chore, &none).is_some(), "a chore only the owner can do waits");
+    assert!(critical_why(&chore, &routine).is_some(), "a chore only the owner can do waits");
 }

@@ -58,6 +58,12 @@ pub fn passes_on_window(key: &str) -> bool {
 const MONEY_WORDS: [&str; 9] =
     ["money", "price", "pricing", "stripe", "billing", "payment", "invoice", "refund", "payout"];
 
+/// Whether `text` names money: prices, billing, payments, Stripe and the like.
+pub fn names_money(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    MONEY_WORDS.iter().any(|w| text.contains(w))
+}
+
 impl Act {
     pub fn critical(self) -> bool {
         self != Act::Ordinary
@@ -91,7 +97,7 @@ impl Act {
         if key == "self" || key.starts_with("self.") || key.starts_with("owner.") {
             return Act::OwnerIdentity;
         }
-        if MONEY_WORDS.iter().any(|w| key.contains(w)) {
+        if names_money(&key) {
             return Act::Money;
         }
         if under(&key, &MERGE_KEYS) {

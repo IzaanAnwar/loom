@@ -131,20 +131,13 @@ pub fn grant_words(stored: &str) -> String {
 }
 
 /// Who presses merge on `pr` by the owner's setting: its agent in a repo he gave agents (the same GitHub repo, by
-/// id), else the owner. Under full throttle (`throttle`) its agent also merges in a repo of the owner's own GitHub
-/// account: his ask is the approval.
+/// id), else the owner. Under full throttle its agent also merges in the owner's own repos (`throttle::covers`).
 pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
     let grant = super::super::settings::get(r, cfg, AGENT_REPOS)?;
     let all = grant.trim() == "*";
     let given = pr.detail.repo_id.is_some_and(|id| ids_in(&grant).get(&pr.repo.to_ascii_lowercase()) == Some(&id));
-    let throttled = owners_own_repo(cfg, pr) && super::super::throttle::is_on(r, now)?;
+    let throttled = super::super::throttle::covers(r, pr, now)?;
     Ok(if all || given || throttled { Merger::Agent } else { Merger::Owner })
-}
-
-/// `pr` is in a repo under the owner's own GitHub account (`[self] gh_login` or an alias), not an organisation's.
-pub fn owners_own_repo(cfg: &Config, pr: &Pr) -> bool {
-    let Some((owner, _)) = pr.repo.split_once('/') else { return false };
-    cfg.me.gh_login.iter().chain(cfg.me.aliases.iter()).any(|l| l.eq_ignore_ascii_case(owner))
 }
 
 /// GitHub's node id for `pr`, which binds the owner's word to it: another PR that later takes its URL never has it.

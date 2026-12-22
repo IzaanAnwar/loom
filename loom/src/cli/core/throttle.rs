@@ -10,10 +10,11 @@ use crate::error::Result;
 
 #[derive(Debug, Subcommand)]
 pub enum ThrottleCmd {
-    /// Turn full throttle on: agents merge their reviewed PRs and deploy to QA without asking you, and decide
-    /// non-critical things themselves; critical acts and asks still wait. Asks your system check.
+    /// Turn full throttle on: in repos under your own logins (`self.github_logins`) agents merge their reviewed PRs
+    /// and deploy to QA without asking you; money UI, failed checks, critical acts and asks still wait. Asks your
+    /// system check.
     Full {
-        /// How long: a duration (`12h`, `2d`), an RFC 3339 time, or a date; no end without it.
+        /// How long: a duration (`12h`, `2d`), an RFC 3339 time, or a date; 24h without it, 7 days at most.
         #[arg(long = "for")]
         until: Option<String>,
     },

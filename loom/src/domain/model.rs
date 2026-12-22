@@ -1661,6 +1661,9 @@ pub struct Throttle {
     pub by: String,
     pub since: Ts,
     pub until: Option<Ts>,
+    /// The GitHub logins whose repos it covers, as the owner confirmed them.
+    #[serde(default)]
+    pub owners: Vec<String>,
 }
 
 /// Full access for agents (`loom grant`): while it is active, agent callers pass the owner-only checks,

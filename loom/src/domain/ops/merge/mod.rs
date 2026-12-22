@@ -27,7 +27,7 @@ pub use old_gates::{GATES_GONE, drop_old_gates};
 pub use waiver::{MERGED_BEFORE_GREEN, Pin};
 pub use who::{
     AGENT_REPOS, GrantIds, Handover, RepoIds, canonical_repos, grant_ids, grant_words, hand_over, handed_to, handover,
-    merger, owners_own_repo, synced_repo_ids,
+    merger, synced_repo_ids,
 };
 
 /// Who presses merge on a ready PR.
@@ -57,8 +57,8 @@ pub struct Readiness {
 }
 
 /// Where `pr` stands for a merge by `merger`: ready once it is open and every merge check passes on its head. A
-/// check only the owner's look passes holds an agent's merge until he looked, unless full throttle is on
-/// (`throttled`: the owner's ask is his look); the owner looks when he merges.
+/// check only the owner's look passes holds an agent's merge until he looked, unless full throttle covers the PR
+/// (`throttled`) and it is a plain look (`throttle_drops`); the owner looks when he merges.
 /// `ci_waived`: the merge may go without green CI on this head (`waiver::ci_waiver`).
 pub fn readiness(
     r: &dyn Reader,
@@ -92,7 +92,7 @@ pub fn readiness(
         let holds = match c.mark {
             Mark::Pass => false,
             Mark::Fail => !(ci_waived && c.kind == CheckKind::CiOnHead),
-            Mark::Owner => merger == Merger::Agent && !throttled,
+            Mark::Owner => merger == Merger::Agent && !(throttled && throttle_drops(c)),
         };
         if holds {
             let fix = c.fix.as_deref().map(|f| format!("; to clear: {f}")).unwrap_or_default();
@@ -112,6 +112,13 @@ pub fn readiness(
     })
 }
 
+/// Whether full throttle lets an agent merge past check `c`: a look at UI customers see, never money or pricing UI
+/// and never a check that ran and failed.
+pub fn throttle_drops(c: &council::CheckResult) -> bool {
+    use crate::owner::act::names_money;
+    c.kind == CheckKind::Owner && !names_money(&c.id) && !names_money(&c.name)
+}
+
 /// Before a merge of `pr` by the caller, from one read: refused (`refusal`), or where it stands at exactly the head
 /// and base the merge pins, with the owner's own waiver of CI (`waiver`). `Ok(Err(why))` is a refusal no wait clears.
 pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::result::Result<Readiness, String>> {
@@ -120,7 +127,7 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, pr: &Pr, pin: &Pin) -> Result<std::resul
     }
     let merger = if ctx.is_human() { Merger::Owner } else { Merger::Agent };
     let waiver = waiver::ci_waiver(pr, pin);
-    let throttled = super::throttle::is_on(r, ctx.now)?;
+    let throttled = super::throttle::covers(r, pr, ctx.now)?;
     let mut ready = readiness(r, ctx.cfg, pr, merger, waiver == Ok(true), throttled)?;
     ready.missing.extend(waiver.err());
     ready.missing.extend(pin_mismatches(pr, pin));

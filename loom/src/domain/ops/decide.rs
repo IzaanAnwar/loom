@@ -138,8 +138,12 @@ pub struct AskContext {
     pub verify: Option<String>,
     /// The before and after text an approval is about.
     pub diff: Option<super::question::Diff>,
-    /// The asker's word that this is critical though its words don't show it (`--critical "<why>"`): it waits.
+    /// The asker's word that this is critical (`--critical "<why>"`): it waits.
     pub critical: Option<String>,
+    /// The asker's word that this is routine (`--routine "<why not critical>"`): loom may answer it.
+    pub routine: Option<String>,
+    /// The text of the ask's body file, scanned with the rest.
+    pub body: Option<String>,
 }
 
 const FIELDS_MAX: usize = 12;
@@ -208,13 +212,30 @@ pub enum Asked {
 /// The setting: agents' non-critical asks are decided at once.
 pub const CRITICAL_ONLY: &str = "decide.critical_only";
 
-/// Words that make an ask critical: prod, money, secrets and logins, deleting, grants, and what leaves loom.
-const CRITICAL_WORDS: &str = "prod production release customer customers payment payments pricing price prices \
-     billing stripe money refund invoice secret secrets credential credentials password token login delete deletes \
-     deleting destroy wipe purge irreversible drop grant access legal contract email publish public announce post";
+/// Stems that make an ask critical where a word starts with one: prod and live systems, migrations, deleting,
+/// history rewrites, secrets, money, what leaves loom, access, and releases.
+const CRITICAL_STEMS: &str = "prod live migrat drop delet remov truncat wipe purg eras destroy irreversib restor \
+     backup force history main master secret key token password credential rotat login money spend pay pric billing \
+     invoice stripe refund cost send email slack post publish external customer vendor upload visib everyone public \
+     announc grant permission access admin deploy releas tag ship legal contract";
 
-/// Why an agent's ask waits for the owner, or `None` when loom decides it. Gates, commands, tasks and notes always
-/// wait; a question waits when it names something critical or is marked `--critical`.
+/// The critical stem `text` holds at the start of a word (or a `$` anywhere), if any.
+pub fn critical_stem(text: &str) -> Option<&'static str> {
+    if text.contains('$') {
+        return Some("$");
+    }
+    let text = text.to_lowercase();
+    let starts = |i: usize| i == 0 || !text[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+    CRITICAL_STEMS.split_whitespace().find(|s| text.match_indices(s).any(|(i, _)| starts(i)))
+}
+
+/// An ask loom may sort into critical or routine: a decision or approval that gates nothing.
+fn sortable(input: &DecisionAsk) -> bool {
+    input.gate_for.is_none() && matches!(input.kind, DecisionKind::Decision | DecisionKind::Approval)
+}
+
+/// Why an agent's ask waits for the owner, or `None` when loom may decide it. Gates, commands, tasks and notes
+/// always wait; a question waits unless the asker calls it routine and no field holds a critical stem.
 pub fn critical_why(input: &DecisionAsk, extra: &AskContext) -> Option<String> {
     if let Some(g) = input.gate_for {
         return Some(format!("a {g} gate"));
@@ -225,23 +246,19 @@ pub fn critical_why(input: &DecisionAsk, extra: &AskContext) -> Option<String> {
     if let Some(why) = extra.critical.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
         return Some(format!("marked critical: {why}"));
     }
-    let text = format!(
-        "{} {} {} {}",
-        input.what,
-        input.ask,
-        extra.situation.as_deref().unwrap_or_default(),
-        input.options.join(" ")
-    )
-    .to_lowercase();
-    let words: std::collections::BTreeSet<&str> =
-        text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    CRITICAL_WORDS.split_whitespace().find(|w| words.contains(w)).map(|w| format!("it names \"{w}\""))
+    if extra.routine.as_deref().is_none_or(|w| w.trim().is_empty()) {
+        return Some("not marked routine".into());
+    }
+    let fields = [&input.what, &input.ask, &input.unblocks].into_iter().map(String::as_str);
+    let rest = [&extra.situation, &extra.body].into_iter().flatten().chain(&extra.does).map(String::as_str);
+    let text: Vec<&str> = fields.chain(rest).chain(input.options.iter().map(String::as_str)).collect();
+    critical_stem(&text.join("\n")).map(|s| format!("it names \"{s}\""))
 }
 
 /// Answers a non-critical ask with its first option, as loom, and records it for the owner's digest.
 fn auto_decide(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<Decision> {
     let option = d.options.first().cloned().ok_or_else(|| Error::internal("an auto-decided ask has no option"))?;
-    let why = "not critical, so the asker's recommended option stands (R-135); the owner reads it in the digest";
+    let why = "routine, so the asker's recommended option stands; the owner reads it in the digest";
     let loom = super::gate::loom_ctx(tx, ctx)?;
     let how = How { relayed: false, context: Some(why.into()), head: None };
     answer_with(tx, &loom, &d.id, &option, &how)??;
@@ -295,6 +312,13 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
 pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
     let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
     let agent = ctx.actor.kind == ActorKind::Agent;
+    let sorts = agent && sortable(input) && super::settings::flag(&*tx, ctx.cfg, CRITICAL_ONLY)?;
+    if sorts && extra.critical.is_none() && extra.routine.is_none() {
+        return Err(Error::usage(
+            "say which kind of ask this is: --critical \"<why>\" (prod, money, secrets, deletes, access, or anything \
+             that leaves loom) or --routine \"<why it is not critical>\"",
+        ));
+    }
     if agent && question {
         let parts = super::question::Parts {
             what: input.what.clone(),
@@ -374,17 +398,12 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     if !follows.is_empty() {
         data["follows"] = json!(follows);
     }
-    // An agent's non-critical question is decided now instead of waiting for the owner.
-    let decides = agent
-        && question
-        && super::settings::flag(&*tx, ctx.cfg, CRITICAL_ONLY)?
-        && critical_why(input, extra).is_none();
+    // An agent's routine question is decided now instead of waiting for the owner.
+    let decides = sorts && critical_why(input, extra).is_none();
     if decides && input.options.is_empty() {
         return Err(Error::refused(
-            "this isn't critical (no prod, money, secrets, deletes, grants or outside messages in it), so the owner \
-             isn't asked: decide it yourself (R-135) and say what you chose in your report. If it is critical in a way \
-             its words don't show, ask again with --critical \"<why>\"; or give options with your recommended one \
-             first and loom records your choice for the owner's digest",
+            "a routine ask with no options isn't put to the owner: decide it yourself and say what you chose in your \
+             report, or give options with your recommended one first and loom records it for the owner's digest",
         ));
     }
     let d = ask_with(tx, ctx, input, data)?;
@@ -392,8 +411,8 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     if decides {
         let decided = auto_decide(tx, ctx, &d)?;
         let line = format!(
-            "{} is not critical, so loom answered it with your recommended option \"{}\": act on it now. The owner \
-             reads it in `loom decide digest`; ask again with --critical \"<why>\" only if it really is critical.",
+            "{} is routine, so loom answered it with your recommended option \"{}\": act on it now. The owner \
+             reads it in `loom decide digest`.",
             decided.id,
             decided.answer.clone().unwrap_or_default()
         );

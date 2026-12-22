@@ -469,8 +469,7 @@ roots = []
 "cockpit.min_question_words" = "30"
 "cockpit.similar_pct" = "45"
 "cockpit.hold" = "30m"
-# The suites written before agents decided non-critical asks themselves keep every ask for the owner;
-# tests/decide_critical.rs turns it on.
+# Asks wait for the owner here; tests/decide_critical.rs turns auto-decide on.
 "decide.critical_only" = "off"
 "cockpit.away_after" = "20m"
 "delivery.reply_by" = "10m"
