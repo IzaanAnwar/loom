@@ -1692,13 +1692,15 @@ fn a_merge_is_recorded_on_the_proof_that_authorized_it() {
 #[test]
 fn full_throttle_drops_the_owners_waits_and_keeps_the_quality_checks() {
     let mut env = Env::new("merge-throttle");
-    env.cfg.me.gh_login = Some("acme".into());
+    // The repo's owner `acme` is one of the owner's own logins.
+    env.cfg.me.aliases.push("acme".into());
     env.start_session("s1");
     let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
     let ui = || Pull { files: &["web/src/Pricing.svelte"], ..Pull::default() };
     sync(&mut env, &w, ui());
     evidence(&mut env, &w, HEAD, &[]);
     evidence(&mut env, &w, HEAD, &["ui_rubric"]);
+    sync(&mut env, &w, ui());
     assert!(!check_as(&mut env, &session("s1"), PR).ok, "off: the owner merges");
     assert_eq!(lines(&mut env, READY, DecisionState::Open).len(), 1);
 
@@ -1714,10 +1716,10 @@ fn full_throttle_drops_the_owners_waits_and_keeps_the_quality_checks() {
     sync(&mut env, &w, Pull { rollup: "FAILURE", ..ui() });
     assert!(!check_as(&mut env, &session("s1"), PR).ok, "a red CI still holds it");
 
-    env.cfg.me.gh_login = Some("someone-else".into());
+    env.cfg.me.aliases.retain(|a| a != "acme");
     sync(&mut env, &w, ui());
     assert!(!check_as(&mut env, &session("s1"), PR).ok, "an organisation's repo keeps who merges as set");
-    env.cfg.me.gh_login = Some("acme".into());
+    env.cfg.me.aliases.push("acme".into());
 
     env.as_(&session("s1"), |tx, ctx| ops::throttle::off(tx, ctx)).unwrap();
     sync(&mut env, &w, ui());

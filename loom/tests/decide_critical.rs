@@ -8,7 +8,7 @@ use loom::domain::model::*;
 use loom::domain::ops::decide::{AskContext, Asked, CRITICAL_ONLY};
 use loom::domain::ops::{self, settings};
 use loom::error::ErrorCode;
-use loom::store::{DecisionQuery, Reader};
+use loom::store::{DecisionQuery, Reader, Store};
 
 fn ask(what: &str, question: &str, options: &[&str]) -> DecisionAsk {
     DecisionAsk {
