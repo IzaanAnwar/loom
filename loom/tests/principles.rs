@@ -159,9 +159,11 @@ fn a_stop_that_claims_a_limit_with_nothing_tried_is_pushed_back_once() {
     t.add(&[prompt("Status?"), said("All 42 tests pass and the PR is open.")]);
     assert!(!challenged(&stop_in(&env, None, "All 42 tests pass and the PR is open.", false, Some(&t.0))));
 
+    assert!(loom(&env, true, &["session", "name", "Kaito"], None).status.success());
     let report = loom(&env, false, &["--json", "principles", "report"], None);
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
     let name = env.db_read(|r| ops::msg::handle(r, &ops::msg::Member { session: SID.into(), agent: None }));
+    assert_eq!(name, "Kaito");
     assert_eq!(report["by_member"][&name]["overturned"], 1, "{report}");
     assert_eq!((report["challenged"].as_u64(), report["overturned"].as_u64()), (Some(1), Some(1)), "{report}");
 }
