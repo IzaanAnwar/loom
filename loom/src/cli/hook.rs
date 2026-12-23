@@ -122,6 +122,10 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
         && let Err(e) = pair_subagent(app, &input)
     {
         crate::errln!("loom hook: pair: {}", e.message);
+        // No tool runs before its agent's run is paired: it could rewrite the files pairing reads.
+        if !matches!(cmd, HookCmd::PostTool) {
+            return Ok(refuse_tool(UNPAIRED.to_string()));
+        }
     }
     let done = match cmd {
         HookCmd::SessionStart => session_start(app, &input, runtime),
@@ -1601,6 +1605,8 @@ fn host_pid() -> Option<u32> {
 
 /// A subagent's tool call: on its first, its run takes the kind and item of the spawn that made it, matched by the
 /// Agent call id in its `.meta.json`, else of its own prompt (`ops::run::pair`).
+const UNPAIRED: &str = "loom is pairing this agent with its spawn and couldn't finish; retry the same call.";
+
 fn pair_subagent(app: &mut App, input: &Input) -> Result<()> {
     let Some(agent) = input.agent_id.as_deref() else { return Ok(()) };
     let Some(run) = app.read(|r, _| r.run_by_agent(agent))? else { return Ok(()) };
@@ -1614,7 +1620,7 @@ fn pair_subagent(app: &mut App, input: &Input) -> Result<()> {
     let Some(transcript) = transcript else { return Ok(()) };
     let call = system::spawned_by(&transcript);
     let spawn = match &call {
-        Some(id) => app.read(|r, _| ops::queue::by_tool_use(r, id))?,
+        Some(id) => app.read(|r, _| ops::queue::by_tool_use(r, id))?.filter(|s| spawned_this(s, &run, input)),
         None => None,
     };
     let (kind, named, exact) = match spawn {
@@ -1636,6 +1642,12 @@ fn pair_subagent(app: &mut App, input: &Input) -> Result<()> {
         }
         ops::run::pair(tx, ctx, &run, kind, work.as_deref(), exact)
     })
+}
+
+/// A spawn the run's own session made, for the agent type the runtime says this agent is (as `queue::take` matches).
+fn spawned_this(spawn: &ops::queue::Spawn, run: &Run, input: &Input) -> bool {
+    let same_type = input.agent_type.is_none() || spawn.agent_type == input.agent_type;
+    spawn.session_id.is_some() && spawn.session_id == run.session_id && same_type
 }
 
 fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {

@@ -279,7 +279,8 @@ impl App {
 }
 
 /// Inside a Bash tool call Claude Code names the session (`CLAUDE_CODE_SESSION_ID`) but not the subagent: the call
-/// in flight whose command this process or an ancestor shell runs does (`ops::call`). The command is never rewritten to say so.
+/// in flight whose command is exactly the one the tool's own shell, the child of `CLAUDE_PID`, runs does
+/// (`ops::call::attribute`). The command is never rewritten to say so.
 fn attribute_agent(db: &mut Db, caller: &mut Caller) -> Result<()> {
     if caller.session_id.is_some() || caller.agent_id.is_some() || caller.run_id.is_some() {
         return Ok(());
@@ -287,10 +288,9 @@ fn attribute_agent(db: &mut Db, caller: &mut Caller) -> Result<()> {
     let Some(session) = caller.agent_session.clone() else { return Ok(()) };
     let calls = db.read(|r| ops::call::in_flight(r, Some(&session)))?;
     if calls.iter().any(|c| c.agent.is_some()) {
-        let stop = std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok());
-        let mut lines = vec![std::env::args().collect::<Vec<_>>().join(" ")];
-        lines.extend(ancestry::ancestor_commands(stop));
-        if let Some(agent) = ops::call::attribute(&calls, &lines) {
+        let runtime = std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok());
+        let shell = runtime.and_then(ancestry::tool_shell);
+        if let Some(agent) = ops::call::attribute(&calls, shell.as_deref()) {
             caller.agent_id = agent;
         }
     }
