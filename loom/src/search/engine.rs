@@ -50,7 +50,7 @@ const SEMANTIC_CHUNKS: usize = 100;
 pub const SEMANTIC_FLOOR: f32 = 4.1;
 const RRF_K: f64 = 60.0;
 
-/// How a query's words become a vector: in `loom serve` the model, in the CLI `search.sock`.
+/// How a query's words become a vector: the model in the keeper (the app or `loom serve`), `search.sock` elsewhere.
 pub type EmbedFn = dyn Fn(&str) -> std::result::Result<Vec<f32>, Semantic> + Send + Sync;
 
 #[derive(Clone)]
@@ -1115,18 +1115,24 @@ fn suggest(db: &SearchDb, p: &Parsed) -> Result<Option<String>> {
             None
         } else {
             let held = db.rows_matching(&format!("\"{t}\"*"), &Scope::default())?.len() as i64;
+            // (most edits, fewest chunks the neighbour must be in at one edit, at two)
             let limits = match held {
-                0 => Some((2, 2)),
-                h if h <= TYPO_DOCS && n >= 5 => Some((1, COMMON_DOCS.max(h * COMMONER))),
+                // A word nothing holds: any word one edit away (a rare name is often the one meant), two if common.
+                0 => Some((2, 1, 2)),
+                h if h <= TYPO_DOCS && n >= 5 => {
+                    let floor = COMMON_DOCS.max(h * COMMONER);
+                    Some((1, floor, floor))
+                }
                 _ => None,
             };
             match limits {
-                Some((max, floor)) => {
+                Some((max, near, far)) => {
                     let first = t.chars().next().unwrap_or(' ');
-                    db.vocab_counts(first, floor)?
+                    db.vocab_counts(first, near)?
                         .into_iter()
                         .filter(|(v, _)| v != t && !v.starts_with(t.as_str()))
                         .filter_map(|(v, docs)| distance(t, &v, max).map(|d| (d, std::cmp::Reverse(docs), v)))
+                        .filter(|(d, docs, _)| *d <= 1 || docs.0 >= far)
                         .min()
                         .map(|(_, _, v)| v)
                 }

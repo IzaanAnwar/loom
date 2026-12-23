@@ -1,5 +1,6 @@
-//! `search_log`: the owner's board searches, for Insights (zero results, rephrasing, clicks below rank 3). Queries
-//! only, never results; 30 days; never indexed or exported; the owner can clear it.
+//! `search_log`: the owner's palette searches (the board's and the app's), for Insights (zero results, rephrasing,
+//! clicks below rank 3). Queries only, never results, and never one masking would change; 30 days; never indexed or
+//! exported; the owner can clear it.
 
 use rusqlite::params;
 use serde::Serialize;
@@ -20,7 +21,13 @@ pub struct LogStats {
     pub clicks_below_3: i64,
 }
 
-/// One board search.
+/// Whether loom's masking would change `q`: then it is never stored.
+fn holds_secret(q: &str) -> bool {
+    use crate::domain::mask::{mask_command, withhold_lines};
+    withhold_lines(q) != q || mask_command(q) != q
+}
+
+/// One palette search.
 #[derive(Clone, Debug, Default)]
 pub struct LogEntry {
     pub at: String,
@@ -32,7 +39,7 @@ pub struct LogEntry {
 
 impl SearchDb {
     /// One palette search (the board's or the app's) at `now`, its query cut to 200 characters; false for an empty
-    /// query, which is not logged.
+    /// query, and for one that looks like it holds a secret (a token, a key, an assignment), which are not logged.
     pub fn log_palette(
         &mut self,
         now: crate::clock::Ts,
@@ -42,7 +49,7 @@ impl SearchDb {
         ms_to_click: Option<i64>,
     ) -> Result<bool> {
         let query: String = q.trim().chars().take(200).collect();
-        if query.is_empty() {
+        if query.is_empty() || holds_secret(&query) {
             return Ok(false);
         }
         let window = now.minus(std::time::Duration::from_secs(REPHRASE_S as u64)).to_string();

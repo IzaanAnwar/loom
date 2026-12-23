@@ -10,7 +10,7 @@ use crate::cli::app::{App, Out};
 use crate::domain::model::Source;
 use crate::error::{Error, Result};
 use crate::search::engine::{self, Request, Results};
-use crate::search::index::{DENY, Indexer};
+use crate::search::index::Indexer;
 use crate::search::{eval, query};
 use crate::store::search::SearchDb;
 
@@ -197,7 +197,7 @@ fn setup(app: &mut App, from: Option<&std::path::Path>) -> Result<Out> {
     let done = crate::search::embed::setup::run(&dir, from)?;
     let lines: Vec<String> = done.iter().map(|i| format!("{} {}", i.how, i.name)).collect();
     let text = format!(
-        "{}\ninstalled in {}; loom serve loads it on the next search and embeds the index in the background",
+        "{}\ninstalled in {}; the loom app (or `loom serve`) loads it and embeds the index in the background",
         lines.join("\n"),
         dir.display()
     );
@@ -221,22 +221,10 @@ fn forget(app: &mut App, target: &str) -> Result<Out> {
     let words = format!("forget {target} from loom's search index");
     let refusal = "`loom search forget` is the owner's";
     app.write(Source::Cli, |_, ctx| ctx.as_owner_for(crate::owner::Act::Delete, &words, refusal).map(|_| ()))?;
-    // On the writer turn, so no pass is half way through putting it back.
-    let _turn = crate::search::fresh::Writer::take(app.db.path(), std::time::Duration::from_secs(30))?
-        .ok_or_else(|| Error::refused("another process is writing the search index; try again in a moment"))?;
-    let mut db = SearchDb::open(app.db.path(), false)?;
-    let keys = db.keys_for(target)?;
-    let removed = db.remove(&keys)?;
-    let mut deny: Vec<String> = db.meta(DENY)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    for k in keys.iter().map(String::as_str).chain([target]) {
-        if !deny.iter().any(|d| d == k) {
-            deny.push(k.to_string());
-        }
-    }
-    db.set_meta(DENY, &serde_json::to_string(&deny)?)?;
+    let f = crate::search::index::forget(app.db.path(), target)?;
     Out::new(
-        &json!({ "removed": removed, "denied": deny.len() }),
-        format!("forgot {removed} doc(s); kept out from now on"),
+        &json!({ "removed": f.removed, "denied": f.denied }),
+        format!("forgot {} doc(s); kept out from now on", f.removed),
     )
 }
 

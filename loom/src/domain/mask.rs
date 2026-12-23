@@ -3,8 +3,11 @@
 
 pub const MASK: &str = "***";
 const SECRET_WORDS: [&str; 7] = ["token", "password", "passwd", "secret", "key", "auth", "credential"];
-const TOKEN_PREFIXES: [&str; 13] = [
+const TOKEN_PREFIXES: [&str; 15] = [
     crate::domain::ops::guest::TOKEN_PREFIX,
+    // OpenAI's and Anthropic's API keys.
+    "sk-proj-",
+    "sk-ant-",
     "ghp_",
     "gho_",
     "ghu_",
@@ -552,6 +555,8 @@ mod tests {
             ("xargs -n1 mysqldump -phunter2", "xargs -n1 mysqldump -p***"),
             ("caffeinate -i stdbuf -oL /usr/bin/mysql -phunter2", "caffeinate -i stdbuf -oL /usr/bin/mysql -p***"),
             ("mkdir -p dir && mvn -pl domains && ssh -p 22 h", "mkdir -p dir && mvn -pl domains && ssh -p 22 h"),
+            ("llm sk-proj-AbC123xyz789QwE456 run", "llm sk-proj-*** run"),
+            ("llm sk-ant-api03-AbC123xyz789 run", "llm sk-ant-*** run"),
         ];
         for (raw, want) in cases {
             assert_eq!(mask_command(raw), want, "{raw}");
@@ -565,6 +570,8 @@ mod tests {
             "use token=ab12CD34ef56 for it",
             "password is s3cr3t-value",
             "here: ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "sk-proj-AbC123xyz789QwE456rTy",
+            "use sk-ant-api03-AbC123xyz789QwE456 here",
             "AKIAABCDEFGHIJKLMNOP works",
             "psql postgres://app:pa55word@db/app",
             "Authorization: Bearer abc123DEF456ghi",

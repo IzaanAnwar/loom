@@ -30,9 +30,12 @@ pub fn embed_for(db: &Path) -> super::engine::Embed {
     }))
 }
 
-/// What the meaning leg can do for a search on `db`: this process's model when it keeps the index, else on when a
-/// keeper answers the socket, else off.
+/// What the meaning leg can do for a search on `db`: no model installed says so (opening the app would not help),
+/// else this process's model when it keeps the index, else on when a keeper answers the socket, else off.
 pub fn status_for(db: &Path) -> Semantic {
+    if let Err(missing) = super::embed::installed(&super::embed::models_dir(db)) {
+        return missing;
+    }
     if super::fresh::keeps(db) {
         return super::fresh::embedder(db).status();
     }

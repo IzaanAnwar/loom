@@ -357,6 +357,9 @@ impl SearchDb {
                 }
                 changed += 1;
             }
+            if changed > 0 {
+                stale_counts(c)?;
+            }
             Ok(changed)
         })
     }
@@ -384,6 +387,9 @@ impl SearchDb {
                     n += 1;
                 }
             }
+            if n > 0 {
+                stale_counts(c)?;
+            }
             Ok(n)
         })
     }
@@ -403,6 +409,31 @@ impl SearchDb {
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0)).optional()?)
+    }
+
+    /// Deletes the docs at `keys` and stores `deny` under `deny_key` in one transaction, with freed pages zeroed,
+    /// then rewrites the FTS index and empties the WAL, so their text is gone from the files as well as from search.
+    /// Returns how many docs went.
+    pub fn forget(&mut self, keys: &[String], deny_key: &str, deny: &str) -> Result<usize> {
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
+        let removed = self.tx(|c| {
+            let mut n = 0;
+            for k in keys {
+                if let Some(id) =
+                    c.query_row("SELECT id FROM search_doc WHERE key = ?", [k], |r| r.get(0)).optional()?
+                {
+                    drop_doc(c, id)?;
+                    n += 1;
+                }
+            }
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [deny_key, deny])?;
+            stale_counts(c)?;
+            Ok(n)
+        })?;
+        // The deleted rows' words linger in older FTS segments until they are merged into one.
+        self.tx(|c| c.execute("INSERT INTO search_fts(search_fts) VALUES('optimize')", []))?;
+        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(removed)
     }
 
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
@@ -476,7 +507,7 @@ impl SearchDb {
                 "DELETE FROM search_ref; DELETE FROM search_chunk; DELETE FROM search_doc; DELETE FROM search_source; \
                  DELETE FROM search_fts; \
                  DELETE FROM meta WHERE key IN ('search.cursor', 'search.gh_thread_at', 'search.indexed_at', \
-                 'search.files_at');",
+                 'search.files_at', 'search.embed_counts');",
             )
         })
     }
@@ -1117,6 +1148,13 @@ pub enum AllIds {
     Pr,
     Session,
     Message,
+}
+
+/// The embedded and waiting chunk counts, kept so an answer's footer needs no scan; dropped by every chunk write.
+pub(crate) const COUNTS: &str = "search.embed_counts";
+
+pub(crate) fn stale_counts(c: &Connection) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM meta WHERE key = ?", [COUNTS]).map(|_| ())
 }
 
 fn drop_doc(c: &Connection, id: i64) -> rusqlite::Result<()> {

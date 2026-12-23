@@ -259,23 +259,27 @@ pub fn snippet(text: &str, terms: &[String], phrases: &[Vec<String>]) -> (String
     (out, marks)
 }
 
-/// Levenshtein distance, stopping early past `max`.
+/// Edit distance with two neighbours swapped counted as one edit (`deplyo`, `deploy`), stopping early past `max`.
 pub fn distance(a: &str, b: &str, max: usize) -> Option<usize> {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     if a.len().abs_diff(b.len()) > max {
         return None;
     }
+    let mut before: Vec<usize> = Vec::new();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.iter().enumerate() {
         let mut cur = vec![i + 1; b.len() + 1];
         for (j, cb) in b.iter().enumerate() {
             cur[j + 1] = (prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+            if i > 0 && j > 0 && *ca == b[j - 1] && a[i - 1] == *cb {
+                cur[j + 1] = cur[j + 1].min(before[j - 1] + 1);
+            }
         }
         if cur.iter().min().copied().unwrap_or(0) > max {
             return None;
         }
-        prev = cur;
+        before = std::mem::replace(&mut prev, cur);
     }
     prev.last().copied().filter(|&d| d <= max)
 }
@@ -351,5 +355,7 @@ mod tests {
         assert_eq!(distance("phsing", "phishing", 2), Some(2));
         assert_eq!(distance("secuity", "security", 2), Some(1));
         assert_eq!(distance("abc", "xyzuvw", 2), None);
+        assert_eq!(distance("deplyo", "deploy", 2), Some(1), "a swapped pair is one edit");
+        assert_eq!(distance("ab", "ba", 1), Some(1));
     }
 }

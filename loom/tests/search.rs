@@ -788,6 +788,18 @@ fn a_search_with_no_keeper_never_loads_a_model() {
     assert!(Semantic::NoServe.line().contains("loom app is open"), "{}", Semantic::NoServe.line());
 }
 
+/// With no model installed the state says so, keeper or not: opening the app would not turn meaning search on.
+#[test]
+fn no_model_installed_says_to_set_it_up() {
+    use loom::search::embed::{Semantic, runtime};
+    let fx = fixture("search-no-model");
+    if runtime().is_none() {
+        return;
+    }
+    assert_eq!(loom::search::sock::status_for(&db_path(&fx)), Semantic::NoModel);
+    assert!(Semantic::NoModel.line().contains("loom search setup"), "{}", Semantic::NoModel.line());
+}
+
 /// With no chunk embedded yet a query's vector would match nothing, so the model is not asked for one.
 #[test]
 fn nothing_embedded_asks_the_model_for_nothing() {
@@ -1383,5 +1395,170 @@ fn catching_up_a_backlog_measured() {
         percentile(&holds, 0.5),
         percentile(&holds, 0.95),
         holds.last().unwrap()
+    );
+}
+
+/// A forgotten doc's text leaves loom.db's files, not only its search: the freed pages are zeroed, the FTS index is
+/// merged and the WAL emptied.
+#[test]
+fn a_forgotten_doc_leaves_the_files() {
+    use loom::search::model::Kind;
+    let fx = fixture("search-forget-bytes");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    let filler: Vec<_> = (0..2000)
+        .map(|n| {
+            let body = format!("Ordinary notes number {n} about the release train.");
+            doc(&format!("doc:/notes/{n}.md#a"), Kind::Doc, &format!("Notes {n}"), None, &body)
+        })
+        .collect();
+    for part in filler.chunks(200) {
+        db.put(part).unwrap();
+    }
+    let key = "doc:/notes/pasted.md#a";
+    db.put(&[doc(key, Kind::Doc, "Pasted", None, "The vault code is quokkasecretxyz for now.")]).unwrap();
+    drop(db);
+    let token = b"quokkasecretxyz";
+    let held = |fx: &Fixture| {
+        ["loom.db", "loom.db-wal"]
+            .iter()
+            .any(|f| std::fs::read(fx.env.dir.join(f)).is_ok_and(|b| b.windows(token.len()).any(|w| w == token)))
+    };
+    assert!(held(&fx), "the token is in the files before the forget");
+    let f = loom::search::index::forget(&db_path(&fx), key).unwrap();
+    assert_eq!(f.removed, 1);
+    assert!(ask(&fx, "quokkasecretxyz").results.is_empty());
+    assert!(!held(&fx), "the token's bytes are gone from loom.db and its WAL");
+}
+
+/// The search log never stores a query loom's masking would change: a token, a key, an assignment.
+#[test]
+fn the_search_log_never_keeps_a_secret() {
+    let fx = fixture("search-log-secret");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    for q in [
+        "ghp_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A",
+        "where did sk-proj-4fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z go",
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI7K7MDENG",
+    ] {
+        assert!(!db.log_palette(fx.env.now(), q, 0, None, None).unwrap(), "{q}");
+    }
+    assert!(db.log_palette(fx.env.now(), "session resume", 3, Some(1), Some(900)).unwrap());
+    let c = rusqlite::Connection::open(db_path(&fx)).unwrap();
+    let mut st = c.prepare("SELECT query FROM search_log").unwrap();
+    let rows: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(rows, ["session resume"]);
+}
+
+/// A typo of a word only one chunk holds is corrected too, and two swapped letters count as one edit.
+#[test]
+fn a_typo_of_a_rare_word_finds_it() {
+    let mut fx = fixture("search-rare-typo");
+    seed(&mut fx);
+    let id = fx.env.work("Cache behaviour under load");
+    fx.env
+        .as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &id, "Kestrel eviction drops the hot keys first.", false));
+    fx.env.as_(&human(), |tx, ctx| ops::msg::send(tx, ctx, "all", "Deploy freeze until the release train lands"));
+    index(&fx, fx.env.now());
+    for quick in [false, true] {
+        let run = |q: &str| {
+            let req =
+                Request { q: q.into(), limit: 20, now: Some(fx.env.now()), correct: true, quick, ..Default::default() };
+            engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap()
+        };
+        let k = run("kestral eviction");
+        assert_eq!((k.corrected_from.as_deref(), k.query.as_str()), (Some("kestral eviction"), "kestrel eviction"));
+        assert_eq!(ids(&k).first(), Some(&format!("work:{id}")), "quick {quick}");
+        let d = run("deplyo freeze");
+        assert_eq!(d.query, "deploy freeze", "quick {quick}");
+        assert!(ids(&d).first().is_some_and(|x| x.starts_with("msg:")), "quick {quick}: {:?}", ids(&d));
+    }
+}
+
+/// The footer's embedding counts are kept, so an answer needs no scan, and every chunk write drops them.
+#[test]
+fn the_embedding_counts_are_kept_until_a_chunk_changes() {
+    use loom::search::model::Kind;
+    let fx = fixture("search-counts");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    db.put(&[doc("doc:/a.md#a", Kind::Doc, "A", None, "A section long enough to be embedded later on, surely.")])
+        .unwrap();
+    let (embedded, waiting) = db.embed_counts().unwrap();
+    db.keep_embed_counts().unwrap();
+    assert_eq!(db.meta("search.embed_counts").unwrap(), Some(format!("{embedded} {waiting}")));
+    let chunk: i64 = rusqlite::Connection::open(db_path(&fx))
+        .unwrap()
+        .query_row("SELECT id FROM search_chunk WHERE emb IS NULL LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    db.set_embeddings(&[(chunk, loom::search::embed::to_blob(&concept_vector("a section")))]).unwrap();
+    assert_eq!(db.meta("search.embed_counts").unwrap(), None, "the vector's write dropped them");
+    assert_eq!(db.embed_counts().unwrap(), (embedded + 1, waiting - 1));
+    assert!(db.has_embeddings().unwrap());
+    db.keep_embed_counts().unwrap();
+    db.put(&[doc("doc:/b.md#a", Kind::Doc, "B", None, "Another section that waits for its vector to be made.")])
+        .unwrap();
+    assert_eq!(db.meta("search.embed_counts").unwrap(), None, "a new doc's chunks dropped them");
+    assert_eq!(db.embed_counts().unwrap(), (embedded + 1, waiting));
+}
+
+/// A keeper builds an index never built in slices back to back, not one slice per indexer tick.
+#[test]
+fn a_keeper_builds_a_new_index_without_waiting_between_slices() {
+    use loom::search::fresh;
+    let mut fx = fixture("search-first-build");
+    for n in 0..300 {
+        let id = fx.env.work(&format!("Harbour item {n} for the build"));
+        for c in 0..4 {
+            fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &id, &format!("Pier note {c} of {n}"), false));
+        }
+    }
+    let path = db_path(&fx);
+    let start = std::time::Instant::now();
+    let keeper = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+    let built = || SearchDb::open(&path, true).unwrap().meta(loom::search::index::CURSOR).unwrap().is_some();
+    while !built() {
+        assert!(start.elapsed() < Duration::from_secs(20), "never built");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let took = start.elapsed();
+    drop(keeper);
+    assert!(took < Duration::from_millis(4500), "built in {took:?}: a slice waited for the next tick");
+}
+
+/// The first build of the reviewer's stand-in by a keeper: wall time and this process's CPU (run by hand).
+#[test]
+#[ignore]
+fn a_first_build_measured() {
+    use loom::search::fresh;
+    let mut fx = fixture("search-first-build-measured");
+    for n in 0..600 {
+        let id = fx.env.work(&format!("Backlog item {n} for the release train"));
+        for c in 0..8 {
+            fx.env.as_(&human(), |tx, ctx| {
+                ops::comment::add(tx, ctx, &id, &format!("Seed note {c} on the build gate"), false)
+            });
+        }
+    }
+    let cpu = || {
+        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+        let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+        t(u.ru_utime) + t(u.ru_stime)
+    };
+    let path = db_path(&fx);
+    let (start, cpu0) = (std::time::Instant::now(), cpu());
+    let keeper = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+    let built = || SearchDb::open(&path, true).unwrap().meta(loom::search::index::CURSOR).unwrap().is_some();
+    while !built() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (wall, used) = (start.elapsed().as_secs_f64(), cpu() - cpu0);
+    drop(keeper);
+    let (docs, chunks) = SearchDb::open(&path, true).unwrap().counts().unwrap();
+    eprintln!(
+        "MEASURE first build of {docs} docs ({chunks} chunks): {wall:.2} s wall, {used:.2} s CPU ({:.0}% of one core)",
+        100.0 * used / wall
     );
 }

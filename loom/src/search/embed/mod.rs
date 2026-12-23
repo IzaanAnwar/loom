@@ -1,7 +1,7 @@
-//! LOOM-158 chunk 2: meaning search's embeddings. bge-small-en-v1.5 (BAAI, MIT, 384 dims) as int8 ONNX, run by the
+//! Meaning search's embeddings. bge-small-en-v1.5 (BAAI, MIT, 384 dims) as int8 ONNX, run by the
 //! official ONNX Runtime loaded from the models directory (`loom search setup` puts both there, pinned and checked by
-//! SHA-256; nothing is downloaded at build or run time). The keeper (the app or `loom serve`) holds the model and
-//! answers query vectors over `search.sock`; a CLI with no keeper to ask loads it itself.
+//! SHA-256; nothing is downloaded at build or run time). Only the keeper (the app or `loom serve`) loads the model;
+//! every other process asks it over `search.sock`, and with no keeper search is words only.
 
 pub mod setup;
 pub mod wordpiece;
