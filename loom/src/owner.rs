@@ -106,7 +106,7 @@ fn now_ms() -> i64 {
     if let Some(ms) = testing::now() {
         return ms;
     }
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default()
+    crate::clock::Clock::now(&crate::clock::SystemClock).unix_ms()
 }
 
 /// The window's span in words for a dialog: "8h".
