@@ -145,8 +145,8 @@ pub fn to_work(r: &dyn Reader, ctx: &Ctx, spec: &str) -> Result<Option<To>> {
         // An item of this board's own (not a team outcome) is ours: a teammate's item of the same id is another one.
         if !pr && r.work(&key)?.is_some() && !super::team::is_team_outcome(r, &key)? {
             return Err(Error::usage(format!(
-                "no live session here holds {key}: name a session, `orchestrator`, or a teammate's item as \
-                 person:{key} (`loom room who`)"
+                "no live session here holds {key}: name a session, `orchestrator`, `work:{key}` (everyone on the \
+                 item, or its mailbox until someone takes it), or a teammate's item as person:{key} (`loom room who`)"
             )));
         }
     }

@@ -239,7 +239,7 @@ pub fn ctx<'a>(cfg: &'a Config, now: Ts, g: &Guest) -> Ctx<'a> {
 /// silence as for a session.
 pub fn seen(tx: &mut dyn Tx, ctx: &Ctx, busy: bool) -> Result<()> {
     let Some(sid) = ctx.session_id.as_deref() else { return Ok(()) };
-    tx.touch_session(sid, ctx.now)?;
+    super::session::touch(tx, ctx, sid)?;
     super::room::touch_presence(tx, sid, if busy { "busy" } else { "idle" }, ctx.now)
 }
 

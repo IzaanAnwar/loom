@@ -87,18 +87,9 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             let hours = a.hours.unwrap_or(24 * 7).min(24 * 90);
             read(app, &|r, ctx| value(ops::room::threads(r, ctx.now.minus(Duration::from_secs(hours * 3600)))?))
         }),
-        RoomThread => arguments::<ItemArgs>(args).and_then(|a| {
-            read(app, &|r, ctx| {
-                let work = ops::need_work(r, &a.id)?;
-                Ok(json!({
-                    "messages": ops::room::thread(r, ctx, &work.id)?,
-                    "pins": ops::pin::list(r, Some(&work.id), false)?,
-                    "artefacts": ops::artefact::list(r, Some(&work.id))?,
-                    "work": work.id,
-                    "title": work.title,
-                }))
-            })
-        }),
+        RoomThread => {
+            arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::room::item_thread(r, ctx, &a.id)?)))
+        }
         RoomDigest => arguments::<HoursArgs>(args).and_then(|a| {
             let hours = a.hours.unwrap_or(24).min(24 * 30);
             read(app, &|r, ctx| value(ops::room::digest(r, ctx.now, ctx.now.minus(Duration::from_secs(hours * 3600)))?))

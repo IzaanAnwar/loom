@@ -344,7 +344,7 @@ pub fn heartbeat(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     }
     tx.touch_run(id, ctx.now)?;
     if let Some(s) = &r.session_id {
-        tx.touch_session(s, ctx.now)?;
+        super::session::touch(tx, ctx, s)?;
     }
     if matches!(r.exec_state, ExecState::Lost | ExecState::Stalled) {
         let ev = ctx.event(ty::RUN_REVIVED).session(r.session_id.as_deref()).run(Some(id)).work(r.work_id.as_deref());
