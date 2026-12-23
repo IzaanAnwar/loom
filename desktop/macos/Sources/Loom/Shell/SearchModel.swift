@@ -20,8 +20,28 @@ nonisolated enum SearchKind: String, CaseIterable, Sendable {
         }
     }
 
+    /// What VoiceOver says for the row's mark.
+    var name: String {
+        switch self {
+        case .item: "Item"
+        case .handoff: "Handoff note"
+        case .comment: "Comment"
+        case .evidence: "Evidence"
+        case .decision: "Decision"
+        case .mistake: "Mistake"
+        case .pr: "Pull request"
+        case .commit: "Commit"
+        case .message: "Room message"
+        case .session: "Session"
+        case .prompt: "Your message"
+        case .answer: "Agent reply"
+        case .report: "Agent report"
+        case .doc: "Doc"
+        }
+    }
+
     /// Read where it matched in a sheet, not on a page.
-    var previewed: Bool { [.prompt, .answer, .report, .doc, .message].contains(self) }
+    var previewed: Bool { [.prompt, .answer, .report, .doc].contains(self) }
 }
 
 /// A run of the snippet: plain, or one of the words searched for.
@@ -49,6 +69,8 @@ nonisolated struct SearchHit: Hashable, Sendable, Identifiable {
     let sessionID: String?
     let more: Int
     let reply: String?
+    /// Ids the row names: a prompt's lead to the item it was about.
+    let refs: [String]
 
     init?(_ json: JSON) {
         guard let id = json["id"].string, let kind = SearchKind(rawValue: json["kind"].string ?? "") else { return nil }
@@ -68,6 +90,18 @@ nonisolated struct SearchHit: Hashable, Sendable, Identifiable {
         sessionID = json["session_id"].string
         more = json["more"].int ?? 0
         reply = json["reply"].string
+        refs = json["refs"].array.compactMap(\.string)
+    }
+
+    /// The item a message of the owner's or an agent's led to, as the board's ⌥Return opens it.
+    var ledTo: String? {
+        guard [.prompt, .answer, .report].contains(kind) else { return nil }
+        return refs.first { ref in
+            let parts = ref.split(separator: "-")
+            guard parts.count == 2, let prefix = parts.first, Int(parts[1]) != nil else { return false }
+            return prefix.first?.isUppercase == true && prefix.allSatisfy { $0.isUppercase || $0.isNumber }
+                && !["D", "M", "MK", "REL"].contains(String(prefix))
+        }
     }
 
     /// The snippet cut into plain and matched runs, so the words searched for can stand out.
@@ -154,6 +188,28 @@ nonisolated struct SearchGroup: Hashable, Sendable {
     }
 }
 
+/// A filter the query holds (`repo:loom`, `type:pr`, a time word): removing it removes its words.
+nonisolated struct SearchChip: Hashable, Sendable {
+    let kind: String
+    let label: String
+    let token: String
+
+    init?(_ json: JSON) {
+        guard let token = json["token"].string, !token.isEmpty else { return nil }
+        self.token = token
+        kind = json["kind"].string ?? ""
+        label = json["label"].string ?? token
+    }
+
+    /// The query without this filter's words.
+    func removed(from query: String) -> String {
+        guard let range = query.range(of: token) else { return query }
+        var rest = query
+        rest.removeSubrange(range)
+        return rest.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
 /// `search.query`'s answer.
 nonisolated struct SearchAnswer: Hashable, Sendable {
     var query = ""
@@ -162,6 +218,11 @@ nonisolated struct SearchAnswer: Hashable, Sendable {
     var groups: [SearchGroup] = []
     var total = 0
     var suggestion: String?
+    /// The words as typed, when they found nothing and `query` is the spelling loom searched instead.
+    var correctedFrom: String?
+    /// The filter to take off when filters left nothing.
+    var relax: SearchChip?
+    var chips: [SearchChip] = []
     var index = SearchIndex()
 
     init() {}
@@ -173,6 +234,9 @@ nonisolated struct SearchAnswer: Hashable, Sendable {
         groups = json["groups"].array.map(SearchGroup.init)
         total = json["total"].int ?? 0
         suggestion = json["suggestion"].string
+        correctedFrom = json["corrected_from"].string
+        relax = SearchChip(json["relax"])
+        chips = json["parsed"]["chips"].array.compactMap(SearchChip.init)
         index = SearchIndex(json["index"])
     }
 }
@@ -188,8 +252,8 @@ nonisolated enum SearchFilter: String, CaseIterable, Sendable {
         case .messages: "Room"
         case .sessions: "Sessions"
         case .prs: "PRs"
-        case .said: "Said by me"
-        case .replies: "Agent replies"
+        case .said: "You said"
+        case .replies: "Replies"
         case .docs: "Docs"
         }
     }
@@ -208,6 +272,18 @@ nonisolated enum SearchFilter: String, CaseIterable, Sendable {
         }
     }
 
+    /// The filter a group's "more" line narrows to.
+    static func narrowing(group: String) -> SearchFilter? {
+        switch group {
+        case "items": .items
+        case "messages": .messages
+        case "sessions": .sessions
+        case "prs": .prs
+        case "docs": .docs
+        default: nil
+        }
+    }
+
     var kinds: [String] {
         switch self {
         case .everything: []
@@ -222,10 +298,13 @@ nonisolated enum SearchFilter: String, CaseIterable, Sendable {
     }
 }
 
-/// A heading and the rows under it.
+/// A heading and the rows under it, and how many more its group holds.
 nonisolated struct SearchSection: Hashable, Sendable {
     let title: String
     let hits: [SearchHit]
+    var more = 0
+    /// What the "more" line narrows to.
+    var narrows: SearchFilter?
 }
 
 nonisolated enum SearchSections {
@@ -249,32 +328,34 @@ nonisolated enum SearchSections {
         for group in answer.groups where group.shown {
             let typedHere = group.rows.contains { $0.why == "phrase" }
             let rows = group.rows.filter { $0.id != top?.id }.prefix(typedHere ? typed : perGroup)
-            if !rows.isEmpty { out.append(SearchSection(title: typedHere ? "Your messages" : group.label, hits: Array(rows))) }
+            guard !rows.isEmpty else { continue }
+            let held = rows.count + (group.rows.contains { $0.id == top?.id } ? 1 : 0)
+            out.append(SearchSection(title: typedHere ? "Your messages" : group.label, hits: Array(rows),
+                                     more: max(0, group.total - held), narrows: SearchFilter.narrowing(group: group.key)))
         }
         return out
     }
-
-    /// Rows past those shown, for the "more" line.
-    static func more(_ answer: SearchAnswer, shown: [SearchSection]) -> Int {
-        let ids = Set(shown.flatMap { $0.hits.map(\.id) })
-        let total = answer.groups.reduce(0) { $0 + $1.total }
-        return max(0, total - ids.count)
-    }
 }
 
-/// Where a hit opens: the item at its field, the decision, the room message, the conversation at its moment, or a
-/// document's section.
+/// Where a hit opens: the item at the part that matched, an open ask on Today or a settled decision read in full, the
+/// room at its message, the conversation at its moment, the mistake, or a document's section.
 nonisolated enum SearchOpening: Hashable, Sendable {
-    nonisolated enum Field: Hashable, Sendable { case overview, thread }
+    /// The part of an item a hit matched: its tab, and the section the page scrolls to.
+    nonisolated enum Spot: Hashable, Sendable {
+        case overview, thread, handoff, links
 
-    case item(String, Field)
-    case decision(String)
+        var onThread: Bool { self == .thread }
+    }
+
+    case item(String, Spot)
+    case ask(String)
     case moment(session: String, line: Int)
     case preview(String)
+    case message(String)
     case session(String)
     case run(String)
     case link(URL)
-    case mistakes
+    case mistake(String?)
 
     static func of(_ hit: SearchHit) -> SearchOpening {
         let (path, query, anchor) = split(hit.target)
@@ -284,14 +365,29 @@ nonisolated enum SearchOpening: Hashable, Sendable {
             }
         }
         if hit.kind.previewed { return .preview(hit.id) }
+        if hit.kind == .message {
+            // A message on an item lives in that item's thread; any other in the room's.
+            if let work = hit.workID { return .item(work, .thread) }
+            if let id = query["m"] { return .message(id) }
+            return .preview(hit.id)
+        }
         if let url = URL(string: hit.target), url.scheme == "https" || url.scheme == "http" { return .link(url) }
         if let id = path.dropping("/work/") {
-            return .item(id, anchor?.hasPrefix("c-") == true ? .thread : .overview)
+            let spot: Spot = switch anchor {
+            case let a? where a.hasPrefix("c-"): .thread
+            case "handoff": .handoff
+            case let a? where a.hasPrefix("e-") || a == "pr": .links
+            default: .overview
+            }
+            return .item(id, spot)
         }
-        if let id = path.dropping("/decisions/") { return .decision(id) }
+        if let id = path.dropping("/decisions/") {
+            // Only an open ask waits on Today; a settled one reads in full where it was decided.
+            return hit.state == "open" ? .ask(id) : .preview(hit.id)
+        }
         if let id = path.dropping("/sessions/") { return .session(id) }
         if let id = path.dropping("/runs/") { return .run(id) }
-        if path == "/mistakes" { return .mistakes }
+        if path == "/mistakes" { return .mistake(query["id"]) }
         if let work = hit.workID { return .item(work, .overview) }
         return .preview(hit.id)
     }

@@ -12,6 +12,8 @@ struct ItemDetail: View {
     @State private var failure: String?
     /// Why a shared card's links could not be read: the card still shows, with the reason where its links go.
     @State private var linksFailure: String?
+    /// The part a search hit asked for, scrolled to once the item has loaded.
+    @State private var spot: SearchOpening.Spot?
     @Environment(\.openWindow) private var openWindow
 
     enum ItemTab: String, CaseIterable { case overview = "Overview", activity = "Activity", thread = "Thread" }
@@ -31,6 +33,7 @@ struct ItemDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let item {
+                ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         TitleLine(model: model, item: item)
@@ -53,6 +56,14 @@ struct ItemDetail: View {
                 }
                 .scrollIndicators(.automatic)
                 .pinnedHeader { header(item) }
+                .task(id: "\(String(describing: spot))|\(detail != nil)") {
+                    guard let wanted = spot, detail != nil else { return }
+                    // The section is laid out a frame after its tab shows.
+                    await Task.yield()
+                    withMotion(Motion.panel) { proxy.scrollTo(wanted, anchor: .top) }
+                    spot = nil
+                }
+                }
             } else if let failure {
                 ErrorState(title: "Can’t open this item", reason: failure) { await load() }
             } else {
@@ -66,10 +77,12 @@ struct ItemDetail: View {
         }
         .onExitCommand { if isPanel { model.select(nil) } }
         .task(id: "\(selection)|\(model.refreshCount)") { await load() }
-        .onChange(of: model.wantedItemField, initial: true) { _, field in
-            guard let field else { return }
-            model.wantedItemField = nil
-            tab = field == .thread ? .thread : .overview
+        .onChange(of: model.openAt, initial: true) { _, wanted in
+            // Only the item the hit named takes it: another item still on screen leaves it be.
+            guard case .item(let id, let part)? = wanted, case .agent(id) = selection else { return }
+            model.openAt = nil
+            tab = part.onThread ? .thread : .overview
+            spot = part == .handoff || part == .links ? part : nil
         }
     }
 

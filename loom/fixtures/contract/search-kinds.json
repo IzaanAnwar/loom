@@ -1,0 +1,11 @@
+{
+  "item": ["item", "handoff", "comment", "evidence"],
+  "decision": ["decision"],
+  "pr": ["pr", "commit"],
+  "message": ["message"],
+  "session": ["session", "prompt", "answer", "report", "mistake"],
+  "prompt": ["prompt"],
+  "answer": ["answer"],
+  "report": ["report"],
+  "doc": ["doc"]
+}

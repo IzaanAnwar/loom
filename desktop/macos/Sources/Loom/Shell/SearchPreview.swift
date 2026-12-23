@@ -25,7 +25,7 @@ struct SearchPreview: View {
             Rectangle().fill(Ink.line).frame(height: 1)
             footer
         }
-        .frame(width: Metrics.palette, height: 520)
+        .frame(width: Metrics.palette, height: Metrics.previewHeight)
         .background(Ink.card)
         .task(id: hit.id) { await load() }
         .onExitCommand { dismiss() }
@@ -34,6 +34,7 @@ struct SearchPreview: View {
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: hit.kind.symbol).font(Glyph.row).foregroundStyle(Ink.secondary)
+                .accessibilityLabel(hit.kind.name)
             Text(hit.title).font(TextStyle.title).foregroundStyle(Ink.label).lineLimit(1)
             Spacer(minLength: 8)
             if let when = hit.at.loomDate {
@@ -53,10 +54,15 @@ struct SearchPreview: View {
                     ForEach(lines.indices, id: \.self) { index in
                         let line = lines[index]
                         let mine = line["who"].string == "you"
+                        let found = index == focus
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(mine ? "You" : "Agent").font(TextStyle.caption).foregroundStyle(Ink.tertiary)
+                            // The line search found says so in words, not by its colour alone.
+                            Text(mine ? (found ? "You · found here" : "You") : (found ? "Agent · found here" : "Agent"))
+                                .font(TextStyle.caption).foregroundStyle(found ? Ink.secondary : Ink.tertiary)
                             Text(line["text"].text).font(TextStyle.body).foregroundStyle(Ink.label).textSelection(.enabled)
                         }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(found ? .isSelected : [])
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
@@ -89,11 +95,16 @@ struct SearchPreview: View {
                 CopyButton(help: "Copy the line that reopens this session") { resume }
             }
             Spacer()
-            if hit.kind == .message {
-                Button("Open Room") { dismiss(); model.go(to: .room) }.buttonStyle(.secondary)
+            if hit.kind == .message, let id = hit.id.split(separator: ":").last.map(String.init) {
+                Button("Open in Room") {
+                    dismiss()
+                    model.page = .room
+                    model.openAt = .message(id)
+                }
+                .buttonStyle(.secondary)
             }
-            if let work = hit.workID {
-                Button("Open \(work)") { dismiss(); model.page = .work; model.select(.agent(work)) }.buttonStyle(.secondary)
+            if let work = hit.workID ?? hit.ledTo {
+                Button("Open \(work)") { dismiss(); model.showItem(work, at: .overview) }.buttonStyle(.secondary)
             }
             Button("Done") { dismiss() }.buttonStyle(.primary).keyboardShortcut(.defaultAction)
         }

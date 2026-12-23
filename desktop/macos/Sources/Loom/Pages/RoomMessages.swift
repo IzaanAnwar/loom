@@ -117,6 +117,8 @@ struct RoomConversation: View {
         .onGeometryChange(for: Bool.self) { $0.size.width < 1100 } action: { isNarrow = $0 }
         .environment(\.roomThreadWork, work)
         .onExitCommand { if thread != nil { open(nil) } }
+        .onChange(of: lines.map(\.id), initial: true) { _, ids in openFound(in: ids) }
+        .onChange(of: model.openAt) { openFound(in: lines.map(\.id)) }
         .onChange(of: notes) { _, show in
             older = []
             before = nil
@@ -178,7 +180,7 @@ struct RoomConversation: View {
     /// The messages and the box under them.
     private var feed: some View {
             PageBody(data: data, title: title) { page in
-                MessageList(lines: lines, earlier: more(page) == nil ? nil : { await loadEarlier(page) }) {
+                MessageList(lines: lines, earlier: more(page) == nil ? nil : { await loadEarlier(page) }, focus: picked) {
                     head(page)
                 } row: { entry, continues in
                     switch entry {
@@ -202,6 +204,13 @@ struct RoomConversation: View {
                 .foregroundStyle(Ink.secondary)
                 .help("Send it as a question that waits for an answer")
         }
+    }
+
+    /// A message search found opens with its thread once it is among the lines read.
+    private func openFound(in ids: [String]) {
+        guard case .message(let id)? = model.openAt, ids.contains(id) else { return }
+        model.openAt = nil
+        open(id)
     }
 
     private func open(_ id: String?) {
@@ -328,6 +337,8 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
     /// The conversation's lines, made once per answer.
     let lines: [MessageLine]
     var earlier: (() async -> Void)?
+    /// A message to bring into view: the one a search found.
+    var focus: String?
     @ViewBuilder var head: () -> Head
     @ViewBuilder var row: (RoomEntry, Bool) -> Row
     /// The message box: it sits in the scroll view's bottom inset, so the messages pass under it and it takes every
@@ -383,6 +394,9 @@ struct MessageList<Head: View, Row: View, Footer: View>: View {
         }
         .onChange(of: lines.last?.id) { _, _ in
             if atEnd { withMotion(Motion.fold) { position.scrollTo(edge: .bottom) } }
+        }
+        .onChange(of: focus) { _, id in
+            if let id, lines.contains(where: { $0.id == id }) { withMotion(Motion.panel) { position.scrollTo(id: id, anchor: .center) } }
         }
         .onAppear {
             // Open on the newest message's first line, so a long last message reads from its start.

@@ -329,8 +329,11 @@ final class TodayModel {
     var search = false
     /// A search hit read where it matched, in a sheet over the window.
     var searchPreview: SearchHit?
-    /// The item tab a search hit asked for (a comment opens the thread); the item takes it and clears it.
-    var wantedItemField: SearchOpening.Field?
+    /// Where a search hit asked to land: an item's part, a room message, a mistake. Only the view showing that id
+    /// takes it, and clears it.
+    var openAt: SearchOpening?
+    /// ⌘K's search, one per window, so its recents and its answer outlive each redraw.
+    @ObservationIgnored private(set) lazy var paletteSearch = PaletteSearch { [weak self] in self?.client }
     /// An item to open in its own window; the window shell picks it up.
     var windowRequest: Selection?
     var create = false
@@ -575,6 +578,33 @@ final class TodayModel {
     func documentFolders() async -> [String] {
         guard let client, let recent: JSON = try? await client.call("docs.recent") else { return [] }
         return recent["roots"].array.compactMap(\.string)
+    }
+
+    /// Opens a search hit where it matched; `ledTo` opens the item a message of the owner's or an agent's led to.
+    func open(_ hit: SearchHit, ledTo: Bool = false) {
+        if ledTo, let item = hit.ledTo { return showItem(item, at: .overview) }
+        switch SearchOpening.of(hit) {
+        case .item(let id, let spot): showItem(id, at: spot)
+        case .ask(let id): showAsk(id)
+        case .session(let id): showSession(id)
+        case .message(let id):
+            page = .room
+            openAt = .message(id)
+        case .mistake(let id):
+            insightsTab = .mistakes
+            page = .insights
+            openAt = .mistake(id)
+        case .link(let url): Task { await LinkPolicy.open(url, in: self) }
+        case .moment, .preview, .run: searchPreview = hit
+        }
+    }
+
+    /// The board with an item open at one of its parts.
+    func showItem(_ id: String, at spot: SearchOpening.Spot) {
+        if shell.grouping == .shared { shell.grouping = .status }
+        page = .work
+        select(.agent(id))
+        openAt = .item(id, spot)
     }
 
     /// Today, scrolled to an ask, by its own id or the item's it waits on.

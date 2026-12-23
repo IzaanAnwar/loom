@@ -5,13 +5,15 @@ import Testing
 /// ⌘K over loom's search: rows grouped and narrowed as the board shows them, the words searched for marked, and
 /// each kind opening where it matched.
 @Suite struct SearchPaletteTests {
-    private static func row(_ id: String, _ kind: String, group: String, target: String = "", why: String = "words",
-                            snippet: String = "", marks: [[Int]] = [], session: String? = nil, work: String? = nil) -> JSON {
+    fileprivate static func row(_ id: String, _ kind: String, group: String, target: String = "", why: String = "words",
+                                snippet: String = "", marks: [[Int]] = [], session: String? = nil, work: String? = nil,
+                                state: String? = nil, refs: [String] = []) -> JSON {
         .object([
             "id": .string(id), "kind": .string(kind), "group": .string(group), "title": .string("Title of \(id)"),
             "target": .string(target), "snippet": .string(snippet), "marks": .array(marks.map { .array($0.map { .number(Double($0)) }) }),
             "where": "body", "why": .string(why), "at": "2026-12-23T10:00:00.000Z",
             "session_id": session.map(JSON.string) ?? .null, "work_id": work.map(JSON.string) ?? .null, "more": 0,
+            "state": state.map(JSON.string) ?? .null, "refs": .array(refs.map(JSON.string)),
         ])
     }
 
@@ -63,7 +65,22 @@ import Testing
         #expect(sections[1].hits.map(\.id) == ["work:ACME-2", "work:ACME-3"], "the top hit is not shown twice")
         #expect(sections.dropFirst().allSatisfy { $0.hits.count <= SearchSections.perGroup })
         #expect(!sections.contains { $0.title == "Docs" }, "a group the engine did not pick stays out")
-        #expect(SearchSections.more(Self.answer(), shown: sections) > 0)
+        #expect(sections[1].more == 2 && sections[1].narrows == .items, "5 items, the top hit and 2 shown: 2 more, narrowed to Items")
+        #expect(sections[2].more == SearchSections.build(Self.answer(), filter: .sessions)[0].hits.count - 2)
+    }
+
+    /// The kinds each filter keeps are the engine's own expansion of the names it sends, read from the file the
+    /// engine's test checks too.
+    @Test func eachFilterKeepsWhatTheEngineSendsBack() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("loom/fixtures/contract/search-kinds.json")
+        let names = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: file))
+        for filter in SearchFilter.allCases where filter != .everything {
+            let engine = Set(try filter.kinds.flatMap { name in try #require(names[name], "\(name) is a name the engine knows") })
+            let admitted = Set(SearchKind.allCases.filter(filter.admits).map(\.rawValue))
+            #expect(admitted == engine, "\(filter)")
+        }
     }
 
     @Test func eachFilterKeepsItsKindsOnly() {
@@ -113,19 +130,30 @@ import Testing
     @Test func eachKindOpensWhereItMatched() {
         let opened = Dictionary(uniqueKeysWithValues: Self.answer().results.map { ($0.kind, SearchOpening.of($0)) })
         #expect(opened[.item] == .item("ACME-1", .overview))
-        #expect(opened[.handoff] == .item("ACME-2", .overview))
+        #expect(opened[.handoff] == .item("ACME-2", .handoff), "at the handoff note")
         #expect(opened[.comment] == .item("ACME-3", .thread), "a comment opens the thread")
-        #expect(opened[.evidence] == .item("ACME-4", .overview))
-        #expect(opened[.decision] == .decision("D-5"))
-        #expect(opened[.mistake] == .mistakes)
+        #expect(opened[.evidence] == .item("ACME-4", .links), "at the links and evidence")
+        #expect(opened[.decision] == .preview("decision:D-5"), "a settled decision reads in full")
+        #expect(opened[.mistake] == .mistake("MK-6"), "the mistake itself")
         #expect(opened[.pr] == .link(URL(string: "https://github.com/acme/app/pull/7")!))
-        #expect(opened[.commit] == .item("ACME-1", .overview))
-        #expect(opened[.message] == .preview("msg:M-9"), "a room message opens on its words")
+        #expect(opened[.commit] == .item("ACME-1", .links), "a commit opens at its item's PRs")
+        #expect(opened[.message] == .message("M-9"), "the room at the message")
         #expect(opened[.session] == .session("s-1"))
         #expect(opened[.prompt] == .moment(session: "s-1", line: 31), "the owner's words open at their moment")
         #expect(opened[.answer] == .moment(session: "s-1", line: 40))
         #expect(opened[.report] == .preview("report:a1b2"))
         #expect(opened[.doc] == .preview("doc:/notes/plan.md#scope"))
+        let open = SearchHit(Self.row("decision:D-8", "decision", group: "items", target: "/decisions/D-8", state: "open"))
+        #expect(open.map(SearchOpening.of) == .ask("D-8"), "an open ask waits on Today")
+        let onItem = SearchHit(Self.row("msg:M-10", "message", group: "messages", target: "/room?m=M-10", work: "ACME-1"))
+        #expect(onItem.map(SearchOpening.of) == .item("ACME-1", .thread), "a message on an item is in its thread")
+        let prompt = SearchHit(Self.row("prompt:s-1:2", "prompt", group: "sessions", refs: ["D-4", "M-2", "ACME-7"]))
+        #expect(prompt?.ledTo == "ACME-7", "⌥Return opens the item a prompt led to, not an ask or a message")
+    }
+
+    @Test func aFilterTheWordsHoldComesOffWithItsWords() {
+        let chip = SearchChip(.object(["kind": "repo", "label": "loom", "token": "repo:loom"]))
+        #expect(chip?.removed(from: "resume repo:loom after reboot") == "resume after reboot")
     }
 
     @Test func recentOpensAreNewestFirstOnceAndKept() throws {
@@ -157,5 +185,153 @@ import Testing
         #expect(index.line?.hasPrefix("Exact words only") == true)
         index.lagSeconds = nil
         #expect(index.line == "Search is being built")
+    }
+}
+
+/// loom's core as the app has it: one call at a time, in order. A call whose caller moved on before its turn is
+/// dropped at the door, as `DesktopClient` drops it; one past the door runs to its end.
+private actor FakeCore: SearchClient {
+    struct Call: Sendable {
+        let operation: String
+        let q: String
+        let quick: Bool
+        let exact: Bool
+    }
+
+    private var queue: [(call: Call, turn: CheckedContinuation<Void, Never>)] = []
+    private(set) var ran: [Call] = []
+    var failing = false
+    private let answer: @Sendable (Call) -> JSON
+
+    init(answer: @escaping @Sendable (Call) -> JSON) {
+        self.answer = answer
+    }
+
+    func search(_ operation: String, _ args: JSON) async throws -> JSON {
+        let call = Call(operation: operation, q: args["q"].string ?? "", quick: args["quick"].bool, exact: args["exact"].bool)
+        await withCheckedContinuation { queue.append((call, $0)) }
+        try Task.checkCancellation()
+        ran.append(call)
+        if failing && operation == "search.query" { throw URLError(.cannotConnectToHost) }
+        return answer(call)
+    }
+
+    var waiting: [Call] { queue.map(\.call) }
+
+    func setFailing(_ on: Bool) { failing = on }
+
+    /// Lets the oldest waiting call that `matches` take its turn.
+    func serve(_ matches: @Sendable (Call) -> Bool = { _ in true }) {
+        guard let at = queue.firstIndex(where: { matches($0.call) }) else { return }
+        queue.remove(at: at).turn.resume()
+    }
+}
+
+/// Each search answers with its words and its pass, so a test can tell which answer shows.
+private func answered(_ call: FakeCore.Call) -> JSON {
+    let total = call.q == "quokkka" && !call.exact ? 1 : (call.exact ? 0 : 1)
+    let rows: [JSON] = total == 0 ? [] : [SearchPaletteTests.row("work:ACME-1", "item", group: "items", target: "/work/ACME-1")]
+    return .object([
+        "query": .string(call.q == "quokkka" && !call.exact ? "quokka" : "\(call.q) \(call.quick ? "quick" : "full")"),
+        "corrected_from": call.q == "quokkka" && !call.exact ? "quokkka" : .null,
+        "results": .array(rows), "groups": .array([]), "total": .number(Double(total)),
+        "index": .object(["behind": 0, "lag_s": 0, "semantic": "on"]),
+    ])
+}
+
+/// The palette's search against a core that answers when the test says: a burst of keys, answers out of order,
+/// a word loom spelled differently, and a core that fails.
+@MainActor @Suite struct PaletteSearchTests {
+    /// Lets every waiting call in, oldest first, until both passes are idle and `done`.
+    private func drain(_ core: FakeCore, _ search: PaletteSearch, until done: () -> Bool = { true }) async {
+        for _ in 0..<10_000 {
+            if await !core.waiting.isEmpty { await core.serve() }
+            else if search.isIdle && done() { return }
+            await Task.yield()
+        }
+        Issue.record("the search never settled")
+    }
+
+    /// Serves waiting calls, oldest first, until one that `stop` matches waits.
+    private func serve(_ core: FakeCore, until stop: (FakeCore.Call) -> Bool) async {
+        for _ in 0..<10_000 {
+            let waiting = await core.waiting
+            if waiting.contains(where: stop) { return }
+            if !waiting.isEmpty { await core.serve() }
+            await Task.yield()
+        }
+        Issue.record("the call never came")
+    }
+
+    @Test func aBurstOfKeysLeavesTheCoreFreeForOtherPages() async {
+        let core = FakeCore(answer: answered)
+        let search = PaletteSearch(settle: .zero) { core }
+        let words = "release notes"
+        for n in 1...words.count { search.ask(String(words.prefix(n))) }
+        var otherDone = false
+        // Another page reads the room while the owner types.
+        Task {
+            _ = try? await core.search("room.read", .object([:]))
+            otherDone = true
+        }
+        await drain(core, search) { otherDone }
+        let ran = await core.ran
+        let searches = ran.filter { $0.operation == "search.query" }
+        #expect(searches.map(\.q) == [words, words], "one quick and one full search, both for the newest words: \(searches.map(\.q))")
+        #expect(ran.prefix { $0.operation != "room.read" }.count <= 1, "the room waited for at most one search: \(ran.map(\.operation))")
+        #expect(search.answer?.query == "\(words) full")
+        #expect(!search.pending)
+    }
+
+    @Test func anAnswerToOlderWordsNeverShows() async {
+        let core = FakeCore(answer: answered)
+        let search = PaletteSearch(settle: .zero) { core }
+        search.ask("plan")
+        await serve(core) { !$0.quick && $0.q == "plan" }
+        #expect(search.answer?.query == "plan quick")
+        search.ask("plans")
+        // The older full search is past waiting for its words; it answers after the newer key.
+        await core.serve { !$0.quick && $0.q == "plan" }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(search.answer?.query != "plan full", "an answer to older words never shows")
+        #expect(search.pending, "the newest words are still coming")
+        await drain(core, search)
+        #expect(search.answer?.query == "plans full")
+        #expect(!search.pending)
+    }
+
+    @Test func wordsLoomSpelledDifferentlyCanBeSearchedAsTyped() async {
+        let core = FakeCore(answer: answered)
+        let search = PaletteSearch(settle: .zero) { core }
+        search.ask("quokkka")
+        await drain(core, search)
+        #expect(search.answer?.correctedFrom == "quokkka" && search.answer?.query == "quokka", "loom's own correction, in one call")
+        search.searchTyped()
+        await drain(core, search)
+        let last = await core.ran.last
+        #expect(last?.q == "quokkka" && last?.exact == true, "the words as typed, at the owner's word")
+        #expect(search.answer?.correctedFrom == nil && search.answer?.total == 0)
+        #expect(search.exact)
+        search.ask("quokkkas")
+        #expect(!search.exact, "new words are corrected again")
+    }
+
+    @Test func aFailedSearchClearsRowsForOtherWords() async {
+        let core = FakeCore(answer: answered)
+        let search = PaletteSearch(settle: .zero) { core }
+        search.ask("alpha")
+        await drain(core, search)
+        #expect(search.answer?.query == "alpha full")
+        await core.setFailing(true)
+        search.ask("beta")
+        await drain(core, search)
+        #expect(search.failure != nil && search.answer == nil, "no rows for alpha under beta")
+        #expect(!search.pending)
+        await core.setFailing(false)
+        search.ask("gamma")
+        await drain(core, search)
+        #expect(search.failure == nil && search.answer?.query == "gamma full")
+        search.ask("")
+        #expect(search.answer == nil && search.failure == nil && !search.pending, "an empty field clears it all")
     }
 }

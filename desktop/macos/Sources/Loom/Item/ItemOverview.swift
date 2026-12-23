@@ -134,7 +134,7 @@ struct ItemOverview: View {
         let children = detail?.detail.children ?? []
         if !prs.isEmpty || !evidence.isEmpty || handoff != nil || !children.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                if !prs.isEmpty || !evidence.isEmpty { SectionLabel("Links and evidence", top: 14) }
+                if !prs.isEmpty || !evidence.isEmpty { SectionLabel("Links and evidence", top: 14).id(SearchOpening.Spot.links) }
                 ForEach(prs) { pr in
                     Link(destination: pr.url) {
                         HStack(spacing: 10) {
@@ -173,6 +173,7 @@ struct ItemOverview: View {
                 }
                 if let handoff {
                     SectionLabel("Handoff note", top: 14)
+                        .id(SearchOpening.Spot.handoff)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(handoff.byline).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                         ClampedText(handoff.body, lines: 6).font(TextStyle.callout).foregroundStyle(Ink.secondary)

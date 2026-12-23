@@ -182,6 +182,7 @@ struct LearningMistakes: View {
     @State private var noting: JSON?
 
     var body: some View {
+        ScrollViewReader { proxy in
         PageBody(data: data, title: "Mistakes") { page in
             let stats = page["stats"]
             let records = page["mistakes"].array
@@ -211,8 +212,18 @@ struct LearningMistakes: View {
                         Ago(value: mistake["at"])
                     }
                     .help("Add a note to \(mistake["id"].text)")
+                    .id(mistake["id"].text)
                 }
             }
+        }
+        // The mistake a search found, once the list holds it.
+        .onChange(of: "\(data.revision)|\(String(describing: model.openAt))", initial: true) {
+            guard case .mistake(let id)? = model.openAt else { return }
+            guard id == nil || data.value != nil else { return }
+            let held = data.value?["mistakes"].array.contains { $0["id"].string == id } ?? false
+            model.openAt = nil
+            if let id, held { withMotion(Motion.panel) { proxy.scrollTo(id, anchor: .center) } }
+        }
         }
         .sheet(item: Binding(get: { noting.map(Picked.init) }, set: { if $0 == nil { noting = nil } })) { pick in
             MistakeNote(mistake: pick.value, data: data, model: model) { noting = nil }

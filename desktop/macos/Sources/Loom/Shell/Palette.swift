@@ -3,8 +3,9 @@ import SwiftUI
 
 /// ⌘K: one field over the page that searches everything loom knows (items, decisions, PRs, room messages, sessions,
 /// what the owner said and agents answered, docs) and finds agents, places, repos and commands. Up and down pick,
-/// Return opens a row where it matched or runs a command, Tab narrows to a kind, Esc or a click outside closes it. It
-/// and its scrim open together in 150 ms, and close quicker.
+/// Return opens a row where it matched or runs a command (it waits for the answer while one is coming), ⌥Return opens
+/// the item a message led to, Tab and Shift-Tab narrow to a kind, Esc or a click outside closes it. It and its scrim
+/// open together in 150 ms, and close quicker.
 struct SearchPalette: View {
     @Bindable var model: TodayModel
     @State private var height: CGFloat = 800
@@ -33,7 +34,9 @@ struct SearchPalette: View {
         .motion(model.search ? Motion.appear : Motion.leave, value: model.search)
     }
 
+    /// The search is logged before its words are cleared, so a palette closed without a click still counts.
     private func close() {
+        model.paletteSearch.closed()
         model.search = false
         model.query = ""
     }
@@ -42,14 +45,18 @@ struct SearchPalette: View {
 private struct PaletteCard: View {
     @Bindable var model: TodayModel
     let close: () -> Void
-    @State private var highlighted = 0
-    @State private var search: PaletteSearch
+    @Bindable private var search: PaletteSearch
+    /// The row picked, by its id, so it stays picked when a newer answer moves it.
+    @State private var picked: String?
+    /// Return came before the answer: it opens the picked row once the answer is in (with ⌥, the item a message
+    /// led to).
+    @State private var opening: Bool?
     @FocusState private var focused: Bool
 
     init(model: TodayModel, close: @escaping () -> Void) {
         self.model = model
         self.close = close
-        _search = State(initialValue: PaletteSearch { [weak model] in model?.client })
+        search = model.paletteSearch
     }
 
     struct Entry {
@@ -67,16 +74,37 @@ private struct PaletteCard: View {
         let run: () -> Void
     }
 
-    /// One line of the list: a place, agent or command found here, or a row loom's search found.
+    /// One line of the list: a place, agent or command found here, a row loom's search found, or one of the lines
+    /// that change the search (the words as typed, a spelling nearby, a filter to take off, a kind's other rows).
     struct Line: Identifiable {
-        enum Content { case entry(Entry), hit(SearchHit, rank: Int?) }
+        enum Content {
+            case entry(Entry)
+            case hit(SearchHit, rank: Int?)
+            case typed(corrected: String, typed: String)
+            case suggestion(String)
+            case relax(SearchChip)
+            case more(Int, SearchFilter)
+        }
         let id: String
         let section: String
         let content: Content
+
+        /// What VoiceOver says when the line is picked.
+        var spoken: String {
+            switch content {
+            case .entry(let entry): [entry.title, entry.detail].filter { !$0.isEmpty }.joined(separator: ", ")
+            case .hit(let hit, _): [hit.kind.name, hit.title, hit.state].compactMap { $0 }.joined(separator: ", ")
+            case .typed(_, let typed): "Search instead for \(typed)"
+            case .suggestion(let word): "Did you mean \(word)?"
+            case .relax(let chip): "Remove \(chip.kind) \(chip.label)"
+            case .more(let n, let filter): "\(n) more in \(filter.label)"
+            }
+        }
     }
 
     var body: some View {
         let lines = lines
+        let at = index(in: lines)
         let shape = RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous)
         VStack(spacing: 0) {
             TextField("Search work, room, sessions and docs", text: $model.query)
@@ -86,28 +114,34 @@ private struct PaletteCard: View {
                 .focused($focused)
                 .padding(.horizontal, 18)
                 .frame(height: 50)
-                .onSubmit { if lines.indices.contains(highlighted) { open(lines[highlighted]) } }
-                .onKeyPress(.downArrow) { highlighted = min(max(0, lines.count - 1), highlighted + 1); return .handled }
-                .onKeyPress(.upArrow) { highlighted = max(0, highlighted - 1); return .handled }
-                .onKeyPress(.tab) { step(filter: 1); return .handled }
+                .onKeyPress(keys: [.return]) { press in
+                    submit(lines, at: at, alt: press.modifiers.contains(.option))
+                    return .handled
+                }
+                .onKeyPress(.downArrow) { move(lines, from: at, by: 1); return .handled }
+                .onKeyPress(.upArrow) { move(lines, from: at, by: -1); return .handled }
+                // Shift-Tab arrives as Tab with Shift, or as the back-tab character.
+                .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                    step(filter: press.modifiers.contains(.shift) || press.key == KeyEquivalent("\u{19}") ? -1 : 1)
+                    return .handled
+                }
                 .onKeyPress(.escape) { close(); return .handled }
                 .accessibilityLabel("Search")
-            if !model.query.trimmed.isEmpty { filters }
-            Rectangle().fill(Ink.line).frame(height: 1)
-            if let corrected = search.corrected {
-                notice("Showing results for “\(corrected)”")
-            } else if let suggestion = search.answer?.suggestion {
-                Button { model.query = suggestion } label: {
-                    notice("Did you mean “\(suggestion)”?")
-                }
-                .buttonStyle(.plain(scale: 1))
+                .accessibilityValue(lines.indices.contains(at) ? lines[at].spoken : "")
+            if !model.query.trimmed.isEmpty {
+                Segments(selection: $search.filter, options: SearchFilter.allCases.map { ($0, $0.label) })
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let chips = search.answer?.chips, !chips.isEmpty { chipRow(chips) }
             }
+            Rectangle().fill(Ink.line).frame(height: 1)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(lines.indices, id: \.self) { index in
                             let line = lines[index]
-                            if index == 0 || lines[index - 1].section != line.section {
+                            if index == 0 || lines[index - 1].section != line.section, !line.section.isEmpty {
                                 Text(line.section)
                                     .font(TextStyle.caption)
                                     .foregroundStyle(Ink.tertiary)
@@ -116,11 +150,12 @@ private struct PaletteCard: View {
                                     .padding(.bottom, 4)
                                     .accessibilityAddTraits(.isHeader)
                             }
-                            Button { open(line) } label: { row(line) }
-                                .buttonStyle(.row(selected: index == highlighted))
-                                .accessibilityAddTraits(index == highlighted ? .isSelected : [])
-                                .onHover { if $0 { highlighted = index } }
-                                .id(index)
+                            Button { open(line, alt: false) } label: { row(line) }
+                                .buttonStyle(.row(selected: index == at))
+                                .accessibilityLabel(line.spoken)
+                                .accessibilityAddTraits(index == at ? .isSelected : [])
+                                .onHover { if $0 { picked = line.id } }
+                                .id(line.id)
                         }
                         if lines.isEmpty { empty }
                     }
@@ -128,7 +163,7 @@ private struct PaletteCard: View {
                 }
                 .frame(maxHeight: Metrics.paletteList)
                 .fixedSize(horizontal: false, vertical: true)
-                .onChange(of: highlighted) { _, index in proxy.scrollTo(index) }
+                .onChange(of: picked) { _, id in if let id { proxy.scrollTo(id) } }
             }
             Rectangle().fill(Ink.line).frame(height: 1)
             keys
@@ -139,12 +174,24 @@ private struct PaletteCard: View {
         .overlay(shape.strokeBorder(Ink.line))
         .clipShape(shape)
         .onChange(of: model.query, initial: true) {
-            highlighted = 0
+            picked = nil
+            opening = nil
             search.ask(model.query)
         }
-        .onChange(of: search.filter) { highlighted = 0 }
+        .onChange(of: search.filter) { picked = nil }
+        // A Return that came early opens the row once the answer to the newest words is in.
+        .onChange(of: search.pending) { _, waiting in
+            guard !waiting, let alt = opening else { return }
+            opening = nil
+            let now = self.lines
+            let at = index(in: now)
+            if now.indices.contains(at) { open(now[at], alt: alt) }
+        }
+        .onChange(of: search.answer?.correctedFrom) { _, typed in
+            guard let typed, let corrected = search.answer?.query else { return }
+            AccessibilityNotification.Announcement("No results for \(typed). Showing results for \(corrected).").post()
+        }
         .onAppear { focused = true }
-        .onDisappear { search.closed() }
         .task { await search.loadRecentPrompts() }
         // A field that takes focus selects its text; a query already there keeps the caret at its end instead, so the
         // next key adds to it rather than replacing it.
@@ -160,45 +207,31 @@ private struct PaletteCard: View {
         .accessibilityAddTraits(.isModal)
     }
 
-    /// The kinds to narrow to; Tab steps through them.
-    private var filters: some View {
-        HStack(spacing: 4) {
-            ForEach(SearchFilter.allCases, id: \.self) { filter in
-                let on = search.filter == filter
-                Button { search.filter = filter } label: {
-                    Text(filter.label)
-                        .font(TextStyle.caption)
-                        .foregroundStyle(on ? Ink.label : Ink.secondary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(Capsule().fill(on ? Ink.selected : Color.clear))
-                        .overlay(Capsule().strokeBorder(on ? Color.clear : Ink.line))
-                        .contentShape(Capsule())
+    /// The filters the words hold, each with a way to take it off.
+    private func chipRow(_ chips: [SearchChip]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(chips, id: \.token) { chip in
+                HStack(spacing: 2) {
+                    Text("\(chip.kind): \(chip.label)").font(TextStyle.caption).foregroundStyle(Ink.secondary)
+                    IconButton("xmark", help: "Remove \(chip.kind) \(chip.label)") { model.query = chip.removed(from: model.query) }
+                        .controlSize(.mini)
                 }
-                .buttonStyle(.plain(scale: 1))
-                .accessibilityAddTraits(on ? .isSelected : [])
+                .padding(.leading, 8)
+                .background(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).fill(Ink.fill))
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
-    }
-
-    private func notice(_ text: String) -> some View {
-        Text(text)
-            .font(TextStyle.callout)
-            .foregroundStyle(Ink.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 8)
-            .background(Ink.fill)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Filters")
     }
 
     @ViewBuilder private var empty: some View {
         if model.query.trimmed.isEmpty { EmptyView() }
         else if search.pending { LoadingMark().frame(maxWidth: .infinity).padding(.vertical, 14) }
         else {
-            Text("Nothing matches “\(model.query.trimmed)”.")
+            Text(search.failure ?? "Nothing matches “\(model.query.trimmed)”.")
                 .foregroundStyle(Ink.tertiary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 14)
@@ -209,7 +242,25 @@ private struct PaletteCard: View {
         switch line.content {
         case .entry(let entry): entryRow(entry)
         case .hit(let hit, _): hitRow(hit)
+        case .typed(let corrected, let typed):
+            actionRow("arrow.uturn.backward", "Showing results for “\(corrected)”", action: "Search instead for “\(typed)”")
+        case .suggestion(let word): actionRow("text.magnifyingglass", "Did you mean “\(word)”?", action: nil)
+        case .relax(let chip): actionRow("line.3.horizontal.decrease", "Remove \(chip.kind): \(chip.label)", action: "Nothing matches with it")
+        case .more(let n, let filter): actionRow("ellipsis", "\(n) more in \(filter.label)", action: nil)
         }
+    }
+
+    /// A line that changes the search rather than opening something.
+    private func actionRow(_ symbol: String, _ title: String, action: String?) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).font(Glyph.row).foregroundStyle(Ink.secondary).frame(width: 18).accessibilityHidden(true)
+            Text(title).foregroundStyle(Ink.label).lineLimit(1)
+            Spacer(minLength: 8)
+            if let action { Text(action).font(TextStyle.callout).foregroundStyle(Ink.accent).lineLimit(1) }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .contentShape(Rectangle())
     }
 
     private func entryRow(_ entry: Entry) -> some View {
@@ -223,6 +274,7 @@ private struct PaletteCard: View {
                 }
             }
             .frame(width: 18)
+            .accessibilityHidden(true)
             Text(entry.title).foregroundStyle(Ink.label).lineLimit(1)
             Spacer(minLength: 8)
             Text(entry.detail).font(TextStyle.callout).foregroundStyle(Ink.tertiary).lineLimit(1)
@@ -243,6 +295,7 @@ private struct PaletteCard: View {
                 }
             }
             .frame(width: 18, height: 18)
+            .accessibilityLabel(hit.kind.name)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(hit.title).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(1)
@@ -284,15 +337,19 @@ private struct PaletteCard: View {
         return hit.state
     }
 
-    /// The keys that work here, and what is not up to date, said once at the foot rather than learned by trying.
+    /// The keys that work here, and what is not up to date, said once at the foot rather than learned by trying. The
+    /// keys are for the eye; VoiceOver reads only the status.
     private var keys: some View {
         HStack(spacing: 14) {
-            ForEach([("↑↓", "Move"), ("↩", "Open"), ("⇥", "Narrow"), ("esc", "Close")], id: \.0) { key, word in
-                HStack(spacing: 5) {
-                    Text(key).foregroundStyle(Ink.secondary)
-                    Text(word).foregroundStyle(Ink.tertiary)
+            HStack(spacing: 14) {
+                ForEach([("↑↓", "Move"), ("↩", "Open"), ("⇥", "Narrow"), ("esc", "Close")], id: \.0) { key, word in
+                    HStack(spacing: 5) {
+                        Text(key).foregroundStyle(Ink.secondary)
+                        Text(word).foregroundStyle(Ink.tertiary)
+                    }
                 }
             }
+            .accessibilityHidden(true)
             Spacer()
             if let status = search.failure ?? search.answer?.index.line {
                 Text(status).foregroundStyle(Ink.tertiary).lineLimit(1)
@@ -303,10 +360,35 @@ private struct PaletteCard: View {
         .frame(height: 30)
     }
 
+    /// Where the picked row is now; the first row when it is gone or none was picked.
+    private func index(in lines: [Line]) -> Int {
+        guard let picked, let at = lines.firstIndex(where: { $0.id == picked }) else { return 0 }
+        return at
+    }
+
+    private func move(_ lines: [Line], from at: Int, by step: Int) {
+        guard !lines.isEmpty else { return }
+        let next = min(max(0, at + step), lines.count - 1)
+        picked = lines[next].id
+        AccessibilityNotification.Announcement(lines[next].spoken).post()
+    }
+
     private func step(filter by: Int) {
         let all = SearchFilter.allCases
         let at = all.firstIndex(of: search.filter) ?? 0
         search.filter = all[(at + by + all.count) % all.count]
+        AccessibilityNotification.Announcement("Showing \(search.filter.label)").post()
+    }
+
+    /// Return: a command runs at once; a search row waits for the newest words' answer, as the board's does.
+    private func submit(_ lines: [Line], at: Int, alt: Bool) {
+        var isCommand = false
+        if lines.indices.contains(at), case .entry(let entry) = lines[at].content { isCommand = entry.kind == .command }
+        if search.pending, !model.query.trimmed.isEmpty, !isCommand {
+            opening = alt
+            return
+        }
+        if lines.indices.contains(at) { open(lines[at], alt: alt) }
     }
 
     private var lines: [Line] {
@@ -320,10 +402,21 @@ private struct PaletteCard: View {
         var out: [Line] = []
         var rank = 0
         if let answer = search.answer {
+            if let typed = answer.correctedFrom {
+                out.append(Line(id: "typed", section: "", content: .typed(corrected: answer.query, typed: typed)))
+            } else if let word = answer.suggestion {
+                out.append(Line(id: "suggestion", section: "", content: .suggestion(word)))
+            }
+            if answer.total == 0, let chip = answer.relax {
+                out.append(Line(id: "relax", section: "", content: .relax(chip)))
+            }
             for section in SearchSections.build(answer, filter: search.filter) {
                 for hit in section.hits {
                     rank += 1
                     out.append(Line(id: "h-\(hit.id)", section: section.title, content: .hit(hit, rank: rank)))
+                }
+                if search.filter == .everything, section.more > 0, let narrows = section.narrows {
+                    out.append(Line(id: "more-\(section.title)", section: section.title, content: .more(section.more, narrows)))
                 }
             }
         }
@@ -387,7 +480,7 @@ private struct PaletteCard: View {
         return Array((best + rest).prefix(60))
     }
 
-    private func open(_ line: Line) {
+    private func open(_ line: Line, alt: Bool) {
         switch line.content {
         case .entry(let entry):
             close()
@@ -395,23 +488,11 @@ private struct PaletteCard: View {
         case .hit(let hit, let rank):
             search.opened(hit, rank: rank)
             close()
-            go(to: hit)
-        }
-    }
-
-    /// Opens a hit where it matched: the item at its field, the ask, the conversation at its moment, or the text.
-    private func go(to hit: SearchHit) {
-        switch SearchOpening.of(hit) {
-        case .item(let id, let field):
-            if model.shell.grouping == .shared { model.shell.grouping = .status }
-            model.page = .work
-            model.select(.agent(id))
-            model.wantedItemField = field
-        case .decision(let id): model.showAsk(id)
-        case .session(let id): model.showSession(id)
-        case .link(let url): NSWorkspace.shared.open(url)
-        case .mistakes: model.go(to: .insights)
-        case .moment, .preview, .run: model.searchPreview = hit
+            model.open(hit, ledTo: alt)
+        case .typed: search.searchTyped()
+        case .suggestion(let word): model.query = word
+        case .relax(let chip): model.query = chip.removed(from: model.query)
+        case .more(_, let filter): search.filter = filter
         }
     }
 }
