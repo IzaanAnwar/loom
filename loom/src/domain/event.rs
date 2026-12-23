@@ -107,6 +107,9 @@ pub mod ty {
     pub const DECISION_EXPLAIN: &str = "decision.explain_asked";
     /// The owner said they are away (questions wait for the Now page first) or back.
     pub const OWNER_PRESENCE: &str = "owner.presence";
+    /// An owner proof loom took (`ops::owner_proof`): a dialog it showed, or an ordinary act the unlock window let
+    /// through; subject the act.
+    pub const OWNER_PROOF: &str = "owner.proof";
     pub const RULE_ADDED: &str = "rule.added";
     pub const RULE_CONFIRMED: &str = "rule.confirmed";
     pub const RULE_RETIRED: &str = "rule.retired";

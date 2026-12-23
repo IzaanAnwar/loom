@@ -833,7 +833,8 @@ pub fn release(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Admitted> {
 
 /// `loom team drop <id>`: the owner turns a held envelope away; its text is not kept in the record.
 pub fn drop_held(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: Option<&str>) -> Result<()> {
-    let ctx = ctx.as_owner("only the owner drops a held team message")?;
+    let words = format!("drop the held team message {id}; its text is not kept");
+    let ctx = ctx.as_owner_for(crate::owner::Act::Delete, &words, "only the owner drops a held team message")?;
     let env = need_held(&*tx, &ctx, id)?;
     // Quick review: its held follow-ups go with it.
     let follow_ups = held_follow_ups(&*tx, &env)?;

@@ -46,6 +46,7 @@ fn main() -> ExitCode {
             })
         }),
     };
+    cli::core::owner::record_proofs();
     let mut stdout = std::io::stdout().lock();
     match result {
         Ok(out) => {

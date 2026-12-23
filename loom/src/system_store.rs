@@ -132,6 +132,11 @@ impl Secret {
     }
 }
 
+/// The account of the item `name` of the database at `db` (`<database path>#<name>`).
+pub fn item_account(db: &Path, name: &str) -> String {
+    format!("{}#{name}", db_account(db))
+}
+
 /// The database's path with its folder resolved, so every spelling of it names one account.
 fn db_account(db: &Path) -> String {
     let dir = db.parent().and_then(|d| fs::canonicalize(d).ok());

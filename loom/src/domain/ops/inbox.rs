@@ -12,7 +12,7 @@ use super::Ctx;
 /// polls this every few seconds; `ops::reach`). Empty while a resumed session waits for its person.
 pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxItem>> {
     own(ctx, session_id)?;
-    tx.touch_session(session_id, ctx.now)?;
+    super::session::touch(tx, ctx, session_id)?;
     super::reach::heartbeat(tx, session_id, ctx.now)?;
     if super::resume::awaits_person(&*tx, session_id)? {
         return Ok(Vec::new());

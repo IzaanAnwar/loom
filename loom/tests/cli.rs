@@ -1069,6 +1069,36 @@ fn comments_the_brief_the_thread_and_next_claim_through_the_binary() {
     );
 }
 
+/// `room say --to work:ITEM-n` reaches only that item's sessions; only the owner may leave `--to` out.
+#[test]
+fn room_say_on_an_item_reaches_its_sessions() {
+    let cli = Cli::new("cli-item-reach");
+    let (a, b) = (cli.work("Invoices", "high"), cli.work("Exports", "high"));
+    let as_session = |sid: &str, args: &[&str]| -> Value {
+        let out = cli.cmd(T0, &[&["--json"][..], args].concat()).env("LOOM_SESSION", sid).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    for (sid, name) in [("s-on-a", "Ayo"), ("s-on-b", "Bea"), ("s-idle", "Cid"), ("s-asker", "Dov")] {
+        as_session(sid, &["session", "name", name]);
+    }
+    as_session("s-on-a", &["session", "claim", "work", &a]);
+    as_session("s-on-b", &["session", "claim", "work", &b]);
+    let to_a = format!("work:{a}");
+    let sent = as_session("s-asker", &["room", "say", "--to", &to_a, "which fixture has the March totals?"]);
+    assert_eq!(sent["to"], to_a, "{sent}");
+    assert_eq!(sent["recipients"], json!(["s-on-a"]), "{sent}");
+    let agent =
+        cli.cmd(T0, &["room", "say", "--work", &a, "tests green"]).env("LOOM_SESSION", "s-asker").output().unwrap();
+    assert_eq!(agent.status.code(), Some(2), "an agent names its audience");
+    assert!(String::from_utf8_lossy(&agent.stderr).contains("--to work:"));
+    let owner = cli.ok(T0, &["room", "say", "--work", &b, "exports look fine"]);
+    assert_eq!(owner["recipients"], json!(["s-on-b"]), "{owner}");
+    let unread = |sid: &str| as_session(sid, &["room", "read"]).to_string();
+    assert!(unread("s-on-a").contains("March totals") && !unread("s-on-b").contains("March totals"));
+    assert!(!unread("s-idle").contains("March totals"));
+}
+
 /// The owner is no session; a message to the owner, by login or alias, or a reply to the owner's message,
 /// lands in the owner's inbox on the board instead of waiting for "a live member".
 #[test]
@@ -2014,4 +2044,88 @@ fn evidence_shows_the_revision_and_work_list_filters_by_accountable() {
     let listed = cli.run(T0, &["evidence", "list", "--work", &id]);
     assert!(listed.status.success());
     assert!(String::from_utf8_lossy(&listed.stdout).contains(sha));
+}
+
+/// A fake `gh` on PATH that answers every GraphQL read with the file `answer`, for `wait ci`.
+#[cfg(unix)]
+struct FakeGh {
+    answer: std::path::PathBuf,
+    path: String,
+}
+
+#[cfg(unix)]
+fn fake_gh(cli: &Cli) -> FakeGh {
+    let bin = cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    let answer = cli.dir.join("pr.json");
+    std::fs::write(&gh, format!("#!/bin/sh\n[ \"$1 $2\" = 'api graphql' ] || exit 1\ncat {}\n", answer.display()))
+        .unwrap();
+    std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    FakeGh { answer, path }
+}
+
+/// Runs loom with the fake `gh`, as session s1: exit code, stdout, stderr.
+#[cfg(unix)]
+fn with_gh(cli: &Cli, gh: &FakeGh, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = cli.cmd(T0, args).env("PATH", &gh.path).env("LOOM_SESSION", "s1").output().unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+/// `wait ci` on a repo missing from loom.toml exits non-zero and says how to name the PR.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn wait_ci_exits_non_zero_on_an_unknown_repo() {
+    let cli = Cli::new("cli-wait-ci-unknown");
+    let gh = fake_gh(&cli);
+    let (code, _, err) = with_gh(&cli, &gh, &["wait", "ci", "unlisted-app#38", "--for", "10s"]);
+    assert_ne!(code, Some(0), "a wait that never armed never looks finished: {err}");
+    assert!(err.contains("unlisted-app") && err.contains("URL"), "says how to name it: {err}");
+}
+
+/// `wait ci` on a PR URL needs no config and waits for a queued Actions workflow.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn wait_ci_from_a_pr_url_waits_for_a_queued_workflow() {
+    let cli = Cli::new("cli-wait-ci-url");
+    let gh = fake_gh(&cli);
+    let answer = gh.answer.clone();
+    let wait = |args: &[&str]| with_gh(&cli, &gh, args);
+
+    // Pushed at 09:55, five minutes before T0: past the settle.
+    let pr = |actions: &str, checks: Value| {
+        let suites = json!([
+            {"status": "COMPLETED", "createdAt": "2026-11-03T09:55:00Z", "app": {"slug": "dependabot"}},
+            {"status": actions, "createdAt": "2026-11-03T09:55:00Z", "app": {"slug": "github-actions"},
+                "workflowRun": {"event": "pull_request"}},
+            {"status": "QUEUED", "createdAt": "2026-11-03T09:55:00Z", "app": {"slug": "netlify"}}
+        ]);
+        let node = json!({
+            "id": "PR_37", "number": 37, "title": "fix: domains", "url": "https://github.com/someone/elsewhere/pull/37",
+            "state": "OPEN", "isDraft": false, "createdAt": "2026-11-03T09:00:00Z", "headRefName": "fix-domains",
+            "headRefOid": "6e0167e000", "baseRefName": "main", "author": {"login": "someone", "__typename": "User"},
+            "commits": {"nodes": [{"commit": {"oid": "6e0167e000", "checkSuites": {"nodes": suites},
+                "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": checks, "pageInfo": {"hasNextPage": false}}}}}]}
+        });
+        let body =
+            json!({"data": {"r0": {"nameWithOwner": "someone/elsewhere", "databaseId": 9, "pullRequest": node}}});
+        std::fs::write(&answer, body.to_string()).unwrap();
+    };
+    let check = |name: &str, app: &str| {
+        json!({"name": name, "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-11-03T09:55:10Z",
+            "completedAt": "2026-11-03T09:56:00Z", "checkSuite": {"app": {"slug": app}}})
+    };
+    let url = "https://github.com/someone/elsewhere/pull/37";
+    pr("QUEUED", json!([check("dependabot.yml", "dependabot")]));
+    let (code, out, err) = wait(&["--json", "wait", "ci", url, "--detach"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let armed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(armed["state"], "armed", "one finished check is not CI passing: {armed}");
+
+    pr("COMPLETED", json!([check("dependabot.yml", "dependabot"), check("Type check and test", "github-actions")]));
+    let (code, out, err) = wait(&["wait", "ci", url, "--for", "1m"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("fired (success): CI passed on 6e0167e"), "{out}{err}");
 }

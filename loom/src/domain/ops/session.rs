@@ -30,6 +30,7 @@ pub fn start(
             return Ok((s, r));
         }
     }
+    let back = coming_back(&*tx, ctx, id)?;
     let existing = tx.session(id)?;
     let s = Session {
         name: None,
@@ -83,7 +84,28 @@ pub fn start(
         }
     };
     run::sweep(tx, ctx)?;
+    revive_if_back(tx, ctx, id, back)?;
     Ok((tx.session(id)?.expect("just written"), session_run))
+}
+
+/// Marks the session seen now, handing one that comes back its items' waiting mail.
+pub fn touch(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
+    let back = coming_back(&*tx, ctx, id)?;
+    tx.touch_session(id, ctx.now)?;
+    revive_if_back(tx, ctx, id, back)
+}
+
+/// Whether a known session is out of the claim window or ended before it is seen now.
+fn coming_back(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<bool> {
+    Ok(r.session(id)?.is_some() && super::claim::session_live(r, id, ctx.now)?.is_none())
+}
+
+/// Hands a session its items' waiting mail when being seen made it live again; an ended one stays ended.
+fn revive_if_back(tx: &mut dyn Tx, ctx: &Ctx, id: &str, back: bool) -> Result<()> {
+    if back && super::claim::session_live(&*tx, id, ctx.now)?.is_some() {
+        super::item_reach::on_revived(tx, ctx, id)?;
+    }
+    Ok(())
 }
 
 /// `session.ended`: the session run completes and its other live runs become interrupted.

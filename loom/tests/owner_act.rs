@@ -7,6 +7,7 @@ use loom::owner::{self, Mode};
 fn an_owner_act_without_a_terminal_is_refused_before_any_dialog() {
     owner::set_mode(Mode::Required);
     owner::without_terminal();
-    let refused = owner::prove_act("change loom's owner config: agent.ancestors = []").unwrap_err();
+    let refused =
+        owner::prove_act(owner::Act::Ordinary, "change loom's owner config: agent.ancestors = []").unwrap_err();
     assert!(refused.message.contains("no terminal") && refused.message.contains("on the board"), "{}", refused.message);
 }

@@ -18,8 +18,7 @@ fn a_rerun_outside_pr_ci_is_refused_without_the_owners_proof() {
     std::fs::write(
         &gh,
         format!(
-            "#!/bin/sh\nif [ \"$2\" = view ]; then echo '{{\"conclusion\":\"startup_failure\",\"event\":\"push\"}}'; \
-             else touch {}; fi\n",
+            "#!/bin/sh\ncase \"$*\" in *rerun*) touch {} ;; *actions/runs/42) echo '{{\"conclusion\":\"startup_failure\",\"event\":\"push\"}}' ;; *) exit 1 ;; esac\n",
             marker.display()
         ),
     )

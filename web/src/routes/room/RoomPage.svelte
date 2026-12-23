@@ -8,7 +8,7 @@
   import { STAGE_LABEL } from '../../lib/stages';
   import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
-  import type { Channel, ItemStatus, OwnerRoom, Pin, RoomFound, SessionCard, StreamPage, StreamPost, Uploaded } from '../../lib/types';
+  import type { Channel, ItemStatus, OwnerRoom, Pin, Reach, RoomFound, SessionCard, StreamPage, StreamPost, Uploaded } from '../../lib/types';
   import PageHeader from '../../shell/PageHeader.svelte';
   import Icon from '../../lib/icons/Icon.svelte';
   import Channels from './Channels.svelte';
@@ -35,6 +35,8 @@
   let inPlay = $state<ItemStatus[] | null>(null);
   let ownerError = $state<string | null>(null);
   let status = $state<ItemStatus | null>(null);
+  /** Who a message in this item's channel reaches now. */
+  let reach = $state<Reach | null>(null);
   let page = $state<StreamPage | null>(null);
   let posts = $state<StreamPost[]>([]);
   let older = $state<number | undefined>(undefined);
@@ -120,6 +122,17 @@
     if (channel !== id) return;
     status = s;
     if (markSeen && s?.changed) void api.roomSeen(id).catch(() => undefined);
+    if (id.startsWith('shared:')) return;
+    const t = await api.roomThread(id).catch(() => null);
+    if (channel === id) reach = t?.reaches ?? null;
+  }
+  /** Who the composer's message goes to, as the item's address resolves now. */
+  function reachTarget(): string | undefined {
+    if (!isItem || !channel) return undefined;
+    if (channel.startsWith('shared:')) return `every session (a teammate's shared item, ${channel})`;
+    if (!reach) return `the sessions on ${channel}`;
+    if (!reach.members.length) return `nobody on ${channel} now: it waits for the next session that takes it`;
+    return `${reach.members.map((m) => m.handle).join(', ')} (on ${channel}); nobody else`;
   }
   async function seen(work?: string) {
     await api.roomSeen(work).catch(() => undefined);
@@ -218,6 +231,7 @@
     older = undefined;
     found = null;
     status = null;
+    reach = null;
     if (channel) void loadNewest(true);
     if (view.kind === 'overview' && !inPlay) void loadItems();
     if (channel && isItem) void loadStatus(channel, true);
@@ -264,7 +278,11 @@
   }
 
   function defaults(): { to: string; work?: string } {
-    if (current?.kind === 'item' || isItem) return { to: 'all', work: channel ?? undefined };
+    // A local item's channel posts to its sessions; a teammate's shared item has none here.
+    if (current?.kind === 'item' || isItem) {
+      if (channel && !channel.startsWith('shared:')) return { to: `work:${channel}`, work: channel };
+      return { to: 'all', work: channel ?? undefined };
+    }
     if (current?.kind === 'repo') return { to: channel! };
     return { to: 'all' };
   }
@@ -510,14 +528,14 @@
             {#if !streamError}
               <div class="empty-state">
                 <strong>{isItem ? `Nobody has written on ${channel} yet` : 'No agent talk here yet'}</strong>
-                <p>{isItem ? 'Write here and every session on the item reads it as your words.' : 'Sessions and their subagents talk here; your own lines are on your desk.'}</p>
+                <p>{isItem ? 'Write here and the sessions working on the item read it as your words; nobody else does.' : 'Sessions and their subagents talk here; your own lines are on your desk.'}</p>
               </div>
             {/if}
           {/each}
         {/if}
       </div>
       <div class="dock">
-        <Composer bind:this={composer} id="room-text" label="Message the room as the owner" placeholder={isItem ? `Write on ${channel} as the owner` : `Message ${title}`} {members} {teammates} {items} target={isItem ? `every session on ${channel}` : undefined} onsend={send} />
+        <Composer bind:this={composer} id="room-text" label="Message the room as the owner" placeholder={isItem ? `Write on ${channel} as the owner` : `Message ${title}`} {members} {teammates} {items} target={reachTarget()} onsend={send} />
       </div>
     {/if}
   </div>
