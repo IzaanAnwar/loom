@@ -35,7 +35,8 @@ pub fn beside(db: &Path, name: &str) -> PathBuf {
 }
 
 fn lock_file(db: &Path, name: &str) -> std::io::Result<File> {
-    crate::sys::private_file(OpenOptions::new().create(true).truncate(false).read(true).write(true)).open(beside(db, name))
+    crate::sys::private_file(OpenOptions::new().create(true).truncate(false).read(true).write(true))
+        .open(beside(db, name))
 }
 
 /// The index's writer turn; released when dropped, or by the system if the process dies.

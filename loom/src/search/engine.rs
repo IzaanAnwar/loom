@@ -537,8 +537,13 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let (mut top, mut all, mut groups) = (top, all, groups);
     let words = req.q.split_whitespace().count();
     if !req.quick && parsed.jump.is_none() && !req.q.contains('"') && !req.q.contains(':') && words >= 2 {
-        let prompts =
-            Request { q: format!("{} type:prompt", req.q.trim()), limit: MAX_ROWS, embed: None, quick: true, ..req.clone() };
+        let prompts = Request {
+            q: format!("{} type:prompt", req.q.trim()),
+            limit: MAX_ROWS,
+            embed: None,
+            quick: true,
+            ..req.clone()
+        };
         let typed: Vec<String> = text::fold(&req.q)
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
@@ -590,17 +595,23 @@ fn lexical(
     bm25: &mut HashMap<i64, f64>,
 ) -> Result<Vec<Cand>> {
     let mut cands: Vec<Cand> = Vec::new();
-    let parts = parsed.parts();
+    // The quick pass ranks only chunks holding every word, in one scan; rows split over bodies wait for the full pass.
+    let every = parsed.fts().filter(|_| req.quick);
     let mut rows: Option<HashSet<String>> = None;
-    for part in &parts {
-        let found = db.rows_matching(part, sc)?;
-        rows = Some(match rows {
-            None => found,
-            Some(r) => r.intersection(&found).cloned().collect(),
-        });
+    if every.is_none() {
+        for part in &parsed.parts() {
+            let found = db.rows_matching(part, sc)?;
+            rows = Some(match rows {
+                None => found,
+                Some(r) => r.intersection(&found).cloned().collect(),
+            });
+        }
     }
-    let rows = rows.unwrap_or_default();
-    let hits: Vec<_> = if rows.is_empty() { Vec::new() } else { db.lexical(any, sc, CHUNK_HITS * 5)? };
+    let hits: Vec<_> = match (&every, &rows) {
+        (Some(all), _) => db.lexical(all, sc, CHUNK_HITS)?,
+        (None, Some(r)) if !r.is_empty() => db.lexical(any, sc, CHUNK_HITS * 5)?,
+        _ => Vec::new(),
+    };
     let mut per_doc: BTreeMap<i64, (f64, i64, usize)> = BTreeMap::new();
     for h in &hits {
         let e = per_doc.entry(h.doc_id).or_insert((h.bm25, h.chunk_id, 0));
@@ -615,7 +626,7 @@ fn lexical(
     for (doc_id, (b, chunk, n)) in per_doc {
         let Some(d) = docs.get(&doc_id) else { continue };
         let key = row_key(d);
-        if !rows.contains(&key) {
+        if rows.as_ref().is_some_and(|r| !r.contains(&key)) {
             continue;
         }
         bm25.insert(doc_id, b);
@@ -648,7 +659,8 @@ fn lexical(
                 _ => {}
             }
         }
-        if on("title") && c.docs.iter().any(|(d, ..)| docs.get(d).is_some_and(|d| title_holds(&parsed.terms, &d.title))) {
+        if on("title") && c.docs.iter().any(|(d, ..)| docs.get(d).is_some_and(|d| title_holds(&parsed.terms, &d.title)))
+        {
             c.score *= TITLE_BOOST;
             c.boosts.push(format!("title ×{TITLE_BOOST}"));
         }
@@ -674,7 +686,9 @@ fn title_holds(terms: &[String], title: &str) -> bool {
     let title = text::fold(title);
     let words: Vec<&str> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     !terms.is_empty()
-        && terms.iter().all(|t| words.iter().any(|w| *w == t.as_str() || (t.chars().count() >= 3 && w.starts_with(t.as_str()))))
+        && terms
+            .iter()
+            .all(|t| words.iter().any(|w| *w == t.as_str() || (t.chars().count() >= 3 && w.starts_with(t.as_str()))))
 }
 
 /// The meaning leg: the chunks nearest the query's vector that stand out from the query's own baseline (z, the

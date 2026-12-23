@@ -568,7 +568,8 @@ impl SearchDb {
     pub fn vocab_counts(&self, first: char, min_docs: i64) -> Result<Vec<(String, i64)>> {
         let lo = first.to_string();
         let hi = char::from_u32(first as u32 + 1).map(|c| c.to_string()).unwrap_or_else(|| "\u{10ffff}".into());
-        let mut st = self.conn.prepare("SELECT term, doc FROM search_vocab WHERE term >= ? AND term < ? AND doc >= ?")?;
+        let mut st =
+            self.conn.prepare("SELECT term, doc FROM search_vocab WHERE term >= ? AND term < ? AND doc >= ?")?;
         let rows = st.query_map(params![lo, hi, min_docs], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

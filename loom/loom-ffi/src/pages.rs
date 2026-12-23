@@ -1023,7 +1023,8 @@ mod tests {
             // The meaning leg is the app's own model: without its files it says so, never that a server is missing.
             assert_ne!(found["index"]["semantic"], "no_serve", "{}", found["index"]);
         }
-        let only_prs = dispatch(&mut app, Operation::SearchQuery, json!({"q": "quokka", "kinds": ["pr"]})).unwrap().unwrap();
+        let only_prs =
+            dispatch(&mut app, Operation::SearchQuery, json!({"q": "quokka", "kinds": ["pr"]})).unwrap().unwrap();
         assert_eq!(only_prs["total"], 0, "a kind filter keeps that kind only: {only_prs}");
         let logged = dispatch(&mut app, Operation::SearchLog, json!({"q": "quokka", "results": 1, "clicked_rank": 1}));
         assert_eq!(logged.unwrap().unwrap()["logged"], true);

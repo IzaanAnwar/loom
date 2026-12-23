@@ -791,7 +791,14 @@ fn meaning_results_come_back_in_process() {
     index(&fx, quiet_all(&fx));
     embed_all(&fx);
     let embed = engine::Embed(std::sync::Arc::new(|q: &str| Ok(concept_vector(q))));
-    let req = Request { q: "tld scope".into(), limit: 20, now: Some(fx.env.now()), embed: Some(embed), floor: Some(1.0), ..Default::default() };
+    let req = Request {
+        q: "tld scope".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        embed: Some(embed),
+        floor: Some(1.0),
+        ..Default::default()
+    };
     let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
     assert_eq!(r.index.semantic, loom::search::embed::Semantic::On);
     assert!(r.results.iter().any(|x| x.why == "similar" || x.why == "both"), "{:?}", ids(&r));
@@ -866,24 +873,65 @@ fn the_quick_pass_is_words_only() {
     assert!(full.results.iter().any(|x| x.why == "phrase"), "{:?}", ids(&full));
 }
 
+/// The quick pass ranks chunks holding every word (a comment's chunk carries its item's title); a row whose words
+/// sit in two bodies comes with the full pass.
+#[test]
+fn the_quick_pass_ranks_chunks_holding_every_word() {
+    let mut fx = fixture("search-quick-chunks");
+    let whole = fx.env.work("Pelican harbour cranes");
+    let titled = fx.env.work("Pelican nesting season");
+    fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &titled, "the harbour wall needs repair", false));
+    let spread = fx.env.work_with(WorkCreate {
+        title: "Spring counts".into(),
+        body_md: "The pelican count is up this year.".into(),
+        ..Default::default()
+    });
+    fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &spread, "the harbour count waits for May", false));
+    index(&fx, fx.env.now());
+    let req =
+        Request { q: "pelican harbour".into(), limit: 20, now: Some(fx.env.now()), quick: true, ..Default::default() };
+    let quick = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+    let full = engine::search(&reader(&fx), &fx.env.cfg, &Request { quick: false, ..req }).unwrap();
+    let has = |r: &engine::Results, id: &str| {
+        let key = format!("work:{id}");
+        r.top.as_ref().is_some_and(|t| t.id == key) || ids(r).contains(&key)
+    };
+    assert!(has(&quick, &whole) && has(&quick, &titled) && !has(&quick, &spread), "{:?}", ids(&quick));
+    assert!(has(&full, &whole) && has(&full, &titled) && has(&full, &spread), "{:?}", ids(&full));
+}
+
 /// How long a search takes on a stand-in index of 50,000 items, printed, never asserted (tests never time the wall
-/// clock): `cargo test --test search -- --ignored --nocapture fifty_thousand`.
+/// clock): `cargo test --test search -- --ignored --nocapture fifty_thousand`. The dense corpus puts every query
+/// word in about 40% of the items, a worst case; the sparse one spells words as variants, so its queries find
+/// next to nothing and show the fixed cost.
 #[test]
 #[ignore = "a measurement: run by hand"]
 fn fifty_thousand_items_measured() {
+    for dense in [true, false] {
+        measure_fifty_thousand(dense);
+    }
+}
+
+fn measure_fifty_thousand(dense: bool) {
     use loom::search::model::{Kind, NewChunk, NewDoc};
-    let fx = fixture("search-50k");
+    let fx = fixture(if dense { "search-50k-dense" } else { "search-50k-sparse" });
     index(&fx, fx.env.now());
     let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
     const WORDS: [&str; 24] = [
         "session", "resume", "room", "map", "merge", "gate", "disk", "guard", "heavy", "search", "index", "app",
-        "palette", "review", "release", "build", "proof", "handoff", "subagent", "owner", "thread", "reach", "sync", "page",
+        "palette", "review", "release", "build", "proof", "handoff", "subagent", "owner", "thread", "reach", "sync",
+        "page",
     ];
     let mut batch = Vec::new();
     for n in 0..50_000usize {
-        let w = |k: usize| WORDS[(n.wrapping_mul(2654435761).wrapping_add(k * 7919)) % WORDS.len()];
+        let w = |k: usize| {
+            let word = WORDS[(n.wrapping_mul(2654435761).wrapping_add(k * 7919)) % WORDS.len()];
+            // The sparse corpus spells most words as one of a thousand variants no query word is a prefix of.
+            if dense || (n / 24 + k) % 40 == 0 { word.to_string() } else { format!("v{}{word}", (n * 31 + k) % 1000) }
+        };
         let title = format!("{} {} {} for item {n}", w(1), w(2), w(3));
-        let body = format!("{} {} {} {} {} and the {} {} it needs, item {n}", w(4), w(5), w(6), w(7), w(8), w(9), w(10));
+        let body =
+            format!("{} {} {} {} {} and the {} {} it needs, item {n}", w(4), w(5), w(6), w(7), w(8), w(9), w(10));
         batch.push(NewDoc {
             key: format!("work:BENCH-{n}"),
             kind: Kind::Item,
@@ -903,8 +951,16 @@ fn fifty_thousand_items_measured() {
         }
     }
     let queries = [
-        "session resume", "room map", "merge gate", "disk guard heavy", "search index", "app palette", "review proof",
-        "handoff subagent", "thread reach", "sesion resme",
+        "session resume",
+        "room map",
+        "merge gate",
+        "disk guard heavy",
+        "search index",
+        "app palette",
+        "review proof",
+        "handoff subagent",
+        "thread reach",
+        "sesion resme",
     ];
     let embed = engine::Embed(std::sync::Arc::new(|q: &str| Ok(concept_vector(q))));
     for quick in [true, false] {
@@ -924,7 +980,9 @@ fn fifty_thousand_items_measured() {
             took.push((start.elapsed().as_secs_f64() * 1000.0, q, r.total, r.suggestion));
         }
         for (ms, q, total, suggestion) in &took {
-            eprintln!("MEASURE quick={quick} {ms:7.1} ms  {q:<18} total {total:<5} suggestion {suggestion:?}");
+            eprintln!(
+                "MEASURE dense={dense} quick={quick} {ms:7.1} ms  {q:<18} total {total:<5} suggestion {suggestion:?}"
+            );
         }
     }
 }

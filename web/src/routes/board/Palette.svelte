@@ -121,7 +121,7 @@
     if (failed) return 'Search is unavailable: is loom serve running?';
     if (!res) return '';
     if (res.index.docs === 0) return 'The search index is being built';
-    if (res.index.behind > 0 && res.index.lag_s !== null && res.index.lag_s > 120) return `${res.index.behind} changes not indexed yet`;
+    if (res.index.lag_s !== null && res.index.lag_s > 120) return `Index last updated ${Math.round(res.index.lag_s / 60)} min ago`;
     return semanticLine(res.index);
   });
 

@@ -2150,18 +2150,7 @@ export interface SearchResults {
   total: number;
   suggestion: string | null;
   relax: SearchChip | null;
-  index: {
-    docs: number;
-    chunks: number;
-    embedded: number;
-    waiting: number;
-    /** How long the oldest change not yet indexed has waited; 0 when caught up, null when never built. */
-    lag_s: number | null;
-    behind: number;
-    /** Since the transcripts and docs were last read; null when no keeper has read them. */
-    files_lag_s: number | null;
-    semantic: SearchSemantic;
-  };
+  index: { docs: number; chunks: number; embedded: number; waiting: number; lag_s: number | null; semantic: SearchSemantic };
 }
 
 export interface SearchPreview {
