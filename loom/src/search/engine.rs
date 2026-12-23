@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::docs;
 use super::embed::Semantic;
-use super::index::INDEXED_AT;
+use super::index::{CURSOR, FILES_AT};
 use super::model::{ChunkRow, DocRow, Group, Kind};
 use super::query::{self, Chip, Names, Parsed};
 use super::sources::Repos;
@@ -28,6 +28,8 @@ pub const FINISHED_DAMPING: f64 = 0.85;
 /// `kind` and `depth` joined the v1 pair because the eval showed the gain (LOOM-158 report): `kind` puts the items and
 /// decisions the owner opens over the commits that repeat their PR.
 const KIND_BOOST: f64 = 1.3;
+/// `title`: a row whose title holds every word goes over one that only mentions them.
+const TITLE_BOOST: f64 = 1.5;
 const COMMIT_DAMPING: f64 = 0.7;
 /// `depth`: a row's other matching docs add this share of their score, at most 3 of them.
 const DEPTH_SHARE: f64 = 0.3;
@@ -68,7 +70,7 @@ pub struct Request {
     pub now: Option<Ts>,
     /// Boosts on trial, switched on to measure them (`loom search eval --boost X`): `finished`, `k=<rrf k>`.
     pub boosts: Vec<String>,
-    /// Boosts switched off to measure them (`--boost no-X`): `entity`, `kind`, `depth`.
+    /// Boosts switched off to measure them (`--boost no-X`): `entity`, `kind`, `depth`, `title`.
     pub no_boosts: Vec<String>,
     /// The meaning leg; None (or an embed that fails) leaves search lexical, and `index.semantic` says why.
     pub embed: Option<Embed>,
@@ -76,6 +78,8 @@ pub struct Request {
     pub floor: Option<f32>,
     /// What `index.semantic` says when there is no `embed`.
     pub semantic: Option<Semantic>,
+    /// As the owner types: the words only, without the meaning leg or the search for their own messages.
+    pub quick: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -141,9 +145,16 @@ pub struct Index {
     pub embedded: i64,
     /// Chunks still waiting for a vector (the backfill's queue).
     pub waiting: i64,
+    /// How long the oldest change not yet in the index has waited (0 when caught up); None for an index never built.
     pub lag_s: Option<i64>,
+    /// loom changes not yet in the index, counted up to `BEHIND_CAP`.
+    pub behind: i64,
+    /// Since the transcripts and docs were last read; None when no keeper has read them.
+    pub files_lag_s: Option<i64>,
     pub semantic: Semantic,
 }
+
+pub const BEHIND_CAP: usize = 1000;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Results {
@@ -176,8 +187,15 @@ pub fn names(db: &SearchDb, cfg: &Config) -> Result<Names> {
 pub fn index_status(db: &SearchDb, now: Ts, semantic: Semantic) -> Result<Index> {
     let (docs, chunks) = db.counts()?;
     let (embedded, waiting) = db.embed_counts()?;
-    let lag_s = db.meta(INDEXED_AT)?.and_then(|t| t.parse::<Ts>().ok()).map(|t| now.secs_since(t));
-    Ok(Index { docs, chunks, embedded, waiting, lag_s, semantic })
+    let cursor = db.meta(CURSOR)?.and_then(|c| c.parse::<i64>().ok());
+    let (behind, oldest) = match cursor {
+        Some(c) => db.behind(c, BEHIND_CAP)?,
+        None => (0, None),
+    };
+    let age = |t: Option<String>| t.and_then(|t| t.parse::<Ts>().ok()).map(|t| now.secs_since(t).max(0));
+    let lag_s = cursor.map(|_| age(oldest).unwrap_or(0));
+    let files_lag_s = age(db.meta(FILES_AT)?);
+    Ok(Index { docs, chunks, embedded, waiting, lag_s, behind, files_lag_s, semantic })
 }
 
 #[derive(Default)]
@@ -368,7 +386,8 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
             Some(any) => lexical(db, &parsed, &sc, req, &any, &mut bm25)?,
             None => Vec::new(),
         };
-        let sem = match (&req.embed, parsed.phrases.is_empty() && !parsed.meaning.trim().is_empty()) {
+        let embed = req.embed.as_ref().filter(|_| !req.quick);
+        let sem = match (embed, parsed.phrases.is_empty() && !parsed.meaning.trim().is_empty()) {
             (Some(embed), true) => match (embed.0)(&parsed.meaning) {
                 Ok(v) => {
                     semantic = Semantic::On;
@@ -505,14 +524,20 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
         all.truncate(limit);
     }
     let total = cands.len() + usize::from(top.as_ref().is_some_and(|t| t.why == "id"));
-    let (suggestion, relax) = if total == 0 { no_results(db, &parsed)? } else { (None, None) };
+    let (suggestion, relax) = if total == 0 {
+        no_results(db, &parsed)?
+    } else if req.quick {
+        (None, None)
+    } else {
+        (suggest(db, &parsed)?, None)
+    };
     // The owner looking for what they typed ("what is status"): every message of theirs holding the
     // words as typed comes first, newest first, then the rest as ranked.
     let (mut top, mut all, mut groups) = (top, all, groups);
     let words = req.q.split_whitespace().count();
-    if parsed.jump.is_none() && !req.q.contains('"') && !req.q.contains(':') && words >= 2 {
+    if !req.quick && parsed.jump.is_none() && !req.q.contains('"') && !req.q.contains(':') && words >= 2 {
         let prompts =
-            Request { q: format!("{} type:prompt", req.q.trim()), limit: MAX_ROWS, embed: None, ..req.clone() };
+            Request { q: format!("{} type:prompt", req.q.trim()), limit: MAX_ROWS, embed: None, quick: true, ..req.clone() };
         let typed: Vec<String> = text::fold(&req.q)
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
@@ -622,6 +647,10 @@ fn lexical(
                 _ => {}
             }
         }
+        if on("title") && c.docs.iter().any(|(d, ..)| docs.get(d).is_some_and(|d| title_holds(&parsed.terms, &d.title))) {
+            c.score *= TITLE_BOOST;
+            c.boosts.push(format!("title ×{TITLE_BOOST}"));
+        }
     }
     let ids: HashSet<&String> = parsed.ids.iter().collect();
     if !ids.is_empty() && !req.no_boosts.iter().any(|b| b == "entity") {
@@ -637,6 +666,14 @@ fn lexical(
     }
     cands.sort_by(|a, b| b.score.total_cmp(&a.score));
     Ok(cands)
+}
+
+/// Every term is a word of the title, or (from 3 characters) the start of one, as the index matches.
+fn title_holds(terms: &[String], title: &str) -> bool {
+    let title = text::fold(title);
+    let words: Vec<&str> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    !terms.is_empty()
+        && terms.iter().all(|t| words.iter().any(|w| *w == t.as_str() || (t.chars().count() >= 3 && w.starts_with(t.as_str()))))
 }
 
 /// The meaning leg: the chunks nearest the query's vector that stand out from the query's own baseline (z, the
@@ -974,20 +1011,37 @@ fn no_results(db: &SearchDb, p: &Parsed) -> Result<(Option<String>, Option<Chip>
     if !p.has_words() {
         return Ok((None, relax));
     }
+    Ok((suggest(db, p)?, relax))
+}
+
+/// "Did you mean": each word no row holds, or so rare that a word one edit away is far commoner (the owner's own
+/// typo, indexed from their messages), swapped for its nearest common neighbour.
+fn suggest(db: &SearchDb, p: &Parsed) -> Result<Option<String>> {
     let mut changed = false;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(p.terms.len());
     for t in &p.terms {
-        let first = t.chars().next().unwrap_or(' ');
-        let known = !db.rows_matching(&format!("\"{t}\"*"), &Scope::default())?.is_empty();
-        let best = if t.chars().count() >= 4 && !known {
-            db.vocab(first, 2)?
-                .into_iter()
-                .filter(|v| v != t && !v.starts_with(t.as_str()))
-                .filter_map(|v| distance(t, &v, 2).map(|d| (d, v)))
-                .min()
-                .map(|(_, v)| v)
-        } else {
+        let n = t.chars().count();
+        let best = if n < 4 || db.term_docs(t)? > TYPO_DOCS {
             None
+        } else {
+            let held = db.rows_matching(&format!("\"{t}\"*"), &Scope::default())?.len() as i64;
+            let limits = match held {
+                0 => Some((2, 2)),
+                h if h <= TYPO_DOCS && n >= 5 => Some((1, COMMON_DOCS.max(h * COMMONER))),
+                _ => None,
+            };
+            match limits {
+                Some((max, floor)) => {
+                    let first = t.chars().next().unwrap_or(' ');
+                    db.vocab_counts(first, floor)?
+                        .into_iter()
+                        .filter(|(v, _)| v != t && !v.starts_with(t.as_str()))
+                        .filter_map(|(v, docs)| distance(t, &v, max).map(|d| (d, std::cmp::Reverse(docs), v)))
+                        .min()
+                        .map(|(_, _, v)| v)
+                }
+                None => None,
+            }
         };
         match best {
             Some(b) => {
@@ -997,8 +1051,14 @@ fn no_results(db: &SearchDb, p: &Parsed) -> Result<(Option<String>, Option<Chip>
             None => out.push(t.clone()),
         }
     }
-    Ok((changed.then(|| out.join(" ")), relax))
+    Ok(changed.then(|| out.join(" ")))
 }
+
+/// A word held by at most this many rows may be a typo.
+const TYPO_DOCS: i64 = 20;
+/// A typo's neighbour is offered when it is in this many times as many chunks, and at least `COMMON_DOCS`.
+const COMMONER: i64 = 20;
+const COMMON_DOCS: i64 = 30;
 
 /// The preview drawer's content: one doc's full stored text, or its section read from the file.
 #[derive(Clone, Debug, Serialize)]

@@ -1,4 +1,5 @@
-//! `loom search`: the index `loom serve` keeps, read on a read-only connection of its own. Agents get no finished-item
+//! `loom search`: the index, first brought up to loom's event log (`search::fresh`), then read on a read-only
+//! connection of its own. Agents get no finished-item
 //! damping and never their own session's turns; owner words and agents' answers come back as snippets, marked as
 //! data.
 
@@ -49,7 +50,7 @@ pub enum SearchCmd {
     /// needs `loom serve` (query vectors over search.sock).
     Eval {
         file: PathBuf,
-        /// Measure a boost switched off: `no-entity`, `no-finished`, `no-kind`, `no-depth`.
+        /// Measure a boost switched off: `no-entity`, `no-finished`, `no-kind`, `no-depth`, `no-title`.
         #[arg(long)]
         boost: Vec<String>,
         /// Words only, to compare against the hybrid.
@@ -119,11 +120,15 @@ fn search(app: &mut App, a: SearchArgs) -> Result<Out> {
         embed: Some(crate::search::sock::embed_for(app.db.path())),
         ..Default::default()
     };
+    crate::search::fresh::catch_up_quietly(app.db.path(), &app.cfg);
     let db = read_only(app)?;
     let res = engine::search(&db, &app.cfg, &req)?;
     let text = render(&res, a.explain);
     Out::new(&res, text)
 }
+
+/// Conversations and docs read longer ago than this are said to be behind.
+const FILES_STALE_S: i64 = 120;
 
 fn render(r: &Results, explain: bool) -> String {
     let mut out = Vec::new();
@@ -157,18 +162,23 @@ fn render(r: &Results, explain: bool) -> String {
     }
     if r.results.is_empty() {
         out.push(format!("No matches for {:?}.", r.query));
-        if let Some(s) = &r.suggestion {
-            out.push(format!("Did you mean: {s}"));
-        }
         if let Some(c) = &r.relax {
             out.push(format!("Remove {}:{} for more.", c.kind, c.label));
         }
     }
-    let lag = r
-        .index
-        .lag_s
-        .map(|s| format!("indexed {s}s ago"))
-        .unwrap_or_else(|| "never indexed (start `loom serve` or run `loom search reindex`)".into());
+    if let Some(s) = &r.suggestion {
+        out.push(format!("Did you mean: {s}"));
+    }
+    let lag = match (r.index.lag_s, r.index.behind) {
+        (None, _) => "never indexed (open the app, start `loom serve` or run `loom search reindex`)".into(),
+        (Some(_), 0) => "up to date".to_string(),
+        (Some(s), n) => format!("{n} changes not indexed yet, the oldest {s}s ago"),
+    };
+    let lag = match r.index.files_lag_s {
+        Some(s) if s > FILES_STALE_S => format!("{lag}; conversations and docs read {s}s ago"),
+        None if r.index.lag_s.is_some() => format!("{lag}; conversations and docs not read (open the app)"),
+        _ => lag,
+    };
     out.push(format!(
         "({} of {} · {} docs, {} of {} chunks embedded · {lag} · {})",
         r.results.len(),
@@ -228,6 +238,8 @@ fn forget(app: &mut App, target: &str) -> Result<Out> {
 }
 
 fn reindex(app: &mut App) -> Result<Out> {
+    let _turn = crate::search::fresh::Writer::take(app.db.path(), std::time::Duration::from_secs(30))?
+        .ok_or_else(|| Error::refused("another process is writing the search index; try again in a moment"))?;
     let mut db = SearchDb::open(app.db.path(), false)?;
     db.clear()?;
     let mut ix = Indexer::new(db, &app.cfg)?;

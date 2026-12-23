@@ -1,7 +1,7 @@
 //! LOOM-158 chunk 2: meaning search's embeddings. bge-small-en-v1.5 (BAAI, MIT, 384 dims) as int8 ONNX, run by the
 //! official ONNX Runtime loaded from the models directory (`loom search setup` puts both there, pinned and checked by
-//! SHA-256; nothing is downloaded at build or run time). Only `loom serve` holds the model; the CLI asks it for query
-//! vectors over `search.sock`.
+//! SHA-256; nothing is downloaded at build or run time). The keeper (the app or `loom serve`) holds the model and
+//! answers query vectors over `search.sock`; a CLI with no keeper to ask loads it itself.
 
 pub mod setup;
 pub mod wordpiece;
@@ -97,7 +97,7 @@ pub enum Semantic {
     NoModel,
     /// No ONNX Runtime is pinned for this platform.
     Unsupported,
-    /// The CLI could not reach `loom serve`.
+    /// No keeper answered and this process could not embed (kept for older keepers' replies).
     NoServe,
     Failed,
 }
@@ -109,7 +109,7 @@ impl Semantic {
             Semantic::Loading => "semantic: loading (meaning search starts in a moment)",
             Semantic::NoModel => "semantic: off (no model: run `loom search setup`)",
             Semantic::Unsupported => "semantic: off (no pinned ONNX Runtime for this platform)",
-            Semantic::NoServe => "semantic: off (loom serve not running)",
+            Semantic::NoServe => "semantic: off (words only)",
             Semantic::Failed => "semantic: off (the model failed to load; see serve.log)",
         }
     }
@@ -217,7 +217,7 @@ const ST_LOADING: u8 = 1;
 const ST_READY: u8 = 2;
 const ST_FAILED: u8 = 3;
 
-/// The model in `loom serve`, shared by the search thread, the socket and the indexer's backfill. Loaded on first
+/// The model in this process, shared by its searches, the socket and the keeper's backfill. Loaded on first
 /// use, dropped after `IDLE_UNLOAD`. Queries say they are waiting, and the backfill steps aside for them.
 pub struct Embedder {
     dir: PathBuf,
@@ -270,7 +270,7 @@ impl Embedder {
                     self.state.store(ST_READY, Ordering::Relaxed);
                 }
                 Err(e) => {
-                    crate::errln!("loom serve: meaning search: {}", e.message);
+                    crate::errln!("loom: meaning search: {}", e.message);
                     if let Ok(mut f) = self.failure.lock() {
                         *f = Some(e.message.clone());
                     }

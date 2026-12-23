@@ -19,6 +19,9 @@ pub use log::{KEEP_DAYS, LogEntry, LogStats, REPHRASE_S};
 pub use vectors::{Near, Pending, Spread};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Event types that change nothing search shows.
+const UNINDEXED: &str = "('tool.bash', 'run.usage', 'msg.received', 'test.ran', 'lock.acquired', 'lock.released', \
+                         'file.changed', 'job.started', 'job.ended')";
 
 pub struct SearchDb {
     conn: Connection,
@@ -407,7 +410,8 @@ impl SearchDb {
             c.execute_batch(
                 "DELETE FROM search_ref; DELETE FROM search_chunk; DELETE FROM search_doc; DELETE FROM search_source; \
                  DELETE FROM search_fts; \
-                 DELETE FROM meta WHERE key IN ('search.cursor', 'search.gh_thread_at', 'search.indexed_at');",
+                 DELETE FROM meta WHERE key IN ('search.cursor', 'search.gh_thread_at', 'search.indexed_at', \
+                 'search.files_at');",
             )
         })
     }
@@ -557,11 +561,22 @@ impl SearchDb {
 
     /// Indexed words starting with `first`: candidates for a "did you mean".
     pub fn vocab(&self, first: char, min_docs: i64) -> Result<Vec<String>> {
+        Ok(self.vocab_counts(first, min_docs)?.into_iter().map(|(t, _)| t).collect())
+    }
+
+    /// Indexed words starting with `first`, each with how many chunks hold it.
+    pub fn vocab_counts(&self, first: char, min_docs: i64) -> Result<Vec<(String, i64)>> {
         let lo = first.to_string();
         let hi = char::from_u32(first as u32 + 1).map(|c| c.to_string()).unwrap_or_else(|| "\u{10ffff}".into());
-        let mut st = self.conn.prepare("SELECT term FROM search_vocab WHERE term >= ? AND term < ? AND doc >= ?")?;
-        let rows = st.query_map(params![lo, hi, min_docs], |r| r.get(0))?;
+        let mut st = self.conn.prepare("SELECT term, doc FROM search_vocab WHERE term >= ? AND term < ? AND doc >= ?")?;
+        let rows = st.query_map(params![lo, hi, min_docs], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many chunks hold exactly this word.
+    pub fn term_docs(&self, term: &str) -> Result<i64> {
+        let n = self.conn.query_row("SELECT doc FROM search_vocab WHERE term = ?", [term], |r| r.get(0)).optional()?;
+        Ok(n.unwrap_or(0))
     }
 
     /// (docs, chunks)
@@ -696,12 +711,11 @@ impl SearchDb {
     }
 
     pub fn events_after(&self, seq: i64, limit: usize) -> Result<Vec<EventRef>> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT seq, ts, type, actor_id, session_id, work_id, decision_id, subject, \
              CASE WHEN type IN ('msg.sent', 'work.handoff', 'work.commented') THEN data END \
-             FROM event WHERE seq > ? AND type NOT IN ('tool.bash', 'run.usage', 'msg.received', 'test.ran', \
-             'lock.acquired', 'lock.released', 'file.changed', 'job.started', 'job.ended') ORDER BY seq LIMIT ?",
-        )?;
+             FROM event WHERE seq > ? AND type NOT IN {UNINDEXED} ORDER BY seq LIMIT ?"
+        ))?;
         let rows = st.query_map(params![seq, limit as i64], |r| {
             Ok(EventRef {
                 seq: r.get(0)?,
@@ -716,6 +730,27 @@ impl SearchDb {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The indexed events after `seq`, counted up to `cap`, and when the first of them happened.
+    pub fn behind(&self, seq: i64, cap: usize) -> Result<(i64, Option<String>)> {
+        let n = self.conn.query_row(
+            &format!("SELECT count(*) FROM (SELECT 1 FROM event WHERE seq > ? AND type NOT IN {UNINDEXED} LIMIT ?)"),
+            params![seq, cap as i64],
+            |r| r.get(0),
+        )?;
+        let first = if n == 0 {
+            None
+        } else {
+            self.conn
+                .query_row(
+                    &format!("SELECT ts FROM event WHERE seq > ? AND type NOT IN {UNINDEXED} ORDER BY seq LIMIT 1"),
+                    [seq],
+                    |r| r.get(0),
+                )
+                .optional()?
+        };
+        Ok((n, first))
     }
 
     /// Every id of a loom source, for the backfill.

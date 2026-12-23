@@ -1120,6 +1120,7 @@ pub async fn search(
 ) -> ApiResult<Json<crate::search::engine::Results>> {
     let limit = q.limit.unwrap_or(20).clamp(1, crate::search::engine::MAX_ROWS);
     let embed = Some(s.search.embed());
+    s.search.catch_up().await;
     Ok(Json(
         s.search
             .call(move |db, cfg, now| {
@@ -1136,67 +1137,22 @@ pub struct ChatQuery {
     at: i64,
 }
 
-/// The conversation around a message, as the search hit "lands in it".
-#[derive(Serialize)]
-pub struct ChatView {
-    pub session_id: String,
-    pub session: Option<String>,
-    pub lines: Vec<crate::search::transcript::ChatLine>,
-    /// The hit's index in `lines`.
-    pub focus: Option<usize>,
-    /// The Claude account folder the transcript is in, and the command that reopens the chat in a terminal there.
-    pub account: Option<String>,
-    pub resume: String,
-}
-
-/// A path under the home folder written from `~` (the shell expands it, and the page names no home folder).
-fn tilde(p: &std::path::Path) -> String {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    match home.as_ref().and_then(|h| p.strip_prefix(h).ok()) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => p.display().to_string(),
-    }
-}
-
 /// `GET /api/search/chat?session=&at=`: the messages around transcript line `at` of a session.
-pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) -> ApiResult<Json<ChatView>> {
+pub async fn search_chat(
+    State(s): State<Shared>,
+    Query(q): Query<ChatQuery>,
+) -> ApiResult<Json<crate::search::chat::ChatView>> {
     let sid = q.session.clone();
-    if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(Error::usage("session is a session id").into());
-    }
+    crate::search::chat::check_session(&sid)?;
     let (path, session) = {
         let sid = sid.clone();
-        s.search
-            .call(move |db, _, _| Ok((db.source_ending(&format!("{sid}.jsonl"))?, db.session_names()?.remove(&sid))))
-            .await?
+        s.search.call(move |db, _, _| crate::search::chat::transcript_of(db, &sid)).await?
     };
-    let Some(path) = path.map(std::path::PathBuf::from).filter(|p| p.exists()) else {
-        return Err(Error::not_found("transcript of session", &sid).into());
-    };
-    let (lines, focus) = crate::search::transcript::conversation(&path, q.at, 6).map_err(Error::from)?;
-    let account = crate::search::transcript::account_dir(&path);
     let cwd = {
         let sid = sid.clone();
         s.db.read(move |r, _| Ok(r.session(&sid)?.and_then(|x| x.cwd))).await?
     };
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let config = account.as_ref().filter(|a| home.as_ref().is_none_or(|h| *a != &h.join(".claude")));
-    // Every word quoted for the shell it is pasted into.
-    let dir = config.map(|a| ops::reach::home_word(a, home.as_deref()));
-    let resume = ops::reach::resume_line(
-        cwd.as_deref(),
-        dir.as_deref().map(|d| ("CLAUDE_CONFIG_DIR", d)),
-        "claude --resume ".into(),
-        &sid,
-    );
-    Ok(Json(ChatView {
-        session_id: sid,
-        session,
-        lines,
-        focus,
-        account: account.map(|a| tilde(&a)),
-        resume,
-    }))
+    Ok(Json(crate::search::chat::view(&path, &sid, session, q.at, cwd.as_deref())?))
 }
 
 #[derive(Deserialize)]
@@ -1232,26 +1188,9 @@ pub struct SearchLogBody {
 
 /// One board search, logged when the palette closes or a row opens (queries only; 30 days).
 pub async fn search_log(State(s): State<Shared>, Json(b): Json<SearchLogBody>) -> ApiResult<Json<serde_json::Value>> {
-    use crate::store::search::{KEEP_DAYS, REPHRASE_S};
-    let q: String = b.q.trim().chars().take(200).collect();
-    if q.is_empty() {
-        return Ok(Json(serde_json::json!({ "logged": false })));
-    }
-    s.search
-        .write(move |db, now| {
-            let window = now.minus(std::time::Duration::from_secs(REPHRASE_S as u64)).to_string();
-            let cutoff = now.minus(std::time::Duration::from_secs(KEEP_DAYS as u64 * 86_400)).to_string();
-            let entry = crate::store::search::LogEntry {
-                at: now.to_string(),
-                query: q,
-                results: b.results,
-                clicked_rank: b.clicked_rank,
-                ms_to_click: b.ms_to_click,
-            };
-            db.log_search(&entry, &window, &cutoff)
-        })
-        .await?;
-    Ok(Json(serde_json::json!({ "logged": true })))
+    let logged =
+        s.search.write(move |db, now| db.log_palette(now, &b.q, b.results, b.clicked_rank, b.ms_to_click)).await?;
+    Ok(Json(serde_json::json!({ "logged": logged })))
 }
 
 /// Insights' search tile: the last 30 days of board searches.

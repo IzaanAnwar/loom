@@ -1,5 +1,6 @@
-//! The CLI's side of `search.sock`: a query's vector from `loom serve`, or why there is none (then search stays
-//! lexical and says so).
+//! The CLI's side of `search.sock`: a query's vector from the keeper (the app or `loom serve`), whose model is
+//! already loaded; with no keeper the CLI loads the model itself, and only when that can't work does search stay
+//! lexical and say so.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -17,10 +18,14 @@ pub fn path(db: &Path) -> std::path::PathBuf {
     db.parent().map(|d| d.join(NAME)).unwrap_or_else(|| std::path::PathBuf::from(NAME))
 }
 
-/// The CLI's meaning leg: query vectors from the serve on `db`'s socket.
+/// The CLI's meaning leg: query vectors from the keeper on `db`'s socket, else from this process's own model.
 pub fn embed_for(db: &Path) -> super::engine::Embed {
     let sock = path(db);
-    super::engine::Embed(std::sync::Arc::new(move |q: &str| query_vector(&sock, q)))
+    let db = db.to_path_buf();
+    super::engine::Embed(std::sync::Arc::new(move |q: &str| match query_vector(&sock, q) {
+        Err(Semantic::NoServe) => (super::fresh::local_embed(super::fresh::embedder(&db)).0)(q),
+        other => other,
+    }))
 }
 
 pub fn encode_err(state: Semantic, why: &str) -> String {
@@ -77,7 +82,7 @@ pub fn parse_endpoint(text: &str) -> Option<(u16, String)> {
     (secret.len() >= 32).then_some((port, secret))
 }
 
-/// The query's vector from the serve listening on `sock`.
+/// The query's vector from the keeper listening on `sock`.
 pub fn query_vector(sock: &Path, q: &str) -> Result<Vec<f32>, Semantic> {
     let mut s = connect(sock).map_err(|_| Semantic::NoServe)?;
     let _ = s.set_read_timeout(Some(READ_TIMEOUT));

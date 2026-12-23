@@ -725,3 +725,153 @@ fn quiet_all(fx: &Fixture) -> Ts {
     let last = [mtime(&fx.main), mtime(&fx.docs)].into_iter().max().unwrap();
     last.plus(std::time::Duration::from_secs(11 * 60))
 }
+
+fn db_path(fx: &Fixture) -> PathBuf {
+    fx.env.dir.join("loom.db")
+}
+
+/// A new item is found by the next search, with no server: the reader brings loom's rows up to the event log, and
+/// until then the results say how far behind the index is.
+#[test]
+fn a_new_item_is_found_right_after_its_write() {
+    let mut fx = fixture("search-fresh");
+    seed(&mut fx);
+    index(&fx, fx.env.now());
+    fx.env.advance(5);
+    let id = fx.env.work("Platypus import from the old tracker");
+    fx.env.advance(3);
+    let stale = ask(&fx, "platypus");
+    assert!(stale.results.is_empty());
+    assert!(stale.index.behind > 0, "the lag shows: {:?}", stale.index);
+    assert_eq!(stale.index.lag_s, Some(180), "the oldest change waited 3 minutes");
+    let done = loom::search::fresh::catch_up(&db_path(&fx), &fx.env.cfg, Duration::from_secs(60)).unwrap();
+    assert!(!done.busy && done.docs > 0, "{done:?}");
+    let fresh = ask(&fx, "platypus");
+    assert_eq!(ids(&fresh), [format!("work:{id}")]);
+    assert_eq!((fresh.index.behind, fresh.index.lag_s), (0, Some(0)), "caught up");
+}
+
+/// Readers and the keeper take turns writing the index: while another writer has the turn, a reader searches what
+/// is there and says so, and catches up once the turn frees.
+#[test]
+fn a_reader_waits_its_turn_behind_another_writer() {
+    let mut fx = fixture("search-turns");
+    seed(&mut fx);
+    index(&fx, fx.env.now());
+    let id = fx.env.work("Wallaby export");
+    let path = db_path(&fx);
+    let turn = loom::search::fresh::Writer::take(&path, Duration::ZERO).unwrap().expect("the turn is free");
+    let busy = loom::search::fresh::catch_up(&path, &fx.env.cfg, Duration::from_secs(60)).unwrap();
+    assert!(busy.busy, "another writer has the turn");
+    assert!(ask(&fx, "wallaby").results.is_empty(), "nothing written while it waited");
+    drop(turn);
+    loom::search::fresh::catch_up(&path, &fx.env.cfg, Duration::from_secs(60)).unwrap();
+    assert_eq!(ids(&ask(&fx, "wallaby")), [format!("work:{id}")]);
+}
+
+/// With no keeper on the socket, the CLI's meaning leg is this process's own model: it says what the model needs,
+/// never that a server is missing.
+#[test]
+fn the_meaning_leg_needs_no_server() {
+    let fx = fixture("search-no-serve");
+    let embed = loom::search::sock::embed_for(&db_path(&fx));
+    let state = (embed.0)("tld scope").unwrap_err();
+    assert!(
+        matches!(state, loom::search::embed::Semantic::NoModel | loom::search::embed::Semantic::Unsupported),
+        "{state:?}"
+    );
+}
+
+/// The real model in this process (no `loom serve`, no socket): the fixture embedded by it, and a query that shares
+/// no word with the registry item finds it by meaning. Needs the pinned files: `LOOM_TEST_MODELS=<models dir>
+/// cargo test --test search -- --ignored`.
+#[test]
+#[ignore = "needs the pinned model files in LOOM_TEST_MODELS"]
+fn meaning_results_come_back_with_the_real_model_in_process() {
+    let dir = PathBuf::from(std::env::var("LOOM_TEST_MODELS").expect("LOOM_TEST_MODELS names a models dir"));
+    let mut fx = fixture("search-real-model");
+    seed(&mut fx);
+    index(&fx, quiet_all(&fx));
+    let model = std::sync::Arc::new(loom::search::embed::Embedder::new(dir));
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    while loom::search::index::embed_step(&mut db, model.as_ref()).unwrap() > 0 {}
+    let req = Request {
+        q: "which domain endings need more info before they can be bought".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        embed: Some(loom::search::fresh::local_embed(model)),
+        ..Default::default()
+    };
+    let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+    assert_eq!(r.index.semantic, loom::search::embed::Semantic::On);
+    assert!(r.results.iter().any(|x| x.why == "similar" || x.why == "both"), "{:?}", ids(&r));
+}
+
+/// An item whose title is the query goes over one that only mentions the words, however often.
+#[test]
+fn session_resume_puts_the_exact_title_first() {
+    let mut fx = fixture("search-title");
+    let busy = fx.env.work_with(WorkCreate {
+        title: "Idle sessions wake for their messages".into(),
+        body_md: "When a session stops, session resume restarts it. The session resume prompt names its \
+                  subagents; session resume after usage limits waits for the reset."
+            .into(),
+        ..Default::default()
+    });
+    for note in ["session resume failed once", "session resume works after the fix", "session resume is logged"] {
+        fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &busy, note, false));
+    }
+    let exact = fx.env.work("Session resume from the app");
+    index(&fx, fx.env.now());
+    let r = ask(&fx, "session resume");
+    assert_eq!(r.top.as_ref().map(|t| t.id.clone()), Some(format!("work:{exact}")), "{:?}", ids(&r));
+}
+
+/// "Did you mean" weighs how common words are: the owner's own rare typo is not taken as the word, the closest
+/// common word wins over a rarer one as near, and it is offered even when the typo found something.
+#[test]
+fn did_you_mean_offers_the_common_word() {
+    let mut fx = fixture("search-typo");
+    for n in 0..32 {
+        fx.env.work(&format!("Session notes {n}: resume where it stopped"));
+    }
+    fx.env.work("Rese of the old plan");
+    fx.env.work("Rese again");
+    let typo = fx.env.work("The sesion list, as typed");
+    index(&fx, fx.env.now());
+    let r = ask(&fx, "sesion resme");
+    assert_eq!(r.suggestion.as_deref(), Some("session resume"), "{:?}", ids(&r));
+    let found = ask(&fx, "sesion");
+    assert_eq!(ids(&found), [format!("work:{typo}")]);
+    assert_eq!(found.suggestion.as_deref(), Some("session"), "offered with results too");
+    assert_eq!(ask(&fx, "session resume").suggestion, None, "common words are left alone");
+}
+
+/// The as-you-type pass is the words only: it never asks for a vector or runs the search for the owner's own
+/// messages.
+#[test]
+fn the_quick_pass_is_words_only() {
+    let mut fx = fixture("search-quick");
+    seed(&mut fx);
+    index(&fx, quiet_all(&fx));
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let embed = engine::Embed(std::sync::Arc::new(move |q: &str| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(concept_vector(q))
+    }));
+    let req = Request {
+        q: "seprate email secuity".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        embed: Some(embed),
+        quick: true,
+        ..Default::default()
+    };
+    let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "no vector asked");
+    assert!(r.results.iter().all(|x| x.why != "phrase" && x.why != "similar"), "{:?}", ids(&r));
+    let full = engine::search(&reader(&fx), &fx.env.cfg, &Request { quick: false, ..req }).unwrap();
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0, "the full pass asks for one");
+    assert!(full.results.iter().any(|x| x.why == "phrase"), "{:?}", ids(&full));
+}

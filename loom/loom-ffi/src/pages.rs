@@ -22,6 +22,8 @@ use crate::runtime::{arguments, ask_native, empty, require_owner, value};
 const TIMELINE_MAX: usize = 2000;
 /// The docs page lists this many documents agents opened.
 const RECENT_DOCS: usize = 50;
+/// Search's empty state lists the owner's last few prompts, as the board's palette does.
+const RECENT_PROMPTS: usize = 3;
 /// A CSV or TSV document shows at most this many rows.
 const MAX_ROWS: usize = 5000;
 
@@ -226,6 +228,21 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             Ok(json!({"roots": roots, "docs": docs}))
         }),
         SearchQuery => arguments::<SearchArgs>(args).and_then(|a| search(app, a)),
+        SearchPreview => arguments::<SearchPreviewArgs>(args).and_then(|a| {
+            let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+            let preview = loom::search::engine::preview(&db, &a.id)?;
+            value(preview.ok_or_else(|| Error::not_found("search doc", &a.id))?)
+        }),
+        SearchChat => arguments::<SearchChatArgs>(args).and_then(|a| search_chat(app, a)),
+        SearchRecent => empty(args).and_then(|()| {
+            let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+            value(loom::search::engine::recent_prompts(&db, &app.cfg, RECENT_PROMPTS)?)
+        }),
+        SearchLog => arguments::<SearchLogArgs>(args).and_then(|a| {
+            let mut db = loom::store::search::SearchDb::open(app.db.path(), false)?;
+            let logged = db.log_palette(app.clock.now(), &a.q, a.results, a.clicked_rank, a.ms_to_click)?;
+            Ok(json!({ "logged": logged }))
+        }),
         FeedGet => arguments::<FeedArgs>(args).and_then(|a| {
             let filter = ops::feed::FeedFilter {
                 work: a.work,
@@ -753,17 +770,32 @@ fn doc_view(app: &mut App, path: &str) -> Result<Value> {
     Ok(view)
 }
 
+/// The owner's search: loom's rows caught up to the event log first, then the words and, unless `quick`, the
+/// meaning leg on this app's own model.
 fn search(app: &mut App, a: SearchArgs) -> Result<Value> {
-    use loom::search::engine;
+    use loom::search::{engine, fresh};
+    let path = app.db.path().to_path_buf();
+    fresh::catch_up_quietly(&path, &app.cfg);
     let request = engine::Request {
         q: a.q,
+        kinds: a.kinds,
         limit: a.limit.unwrap_or(20).clamp(1, engine::MAX_ROWS),
         now: Some(app.clock.now()),
-        embed: Some(loom::search::sock::embed_for(app.db.path())),
+        embed: (!a.quick).then(|| fresh::local_embed(fresh::embedder(&path))),
+        semantic: a.quick.then(|| fresh::embedder(&path).status()),
+        quick: a.quick,
         ..Default::default()
     };
-    let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+    let db = loom::store::search::SearchDb::open(&path, true)?;
     value(engine::search(&db, &app.cfg, &request)?)
+}
+
+/// A conversation moment a search hit opens at.
+fn search_chat(app: &mut App, a: SearchChatArgs) -> Result<Value> {
+    let db = loom::store::search::SearchDb::open(app.db.path(), true)?;
+    let (path, session) = loom::search::chat::transcript_of(&db, &a.session)?;
+    let cwd = app.read(|r, _| Ok(r.session(&a.session)?.and_then(|x| x.cwd)))?;
+    value(loom::search::chat::view(&path, &a.session, session, a.at, cwd.as_deref())?)
 }
 
 fn capacity_view(r: &dyn Reader, ctx: &Ctx) -> Result<Value> {
@@ -885,6 +917,8 @@ mod tests {
             ("digest.get", ""),
             ("settings.get", "capacity"),
             ("settings.list", ""),
+            ("search.recent", ""),
+            ("search.query", "groups"),
         ];
         for (name, key) in reads {
             let op = Operation::parse(name).unwrap();
@@ -905,7 +939,17 @@ mod tests {
     fn page_reads_of_a_missing_record_say_so() {
         let mut app = scratch("missing");
         let args = fixtures();
-        for name in ["decision.get", "decision.card", "run.get", "session.get", "work.get", "work.why", "room.thread"] {
+        for name in [
+            "decision.get",
+            "decision.card",
+            "run.get",
+            "session.get",
+            "work.get",
+            "work.why",
+            "room.thread",
+            "search.preview",
+            "search.chat",
+        ] {
             let op = Operation::parse(name).unwrap();
             let error = dispatch(&mut app, op, args[name].clone()).unwrap().unwrap_err();
             assert!(error.message.contains("no ") || error.message.contains("not found"), "{name}: {}", error.message);
@@ -949,6 +993,40 @@ mod tests {
         assert!(why.is_object());
         let promoted = call(&mut app, Operation::RoadmapPromote, json!({"id": id}));
         assert_eq!(promoted["planned"], json!([id]), "promote puts the epic on now");
+    }
+
+    /// An item the owner just wrote is found by the app's search at once, with no `loom serve`: the search brings
+    /// loom's rows up to the event log first. The as-you-type pass finds it too, and the palette's log takes the search.
+    #[test]
+    fn the_app_finds_an_item_right_after_it_is_written() {
+        let mut app = scratch("search-fresh");
+        let path = app.db.path().to_path_buf();
+        let db = loom::store::search::SearchDb::open(&path, false).unwrap();
+        loom::search::index::Indexer::new(db, &app.cfg).unwrap().once(app.clock.now()).unwrap();
+        let created = app
+            .write(Source::Ui, |tx, ctx| {
+                let input = loom::domain::input::WorkCreate {
+                    title: "Quokka resume after a reboot".into(),
+                    kind: Some(loom::domain::model::WorkType::Feature),
+                    ..Default::default()
+                };
+                ops::work::create(tx, ctx, &input)
+            })
+            .unwrap();
+        let key = format!("work:{}", created.work.id);
+        for quick in [true, false] {
+            let found = dispatch(&mut app, Operation::SearchQuery, json!({"q": "quokka resume", "quick": quick}))
+                .unwrap()
+                .unwrap();
+            assert_eq!(found["top"]["id"], key, "quick {quick}: {found}");
+            assert_eq!(found["index"]["behind"], 0, "caught up: {}", found["index"]);
+            // The meaning leg is the app's own model: without its files it says so, never that a server is missing.
+            assert_ne!(found["index"]["semantic"], "no_serve", "{}", found["index"]);
+        }
+        let only_prs = dispatch(&mut app, Operation::SearchQuery, json!({"q": "quokka", "kinds": ["pr"]})).unwrap().unwrap();
+        assert_eq!(only_prs["total"], 0, "a kind filter keeps that kind only: {only_prs}");
+        let logged = dispatch(&mut app, Operation::SearchLog, json!({"q": "quokka", "results": 1, "clicked_rank": 1}));
+        assert_eq!(logged.unwrap().unwrap()["logged"], true);
     }
 
     /// The owner posts in an item's channel, reads the message with its receipts, and marks the channel

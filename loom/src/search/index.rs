@@ -1,6 +1,7 @@
-//! The indexer: `loom serve` runs it on a thread and a connection of its own. loom rows follow the event log
-//! (meta `search.cursor`) and `gh_thread` (`search.gh_thread_at`); transcripts and docs are looked at by size and
-//! mtime (`search_source`). Writes go in short transactions so hooks never wait long.
+//! The indexer: the keeper (`search::fresh`: the app or `loom serve`) runs it on a thread and a connection of its
+//! own, and readers catch loom's rows up with it. loom rows follow the event log (meta `search.cursor`) and
+//! `gh_thread` (`search.gh_thread_at`); transcripts and docs are looked at by size and mtime (`search_source`).
+//! Writes go in short transactions so hooks never wait long.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ use crate::store::search::{AllIds, SearchDb};
 pub const CURSOR: &str = "search.cursor";
 pub const GH_THREAD_AT: &str = "search.gh_thread_at";
 pub const INDEXED_AT: &str = "search.indexed_at";
+/// When the transcripts and docs were last read.
+pub const FILES_AT: &str = "search.files_at";
 pub const DENY: &str = "search.deny";
 const TITLE_PREFIX: &str = "search.ai_title:";
 /// A turn with no new line for this long is closed: its last text is its answer.
@@ -200,31 +203,43 @@ impl<'a> Indexer<'a> {
 
     /// loom's rows: everything on the first pass, then what the events since the cursor dirtied.
     pub fn loom_pass(&mut self) -> Result<Pass> {
-        let cursor: i64 = self.db.meta(CURSOR)?.and_then(|c| c.parse().ok()).unwrap_or(0);
-        let mut dirty = Dirty::default();
-        let mut next = cursor;
-        if cursor == 0 {
-            next = self.db.last_seq()?;
+        self.loom_pass_until(None)
+    }
+
+    /// As `loom_pass`, a page of events at a time: each page's rows are rebuilt and the cursor moved past it, and
+    /// the pass stops after the page that ends past `until`.
+    pub fn loom_pass_until(&mut self, until: Option<Instant>) -> Result<Pass> {
+        let stored: Option<i64> = self.db.meta(CURSOR)?.and_then(|c| c.parse().ok());
+        let mut pass = Pass::default();
+        if let Some(cursor) = stored {
+            let mut next = cursor;
+            loop {
+                let page = self.db.events_after(next, EVENT_PAGE)?;
+                let Some(last) = page.last().map(|e| e.seq) else { break };
+                let mut dirty = Dirty::default();
+                for e in &page {
+                    dirty.add(e);
+                }
+                pass += self.rebuild(dirty)?;
+                next = last;
+                self.db.set_meta(CURSOR, &next.to_string())?;
+                if page.len() < EVENT_PAGE || until.is_some_and(|t| Instant::now() >= t) {
+                    break;
+                }
+            }
+        } else {
+            // Built once from every row; the cursor is stored even at an empty log, so readers know it was built.
+            let next = self.db.last_seq()?;
+            let mut dirty = Dirty::default();
             dirty.work.extend(self.db.all_ids(AllIds::Work)?);
             dirty.decisions.extend(self.db.all_ids(AllIds::Decision)?);
             dirty.mistakes.extend(self.db.all_ids(AllIds::Mistake)?);
             dirty.prs.extend(self.db.all_ids(AllIds::Pr)?);
             dirty.sessions.extend(self.db.all_ids(AllIds::Session)?);
             dirty.messages.extend(self.db.all_ids(AllIds::Message)?.iter().filter_map(|s| s.parse::<i64>().ok()));
-        } else {
-            loop {
-                let page = self.db.events_after(next, EVENT_PAGE)?;
-                let Some(last) = page.last().map(|e| e.seq) else { break };
-                for e in &page {
-                    dirty.add(e);
-                }
-                next = last;
-                if page.len() < EVENT_PAGE {
-                    break;
-                }
-            }
+            pass += self.rebuild(dirty)?;
+            self.db.set_meta(CURSOR, &next.to_string())?;
         }
-        let mut pass = self.rebuild(dirty)?;
         let since = self.db.meta(GH_THREAD_AT)?;
         let (prs, commits, newest) = self.db.threads_since(since.as_deref())?;
         let mut docs = Vec::new();
@@ -235,9 +250,6 @@ impl<'a> Indexer<'a> {
         pass.docs += self.put(docs)?;
         if let Some(n) = newest {
             self.db.set_meta(GH_THREAD_AT, &n)?;
-        }
-        if next != cursor {
-            self.db.set_meta(CURSOR, &next.to_string())?;
         }
         Ok(pass)
     }
@@ -317,6 +329,7 @@ impl<'a> Indexer<'a> {
                 self.db.drop_source(&src.path)?;
             }
         }
+        self.db.set_meta(FILES_AT, &now.to_string())?;
         Ok(pass)
     }
 
@@ -510,21 +523,41 @@ pub fn embed_step(db: &mut SearchDb, e: &dyn Passages) -> Result<usize> {
     Ok(out.len())
 }
 
-/// `loom serve`'s indexer thread, on a connection of its own at a low priority: loom rows every 5 s, files (unless
-/// `files` is false) every 10 s, and between passes the embedding backfill when the model is installed.
+/// One keeper pass: loom's rows a slice at a time on the writer lock (readers catch up between slices), then the
+/// files when due, then the `indexed_at` mark.
+fn keeper_pass(ix: &mut Indexer<'_>, path: &Path, files: bool, now: Ts) -> Result<()> {
+    loop {
+        let Some(_turn) = super::fresh::Writer::take(path, super::fresh::WAIT)? else { break };
+        let before = ix.db.meta(CURSOR)?;
+        ix.loom_pass_until(Some(Instant::now() + super::fresh::KEEPER_SLICE))?;
+        let behind = before.as_deref().and_then(|c| c.parse::<i64>().ok());
+        let cursor = ix.db.meta(CURSOR)?.and_then(|c| c.parse::<i64>().ok()).unwrap_or(0);
+        if behind.is_none() || ix.db.behind(cursor, 1)?.0 == 0 {
+            break;
+        }
+    }
+    if files {
+        ix.files_pass(now)?;
+    }
+    ix.mark(now)
+}
+
+/// The keeper's indexer thread, on a connection of its own at a low priority: loom rows every 5 s (on the writer
+/// lock, a short slice at a time), files (unless `files` is false) every 10 s, and between passes the embedding
+/// backfill when the model is installed.
 pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embedder: Option<Arc<Embedder>>) {
     background_thread();
     let db = match SearchDb::open(&path, false) {
         Ok(db) => db,
         Err(e) => {
-            crate::errln!("loom serve: search index: {}", e.message);
+            crate::errln!("loom: search index: {}", e.message);
             return;
         }
     };
     let mut ix = match Indexer::new(db, &cfg) {
         Ok(ix) => ix,
         Err(e) => {
-            crate::errln!("loom serve: search index: {}", e.message);
+            crate::errln!("loom: search index: {}", e.message);
             return;
         }
     };
@@ -535,13 +568,9 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
         if last.is_none_or(|t| t.elapsed() >= INDEX_EVERY) {
             last = Some(Instant::now());
             let now = clock.now();
-            let r = if files && tick.is_multiple_of(2) {
-                ix.once(now)
-            } else {
-                ix.loom_pass().and_then(|p| ix.mark(now).map(|_| p))
-            };
+            let r = keeper_pass(&mut ix, &path, files && tick.is_multiple_of(2), now);
             if let Err(e) = r {
-                crate::errln!("loom serve: search index: {}", e.message);
+                crate::errln!("loom: search index: {}", e.message);
             }
             tick += 1;
         }
@@ -553,7 +582,7 @@ pub fn run(path: PathBuf, cfg: Config, files: bool, clock: Box<dyn Clock>, embed
                     embed_error = None;
                 }
                 Err(err) if embed_error.as_deref() != Some(err.message.as_str()) => {
-                    crate::errln!("loom serve: meaning search: {}", err.message);
+                    crate::errln!("loom: meaning search: {}", err.message);
                     embed_error = Some(err.message);
                 }
                 Err(_) => {}

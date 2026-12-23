@@ -5,7 +5,7 @@ mod assets;
 mod auth;
 mod background;
 mod desk;
-mod embed;
+pub(crate) mod embed;
 mod guest;
 mod labels;
 mod login;

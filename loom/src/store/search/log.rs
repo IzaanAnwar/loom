@@ -31,6 +31,27 @@ pub struct LogEntry {
 }
 
 impl SearchDb {
+    /// One palette search (the board's or the app's) at `now`, its query cut to 200 characters; false for an empty
+    /// query, which is not logged.
+    pub fn log_palette(
+        &mut self,
+        now: crate::clock::Ts,
+        q: &str,
+        results: i64,
+        clicked_rank: Option<i64>,
+        ms_to_click: Option<i64>,
+    ) -> Result<bool> {
+        let query: String = q.trim().chars().take(200).collect();
+        if query.is_empty() {
+            return Ok(false);
+        }
+        let window = now.minus(std::time::Duration::from_secs(REPHRASE_S as u64)).to_string();
+        let cutoff = now.minus(std::time::Duration::from_secs(KEEP_DAYS as u64 * 86_400)).to_string();
+        let entry = LogEntry { at: now.to_string(), query, results, clicked_rank, ms_to_click };
+        self.log_search(&entry, &window, &cutoff)?;
+        Ok(true)
+    }
+
     /// Records one search, marks the one before it rephrased when it came at or after `prev_window` with no click
     /// and another query, and drops rows older than `cutoff` (UTC timestamps).
     pub fn log_search(&mut self, e: &LogEntry, prev_window: &str, cutoff: &str) -> Result<()> {
