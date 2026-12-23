@@ -2015,3 +2015,87 @@ fn evidence_shows_the_revision_and_work_list_filters_by_accountable() {
     assert!(listed.status.success());
     assert!(String::from_utf8_lossy(&listed.stdout).contains(sha));
 }
+
+/// A fake `gh` on PATH that answers every GraphQL read with the file `answer`, for `wait ci`.
+#[cfg(unix)]
+struct FakeGh {
+    answer: std::path::PathBuf,
+    path: String,
+}
+
+#[cfg(unix)]
+fn fake_gh(cli: &Cli) -> FakeGh {
+    let bin = cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    let answer = cli.dir.join("pr.json");
+    std::fs::write(&gh, format!("#!/bin/sh\n[ \"$1 $2\" = 'api graphql' ] || exit 1\ncat {}\n", answer.display()))
+        .unwrap();
+    std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    FakeGh { answer, path }
+}
+
+/// Runs loom with the fake `gh`, as session s1: exit code, stdout, stderr.
+#[cfg(unix)]
+fn with_gh(cli: &Cli, gh: &FakeGh, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = cli.cmd(T0, args).env("PATH", &gh.path).env("LOOM_SESSION", "s1").output().unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+/// `wait ci` on a repo missing from loom.toml exits non-zero and says how to name the PR.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn wait_ci_exits_non_zero_on_an_unknown_repo() {
+    let cli = Cli::new("cli-wait-ci-unknown");
+    let gh = fake_gh(&cli);
+    let (code, _, err) = with_gh(&cli, &gh, &["wait", "ci", "unlisted-app#38", "--for", "10s"]);
+    assert_ne!(code, Some(0), "a wait that never armed never looks finished: {err}");
+    assert!(err.contains("unlisted-app") && err.contains("URL"), "says how to name it: {err}");
+}
+
+/// `wait ci` on a PR URL needs no config and waits for a queued Actions workflow.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn wait_ci_from_a_pr_url_waits_for_a_queued_workflow() {
+    let cli = Cli::new("cli-wait-ci-url");
+    let gh = fake_gh(&cli);
+    let answer = gh.answer.clone();
+    let wait = |args: &[&str]| with_gh(&cli, &gh, args);
+
+    // Pushed at 09:55, five minutes before T0: past the settle.
+    let pr = |actions: &str, checks: Value| {
+        let suites = json!([
+            {"status": "COMPLETED", "createdAt": "2026-11-03T09:55:00Z", "app": {"slug": "dependabot"}},
+            {"status": actions, "createdAt": "2026-11-03T09:55:00Z", "app": {"slug": "github-actions"},
+                "workflowRun": {"event": "pull_request"}},
+            {"status": "QUEUED", "createdAt": "2026-11-03T09:55:00Z", "app": {"slug": "netlify"}}
+        ]);
+        let node = json!({
+            "id": "PR_37", "number": 37, "title": "fix: domains", "url": "https://github.com/someone/elsewhere/pull/37",
+            "state": "OPEN", "isDraft": false, "createdAt": "2026-11-03T09:00:00Z", "headRefName": "fix-domains",
+            "headRefOid": "6e0167e000", "baseRefName": "main", "author": {"login": "someone", "__typename": "User"},
+            "commits": {"nodes": [{"commit": {"oid": "6e0167e000", "checkSuites": {"nodes": suites},
+                "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": checks, "pageInfo": {"hasNextPage": false}}}}}]}
+        });
+        let body =
+            json!({"data": {"r0": {"nameWithOwner": "someone/elsewhere", "databaseId": 9, "pullRequest": node}}});
+        std::fs::write(&answer, body.to_string()).unwrap();
+    };
+    let check = |name: &str, app: &str| {
+        json!({"name": name, "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-11-03T09:55:10Z",
+            "completedAt": "2026-11-03T09:56:00Z", "checkSuite": {"app": {"slug": app}}})
+    };
+    let url = "https://github.com/someone/elsewhere/pull/37";
+    pr("QUEUED", json!([check("dependabot.yml", "dependabot")]));
+    let (code, out, err) = wait(&["--json", "wait", "ci", url, "--detach"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let armed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(armed["state"], "armed", "one finished check is not CI passing: {armed}");
+
+    pr("COMPLETED", json!([check("dependabot.yml", "dependabot"), check("Type check and test", "github-actions")]));
+    let (code, out, err) = wait(&["wait", "ci", url, "--for", "1m"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("fired (success): CI passed on 6e0167e"), "{out}{err}");
+}

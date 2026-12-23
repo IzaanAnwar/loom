@@ -158,3 +158,23 @@ fn a_stacked_pair_never_refuses_each_others_edits() {
     seed(&b, &[pr(20, "item-1-a", &a1, PrState::Open), top, middle]);
     assert_eq!(b.write_at(now, "s1", &one, "a2", &super::bench::id()), None, "stacked two deep: settled");
 }
+
+/// A rival branch that merged the PR and moved on is judged at its tip, not at an older reservation.
+#[test]
+fn a_rival_that_merged_the_pr_and_moved_on_is_no_conflict() {
+    let b = Bench::new("gate-moved-on");
+    let first = b.repo.branch("item-2-b", "main");
+    commit_line(&b, S2, &first, 3, "theirs");
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "mine");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    git(&b.repo.root, &["worktree", "remove", "--force", first.to_str().unwrap()]);
+    let name = format!("{}-again", b.repo.root.file_name().unwrap().to_string_lossy());
+    let second = b.repo.root.with_file_name(name);
+    git(&b.repo.root, &["worktree", "add", "-q", second.to_str().unwrap(), "item-2-b"]);
+    let second = std::fs::canonicalize(second).unwrap();
+    b.bash(S2, &second, "git merge -q -s ours --no-edit item-1-a");
+    commit_line(&b, S2, &second, 30, "later");
+    let (code, claims) = gate(&b, 10, &mine);
+    assert!(claims.is_null(), "exit {code}: {claims}");
+}
