@@ -265,7 +265,8 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     let health = SyncHealth::read(r)?;
     let full_every = cfg.sync_full_every()?;
     let full = health.full_at.is_none_or(|t| now.secs_since(t) >= full_every.as_secs() as i64);
-    let since = sync::last_synced(r)?.map(|t| t.minus(OVERLAP)).unwrap_or_else(|| now.minus(FIRST_LOOKBACK));
+    // From the last repo search, never a single PR's read since: that would skip PRs closed in between.
+    let since = health.ok_at.map(|t| t.minus(OVERLAP)).unwrap_or_else(|| now.minus(FIRST_LOOKBACK));
     let prs_query = client::repos_query(&cfg.gh, since)?;
 
     let people = cfg.people().iter().filter_map(|p| p.gh_login.clone()).collect();
@@ -842,7 +843,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     }
     if out.prs.is_some() {
         ops::overlap::warn(tx, &ctx)?;
-        health.ok_at = Some(caller.now);
+        health.ok_at = Some(f.at);
         if plan.full {
             health.full_at = Some(caller.now);
         }
