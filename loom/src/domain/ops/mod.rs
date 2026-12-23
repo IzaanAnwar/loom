@@ -43,6 +43,7 @@ pub mod improve;
 pub mod inbox;
 pub mod issue;
 pub mod item_facts;
+pub mod item_reach;
 pub mod lanes;
 pub mod learning;
 pub mod lineage;
@@ -321,6 +322,7 @@ fn after_apply(tx: &mut dyn Tx, ctx: &Ctx, cause: &Event, applied: project::Appl
         }
         merge::retire(tx, ctx, url, cause.kind == ty::PR_MERGED)?;
     }
+    item_reach::on_event(tx, ctx, cause)?;
     for id in &refresh {
         project::refresh_work(tx, id)?;
     }

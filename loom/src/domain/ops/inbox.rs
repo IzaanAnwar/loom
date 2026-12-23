@@ -12,7 +12,7 @@ use super::Ctx;
 /// polls this every few seconds; `ops::reach`).
 pub fn list(tx: &mut dyn Tx, ctx: &Ctx, session_id: &str) -> Result<Vec<InboxItem>> {
     own(ctx, session_id)?;
-    tx.touch_session(session_id, ctx.now)?;
+    super::session::touch(tx, ctx, session_id)?;
     super::reach::heartbeat(tx, session_id, ctx.now)?;
     let events = tx.events(&EventQuery { inbox_for: Some(session_id.to_string()), ..Default::default() })?;
     let mut out = Vec::new();

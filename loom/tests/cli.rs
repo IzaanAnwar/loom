@@ -1069,6 +1069,36 @@ fn comments_the_brief_the_thread_and_next_claim_through_the_binary() {
     );
 }
 
+/// `room say --to work:ITEM-n` reaches only that item's sessions; only the owner may leave `--to` out.
+#[test]
+fn room_say_on_an_item_reaches_its_sessions() {
+    let cli = Cli::new("cli-item-reach");
+    let (a, b) = (cli.work("Invoices", "high"), cli.work("Exports", "high"));
+    let as_session = |sid: &str, args: &[&str]| -> Value {
+        let out = cli.cmd(T0, &[&["--json"][..], args].concat()).env("LOOM_SESSION", sid).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    for (sid, name) in [("s-on-a", "Ayo"), ("s-on-b", "Bea"), ("s-idle", "Cid"), ("s-asker", "Dov")] {
+        as_session(sid, &["session", "name", name]);
+    }
+    as_session("s-on-a", &["session", "claim", "work", &a]);
+    as_session("s-on-b", &["session", "claim", "work", &b]);
+    let to_a = format!("work:{a}");
+    let sent = as_session("s-asker", &["room", "say", "--to", &to_a, "which fixture has the March totals?"]);
+    assert_eq!(sent["to"], to_a, "{sent}");
+    assert_eq!(sent["recipients"], json!(["s-on-a"]), "{sent}");
+    let agent =
+        cli.cmd(T0, &["room", "say", "--work", &a, "tests green"]).env("LOOM_SESSION", "s-asker").output().unwrap();
+    assert_eq!(agent.status.code(), Some(2), "an agent names its audience");
+    assert!(String::from_utf8_lossy(&agent.stderr).contains("--to work:"));
+    let owner = cli.ok(T0, &["room", "say", "--work", &b, "exports look fine"]);
+    assert_eq!(owner["recipients"], json!(["s-on-b"]), "{owner}");
+    let unread = |sid: &str| as_session(sid, &["room", "read"]).to_string();
+    assert!(unread("s-on-a").contains("March totals") && !unread("s-on-b").contains("March totals"));
+    assert!(!unread("s-idle").contains("March totals"));
+}
+
 /// The owner is no session; a message to the owner, by login or alias, or a reply to the owner's message,
 /// lands in the owner's inbox on the board instead of waiting for "a live member".
 #[test]

@@ -1682,6 +1682,16 @@ export interface RoomThread {
   messages: Message[];
   pins: Pin[];
   artefacts: Artefact[];
+  /** Who a message posted to the item (`work:<ID>`) reaches now. */
+  reaches?: Reach;
+}
+
+/** The live sessions a message to an item reaches; none means it waits for the next one. */
+export interface Reach {
+  to: string;
+  members: { session: string; handle: string; why: string[] }[];
+  /** Messages already waiting for the next session that takes the item. */
+  waiting: number;
 }
 
 export interface RoomFound {

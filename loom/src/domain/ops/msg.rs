@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Ctx, area, emit, need_work};
+use super::{Ctx, area, emit, item_reach, need_work};
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::mask::credential_found;
@@ -154,6 +154,8 @@ pub enum To {
     /// A teammate on another laptop (`person`) or one of their sessions (`person/session`): the message is
     /// queued as a team envelope, under this laptop's outbound rules.
     Team(crate::domain::team::Address),
+    /// The live sessions on a work item (its created id), `work:<ID>`, found when the message is sent.
+    Work(String),
 }
 
 /// Roles a message can name instead of a session; each resolves to the live session that holds it, else waits.
@@ -174,6 +176,9 @@ impl To {
         }
         if spec.starts_with("repo:") {
             return Ok(To::Repo(area::repo_name(ctx.cfg, spec)?));
+        }
+        if let Some(item) = item_reach::item_of(spec) {
+            return Ok(To::Work(need_work(r, item.trim())?.id));
         }
         if spec.eq_ignore_ascii_case("owner") || names_owner(ctx.cfg, spec) {
             return Ok(To::Owner(ctx.cfg.me.id.clone()));
@@ -234,6 +239,7 @@ impl To {
             To::Mailbox(n) => n.clone(),
             To::Members(_, label) => label.clone(),
             To::Team(a) => a.label(),
+            To::Work(id) => item_reach::mailbox(id),
         })
     }
 }
@@ -461,7 +467,7 @@ fn is_for(r: &dyn Reader, ctx: &Ctx, to: &To, s: &Session) -> Result<bool> {
             area::session_repos(r, ctx.cfg, s)?.iter().any(|x| name(x) == want)
         }
         To::Session(x) => s.id == *x || s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(x)),
-        To::Agent(_) | To::Owner(_) | To::Mailbox(_) | To::Members(..) | To::Team(_) => false,
+        To::Agent(_) | To::Owner(_) | To::Mailbox(_) | To::Members(..) | To::Team(_) | To::Work(_) => false,
     })
 }
 
@@ -641,8 +647,23 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
                 })?),
                 (Some(spec), _) => To::parse(&*tx, ctx, spec)?,
                 (None, Some(session)) => To::Session(session),
-                (None, None) => return Err(Error::usage(NO_TO)),
+                // Only the owner's apps leave `to` out on an item; an agent names its audience.
+                (None, None) => match &work {
+                    Some(w) if ctx.is_human() => To::Work(w.clone()),
+                    _ => return Err(Error::usage(NO_TO)),
+                },
             };
+            if let To::Work(id) = &to {
+                match &work {
+                    None => work = Some(id.clone()),
+                    Some(w) if w != id => {
+                        return Err(Error::usage(format!(
+                            "a message to work:{id} is in {id}'s thread: leave out --work, or name {w} in both"
+                        )));
+                    }
+                    Some(_) => {}
+                }
+            }
             let label = to.label(&*tx)?;
             (Some(to), label, None)
         }
@@ -679,6 +700,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     let mut recipients: Vec<Member> = Vec::new();
     let mut held_for_rest: Vec<Member> = Vec::new();
     let mut held_for_name: Option<String> = None;
+    let mut held_for_item: Option<String> = None;
     // A session's words to the owner are the owner's desk: the supervisor gets the words only of what isn't a
     // session's (loom's own notices); of a desk message, only that one came.
     let mut tell_supervisor: Option<String> = None;
@@ -696,6 +718,17 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
             }
         }
         Some(To::Mailbox(_)) => {}
+        Some(To::Work(id)) => {
+            for p in item_reach::people(&*tx, ctx, id)? {
+                let m = Member::main(&p.session);
+                if Some(&m) != from.as_ref() && !recipients.contains(&m) {
+                    recipients.push(m);
+                }
+            }
+            if recipients.is_empty() {
+                held_for_item = Some(item_reach::mailbox(id));
+            }
+        }
         Some(To::Owner(_)) => {
             let sup = super::room::supervisor(&*tx, ctx.now)?.map(|s| Member::main(&s.session_id));
             match sup.filter(|m| Some(m) != from.as_ref()) {
@@ -917,7 +950,7 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
     if let Some(To::Mailbox(name)) = &to {
         tx.hold_mail(sent.seq, name, ctx.now)?;
     }
-    if let Some(name) = &held_for_name {
+    if let Some(name) = held_for_name.as_ref().or(held_for_item.as_ref()) {
         tx.hold_mail(sent.seq, name, ctx.now)?;
     }
     if let (Some(sup), Some(m)) = (tell_supervisor, &from) {
@@ -945,6 +978,11 @@ pub fn post(tx: &mut dyn Tx, ctx: &Ctx, p: &Post) -> Result<Sent> {
         None if held_for_name.is_some() => Some(format!(
             "{label} has no live session now: it waits in {label}'s mailbox and arrives when a session takes that \
              name again (a restart or `loom session name {label}`), or hand it over with `loom room handoff`"
+        )),
+        None if held_for_item.is_some() => Some(format!(
+            "nobody is on {} now: it waits in the item's mailbox and reaches the next session that takes the item \
+             (a run, a claim, a file edit, a handoff or a post on it)",
+            work.as_deref().unwrap_or_default()
         )),
         None if matches!(to, Some(To::Mailbox(_))) => Some(format!(
             "no live session is called {label} yet: it waits in {label}'s mailbox and arrives when a session takes \
@@ -1069,8 +1107,8 @@ fn repeated(
 }
 
 const NO_TO: &str = "who is it for? `--to <name>` reaches one member (`loom room who` lists them), `--to all` \
-                     everyone, `--to repo:NAME` the sessions working in a repo; from a subagent, no --to reaches its \
-                     parent session";
+                     everyone, `--to repo:NAME` the sessions working in a repo, `--to work:ITEM-n` the sessions on an \
+                     item; from a subagent, no --to reaches its parent session";
 
 const OWNER_REQUEST: &str = "the owner reads this in the board's inbox; a decision you need answered goes through \
                              `loom decide ask`";
@@ -1105,7 +1143,7 @@ fn routing_note(r: &dyn Reader, from: Option<&Member>, to: Option<&To>, kind: Ki
             x == session || parent.as_ref().and_then(|p| p.name.as_deref()).is_some_and(|n| n.eq_ignore_ascii_case(x))
         }
         To::Agent(_) | To::Owner(_) => true,
-        To::All | To::Repo(_) | To::Mailbox(_) => false,
+        To::All | To::Repo(_) | To::Mailbox(_) | To::Work(_) => false,
         To::Members(..) | To::Team(_) => true,
     };
     if to_parent {
@@ -1136,7 +1174,7 @@ const CARRIED: [&str; 15] = [
     "covered_by",
 ];
 
-fn deliver(tx: &mut dyn Tx, ctx: &Ctx, sent: &Event, to: &Member) -> Result<()> {
+pub(super) fn deliver(tx: &mut dyn Tx, ctx: &Ctx, sent: &Event, to: &Member) -> Result<()> {
     let mut data = json!({
         "msg": format!("M-{}", sent.seq),
         "from_actor": sent.actor_id,
@@ -1187,6 +1225,10 @@ pub fn deliver_pending(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<u32>
             continue;
         }
         let Some(to) = m.data.get("to").and_then(Value::as_str) else { continue };
+        // Item mail is delivered at send or when a session joins the item, never replayed here.
+        if item_reach::item_of(to).is_some() {
+            continue;
+        }
         let to = if to == "all" {
             To::All
         } else if let Some(repo) = to.strip_prefix("repo:") {

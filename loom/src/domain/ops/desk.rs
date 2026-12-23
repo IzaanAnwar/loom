@@ -58,7 +58,8 @@ pub fn thread_by(owner: &str, e: &Event, parents: &BTreeMap<String, String>) -> 
     if to == "all" {
         return Some(EVERYONE.to_string());
     }
-    if to.starts_with("repo:") {
+    // Item mail stays in the item's thread, never a private desk thread.
+    if to.starts_with("repo:") || super::item_reach::item_of(to).is_some() {
         return None;
     }
     let sessions: BTreeSet<&str> = e
