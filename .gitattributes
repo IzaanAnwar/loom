@@ -1,4 +1,4 @@
-# Text files keep LF on every checkout (CER-652): loom's fixtures, golden files and sources are compared byte for
+# Text files keep LF on every checkout (LOOM-652): loom's fixtures, golden files and sources are compared byte for
 # byte, and a Windows checkout would otherwise turn them into CRLF.
 * text=auto eol=lf
 *.png binary

@@ -50,7 +50,7 @@
   import { HORIZONS, WORK_STATES } from './lib/types';
 
   onMount(() => {
-    // Old links `/?item=CER-n` and `/?item=D-n` go to their canonical pages.
+    // Old links `/?item=ITEM-n` and `/?item=D-n` go to their canonical pages.
     const item = new URLSearchParams(route.search).get('item')?.trim();
     if (route.path === '/' && item) navigate(/^D-\d+$/.test(item) ? decisionPath(item) : workPath(item), true);
     if (route.path.startsWith('/kpi')) navigate('/insights', true);
@@ -59,7 +59,7 @@
     loadRepoPrefixes();
   });
 
-  // CER-490: a local count of which pages are opened (no third party, no person), read by `loom kpi v3`.
+  // LOOM-490: a local count of which pages are opened (no third party, no person), read by `loom kpi v3`.
   $effect(() => {
     void api.pageView(route.path).catch(() => {});
   });

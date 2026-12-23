@@ -305,7 +305,7 @@ fn a_merge_carries_its_qa_deploy_and_e2e_and_a_prod_tag_is_its_own_line() {
         merged: Some(("m504m504", at(0))),
     };
     let mut node = spec.node();
-    node["title"] = json!(format!("{a}/{}: one PR, two items", b.trim_start_matches("CER-")));
+    node["title"] = json!(format!("{a}/{}: one PR, two items", b.trim_start_matches("ITEM-")));
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
     let now = env.now();
     env.as_(&human(), |tx, ctx| loom::gh::sync::apply(tx, ctx, &resp, &Default::default(), now, None));
@@ -333,7 +333,7 @@ fn a_merge_carries_its_qa_deploy_and_e2e_and_a_prod_tag_is_its_own_line() {
     }
     let f = feed(&mut env, FeedFilter { kind: Some("pr,deploy".into()), ..Default::default() });
     let lines = texts(&f);
-    let title = format!("{a}/{}: one PR, two items", b.trim_start_matches("CER-"));
+    let title = format!("{a}/{}: one PR, two items", b.trim_start_matches("ITEM-"));
     let merged_line = format!("app #504 merged into release → QA deploy ✓ → E2E run ✓: {title}");
     assert!(lines.contains(&merged_line), "{lines:?}");
     assert!(lines.contains(&"app rel-v0.3.40 deployed to prod ✓".to_string()), "{lines:?}");
@@ -428,7 +428,7 @@ fn progress_counts_each_week_and_the_time_in_each_stage() {
     let spec = PrSpec {
         repo: ENG,
         n: 1,
-        branch: "cer-1-a",
+        branch: "item-1-a",
         author: "owner-login",
         head: "a1",
         commits: vec![],

@@ -46,7 +46,7 @@
   const kindName = (r: Run) => view?.names?.[r.id] ?? (r.kind === 'session' ? 'Session' : human(r.kind));
   const run = $derived(view?.run);
   const end = $derived(view ? ending(view.run, view.events) : null);
-  /** CER-581: the run's first failed command or test, oldest first, so "what went wrong" is one click. */
+  /** LOOM-581: the run's first failed command or test, oldest first, so "what went wrong" is one click. */
   const firstFail = $derived(
     view ? [...view.events].sort((a, b) => a.seq - b.seq).find((e) => e.outcome === 'fail' || e.outcome === 'failed') : undefined,
   );

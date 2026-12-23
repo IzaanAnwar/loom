@@ -431,11 +431,11 @@ mod tests {
     #[test]
     fn run_lists_poll_and_only_a_recorded_push_or_a_wait_starts_over() {
         let mut l = Looks::default();
-        let list = "gh run list -R o/r --branch cer-1 --json status,conclusion";
+        let list = "gh run list -R o/r --branch item-1 --json status,conclusion";
         assert_eq!(see(&mut l, list), None);
-        assert_eq!(see(&mut l, "gh run list -R o/r --json status --branch cer-1 -q ."), Some(Poll::Reread));
+        assert_eq!(see(&mut l, "gh run list -R o/r --json status --branch item-1 -q ."), Some(Poll::Reread));
         assert_eq!(see(&mut l, "gh run list -R o/r --json databaseId,headBranch"), None, "no state field");
-        assert_eq!(see(&mut l, "git push --dry-run origin cer-1"), None);
+        assert_eq!(see(&mut l, "git push --dry-run origin item-1"), None);
         assert_eq!(see(&mut l, list), Some(Poll::Reread), "a dry run pushed nothing");
         l.moved(Some("other/repo"));
         assert_eq!(see(&mut l, list), Some(Poll::Reread), "a push elsewhere changes nothing here");

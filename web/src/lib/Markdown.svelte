@@ -46,7 +46,7 @@
     onrender?.(el);
   });
 
-  const IDS = /^\s*[A-Z]{1,5}-\d+(\s*,\s*[A-Z]{1,5}-\d+)*\s*$/;
+  const IDS = /^\s*[A-Z][A-Z0-9]{0,9}-\d+(\s*,\s*[A-Z][A-Z0-9]{0,9}-\d+)*\s*$/;
   /** A table as the board reads one: only the column with the most words wraps (ids and short values stay on one
    *  line, and the table scrolls instead); a first column of single words is set as keys; a cell of item or
    *  decision ids links them; an empty "-" reads as a muted dash. */

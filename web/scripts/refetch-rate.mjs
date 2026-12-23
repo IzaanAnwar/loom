@@ -1,7 +1,7 @@
-// CER-566: how often the board, home and agents reads are fetched again while sessions are busy. Replays ten minutes
+// LOOM-566: how often the board, home and agents reads are fetched again while sessions are busy. Replays ten minutes
 // of a busy event stream (five events a second, mostly tool calls, as `loom bench pages` writes) through the rules
 // `live.svelte.ts` uses (`src/lib/refetch.ts`) and its throttles, and prints the reads per minute. The rules before
-// CER-566 are kept here to show the change; `node scripts/refetch-rate.mjs`.
+// LOOM-566 are kept here to show the change; `node scripts/refetch-rate.mjs`.
 import { changesAgents, changesBoard, changesHome } from '../src/lib/refetch.ts';
 
 const MINUTES = 10;
@@ -34,7 +34,7 @@ const MIX = [
   ['run.ended', 0.3, true],
 ];
 
-/** Before CER-566: everything but these refetched the board, and home and agents re-read once a second. */
+/** Before LOOM-566: everything but these refetched the board, and home and agents re-read once a second. */
 const CARD_NEUTRAL = new Set(['tool.bash', 'file.changed', 'run.usage', 'work.state_changed', 'test.ran', 'lock.acquired', 'lock.released', 'claim.set', 'claim.released', 'hold.set', 'hold.released', 'overlap.found', 'msg.received', 'git.commit', 'git.push', 'worktree.added']);
 const NOISY = new Set(['tool.bash', 'file.changed', 'test.ran', 'run.usage', 'run.revived', 'work.state_changed', 'lock.acquired', 'lock.released', 'lock.reclaimed', 'claim.set', 'claim.released', 'hold.set', 'hold.released', 'msg.received', 'job.started', 'job.ended', 'session.process', 'instructions.loaded', 'instructions.read', 'skill.invoked', 'pr.updated']);
 const BEFORE = {

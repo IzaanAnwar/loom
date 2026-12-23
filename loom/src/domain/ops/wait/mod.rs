@@ -28,7 +28,7 @@ use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, Tx};
 
-pub use settle::{Machine, Probes, ThisMachine, pr_targets, settle, settle_session, sweep};
+pub use settle::{Machine, Probes, ThisMachine, pr_targets, settle, settle_session, settle_synced, sweep};
 
 pub const DEADLINE_DEFAULT: Duration = Duration::from_secs(24 * 3600);
 pub const DEADLINE_MAX: Duration = Duration::from_secs(7 * 86_400);
@@ -36,6 +36,8 @@ pub const DEADLINE_MAX: Duration = Duration::from_secs(7 * 86_400);
 /// move even when GitHub never showed the pin. GitHub normally shows a push within seconds; this bounds how late a
 /// real move is reported when it doesn't.
 pub const HEAD_SETTLE: Duration = Duration::from_secs(120);
+/// How long a CI wait stays on a blocked hold after its checks finished before it ends as held.
+pub const HELD_AFTER: Duration = Duration::from_secs(600);
 
 /// Where a PR wait's commit came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,7 +332,7 @@ pub fn unsettled(r: &dyn Reader, session: Option<&str>) -> Result<Vec<Wait>> {
         .filter_map(|a| match fold(a, None) {
             Ok(w) => Some(w),
             Err(e) => {
-                eprintln!("loom: W-{} is a wait record this loom can't read, left as it is: {}", a.seq, e.message);
+                crate::errln!("loom: W-{} is a wait record this loom can't read, left as it is: {}", a.seq, e.message);
                 None
             }
         })

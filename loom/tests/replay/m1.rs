@@ -136,7 +136,7 @@ fn cases() -> Vec<Case> {
                 l.bash(0.0, "r1", CHECKS);
                 l.push(1.0, ty::GIT_PUSH, "agent:main", |e| {
                     e.run_id = Some("r1".into());
-                    e.data = json!({"repo": "o/r", "refs": ["cer-1"]});
+                    e.data = json!({"repo": "o/r", "refs": ["item-1"]});
                 });
                 l.bash(2.0, "r1", CHECKS);
             },

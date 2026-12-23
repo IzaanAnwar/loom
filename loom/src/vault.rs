@@ -138,24 +138,40 @@ pub fn read_value(mut input: impl std::io::Read) -> Result<Vec<u8>> {
 /// `secret put` is the owner's: the event says a value was stored, never which.
 pub fn record_put(tx: &mut dyn Tx, ctx: &Ctx, name: &str, encrypted: bool) -> Result<()> {
     need_name(name)?;
-    let ctx = &owner_only(ctx, "only the owner puts a secret in the vault (`loom secret put` from a terminal)")?;
+    let ctx = &owner_only(
+        ctx,
+        Some(&put_words(name)),
+        "only the owner puts a secret in the vault (`loom secret put` from a terminal)",
+    )?;
     emit(tx, ctx, ctx.event(ty::SECRET_PUT).subject(name).data(json!({"encrypted": encrypted})))?;
     Ok(())
 }
 
-/// The owner and only the owner, proven at the terminal, never an agent, not even under full access.
-fn owner_only<'a>(ctx: &Ctx<'a>, refusal: &str) -> Result<Ctx<'a>> {
+/// The owner and only the owner, proven at the terminal, never an agent, not even under full access. `words` for a
+/// critical act (`owner::Act::Secret`), asked every time; none for an ordinary one (a revoke).
+fn owner_only<'a>(ctx: &Ctx<'a>, words: Option<&str>, refusal: &str) -> Result<Ctx<'a>> {
     if !ctx.is_human() {
         return Err(Error::refused(refusal));
     }
-    ctx.prove_owner()?;
+    match words {
+        Some(w) => ctx.prove_owner_for(crate::owner::Act::Secret, w)?,
+        None => ctx.prove_owner()?,
+    }
     Ok(ctx.clone())
+}
+
+/// What the owner confirms to put `name` in the vault.
+pub fn put_words(name: &str) -> String {
+    format!("put the secret {name} in loom's vault")
 }
 
 pub fn grant(tx: &mut dyn Tx, ctx: &Ctx, name: &str, session: &str) -> Result<()> {
     need_name(name)?;
-    let ctx =
-        &owner_only(ctx, "only the owner grants a secret, from a terminal or the board; ask with `loom decide ask`")?;
+    let ctx = &owner_only(
+        ctx,
+        Some(&format!("let session {session} use the secret {name}")),
+        "only the owner grants a secret, from a terminal or the board; ask with `loom decide ask`",
+    )?;
     let session = crate::domain::ops::msg::resolve_session(&*tx, ctx, session)?;
     emit(tx, ctx, ctx.event(ty::SECRET_GRANTED).subject(name).data(json!({"session": session})))?;
     Ok(())
@@ -163,7 +179,7 @@ pub fn grant(tx: &mut dyn Tx, ctx: &Ctx, name: &str, session: &str) -> Result<()
 
 pub fn revoke(tx: &mut dyn Tx, ctx: &Ctx, name: &str, session: &str) -> Result<()> {
     need_name(name)?;
-    let ctx = &owner_only(ctx, "only the owner revokes a secret")?;
+    let ctx = &owner_only(ctx, None, "only the owner revokes a secret")?;
     let session = crate::domain::ops::msg::resolve_session(&*tx, ctx, session)?;
     emit(tx, ctx, ctx.event(ty::SECRET_REVOKED).subject(name).data(json!({"session": session})))?;
     Ok(())
@@ -200,7 +216,7 @@ pub fn list(r: &dyn Reader) -> Result<Vec<Entry>> {
 /// Whether the caller may use `name`: the owner, or a session the owner granted it to (its subagents too).
 pub fn may_use(r: &dyn Reader, ctx: &Ctx, name: &str) -> Result<bool> {
     if ctx.is_human() {
-        ctx.prove_owner()?;
+        ctx.prove_owner_for(crate::owner::Act::Secret, &format!("run a command with the secret {name}"))?;
         return Ok(true);
     }
     let Some(session) = ctx.session_id.as_deref() else { return Ok(false) };

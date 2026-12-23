@@ -159,7 +159,11 @@ fn valid_name(cfg: &Config, name: &str) -> Result<()> {
 /// Adds a guest, or gives an existing one a new token (the old one stops working) and a new `until`.
 /// `token_sha256` is the hash of the token the caller generated and prints once.
 pub fn add(tx: &mut dyn Tx, ctx: &Ctx, name: &str, until: Option<Ts>, token_sha256: &str) -> Result<Guest> {
-    let ctx = ctx.as_owner("only the owner adds a guest: `loom room guest add <name>` in a terminal")?;
+    let ctx = ctx.as_owner_for(
+        crate::owner::Act::Grant,
+        &format!("let the guest {} into loom's room", name.trim()),
+        "only the owner adds a guest: `loom room guest add <name>` in a terminal",
+    )?;
     let name = name.trim();
     valid_name(ctx.cfg, name)?;
     if until.is_some_and(|u| u <= ctx.now) {
@@ -239,7 +243,7 @@ pub fn ctx<'a>(cfg: &'a Config, now: Ts, g: &Guest) -> Ctx<'a> {
 /// silence as for a session.
 pub fn seen(tx: &mut dyn Tx, ctx: &Ctx, busy: bool) -> Result<()> {
     let Some(sid) = ctx.session_id.as_deref() else { return Ok(()) };
-    tx.touch_session(sid, ctx.now)?;
+    super::session::touch(tx, ctx, sid)?;
     super::room::touch_presence(tx, sid, if busy { "busy" } else { "idle" }, ctx.now)
 }
 

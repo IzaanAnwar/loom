@@ -227,7 +227,7 @@ pub fn reinject(app: &mut App, input: &Input, root: &str) -> String {
     let cap = app.read(|r, ctx| Ok(cap(r, ctx.cfg))).unwrap_or(1500);
     let (text, name) = packet_at(app, Path::new(root), cap);
     if let Err(e) = note(app, &key, &name, &text, false) {
-        eprintln!("loom hook: rules: {}", e.message);
+        crate::errln!("loom hook: rules: {}", e.message);
     }
     text
 }

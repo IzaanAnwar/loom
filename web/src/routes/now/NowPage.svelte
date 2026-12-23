@@ -14,7 +14,7 @@
   import { throttle } from '../../lib/throttle';
   import { ui } from '../../lib/ui.svelte';
 
-  /** CER-579: what waits on the owner as a compact queue: one row per ask (its first line, who asks, what it blocks,
+  /** LOOM-579: what waits on the owner as a compact queue: one row per ask (its first line, who asks, what it blocks,
    *  how old), grouped into gates, questions and tasks, answered from the row in one pass; the selected ask in full
    *  on the right. Keys: j/k move, 1–9 answer with that option, Enter types an answer, o opens the item. */
   let now = $state<Now | null>(null);
@@ -54,7 +54,7 @@
     void load();
   });
   /** An ask answered, closed or dropped anywhere (a terminal, another tab) leaves the queue at once, without
-   *  waiting on the home read (CER-611). */
+   *  waiting on the home read (LOOM-611). */
   const soon = throttle(() => void load(), 500);
   $effect(() => {
     if (live.lastEvent?.type.startsWith('decision.')) soon();
@@ -106,7 +106,7 @@
     if (busy || cardBusy) return;
     busy = c.id;
     mine[c.id] = true;
-    // CER-637: a plan an agent approved for the owner is approved by the owner's own Approve and create.
+    // LOOM-637: a plan an agent approved for the owner is approved by the owner's own Approve and create.
     const work = c.work_id;
     const ok =
       c.owner_confirms && work
@@ -526,8 +526,7 @@
   .pair {
     font-size: var(--text-sm);
   }
-  .who,
-  .quiet {
+  .who {
     font-size: var(--text-xs);
     color: var(--text-2);
   }

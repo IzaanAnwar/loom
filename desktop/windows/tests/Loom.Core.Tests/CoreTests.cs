@@ -101,6 +101,14 @@ public class ContractFixtureTests
     }
 
     [Fact]
+    public void Item_ids_of_two_keys_read_as_given()
+    {
+        var cards = Read<List<AgentCard>>("agent-cards.json");
+        Assert.Equal(["ITEM-12", "OPS-3"], cards.Select(c => c.Id));
+        Assert.Equal("ITEM-12", cards[1].ParentId);
+    }
+
+    [Fact]
     public void Changes_page()
     {
         var page = Read<ChangePage>("changes-page.json");

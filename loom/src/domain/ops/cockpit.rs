@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::input::DecisionAsk;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
@@ -241,7 +242,7 @@ fn asked_on(r: &dyn Reader, ctx: &Ctx, questions: &[Question]) -> Result<Option<
     }
     let text: Vec<String> =
         questions.iter().map(|q| format!("{} {}", q.header.as_deref().unwrap_or(""), q.question)).collect();
-    super::ask_card::sole_item(r, &ctx.cfg.work.prefix, &text.join(" "))
+    super::ask_card::sole_item(r, &ItemKeys::load(ctx.cfg, r)?, &text.join(" "))
 }
 
 /// The refusals among `compared`; the session waits on each decision they name, whose answer they promise it.
@@ -506,7 +507,7 @@ pub fn answered_in_terminal(tx: &mut dyn Tx, ctx: &Ctx, tool_use_id: &str, respo
         if d.state != DecisionState::Open || d.gate_for.is_some() || done.contains(&d.id) {
             continue;
         }
-        // The owner asked back ("what is cer 469?"): the decision stays open and the asker is told, never dropped.
+        // The owner asked back ("what is item 469?"): the decision stays open and the asker is told, never dropped.
         if super::decide::is_question_back(&d.options, &answer) {
             super::decide::tell_question_back(tx, ctx, &d, &answer)?;
             continue;
@@ -572,7 +573,7 @@ pub fn tell_waiters(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, cause: &Event) -> 
             ..Default::default()
         };
         if let Err(e) = super::msg::post(tx, &loom, &post) {
-            eprintln!("loom: {} news not sent to {s}: {}", d.id, e.message);
+            crate::errln!("loom: {} news not sent to {s}: {}", d.id, e.message);
         }
     }
     Ok(())
@@ -605,7 +606,7 @@ pub fn share_answer(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<()> {
         };
         let loom = Ctx { session_id: None, run_id: None, ..ctx.clone() };
         if let Err(e) = super::msg::post(tx, &loom, &post) {
-            eprintln!("loom: {}'s answer not sent to {s}: {}", d.id, e.message);
+            crate::errln!("loom: {}'s answer not sent to {s}: {}", d.id, e.message);
         }
     }
     Ok(())
@@ -748,7 +749,7 @@ pub struct Card {
     pub why_given: bool,
     /// The question as a headline: its topic and the sentence that asks.
     pub headline: String,
-    /// Where it comes from, out of the headline: "From Nami, CER-607 landing planning · distinct from D-999".
+    /// Where it comes from, out of the headline: "From Nami, ITEM-607 landing planning · distinct from D-999".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// The ask's words with loom commands taken out (they are in `for_agents`).
@@ -787,7 +788,7 @@ pub struct Card {
     /// Your earlier answers on the same item, or to a decision it names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<super::ask_card::Earlier>,
-    /// Whether its asker is still there: "Its asker ended 30 Nov; the answer still reaches CER-525".
+    /// Whether its asker is still there: "Its asker ended 30 Nov; the answer still reaches ITEM-525".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liveness: Option<String>,
     /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed (never a gate:
@@ -816,7 +817,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
     let d = row.decision.clone();
     // An ask with no item names one in its words: it is about that item.
     if row.work.is_none()
-        && let Some(id) = ac::linked_item(r, &ctx.cfg.work.prefix, &format!("{} {}", d.what, d.ask))?
+        && let Some(id) = ac::linked_item(r, &ItemKeys::load(ctx.cfg, r)?, &format!("{} {}", d.what, d.ask))?
     {
         row.work = r.work(&id)?.map(|w| WorkRef::from(&w));
     }

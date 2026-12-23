@@ -97,7 +97,7 @@ struct ItemOverview: View {
                 ForEach(Array(others.enumerated()), id: \.offset) { _, part in
                     ListRow {
                         HealthDot(.gone)
-                        Text(part.link.localID).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
+                        Text(part.link.shown).font(TextStyle.itemID).foregroundStyle(Ink.tertiary)
                         Text("On \(part.link.laptop)").foregroundStyle(Ink.secondary).frame(maxWidth: .infinity, alignment: .leading)
                         Text(StageTrack.name(part.stage)).font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                     }

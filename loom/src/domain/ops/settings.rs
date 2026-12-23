@@ -36,7 +36,22 @@ pub struct Spec {
     pub about: &'static str,
 }
 
+/// The longest one proof may unlock ordinary owner acts for.
+const UNLOCK_FOR_MAX: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 pub const SPECS: &[Spec] = &[
+    Spec {
+        key: crate::owner::UNLOCK_FOR,
+        kind: Kind::Duration,
+        fallback: "8h",
+        about: "One Touch ID (or password) unlocks your everyday owner acts on this Mac for this long, in every terminal; critical acts (grants, full throttle, prod, secrets, money, who merges, deletes, who you are) still ask each time. At most 24h; 0 asks once per command",
+    },
+    Spec {
+        key: super::throttle::OWN_LOGINS,
+        kind: Kind::Text,
+        fallback: "",
+        about: "Your own GitHub logins, comma-separated: full throttle lets agents merge only in repos under these, never an organisation's",
+    },
     Spec {
         key: "cards.fresh_for",
         kind: Kind::Duration,
@@ -48,6 +63,12 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Duration,
         fallback: "60s",
         about: "Each gh call loom makes is stopped after this long and recorded as a failed sync",
+    },
+    Spec {
+        key: crate::gh::snapshot::CI_SETTLE_KEY,
+        kind: Kind::Duration,
+        fallback: "60s",
+        about: "A PR head's CI counts as green only this long after GitHub first showed it, so checks an app registers late are waited for",
     },
     Spec {
         key: "sync.stale_after",
@@ -98,6 +119,12 @@ pub const SPECS: &[Spec] = &[
         about: "While you are away, a session's question waits this long for your answer on the Now page",
     },
     Spec {
+        key: super::decide::CRITICAL_ONLY,
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Agents' code-only asks (--routine naming, structure, style, tests, refactor, perf, docs, design or order) are answered at once with their recommended option and listed by kind in `loom decide digest`, unless their words name prod, money, secrets, deletes, access or outside messages; every other ask waits for you. The kind is the agent's claim, shown in the digest. Off: every ask waits for you",
+    },
+    Spec {
         key: merge::AGENT_REPOS,
         kind: Kind::Text,
         fallback: "",
@@ -138,6 +165,18 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Duration,
         fallback: "5m",
         about: "A session whose wake module (the plugin's hooks module) is silent this long shows as unreachable on Home and Now, with the cause and the fix",
+    },
+    Spec {
+        key: "session.terminal",
+        kind: Kind::Text,
+        fallback: "",
+        about: "Terminal `loom session resume` and `restore` open tabs in: ghostty, terminal or iterm; empty picks one",
+    },
+    Spec {
+        key: "session.restore_within",
+        kind: Kind::Duration,
+        fallback: "24h",
+        about: "`loom session restore` reopens sessions cut off within this long of the latest one cut off",
     },
     Spec {
         key: "scheduler.cache_ttl",
@@ -227,7 +266,7 @@ pub const SPECS: &[Spec] = &[
         key: "team.by_work",
         kind: Kind::Flag,
         fallback: "on",
-        about: "Your sessions may address teammates by work (`--to CER-n`, a PR URL, `repo:NAME`): it reaches the teammate session that holds it; off: such a send to a teammate is refused",
+        about: "Your sessions may address teammates by work (`--to ITEM-n`, a PR URL, `repo:NAME`): it reaches the teammate session that holds it; off: such a send to a teammate is refused",
     },
     Spec {
         key: "team.claims",
@@ -293,7 +332,7 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
     // Who merges is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an agent can
     // write one.
-    if needs_confirmation(s.key) {
+    if needs_confirmation(s.key) || crate::owner::Act::of_key(s.key).critical() {
         return s.fallback.to_string();
     }
     cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
@@ -347,7 +386,10 @@ fn check(s: &Spec, value: &str) -> Result<String> {
     let v = value.trim();
     match s.kind {
         Kind::Duration => {
-            parse_duration(v)?;
+            let d = parse_duration(v)?;
+            if s.key == crate::owner::UNLOCK_FOR && d > UNLOCK_FOR_MAX {
+                return Err(Error::usage(format!("{} is at most 24h", s.key)));
+            }
         }
         Kind::Count => {
             v.parse::<u64>().map_err(|_| Error::usage(format!("{} is a whole number, not {v:?}", s.key)))?;
@@ -370,7 +412,7 @@ fn check(s: &Spec, value: &str) -> Result<String> {
 /// read.
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
     spec(key)?;
-    let ctx = owners_setting(ctx, key)?;
+    let ctx = owners_setting(ctx, key, value)?;
     if needs_confirmation(key) {
         return Err(Error::refused(format!(
             "{key} changes only once the owner confirmed the exact repos it names: in a terminal, on the board's \
@@ -435,7 +477,7 @@ pub fn set_confirmed(
     ids.extend(merge::synced_repo_ids(&*tx)?);
     let now = confirmation(ctx.cfg, key, value, &ids)?;
     let ctx = match ctx.is_human() {
-        true => owners_setting(ctx, key)?,
+        true => owners_setting(ctx, key, value)?,
         false => ctx.clone(),
     };
     let owner = super::proven::owner_confirmed(&ctx, confirmed.confirmation, &now, confirmed.proven)?;
@@ -444,7 +486,22 @@ pub fn set_confirmed(
 }
 
 /// The owner's own context to change `key`.
-fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str) -> Result<Ctx<'a>> {
+fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, value: Option<&str>) -> Result<Ctx<'a>> {
+    let act = crate::owner::Act::of_key(key);
+    if act.critical() {
+        // Who the owner is, how he is proven, money: his own, asked every time, never an agent's, whatever access.
+        if !ctx.is_human() {
+            return Err(Error::refused(format!(
+                "{key} is the owner's own: he changes it in a terminal or on the board's Settings"
+            )));
+        }
+        // Who merges was already shown with its exact repos (`confirmation`) before this write.
+        if !needs_confirmation(key) {
+            let words = format!("change loom's setting {key} to {}", value.unwrap_or("its default"));
+            ctx.prove_owner_for(act, &words)?;
+        }
+        return Ok(ctx.clone());
+    }
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
     if needs_confirmation(key) && !ctx.is_human() {
         return Err(Error::refused(format!(
@@ -507,4 +564,17 @@ pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>>
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One proof unlocks ordinary acts for a day at most.
+    #[test]
+    fn the_unlock_window_is_at_most_a_day() {
+        assert_eq!(normalized(crate::owner::UNLOCK_FOR, "24h").unwrap(), "24h");
+        assert!(normalized(crate::owner::UNLOCK_FOR, "30h").is_err());
+        assert!(normalized(crate::owner::UNLOCK_FOR, "30d").is_err());
+    }
 }

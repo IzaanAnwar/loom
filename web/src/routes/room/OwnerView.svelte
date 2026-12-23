@@ -8,7 +8,7 @@
   import StatusCard from './StatusCard.svelte';
   import { deskPath, hue, initials, sender } from './room';
 
-  /** The room's front page (CER-316), answering in order: what needs you, what your sessions said to you, where
+  /** The room's front page (LOOM-316), answering in order: what needs you, what your sessions said to you, where
    *  each item in play stands and what changed since you looked, and what you settled today. `needs` shows every
    *  card and the messages waiting on you, nothing else. */
   let {

@@ -4,17 +4,17 @@
 
 pub mod area;
 pub mod artefact;
+pub mod ask_card;
 pub mod bind;
 pub mod brief;
 pub mod briefing;
 pub mod call;
 pub mod capacity;
+pub mod card_truth;
 pub mod cards;
 pub mod channel;
 pub mod claim;
 pub mod claim_check;
-pub mod ask_card;
-pub mod card_truth;
 pub mod cockpit;
 pub mod comment;
 pub mod coord;
@@ -26,9 +26,10 @@ pub mod digest;
 pub mod directory;
 pub mod doc;
 pub mod doing;
-pub mod evidence;
 pub mod epic_rows;
+pub mod evidence;
 pub mod feed;
+pub mod file_claim;
 pub mod finding;
 pub mod flake;
 pub mod forecast;
@@ -44,6 +45,7 @@ pub mod in_flight;
 pub mod inbox;
 pub mod issue;
 pub mod item_facts;
+pub mod item_reach;
 pub mod lanes;
 pub mod learning;
 pub mod lineage;
@@ -62,27 +64,32 @@ pub mod overlap;
 pub mod owner_room;
 pub mod people;
 pub mod pin;
+pub mod owner_proof;
 pub mod plan;
 pub mod plan_facts;
 pub mod process;
 pub mod progress;
 pub mod prompt_answer;
-pub mod proven;
 pub mod proof;
 pub mod proposal;
+pub mod proven;
 pub mod question;
 pub mod queue;
 pub mod reach;
 pub mod reask;
-pub mod request;
 pub mod rebuild;
+pub mod rekey;
+pub mod resume;
 pub mod repo_rules;
 pub mod report;
+pub mod request;
 pub mod reserve;
 pub mod review;
+pub mod review_report;
 pub mod reviewer;
 pub mod roadmap;
 pub mod room;
+pub mod room_now;
 pub mod rule;
 pub mod run;
 pub mod session;
@@ -91,6 +98,7 @@ pub mod standing;
 pub mod status;
 pub mod supervise;
 pub mod team;
+pub mod throttle;
 pub mod team_chat;
 pub mod team_deps;
 pub mod team_handoff;
@@ -164,11 +172,35 @@ impl<'a> Ctx<'a> {
         )))
     }
 
-    /// A human caller at the terminal proves they are the owner (Touch ID or the password, once per process);
-    /// the board's requests are proven by its sign-in, and loom's own background work needs no proof.
+    /// The context for an owner act (`owner::Act`): a human at the terminal asked with `words`, loom's words for the
+    /// act. A critical act is never an agent's, even under full access.
+    pub fn as_owner_for(&self, act: crate::owner::Act, words: &str, refusal: &str) -> Result<Ctx<'a>> {
+        if self.is_human() {
+            self.prove_owner_for(act, words)?;
+            return Ok(self.clone());
+        }
+        if act.critical() {
+            return Err(Error::refused(format!(
+                "{refusal}: it is a critical act, never an agent's, even with full access"
+            )));
+        }
+        self.as_owner(refusal)
+    }
+
+    /// A human caller at the terminal proves they are the owner for an ordinary act (Touch ID or the password, once
+    /// per unlock window); the board's requests are proven by its sign-in, and loom's own background work needs no
+    /// proof.
     pub fn prove_owner(&self) -> Result<()> {
         if self.is_human() && matches!(self.source, Source::Cli | Source::Import) {
             crate::owner::prove()?;
+        }
+        Ok(())
+    }
+
+    /// As `prove_owner`, for `act` shown as `words`: a critical act asks every time.
+    pub fn prove_owner_for(&self, act: crate::owner::Act, words: &str) -> Result<()> {
+        if self.is_human() && matches!(self.source, Source::Cli | Source::Import) {
+            crate::owner::prove_act(act, words)?;
         }
         Ok(())
     }
@@ -233,6 +265,11 @@ pub fn emit(tx: &mut dyn Tx, ctx: &Ctx, mut ev: NewEvent) -> Result<Option<Event
     }
     if ev.work_id.is_none() {
         ev.work_id = bind::git_work(tx, ctx.cfg, &ev)?;
+    } else if let Some(w) = ev.work_id.as_deref()
+        && let Some(created) = tx.resolve_work_id(w)?
+    {
+        // The log names an item by the id it was created with, whichever label the caller had.
+        ev.work_id = Some(created);
     }
     let Some(event) = tx.insert_event(&ev, &new_id(ctx.now), ctx.now)? else { return Ok(None) };
     // Projections read the whole log, whoever wrote the event.
@@ -293,6 +330,7 @@ fn after_apply(tx: &mut dyn Tx, ctx: &Ctx, cause: &Event, applied: project::Appl
         }
         merge::retire(tx, ctx, url, cause.kind == ty::PR_MERGED)?;
     }
+    item_reach::on_event(tx, ctx, cause)?;
     for id in &refresh {
         project::refresh_work(tx, id)?;
     }

@@ -361,19 +361,19 @@ mod tests {
     #[test]
     fn git_commit_push_and_worktree() {
         let f = bash(
-            "git add -A && git commit -m 'x' && git push -u origin cer-1-x",
-            "[cer-1-x 3f9a2c1] x\n 1 file changed\n * [new branch]      cer-1-x -> cer-1-x\n",
+            "git add -A && git commit -m 'x' && git push -u origin item-1-x",
+            "[item-1-x 3f9a2c1] x\n 1 file changed\n * [new branch]      item-1-x -> item-1-x\n",
             None,
         );
         assert_eq!(kinds(&f), ["tool.bash", "git.commit", "git.push"]);
-        assert_eq!((f[1].subject.as_str(), f[1].data["branch"].as_str()), ("3f9a2c1", Some("cer-1-x")));
+        assert_eq!((f[1].subject.as_str(), f[1].data["branch"].as_str()), ("3f9a2c1", Some("item-1-x")));
         assert_eq!(f[1].data["message"], "x");
-        assert_eq!(f[2].subject, "cer-1-x");
-        let f = bash("git worktree add -b cer-2-y ../wt/cer-2 origin/main", "", None);
-        assert_eq!((f[1].kind, f[1].subject.as_str()), ("worktree.added", "/repo/../wt/cer-2"));
-        assert_eq!(f[1].data["branch"], "cer-2-y");
-        let f = bash("git -C app worktree add .wt/cer-3 cer-3-z", "", None);
-        assert_eq!(f[1].subject, "/repo/app/.wt/cer-3", "relative to the directory git runs in");
+        assert_eq!(f[2].subject, "item-1-x");
+        let f = bash("git worktree add -b item-2-y ../wt/item-2 origin/main", "", None);
+        assert_eq!((f[1].kind, f[1].subject.as_str()), ("worktree.added", "/repo/../wt/item-2"));
+        assert_eq!(f[1].data["branch"], "item-2-y");
+        let f = bash("git -C app worktree add .wt/item-3 item-3-z", "", None);
+        assert_eq!(f[1].subject, "/repo/app/.wt/item-3", "relative to the directory git runs in");
         assert_eq!(f[1].data["branch"], serde_json::Value::Null);
     }
 
@@ -472,10 +472,10 @@ mod tests {
 
     #[test]
     fn only_gits_ref_lines_name_a_pushed_branch() {
-        let out = "To github.com:o/r.git\n   1a2b3c4..5d6e7f8  cer-1-x -> cer-1-x\n * [new branch]      cer-2 -> cer-2\n \
+        let out = "To github.com:o/r.git\n   1a2b3c4..5d6e7f8  item-1-x -> item-1-x\n * [new branch]      item-2 -> item-2\n \
                    + 1a2b...3c4d main -> main (forced update)\nuser -> password\n";
-        assert_eq!(pushed_refs(out), ["cer-1-x", "cer-2", "main"]);
-        assert_eq!(pushed_refs("*\trefs/heads/cer-3:refs/heads/cer-3\t[new branch]\nDone\n"), ["cer-3"]);
+        assert_eq!(pushed_refs(out), ["item-1-x", "item-2", "main"]);
+        assert_eq!(pushed_refs("*\trefs/heads/item-3:refs/heads/item-3\t[new branch]\nDone\n"), ["item-3"]);
     }
 
     /// Review S22 and S37: a push that succeeded moved a head unless every ref line says rejected or up to date, it
@@ -483,12 +483,12 @@ mod tests {
     #[test]
     fn a_push_moved_a_ref_unless_git_says_it_moved_none() {
         let cases = [
-            ("rejected", "To github.com:o/r.git\n ! [rejected]        cer-1 -> cer-1 (fetch first)\n", false),
-            ("up to date", "To github.com:o/r.git\n = [up to date]      cer-1 -> cer-1\n", false),
+            ("rejected", "To github.com:o/r.git\n ! [rejected]        item-1 -> item-1 (fetch first)\n", false),
+            ("up to date", "To github.com:o/r.git\n = [up to date]      item-1 -> item-1\n", false),
             ("everything up to date", "Everything up-to-date\n", false),
-            ("fast-forward", "To github.com:o/r.git\n   1a2b3c4..5d6e7f8  cer-1 -> cer-1\n", true),
-            ("new branch", " * [new branch]      cer-1 -> cer-1\n", true),
-            ("deleted", " - [deleted]         cer-1\n", true),
+            ("fast-forward", "To github.com:o/r.git\n   1a2b3c4..5d6e7f8  item-1 -> item-1\n", true),
+            ("new branch", " * [new branch]      item-1 -> item-1\n", true),
+            ("deleted", " - [deleted]         item-1\n", true),
             ("one rejected, one moved", " ! [rejected]  a -> a (fetch first)\n   1a..2b  b -> b\n", true),
             ("quiet", "", true),
             ("porcelain fast-forward", "To github.com:o/r.git\n \trefs/heads/a:refs/heads/a\t1a..2b\nDone\n", true),
@@ -502,8 +502,8 @@ mod tests {
         for (name, output, moved) in cases {
             assert_eq!(moved_a_ref(output), moved, "{name}");
         }
-        for dry in ["git push --dry-run origin cer-1", "git push -n origin cer-1"] {
-            let facts = bash(dry, " * [new branch]      cer-1 -> cer-1\n", None);
+        for dry in ["git push --dry-run origin item-1", "git push -n origin item-1"] {
+            let facts = bash(dry, " * [new branch]      item-1 -> item-1\n", None);
             let push = facts.into_iter().find(|f| f.kind == ty::GIT_PUSH).expect("a push fact");
             assert_eq!(push.data["changed"], json!(false), "a dry run moves nothing: {dry}");
         }

@@ -12,7 +12,7 @@
       "name": "qa-green-390.png",
       "sha256": "9f2c4be1d3a55e7f0c8b1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f708",
       "withheld": 0,
-      "work": "CER-1"
+      "work": "ITEM-1"
     }
   ],
   "messages": [
@@ -28,7 +28,7 @@
       "recipients": ["42e9a6f4-aa9e-4aa4-843e-0b583344dd89"],
       "text": "The QA deploy of cm is green; screenshot attached",
       "to": "acme-12",
-      "work": "CER-1"
+      "work": "ITEM-1"
     }
   ],
   "pins": [

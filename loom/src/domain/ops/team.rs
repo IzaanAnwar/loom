@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 
 use super::msg::{self, Kind, Member, Post, Sent};
 use super::{Ctx, emit};
+use crate::domain::item_key::Labels;
 use crate::domain::model::*;
 use crate::domain::team::rules::{Action, Inbound, ItemRow, PresenceRow, Share, StatusAnswer, UsageRow, Verdict};
-use crate::domain::team::{Address, Envelope, TeamKind, TeamTransport};
+use crate::domain::team::{ACCEPTS_ITEM_LABELS, Address, Envelope, TeamKind, TeamTransport};
 use crate::error::{Error, Result};
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
@@ -95,6 +96,8 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         TeamKind::Handoff => super::team_handoff::context(&*tx, ctx, out.work.as_deref(), out.detail.clone())?,
         _ => out.detail.clone(),
     };
+    let labels = Labels::load(&*tx)?;
+    let asks_status = out.kind == TeamKind::Status && out.reply_to.is_none();
     let env = Envelope {
         id: super::new_id(ctx.now),
         from: Address { person: me(ctx), session: from_session },
@@ -102,6 +105,13 @@ pub fn queue(tx: &mut dyn Tx, ctx: &Ctx, to: &Address, out: &Outgoing) -> Result
         kind: out.kind,
         text: out.text.trim().to_string(),
         work: out.work.clone(),
+        work_label: out
+            .work
+            .as_deref()
+            .map(|w| labels.show(w))
+            .filter(|l| out.work.as_deref() != Some(*l))
+            .map(str::to_string),
+        accepts: if asks_status { vec![ACCEPTS_ITEM_LABELS.to_string()] } else { vec![] },
         covered_by: out.covered_by.clone(),
         reply_to: out.reply_to.clone(),
         detail,
@@ -542,7 +552,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
     let answers_ours = local.is_some() && !follow_up;
     let mut work = None;
     if let Some(w) = &env.work
-        && tx.work(w)?.is_some()
+        && outcome(&*tx, w)?.is_some()
         && (answers_ours || is_team_outcome(&*tx, w)?)
     {
         work = Some(w.clone());
@@ -552,6 +562,9 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         (Kind::Handoff, None, d) => {
             let mut d = d.clone().unwrap_or_else(|| json!({}));
             d["team_work"] = json!(env.work);
+            if let Some(label) = &env.work_label {
+                d["team_work_label"] = json!(label);
+            }
             Some(d)
         }
         (_, _, d) => d.clone(),
@@ -569,6 +582,11 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         _ => text,
     };
     let reply_to = local.filter(|_| kind == Kind::Reply);
+    let mut team = json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work,
+        "shared_work": env.shared_work, "reply_to": env.reply_to});
+    if let Some(label) = &env.work_label {
+        team["work_label"] = json!(label);
+    }
     let p = Post {
         kind: if reply_to.is_none() && kind == Kind::Reply { Kind::Fyi } else { kind },
         to: if reply_to.is_some() { None } else { Some(target(&*tx, loom, env)?) },
@@ -578,8 +596,7 @@ fn deliver(tx: &mut dyn Tx, loom: &Ctx, env: &Envelope, local: Option<String>, f
         follow_up: follow_up && reply_to.is_some(),
         reply_to,
         detail,
-        team: Some(json!({"id": env.id, "from": env.from, "kind": env.kind, "work": env.work,
-            "shared_work": env.shared_work, "reply_to": env.reply_to})),
+        team: Some(team),
         ..Default::default()
     };
     msg::post(tx, loom, &p)
@@ -616,7 +633,7 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
     // A team outcome moves on the hub (it reassigns it to the teammate who accepted); a local item leaves
     // this board and carries on on theirs.
     if !is_team_outcome(&*tx, work)?
-        && let Some(w) = tx.work(work)?
+        && let Some(w) = outcome(&*tx, work)?
         && !matches!(w.state, WorkState::Done | WorkState::Cancelled)
     {
         super::work::cancel(tx, loom, work, &format!("handed over to {}, who accepted it", ack.from.person))?;
@@ -626,8 +643,29 @@ fn handed_away(tx: &mut dyn Tx, loom: &Ctx, sent: &Ours, ack: &Envelope) -> Resu
 
 /// A team board outcome's id (`TEAM-12`): its prefix is the linked hub's.
 pub fn is_team_outcome(r: &dyn Reader, id: &str) -> Result<bool> {
-    let prefix = r.meta("link.prefix")?;
+    let prefix = hub_key(r)?;
     Ok(prefix.is_some_and(|p| id.split_once('-').is_some_and(|(x, n)| x == p && n.parse::<i64>().is_ok_and(|n| n > 0))))
+}
+
+/// The item a team id names on this board: only the item with exactly that id, never one a local label names. A
+/// teammate's ids and the hub's are theirs; this board's labels mean nothing there.
+pub fn outcome(r: &dyn Reader, id: &str) -> Result<Option<Work>> {
+    Ok(r.work(id)?.filter(|w| w.id == id))
+}
+
+/// The key the linked team hub gives its outcomes.
+pub fn hub_key(r: &dyn Reader) -> Result<Option<String>> {
+    r.meta("link.prefix")
+}
+
+/// Refuses `key` for local items when the linked hub's outcomes take it: a local label would then name a team id.
+pub fn refuse_hub_key(r: &dyn Reader, key: &str) -> Result<()> {
+    match hub_key(r)? {
+        Some(hub) if hub.eq_ignore_ascii_case(key) => Err(Error::usage(format!(
+            "{key} is the team hub's key: its outcomes are {hub}-n, so local items take another key"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Accepting a teammate's hand-over of an item this board doesn't have makes it here: a team outcome under
@@ -636,11 +674,12 @@ pub fn take_over(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     theirs: &str,
+    their_label: Option<&str>,
     from: &str,
     title: Option<&str>,
     note: &str,
 ) -> Result<String> {
-    if let Some(w) = tx.work(theirs)?
+    if let Some(w) = outcome(&*tx, theirs)?
         && is_team_outcome(&*tx, theirs)?
     {
         return Ok(w.id);
@@ -649,10 +688,10 @@ pub fn take_over(
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("{from}'s {theirs}"));
+        .unwrap_or_else(|| format!("{from}'s {}", their_label.unwrap_or(theirs)));
     let input = crate::domain::input::WorkCreate {
         title,
-        body_md: format!("Handed over by {from} (their {theirs}).\n\n{note}"),
+        body_md: format!("Handed over by {from} (their {}).\n\n{note}", their_label.unwrap_or(theirs)),
         kind: Some(WorkType::Feature),
         horizon: Some(Horizon::Now),
         ..Default::default()
@@ -672,6 +711,7 @@ pub fn tell_owner(tx: &mut dyn Tx, ctx: &Ctx, text: &str) -> Result<()> {
 
 /// What this laptop can say about itself, before the outbound rules cut it.
 pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
+    let labels = Labels::load(r)?;
     let mut presence = Vec::new();
     let mut items = std::collections::BTreeMap::new();
     for s in r.live_sessions()?.into_iter().filter(|s| !s.is_guest()) {
@@ -694,7 +734,8 @@ pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
                 } else {
                     work.title
                 };
-                items.insert(w.clone(), ItemRow { id: w, title, stage: work.stage.as_str().to_string() });
+                let label = Some(labels.show(&w)).filter(|l| *l != w).map(str::to_string);
+                items.insert(w.clone(), ItemRow { id: w, label, title, stage: work.stage.as_str().to_string() });
             }
         }
     }
@@ -710,7 +751,10 @@ pub fn status_fields(r: &dyn Reader) -> Result<StatusAnswer> {
 /// Answers a teammate's status question on its own, with only the fields the outbound rules allow.
 fn answer_status(tx: &mut dyn Tx, ctx: &Ctx, env: &Envelope) -> Result<()> {
     let share = Share::from_config(&ctx.cfg.team.share)?;
-    let answer = status_fields(&*tx)?.allowed(share);
+    let mut answer = status_fields(&*tx)?.allowed(share);
+    if !env.accepts.iter().any(|a| a == ACCEPTS_ITEM_LABELS) {
+        answer = answer.without_labels();
+    }
     let loom = service(tx, ctx)?;
     let out = Outgoing {
         kind: TeamKind::Status,
@@ -789,7 +833,8 @@ pub fn release(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Admitted> {
 
 /// `loom team drop <id>`: the owner turns a held envelope away; its text is not kept in the record.
 pub fn drop_held(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: Option<&str>) -> Result<()> {
-    let ctx = ctx.as_owner("only the owner drops a held team message")?;
+    let words = format!("drop the held team message {id}; its text is not kept");
+    let ctx = ctx.as_owner_for(crate::owner::Act::Delete, &words, "only the owner drops a held team message")?;
     let env = need_held(&*tx, &ctx, id)?;
     // Quick review: its held follow-ups go with it.
     let follow_ups = held_follow_ups(&*tx, &env)?;

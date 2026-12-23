@@ -110,6 +110,7 @@ pub struct JiraCard {
 
 pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
     let w = super::need_work(r, id)?;
+    let id = w.id.as_str();
     let prs = r.prs(&PrQuery { work_id: Some(id.to_string()), ..Default::default() })?;
     let urls: BTreeSet<&str> = prs.iter().map(|p| p.url.as_str()).collect();
     let mut commits = Vec::new();
@@ -182,7 +183,12 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
     let last_fact_at = super::truth::last_fact(r, id)?;
     let stage_set_by = match w.stage_since {
         Some(since) => r
-            .events(&EventQuery { work_id: Some(id.to_string()), newest_first: true, limit: Some(400), ..Default::default() })?
+            .events(&EventQuery {
+                work_id: Some(id.to_string()),
+                newest_first: true,
+                limit: Some(400),
+                ..Default::default()
+            })?
             .into_iter()
             .find(|e| e.ts <= since && super::truth::is_fact(&e.kind))
             .map(|e| StageFact { kind: e.kind.replace(['.', '_'], " "), at: e.ts }),
@@ -199,9 +205,11 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
                 state: s("state").unwrap_or_default(),
                 passed: e.data.get("passed").and_then(|v| v.as_u64()),
                 total: e.data.get("total").and_then(|v| v.as_u64()),
-                failed: e.data.get("failed").and_then(|v| v.as_array()).map_or_else(Vec::new, |a| {
-                    a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
-                }),
+                failed: e
+                    .data
+                    .get("failed")
+                    .and_then(|v| v.as_array())
+                    .map_or_else(Vec::new, |a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
                 at: e.ts,
             }
         })
@@ -218,7 +226,12 @@ pub fn for_work(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemFacts> {
         .into_iter()
         .map(|e| {
             let rel = e.subject.clone().unwrap_or_default();
-            ReleaseRow { checked: verified.contains(&rel), id: rel, tags: e.data.get("tags").cloned().unwrap_or_default(), at: e.ts }
+            ReleaseRow {
+                checked: verified.contains(&rel),
+                id: rel,
+                tags: e.data.get("tags").cloned().unwrap_or_default(),
+                at: e.ts,
+            }
         })
         .collect();
     let rollback = match &w.repo {

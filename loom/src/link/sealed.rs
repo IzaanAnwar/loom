@@ -102,7 +102,7 @@ pub(crate) fn person_only(ctx: &Ctx, what: &str) -> Result<()> {
             "{what} is for the person, never an agent: the owner runs it in a terminal or on the board"
         )));
     }
-    ctx.prove_owner()
+    ctx.prove_owner_for(crate::owner::Act::Secret, what)
 }
 
 /// One send as this laptop's record keeps it.

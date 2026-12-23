@@ -13,7 +13,7 @@ use crate::domain::planning::{Facts, Running};
 use crate::error::Result;
 use crate::store::{PrQuery, Reader, RunQuery, WorkQuery};
 
-/// History this old counts half, and half again per period (the CER-489 design review, Q1).
+/// History this old counts half, and half again per period (the LOOM-489 design review, Q1).
 const HALF_LIFE_DAYS: f64 = 30.0;
 /// An open PR with no activity for this long is parked, not queued work.
 const QUEUED_WITHIN_DAYS: i64 = 14;

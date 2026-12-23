@@ -42,7 +42,7 @@ pub struct Scope {
     pub since: Option<String>,
     pub skip_session: Option<String>,
     pub skip_kinds_for_session: Vec<String>,
-    /// Kinds this reader never gets, whatever matched (an agent: room messages, CER-316 review r3 S7).
+    /// Kinds this reader never gets, whatever matched (an agent: room messages, LOOM-316 review r3 S7).
     pub skip_kinds: Vec<String>,
 }
 
@@ -69,6 +69,8 @@ pub struct EventRef {
 
 pub struct WorkSrc {
     pub id: String,
+    /// The id people see: its label now when `loom work rekey` moved it, else `id`.
+    pub label: String,
     pub title: String,
     pub body: String,
     pub repo: Option<String>,
@@ -466,11 +468,22 @@ impl SearchDb {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The doc `key` names; an item's key (`work:<id>`) by any id or label of the item.
     pub fn doc_by_key(&self, key: &str) -> Result<Option<DocRow>> {
+        let key = match key.strip_prefix("work:") {
+            Some(id) => format!("work:{}", self.item(id)?),
+            None => key.to_string(),
+        };
         Ok(self
             .conn
             .query_row(&format!("SELECT {DOC_COLS} FROM search_doc WHERE key = ?"), [key], doc_row)
             .optional()?)
+    }
+
+    /// `reference` as the item it names (`label::resolve`), else as given: the index keys items by the id they
+    /// were created with.
+    pub fn item(&self, reference: &str) -> Result<String> {
+        Ok(super::label::resolve(&self.conn, reference)?.unwrap_or_else(|| reference.to_string()))
     }
 
     pub fn chunks(&self, ids: &[i64]) -> Result<Vec<ChunkRow>> {
@@ -509,19 +522,37 @@ impl SearchDb {
         Ok(out)
     }
 
-    /// Docs that mention `reference`, newest first.
+    /// Docs that mention `reference`, newest first: for an item, by any id or label it has or had.
     pub fn mentions(&self, reference: &str, scope: &Scope, limit: usize) -> Result<Vec<DocRow>> {
+        let spellings = self.spellings(reference)?;
         let mut sql = format!(
-            "SELECT {} FROM search_ref r JOIN search_doc d ON d.id = r.doc_id WHERE r.ref = ?",
-            DOC_COLS.split(", ").map(|c| format!("d.{c}")).collect::<Vec<_>>().join(", ")
+            "SELECT {} FROM search_ref r JOIN search_doc d ON d.id = r.doc_id WHERE r.ref IN ({})",
+            DOC_COLS.split(", ").map(|c| format!("d.{c}")).collect::<Vec<_>>().join(", "),
+            marks(spellings.len())
         );
-        let mut args = vec![SqlValue::Text(reference.to_string())];
+        let mut args: Vec<SqlValue> = spellings.into_iter().map(SqlValue::Text).collect();
         scope_sql(scope, &mut sql, &mut args);
         sql.push_str(" ORDER BY d.at DESC LIMIT ?");
         args.push(SqlValue::Integer(limit as i64));
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(params_from_iter(args), doc_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `reference` and, when it names an item, the id it was created with and every label it has or had.
+    fn spellings(&self, reference: &str) -> Result<Vec<String>> {
+        let mut out = vec![reference.to_string()];
+        let item = super::label::resolve(&self.conn, reference)?;
+        if let Some(id) = item {
+            let mut st = self.conn.prepare_cached("SELECT label FROM work_label WHERE work_id = ?")?;
+            let labels = st.query_map([&id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for s in std::iter::once(id).chain(labels) {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Indexed words starting with `first`: candidates for a "did you mean".
@@ -607,6 +638,13 @@ impl SearchDb {
         Ok(out)
     }
 
+    /// The keys the store's item ids and labels carry.
+    pub fn item_keys(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(super::label::ITEM_KEYS)?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn session_names(&self) -> Result<HashMap<String, String>> {
         let mut st = self.conn.prepare("SELECT id, name FROM session WHERE name IS NOT NULL AND name != ''")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -619,10 +657,13 @@ impl SearchDb {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The thing an exact id names, as (key or target, title): `CER-n`, `D-n`, `M-n`, `MK-n`, `REL-n`, a PR, a sha.
+    /// The thing an exact id names, as (key or target, title): `ITEM-n`, `D-n`, `M-n`, `MK-n`, `REL-n`, a PR, a sha.
     pub fn exists(&self, table: Exists, id: &str) -> Result<Option<(String, String)>> {
         let (sql, arg): (&str, String) = match table {
-            Exists::Work => ("SELECT id, title FROM work WHERE id = ?", id.to_string()),
+            Exists::Work => {
+                let Some(id) = super::label::resolve(&self.conn, id)? else { return Ok(None) };
+                ("SELECT id, title FROM work WHERE id = ?", id)
+            }
             Exists::Decision => ("SELECT id, what FROM decision WHERE id = ?", id.to_string()),
             Exists::Mistake => {
                 ("SELECT id, kind || coalesce(' ' || tool, '') FROM mistake WHERE id = ?", id.to_string())
@@ -699,7 +740,9 @@ impl SearchDb {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, title, body_md, repo, coalesce(accountable_id, created_by), created_at FROM work WHERE id = ?",
+                "SELECT id, title, body_md, repo, coalesce(accountable_id, created_by), created_at, \
+                 coalesce((SELECT label FROM work_label l WHERE l.work_id = work.id AND l.current = 1), id) \
+                 FROM work WHERE id = ?",
                 [id],
                 |r| {
                     Ok(WorkSrc {
@@ -709,6 +752,7 @@ impl SearchDb {
                         repo: r.get(3)?,
                         actor: r.get(4)?,
                         created_at: r.get(5)?,
+                        label: r.get(6)?,
                     })
                 },
             )

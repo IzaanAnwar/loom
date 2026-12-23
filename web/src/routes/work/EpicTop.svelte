@@ -4,7 +4,7 @@
   import type { EpicRow } from '../../lib/types';
   import ProgressRow from '../shared/ProgressRow.svelte';
 
-  /** CER-503: this epic's progress row at the top of its page, the same row the Roadmap and Home show. */
+  /** LOOM-503: this epic's progress row at the top of its page, the same row the Roadmap and Home show. */
   let { id }: { id: string } = $props();
   let row = $state<EpicRow | null>(null);
   let error = $state<string | null>(null);

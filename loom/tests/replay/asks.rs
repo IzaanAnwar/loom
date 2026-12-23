@@ -45,7 +45,7 @@ fn a_question_keeps_the_words_it_had_at_each_showing() {
         env.advance(1);
         let data = json!({"call": call});
         env.emit(&common::human(), Source::Cli, |_| {
-            let mut ev = NewEvent::new(ty::DECISION_JOINED, "izaan", Source::Cli).data(data);
+            let mut ev = NewEvent::new(ty::DECISION_JOINED, "owner", Source::Cli).data(data);
             ev.decision_id = Some(d.id.clone());
             ev
         });
@@ -55,7 +55,7 @@ fn a_question_keeps_the_words_it_had_at_each_showing() {
     let reworded = json!({"what": "Ship the landing change?", "ask": "yes or no",
                           "before": {"what": "Ship the board change?", "ask": "yes or no"}});
     env.emit(&common::human(), Source::Cli, |_| {
-        let mut ev = NewEvent::new(ty::DECISION_REWORDED, "izaan", Source::Cli).data(reworded);
+        let mut ev = NewEvent::new(ty::DECISION_REWORDED, "owner", Source::Cli).data(reworded);
         ev.decision_id = Some(d.id.clone());
         ev
     });
@@ -89,10 +89,10 @@ fn answers_in_the_owners_name_carry_its_mark() {
         });
     };
     answered(&mut log, ty::DECISION_ANSWERED, "agent:main", json!({"from": {"relayed": true}}));
-    answered(&mut log, ty::DECISION_ANSWERED, "agent:main", json!({"on_behalf_of": "izaan", "grant": "G"}));
+    answered(&mut log, ty::DECISION_ANSWERED, "agent:main", json!({"on_behalf_of": "owner", "grant": "G"}));
     answered(&mut log, ty::DECISION_SUPERSEDED, "agent:main", json!({"from": {"relayed": true}}));
     answered(&mut log, ty::DECISION_ANSWERED, "agent:main", json!({"from": {"via": "session"}}));
-    answered(&mut log, ty::DECISION_ANSWERED, "izaan", json!({"from": {"via": "terminal"}}));
+    answered(&mut log, ty::DECISION_ANSWERED, "owner", json!({"from": {"via": "terminal"}}));
     let r = log.measured(&mut Env::new("replay-relay"), 60.0);
     assert_eq!((row(&r, "M6").seen, part(&r, "M6", "unmarked_not_counted")), (3, 1));
 }

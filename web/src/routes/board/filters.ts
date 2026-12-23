@@ -11,7 +11,7 @@ export const QUICK: Record<Quick, { label: string; test: (c: WorkCard) => boolea
   blocked: { label: 'Blocked', test: (c) => c.blocked },
   risk: { label: 'High risk', test: (c) => c.risk === 'high' || c.risk === 'critical' },
   look: { label: 'Needs a look', test: (c) => !!c.frozen || !!c.unverified },
-  /** Home's "N items quiet 3+ days" opens the board on these (CER-645): the server's one definition of quiet. */
+  /** Home's "N items quiet 3+ days" opens the board on these (LOOM-645): the server's one definition of quiet. */
   quiet: { label: 'Quiet 3+ days', test: (c) => !!c.quiet },
 };
 

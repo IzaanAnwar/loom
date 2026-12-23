@@ -1,5 +1,5 @@
 /**
- * CER-574: the arithmetic every inline SVG chart shares: linear scales, clean ticks, compact numbers and short
+ * LOOM-574: the arithmetic every inline SVG chart shares: linear scales, clean ticks, compact numbers and short
  * dates. Kept free of Svelte so it is unit-testable and the charts stay small.
  */
 

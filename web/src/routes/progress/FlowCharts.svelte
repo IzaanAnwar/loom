@@ -15,7 +15,7 @@
   import { ui } from '../../lib/ui.svelte';
   import type { FlowView } from '../../lib/types';
 
-  /** CER-582: the flow as charts that open the items behind them: weekly throughput, cycle time, aging work, the
+  /** LOOM-582: the flow as charts that open the items behind them: weekly throughput, cycle time, aging work, the
    *  forecast for what is on now, DORA's numbers and cost per item. */
   let { weeks }: { weeks: number } = $props();
   let flow = $state<FlowView | null>(null);

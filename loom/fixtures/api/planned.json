@@ -91,7 +91,7 @@
       "gates_open": 0,
       "gates_waiting": 0,
       "horizon": "later",
-      "id": "CER-20",
+      "id": "ITEM-20",
       "overridden": false,
       "parent_id": null,
       "priority": "low",
@@ -131,7 +131,7 @@
       "gates_open": 0,
       "gates_waiting": 0,
       "horizon": "later",
-      "id": "CER-21",
+      "id": "ITEM-21",
       "overridden": false,
       "parent_id": null,
       "priority": "none",
@@ -171,7 +171,7 @@
       "gates_open": 0,
       "gates_waiting": 0,
       "horizon": "later",
-      "id": "CER-19",
+      "id": "ITEM-19",
       "overridden": false,
       "parent_id": null,
       "priority": "none",
@@ -212,7 +212,7 @@
       "gates_open": 0,
       "gates_waiting": 0,
       "horizon": "next",
-      "id": "CER-16",
+      "id": "ITEM-16",
       "overridden": false,
       "parent_id": null,
       "plan_rank": 1.0,
@@ -252,7 +252,7 @@
       "gates_open": 0,
       "gates_waiting": 0,
       "horizon": "next",
-      "id": "CER-15",
+      "id": "ITEM-15",
       "overridden": false,
       "parent_id": null,
       "plan_rank": 2.0,
@@ -292,7 +292,7 @@
       "gates_open": 0,
       "gates_waiting": 0,
       "horizon": "next",
-      "id": "CER-18",
+      "id": "ITEM-18",
       "overridden": false,
       "parent_id": null,
       "priority": "low",
@@ -331,7 +331,7 @@
       "gates_open": 0,
       "gates_waiting": 0,
       "horizon": "next",
-      "id": "CER-17",
+      "id": "ITEM-17",
       "overridden": false,
       "parent_id": null,
       "priority": "none",
@@ -372,7 +372,7 @@
       "gates_open": 0,
       "gates_waiting": 0,
       "horizon": "now",
-      "id": "CER-22",
+      "id": "ITEM-22",
       "overridden": false,
       "parent_id": null,
       "priority": "none",
@@ -394,37 +394,37 @@
   "stale_issues": [],
   "free_slots": 2,
   "fits": {
-    "CER-16": {
+    "ITEM-16": {
       "size": 1,
       "deps": [],
       "fits": true
     },
-    "CER-15": {
+    "ITEM-15": {
       "size": 1,
       "deps": [],
       "fits": true
     },
-    "CER-18": {
+    "ITEM-18": {
       "size": 1,
       "deps": [],
       "fits": true
     },
-    "CER-17": {
+    "ITEM-17": {
       "size": 1,
       "deps": [],
       "fits": true
     },
-    "CER-20": {
+    "ITEM-20": {
       "size": 1,
       "deps": [],
       "fits": true
     },
-    "CER-21": {
+    "ITEM-21": {
       "size": 1,
       "deps": [],
       "fits": true
     },
-    "CER-19": {
+    "ITEM-19": {
       "size": 1,
       "deps": [],
       "fits": true

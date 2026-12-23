@@ -18,7 +18,7 @@ jobs:
       - run: tests/check-neutral.test.sh
       - run: scripts/check-neutral.sh
 
-  # CER-651: the owner proof is built and tested on a real Windows and a real Linux. loom itself builds on Linux (its
+  # LOOM-651: the owner proof is built and tested on a real Windows and a real Linux. loom itself builds on Linux (its
   # owner unit tests run there); on Windows only the owner-proof crate builds today. The ignored tests call the real
   # system check (WinRT availability, polkit with loom's policy installed) without a terminal, so no prompt can wait.
   owner-proof:
@@ -48,7 +48,7 @@ jobs:
           OWNER_PROOF_POLICY: ${{ runner.os == 'Linux' && 'installed' || '' }}
         run: cargo test --locked -p owner-proof -- --ignored --nocapture
 
-  # CER-652: loom on native Windows and on Linux: it builds (every target), and its suites pass.
+  # LOOM-652: loom on native Windows and on Linux: it builds (every target), and its suites pass.
   loom:
     name: loom (${{ matrix.os }})
     strategy:
@@ -74,12 +74,12 @@ jobs:
         run: cargo test --locked --features test-fault --lib
       - name: Integration suites
         run: cargo test --locked --features test-fault --tests --no-fail-fast
-      # CER-789: the desktop bridge's own tests (its page operations on a scratch database).
+      # LOOM-789: the desktop bridge's own tests (its page operations on a scratch database).
       - name: Desktop bridge tests
         if: matrix.os == 'ubuntu-latest'
         run: cargo test --locked -p loom-ffi
 
-  # CER-590: the board's checks on the PR head.
+  # LOOM-590: the board's checks on the PR head.
   web:
     name: web (check, lint, build)
     runs-on: ubuntu-latest

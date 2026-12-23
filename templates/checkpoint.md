@@ -26,7 +26,7 @@
 - <what could make it late or wrong, and what it waits on outside this item>
 
 ## Checkpoints (parent, or a substantial single-owner item; delete otherwise)
-1. <demonstrable integrated result and its evidence: QA journey, contract or integration test, demo command> (needs CER-…, CER-…)
+1. <demonstrable integrated result and its evidence: QA journey, contract or integration test, demo command> (needs ITEM-…, ITEM-…)
 
 ## Discoveries and changes
 <update only for meaningful scope discoveries, decisions and blockers>

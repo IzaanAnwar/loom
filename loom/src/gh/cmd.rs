@@ -206,6 +206,54 @@ pub const GIT_DEADLINE: Duration = Duration::from_secs(20);
 
 /// `git -C <dir> <args>`, with no prompt, killed once `deadline` passes (an error naming the timeout).
 pub fn git(dir: &std::path::Path, args: &[&str], deadline: Duration) -> std::io::Result<std::process::Output> {
+    git_with(dir, args, &GitIo { deadline, ..GitIo::default() })
+}
+
+/// What one `git` call takes besides its arguments: extra environment (an index, object directories), bytes for its
+/// stdin, a deadline, and a cap on its stdout past which it is killed (an error, never a cut answer).
+#[derive(Clone, Debug)]
+pub struct GitIo<'a> {
+    pub env: Vec<(&'static str, std::ffi::OsString)>,
+    pub stdin: Option<&'a [u8]>,
+    pub deadline: Duration,
+    pub max_out: u64,
+    /// git's repository variables from loom's own environment (a git hook's `GIT_DIR`, `GIT_INDEX_FILE`) are left
+    /// out, so git finds the repo from `dir` alone, and pathspecs are literal; `env` still sets any of them.
+    pub isolated: bool,
+}
+
+impl Default for GitIo<'_> {
+    fn default() -> Self {
+        GitIo { env: Vec::new(), stdin: None, deadline: GIT_DEADLINE, max_out: u64::MAX, isolated: false }
+    }
+}
+
+/// The variables that point git at a repository, an index or object store, or change how it reads config (`git
+/// rev-parse --local-env-vars`, and the ones that bound or rename the repo it finds).
+pub const REPO_VARS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_GRAFT_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_PREFIX",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_QUARANTINE_PATH",
+];
+
+/// `git` with `io`'s environment, stdin, deadline and stdout cap.
+pub fn git_with(dir: &std::path::Path, args: &[&str], io: &GitIo) -> std::io::Result<std::process::Output> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
     // Under the sync's write lock a partial clone must not fetch missing objects on demand either (an older
@@ -213,34 +261,68 @@ pub fn git(dir: &std::path::Path, args: &[&str], deadline: Duration) -> std::io:
     if !super::heads::network_allowed() {
         cmd.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
     }
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let drain = |p: Option<Box<dyn Read + Send>>| {
+    if io.isolated {
+        for k in REPO_VARS {
+            cmd.env_remove(k);
+        }
+        cmd.env("GIT_LITERAL_PATHSPECS", "1").env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    for (k, v) in &io.env {
+        cmd.env(k, v);
+    }
+    let stdin = match io.stdin {
+        Some(_) => Stdio::piped(),
+        None => Stdio::null(),
+    };
+    let mut child = cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let feed = io.stdin.map(|bytes| {
+        let mut pipe = child.stdin.take();
+        let bytes = bytes.to_vec();
+        thread::spawn(move || {
+            if let Some(p) = pipe.as_mut() {
+                let _ = p.write_all(&bytes);
+            }
+        })
+    });
+    let drain = |p: Option<Box<dyn Read + Send>>, cap: u64| {
         thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut p) = p {
-                let _ = p.read_to_end(&mut buf);
+                let _ = (&mut p).take(cap.saturating_add(1)).read_to_end(&mut buf);
+                // Past the cap the rest is read and dropped, so git never blocks on a full pipe.
+                let _ = std::io::copy(&mut p, &mut std::io::sink());
             }
             buf
         })
     };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), io.max_out);
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>), 64 * 1024);
     let started = Instant::now();
     let status = loop {
         match child.try_wait()? {
             Some(s) => break s,
-            None if started.elapsed() >= deadline => {
+            None if started.elapsed() >= io.deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
-                    format!("git {} took over {}s", args.join(" "), deadline.as_secs()),
+                    format!("git {} took over {}ms", args.join(" "), io.deadline.as_millis()),
                 ));
             }
             None => thread::sleep(GIT_POLL),
         }
     };
-    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+    if let Some(f) = feed {
+        let _ = f.join();
+    }
+    let stdout = out.join().unwrap_or_default();
+    if stdout.len() as u64 > io.max_out {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("git {} wrote over {} bytes", args.join(" "), io.max_out),
+        ));
+    }
+    Ok(std::process::Output { status, stdout, stderr: err.join().unwrap_or_default() })
 }
 
 const GIT_POLL: Duration = Duration::from_millis(5);

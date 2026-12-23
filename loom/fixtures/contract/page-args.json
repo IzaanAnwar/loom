@@ -13,6 +13,7 @@
   "plan.approve": {"id": "ACME-7", "decision": "D-13"},
   "presence.set": {"away_for": "12h"},
   "room.who": {},
+  "room.now": {},
   "room.channels": {},
   "room.stream": {"channel": "all", "before": 120, "notices": false},
   "room.read": {"channel": "all", "upto": 140},
@@ -76,5 +77,8 @@
   "digest.get": {},
   "settings.get": {},
   "settings.list": {},
-  "capacity.set": {"builders": 3, "heavy": 1, "why": "laptop short on memory"}
+  "capacity.set": {"builders": 3, "heavy": 1, "why": "laptop short on memory"},
+  "sessions.list": {},
+  "session.resume": {"id": "6f1c2d3e-0000-4000-8000-000000000001"},
+  "sessions.restore": {"ids": ["6f1c2d3e-0000-4000-8000-000000000001"]}
 }

@@ -17,7 +17,7 @@
   ],
   "descriptions": [
    "Prod check after the price run, QA proofs for the merged items, then a prod-data audit (careful money/security review of Ravi's changes) and the next prod release.",
-   "Start Yuki's combined domains PR and the small app follow-ups (CER-1/264/268) first; audit and release later today.",
+   "Start Yuki's combined domains PR and the small app follow-ups (ITEM-1/264/268) first; audit and release later today.",
    "Only QA proofs and the prod check today; no new builds and no release yet."
   ],
   "pop_up": true,
@@ -87,10 +87,10 @@
   "stage": null,
   "session": "Hikari",
   "asker": "agent:main",
-  "work": "CER-2",
+  "work": "ITEM-2",
   "what": "Today's start: Sora (D-163/D-164): where should we start today? Prod is live and clean; about 10 items are merged on QA waiting for proof and the next release, including Ravi's…",
   "ask": "Sora (D-163/D-164): where should we start today? Prod is live and clean; about 10 items are merged on QA waiting for proof and the next release, including Ravi's payment webhooks and public search API.",
-  "unblocks": "Hikari's next step on CER-2",
+  "unblocks": "Hikari's next step on ITEM-2",
   "options": [
    "Check, audit, release (Recommended)",
    "Builds first",
@@ -114,10 +114,10 @@
   "stage": "awaiting_review",
   "session": null,
   "asker": "service:gh",
-  "work": "CER-1",
+  "work": "ITEM-1",
   "what": "Merge gate: acme-pki-app#544 needs screenshot approval (ui)",
   "ask": "Approve the screenshots before merge",
-  "unblocks": "CER-1 merge (https://github.com/acme-dev/acme-pki-app/pull/544)",
+  "unblocks": "ITEM-1 merge (https://github.com/acme-dev/acme-pki-app/pull/544)",
   "options": [
    "Approve",
    "Hold"
@@ -136,10 +136,10 @@
   "stage": null,
   "session": "Raijin",
   "asker": "agent:main",
-  "work": "CER-1",
-  "what": "D-181 UI: D-181 (UI gate on app PR #544, CER-3): when auto-renew is off, the domain page's Registration card shows \"Renew by Nov 7, 2027 to keep this domain ($43.81).\"…",
-  "ask": "D-181 (UI gate on app PR #544, CER-3): when auto-renew is off, the domain page's Registration card shows \"Renew by Nov 7, 2027 to keep this domain ($43.81).\" For multi-year terms it shows \"($173.43 for two years)\"; an expired domain shows \"Renew to keep this domain ($43.81).\" The price is the existing renewal quote, and nothing new is charged. The same PR raises tablet buttons to 44px (desktop unchanged). Approve this wording and the screenshots for merge?",
-  "unblocks": "Raijin's next step on CER-1",
+  "work": "ITEM-1",
+  "what": "D-181 UI: D-181 (UI gate on app PR #544, ITEM-3): when auto-renew is off, the domain page's Registration card shows \"Renew by Nov 7, 2027 to keep this domain ($43.81).\"…",
+  "ask": "D-181 (UI gate on app PR #544, ITEM-3): when auto-renew is off, the domain page's Registration card shows \"Renew by Nov 7, 2027 to keep this domain ($43.81).\" For multi-year terms it shows \"($173.43 for two years)\"; an expired domain shows \"Renew to keep this domain ($43.81).\" The price is the existing renewal quote, and nothing new is charged. The same PR raises tablet buttons to 44px (desktop unchanged). Approve this wording and the screenshots for merge?",
+  "unblocks": "Raijin's next step on ITEM-1",
   "options": [
    "Approve (Recommended)",
    "Approve without price",
@@ -148,12 +148,12 @@
   "descriptions": [
    "Merge #544 after the review passes. The line tells customers the date and the cost before the domain lapses.",
    "Keep \"Renew by <date> to keep this domain.\" and drop the price; the builder removes the price part before merge.",
-   "Don't merge CER-3 yet. CER-1 and CER-4 would need splitting out to ship in this push."
+   "Don't merge ITEM-3 yet. ITEM-1 and ITEM-4 would need splitting out to ship in this push."
   ],
   "pop_up": true,
   "opened_at": "2026-11-09T05:44:03.335Z",
   "answered_at": "2026-11-09T05:49:12.716Z",
-  "answer": "Owner delegated: 'research comparisons and suggestion and do whats best ... let me know through Sora'. Raijin chose: Approve with price, shown only for active/expired domains. Research: briefs/reports/cer-264/decision-2026-11-09.md",
+  "answer": "Owner delegated: 'research comparisons and suggestion and do whats best ... let me know through Sora'. Raijin chose: Approve with price, shown only for active/expired domains. Research: briefs/reports/item-264/decision-2026-11-09.md",
   "state": "done"
  },
  {
@@ -163,17 +163,17 @@
   "stage": null,
   "session": "Sora",
   "asker": "agent:main",
-  "work": "CER-5",
-  "what": "To Ravi: How should CER-6 (the SSL pay-again card-hold bug, plus the two smaller billing findings) reach Ravi?",
-  "ask": "How should CER-6 (the SSL pay-again card-hold bug, plus the two smaller billing findings) reach Ravi?",
-  "unblocks": "Sora's next step on CER-5",
+  "work": "ITEM-5",
+  "what": "To Ravi: How should ITEM-6 (the SSL pay-again card-hold bug, plus the two smaller billing findings) reach Ravi?",
+  "ask": "How should ITEM-6 (the SSL pay-again card-hold bug, plus the two smaller billing findings) reach Ravi?",
+  "unblocks": "Sora's next step on ITEM-5",
   "options": [
    "GitHub issue assigned to him (Recommended)",
    "Message text for you to send",
    "Both"
   ],
   "descriptions": [
-   "I open an issue in acme-pki-cert-manager assigned to obuladinnesai29 with steps, QA evidence and code pointers, linked to CER-6.",
+   "I open an issue in acme-pki-cert-manager assigned to obuladinnesai29 with steps, QA evidence and code pointers, linked to ITEM-6.",
    "I give you a ready-to-paste message for Slack/Teams; nothing is created in GitHub.",
    "Issue assigned to him plus a short message pointing at it."
   ],
@@ -190,10 +190,10 @@
   "stage": null,
   "session": "Yoru",
   "asker": "agent:main",
-  "work": "CER-7",
-  "what": "CER-6: D-205 (from Sora): How should CER-6 (the SSL pay-again card-hold bug, plus the two smaller billing findings) reach Ravi?",
-  "ask": "D-205 (from Sora): How should CER-6 (the SSL pay-again card-hold bug, plus the two smaller billing findings) reach Ravi?",
-  "unblocks": "Yoru's next step on CER-7",
+  "work": "ITEM-7",
+  "what": "ITEM-6: D-205 (from Sora): How should ITEM-6 (the SSL pay-again card-hold bug, plus the two smaller billing findings) reach Ravi?",
+  "ask": "D-205 (from Sora): How should ITEM-6 (the SSL pay-again card-hold bug, plus the two smaller billing findings) reach Ravi?",
+  "unblocks": "Yoru's next step on ITEM-7",
   "options": [
    "GitHub issue (Recommended)",
    "Message text for you",
@@ -244,10 +244,10 @@
   "stage": null,
   "session": "Sora",
   "asker": "agent:main",
-  "work": "CER-8",
+  "work": "ITEM-8",
   "what": "loom switch: Kaze's loom v2 switch (D-220): the new tracking tool is ready; switching restarts every session. Yuki is mid prod docs push (Front Door) and Yoru mid AKS upgrad…",
   "ask": "Kaze's loom v2 switch (D-220): the new tracking tool is ready; switching restarts every session. Yuki is mid prod docs push (Front Door) and Yoru mid AKS upgrade on QA. When should the switch happen?",
-  "unblocks": "Sora's next step on CER-8",
+  "unblocks": "Sora's next step on ITEM-8",
   "options": [
    "Push now, switch after (Recommended)",
    "Go now",
@@ -273,7 +273,7 @@
   "asker": "agent:main",
   "work": null,
   "what": "loom switch: D-220/D-221 (Kaze & Sora): loom v2 is built, reviewed and green; switching needs one config-import command in your terminal and restarts every session. I'm mid…",
-  "ask": "D-220/D-221 (Kaze & Sora): loom v2 is built, reviewed and green; switching needs one config-import command in your terminal and restarts every session. I'm mid CER-9 prod push (docs tag deploying, then a Front Door apply, then a landing tag); Yoru is mid an AKS upgrade on QA. When should the switch happen?",
+  "ask": "D-220/D-221 (Kaze & Sora): loom v2 is built, reviewed and green; switching needs one config-import command in your terminal and restarts every session. I'm mid ITEM-9 prod push (docs tag deploying, then a Front Door apply, then a landing tag); Yoru is mid an AKS upgrade on QA. When should the switch happen?",
   "unblocks": "Yuki's next step",
   "options": [
    "Push now, switch after (Recommended)",
@@ -281,7 +281,7 @@
    "Wait until I'm back properly"
   ],
   "descriptions": [
-   "Kaze pushes v2 now; the session switch/restart waits until in-flight prod/QA steps (my CER-9, Yoru's AKS) finish.",
+   "Kaze pushes v2 now; the session switch/restart waits until in-flight prod/QA steps (my ITEM-9, Yoru's AKS) finish.",
    "Switch immediately; sessions restart mid-work (my prod steps would pause and resume after).",
    "No push or switch until you're back."
   ],
@@ -300,7 +300,7 @@
   "asker": "agent:main",
   "work": null,
   "what": "loom v2: D-220/221/222: loom v2 (the new tracking tool) is built, reviewed and green. Switching restarts every session and needs you to run one config-import command. Yu…",
-  "ask": "D-220/221/222: loom v2 (the new tracking tool) is built, reviewed and green. Switching restarts every session and needs you to run one config-import command. Yuki is mid CER-9 prod push and I'm mid AKS (preprod done, a re-run step finishing). When should the switch happen?",
+  "ask": "D-220/221/222: loom v2 (the new tracking tool) is built, reviewed and green. Switching restarts every session and needs you to run one config-import command. Yuki is mid ITEM-9 prod push and I'm mid AKS (preprod done, a re-run step finishing). When should the switch happen?",
   "unblocks": "Yoru's next step",
   "options": [
    "Push now, switch after (Recommended)",
@@ -308,7 +308,7 @@
    "Wait until I'm back"
   ],
   "descriptions": [
-   "Kaze pushes the commit now; the session restart waits until the CER-9 prod push and my AKS step finish.",
+   "Kaze pushes the commit now; the session restart waits until the ITEM-9 prod push and my AKS step finish.",
    "Switch right away; in-flight work pauses and resumes after the restart.",
    "Nothing moves until you're back properly."
   ],
@@ -335,7 +335,7 @@
    "Later, when I'm fully back"
   ],
   "descriptions": [
-   "Kaze publishes now; the restart happens once my CER-9 prod push and Yoru's QA upgrade finish (likely within the hour). Kaze will give you the one command then.",
+   "Kaze publishes now; the restart happens once my ITEM-9 prod push and Yoru's QA upgrade finish (likely within the hour). Kaze will give you the one command then.",
    "Restart every session immediately; in-progress steps pause and resume after.",
    "No publish or restart for now."
   ],
@@ -487,10 +487,10 @@
   "stage": null,
   "session": "Hikari",
   "asker": "agent:main",
-  "work": "CER-10",
+  "work": "ITEM-10",
   "what": "Blog 45-day fix",
-  "ask": "Update and publish the prod blog post 'Certificate Monitoring: How to Stop Outages from Expired TLS Certificates' (CER-10 item 1)? It says Let's Encrypt certs last 90 days; Acme issues 45-day ones, and it presents 30/14/7/1-day alerts as if they were ours (ours: a daily email from 30 days before expiry plus your integrations). 5 small text edits (full before/after: briefs/reports/cer-300/blog-item1-changes.md). The post has an old pending draft that nobody claims and that matches the live text; publishing replaces it.",
-  "unblocks": "CER-10 item 1",
+  "ask": "Update and publish the prod blog post 'Certificate Monitoring: How to Stop Outages from Expired TLS Certificates' (ITEM-10 item 1)? It says Let's Encrypt certs last 90 days; Acme issues 45-day ones, and it presents 30/14/7/1-day alerts as if they were ours (ours: a daily email from 30 days before expiry plus your integrations). 5 small text edits (full before/after: briefs/reports/item-300/blog-item1-changes.md). The post has an old pending draft that nobody claims and that matches the live text; publishing replaces it.",
+  "unblocks": "ITEM-10 item 1",
   "options": [
    "Publish the fix",
    "Hold"
@@ -509,10 +509,10 @@
   "stage": null,
   "session": "Hikari",
   "asker": "agent:main",
-  "work": "CER-10",
-  "what": "Blog fix: D-232 (CER-10 item 1): the prod blog post 'Certificate Monitoring: How to Stop Outages from Expired TLS Certificates' says Let's Encrypt certificates last 90 d…",
-  "ask": "D-232 (CER-10 item 1): the prod blog post 'Certificate Monitoring: How to Stop Outages from Expired TLS Certificates' says Let's Encrypt certificates last 90 days. Acme issues 45-day ones. The post also presents 30/14/7/1-day alerts as if they were Acme's schedule; ours is a daily email from 30 days before expiry, plus your integrations. I've prepared 5 small text edits (briefs/reports/cer-300/blog-item1-changes.md). Should I update and publish the prod post? It has an old pending draft that nobody claims and that matches the live text, so publishing replaces it.",
-  "unblocks": "Hikari's next step on CER-10",
+  "work": "ITEM-10",
+  "what": "Blog fix: D-232 (ITEM-10 item 1): the prod blog post 'Certificate Monitoring: How to Stop Outages from Expired TLS Certificates' says Let's Encrypt certificates last 90 d…",
+  "ask": "D-232 (ITEM-10 item 1): the prod blog post 'Certificate Monitoring: How to Stop Outages from Expired TLS Certificates' says Let's Encrypt certificates last 90 days. Acme issues 45-day ones. The post also presents 30/14/7/1-day alerts as if they were Acme's schedule; ours is a daily email from 30 days before expiry, plus your integrations. I've prepared 5 small text edits (briefs/reports/item-300/blog-item1-changes.md). Should I update and publish the prod post? It has an old pending draft that nobody claims and that matches the live text, so publishing replaces it.",
+  "unblocks": "Hikari's next step on ITEM-10",
   "options": [
    "Publish the fix (Recommended)",
    "Hold"
@@ -669,10 +669,10 @@
   "stage": null,
   "session": "Hikari",
   "asker": "agent:main",
-  "work": "CER-10",
-  "what": "TM wording: CER-10 item 5, the landing trademark tool. When an exact match is registered or pending in some classes, the page today says: \"It may still be open in the clas…",
-  "ask": "CER-10 item 5, the landing trademark tool. When an exact match is registered or pending in some classes, the page today says: \"It may still be open in the classes you sell in.\" The audit found that too strong, because related goods or a famous mark can still block a filing. The builder's softer version: \"Other classes may be open, but related goods or a well-known mark can still block a filing, so check before you file.\" Which wording ships?",
-  "unblocks": "Hikari's next step on CER-10",
+  "work": "ITEM-10",
+  "what": "TM wording: ITEM-10 item 5, the landing trademark tool. When an exact match is registered or pending in some classes, the page today says: \"It may still be open in the clas…",
+  "ask": "ITEM-10 item 5, the landing trademark tool. When an exact match is registered or pending in some classes, the page today says: \"It may still be open in the classes you sell in.\" The audit found that too strong, because related goods or a famous mark can still block a filing. The builder's softer version: \"Other classes may be open, but related goods or a well-known mark can still block a filing, so check before you file.\" Which wording ships?",
+  "unblocks": "Hikari's next step on ITEM-10",
   "options": [
    "Use the softer wording (Recommended)",
    "Softer, and review 2 more lines",
@@ -696,10 +696,10 @@
   "stage": null,
   "session": "Hikari",
   "asker": "agent:main",
-  "work": "CER-10",
-  "what": "HSTS scope: CER-10 item 7, HSTS (browsers then always use HTTPS) for api.acme.com and acme.com. acmedns-api.acme.com is HTTP-only by design (cert-manager's acm…",
-  "ask": "CER-10 item 7, HSTS (browsers then always use HTTPS) for api.acme.com and acme.com. acmedns-api.acme.com is HTTP-only by design (cert-manager's acme-dns API), so the header can't cover all subdomains yet. Which scope?",
-  "unblocks": "Hikari's next step on CER-10",
+  "work": "ITEM-10",
+  "what": "HSTS scope: ITEM-10 item 7, HSTS (browsers then always use HTTPS) for api.acme.com and acme.com. acmedns-api.acme.com is HTTP-only by design (cert-manager's acm…",
+  "ask": "ITEM-10 item 7, HSTS (browsers then always use HTTPS) for api.acme.com and acme.com. acmedns-api.acme.com is HTTP-only by design (cert-manager's acme-dns API), so the header can't cover all subdomains yet. Which scope?",
+  "unblocks": "Hikari's next step on ITEM-10",
   "options": [
    "Without subdomains for now (Recommended)",
    "Also plan subdomains"
@@ -771,19 +771,19 @@
   "stage": null,
   "session": "Hikari",
   "asker": "agent:main",
-  "work": "CER-10",
+  "work": "ITEM-10",
   "what": "HSTS scope: HSTS makes browsers always use HTTPS for a domain, so the first unencrypted request (which someone on hostile Wi-Fi could intercept) never happens. Which names…",
   "ask": "HSTS makes browsers always use HTTPS for a domain, so the first unencrypted request (which someone on hostile Wi-Fi could intercept) never happens. Which names should it cover now?",
-  "unblocks": "Hikari's next step on CER-10",
+  "unblocks": "Hikari's next step on ITEM-10",
   "options": [
    "Just api + acme.com (Recommended)",
    "Those two, plus a follow-up",
    "Don't add HSTS yet"
   ],
   "descriptions": [
-   "Covers the two names the audit flagged. No customer-visible change, nothing internal breaks. Ships with CER-10.",
+   "Covers the two names the audit flagged. No customer-visible change, nothing internal breaks. Ships with ITEM-10.",
    "Same now, plus a new item to put HTTPS on Argo CD and the internal hosts so all subdomains can be covered later.",
-   "Item 7 leaves CER-10; the first plain-HTTP request stays possible."
+   "Item 7 leaves ITEM-10; the first plain-HTTP request stays possible."
   ],
   "pop_up": true,
   "opened_at": "2026-11-09T17:56:51.504Z",

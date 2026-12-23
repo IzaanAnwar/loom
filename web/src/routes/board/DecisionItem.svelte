@@ -10,7 +10,7 @@
   import NowCard from '../now/NowCard.svelte';
   import type { NowCard as Card } from '../../lib/types';
 
-  /** `confirms`: an agent's relayed answer stands in for the owner's own act, which is still owed (CER-611). */
+  /** `confirms`: an agent's relayed answer stands in for the owner's own act, which is still owed (LOOM-611). */
   let { d, showWork = true, confirms = false }: { d: Decision; showWork?: boolean; confirms?: boolean } = $props();
 
   let answer = $state('');
@@ -21,7 +21,7 @@
   const open = $derived(d.state === 'open');
   const here = $derived(route.path === decisionPath(d.id));
   const task = $derived(d.kind === 'task');
-  /** CER-645: an open question or approval shows as the one ask card Needs you shows; a task keeps its body view. */
+  /** LOOM-645: an open question or approval shows as the one ask card Needs you shows; a task keeps its body view. */
   const asCard = $derived(open && !task && d.kind !== 'note');
   let card = $state<Card | null>(null);
   const shown = $derived(asCard && !!card);
@@ -36,7 +36,7 @@
       () => (card = null),
     );
   });
-  /** CER-507: an agent passing a gate says why; the board shows it, or that none was recorded. */
+  /** LOOM-507: an agent passing a gate says why; the board shows it, or that none was recorded. */
   const agentGate = $derived(!!d.gate_for && d.answer_from?.via === 'session');
 
   async function run(fn: () => Promise<unknown>) {

@@ -18,7 +18,7 @@
   /** One session: what it owns (areas, items, PRs, branches), its agents, and its message thread, where the
    *  owner can write to it. It reads the owner's message on its next turn. */
   let { id }: { id: string } = $props();
-  /** CER-655: a search hit opens the session at its transcript line. */
+  /** LOOM-655: a search hit opens the session at its transcript line. */
   const at = $derived(Number(new URLSearchParams(route.search).get('at')) || 0);
 
   let view = $state<SessionView | null>(null);

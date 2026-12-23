@@ -1,4 +1,4 @@
-# CER-775: builds the Windows desktop app (WinUI 3 over loom's Rust core through loom-ffi's C ABI) on windows-latest,
+# LOOM-775: builds the Windows desktop app (WinUI 3 over loom's Rust core through loom-ffi's C ABI) on windows-latest,
 # tests the C# core against the real loom_ffi.dll, drives the published app with Windows UI tests (Today, the boards, an
 # item thread and the room), and uploads the zipped app with its screenshots. A tag windows-v<version> on the default
 # branch also publishes the release the app's updater offers: the release job runs in the protected `release`

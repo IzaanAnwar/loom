@@ -64,6 +64,7 @@ operations! {
     PresenceSet => "presence.set",
     // Room.
     RoomWho => "room.who",
+    RoomNow => "room.now",
     RoomChannels => "room.channels",
     RoomStream => "room.stream",
     RoomRead => "room.read",
@@ -134,6 +135,10 @@ operations! {
     SettingsGet => "settings.get",
     SettingsList => "settings.list",
     CapacitySet => "capacity.set",
+    // Sessions: resume one in a terminal, or restore every one cut off.
+    SessionsList => "sessions.list",
+    SessionResume => "session.resume",
+    SessionsRestore => "sessions.restore",
 }
 
 /// The agent board: work still going, or with `done` the newest finished items.
@@ -162,6 +167,13 @@ pub struct Teammate {
 #[serde(deny_unknown_fields)]
 pub struct ItemArgs {
     pub id: String,
+}
+
+/// `sessions.restore`: the session ids the page showed in its restore banner; only those still due are opened.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionsRestoreArgs {
+    pub ids: Vec<String>,
 }
 
 /// `agent.order`: moves a local item to a plan lane (`now`, `next`, `later`), before `before` or at the lane's end.

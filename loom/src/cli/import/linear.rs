@@ -445,7 +445,7 @@ mod tests {
         let refs: Vec<&Issue> = export.issues.iter().collect();
         let order: Vec<&str> = creation_order(&refs).unwrap().into_iter().map(|i| refs[i].id.as_str()).collect();
         let pos = |id: &str| order.iter().position(|x| *x == id).unwrap();
-        assert!(pos("CER-88") < pos("CER-95"));
-        assert!(pos("CER-94") < pos("CER-96"));
+        assert!(pos("ITEM-88") < pos("ITEM-95"));
+        assert!(pos("ITEM-94") < pos("ITEM-96"));
     }
 }

@@ -215,7 +215,13 @@ fn entry(at: Ts, kind: &str, by: Option<&str>, text: String, link: Option<&str>)
 /// closed, CI on a PR head, and the first prod release of a repo after each merge into it. `by` is whose laptop
 /// said so, never who did it. Several laptops report the same PR: a review state shows once, and CI only its
 /// latest result per PR head, so a busy PR never crowds out what people did.
-pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed: Option<Ts>) -> Vec<HistoryEntry> {
+pub(super) fn fact_history(
+    id: &str,
+    facts: &[&Fact],
+    releases: &[Fact],
+    closed: Option<Ts>,
+    labels: &super::cards::ItemLabels,
+) -> Vec<HistoryEntry> {
     let mut facts: Vec<&Fact> = facts.to_vec();
     facts.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
     let mut out = Vec::new();
@@ -243,7 +249,8 @@ pub(super) fn fact_history(id: &str, facts: &[&Fact], releases: &[Fact], closed:
                 {
                     merges.push((r.clone(), f.at));
                 }
-                out.push(entry(f.at, "stage", by, format!("moved {work} to {}{on}", stage_label(stage)), None));
+                let name = labels.name(f.outcome_id.as_deref(), &f.person_id, work);
+                out.push(entry(f.at, "stage", by, format!("moved {name} to {}{on}", stage_label(stage)), None));
             }
             PR_OPENED if pr.is_some() => out.push(entry(f.at, "pr", by, format!("opened PR {name}{on}"), pr)),
             PR_MERGED if pr.is_some() => {

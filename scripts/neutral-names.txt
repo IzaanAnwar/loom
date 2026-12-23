@@ -1,0 +1,13 @@
+# Names loom never carries: one company's GitHub org, product and owner, its old prod tag prefix, the owner's second
+# Claude config dir, teammates' names, and the item key that company's board used. loom names no org, repo, person or
+# key of its own; those live in the user's config. scripts/check-neutral.sh and loom/tests/hygiene.rs both read this
+# file. One name per line, any case; `word:` matches it only as a whole word.
+seaionl
+certping
+izaan
+btoc
+claude-alt
+owais
+sameera
+word:sai
+word:cer

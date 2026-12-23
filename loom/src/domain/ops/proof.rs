@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::gh::heads::PrClone;
-use crate::gh::link::work_from_branch;
+use crate::domain::item_key::ItemKeys;
 use crate::gh::release::ServiceStatus;
 use crate::kpi::insights::is_promotion;
 use crate::store::{PrQuery, Reader};
@@ -117,7 +117,7 @@ pub fn pr_url(cfg: &Config, s: &str) -> Option<String> {
 const NEEDS: [&str; 5] = ["needs:", "depends on:", "deploy after:", "requires:", "ship after:"];
 
 /// The references on a text's `Needs:` lines: item ids and PRs, as written.
-pub fn needs(text: &str, prefix: &str) -> Vec<String> {
+pub fn needs(text: &str, keys: &ItemKeys) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
         let l = line.trim().trim_start_matches(['-', '*', '>', ' ']).trim_start_matches("**").trim();
@@ -127,14 +127,14 @@ pub fn needs(text: &str, prefix: &str) -> Vec<String> {
         for word in rest.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '(' || c == ')' || c == '`')
         {
             let w = word.trim_matches(|c: char| c == '.' || c == '*' || c == '[' || c == ']');
-            let item = w
-                .strip_prefix(prefix)
-                .and_then(|r| r.strip_prefix('-'))
-                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
             // Any https URL is a candidate: `pr_url` keeps the ones on the configured GitHub host, a GitHub
             // Enterprise Server's included.
-            if (item || w.contains('#') || w.starts_with("https://")) && !out.iter().any(|o| o == w) {
-                out.push(w.to_string());
+            let found = match keys.parse(w) {
+                Some(id) => Some(id),
+                None => (w.contains('#') || w.starts_with("https://")).then(|| w.to_string()),
+            };
+            if let Some(f) = found.filter(|f| !out.contains(f)) {
+                out.push(f);
             }
         }
     }
@@ -172,7 +172,7 @@ pub fn pr_in_prod(r: &dyn Reader, cfg: &Config, facts: &Facts, pr: &Pr) -> Resul
 
 fn work_dep(r: &dyn Reader, cfg: &Config, id: &str) -> Result<Option<Dep>> {
     let Some(w) = r.work(id)? else { return Ok(None) };
-    let prs = r.prs(&PrQuery { work_id: Some(id.to_string()), ..Default::default() })?;
+    let prs = r.prs(&PrQuery { work_id: Some(w.id.clone()), ..Default::default() })?;
     let in_prod =
         w.stage == Stage::InProd || w.stage == Stage::Cancelled || (prs.is_empty() && w.state == WorkState::Done);
     let shipping = prs.iter().filter(|p| p.state != PrState::Closed).find_map(|p| service_of(cfg, p));
@@ -186,11 +186,12 @@ pub fn deps(r: &dyn Reader, cfg: &Config, facts: &Facts, work: &Work) -> Result<
     let mut out: Vec<Dep> = Vec::new();
     let mut texts = vec![work.body_md.clone()];
     texts.extend(r.thread(&work.id)?.into_iter().filter(|t| t.kind == ThreadKind::PrBody).map(|t| t.body_md));
-    let prefix = &cfg.work.prefix;
-    for reference in texts.iter().flat_map(|t| needs(t, prefix)) {
-        if reference.starts_with(&format!("{prefix}-")) {
-            if reference != work.id && !out.iter().any(|d| d.label == reference) {
-                out.extend(work_dep(r, cfg, &reference)?);
+    let keys = ItemKeys::load(cfg, r)?;
+    for reference in texts.iter().flat_map(|t| needs(t, &keys)) {
+        if keys.parse(&reference).is_some() {
+            let dep = work_dep(r, cfg, &reference)?.filter(|d| d.label != work.id);
+            if let Some(d) = dep.filter(|d| !out.iter().any(|o| o.label == d.label)) {
+                out.push(d);
             }
             continue;
         }
@@ -271,7 +272,9 @@ pub fn carrier(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<bool> {
     if is_promotion(pr) {
         return Ok(true);
     }
-    if pr.branch.as_deref().is_some_and(|b| work_from_branch(b, &cfg.work.prefix).is_some()) {
+    if let Some(b) = pr.branch.as_deref()
+        && ItemKeys::load(cfg, r)?.from_branch(b).is_some()
+    {
         return Ok(false);
     }
     let Some(tip) = PrClone::open(&cfg.gh, pr).map(|c| c.own_tip()) else { return Ok(false) };
@@ -555,16 +558,16 @@ mod tests {
 
     #[test]
     fn needs_lines_name_items_and_prs() {
-        let body = "Fixes the thing.\n\nNeeds: domains#813, CER-171\n- **Depends on:** https://github.com/o/r/pull/9/files\n\
+        let body = "Fixes the thing.\n\nNeeds: domains#813, ITEM-171\n- **Depends on:** https://github.com/o/r/pull/9/files\n\
                     Mentions app#1 in passing.\nDeploy after: `cm#12`.";
-        assert_eq!(needs(body, "CER"), vec!["domains#813", "CER-171", "https://github.com/o/r/pull/9/files", "cm#12"]);
+        assert_eq!(needs(body, &ItemKeys::new(["ITEM"])), vec!["domains#813", "ITEM-171", "https://github.com/o/r/pull/9/files", "cm#12"]);
     }
 
     /// A GitHub Enterprise Server PR URL on a `Needs:` line reaches the host-aware parser.
     #[test]
     fn needs_lines_keep_enterprise_pr_urls() {
         let body = "Needs: https://github.acme.example/acme/acme-domains/pull/813";
-        let found = needs(body, "CER");
+        let found = needs(body, &ItemKeys::new(["ITEM"]));
         assert_eq!(found, vec!["https://github.acme.example/acme/acme-domains/pull/813"]);
         let mut cfg = Config::parse(TEST_CONFIG, "test").unwrap();
         cfg.gh.host = "github.acme.example".into();
@@ -580,6 +583,6 @@ mod tests {
         assert_eq!(pr_url(&cfg, "https://github.com/acme/acme-domains/pull/813/files"), want);
         assert_eq!(pr_url(&cfg, "acme/acme-domains#813"), want);
         assert_eq!(pr_url(&cfg, "nowhere#1"), None);
-        assert_eq!(pr_url(&cfg, "CER-12"), None);
+        assert_eq!(pr_url(&cfg, "ITEM-12"), None);
     }
 }

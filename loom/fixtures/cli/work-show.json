@@ -1,7 +1,7 @@
 {
   "blocked_by": [
     {
-      "id": "CER-129",
+      "id": "ITEM-129",
       "stage": "planned",
       "state": "in_review",
       "title": "Mail provider client"
@@ -9,7 +9,7 @@
   ],
   "blocks": [
     {
-      "id": "CER-134",
+      "id": "ITEM-134",
       "stage": "planned",
       "state": "todo",
       "title": "Alert settings page"
@@ -22,7 +22,7 @@
       "body_md": "Use the existing mail template, not a new one.",
       "created_at": "2026-11-03T10:30:00.000Z",
       "id": "01JBXK3Q7Z0000000000000003",
-      "work_id": "CER-131"
+      "work_id": "ITEM-131"
     }
   ],
   "decisions": [
@@ -44,9 +44,9 @@
       ],
       "run_id": "01JBXK3Q7Z0000000000000010",
       "state": "answered",
-      "unblocks": "CER-131 merge",
+      "unblocks": "ITEM-131 merge",
       "what": "Approve the new reminder email copy",
-      "work_id": "CER-131"
+      "work_id": "ITEM-131"
     }
   ],
   "domains": [
@@ -73,7 +73,7 @@
       "to_session": null,
       "ts": "2026-11-03T11:00:00.000Z",
       "type": "decision.asked",
-      "work_id": "CER-131"
+      "work_id": "ITEM-131"
     },
     {
       "actor_id": "owner",
@@ -94,7 +94,7 @@
       "to_session": "5f0c8a2e-1111-4c2b-9d3e-000000000001",
       "ts": "2026-11-03T11:20:00.000Z",
       "type": "decision.answered",
-      "work_id": "CER-131"
+      "work_id": "ITEM-131"
     }
   ],
   "evidence": [
@@ -109,7 +109,7 @@
       "ref": "https://github.com/acme/acme-app/actions/runs/1",
       "revision": "3f9a2c1",
       "run_id": "01JBXK3Q7Z0000000000000010",
-      "work_id": "CER-131"
+      "work_id": "ITEM-131"
     }
   ],
   "matrix": {
@@ -120,7 +120,7 @@
         "links": [
           {
             "label": "review of app#602",
-            "url": "/work/CER-131#evidence-01M6GDSC10HKCA4HG0ZF6G2X3E"
+            "url": "/work/ITEM-131#evidence-01M6GDSC10HKCA4HG0ZF6G2X3E"
           }
         ],
         "mark": "yes",
@@ -156,7 +156,7 @@
         "links": [
           {
             "label": "verification",
-            "url": "/work/CER-131#evidence-01M6GDSC10NRHTMN3H0AH9YXTJ"
+            "url": "/work/ITEM-131#evidence-01M6GDSC10NRHTMN3H0AH9YXTJ"
           }
         ],
         "mark": "yes",
@@ -178,7 +178,7 @@
     "council": [],
     "deps": [],
     "ready": true,
-    "work_id": "CER-131"
+    "work_id": "ITEM-131"
   },
   "proofs": [
     {
@@ -197,7 +197,7 @@
       "author_id": "owner",
       "awaiting": "owner",
       "base": "release",
-      "branch": "cer-131-expiry-alerts",
+      "branch": "item-131-expiry-alerts",
       "checks": [
         {
           "conclusion": null,
@@ -218,19 +218,19 @@
       "synced_at": "2026-11-03T12:00:00.000Z",
       "title": "feat: expiring-certificate alerts",
       "url": "https://github.com/acme/acme-app/pull/560",
-      "work_id": "CER-131"
+      "work_id": "ITEM-131"
     }
   ],
   "runs": [
     {
       "actor_id": "agent:builder",
       "agent_id": "a1b2c3d4",
-      "branch": "cer-131-expiry-alerts",
+      "branch": "item-131-expiry-alerts",
       "cache_read": 1083105,
       "cache_write": 30086,
       "cc_version": "2.4.1",
       "children": [],
-      "cwd": "/Users/owner/Work/acme/.worktrees/cer-131-expiry-alerts",
+      "cwd": "/Users/owner/Work/acme/.worktrees/item-131-expiry-alerts",
       "domains": [
         "billing"
       ],
@@ -268,24 +268,24 @@
           "to_session": null,
           "ts": "2026-11-03T11:00:00.000Z",
           "type": "decision.asked",
-          "work_id": "CER-131"
+          "work_id": "ITEM-131"
         }
       ],
       "tokens_exact": false,
       "tokens_in": 120345,
       "tokens_out": 18022,
       "transcript_path": "/Users/owner/.claude/projects/x/5f0c8a2e/subagents/a1b2c3d4.jsonl",
-      "work_id": "CER-131"
+      "work_id": "ITEM-131"
     },
     {
       "actor_id": "agent:builder",
       "agent_id": "e5f6a7b8",
-      "branch": "cer-133-dns-retry",
+      "branch": "item-133-dns-retry",
       "cache_read": 451899,
       "cache_write": 12552,
       "cc_version": "2.4.1",
       "children": [],
-      "cwd": "/Users/owner/Work/acme/.worktrees/cer-133-dns-retry",
+      "cwd": "/Users/owner/Work/acme/.worktrees/item-133-dns-retry",
       "domains": [],
       "end_reason": "no heartbeat for 15m",
       "ended_at": "2026-11-03T08:36:00.000Z",
@@ -305,7 +305,7 @@
       "tokens_in": 50211,
       "tokens_out": 7310,
       "transcript_path": "/Users/owner/.claude/projects/x/5f0c8a2e/subagents/e5f6a7b8.jsonl",
-      "work_id": "CER-131"
+      "work_id": "ITEM-131"
     }
   ],
   "standing": {
@@ -323,7 +323,7 @@
         "kind": "dep",
         "stage": "planned",
         "state": "in_review",
-        "work_id": "CER-129"
+        "work_id": "ITEM-129"
       },
       {
         "decision_id": "D-7",
@@ -348,9 +348,9 @@
     "ext_ref": null,
     "ext_source": null,
     "horizon": "now",
-    "id": "CER-131",
+    "id": "ITEM-131",
     "overridden": false,
-    "parent_id": "CER-130",
+    "parent_id": "ITEM-130",
     "priority": "high",
     "released_in": null,
     "repo": "acme-app",

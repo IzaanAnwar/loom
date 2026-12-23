@@ -12,9 +12,9 @@ use crate::store::PrQuery;
 macro_rules! examples {
     () => {
         "Examples:
-  loom evidence add --work CER-12 --kind review --ref app#41 --revision 3f2a1c9e --note \"reviewed: no blockers\"
-  loom evidence add --work CER-12 --kind qa_verified --file verification.md --dry-run
-  loom evidence add --work CER-12 --kind test --revision 3f2a1c9e --fail --note \"2 of 90 failed: path.rs\""
+  loom evidence add --work ITEM-12 --kind review --ref app#41 --revision 3f2a1c9e --note \"reviewed: no blockers\"
+  loom evidence add --work ITEM-12 --kind qa_verified --file verification.md --dry-run
+  loom evidence add --work ITEM-12 --kind test --revision 3f2a1c9e --fail --note \"2 of 90 failed: path.rs\""
     };
 }
 
@@ -39,7 +39,7 @@ pub enum EvidenceCmd {
 
 #[derive(Debug, Args)]
 pub struct AddArgs {
-    /// The work item it is for (CER-n).
+    /// The work item it is for (ITEM-n).
     #[arg(long)]
     pub work: String,
     /// What the evidence is.
@@ -97,7 +97,7 @@ fn sync_unknown_head(app: &mut App, work_id: &str, reference: Option<&str>, rev:
     })?;
     for url in urls {
         if let Err(e) = crate::cli::sync::sync_pr(app, &url) {
-            eprintln!("loom: could not sync {url} ({}); checking the revision against what loom has", e.message);
+            crate::errln!("loom: could not sync {url} ({}); checking the revision against what loom has", e.message);
         }
     }
     Ok(())
@@ -140,9 +140,15 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             let e = app.read(|r, _| r.evidence_item(&id)?.ok_or_else(|| Error::not_found("evidence", &id)))?;
             let text = format!(
                 "{} {} on {} ({})\nRecorded by: {} at {}\nRevision: {}\nReference: {}\n\n{}",
-                e.id, e.kind, e.work_id, if e.ok { "passing" } else { "failing" },
-                e.created_by, e.created_at, e.revision.as_deref().unwrap_or("-"),
-                e.reference.as_deref().unwrap_or("-"), e.body_md
+                e.id,
+                e.kind,
+                e.work_id,
+                if e.ok { "passing" } else { "failing" },
+                e.created_by,
+                e.created_at,
+                e.revision.as_deref().unwrap_or("-"),
+                e.reference.as_deref().unwrap_or("-"),
+                e.body_md
             );
             Out::new(&e, text)
         }
@@ -154,7 +160,14 @@ pub fn run(app: &mut App, cmd: EvidenceCmd) -> Result<Out> {
             let text: Vec<String> = items
                 .iter()
                 .map(|e| {
-                    format!("{} {:<11} {} {:<40} {}", e.created_at, e.kind.as_str(), if e.ok { "ok  " } else { "FAIL" }, e.revision.as_deref().unwrap_or("-"), e.id)
+                    format!(
+                        "{} {:<11} {} {:<40} {}",
+                        e.created_at,
+                        e.kind.as_str(),
+                        if e.ok { "ok  " } else { "FAIL" },
+                        e.revision.as_deref().unwrap_or("-"),
+                        e.id
+                    )
                 })
                 .collect();
             Out::new(&items, if text.is_empty() { "No evidence.".to_string() } else { text.join("\n") })

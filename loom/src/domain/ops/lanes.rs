@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::input::{PlanFile, PlanFileItem};
+use crate::domain::item_key::ItemKeys;
 use crate::gh::glob::glob_match;
 
 /// Two files are one lane once they changed together in this many commits.
@@ -58,7 +59,7 @@ pub struct Lane {
     pub paths: Vec<String>,
     /// Who changed its files most in the history read, most first.
     pub owners: Vec<String>,
-    /// Items whose commits changed its files (`CER-n` in their subjects), newest first.
+    /// Items whose commits changed its files (`ITEM-n` in their subjects), newest first.
     pub items: Vec<String>,
     /// Open branches already changing its files.
     pub open: Vec<String>,
@@ -98,7 +99,7 @@ pub struct Input<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub repo: Option<&'a str>,
-    pub prefix: &'a str,
+    pub keys: &'a ItemKeys,
     /// Every tracked file of the repo.
     pub tree: &'a [String],
     /// Newest first.
@@ -233,12 +234,12 @@ fn common_dir(files: &[String]) -> String {
     if d.is_empty() { files.first().map(|f| dir(f)).unwrap_or_default() } else { d }
 }
 
-fn ownership(files: &[String], history: &[Commit], prefix: &str) -> (Vec<String>, Vec<String>) {
+fn ownership(files: &[String], history: &[Commit], keys: &ItemKeys) -> (Vec<String>, Vec<String>) {
     let mut authors: BTreeMap<String, usize> = BTreeMap::new();
     let mut items: Vec<String> = Vec::new();
     for c in history.iter().filter(|c| c.files.iter().any(|f| files.contains(f))) {
         *authors.entry(c.author.clone()).or_default() += 1;
-        for id in crate::gh::link::work_from_title(&c.subject, prefix) {
+        for id in crate::gh::link::work_from_title(&c.subject, keys) {
             if !items.contains(&id) {
                 items.push(id);
             }
@@ -303,7 +304,7 @@ pub fn suggest(i: &Input) -> Suggestion {
     let lanes: Vec<Lane> = raw
         .into_iter()
         .map(|(key, title, files, paths)| {
-            let (owners, items) = ownership(&files, i.history, i.prefix);
+            let (owners, items) = ownership(&files, i.history, i.keys);
             let open =
                 i.open.iter().filter(|(_, fs)| files.iter().any(|f| fs.contains(f))).map(|(l, _)| l.clone()).collect();
             Lane { key, title, files, paths, owners, items, open }
@@ -445,24 +446,24 @@ mod tests {
         ]);
         let history = vec![
             c(
-                "CER-158: search tabs",
+                "ITEM-158: search tabs",
                 &["web/src/routes/search/ResultTabs.svelte", "web/src/routes/search/SearchPage.svelte"],
             ),
             c(
-                "CER-159: tabs again",
+                "ITEM-159: tabs again",
                 &["web/src/routes/search/ResultTabs.svelte", "web/src/routes/search/SearchPage.svelte"],
             ),
-            c("CER-158: query", &["loom/src/search/query.rs", "loom/src/search/engine.rs"]),
-            c("CER-160: query engine", &["loom/src/search/query.rs", "loom/src/search/engine.rs"]),
+            c("ITEM-158: query", &["loom/src/search/query.rs", "loom/src/search/engine.rs"]),
+            c("ITEM-160: query engine", &["loom/src/search/query.rs", "loom/src/search/engine.rs"]),
         ];
         let open =
-            vec![("app#9 cer-159-tabs".to_string(), ["web/src/routes/search/ResultTabs.svelte".to_string()].into())];
+            vec![("app#9 item-159-tabs".to_string(), ["web/src/routes/search/ResultTabs.svelte".to_string()].into())];
         let i = Input {
-            work_id: "CER-300",
+            work_id: "ITEM-300",
             title: "Search tabs and query engine",
             body: "",
             repo: Some("acme-engineering"),
-            prefix: "CER",
+            keys: &ItemKeys::new(["ITEM"]),
             tree: &tree,
             history: &history,
             plan: None,
@@ -476,8 +477,8 @@ mod tests {
         assert!(got.lanes.iter().all(|l| l.files.len() == 2));
         let web = got.lanes.iter().find(|l| l.files[0].starts_with("web/")).unwrap();
         assert_eq!(web.paths, vec!["web/src/routes/search/**"]);
-        assert_eq!(web.items, vec!["CER-158", "CER-159"]);
-        assert_eq!(web.open, vec!["app#9 cer-159-tabs"]);
+        assert_eq!(web.items, vec!["ITEM-158", "ITEM-159"]);
+        assert_eq!(web.open, vec!["app#9 item-159-tabs"]);
         assert!(got.shared.is_empty() && got.coupled.is_empty());
         assert!(got.plan.contains("paths = [\"web/src/routes/search/**\"]"), "{}", got.plan);
 
@@ -500,11 +501,11 @@ mod tests {
         let plan: PlanFile =
             toml::from_str("[[item]]\nkey = \"a\"\ntitle = \"A\"\npaths = [\"a/**\"]\n[[item]]\nkey = \"b\"\ntitle = \"B\"\npaths = [\"b/**\"]\n").unwrap();
         let i = Input {
-            work_id: "CER-1",
+            work_id: "ITEM-1",
             title: "t",
             body: "",
             repo: None,
-            prefix: "CER",
+            keys: &ItemKeys::new(["ITEM"]),
             tree: &tree,
             history: &history,
             plan: Some(&plan),
@@ -523,15 +524,15 @@ mod tests {
         let children: Vec<(String, String, Vec<String>)> = (1..=7)
             .map(|n| {
                 let files = s(&[&format!("src/part{n}/a.rs"), &format!("src/part{n}/testdata/big.json")]);
-                (format!("CER-{n}"), format!("Part {n}"), files)
+                (format!("ITEM-{n}"), format!("Part {n}"), files)
             })
             .collect();
         let i = Input {
-            work_id: "CER-100",
+            work_id: "ITEM-100",
             title: "Epic",
             body: "",
             repo: None,
-            prefix: "CER",
+            keys: &ItemKeys::new(["ITEM"]),
             tree: &[],
             history: &[],
             plan: None,

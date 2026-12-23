@@ -29,7 +29,7 @@
       "tagged_at": null,
       "items": [
         {
-          "id": "CER-2",
+          "id": "ITEM-2",
           "title": "Checkout uses it",
           "stage": "qa_verified",
           "prs": [
@@ -43,7 +43,7 @@
             }
           ],
           "matrix": {
-            "work_id": "CER-2",
+            "work_id": "ITEM-2",
             "cells": [
               {
                 "key": "review",
@@ -53,7 +53,7 @@
                 "links": [
                   {
                     "label": "review of app#501",
-                    "url": "/work/CER-2#evidence-01M6GDQHE0TQQWA9P93ZHWP7A2"
+                    "url": "/work/ITEM-2#evidence-01M6GDQHE0TQQWA9P93ZHWP7A2"
                   }
                 ]
               },
@@ -89,7 +89,7 @@
                 "links": [
                   {
                     "label": "verification",
-                    "url": "/work/CER-2#evidence-01M6GDQHE0J0Q8KES19Q9CW0TQ"
+                    "url": "/work/ITEM-2#evidence-01M6GDQHE0J0Q8KES19Q9CW0TQ"
                   }
                 ]
               },
@@ -127,7 +127,7 @@
           "next": {
             "what": "QA verify",
             "owes": "agent",
-            "command": "loom evidence add --work CER-2 --kind qa_verified -f verification.md"
+            "command": "loom evidence add --work ITEM-2 --kind qa_verified -f verification.md"
           }
         }
       ],
@@ -198,7 +198,7 @@
       "tagged_at": null,
       "items": [
         {
-          "id": "CER-1",
+          "id": "ITEM-1",
           "title": "Registrar API",
           "stage": "qa_verified",
           "prs": [
@@ -212,7 +212,7 @@
             }
           ],
           "matrix": {
-            "work_id": "CER-1",
+            "work_id": "ITEM-1",
             "cells": [
               {
                 "key": "review",
@@ -222,7 +222,7 @@
                 "links": [
                   {
                     "label": "review of domains#813",
-                    "url": "/work/CER-1#evidence-01M6GDNPV04FAQA9FFAKT8C25E"
+                    "url": "/work/ITEM-1#evidence-01M6GDNPV04FAQA9FFAKT8C25E"
                   }
                 ]
               },
@@ -258,7 +258,7 @@
                 "links": [
                   {
                     "label": "verification",
-                    "url": "/work/CER-1#evidence-01M6GDNPV06FQ826PQAACSM1P0"
+                    "url": "/work/ITEM-1#evidence-01M6GDNPV06FQ826PQAACSM1P0"
                   }
                 ]
               },
@@ -282,7 +282,7 @@
           "next": {
             "what": "QA verify",
             "owes": "agent",
-            "command": "loom evidence add --work CER-1 --kind qa_verified -f verification.md"
+            "command": "loom evidence add --work ITEM-1 --kind qa_verified -f verification.md"
           }
         }
       ],

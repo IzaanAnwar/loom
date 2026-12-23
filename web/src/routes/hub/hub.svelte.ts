@@ -130,7 +130,7 @@ class Hub {
     if (this.partCard(t) || !this.people) return null;
     const who = this.name(t.person);
     const other = this.people.find((p) => p.id === t.person)?.other_work.find((w) => w.work_id === t.id);
-    if (other) return `${who}'s ${t.id}, \u201c${other.title}\u201d, isn't under a card: it's their other work (${STAGE_LABEL[other.stage]}).`;
+    if (other) return `${who}'s ${other.label ?? t.id}, \u201c${other.title}\u201d, isn't under a card: it's their other work (${STAGE_LABEL[other.stage]}).`;
     return `${who}'s ${t.id} isn't on the hub (finished a while ago, or never sent from their laptop).`;
   }
 
@@ -177,7 +177,7 @@ class Hub {
   };
   card = (id: string | null | undefined): Card | undefined => (id ? this.board?.cards.find((c) => c.id === id) : undefined);
 
-  /** CER-646: one note at the foot of the page, with Undo after a removal (a Jira key, a label, a card link). */
+  /** LOOM-646: one note at the foot of the page, with Undo after a removal (a Jira key, a label, a card link). */
   toast = $state<{ id: number; text: string; undo?: () => Promise<string | null> } | null>(null);
   #toastSeq = 0;
   notify = (text: string, undo?: () => Promise<string | null>): void => {

@@ -1,4 +1,4 @@
-//! CER-314 proofs through the real binary: a repo's rules go back into an agent's context after a compaction, on its
+//! LOOM-314 proofs through the real binary: a repo's rules go back into an agent's context after a compaction, on its
 //! first edit in the repo and every `rules.reinject_every` tool calls, cut to `rules.reinject_chars`; edits and
 //! commits get advice once per repo area per window; a builder's report without "Rules followed" warns its parent.
 

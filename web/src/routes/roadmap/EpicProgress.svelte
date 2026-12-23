@@ -2,7 +2,7 @@
   import type { Progress, Stage } from '../../lib/types';
   import { STAGE_LABEL } from '../../lib/stages';
 
-  /** An epic's progress from loom's counts (CER-503). `chips` (the Roadmap's epic header, under the progress rows)
+  /** An epic's progress from loom's counts (LOOM-503). `chips` (the Roadmap's epic header, under the progress rows)
    *  keeps only the planning chips the owner acts on; `detail` (the epic page's sidebar, under its progress row)
    *  says what the sub-items and PRs are, in plain words, so the parts add up; otherwise the one progress number and
    *  a bar. */

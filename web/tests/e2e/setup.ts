@@ -41,7 +41,7 @@ export default async function setup() {
     input: JSON.stringify({ session_id: SESSION, cwd: '/repo/acme-app', source: 'startup', hook_event_name: 'SessionStart' }),
   });
   const builder = loom<{ id: string }>(
-    ['run', 'start', '--work', alerts, '--kind', 'builder', '--agent-id', 'agent-b1', '--branch', 'cer-1-expiry-alerts', '--domain', 'billing'],
+    ['run', 'start', '--work', alerts, '--kind', 'builder', '--agent-id', 'agent-b1', '--branch', 'item-1-expiry-alerts', '--domain', 'billing'],
     s,
   ).id;
   const reviewer = loom<{ id: string }>(

@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte';
   import type { Column } from './column';
 
-  /** CER-574: the board's table: sortable columns (click a header; again to reverse), a filter over every column's
+  /** LOOM-574: the board's table: sortable columns (click a header; again to reverse), a filter over every column's
    *  text, a sticky header, density from the tokens, a "changed since you looked" marker per row, and a row action
    *  (click or Enter). */
   let {

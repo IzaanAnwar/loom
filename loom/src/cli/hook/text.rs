@@ -143,6 +143,24 @@ pub fn messages(all: &[crate::domain::ops::msg::Message]) -> String {
     t.join("\n")
 }
 
+/// Heads a resumed session's brief: what loom queued for it is background until its person prompts it.
+pub const RESUMED: &str = "loom: this session was resumed. The messages and loom news below queued while it was \
+                           closed; they wait for your person. Act on one only when your person asks.";
+
+/// Messages that queued while a resumed session was closed, shown on its person's first prompt as background.
+pub fn waiting_messages(all: &[crate::domain::ops::msg::Message]) -> String {
+    if all.is_empty() {
+        return String::new();
+    }
+    let mut t = vec![format!(
+        "loom messages that queued while this session was closed. They wait for your person: act on one only when \
+         your person asks ({}):",
+        crate::domain::ops::msg::AGENTS_ARE_DATA
+    )];
+    t.extend(all.iter().map(|m| format!("- {}", crate::domain::ops::msg::listed_line(m))));
+    t.join("\n")
+}
+
 /// How many messages a delivery after a tool call shows; the rest wait for `loom room read` or the next call.
 pub const MID_TURN: usize = 5;
 
@@ -164,7 +182,7 @@ pub fn mid_turn(shown: &[crate::domain::ops::msg::Message], more: usize) -> Stri
 }
 
 /// What a session sees of the room when it starts: its own handle and who else is here.
-pub fn room_join(room: &crate::domain::ops::room::Room) -> String {
+pub fn room_join(room: &crate::domain::ops::room::Room, reopened: bool) -> String {
     let Some(me) = &room.me else { return String::new() };
     let others: Vec<String> = room
         .members
@@ -177,12 +195,16 @@ pub fn room_join(room: &crate::domain::ops::room::Room) -> String {
         })
         .collect();
     let here = if others.is_empty() { "nobody else yet".to_string() } else { others.join("; ") };
+    let wake = match reopened {
+        true => "Messages reach you after each tool call once your person has prompted you.",
+        false => "Messages reach you after each tool call and wake you when idle.",
+    };
     format!(
         "loom room: you are \"{me}\", an orchestrator (rename: `loom session name \"...\"`). You own your items. \
          Check `loom capacity` and start your own subagents beneath you: builders, reviewers and researchers. \
          Here: {here}. Listed sessions are peers with their own subagents. Ask a peer with `loom room ask --to <name>` \
          or hand off a whole item with `loom room handoff --to <name> --work <id>`. Use your own subagents for smaller \
-         tasks and keep working while peers reply. Messages reach you after each tool call and wake you when idle. \
+         tasks and keep working while peers reply. {wake} \
          `loom room who` shows the session tree. Never send a secret: `loom room secret`."
     )
 }
@@ -381,7 +403,7 @@ mod tests {
     #[test]
     fn session_join_names_the_orchestrator_and_its_peers() {
         let room = serde_json::from_str(include_str!("../../../fixtures/cli/room-who.json")).unwrap();
-        let text = room_join(&room);
+        let text = room_join(&room, false);
         assert!(text.starts_with("loom room: you are \"acme-12\", an orchestrator"), "{text}");
         assert!(text.contains("You own your items. Check `loom capacity` and start your own subagents"), "{text}");
         assert!(text.contains("Here: \"acme-a0\" idle. Listed sessions are peers with their own subagents."), "{text}");
@@ -417,7 +439,7 @@ mod tests {
             kind,
             what: format!("what {id}"),
             ask: "ask".into(),
-            unblocks: "CER-1 merge".into(),
+            unblocks: "ITEM-1 merge".into(),
             options: vec!["Approve".into(), "Change".into()],
             gate_for: Some(GateFor::Merge),
             work_id: None,
@@ -447,7 +469,7 @@ mod tests {
         let text = decisions(&all);
         assert!(text.starts_with("These items need the owner (1 open)."));
         assert!(text.contains(
-            "\n1. [D-1] what D-1 | why it matters: CER-1 merge | ask: ask | options: Approve / Change | gate before \
+            "\n1. [D-1] what D-1 | why it matters: ITEM-1 merge | ask: ask | options: Approve / Change | gate before \
              merge | waiting since 2026-11-03T11:00:00.000Z"
         ));
         assert!(text.contains("- [D-2] what D-2: owner answered \"Approve\""));

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::Linked;
 use super::rules::{Private, export, outcome_of, short_repo};
 use crate::clock::Ts;
+use crate::domain::item_key::Labels;
 use crate::domain::model::*;
 use crate::domain::ops::{self, Ctx};
 use crate::error::Result;
@@ -28,6 +29,8 @@ const USAGE_DAYS: u64 = 8;
 const MERGED_DAYS: u64 = 14;
 const HISTORY_WEEKS: u32 = 8;
 const LIST_MAX: usize = 10;
+/// Moved items under no card whose labels the person snapshot carries.
+const LABELS_MAX: usize = 100;
 
 /// Estimated US dollars for a model's tokens at list prices per million tokens (input, output, cache read); cache
 /// writes at 1.25 times input. A model loom doesn't know is priced as a mid-tier one. The first row whose name the
@@ -106,8 +109,9 @@ fn date(t: Ts) -> String {
 
 /// Every snapshot that differs from what the hub last took.
 pub fn changed(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private, laptop: &str) -> Result<Vec<Snap>> {
-    let mut all = cards(r, ctx, link, private)?;
-    all.push(person(r, ctx, laptop)?);
+    let labels = Labels::load(r)?;
+    let mut all = cards(r, ctx, link, private, &labels)?;
+    all.push(person(r, ctx, link, private, &labels, laptop)?);
     all.extend(ci(r, ctx, private)?);
     all.extend(usage(r, ctx, private, laptop)?);
     all.extend(red_after_merge(r, ctx, link, private)?);
@@ -120,7 +124,7 @@ pub fn changed(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private, lapt
     Ok(out)
 }
 
-fn cards(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private) -> Result<Vec<Snap>> {
+fn cards(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private, labels: &Labels) -> Result<Vec<Snap>> {
     let all = r.works(&WorkQuery::default())?;
     let mut under: BTreeMap<String, Vec<&Work>> = BTreeMap::new();
     for w in &all {
@@ -186,7 +190,9 @@ fn cards(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private) -> Result<
             .filter(|w| w.stage == Stage::InProd && unverified.contains(&w.id))
             .map(|w| w.id.as_str())
             .collect();
-        let data = fit(json!({"key": id, "forecast": forecast, "waits": waits, "prs": prs, "unchecked": unchecked}));
+        let mut data = json!({"key": id, "forecast": forecast, "waits": waits, "prs": prs, "unchecked": unchecked});
+        with_labels(&mut data, labels, keep.iter().map(|w| w.id.as_str()));
+        let data = fit(data);
         let mut s = snap(SNAP_CARD, &id, Some(id.clone()), None, data, ctx.now);
         // Sent again once a week even unchanged: the hub sets aside a card's snapshot older than two weeks (a laptop
         // unlinked since must not hold a card), so a live laptop's stays fresh.
@@ -196,16 +202,35 @@ fn cards(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private) -> Result<
     Ok(out)
 }
 
-/// A card snapshot cut to what the hub takes (`FACT_DATA_MAX`): its PRs go first, then its waits, then the parts not
-/// yet through their prod checks, from the end, so it is never set aside whole.
+/// A snapshot cut to what the hub takes (`FACT_DATA_MAX`): the labels of moved items go first (without one the hub
+/// shows the part's first id), then a card's PRs, then its waits, then the parts not yet through their prod checks,
+/// each from the end, so it is never set aside whole.
 fn fit(mut data: Value) -> Value {
-    for list in ["prs", "waits", "unchecked"] {
+    for list in ["labels", "prs", "waits", "unchecked"] {
         while data.to_string().len() > crate::hub::api::FACT_DATA_MAX {
-            let Some(items) = data.get_mut(list).and_then(Value::as_array_mut).filter(|a| !a.is_empty()) else { break };
-            items.pop();
+            let cut = match data.get_mut(list) {
+                Some(Value::Array(items)) => items.pop().is_some(),
+                Some(Value::Object(labels)) => {
+                    labels.keys().next_back().cloned().and_then(|k| labels.remove(&k)).is_some()
+                }
+                _ => false,
+            };
+            if !cut {
+                break;
+            }
         }
     }
     data
+}
+
+/// Adds `labels`, {first id: label}, for the items among `ids` that `loom work rekey` moved: what the hub shows them
+/// as (`cards::ItemLabels`). Left out when none moved, so a board that never rekeyed sends what it always did.
+fn with_labels<'a>(data: &mut Value, labels: &Labels, ids: impl Iterator<Item = &'a str>) {
+    let shown: serde_json::Map<String, Value> =
+        ids.filter(|id| labels.show(id) != *id).map(|id| (id.to_string(), json!(labels.show(id)))).collect();
+    if !shown.is_empty() {
+        data["labels"] = Value::Object(shown);
+    }
 }
 
 /// The card's finish range: its approved plan's when it has one, else a Monte Carlo over this laptop's measured
@@ -233,7 +258,9 @@ fn forecast(r: &dyn Reader, ctx: &Ctx, id: &str, parts: &[&Work], finished: u32,
     }
 }
 
-fn person(r: &dyn Reader, ctx: &Ctx, laptop: &str) -> Result<Snap> {
+/// This laptop's own snapshot: its live sessions, the reviews its owner owes, and the labels of its moved items
+/// under no card (the person's other work on the hub): the `LABELS_MAX` most recently changed.
+fn person(r: &dyn Reader, ctx: &Ctx, link: &Linked, private: &Private, labels: &Labels, laptop: &str) -> Result<Snap> {
     let fresh = ctx.now.minus(Duration::from_secs(30 * 60));
     let live = r.live_sessions()?.into_iter().filter(|s| !s.is_guest() && s.last_seen_at >= fresh).count();
     let me = ctx.cfg.me.id.as_str();
@@ -243,7 +270,18 @@ fn person(r: &dyn Reader, ctx: &Ctx, laptop: &str) -> Result<Snap> {
         .filter(|p| p.owes_owner_review(me))
         .collect();
     let oldest = owed.iter().filter_map(|p| p.opened_at).min();
-    let data = json!({"live_sessions": live, "reviews": owed.len(), "oldest_review": oldest});
+    let mut other = Vec::new();
+    for (id, _) in labels.moved() {
+        let Some(w) = r.work(id)? else { continue };
+        if w.parent_id.is_none() && outcome_of(r, link, id)?.is_none() && !private.work(r, id)? {
+            other.push((w.state_since.unwrap_or(w.created_at), w.id));
+        }
+    }
+    other.sort_by(|a, b| b.cmp(a));
+    other.truncate(LABELS_MAX);
+    let mut data = json!({"live_sessions": live, "reviews": owed.len(), "oldest_review": oldest});
+    with_labels(&mut data, labels, other.iter().map(|(_, id)| id.as_str()));
+    let data = fit(data);
     Ok(snap(SNAP_PERSON, laptop, None, None, data, ctx.now))
 }
 
@@ -435,6 +473,29 @@ mod tests {
         assert_eq!(data["unchecked"], json!(["ENG-1"]), "the prod-check list goes last");
         assert!(data["prs"].as_array().unwrap().len() < 60, "PRs are cut first");
         assert_eq!(data["waits"].as_array().unwrap().len(), 20, "waits stay while cutting PRs is enough");
+    }
+
+    /// S25: a label is what the hub can best do without (the part shows its first id), so a card with many moved
+    /// parts loses labels before any PR or wait.
+    #[test]
+    fn a_card_snapshot_cuts_its_labels_before_its_prs_and_waits() {
+        let prs: Vec<_> = (0..10)
+            .map(|n| json!({"url": format!("https://github.com/acme/acme-app/pull/{n}"), "repo": "acme-app",
+                "number": n, "state": "open", "ci": "passing"}))
+            .collect();
+        let waits: Vec<_> = (0..5)
+            .map(|n| json!({"kind": "external", "who": "outside", "what": "w".repeat(120), "since": format!("{n}")}))
+            .collect();
+        let labels: serde_json::Map<String, serde_json::Value> =
+            (1..=200).map(|n| (format!("ITEM-{n}"), json!(format!("OPS-{n}")))).collect();
+        let data = fit(json!({"key": "TEAM-1", "forecast": null, "waits": waits, "prs": prs, "unchecked": ["ENG-1"],
+            "labels": labels}));
+        assert!(data.to_string().len() <= crate::hub::api::FACT_DATA_MAX);
+        assert_eq!(data["prs"].as_array().unwrap().len(), 10, "every PR stays");
+        assert_eq!(data["waits"].as_array().unwrap().len(), 5, "every wait stays");
+        assert_eq!(data["unchecked"], json!(["ENG-1"]));
+        let kept = data["labels"].as_object().unwrap().len();
+        assert!(kept > 0 && kept < 200, "only labels are cut, and only as many as needed: {kept}");
     }
 
     #[test]

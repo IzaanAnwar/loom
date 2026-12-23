@@ -75,8 +75,12 @@ nonisolated struct SharedCard: Decodable, Identifiable, Equatable, Sendable {
         nonisolated struct AgentLink: Decodable, Equatable, Sendable {
             let laptop: String
             let localID: String
+            /// What its laptop shows the item as after `loom work rekey`; absent when it was never moved.
+            let label: String?
+            /// The item as its owner reads it: its label, else its first id.
+            var shown: String { label ?? localID }
             enum CodingKeys: String, CodingKey {
-                case laptop
+                case laptop, label
                 case localID = "local_id"
             }
         }

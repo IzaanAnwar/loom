@@ -472,12 +472,15 @@ pub fn agent_with(r: &dyn Reader, ctx: &Ctx, run: Run, facts: &RunFacts) -> Resu
     let session = run.session_id.as_deref().map(|s| r.session(s)).transpose()?.flatten();
     let resume_command = match (run.kind, &stop) {
         (_, None) => None,
-        (RunKind::Session, Some(_)) => run.session_id.as_ref().map(|s| {
-            match session.as_ref().and_then(|x| x.cwd.as_deref()).or(run.cwd.as_deref()) {
-                Some(cwd) => format!("cd {} && claude --resume {s}", shell_quote(cwd)),
-                None => format!("claude --resume {s}"),
+        // Resume under the session's own runtime and account.
+        (RunKind::Session, Some(_)) => match &session {
+            Some(s) => {
+                let mut s = s.clone();
+                s.cwd = s.cwd.or_else(|| run.cwd.clone());
+                Some(super::reach::resume_command(r, &s)?)
             }
-        }),
+            None => run.session_id.as_ref().map(|s| format!("claude --resume {}", shell_quote(s))),
+        },
         _ => Some(format!("loom run resume {}", run.id)),
     };
     Ok(Agent {

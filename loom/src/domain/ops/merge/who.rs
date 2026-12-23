@@ -10,6 +10,7 @@ use serde_json::json;
 use super::super::proven::{self, Confirmation, Proven};
 use super::super::{Ctx, emit};
 use super::Merger;
+use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
@@ -130,12 +131,13 @@ pub fn grant_words(stored: &str) -> String {
 }
 
 /// Who presses merge on `pr` by the owner's setting: its agent in a repo he gave agents (the same GitHub repo, by
-/// id), else the owner.
-pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
+/// id), else the owner. Under full throttle its agent also merges in the owner's own repos (`throttle::covers`).
+pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
     let grant = super::super::settings::get(r, cfg, AGENT_REPOS)?;
     let all = grant.trim() == "*";
     let given = pr.detail.repo_id.is_some_and(|id| ids_in(&grant).get(&pr.repo.to_ascii_lowercase()) == Some(&id));
-    Ok(if all || given { Merger::Agent } else { Merger::Owner })
+    let throttled = super::super::throttle::covers(r, pr, now)?;
+    Ok(if all || given || throttled { Merger::Agent } else { Merger::Owner })
 }
 
 /// GitHub's node id for `pr`, which binds the owner's word to it: another PR that later takes its URL never has it.
@@ -163,8 +165,8 @@ pub fn handed_to(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
 }
 
 /// Who merges `pr` as its owner line sees it: its agent when the setting or a handover gives it one.
-pub(super) fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
-    match merger(r, cfg, pr)? {
+pub(super) fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
+    match merger(r, cfg, pr, now)? {
         Merger::Owner if handed_to(r, pr)?.is_none() => Ok(Merger::Owner),
         _ => Ok(Merger::Agent),
     }

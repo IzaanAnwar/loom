@@ -5,7 +5,7 @@
   import { COMMANDS, parse, wordAt, type Draft } from './room';
 
   /** The docked composer: Enter or ⌘↵ sends, Shift+Enter adds a line; `@` completes members, `#` items, and a
-   *  leading `/` offers the CLI's verbs. Images and text files paste, drop or attach (CER-316): each uploads at
+   *  leading `/` offers the CLI's verbs. Images and text files paste, drop or attach (LOOM-316): each uploads at
    *  once, is kept by loom by its content hash, and reaches the session as a path it reads. */
   let {
     id,

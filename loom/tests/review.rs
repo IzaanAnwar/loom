@@ -17,7 +17,7 @@ fn pr(env: &mut Env, repo: &str, n: i64, files: &[&str], changed: Option<u32>) -
         repo: format!("acme/{repo}"),
         number: n,
         author_id: None,
-        branch: Some("cer-1-x".into()),
+        branch: Some("item-1-x".into()),
         base: Some("release".into()),
         work_id: None,
         also_work: vec![],

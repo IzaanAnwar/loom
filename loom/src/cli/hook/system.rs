@@ -1,6 +1,7 @@
 //! The processes and files hooks look at: the agent runtime's process, `gh`, transcripts.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
@@ -56,11 +57,7 @@ pub fn hook_ancestry() -> Vec<Proc> {
     let mut pid = crate::sys::parent_pid();
     for _ in 0..64 {
         let Some((ppid, comm)) = comms.get(&pid) else { break };
-        let tty = if Runtime::by_process(base(comm)).is_some() {
-            tty_of(pid)
-        } else {
-            String::new()
-        };
+        let tty = if Runtime::by_process(base(comm)).is_some() { tty_of(pid) } else { String::new() };
         out.push(Proc { comm: comm.clone(), args: args.get(&pid).map(|a| a.1.clone()).unwrap_or_default(), tty });
         if *ppid <= 1 || *ppid == pid {
             break;
@@ -270,73 +267,36 @@ pub fn staged_files(dir: &str) -> Option<Vec<String>> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
 }
 
-/// What commit `sha` in `dir` changed, as a unified diff with no context lines (capped
-/// at 2 MB), read after the commit succeeded.
-pub fn commit_test_diff(dir: &str, sha: &str) -> Option<String> {
-    let out = Command::new("git")
-        .args(["-C", dir, "show", "--unified=0", "--no-color", "--format=", sha])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    out.status.success().then(|| text.chars().take(2 << 20).collect())
-}
-
-/// The commit HEAD points at in `dir`; none outside a repo or before its first commit.
-pub fn head(dir: &str) -> Option<String> {
-    commit_of(dir, "HEAD")
-}
-
-pub fn branch_head(dir: &str, branch: &str) -> Option<String> {
-    commit_of(dir, &format!("refs/heads/{branch}"))
-}
-
-fn commit_of(dir: &str, rev: &str) -> Option<String> {
-    let out = Command::new("git")
-        .args(["-C", dir, "rev-parse", "--verify", "--quiet", rev])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let h = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !h.is_empty()).then_some(h)
-}
-
-/// The commits a command made: those HEAD gained from `old` to `new` (every commit from `new`
-/// back when there was no `old`), merges left out, whose committer time is at or after `since` (when the command
-/// started, in Unix seconds, less a little slack). Commits a fetch brought in were made before it and drop out; a
-/// commit, rebase or cherry-pick made by the command stays, even when the same command pushes it. Oldest first. When
-/// git fails nothing is returned, and the failure is said on stderr. A commit stamped earlier on purpose
-/// (`GIT_COMMITTER_DATE`) escapes it: the scan is a review hint, not a control.
-pub fn new_commits(dir: &str, old: Option<&str>, new: &str, since: i64) -> Vec<String> {
-    const SLACK: i64 = 5;
-    let range = match old {
-        Some(o) => format!("{o}..{new}"),
-        None => new.to_string(),
-    };
-    let out = Command::new("git")
-        .args(["-C", dir, "rev-list", "--no-merges", "--reverse", "--timestamp", &range])
-        .stdin(Stdio::null())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter_map(|l| {
-                let (ts, sha) = l.split_once(' ')?;
-                (ts.parse::<i64>().ok()? >= since - SLACK).then(|| sha.to_string())
-            })
-            .take(200)
-            .collect(),
-        Ok(o) => {
-            eprintln!("loom hook: test check: git rev-list {range} in {dir}: {}", String::from_utf8_lossy(&o.stderr).trim());
-            Vec::new()
-        }
-        Err(e) => {
-            eprintln!("loom hook: test check: git rev-list in {dir}: {e}");
-            Vec::new()
-        }
+/// Each commit's own diff (`--unified=0`, a merge's combined one), for the weakened-test scan: one `git log` for all
+/// of them (a 200-commit rebase was 200 `git show`s), each capped at 2 MiB. A commit git can't show is missing.
+pub fn commit_test_diffs(dir: &str, shas: &[String]) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    if shas.is_empty() {
+        return out;
     }
+    let child = Command::new("git")
+        .args(["-C", dir, "log", "--no-walk=unsorted", "--stdin", "--cc", "--unified=0", "--no-color"])
+        .args(["--root", "--no-show-signature", "--no-ext-diff", "--format=%x00%H"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return out };
+    let input: String = shas.iter().map(|s| format!("{s}\n")).collect();
+    let mut stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(w) = stdin.as_mut() {
+            let _ = std::io::Write::write_all(w, input.as_bytes());
+        }
+    });
+    let Ok(done) = child.wait_with_output() else { return out };
+    let _ = writer.join();
+    let text = String::from_utf8_lossy(&done.stdout);
+    for part in text.split('\0').skip(1) {
+        let (sha, diff) = part.split_once('\n').unwrap_or((part, ""));
+        out.insert(sha.trim().to_string(), diff.chars().take(2 << 20).collect());
+    }
+    out
 }
 
 /// The branch checked out in `dir`; none on a detached head.
@@ -408,11 +368,32 @@ pub fn branch_files(dir: &str) -> Option<(String, String, Vec<String>, String)> 
 
 /// The GitHub `owner/name` of the `origin` remote of the clone at `dir`.
 pub fn origin_repo(dir: &str) -> Option<String> {
-    let out =
-        Command::new("git").args(["-C", dir, "remote", "get-url", "origin"]).stderr(Stdio::null()).output().ok()?;
-    let url = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches(".git").to_string();
+    let url = origin_url(Path::new(dir), crate::gh::cmd::GIT_DEADLINE).ok()??;
+    let url = url.trim_end_matches(".git");
     let rest = url.strip_prefix("https://github.com/").or_else(|| url.strip_prefix("git@github.com:"))?;
     (rest.split('/').count() == 2).then(|| rest.to_string())
+}
+
+/// The URL of the `origin` remote of the clone at `dir` (`None`: it has none), read once per process for each clone:
+/// a hook's claim and its rules advice ask for the same clone. git finds the clone from `dir` alone, whatever
+/// repository variables loom's environment holds. `Err`: git didn't answer within `deadline`.
+pub fn origin_url(dir: &Path, deadline: std::time::Duration) -> std::io::Result<Option<String>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static READ: OnceLock<Mutex<HashMap<std::path::PathBuf, Option<String>>>> = OnceLock::new();
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let read = READ.get_or_init(Default::default);
+    if let Some(hit) = read.lock().ok().and_then(|m| m.get(&dir).cloned()) {
+        return Ok(hit);
+    }
+    let io = crate::gh::cmd::GitIo { deadline, isolated: true, ..Default::default() };
+    let out = crate::gh::cmd::git_with(&dir, &["remote", "get-url", "origin"], &io)?;
+    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let url = (out.status.success() && !url.is_empty()).then_some(url);
+    if let Ok(mut m) = read.lock() {
+        m.insert(dir, url.clone());
+    }
+    Ok(url)
 }
 
 #[cfg(test)]

@@ -49,7 +49,7 @@ test('the room shows who is here, an open request as a waiting strip, and its th
   await expect(pane).toHaveCount(0);
 });
 
-test('an item has its own channel at /room/CER-n; the owner writes, pins and searches there', async ({ page }) => {
+test('an item has its own channel at /room/ITEM-n; the owner writes, pins and searches there', async ({ page }) => {
   const work = loom<{ work: { id: string } }>(['work', 'new', 'Room thread', '--repo', 'acme-engineering', '--type', 'chore', '--horizon', 'now']).work.id;
   loom(['room', 'say', '--to', 'all', '--work', work, `Screens are in for ${work}; QA deploy is green`], { LOOM_SESSION: SESSION });
 
@@ -126,7 +126,7 @@ test('on a phone the channels and people are sheets', async ({ page }) => {
   await expect(page.locator('.presence')).toBeVisible();
 });
 
-// CER-309: at phone width nothing runs off the screen, the nav folds into a menu, and a repo named two ways is one
+// LOOM-309: at phone width nothing runs off the screen, the nav folds into a menu, and a repo named two ways is one
 // channel under its short name.
 test('at 390 the room has no horizontal scroll, the nav is a menu, and each repo is one channel', async ({ page }) => {
   loom(['room', 'say', '--to', 'repo:acme-engineering', 'full name'], { LOOM_SESSION: SESSION });
@@ -169,7 +169,7 @@ test('at 390 the room has no horizontal scroll, the nav is a menu, and each repo
   expect(lines).toBe(6);
 });
 
-// CER-311 review: an asker that ends drops off the waiting strip live; on a phone Esc closes the menu first (not
+// LOOM-311 review: an asker that ends drops off the waiting strip live; on a phone Esc closes the menu first (not
 // marking the channel read) and returns focus to it; presence counts active and quiet; search has room.
 test('the strip drops an ended asker live, Esc closes the phone menu first, and the header counts read true', async ({ page }) => {
   const names = startPeer();
@@ -190,7 +190,7 @@ test('the strip drops an ended asker live, Esc closes the phone menu first, and 
   await page.waitForTimeout(500);
   expect(reads).toEqual([]);
 
-  // CER-611: on a phone the search row opens from the channel bar's search, one bar fewer until then.
+  // LOOM-611: on a phone the search row opens from the channel bar's search, one bar fewer until then.
   await expect(page.getByLabel('Search the room')).toBeHidden();
   await page.getByRole('button', { name: 'Jump to (⌘K)' }).click();
   await expect(page.getByLabel('Search the room')).toBeFocused();

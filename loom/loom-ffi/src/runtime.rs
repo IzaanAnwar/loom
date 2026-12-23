@@ -10,6 +10,11 @@ use loom::contract::{
 };
 use loom::domain::event::refreshes_pages;
 use loom::domain::input::WorkEdit;
+use loom::domain::item_key::Labels;
+use loom::domain::model::{Event, Source};
+use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
+use loom::domain::ops::{today, today_board, work};
+use loom::error::{Error, Result};
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
 use loom::link::desktop;
@@ -53,7 +58,9 @@ impl Paths {
         let given = |path: Option<String>| path.filter(|path| !path.trim().is_empty()).map(PathBuf::from);
         match (given(config), given(database)) {
             (None, None) => Self::discover(),
-            (Some(_), None) => Err(Error::usage("pass --db with --config, so a scratch config never opens the live database")),
+            (Some(_), None) => {
+                Err(Error::usage("pass --db with --config, so a scratch config never opens the live database"))
+            }
             (config, Some(database)) => {
                 if config.as_ref().is_some_and(|path| !path.is_file()) {
                     return Err(Error::usage("the --config file does not exist"));
@@ -96,9 +103,16 @@ impl Paths {
     }
 
     fn config(&self) -> Result<Config> {
-        for path in [Some(&self.database), Some(&self.repo), self.config.as_ref(), self.gh.as_ref(), self.git.as_ref(), self.acli.as_ref()]
-            .into_iter()
-            .flatten()
+        for path in [
+            Some(&self.database),
+            Some(&self.repo),
+            self.config.as_ref(),
+            self.gh.as_ref(),
+            self.git.as_ref(),
+            self.acli.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
         {
             if !path.is_absolute() {
                 return Err(Error::usage("the desktop instance requires absolute paths"));
@@ -162,9 +176,31 @@ impl Runtime {
         Ok(Self { app, poller, live_link, config_file, sign_in: None })
     }
 
+    /// One call from the apps. Whatever names an item in its arguments is read as one where it is looked up; the
+    /// answer names each moved item by its label now, so the apps show ids as given (`item_key::Labels`).
     pub(crate) fn dispatch(&mut self, name: &str, raw: &str) -> Result<Value> {
         let operation = Operation::parse(name).ok_or_else(|| Error::usage("unknown desktop operation"))?;
         let args = decode::<Value>(raw)?;
+        let labels = self.app.db.read(|r| Labels::load(r))?;
+        let ran = self.run(operation, args);
+        // Each Touch ID the call asked for is recorded (`owner.proof`), whatever the call did.
+        let proofs = loom::owner::take_proofs();
+        if !proofs.is_empty() {
+            let recorded =
+                self.app.write(Source::Ui, |tx, ctx| loom::domain::ops::owner_proof::record(tx, ctx, &proofs));
+            if let Err(e) = recorded {
+                loom::errln!("loom: the owner proofs this call took were not recorded: {}", e.message);
+            }
+        }
+        let mut answer = ran.map_err(|mut e| {
+            e.message = labels.text(&e.message).into_owned();
+            e
+        })?;
+        labels.json(&mut answer);
+        Ok(answer)
+    }
+
+    fn run(&mut self, operation: Operation, args: Value) -> Result<Value> {
         if crate::pages::handles(operation) {
             return crate::pages::dispatch(&mut self.app, operation, args)
                 .unwrap_or_else(|| Err(Error::internal("a page operation was not dispatched")));
@@ -285,7 +321,9 @@ impl Runtime {
                 let (ep, code) = self.sign_in.as_mut().ok_or_else(|| Error::usage("start Connect GitHub first"))?;
                 let polled = github_api::device_poll(ep, self.app.cfg.gh.client_id.trim(), &code.device_code);
                 let poll = match polled {
-                    Ok(Poll::Pending) => GithubPoll { state: "pending".into(), login: None, interval: code.interval.max(1) },
+                    Ok(Poll::Pending) => {
+                        GithubPoll { state: "pending".into(), login: None, interval: code.interval.max(1) }
+                    }
                     Ok(Poll::SlowDown(n)) => {
                         code.interval = if n > code.interval { n } else { code.interval + 5 };
                         GithubPoll { state: "pending".into(), login: None, interval: code.interval }
@@ -326,7 +364,9 @@ impl Runtime {
                     // A repo under a new owner is the owner's to add: this app's own system check
                     // with loom's words, on this instance's config and database; never `App::open`.
                     let cfg = self.app.cfg.clone();
-                    let confirm = |words: &str| if ask { loom::owner::confirm_action(words) } else { Ok(()) };
+                    let confirm = |act: loom::owner::Act, words: &str| {
+                        if ask { loom::owner::confirm_action(act, words) } else { Ok(()) }
+                    };
                     let writer = loom::cli::core::config::Writer::Desktop { app: &mut self.app, confirm: &confirm };
                     loom::cli::core::config::add_repos_with(&cfg, &file, &entries, writer)?;
                     self.app.cfg = Config::layered(&std::fs::read_to_string(&file)?, &file.display().to_string())?;
@@ -342,7 +382,8 @@ impl Runtime {
 
 impl Runtime {
     fn hub(&mut self) -> Result<loom::link::HttpTransport> {
-        loom::link::linked_hub(&mut self.app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
+        loom::link::linked_hub(&mut self.app)?
+            .ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))
     }
 
     /// The hub's answer goes into this laptop's copy of the board at once, so the app shows the change before
@@ -360,11 +401,15 @@ struct SharedLinksArgs {
 
 /// Each configured repo is a space, by its key.
 fn spaces(cfg: &Config) -> Vec<Space> {
-    cfg.gh.repos.iter().map(|(key, entry)| Space {
-        key: key.clone(),
-        repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
-        name: loom::gh::GhConfig::repo_name(entry).to_owned(),
-    }).collect()
+    cfg.gh
+        .repos
+        .iter()
+        .map(|(key, entry)| Space {
+            key: key.clone(),
+            repo: cfg.gh.repo_full(entry).unwrap_or_else(|_| entry.clone()),
+            name: loom::gh::GhConfig::repo_name(entry).to_owned(),
+        })
+        .collect()
 }
 
 pub(crate) fn require_owner(ctx: &Ctx) -> Result<()> {
@@ -394,8 +439,13 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
     let proof = gate
         .as_ref()
         .map(|(text, head)| {
+            // Approving a release or prod gate is critical; turning a gate down is ordinary (`owner::Act`).
+            let act = match decide::gate_approves(decision.kind, &decision.options, &args.answer) {
+                true => loom::owner::Act::of_gate(decision.gate_for),
+                false => loom::owner::Act::Ordinary,
+            };
             proven::Proven::by(text.clone(), head.clone(), &|text| {
-                if ask { loom::owner::confirm_action(text) } else { Ok(()) }
+                if ask { loom::owner::confirm_action(act, text) } else { Ok(()) }
             })
         })
         .transpose()?;
@@ -429,10 +479,10 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     let ids = repo_ids(app)?;
     let confirmation = settings::confirmation(&app.cfg, &args.key, Some(&args.value), &ids)?;
     if native {
-        loom::owner::confirm_action(&confirmation.words)?;
+        loom::owner::confirm_action(loom::owner::Act::of_key(&args.key), &confirmation.words)?;
     }
     let ids_after = repo_ids(app)?;
-    // Only a dialog the owner saw counts as his confirmation: who merges never changes without one.
+    // A critical key, who merges included, takes the owner's system check; any other takes his click.
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
         match native {
@@ -525,10 +575,86 @@ mod tests {
         dir
     }
 
+    static DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn counted(_: &str) -> bool {
+        DIALOGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+
+    /// The app shows a system check only for critical acts.
+    #[test]
+    fn only_critical_desktop_acts_ask_for_touch_id() {
+        use loom::domain::model::{DecisionKind, GateFor};
+        use std::sync::atomic::Ordering;
+        let dir = scratch("critical-only");
+        let mut app = App::open_embedded(
+            Config::layered("", "test").unwrap(),
+            &dir.join("loom.db"),
+            Caller::default(),
+            Box::new(SystemClock),
+        )
+        .unwrap();
+        app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
+        loom::owner::testing::fake(counted);
+        let gate = |app: &mut App, gate: GateFor| {
+            app.write(Source::Ui, |tx, ctx| {
+                let ask = loom::domain::input::DecisionAsk {
+                    kind: DecisionKind::Approval,
+                    what: format!("The {gate} gate"),
+                    ask: "Let it through?".into(),
+                    unblocks: "the release".into(),
+                    options: vec!["Approve".into(), "Reject".into()],
+                    gate_for: Some(gate),
+                    work_id: None,
+                };
+                Ok(decide::ask(tx, ctx, &ask)?.id)
+            })
+            .unwrap()
+        };
+        let dialogs = || DIALOGS.load(Ordering::SeqCst);
+        let release = gate(&mut app, GateFor::Release);
+        answer(&mut app, DecisionAnswerArgs { id: release.clone(), answer: "Reject".into() }).unwrap();
+        assert_eq!(dialogs(), 0, "turning a gate down");
+        set_setting(&mut app, SettingArgs { key: "room.page".into(), value: "40".into() }).unwrap();
+        assert_eq!(dialogs(), 0, "a setting");
+        let rule = app
+            .write(Source::Ui, |tx, ctx| {
+                let n = loom::domain::ops::rule::NewRule {
+                    text: "Name ids with what they are".into(),
+                    source: "test".into(),
+                    scope: "all".into(),
+                    when_words: vec![],
+                    answer: None,
+                    proposed: true,
+                };
+                Ok(loom::domain::ops::rule::add(tx, ctx, &n)?.id)
+            })
+            .unwrap();
+        crate::pages::dispatch(&mut app, Operation::RuleConfirm, json!({"id": rule})).unwrap().unwrap();
+        assert_eq!(dialogs(), 0, "a rule");
+        let done = gate(&mut app, GateFor::Done);
+        answer(&mut app, DecisionAnswerArgs { id: done.clone(), answer: "Approve".into() }).unwrap();
+        assert_eq!(dialogs(), 0, "approving a done gate");
+        let other = gate(&mut app, GateFor::Release);
+        answer(&mut app, DecisionAnswerArgs { id: other, answer: "Approve".into() }).unwrap();
+        assert_eq!(dialogs(), 1, "approving a release gate");
+        let dropped = gate(&mut app, GateFor::Release);
+        crate::pages::dispatch(&mut app, Operation::DecisionDrop, json!({"id": dropped})).unwrap().unwrap();
+        assert_eq!(dialogs(), 2, "dropping a release gate lets it through");
+        set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
+        assert_eq!(dialogs(), 3, "how the owner is proven");
+        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });
+        assert_eq!(dialogs(), 4, "who merges");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Each configured repo is a space, named by its key, its bare name and its owner/name slug.
     #[test]
     fn each_configured_repo_is_a_space() {
-        let cfg = Config::layered("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"app\"\ntools = \"other/tools\"\n", "test").unwrap();
+        let cfg =
+            Config::layered("[gh]\nowner = \"acme\"\n[gh.repos]\napp = \"app\"\ntools = \"other/tools\"\n", "test")
+                .unwrap();
         let shown: Vec<(String, String, String)> = spaces(&cfg).into_iter().map(|s| (s.key, s.repo, s.name)).collect();
         let row = |k: &str, r: &str, n: &str| (k.to_string(), r.to_string(), n.to_string());
         assert_eq!(shown, [row("app", "acme/app", "app"), row("tools", "other/tools", "tools")]);
@@ -540,7 +666,13 @@ mod tests {
     fn a_pinned_launch_keeps_the_keychain_closed() {
         let dir = scratch("pinned-keychain");
         let database = dir.join("loom.db");
-        let mut app = App::open_embedded(Config::layered("", "test").unwrap(), &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let mut app = App::open_embedded(
+            Config::layered("", "test").unwrap(),
+            &database,
+            Caller::default(),
+            Box::new(SystemClock),
+        )
+        .unwrap();
         app.write(Source::Sync, |tx, _| tx.set_meta(loom::owner::META_KEY, "on")).unwrap();
         drop(app);
         let paths = Paths::launch(None, Some(database.display().to_string())).unwrap();
@@ -561,7 +693,13 @@ mod tests {
     fn a_refused_secret_appearing_or_clearing_is_a_change() {
         let dir = scratch("refusal-poll");
         let database = dir.join("loom.db");
-        let app = App::open_embedded(Config::layered("", "test").unwrap(), &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let app = App::open_embedded(
+            Config::layered("", "test").unwrap(),
+            &database,
+            Caller::default(),
+            Box::new(SystemClock),
+        )
+        .unwrap();
         let mut poller = ChangePoller::new(&app, &database).unwrap();
         let args = |after_seq| ChangesArgs { after_seq, limit: 10 };
         let start = poller.poll(args(-1), None).unwrap().next_seq;
@@ -598,6 +736,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// After `loom work rekey` the apps see each moved item by its label: in lists, in its detail (its first id only
+    /// as "also known as") and in what changed; any label names it, and only item fields read labels.
+    #[test]
+    fn the_apps_see_labels_and_send_them_back() {
+        use loom::domain::input::WorkCreate;
+        use loom::domain::model::WorkType;
+        use loom::domain::ops::rekey::{Rekey, rekey};
+        let dir = scratch("labels");
+        let database = dir.join("loom.db");
+        let config = dir.join("loom.toml");
+        let toml = "[work]\nprefix = \"ITEM\"\n\n[work.projects.ops]\nkey = \"OPS\"\nrepos = [\"infra\"]\n";
+        std::fs::write(&config, toml).unwrap();
+        let cfg = Config::layered(toml, "test").unwrap();
+        let mut app = App::open_embedded(cfg, &database, Caller::default(), Box::new(SystemClock)).unwrap();
+        let ids: Vec<String> = ["Alpha", "Beta"]
+            .into_iter()
+            .map(|title| {
+                let input = WorkCreate {
+                    title: title.into(),
+                    kind: Some(WorkType::Feature),
+                    repo: Some("app".into()),
+                    ..Default::default()
+                };
+                app.write(Source::Cli, |tx, ctx| work::create(tx, ctx, &input)).unwrap().work.id
+            })
+            .collect();
+        assert_eq!(ids, ["ITEM-1", "ITEM-2"]);
+        let post = loom::domain::ops::msg::Post {
+            kind: loom::domain::ops::msg::Kind::Fyi,
+            to: Some("all".into()),
+            text: "where the first one stands".into(),
+            work: Some(ids[0].clone()),
+            ..Default::default()
+        };
+        app.write(Source::Cli, |tx, ctx| loom::domain::ops::msg::post(tx, ctx, &post)).unwrap();
+        let moved = vec![ids[0].clone()];
+        app.write(Source::Cli, |tx, ctx| rekey(tx, ctx, Rekey::Items(&moved), "OPS", false)).unwrap();
+        drop(app);
+
+        let paths = Paths::launch(Some(config.display().to_string()), Some(database.display().to_string())).unwrap();
+        let mut runtime = Runtime::open(paths).unwrap();
+        let mut call = |name: &str, args: Value| runtime.dispatch(name, &args.to_string()).unwrap();
+        fn drop_aka(v: &mut Value) {
+            match v {
+                Value::Object(m) => {
+                    m.remove("also_known_as");
+                    m.values_mut().for_each(drop_aka);
+                }
+                Value::Array(a) => a.iter_mut().for_each(drop_aka),
+                _ => {}
+            }
+        }
+        let first_ids = |v: &Value| {
+            let mut v = v.clone();
+            drop_aka(&mut v);
+            v.to_string().contains("ITEM-1")
+        };
+        for (name, args) in [
+            ("agent.list", json!({})),
+            ("today.get", json!({})),
+            ("board.get", json!({})),
+            ("changes.poll", json!({"after_seq": -1, "limit": 100})),
+        ] {
+            let answer = call(name, args);
+            assert!(!first_ids(&answer), "{name}: {answer}");
+        }
+        for name in ["OPS-1", "ops-1", "ITEM-1"] {
+            let detail = call("agent.get", json!({"id": name}));
+            assert_eq!(detail["detail"]["work"]["id"], "OPS-1", "{name}");
+            assert_eq!(detail["detail"]["also_known_as"], json!(["ITEM-1"]), "{name}");
+            assert!(!first_ids(&detail), "{name}: {detail}");
+        }
+        let posts = |v: &Value| v["posts"].as_array().map_or(0, Vec::len);
+        let by_label = call("room.stream", json!({"channel": "OPS-1"}));
+        assert_eq!(posts(&by_label), 1, "the item's stream by its label: {by_label}");
+        assert!(!first_ids(&by_label), "{by_label}");
+        let channels = call("room.channels", json!({}));
+        assert!(!first_ids(&channels), "{channels}");
+        let edited = call("agent.edit", json!({"id": "OPS-1", "title": "OPS-1"}));
+        assert_eq!((&edited["id"], &edited["title"]), (&json!("OPS-1"), &json!("OPS-1")), "a title is text");
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Launch arguments name the only files the app opens.
     #[test]
     fn launch_arguments_never_fall_back_to_the_live_database() {
@@ -613,7 +835,8 @@ mod tests {
         assert_eq!(paths.picker_file(), None, "the repo picker never writes the user's config either");
         assert_eq!((paths.config, paths.database), (None, database.clone()));
 
-        let refused = |config: Option<String>, database: Option<String>| Paths::launch(config, database).unwrap_err().message;
+        let refused =
+            |config: Option<String>, database: Option<String>| Paths::launch(config, database).unwrap_err().message;
         assert!(refused(text(&config), None).contains("--db"));
         assert!(refused(text(&dir.join("missing.toml")), text(&database)).contains("--config"));
         assert!(refused(None, Some("relative/loom.db".into())).contains("absolute"));

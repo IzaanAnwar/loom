@@ -1,12 +1,12 @@
 {
-  "work_id": "CER-131",
+  "work_id": "ITEM-131",
   "pr": null,
   "before": "release",
   "ok": false,
   "open": [
     {
       "id": "D-8", "kind": "approval", "what": "Ship the billing change", "ask": "Approve the release",
-      "unblocks": "CER-131 release", "options": [], "gate_for": "release", "work_id": "CER-131", "run_id": null,
+      "unblocks": "ITEM-131 release", "options": [], "gate_for": "release", "work_id": "ITEM-131", "run_id": null,
       "asked_by_session": null, "asked_by": "agent:main", "opened_at": "2026-11-03T11:30:00.000Z",
       "state": "open", "answer": null, "answered_by": null, "answered_at": null, "closed_at": null
     }

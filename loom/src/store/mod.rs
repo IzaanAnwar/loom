@@ -6,6 +6,7 @@
 #[doc(hidden)]
 pub mod fault;
 pub mod hub;
+mod label;
 pub mod readonly;
 mod rollup;
 pub mod search;
@@ -22,7 +23,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 27;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -197,6 +198,18 @@ pub trait Reader {
     fn works(&self, q: &WorkQuery) -> Result<Vec<Work>>;
 
     fn max_work_num(&self) -> Result<i64>;
+    /// The item an id names: the id it was created with (any case of the key), else one of its labels.
+    fn resolve_work_id(&self, id: &str) -> Result<Option<String>>;
+    /// Every label of every moved item (`store::label`).
+    fn work_labels(&self) -> Result<Vec<WorkLabel>>;
+    /// The labels an item was shown with before its label now, newest first: also known as.
+    fn earlier_labels(&self, work_id: &str) -> Result<Vec<String>>;
+    /// The keys local items and labels carry, upper case.
+    fn item_keys(&self) -> Result<Vec<String>>;
+    /// The highest number under `key` that an item or an alias holds, 0 with none.
+    fn max_item_number(&self, key: &str) -> Result<u64>;
+    /// The item whose id or label holds number `n` under `key`, however the number is spelled (`OPS-01` holds 1).
+    fn number_holder(&self, key: &str, n: i64) -> Result<Option<String>>;
     fn deps(&self, work_id: &str) -> Result<Vec<String>>;
     fn dependents(&self, work_id: &str) -> Result<Vec<String>>;
     fn work_domains(&self, work_id: &str) -> Result<Vec<String>>;
@@ -306,6 +319,8 @@ pub trait Reader {
     /// The `msg.received` seqs held for a name or role no live session has.
     fn mailbox(&self, name: &str) -> Result<Vec<i64>>;
     fn mailbox_names(&self) -> Result<Vec<(String, i64)>>;
+    /// Whether any mail is held under a name starting with `prefix`.
+    fn mail_held_under(&self, prefix: &str) -> Result<bool>;
     /// The scheduler's queue for a domain, in turn order: priority, then first come.
     fn lock_waits(&self, domain: &str) -> Result<Vec<LockWait>>;
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
@@ -322,7 +337,7 @@ pub trait Reader {
     fn feed_row(&self, id: &str) -> Result<Option<FeedRow>>;
     fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>>;
 
-    /// CER-574 rollups (`schema.sql` v22). Each run's newest event, action and event about the work, for these runs.
+    /// LOOM-574 rollups (`schema.sql` v22). Each run's newest event, action and event about the work, for these runs.
     fn run_activity(&self, run_ids: &[String]) -> Result<Vec<RunActivity>>;
     /// A session's undelivered room messages, per addressed agent ("" the main agent) and whether it sent them itself.
     fn inbox_counts(&self, session_id: &str) -> Result<Vec<(String, bool, i64)>>;
@@ -401,6 +416,8 @@ pub trait Tx: Reader {
     /// Entity and projection columns, plus the search index.
     fn insert_work(&mut self, w: &Work, num: i64) -> Result<()>;
     fn update_work(&mut self, w: &Work) -> Result<()>;
+    /// Shows local item `work_id` as `label` from now on (`store::label::relabel`); nothing else changes.
+    fn relabel_work(&mut self, work_id: &str, label: &str, n: i64, at: Ts) -> Result<()>;
     fn set_deps(&mut self, work_id: &str, blocked_by: &[String]) -> Result<()>;
     fn set_work_domains(&mut self, work_id: &str, domains: &[String]) -> Result<()>;
     fn add_proof(&mut self, work_id: &str, text: &str) -> Result<u32>;
@@ -462,6 +479,8 @@ pub trait Tx: Reader {
     fn hold_mail(&mut self, seq: i64, name: &str, at: Ts) -> Result<()>;
     /// Removes and returns the mail held for a name.
     fn take_mail(&mut self, name: &str) -> Result<Vec<i64>>;
+    /// Drops the mail held under names starting with `prefix` before `before`.
+    fn drop_mail_before(&mut self, prefix: &str, before: Ts) -> Result<usize>;
     /// Joins the queue, or refreshes a waiter's place (its first `queued_at` stays).
     fn put_lock_wait(&mut self, w: &LockWait) -> Result<()>;
     fn delete_lock_wait(&mut self, domain: &str, pid: i64, host: &str) -> Result<()>;

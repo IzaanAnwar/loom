@@ -193,14 +193,14 @@ echo "subagent ask --wait → reply (idle parent): $askrtt"
 echo "# handoff moves the claims"
 w="$(as "$A" --json work new "Room proof item" --repo acme-engineering --type chore | jq -r .work.id)"
 pr=https://github.com/acme/acme-engineering/pull/9137
-as "$A" session claim work "$w" >/dev/null; as "$A" session claim branch cer-9137-proof >/dev/null; as "$A" session claim pr "$pr" >/dev/null
+as "$A" session claim work "$w" >/dev/null; as "$A" session claim branch item-9137-proof >/dev/null; as "$A" session claim pr "$pr" >/dev/null
 chk "before: the PR is A's" "$(as "$B" --json session owner pr "$pr" | jq -r .session_id)" "$A"
 chk "before: B can't take it" "$(as "$B" session claim pr "$pr" >/dev/null 2>&1; echo $?)" 3
-hid="$(as "$A" --json room handoff --to b-b1b1 --work "$w" --branch cer-9137-proof --pr "$pr" --ledger /tmp/ledger.md "yours: rebase then merge" | jq -r .id)"
+hid="$(as "$A" --json room handoff --to b-b1b1 --work "$w" --branch item-9137-proof --pr "$pr" --ledger /tmp/ledger.md "yours: rebase then merge" | jq -r .id)"
 has "the handoff arrives with how to accept it" "loom room ack $hid" "$(tool "$B")"
 s=$(now_ms); out="$(as "$B" --json room ack "$hid")"; ack_ms=$(( $(now_ms) - s ))
 chk "the accept moved the item, branch and PR" "$(jq -r '.transfer.moved | map(.kind) | sort | join(",")' <<<"$out")" "branch,pr,work"
-for k in "work $w" "branch cer-9137-proof" "pr $pr"; do
+for k in "work $w" "branch item-9137-proof" "pr $pr"; do
   chk "after: $k is B's" "$(as "$A" --json session owner $k | jq -r .session_id)" "$B"
 done
 chk "a second accept is refused" "$(as "$B" room ack "$hid" >/dev/null 2>&1; echo $?)" 3

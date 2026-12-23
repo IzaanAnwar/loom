@@ -124,11 +124,15 @@ fn page_operation_args_round_trip() {
         let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
         use Operation::*;
         match op {
-            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomChannels | RoomOwner | SecretWaiting | AgentsList
-            | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
-            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList => empty(name, value),
+            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | SecretWaiting | AgentsList
+            | CoordGet | TeamGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
+            | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
+                empty(name, value)
+            }
+            SessionsRestore => args::<SessionsRestoreArgs>(name, value),
             DecisionGet | DecisionCard | DecisionDone | DecisionDrop | RoomMessage | RoomThread | SecretOpen | RunGet
-            | SessionGet | WorkGet | WorkWhy | WorkPlanLive | WorkPlanReport | WorkBurnUp | RuleConfirm => {
+            | SessionGet | SessionResume | WorkGet | WorkWhy | WorkPlanLive | WorkPlanReport | WorkBurnUp
+            | RuleConfirm => {
                 args::<ItemArgs>(name, value)
             }
             DecisionList => args::<DecisionListArgs>(name, value),

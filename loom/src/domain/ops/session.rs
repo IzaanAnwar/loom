@@ -12,6 +12,9 @@ use crate::store::{EventQuery, Reader, RunQuery, Tx, WorkQuery};
 
 use super::{Ctx, emit, epic_rows, live_states, run};
 
+/// What resuming a session takes, and which sessions a restore reopens (`ops::resume`).
+pub use super::resume::{Probe, Resume, ResumeSpec, restore_set};
+
 /// `session.started` plus the session's run (reused on resume, clear and compact); also sweeps lost runs.
 /// A hook passes `dedupe`, so a re-fire changes nothing.
 pub fn start(
@@ -31,6 +34,7 @@ pub fn start(
             return Ok((s, r));
         }
     }
+    let back = coming_back(&*tx, ctx, id)?;
     let existing = tx.session(id)?;
     let s = Session {
         name: None,
@@ -84,7 +88,28 @@ pub fn start(
         }
     };
     run::sweep(tx, ctx)?;
+    revive_if_back(tx, ctx, id, back)?;
     Ok((tx.session(id)?.expect("just written"), session_run))
+}
+
+/// Marks the session seen now, handing one that comes back its items' waiting mail.
+pub fn touch(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
+    let back = coming_back(&*tx, ctx, id)?;
+    tx.touch_session(id, ctx.now)?;
+    revive_if_back(tx, ctx, id, back)
+}
+
+/// Whether a known session is out of the claim window or ended before it is seen now.
+fn coming_back(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<bool> {
+    Ok(r.session(id)?.is_some() && super::claim::session_live(r, id, ctx.now)?.is_none())
+}
+
+/// Hands a session its items' waiting mail when being seen made it live again; an ended one stays ended.
+fn revive_if_back(tx: &mut dyn Tx, ctx: &Ctx, id: &str, back: bool) -> Result<()> {
+    if back && super::claim::session_live(&*tx, id, ctx.now)?.is_some() {
+        super::item_reach::on_revived(tx, ctx, id)?;
+    }
+    Ok(())
 }
 
 /// `session.ended`: the session run completes and its other live runs become interrupted.
@@ -165,8 +190,12 @@ pub fn wake(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: &str) -> Result<Session> 
     Ok(tx.session(id)?.expect("exists"))
 }
 
-/// Records which Claude config dir a session runs under, from its transcript path (`~/.claude-work/projects/…`).
+/// Records which Claude config dir a session runs under, from its transcript path (`~/.claude-work/projects/…`),
+/// when none is recorded yet.
 pub fn note_account(tx: &mut dyn Tx, id: &str, transcript: Option<&str>) -> Result<()> {
+    if tx.session(id)?.is_some_and(|s| s.account.is_some()) {
+        return Ok(());
+    }
     let Some(dir) = transcript.and_then(|t| t.split_once("/projects/")).map(|(d, _)| d) else { return Ok(()) };
     let account = dir.rsplit('/').next().unwrap_or(dir);
     if account.starts_with(".claude") {

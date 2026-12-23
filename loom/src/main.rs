@@ -14,10 +14,10 @@ fn main() -> ExitCode {
             let hint = cli::usage_hint(&args, e.kind());
             let _ = e.print();
             if let Some(h) = hint {
-                eprintln!("\nhint: {h}");
+                loom::errln!("\nhint: {h}");
             }
             if let Some(h) = cli::flag_hint(&args, &e).or_else(|| cli::subcommand_hint(&args, &e)) {
-                eprintln!("hint: {h}");
+                loom::errln!("hint: {h}");
             }
             return ExitCode::from(if e.use_stderr() { 2 } else { 0 });
         }
@@ -38,8 +38,15 @@ fn main() -> ExitCode {
         // Reads loom's database read-only, never through `App::open` (which may create, migrate or write it).
         cli::Command::Skills(cli::skills::SkillsCmd::Audit(a)) => cli::skills::audit(a),
         cli::Command::Hook(_) if !App::db_exists() || legacy_hook() => Ok(cli::app::Out::silent()),
-        cmd => App::open(json).and_then(|mut app| cli::dispatch(&mut app, cmd)),
+        cmd => App::open(json).and_then(|mut app| {
+            let labels = cli::item_labels(&mut app)?;
+            cli::dispatch(&mut app, cmd).map(|out| out.labeled(&labels)).map_err(|mut e| {
+                e.message = labels.text(&e.message).into_owned();
+                e
+            })
+        }),
     };
+    cli::core::owner::record_proofs();
     let mut stdout = std::io::stdout().lock();
     match result {
         Ok(out) => {
@@ -60,7 +67,7 @@ fn main() -> ExitCode {
             if json {
                 let _ = writeln!(stdout, "{}", serde_json::json!(ErrorBody { error: e.clone() }));
             }
-            eprintln!("loom: {}", e.message);
+            loom::errln!("loom: {}", e.message);
             ExitCode::from(e.exit as u8)
         }
     }

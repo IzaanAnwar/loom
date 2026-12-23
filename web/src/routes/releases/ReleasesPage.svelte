@@ -46,7 +46,7 @@
   const branches = (s: ServiceStatus) =>
     Object.entries(s.merged_since).sort(([a], [b]) => (FLOW.indexOf(a) + 1 || 99) - (FLOW.indexOf(b) + 1 || 99) || a.localeCompare(b));
   const count = (s: ServiceStatus, base: string) => s.merged_since[base]?.length ?? 0;
-  /** CER-224: each released service's way back, from the newest release that tagged it. */
+  /** LOOM-224: each released service's way back, from the newest release that tagged it. */
   const rollbacks = $derived(
     services.flatMap((s) => {
       const r = view?.releases.find((x) => x.tags[s.key]);

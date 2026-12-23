@@ -2,8 +2,14 @@
 # ~/.config/loom/loom.toml) is laid over them: a table merges key by key, any other value replaces. `loom config
 # init` writes a starter from gh and git; `loom config show` lists every value and where it comes from.
 
+# Item ids are <KEY>-<n>. A project's items take its key and count on their own; an item in a repo no project names
+# takes `prefix`. `repos` are [gh.repos] keys or repo names, each in one project at most. `loom work rekey` moves
+# items to another key and keeps each old id as an alias, so links, branches and texts that name it still work.
 [work]
 prefix = "ENG"
+# [work.projects.app]
+# key = "APP"
+# repos = ["app", "api"]
 
 # The human loom acts as when no agent or session is calling. `gh_login` is their GitHub login; `aliases` any other
 # login of theirs, whose PRs and commits are theirs too.
@@ -73,7 +79,7 @@ model.stale_after = "1h"
 retry.max_failures = 3
 retry.window = "24h"
 
-# CER-200: `loom lock run heavy` waits (up to `wait`, then exit 3) while the machine is past one of these, instead of
+# LOOM-200: `loom lock run heavy` waits (up to `wait`, then exit 3) while the machine is past one of these, instead of
 # piling a build on a laptop that is already swapping; `loom health` and the board's machine strip show the same.
 [guard]
 min_free_memory_pct = 15
@@ -83,7 +89,7 @@ min_disk_gb = 10
 max_load_1m = 20
 wait = "20m"
 
-# CER-200: what sessions share besides items and PRs. Two open branches changing one file warn both sessions, except
+# LOOM-200: what sessions share besides items and PRs. Two open branches changing one file warn both sessions, except
 # for these files; `loom reserve port` hands out ports from `ports`; a registered process whose session has been idle
 # or gone for `process_idle` gets a stop hint; a queued builder start with no session leaves the queue after
 # `queue_ttl` (one with a session waits while the session is live).
@@ -114,7 +120,7 @@ commands = [
   "playwright test", "pnpm exec playwright", "pnpm playwright", "pnpm build", "make e2e", "make test",
 ]
 
-# CER-484: dev servers share the laptop too; `loom lock run devserver -- pnpm dev` holds one of `holders` slots for
+# LOOM-484: dev servers share the laptop too; `loom lock run devserver -- pnpm dev` holds one of `holders` slots for
 # as long as the server runs, and these commands are refused outside it.
 [domain.devserver]
 mode = "exclusive"
@@ -144,7 +150,7 @@ paths = ["**/auth/**", "**/security/**"]
 mode = "advisory"
 paths = ["**/db/migration/**", "**/migrations/**", "**/*.sql"]
 
-# The council (CER-199): checks loom computes from its own facts for each PR at its current head. Nobody approves a
+# The council (LOOM-199): checks loom computes from its own facts for each PR at its current head. Nobody approves a
 # merge: a PR is ready once every merge check that applies to it passes on its head (an independent review and CI
 # always do, listed or not), and its agent or the owner merges it (`merge.agent_repos`); release checks feed the proof
 # matrix and `loom train`. An `owner` check passes once the owner looked at the PR, once per PR. A check applies when every selector it gives matches (repos: keys
@@ -196,7 +202,7 @@ areas = ["ui"]
 # n/a unless the PR changes UI files (v3: 21 noise fails were items tagged ui whose PR changed no UI).
 paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
 
-# CER-224: a change a plain revert can't undo (a migration, a backfill, a payment or other third-party side effect) needs a
+# LOOM-224: a change a plain revert can't undo (a migration, a backfill, a payment or other third-party side effect) needs a
 # rollback note before merge: evidence flagged rollback_note saying how it is undone (expand/contract, a flag, a
 # compensating step). The train shows these per pending release.
 [[council.check]]
@@ -212,6 +218,7 @@ paths = ["**/backfill*", "**/stripe/**"]
 id = "customer-ui"
 name = "UI customers see"
 kind = "owner"
+# The owner's plain look (`merge::PLAIN_LOOK`): the one check full throttle drops.
 paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
 why = "UI customers see: the owner looks at its screenshots once before it merges"
 
@@ -229,7 +236,7 @@ paths = [
 ]
 why = "money and pricing UI is the owner's call"
 
-# Review tiers (CER-233): `loom review brief <pr>` sets a PR's tier from its changed files, never from its author.
+# Review tiers (LOOM-233): `loom review brief <pr>` sets a PR's tier from its changed files, never from its author.
 # The highest file wins; a file no tier names is medium; low needs every file to be low. Globs as in [domain.*] paths.
 # low: docs and pure wording. medium: ordinary code, UI state logic, and copy that states a price, term, legal duty or
 # capability. high: money, auth, schema, concurrency and CI.
@@ -255,7 +262,7 @@ command = ""
 model = ""
 timeout = "30m"
 
-# CER-224: how each service goes back to its previous prod tag, in order. `release record` stores these per service
+# LOOM-224: how each service goes back to its previous prod tag, in order. `release record` stores these per service
 # with {prev} (the tag the release replaced) and {tag} (its own) filled in; `loom train` and the board show the count,
 # `loom release rollback <service|REL-n>` the steps. loom never runs them: prod steps are the owner's call.
 [rollback]
@@ -271,7 +278,7 @@ timeout = "30m"
 [gh]
 owner = ""
 name_prefixes = []
-# CER-783: `loom github connect` (or Connect GitHub in the app) signs in through the browser and keeps the token in the
+# LOOM-783: `loom github connect` (or Connect GitHub in the app) signs in through the browser and keeps the token in the
 # system's store; loom then calls GitHub's API itself, and uses `gh` only until then. `host` is empty for github.com or a
 # GitHub Enterprise Server host; `client_id` is the client id of your own GitHub OAuth app with Device Flow enabled.
 host = ""
@@ -283,7 +290,7 @@ client_id = ""
 
 [gh.clone_dirs]
 
-# `loom sync jira` (CER-480): the team's high-level work in a Jira project, through your own `acli` login (OAuth; loom
+# `loom sync jira` (LOOM-480): the team's high-level work in a Jira project, through your own `acli` login (OAuth; loom
 # keeps no token). Each item with children, and each item marked with `loom work jira mark`, is one issue; loom writes
 # its summary, status, assignee, labels and a loom block in its description, and leaves the rest of the issue alone.
 # The project's other issues come back read-only as teammates' work (team lane, `loom coord`). Off while `project` is
@@ -321,12 +328,12 @@ cancelled = ""
 # Check names (case-insensitive substrings) counted as E2E failures.
 e2e_checks = ["e2e"]
 
-# The mistake history (CER-152): hooks record guard blocks, permission and hook denials, and a tool failing three
+# The mistake history (LOOM-152): hooks record guard blocks, permission and hook denials, and a tool failing three
 # times in a row. false switches that off; `loom mistake add` still records.
 [mistakes]
 auto = true
 
-# The layers a change passes through, earliest first (CER-201). A mistake was caught at the first layer whose given
+# The layers a change passes through, earliest first (LOOM-201). A mistake was caught at the first layer whose given
 # selectors all match its facts: detected_by, signals, merged (after the PR merged, or on a run after a merge) and refs
 # (globs over the branch or tag its run was on). `should_catch_at` names the earliest layer that could have caught it;
 # a mistake caught later than that is the layer's leak.
@@ -375,7 +382,7 @@ id = "prod"
 name = "prod"
 signals = ["prod_incident"]
 
-# Search (CER-158): `loom serve` indexes loom's rows, the owner's prompts and the agents' final answers and reports
+# Search (LOOM-158): `loom serve` indexes loom's rows, the owner's prompts and the agents' final answers and reports
 # from these transcript directories, and these Markdown docs (by section, text read from the file when shown).
 # `exclude` keeps paths out; `eval_file` is where the board's "this was the one" key (⌥M on a result) appends the
 # query and that row (unset, the key is off).
@@ -383,10 +390,10 @@ signals = ["prod_incident"]
 transcripts = ["~/.claude/projects/*"]
 docs = []
 exclude = []
-# CER-655: every Claude account folder's transcripts and memories too (`~/.claude`, `~/.claude-<name>`).
+# LOOM-655: every Claude account folder's transcripts and memories too (`~/.claude`, `~/.claude-<name>`).
 accounts = "~/.claude*"
 
-# CER-851: whose history `loom skills audit` reads. Transcripts hold whoever typed into them, so only the folders
+# LOOM-851: whose history `loom skills audit` reads. Transcripts hold whoever typed into them, so only the folders
 # named here (or passed as --claude-dir / --codex-dir) are read as yours. `claude` takes account folders or a glob
 # (`["~/.claude", "~/.claude-work"]`, `["~/.claude*"]`); `codex` one folder (`"~/.codex"`). Unset, none is read.
 # `projects`: project folders whose `.claude/skills` and `.agents/skills` are read (a folder a log names never is);
@@ -395,7 +402,7 @@ accounts = "~/.claude*"
 claude = []
 projects = []
 
-# CER-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
+# LOOM-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
 # the agents' scratch folder (/tmp/claude-<uid>) and these roots; never loom's data or config folders, dotfiles or .git.
 [doc]
 roots = []
@@ -405,6 +412,7 @@ roots = []
 [settings]
 "cards.fresh_for" = "30m"
 "sync.gh_timeout" = "60s"
+"sync.ci_settle" = "60s"
 "sync.stale_after" = "15m"
 "room.window" = "7d"
 "room.page" = "50"

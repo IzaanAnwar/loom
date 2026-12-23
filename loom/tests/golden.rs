@@ -224,7 +224,7 @@ fn capacity_queue_and_next_order() {
     });
     let next = next.unwrap();
     let order: Vec<&str> = next.items.iter().map(|i| i.work_id.as_str()).collect();
-    assert_eq!(order, [urgent.as_str(), fourth.as_str(), low.as_str()], "CER-507: urgent first, then the queue");
+    assert_eq!(order, [urgent.as_str(), fourth.as_str(), low.as_str()], "ITEM-507: urgent first, then the queue");
     assert_eq!(next.free_slots, 0);
 
     env.as_(&session("s1"), |tx, ctx| ops::run::stop(tx, ctx, &started[0].id, RunOutcome::Completed, None));
@@ -417,13 +417,13 @@ fn a_linear_import_keeps_its_number() {
     let input = WorkCreate {
         title: "Imported".into(),
         ext_source: Some(ExtSource::Linear),
-        ext_ref: Some("CER-45".into()),
+        ext_ref: Some("ITEM-45".into()),
         ..Default::default()
     };
-    assert_eq!(env.work_with(input.clone()), "CER-45");
+    assert_eq!(env.work_with(input.clone()), "ITEM-45");
     let dup = env.try_as(&human(), Source::Import, |tx, ctx| ops::work::create(tx, ctx, &input)).unwrap_err();
     assert_eq!(dup.exit, 2);
-    assert_eq!(env.work("Next"), "CER-46");
+    assert_eq!(env.work("Next"), "ITEM-46");
 }
 
 #[test]

@@ -109,15 +109,15 @@ fn a_terminal_answer_only_answers_what_that_call_asked() {
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Dropped);
 }
 
-/// D-622's recorded answer was the owner's question back ("what is cer 469?"). A question back leaves the
+/// D-622's recorded answer was the owner's question back ("what is item 469?"). A question back leaves the
 /// decision open, from the pop-up or from `decide answer`.
 #[test]
 fn a_question_back_is_never_recorded_as_the_answer() {
     let mut env = Env::new("cockpit-question-back");
     env.start_session("s1");
-    let q = question("Tag prod now with CER-426 and CER-469?", &["Tag now", "Wait"]);
+    let q = question("Tag prod now with ITEM-426 and ITEM-469?", &["Tag now", "Wait"]);
     let Asked::Opened { decision, .. } = ask(&mut env, "s1", &q, "tu-1") else { panic!() };
-    let response = json!({"answers": {q.question.clone(): "what is cer 469?"}});
+    let response = json!({"answers": {q.question.clone(): "what is item 469?"}});
     let done = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-1", &response));
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(read(&mut env, |r, _| ops::need_decision(r, &decision)).state, DecisionState::Open);
@@ -249,8 +249,8 @@ mod delivery {
         env.as_(&human(), |tx, ctx| session::rest(tx, ctx, "s2"));
         say(&mut env, "s1", "all", Kind::Fyi, "landing v0.1.35 is on QA");
         assert!(unread(&mut env, "s2").is_empty(), "a broadcast doesn't reach a resting session");
-        say(&mut env, "s1", "Sora", Kind::Request, "can you look at CER-9?");
-        assert_eq!(unread(&mut env, "s2"), vec!["can you look at CER-9?"], "direct mail still arrives");
+        say(&mut env, "s1", "Sora", Kind::Request, "can you look at ITEM-9?");
+        assert_eq!(unread(&mut env, "s2"), vec!["can you look at ITEM-9?"], "direct mail still arrives");
         assert!(env.db.read(|r| r.session("s2")).unwrap().unwrap().rest_since.is_some(), "and it keeps resting");
         let w = env.work("New work");
         env.as_(&human(), |tx, ctx| claim::claim(tx, ctx, ClaimKind::Work, &w, ClaimHow::Explicit, Some("s2")));
@@ -354,7 +354,7 @@ fn another_agents_answer_never_stands_in_for_the_owners() {
     );
 }
 
-/// CER-273, on 2026-11-09's real copies: D-176/D-177/D-179/D-182 were one question in four wordings, D-178/D-180
+/// LOOM-273, on 2026-11-09's real copies: D-176/D-177/D-179/D-182 were one question in four wordings, D-178/D-180
 /// one, D-194/D-195 one. A copy from another session is refused naming the open decision; a different
 /// question with the same options isn't; one answer reaches every session that waited.
 #[test]
@@ -365,7 +365,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
     }
     let rise = ["Never without a person (Recommended)", "Keep as recorded"];
     let d176 = question(
-        "CER-212 round 4: today a rejected supplier rise ends as soon as the supplier quotes any different amount. So \
+        "ITEM-212 round 4: today a rejected supplier rise ends as soon as the supplier quotes any different amount. So \
          reject .aa at $10.50, supplier quotes $10.60 once, back to $10.50, all inside the 7 days: $10.50 is judged \
          new and can be written automatically. Should a rejected or held price ever be written without a person?",
         &rise,
@@ -374,7 +374,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
     env.advance(6);
     let d177 = question(
         &format!(
-            "{decision} (Yuki, CER-212 price-rise safety): today a rejected supplier price rise ends as soon as the \
+            "{decision} (Yuki, ITEM-212 price-rise safety): today a rejected supplier price rise ends as soon as the \
              supplier quotes any different amount. Example: reject .aa at $10.50, supplier quotes $10.60 once, back \
              to $10.50 within the 7 days, so $10.50 counts as new and is written automatically."
         ),
@@ -386,7 +386,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
     );
     env.advance(21);
     let d182 = question(
-        "Supplier price rises (CER-212): if a person REJECTED a supplier's price rise for an ending, or the system \
+        "Supplier price rises (ITEM-212): if a person REJECTED a supplier's price rise for an ending, or the system \
          HELD it as suspicious, and within the next 7 days the supplier's price wobbles ($10.50 rejected, $10.60, \
          back to $10.50), should the new price be applied without a person?",
         &["Keep as recorded", "Never without a person (Recommended)"],
@@ -404,7 +404,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
     );
     assert!(matches!(ask(&mut env, "hikari", &other, "tu-x"), Asked::Opened { .. }), "same options, another question");
     let d178 = question(
-        "My QA proofs for CER-251/254/255/256 need a QA test customer login (the QA super admin has no organisation, \
+        "My QA proofs for ITEM-251/254/255/256 need a QA test customer login (the QA super admin has no organisation, \
          so checkout and TLD-rule pages refuse it). Yesterday's proofs used the QA E2E customer from the repo's \
          settings; may my agent use it?",
         &customer,
@@ -412,7 +412,7 @@ fn a_reworded_copy_of_an_open_question_is_refused_naming_it() {
     let Asked::Opened { decision: qa, .. } = ask(&mut env, "sora", &d178, "tu-178") else { panic!("opened") };
     let d180 = question(
         &format!(
-            "{qa} (Sora, CER-251/254/255/256), which also blocks my CER-252 proof: QA proofs need a QA test customer \
+            "{qa} (Sora, ITEM-251/254/255/256), which also blocks my ITEM-252 proof: QA proofs need a QA test customer \
              login. The QA super admin has no organisation, so checkout and the TLD-rule pages refuse it."
         ),
         &customer,
@@ -466,7 +466,7 @@ fn a_session_presents_only_its_own_owner_items() {
     assert_eq!(present(&mut env, "s1"), std::slice::from_ref(&d1));
 }
 
-/// CER-273 review (the F1 pairs): alike wording about another item or environment is another question, and a near
+/// LOOM-273 review (the F1 pairs): alike wording about another item or environment is another question, and a near
 /// match never reuses an answer; only the same question does (it is refused, showing the answer).
 #[test]
 fn a_near_match_never_answers_and_other_items_or_environments_are_other_questions() {
@@ -476,13 +476,13 @@ fn a_near_match_never_answers_and_other_items_or_environments_are_other_question
     }
     let yes = ["Yes (Recommended)", "No"];
     let pairs = [
-        ("Approve merge of CER-12?", "Approve merge of CER-13?"),
+        ("Approve merge of ITEM-12?", "Approve merge of ITEM-13?"),
         ("Deploy the fix to QA now?", "Deploy the fix to prod now?"),
         ("Ship v1.2.3 of the agent?", "Ship v1.2.4 of the agent?"),
         ("Raise the limit from 4 to 6?", "Raise the limit from 4 to 8?"),
         ("Charge $5 for the add-on?", "Charge $9 for the add-on?"),
         ("Roll out the patch?", "Roll out the patch to staging?"),
-        ("Approve the merge?", "Approve merge of CER-14?"),
+        ("Approve the merge?", "Approve merge of ITEM-14?"),
     ];
     for (i, (a, b)) in pairs.iter().enumerate() {
         let got = ask(&mut env, "yuki", &question(a, &yes), &format!("tu-a{i}"));
@@ -512,8 +512,8 @@ fn a_near_match_never_answers_and_other_items_or_environments_are_other_question
     );
 }
 
-/// CER-306, on 2026-11-09's real copies (ids, names and times as they were; company names neutral): replayed in
-/// order with the owner's answers at their times, the questions that were different still open. CER-851 (D-1644):
+/// LOOM-306, on 2026-11-09's real copies (ids, names and times as they were; company names neutral): replayed in
+/// order with the owner's answers at their times, the questions that were different still open. LOOM-851 (D-1644):
 /// a copy that names or only looks like an earlier decision is asked and linked to it (`~`); only a true repeat, the
 /// same question or the same item with the same options, is refused (`->`).
 #[test]
@@ -542,7 +542,7 @@ fn todays_copies_are_linked_and_different_questions_still_open() {
     let recs: Vec<Rec> = serde_json::from_str(include_str!("../fixtures/cockpit/copies-2026-11-09.json")).unwrap();
     // The first of each need, the questions that were different, and the one follow-up this rule lets through.
     let first = ["D-163", "D-181", "D-205", "D-220", "D-228", "D-229", "D-232", "D-249", "D-250"];
-    // D-243 is a follow-up; D-183 names gate D-181 but cites another item (CER-264 against the gate's CER-263), and
+    // D-243 is a follow-up; D-183 names gate D-181 but cites another item (ITEM-264 against the gate's ITEM-263), and
     // a scope conflict always wins over a name.
     // D-225 and D-253 ask D-220's and D-250's questions with every option in other words ("After current
     // prod steps" for "Go now", "Just api + acme.com" for "Without subdomains"). Two questions whose answers are not
@@ -925,9 +925,9 @@ fn a_reworded_pop_up_meets_the_context_rules_on_its_own() {
     assert!(r.is_ok(), "one that keeps the header's origin and the words is recorded: {:?}", r.err());
 }
 
-/// Overlapping but different scopes never join. One session asks a question on CER-1/2, then the same
-/// words and options on CER-1/3: the second is refused pointing at the first, so its terminal answer can't answer the
-/// first, and a later CER-1/2 ask doesn't take it.
+/// Overlapping but different scopes never join. One session asks a question on ITEM-1/2, then the same
+/// words and options on ITEM-1/3: the second is refused pointing at the first, so its terminal answer can't answer the
+/// first, and a later ITEM-1/2 ask doesn't take it.
 #[test]
 fn overlapping_scopes_are_refused_never_joined() {
     let mut env = Env::new("cockpit-overlap");
@@ -940,15 +940,15 @@ fn overlapping_scopes_are_refused_never_joined() {
         options: opts.iter().map(|o| (o.to_string(), format!("{o}, explained"))).collect(),
         multi: false,
     };
-    let first = on("CER-1/2");
+    let first = on("ITEM-1/2");
     let Asked::Opened { decision, .. } = ask(&mut env, "s1", &first, "tu-12") else { panic!("opened") };
-    let second = on("CER-1/3");
+    let second = on("ITEM-1/3");
     match ask(&mut env, "s1", &second, "tu-13") {
         Asked::Refused { decision: d, reason, .. } => {
             assert_eq!(d, decision);
             assert!(reason.contains(&decision), "{reason}");
         }
-        other => panic!("CER-1/3 is not CER-1/2's question; got {other:?}"),
+        other => panic!("ITEM-1/3 is not ITEM-1/2's question; got {other:?}"),
     }
     let response = json!({"answers": {text: "Ship (Recommended)"}});
     let answered = env.as_(&session("s1"), |tx, ctx| cockpit::answered_in_terminal(tx, ctx, "tu-13", &response));
@@ -1007,7 +1007,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
             assert!(!why.contains("Act on that answer") && why.contains("not yours"), "{why}");
         }
         CliAsked::Existing(d, line) => panic!("the CLI took {}'s answer: {line}", d.id),
-        CliAsked::New(d) => panic!("{} was asked though D-n matched", d.id),
+        CliAsked::New(d) | CliAsked::Decided(d, _) => panic!("{} was asked though D-n matched", d.id),
     }
     let extra = AskContext { distinct_from: vec![decision.clone()], ..extra };
     let CliAsked::New(dropped) = env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &input, &extra))
@@ -1028,7 +1028,7 @@ fn the_same_item_and_options_in_other_words_never_take_the_earlier_answer() {
     let again = DecisionAsk { ask: format!("{w}: Approve the plan?"), ..input };
     match env.as_(&session("s3"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &again, &follow)) {
         CliAsked::Existing(d, _) | CliAsked::Refused(d, _) => assert_eq!(d.id, decision, "the unchanged repeat"),
-        CliAsked::New(d) => panic!("{} was asked though it repeats {decision}", d.id),
+        CliAsked::New(d) | CliAsked::Decided(d, _) => panic!("{} was asked though it repeats {decision}", d.id),
     }
 }
 
@@ -1272,7 +1272,7 @@ fn decisions(env: &mut Env) -> usize {
 /// Questions as distinct as the reported pairs (alike in words, about other choices) are separate
 /// questions: likeness alone never refuses two questions whose answers differ.
 #[test]
-fn cer_561_distinct_questions_with_other_choices_are_asked_separately() {
+fn item_561_distinct_questions_with_other_choices_are_asked_separately() {
     let mut env = Env::new("cockpit-561-distinct");
     env.start_session("s1");
     env.start_session("s2");
@@ -1312,9 +1312,9 @@ fn cer_561_distinct_questions_with_other_choices_are_asked_separately() {
         let qb = question(b, bo);
         let (la, lb): (Vec<String>, Vec<String>) =
             (ao.iter().map(|o| o.to_string()).collect(), bo.iter().map(|o| o.to_string()).collect());
-        let prefix = env.cfg.work.prefix.clone();
+        let keys = loom::domain::item_key::ItemKeys::of(&env.cfg);
         let score = reask::likeness(
-            &prefix,
+            &keys,
             &[],
             reask::Side { text: b, question: b, options: &lb, work: Some(&w), handle: None },
             reask::Side { text: a, question: a, options: &la, work: Some(&w), handle: None },
@@ -1331,7 +1331,7 @@ fn cer_561_distinct_questions_with_other_choices_are_asked_separately() {
 /// Another session's open question is not refused outright: the refusal offers to show it to the owner in
 /// this session, and `decide present` does, so the owner's answer here answers it (one need, one decision).
 #[test]
-fn cer_561_a_near_duplicate_can_be_shown_to_the_owner_here() {
+fn item_561_a_near_duplicate_can_be_shown_to_the_owner_here() {
     let mut env = Env::new("cockpit-561-present");
     env.start_session("s1");
     env.start_session("s2");
@@ -1351,7 +1351,7 @@ fn cer_561_a_near_duplicate_can_be_shown_to_the_owner_here() {
 /// A session that presents another session's open question names it in its own pop-up, in its own words and
 /// option labels: the pop-up shows that question, and never sends the session back to `decide present` in a loop.
 #[test]
-fn cer_573_a_presented_question_named_in_a_reworded_pop_up_is_shown() {
+fn item_573_a_presented_question_named_in_a_reworded_pop_up_is_shown() {
     let mut env = Env::new("cockpit-573-present");
     env.start_session("s1");
     env.start_session("s2");
@@ -1371,7 +1371,7 @@ fn cer_573_a_presented_question_named_in_a_reworded_pop_up_is_shown() {
 
 /// The asker's own open question, named in a reworded pop-up, is shown too.
 #[test]
-fn cer_573_the_askers_own_question_named_with_new_labels_is_shown() {
+fn item_573_the_askers_own_question_named_with_new_labels_is_shown() {
     let mut env = Env::new("cockpit-573-own");
     env.start_session("s1");
     let q = question("Free disk is 9 GB. Clean the Go cache now?", &["Clean it", "Leave it"]);
@@ -1386,7 +1386,7 @@ fn cer_573_the_askers_own_question_named_with_new_labels_is_shown() {
 /// One owner approval is one decision: the session's own question named in its pop-up (with its options) is
 /// that question; a relayed answer naming a pop-up the owner answered closes that pop-up's copy.
 #[test]
-fn cer_561_one_approval_relayed_and_asked_makes_one_decision() {
+fn item_561_one_approval_relayed_and_asked_makes_one_decision() {
     let mut env = Env::new("cockpit-561-one");
     env.start_session("s1");
     let w = env.work("Expiry alerts");
@@ -1418,7 +1418,7 @@ fn cer_561_one_approval_relayed_and_asked_makes_one_decision() {
 /// Answering again with the same meaning (a typo, a case, the same option in other words) is no conflict;
 /// another answer still is.
 #[test]
-fn cer_561_the_same_answer_with_a_typo_is_no_conflict() {
+fn item_561_the_same_answer_with_a_typo_is_no_conflict() {
     let mut env = Env::new("cockpit-561-typo");
     env.start_session("s1");
     let d = ask_with(&mut env, "s1", DecisionKind::Decision, None, "acme drafts lost");
@@ -1441,7 +1441,7 @@ fn cer_561_the_same_answer_with_a_typo_is_no_conflict() {
 
 /// No "owner acted" turn for a decision the session already closed.
 #[test]
-fn cer_561_no_owner_ping_for_a_decision_the_session_closed() {
+fn item_561_no_owner_ping_for_a_decision_the_session_closed() {
     let mut env = Env::new("cockpit-561-ping");
     env.start_session("s1");
     let d = ask_with(&mut env, "s1", DecisionKind::Decision, None, "acme ping");
@@ -1457,7 +1457,7 @@ fn review_f50_different_numbers_or_options_are_never_one_answer() {
     let opts: Vec<String> = vec!["port 5432".into(), "port 5433".into()];
     assert!(!ops::decide::same_answer_to(&opts, "port 5432", "port 5433"));
     assert!(!ops::decide::same_answer_to(&[], "release v1.2.3", "release v1.2.4"));
-    assert!(!ops::decide::same_answer_to(&[], "merge CER-12", "merge CER-13"));
+    assert!(!ops::decide::same_answer_to(&[], "merge ITEM-12", "merge ITEM-13"));
     assert!(ops::decide::same_answer_to(&opts, "port 5432", "Port 5432"));
 }
 
@@ -1602,7 +1602,7 @@ fn f_s1_a_free_text_second_answer_that_does_not_agree_is_a_conflict() {
     assert_eq!(read(&mut env, |r, ctx| ops::decide::conflicts(r, ctx.now)).len(), 7);
 }
 
-/// An ask stands alone. Its headline is the question (the "From X, CER-n" lead goes to a context line), it
+/// An ask stands alone. Its headline is the question (the "From X, ITEM-n" lead goes to a context line), it
 /// is about the item its words name, a placeholder why is replaced by what waits on it, a loom command is kept for
 /// agents, the owner's earlier answer on the item shows, and "Explain more" keeps it open, tells the asker and is
 /// cleared by the rewording.

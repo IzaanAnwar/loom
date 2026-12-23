@@ -27,7 +27,7 @@
     "actor": "owner",
     "actor_kind": "human",
     "at": "2026-11-01T12:30:00.000Z",
-    "body_md": "Agreed. Tracking it in loom as CER-1.",
+    "body_md": "Agreed. Tracking it in loom as ITEM-1.",
     "id": "gh:IC_kwDOc2",
     "kind": "issue_comment",
     "ref": "acme/acme-app#31",
@@ -43,14 +43,14 @@
     "kind": "commit",
     "ref": "https://github.com/acme/acme-app/pull/412",
     "source": "pr",
-    "title": "pushed a1b2c3d to acme-app#412: feat(alerts): 14-day expiry window (CER-1)",
+    "title": "pushed a1b2c3d to acme-app#412: feat(alerts): 14-day expiry window (ITEM-1)",
     "url": "https://github.com/acme/acme-app/commit/a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
   },
   {
     "actor": "owner",
     "actor_kind": "human",
     "at": "2026-11-02T10:00:00.000Z",
-    "body_md": "Work: CER-1\n\nAdds the 14-day expiry window and the reminder job.",
+    "body_md": "Work: ITEM-1\n\nAdds the 14-day expiry window and the reminder job.",
     "id": "gh:PR_kwDOpr412",
     "kind": "pr_body",
     "ref": "https://github.com/acme/acme-app/pull/412",
@@ -107,7 +107,7 @@
     "kind": "commit",
     "ref": "https://github.com/acme/acme-app/pull/412",
     "source": "pr",
-    "title": "pushed b2c3d4e to acme-app#412: fix(alerts): include midnight in the window (CER-1)",
+    "title": "pushed b2c3d4e to acme-app#412: fix(alerts): include midnight in the window (ITEM-1)",
     "url": "https://github.com/acme/acme-app/commit/b2c3d4e5f60718293a4b5c6d7e8f901234567890"
   },
   {

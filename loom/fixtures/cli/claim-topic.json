@@ -1,6 +1,6 @@
 {
-  "hold": {"id": "H-6", "kind": "topic", "value": "Audit CER-88 DKIM in prod data", "session_id": "sid-1", "work_id": "CER-88", "held_at": "2026-11-07T10:00:00.000Z"},
+  "hold": {"id": "H-6", "kind": "topic", "value": "Audit ITEM-88 DKIM in prod data", "session_id": "sid-1", "work_id": "ITEM-88", "held_at": "2026-11-07T10:00:00.000Z"},
   "clashes": [
-    {"hold": {"id": "H-3", "kind": "topic", "value": "CER-88 audit", "session_id": "sid-2", "work_id": "CER-88", "held_at": "2026-11-07T09:10:00.000Z"}, "holder": "Hikari", "why": "both CER-88 audit"}
+    {"hold": {"id": "H-3", "kind": "topic", "value": "ITEM-88 audit", "session_id": "sid-2", "work_id": "ITEM-88", "held_at": "2026-11-07T09:10:00.000Z"}, "holder": "Hikari", "why": "both ITEM-88 audit"}
   ]
 }

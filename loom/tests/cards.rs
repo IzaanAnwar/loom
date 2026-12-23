@@ -240,16 +240,16 @@ fn waits_come_from_the_lock_queue_decisions_and_blocking_calls() {
 
 #[test]
 fn doing_is_said_with_the_repo_the_pr_and_the_item() {
-    assert_eq!(cards::describe("cd /w && gh pr view 888 -R a/b", None, Some("CER-1")), "reviewing #888");
+    assert_eq!(cards::describe("cd /w && gh pr view 888 -R a/b", None, Some("ITEM-1")), "reviewing #888");
     assert_eq!(
-        cards::describe("go test ./...", Some("domains"), Some("CER-271")),
-        "running the domains tests for CER-271"
+        cards::describe("go test ./...", Some("domains"), Some("ITEM-271")),
+        "running the domains tests for ITEM-271"
     );
     assert_eq!(cards::describe("cd /Users/x/app && grep -n fill src/a.ts", None, None), "reading code");
     assert_eq!(cards::describe("gh pr checks 883 --watch", None, None), "waiting on CI for #883");
 }
 
-/// The replay behind CER-284's number: `CARDS_REPLAY_DB=<a copy of loom.db> CARDS_REPLAY_DAY=2026-11-09 cargo test
+/// The replay behind LOOM-284's number: `CARDS_REPLAY_DB=<a copy of loom.db> CARDS_REPLAY_DAY=2026-11-09 cargo test
 /// --test cards replay -- --ignored --nocapture`. For every minute a session made a tool call, the item the board
 /// named then (before: the first claim; after: `cards::current`) against the item the nearest fact names (a
 /// subagent's brief, its worktree, branch or PR, within 20 minutes either side).
@@ -292,7 +292,7 @@ fn replay() {
             let repo_name = |d: &str| cfg.gh.repo_for_path(d).map(|n| format!("{}/{n}", cfg.gh.owner));
             let mut signs = Vec::new();
             for e in &events {
-                signs.extend(cards::signs(e, &cfg.work.prefix, &mut pr_items, &repo_name));
+                signs.extend(cards::signs(e, &loom::domain::item_key::ItemKeys::of(&cfg), &mut pr_items, &repo_name));
             }
             let apart = |a: Ts, b: Ts| a.secs_since(b).max(b.secs_since(a));
             let sub_at = |t: Ts| {

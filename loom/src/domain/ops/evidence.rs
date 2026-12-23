@@ -55,7 +55,7 @@ pub fn has_qa_deploy(evidence: &[Evidence], sha: &str) -> bool {
 }
 
 /// A merged PR newly linked to `to` brings the QA deploys its merge commit already has on the PR's other items
-/// (CER-170): the deploy shipped every item the PR delivers, whichever was linked first.
+/// (LOOM-170): the deploy shipped every item the PR delivers, whichever was linked first.
 pub fn share_qa_deploys(tx: &mut dyn Tx, ctx: &Ctx, pr: &Pr, to: &str) -> Result<Vec<String>> {
     let Some(merge) = pr.merge_sha.as_deref() else { return Ok(Vec::new()) };
     let mine = tx.evidence(to)?;

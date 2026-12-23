@@ -20,7 +20,7 @@ use crate::store::search::SearchDb;
 pub struct SearchArgs {
     #[command(subcommand)]
     pub cmd: Option<SearchCmd>,
-    /// Words, "a quoted phrase", an id (CER-n, D-n, M-n, MK-n, REL-n, repo#n, a sha, a session name) and filters
+    /// Words, "a quoted phrase", an id (ITEM-n, D-n, M-n, MK-n, REL-n, repo#n, a sha, a session name) and filters
     /// (type: repo: in: by: since: is:).
     pub query: Vec<String>,
     /// item, decision, pr, commit, message, session, prompt, answer, report, mistake, doc.
@@ -65,7 +65,7 @@ pub enum SearchCmd {
         #[arg(long)]
         from: Option<PathBuf>,
     },
-    /// Rows nearest in meaning to an item (CER-n), decision, message, mistake or any search doc id.
+    /// Rows nearest in meaning to an item (ITEM-n), decision, message, mistake or any search doc id.
     Related {
         id: String,
         #[arg(long, default_value_t = crate::search::related::RELATED_MAX)]
@@ -197,7 +197,7 @@ fn setup(app: &mut App, from: Option<&std::path::Path>) -> Result<Out> {
 fn related(app: &mut App, id: &str, limit: usize, floor: Option<f32>) -> Result<Out> {
     use crate::search::related;
     let db = read_only(app)?;
-    let key = related::row_of(id, &app.cfg);
+    let key = related::row_of(&db, id, &app.cfg)?;
     let agent = app.caller.has_env_signal()
         || (app.caller.check_ancestors && crate::cli::ancestry::agent_ancestor(&app.cfg.agent.ancestors));
     let session = app.caller.session_id.clone().or_else(|| app.caller.agent_session.clone());
@@ -208,7 +208,9 @@ fn related(app: &mut App, id: &str, limit: usize, floor: Option<f32>) -> Result<
 }
 
 fn forget(app: &mut App, target: &str) -> Result<Out> {
-    app.write(Source::Cli, |_, ctx| ctx.as_owner("`loom search forget` is the owner's").map(|_| ()))?;
+    let words = format!("forget {target} from loom's search index");
+    let refusal = "`loom search forget` is the owner's";
+    app.write(Source::Cli, |_, ctx| ctx.as_owner_for(crate::owner::Act::Delete, &words, refusal).map(|_| ()))?;
     let mut db = SearchDb::open(app.db.path(), false)?;
     let keys = db.keys_for(target)?;
     let removed = db.remove(&keys)?;

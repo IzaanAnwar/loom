@@ -1,4 +1,4 @@
-//! A new card's human section (CER-511 F): what the item delivers, why, and when it is done, taken once from the
+//! A new card's human section (LOOM-511 F): what the item delivers, why, and when it is done, taken once from the
 //! item's own text so a person reading Jira sees a proper description above the loom block. After that it is the
 //! card's own: loom writes it only into a description that has nothing but its block, or once over the bare section an
 //! earlier loom wrote. Only these three parts of the item leave loom, cleaned for a reader outside engineering: no

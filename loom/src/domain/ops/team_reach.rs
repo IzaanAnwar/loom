@@ -1,7 +1,7 @@
 //! Agents reach each other across laptops by what they work on, and see each other's claims.
 //!
 //! Each link pass shares this laptop's live claims with the hub and keeps every teammate's claims and the team
-//! board's owners here (meta `team.shared`), so addressing and checks work offline from the last pass. `--to CER-n`,
+//! board's owners here (meta `team.shared`), so addressing and checks work offline from the last pass. `--to ITEM-n`,
 //! `--to <PR URL>` and `--to repo:NAME` reach the session that holds the item, PR or repo: a local one first, else a
 //! teammate's session, else the teammate who owns it. A push, PR or merge into a teammate's claim warns as a local
 //! claim does.
@@ -103,17 +103,19 @@ fn address(c: &TeamClaim) -> Address {
     Address::parse(&c.holder()).unwrap_or(Address { person: c.person.clone(), session: None })
 }
 
-/// An id of this board's or the team board's items: `PREFIX-n` with this laptop's `[work] prefix` or the linked
-/// hub's prefix. Anything else (a mailbox, a role, `word-n`) is not an item, whatever a teammate claims.
+/// An id of this board's or the team board's items: `<KEY>-n` with one of this laptop's keys or the linked hub's
+/// prefix. Anything else (a mailbox, a role, `word-n`) is not an item, whatever a teammate claims.
 fn work_shaped(r: &dyn Reader, ctx: &Ctx, spec: &str) -> Result<bool> {
     let Some((p, _)) = spec.split_once('-').filter(|_| crate::domain::team::shared::is_work_id(spec)) else {
         return Ok(false);
     };
-    let hub = r.meta("link.prefix")?;
-    Ok(p.eq_ignore_ascii_case(&ctx.cfg.work.prefix) || hub.is_some_and(|h| p.eq_ignore_ascii_case(&h)))
+    if crate::domain::item_key::ItemKeys::load(ctx.cfg, r)?.parse(spec).is_some() {
+        return Ok(true);
+    }
+    Ok(r.meta("link.prefix")?.is_some_and(|h| p.eq_ignore_ascii_case(&h)))
 }
 
-/// `--to CER-n`, `--to person:CER-n` or `--to <PR URL>`: the session that holds it here, else the teammate's
+/// `--to ITEM-n`, `--to person:ITEM-n` or `--to <PR URL>`: the session that holds it here, else the teammate's
 /// session that claims it, else the teammate who owns it on the team board. Two teammates matching is refused with
 /// both named (`person:ID` picks one). None when `spec` is none of these, or names an item nobody here or on the
 /// team board knows (it is then read as any other name).
@@ -143,8 +145,8 @@ pub fn to_work(r: &dyn Reader, ctx: &Ctx, spec: &str) -> Result<Option<To>> {
         // An item of this board's own (not a team outcome) is ours: a teammate's item of the same id is another one.
         if !pr && r.work(&key)?.is_some() && !super::team::is_team_outcome(r, &key)? {
             return Err(Error::usage(format!(
-                "no live session here holds {key}: name a session, `orchestrator`, or a teammate's item as \
-                 person:{key} (`loom room who`)"
+                "no live session here holds {key}: name a session, `orchestrator`, `work:{key}` (everyone on the \
+                 item, or its mailbox until someone takes it), or a teammate's item as person:{key} (`loom room who`)"
             )));
         }
     }

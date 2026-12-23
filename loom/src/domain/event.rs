@@ -66,6 +66,8 @@ pub mod ty {
         WORK_HANDOFF_DRAFT = "work.handoff_draft";
         /// `work order --after` (data `after`, null when cleared).
         WORK_ORDERED = "work.ordered";
+        /// `loom work rekey` (data `from`, `to`): the item's id changed; `from` stays its alias.
+        WORK_REKEYED = "work.rekeyed";
 
         MSG_SENT = "msg.sent";
         MSG_RECEIVED = "msg.received";
@@ -117,6 +119,15 @@ pub mod ty {
         DECISION_EXPLAIN = "decision.explain_asked";
         /// The owner said they are away (questions wait for the Now page first) or back.
         OWNER_PRESENCE = "owner.presence";
+        /// An owner proof loom took (`ops::owner_proof`): a dialog it showed, or an ordinary act the unlock window let
+        /// through; subject the act.
+        OWNER_PROOF = "owner.proof";
+        /// The owner turned full throttle on (`{until}`) or off (subject the `throttle.on` id).
+        THROTTLE_ON = "throttle.on";
+        THROTTLE_OFF = "throttle.off";
+        /// loom answered an agent's non-critical ask with its recommended option (`{option, why}`), for the owner's
+        /// digest (`loom decide digest`).
+        DECISION_AUTO = "decision.auto_decided";
         RULE_ADDED = "rule.added";
         RULE_CONFIRMED = "rule.confirmed";
         RULE_RETIRED = "rule.retired";
@@ -200,6 +211,11 @@ pub mod ty {
         /// The owner put a session to rest, and it woke (data: why).
         SESSION_RESTED = "session.rested";
         SESSION_WOKE = "session.woke";
+        /// A session reopened (`by`: `loom` when loom opened its tab, `resume` from its runtime): loom waits for its
+        /// person's first prompt before waking it.
+        SESSION_REOPENED = "session.reopened";
+        /// A reopened session's first prompt from its person: loom may wake it again.
+        SESSION_PROMPTED = "session.prompted";
         /// The owner set a session to work as a teammate's login (data: login; empty clears it).
         SESSION_WORKS_AS = "session.works_as";
         /// An unanswered request escalated (subject: its M-n; data: to whom).
@@ -212,6 +228,34 @@ pub mod ty {
         SESSION_UNREACHABLE = "session.unreachable";
         CLAIM_SET = "claim.set";
         CLAIM_RELEASED = "claim.released";
+        /// A file reserved before it changes (subject `file:<repo>:<path>`): the holder's proposed version as git objects
+        /// in its own repo (`{repo, path, renamed_to, by, branch, dir, objects, head, tree, blob, mode, work, tool_use}`),
+        /// judged against every live rival in one write transaction. Pending until its tool or commit settles it
+        /// (`claim.held` or `claim.cleared`).
+        CLAIM_TAKE = "claim.take";
+        /// The reserved version landed (`{take, commit}`: the `claim.take` id, and the commit git recorded it in for a
+        /// commit): it holds until the holder ends or its checkout drops it.
+        CLAIM_HELD = "claim.held";
+        /// The reserved version never landed, or the holder's checkout dropped it (`{take, why}`).
+        CLAIM_CLEARED = "claim.cleared";
+        /// A change refused before it was made (subject `file:<repo>:<path>`; data `{repo, branch, path, by, reason,
+        /// theirs, tool_use}`): `reason` is `conflict` (git could not merge it with a live rival's version; counted for
+        /// M9), `unreadable` (git can't read a rival's version) or `busy` (loom could not judge it in time).
+        CLAIM_REFUSED = "claim.refused";
+        /// A commit an agent's command made conflicts with a live rival's reserved version (subject `file:<repo>:<path>`;
+        /// data `{repo, path, commit, branch, gitdir, holder, theirs, how}`), found after the command from its worktree's
+        /// HEAD reflog; the rival is told in the room. A report, never a block: the gate judges at merge.
+        CLAIM_CONFLICT = "claim.conflict";
+        /// The same, for commits no agent's open call made (the owner's terminal, a branch moved with no entry, a PR
+        /// merged with no gate pass), judged late (subject `file:<repo>:<path>`; data `{repo, path, commit, branch, kind,
+        /// theirs, pr}`).
+        CLAIM_LATE = "claim.late";
+        /// Commits loom reserved but could not judge here (subject `gitdir:<dir>`; data `{why, gitdir, dir, fix}`:
+        /// `old_git`, `no_reflog`), once per session and worktree.
+        CLAIM_UNJUDGED = "claim.unjudged";
+        /// The claims part of the merge gate passed for a PR's head, or a merged PR's head was judged afterwards
+        /// (subject: the PR; data `{pr, head, after_merge}`).
+        CLAIM_GATE = "claim.gate";
         HOLD_SET = "hold.set";
         HOLD_RELEASED = "hold.released";
         OVERLAP_FOUND = "overlap.found";

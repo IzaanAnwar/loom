@@ -43,7 +43,7 @@ fn today_obeys_the_local_schedule() {
 fn the_least_advanced_part_holds_the_shared_stage() {
     let id: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
     let part = |laptop: &str, stage| AgentPart {
-        link: AgentItemLink { laptop: laptop.into(), local_id: "ENG-1".into(), shared_id: id },
+        link: AgentItemLink { laptop: laptop.into(), local_id: "ENG-1".into(), label: None, shared_id: id },
         stage,
     };
     let (stage, counts) = today_board::rollup(&[part("left", Stage::InProd), part("right", Stage::InPr)]);

@@ -2,6 +2,7 @@
 //! says what to do), and its kind. Only builders count against the builder limit, so the kind has to come from the
 //! brief, not from the subagent type alone: a general-purpose agent reviews as often as it builds.
 
+use super::item_key::ItemKeys;
 use super::model::RunKind;
 
 const WORDS: &[(RunKind, &[&str])] = &[
@@ -17,14 +18,9 @@ const KIND_LINES: usize = 5;
 /// Subagent types that never build.
 const RESEARCH_TYPES: &[&str] = &["explore", "plan", "claude-code-guide", "statusline-setup"];
 
-/// The item a `Work: CER-n` line names (any line, leading spaces allowed).
-pub fn work_ref(prompt: &str, prefix: &str) -> Option<String> {
-    prompt.lines().find_map(|l| {
-        let rest = l.trim_start().strip_prefix("Work:")?.trim_start();
-        let num: String =
-            rest.strip_prefix(prefix)?.strip_prefix('-')?.chars().take_while(char::is_ascii_digit).collect();
-        (!num.is_empty()).then(|| format!("{prefix}-{num}"))
-    })
+/// The item a `Work: <KEY>-n` line names (any line, leading spaces allowed).
+pub fn work_ref(prompt: &str, keys: &ItemKeys) -> Option<String> {
+    prompt.lines().find_map(|l| keys.id_at(l.trim_start().strip_prefix("Work:")?.trim_start()).map(|(id, _)| id))
 }
 
 fn bare(line: &str) -> String {
@@ -99,7 +95,7 @@ pub fn brief_paths(prompt: &str) -> Vec<String> {
 pub fn classify_with(
     prompt: &str,
     subagent_type: Option<&str>,
-    prefix: &str,
+    keys: &ItemKeys,
     read: &dyn Fn(&str) -> Option<String>,
 ) -> RunKind {
     if let Some(k) = stated(prompt) {
@@ -108,12 +104,12 @@ pub fn classify_with(
     if let Some(k) = brief_paths(prompt).iter().find_map(|p| read(p).as_deref().and_then(stated)) {
         return k;
     }
-    classify(prompt, subagent_type, prefix)
+    classify(prompt, subagent_type, keys)
 }
 
 /// A `Kind: builder|reviewer|research|qa` line, the subagent type, then the headline's words; a brief with a `Work:`
 /// line and nothing else to go on is a builder's (what binding always meant), else `other`.
-pub fn classify(prompt: &str, subagent_type: Option<&str>, prefix: &str) -> RunKind {
+pub fn classify(prompt: &str, subagent_type: Option<&str>, keys: &ItemKeys) -> RunKind {
     if let Some(k) = stated(prompt) {
         return k;
     }
@@ -127,7 +123,7 @@ pub fn classify(prompt: &str, subagent_type: Option<&str>, prefix: &str) -> RunK
     if let Some(k) = headline(prompt).as_deref().and_then(from_words) {
         return k;
     }
-    if work_ref(prompt, prefix).is_some() { RunKind::Builder } else { RunKind::Other }
+    if work_ref(prompt, keys).is_some() { RunKind::Builder } else { RunKind::Other }
 }
 
 #[cfg(test)]
@@ -136,37 +132,37 @@ mod tests {
 
     #[test]
     fn the_work_line_and_the_headline() {
-        let p = "Work: CER-200\n\n**You are building L5 of loom v2:** sessions don't collide.\n";
-        assert_eq!(work_ref(p, "CER").as_deref(), Some("CER-200"));
+        let p = "Work: ITEM-200\n\n**You are building L5 of loom v2:** sessions don't collide.\n";
+        assert_eq!(work_ref(p, &ItemKeys::new(["ITEM"])).as_deref(), Some("ITEM-200"));
         assert_eq!(headline(p).as_deref(), Some("You are building L5 of loom v2: sessions don't collide."));
-        assert_eq!(work_ref("  Work: CER-12, CER-13", "CER").as_deref(), Some("CER-12"));
-        assert_eq!(work_ref("see Work: CER-1", "CER"), None, "only at the start of a line");
-        assert_eq!(work_ref("Work: CER-x", "CER"), None);
+        assert_eq!(work_ref("  Work: ITEM-12, ITEM-13", &ItemKeys::new(["ITEM"])).as_deref(), Some("ITEM-12"));
+        assert_eq!(work_ref("see Work: ITEM-1", &ItemKeys::new(["ITEM"])), None, "only at the start of a line");
+        assert_eq!(work_ref("Work: ITEM-x", &ItemKeys::new(["ITEM"])), None);
     }
 
     #[test]
     fn kinds_from_the_brief() {
-        let k = |p: &str, t: Option<&str>| classify(p, t, "CER");
-        assert_eq!(k("Work: CER-200\nYou are building L5", Some("general-purpose")), RunKind::Builder);
-        assert_eq!(k("Work: CER-12\nReview PR #59 at its head", Some("general-purpose")), RunKind::Reviewer);
-        assert_eq!(k("Work: CER-12\nYou are reviewing the fix", None), RunKind::Reviewer);
-        assert_eq!(k("Work: CER-12\nFix the review findings on #59", None), RunKind::Builder, "the earliest word");
-        assert_eq!(k("Work: CER-88\nAudit email security in prod data", None), RunKind::Research);
-        assert_eq!(k("Work: CER-171\nQA the domains release on QA", None), RunKind::Qa);
-        assert_eq!(k("Work: CER-171\nRun the smoke tests", None), RunKind::Qa);
+        let k = |p: &str, t: Option<&str>| classify(p, t, &ItemKeys::new(["ITEM"]));
+        assert_eq!(k("Work: ITEM-200\nYou are building L5", Some("general-purpose")), RunKind::Builder);
+        assert_eq!(k("Work: ITEM-12\nReview PR #59 at its head", Some("general-purpose")), RunKind::Reviewer);
+        assert_eq!(k("Work: ITEM-12\nYou are reviewing the fix", None), RunKind::Reviewer);
+        assert_eq!(k("Work: ITEM-12\nFix the review findings on #59", None), RunKind::Builder, "the earliest word");
+        assert_eq!(k("Work: ITEM-88\nAudit email security in prod data", None), RunKind::Research);
+        assert_eq!(k("Work: ITEM-171\nQA the domains release on QA", None), RunKind::Qa);
+        assert_eq!(k("Work: ITEM-171\nRun the smoke tests", None), RunKind::Qa);
         assert_eq!(k("Find where the gate opens", Some("Explore")), RunKind::Research);
         assert_eq!(k("Build it", Some("Plan")), RunKind::Research, "a planner never builds");
-        assert_eq!(k("Work: CER-9\nThe thing", Some("general-purpose")), RunKind::Builder);
+        assert_eq!(k("Work: ITEM-9\nThe thing", Some("general-purpose")), RunKind::Builder);
         assert_eq!(k("The thing", None), RunKind::Other);
-        assert_eq!(k("Work: CER-9\nKind: qa\nBuild the QA proof", None), RunKind::Qa, "an explicit Kind line wins");
-        assert_eq!(k("Work: CER-9\nKind: session\nBuild", None), RunKind::Builder, "only a subagent kind");
+        assert_eq!(k("Work: ITEM-9\nKind: qa\nBuild the QA proof", None), RunKind::Qa, "an explicit Kind line wins");
+        assert_eq!(k("Work: ITEM-9\nKind: session\nBuild", None), RunKind::Builder, "only a subagent kind");
         assert_eq!(k("x", Some("code-reviewer")), RunKind::Reviewer);
-        assert_eq!(k("Work: CER-9\nAddress the findings", None), RunKind::Builder, "findings is not find");
-        let qa = "Work: CER-186\n**Kind:** QA (evidence only)\n\nFix nothing; gather the proof";
+        assert_eq!(k("Work: ITEM-9\nAddress the findings", None), RunKind::Builder, "findings is not find");
+        let qa = "Work: ITEM-186\n**Kind:** QA (evidence only)\n\nFix nothing; gather the proof";
         assert_eq!(k(qa, Some("general-purpose")), RunKind::Qa, "a marked-up, upper-case Kind line with words after");
-        assert_eq!(k("Work: CER-186\n\nkind: qa\nBuild the proof", None), RunKind::Qa, "lower case, after a blank");
+        assert_eq!(k("Work: ITEM-186\n\nkind: qa\nBuild the proof", None), RunKind::Qa, "lower case, after a blank");
         assert_eq!(headline(qa).as_deref(), Some("Fix nothing; gather the proof"));
-        let deep = "Work: CER-9\nBuild it\na\nb\nc\nd\nKind: reviewer";
+        let deep = "Work: ITEM-9\nBuild it\na\nb\nc\nd\nKind: reviewer";
         assert_eq!(k(deep, None), RunKind::Builder, "a Kind line past the first lines is task text");
     }
 
@@ -175,14 +171,16 @@ mod tests {
     #[test]
     fn a_review_only_brief_or_brief_file_is_a_reviewer() {
         let none = |_: &str| None;
-        let k = |p: &str, read: &dyn Fn(&str) -> Option<String>| classify_with(p, Some("general-purpose"), "CER", read);
-        assert_eq!(k("Work: CER-290\nReview-only: the infra PR at its head", &none), RunKind::Reviewer);
-        assert_eq!(k("Work: CER-290\nThis is a read-only review of #200", &none), RunKind::Reviewer);
-        let brief = "Work: CER-290\n\nYour brief is /tmp/briefs/cer-290-brief.md. Read it first.";
+        let k = |p: &str, read: &dyn Fn(&str) -> Option<String>| {
+            classify_with(p, Some("general-purpose"), &ItemKeys::new(["ITEM"]), read)
+        };
+        assert_eq!(k("Work: ITEM-290\nReview-only: the infra PR at its head", &none), RunKind::Reviewer);
+        assert_eq!(k("Work: ITEM-290\nThis is a read-only review of #200", &none), RunKind::Reviewer);
+        let brief = "Work: ITEM-290\n\nYour brief is /tmp/briefs/item-290-brief.md. Read it first.";
         assert_eq!(k(brief, &none), RunKind::Builder, "no file to read: the Work line");
         let file =
-            |p: &str| (p == "/tmp/briefs/cer-290-brief.md").then(|| "Work: CER-290\nKind: reviewer\n".to_string());
+            |p: &str| (p == "/tmp/briefs/item-290-brief.md").then(|| "Work: ITEM-290\nKind: reviewer\n".to_string());
         assert_eq!(k(brief, &file), RunKind::Reviewer);
-        assert_eq!(brief_paths(brief), vec!["/tmp/briefs/cer-290-brief.md"]);
+        assert_eq!(brief_paths(brief), vec!["/tmp/briefs/item-290-brief.md"]);
     }
 }

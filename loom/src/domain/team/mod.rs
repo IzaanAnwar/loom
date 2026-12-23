@@ -13,5 +13,5 @@ pub mod sealed;
 pub mod shared;
 pub mod transport;
 
-pub use envelope::{Address, Envelope, TeamKind};
+pub use envelope::{ACCEPTS_ITEM_LABELS, Address, Envelope, TeamKind};
 pub use transport::{MemoryHub, MemoryTransport, Pulled, TeamTransport};

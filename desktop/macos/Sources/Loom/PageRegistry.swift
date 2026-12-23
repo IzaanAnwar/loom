@@ -5,13 +5,14 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
     case today
     case work
     case room
+    case sessions
     case insights
     case docs
     /// One agent's page; which one is the model's `shownAgent`.
     case agent
 
     /// The places the sidebar lists, in order.
-    static let places: [Destination] = [.today, .work, .room, .insights, .docs]
+    static let places: [Destination] = [.today, .work, .room, .sessions, .insights, .docs]
 
     var id: String { rawValue }
 
@@ -20,6 +21,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .today: "Today"
         case .work: "Work"
         case .room: "Room"
+        case .sessions: "Sessions"
         case .insights: "Insights"
         case .docs: "Docs"
         case .agent: "Agent"
@@ -31,13 +33,14 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .today: "sun.max"
         case .work: "text.alignleft"
         case .room: "bubble.left"
+        case .sessions: "terminal"
         case .insights: "chart.bar.xaxis"
         case .docs: "doc"
         case .agent: "person"
         }
     }
 
-    /// ⌘1 to ⌘5, in sidebar order.
+    /// ⌘1 to ⌘6, in sidebar order.
     var shortcut: KeyEquivalent {
         KeyEquivalent(Character("\((Destination.places.firstIndex(of: self) ?? 0) + 1)"))
     }
@@ -48,7 +51,8 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .today: ["Needs you", "Decisions", "Feed", "Home", "Now"]
         case .work: ["Board", "Agents", "Shared board", "Plan", "Modules", "Labels", "Archive", "Roadmap", "Finished"]
         case .room: ["Chat", "Messages", "Threads", "Secrets"]
-        case .insights: ["Releases", "Reviews", "Learning", "Rules", "Mistakes", "KPIs", "Quality", "Team", "Sessions", "Coordination", "Capacity"]
+        case .sessions: ["Resume", "Restore", "Terminals", "Accounts"]
+        case .insights: ["Releases", "Reviews", "Learning", "Rules", "Mistakes", "KPIs", "Quality", "Team", "Coordination", "Capacity"]
         case .docs: ["Documents", "Plans", "Notes"]
         case .agent: []
         }
@@ -60,6 +64,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .today: TodayView(model: model)
         case .work: WorkView(model: model)
         case .room: RoomPage(model: model)
+        case .sessions: SessionsPage(model: model)
         case .insights: InsightsPage(model: model)
         case .docs: DocsPage(model: model)
         case .agent: AgentPage(model: model, id: model.shownAgent ?? "")

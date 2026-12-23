@@ -180,7 +180,7 @@ pub fn daily(db: &dyn HubStore, day_start: Ts) -> Result<Daily> {
     let b = board::board(db, end)?;
     for o in &b.outcomes {
         for c in &o.children {
-            let label = format!("{} {}/{}", o.outcome.id, c.person_id, c.work_id);
+            let label = format!("{} {}/{}", o.outcome.id, c.person_id, c.label.as_ref().unwrap_or(&c.work_id));
             if c.stage == Stage::InProd && c.since >= day_start && c.since < end {
                 in_prod.push(label);
             } else if matches!(c.stage, Stage::Merged | Stage::OnQa) {

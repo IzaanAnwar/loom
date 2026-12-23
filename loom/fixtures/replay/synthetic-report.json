@@ -142,14 +142,17 @@
       "measure": "Overlapping edits found after they were made",
       "unit": "warnings",
       "basis": "proxy",
-      "definition": "loom's warnings that two open branches change the same files in a way git cannot merge or that both add one migration number (overlap.found), one per pair. A stand-in for the overlaps on loom's own log: edits the detector never saw (no commits read, or no session on either branch) are not in it. A controlled run's arms are compared by `loom replay conflicts`, the same detector over the branches each arm left, whoever held them.",
+      "definition": "loom's warnings that two open branches change the same files in a way git cannot merge or that both add one migration number (overlap.found), one per pair. A stand-in for the overlaps on loom's own log: edits the detector never saw (no commits read, or no session on either branch) are not in it. The claim guard's coverage is reported beside it (changes made, and of them those whose own tool call or commit the guard judged; warnings whose both branches passed the guard); what the rule leaves is filled only for a window the guard covered whole. A controlled run's arms are compared by `loom replay conflicts`, the same detector over the branches each arm left, whoever held them.",
       "seen": 2,
       "with_rules": null,
       "goal": "zero",
       "target": 0,
       "parts": {
         "both_branches_held_by_sessions": 1,
-        "one_branch_held_by_a_session": 1
+        "changes_made": 0,
+        "changes_made_and_judged": 0,
+        "one_branch_held_by_a_session": 1,
+        "warnings_with_both_branches_guarded": 0
       }
     },
     {

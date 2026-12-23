@@ -3,7 +3,7 @@
   import { link, workPath } from '../../lib/router.svelte';
   import Icon from '../../lib/icons/Icon.svelte';
 
-  /** CER-503: one epic as one row, the same on the Roadmap, Home and the epic's page: its short title, a bar and
+  /** LOOM-503: one epic as one row, the same on the Roadmap, Home and the epic's page: its short title, a bar and
    *  the percent of its parts live, "8 of 21 parts live", the date (or who owes the plan), and
    *  one status word. An at-risk row says why on a full-width line of its own, never clipped. The numbers and words
    *  come from loom (`ops::epic_rows`); nothing is computed here. */

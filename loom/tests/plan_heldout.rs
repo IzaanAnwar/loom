@@ -268,18 +268,19 @@ fn score_nudge() -> (usize, usize, usize, usize, Vec<String>) {
         let v: serde_json::Value = serde_json::from_str(l).unwrap();
         let text = v["text"].as_str().unwrap();
         let want = v["plan_worthy"].as_bool().unwrap();
-        let got = planning::states_outcome(text, "CER");
-        *hist.entry((planning::nudge_score(text, "CER"), want)).or_insert(0) += 1;
+        let keys = loom::domain::item_key::ItemKeys::new(["ITEM"]);
+        let got = planning::states_outcome(text, &keys);
+        *hist.entry((planning::nudge_score(text, &keys), want)).or_insert(0) += 1;
         match (want, got) {
             (true, true) => tp += 1,
             (false, true) => {
                 fp += 1;
-                let n = planning::nudge_score(text, "CER");
+                let n = planning::nudge_score(text, &keys);
                 misses.push(format!("false nudge ({}, {n}): {}", v["origin"], &text[..text.len().min(90)]));
             }
             (true, false) => {
                 fneg += 1;
-                let n = planning::nudge_score(text, "CER");
+                let n = planning::nudge_score(text, &keys);
                 misses.push(format!("missed ({}, {n}): {}", v["origin"], &text[..text.len().min(90)]));
             }
             (false, false) => tn += 1,

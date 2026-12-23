@@ -1,5 +1,6 @@
 // Shared pieces of loom's native pages: a JSON value for the page operations' answers, a loader that keeps
-// a page fresh, and the small views every page uses.
+// a page fresh, and the small views every page uses. Layout follows OpenBoard's calm, dense lists (MIT); see
+// THIRD_PARTY_NOTICES.md.
 import SwiftUI
 
 /// Any JSON a page operation returns. Pages read the fields they show; a field the core adds later is ignored.

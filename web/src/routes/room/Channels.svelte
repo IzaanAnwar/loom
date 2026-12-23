@@ -5,7 +5,7 @@
   import Icon from '../../lib/icons/Icon.svelte';
   import { channelPath, deskPath, hue, initials, type View } from './room';
 
-  /** The rail (CER-316): the owner's places first (Overview, Needs you), then the desk (everyone and each session),
+  /** The rail (LOOM-316): the owner's places first (Overview, Needs you), then the desk (everyone and each session),
    *  then items, and the agents' own channels folded under Agents. Unread is bold with a count; a question waiting
    *  on the owner is a red badge. */
   let {

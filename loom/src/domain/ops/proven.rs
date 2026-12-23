@@ -16,13 +16,28 @@ use crate::store::{Reader, Tx};
 pub struct Proven {
     prompt: String,
     head: Option<String>,
+    /// It passed on the owner's unlock window, with no dialog: the agent's act, not the owner's.
+    window: bool,
 }
+
+/// The `grant` an act on the owner's unlock window is recorded under.
+pub const WINDOW_GRANT: &str = "owner-unlock-window";
 
 impl Proven {
     /// Runs `prove` (the system's owner proof in the CLI, `owner::prove_fresh`) with `prompt`.
     pub fn by(prompt: String, head: Option<String>, prove: &dyn Fn(&str) -> Result<()>) -> Result<Proven> {
         prove(&prompt)?;
-        Ok(Proven { prompt, head })
+        Ok(Proven { prompt, head, window: false })
+    }
+
+    /// An agent's relayed handover of the owner's PR: who merges it, so the owner's dialog every time.
+    pub fn handover(prompt: String) -> Result<Proven> {
+        Proven::by(prompt, None, &|w| crate::owner::prove_fresh(crate::owner::Act::Merge, w))
+    }
+
+    /// Whether it passed on the unlock window rather than a dialog.
+    pub fn on_window(&self) -> bool {
+        self.window
     }
 
     pub fn prompt(&self) -> &str {
@@ -66,6 +81,9 @@ pub fn owner_confirmed<'a>(
         return Ok(ctx.clone());
     }
     match proven {
+        Some(p) if p.prompt == confirmed.words && p.window => {
+            Ok(Ctx { grant: Some(WINDOW_GRANT.into()), on_behalf_of: Some(ctx.cfg.me.id.clone()), ..ctx.clone() })
+        }
         Some(p) if p.prompt == confirmed.words => {
             Ok(Ctx { actor: self_actor(ctx.cfg), grant: None, on_behalf_of: None, ..ctx.clone() })
         }
@@ -92,7 +110,7 @@ pub fn gate_words(r: &dyn Reader, d: &Decision, verb: &str) -> Result<String> {
     Ok(format!("{verb} {}", gate_facts(r, d)?.0))
 }
 
-/// The gate as loom names it ("the release gate D-12 for acme/app#5 at 1a2b3c4 on CER-12 (risk high)"), and its head.
+/// The gate as loom names it ("the release gate D-12 for acme/app#5 at 1a2b3c4 on ITEM-12 (risk high)"), and its head.
 fn gate_facts(r: &dyn Reader, d: &Decision) -> Result<(String, Option<String>)> {
     let Some(gate) = d.gate_for else {
         return Err(Error::usage(format!("{} is not a gate", d.id)));
@@ -220,6 +238,37 @@ mod tests {
         assert_eq!(shown("a\u{2028}b\u{2029}c"), "a\\u{2028}b\\u{2029}c", "line and paragraph separators too");
     }
 
+    /// An agent's act that passed on the owner's window stays the agent's, marked as under the window.
+    #[test]
+    fn an_act_on_the_window_is_recorded_as_the_agents() {
+        let cfg = crate::config::Config::layered("", "test").unwrap();
+        let agent = Actor {
+            id: "agent:s1".into(),
+            kind: ActorKind::Agent,
+            name: Some("s1".into()),
+            gh_login: None,
+            linear_id: None,
+            is_self: false,
+        };
+        let ctx = Ctx {
+            cfg: &cfg,
+            now: crate::clock::Ts::from_unix_ms(0),
+            actor: agent,
+            session_id: Some("s1".into()),
+            run_id: None,
+            source: Source::Cli,
+            grant: None,
+            on_behalf_of: None,
+        };
+        let words = Confirmation { words: "hand over acme/app#8".into(), identity: "pr 8".into() };
+        let window = Proven { prompt: words.words.clone(), head: None, window: true };
+        let by = owner_confirmed(&ctx, &words, &words, Some(&window)).unwrap();
+        assert_eq!((by.actor.id.as_str(), by.grant.as_deref()), ("agent:s1", Some(WINDOW_GRANT)));
+        assert_eq!(by.on_behalf_of.as_deref(), Some(cfg.me.id.as_str()));
+        let shown = Proven { window: false, ..window };
+        assert!(owner_confirmed(&ctx, &words, &words, Some(&shown)).unwrap().is_human(), "a dialog is the owner's own");
+    }
+
     /// The desktop's Touch ID words for a setting name it a setting and show the value as stored.
     #[test]
     fn a_setting_prompt_shows_the_stored_value() {
@@ -266,13 +315,19 @@ pub fn config_summary(changes: &[(String, String)]) -> String {
 }
 
 /// After the owner's proof for an agent's config `command`: each open or answered config decision recorded for exactly
-/// that command (`command` in its ask's data) is closed as applied. Returns their ids.
-pub fn config_applied(tx: &mut dyn Tx, ctx: &Ctx, command: &str) -> Result<Vec<String>> {
+/// that command (`command` in its ask's data) is closed as applied. Returns their ids. A change that passed on the
+/// owner's unlock window (`on_window`) is closed as the agent's, under the window.
+pub fn config_applied(tx: &mut dyn Tx, ctx: &Ctx, command: &str, on_window: bool) -> Result<Vec<String>> {
     let q = crate::store::DecisionQuery {
         states: vec![DecisionState::Open, DecisionState::Answered],
         ..Default::default()
     };
-    let owner = Ctx { actor: self_actor(ctx.cfg), source: Source::Cli, grant: None, on_behalf_of: None, ..ctx.clone() };
+    let owner = match on_window {
+        true => Ctx { grant: Some(WINDOW_GRANT.into()), on_behalf_of: Some(ctx.cfg.me.id.clone()), ..ctx.clone() },
+        false => {
+            Ctx { actor: self_actor(ctx.cfg), source: Source::Cli, grant: None, on_behalf_of: None, ..ctx.clone() }
+        }
+    };
     let mut out = Vec::new();
     for d in tx.decisions(&q)?.into_iter().filter(|d| d.kind == DecisionKind::Command && d.gate_for.is_none()) {
         if recorded_command(&*tx, &d.id)?.as_deref() != Some(command) {

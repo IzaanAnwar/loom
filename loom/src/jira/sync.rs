@@ -848,7 +848,7 @@ mod tests {
         assert!(!actions.iter().any(Action::writes), "a rerun on the same state writes nothing: {actions:?}");
     }
 
-    /// The writes and adoptions only: the tests before CER-744 never had settled sides, so loom records each field
+    /// The writes and adoptions only: the tests before LOOM-744 never had settled sides, so loom records each field
     /// it finds in step.
     fn without_notes(p: &Plan, ours: &[Issue]) -> (Vec<Action>, Vec<String>) {
         let (a, w) = decide(p, ours);
@@ -872,7 +872,7 @@ mod tests {
         c
     }
 
-    /// CER-744, the ping-pong: a person moves the card in Jira while loom's stage stays; loom used to plan a
+    /// LOOM-744, the ping-pong: a person moves the card in Jira while loom's stage stays; loom used to plan a
     /// transition back on every sync. Now it plans none and records Jira's status; their label stays too.
     #[test]
     fn a_status_moved_in_jira_is_respected_not_moved_back() {
@@ -961,7 +961,7 @@ mod tests {
         assert!(decide(&p, &[i]).0.is_empty(), "asked once: nothing until it is answered");
     }
 
-    /// A card loom made with no record of what loom wrote (written before CER-744, when loom wrote both fields
+    /// A card loom made with no record of what loom wrote (written before LOOM-744, when loom wrote both fields
     /// every sync): a difference is loom's change not written yet, so it is pushed, never adopted into the item.
     #[test]
     fn with_no_record_a_card_loom_made_gets_its_unwritten_change() {

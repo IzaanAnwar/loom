@@ -1,6 +1,6 @@
-# Held-out evaluation set for the planner (CER-489)
+# Held-out evaluation set for the planner (LOOM-489)
 
-Written 2026-11-24 by an eval author who did not read the planner's code, its checks, its fixtures, its eval tests or the CER-489 design doc. The only inputs were:
+Written 2026-11-24 by an eval author who did not read the planner's code, its checks, its fixtures, its eval tests or the LOOM-489 design doc. The only inputs were:
 - `briefs/reports/planning-pain-history-2026-11-24.md`;
 - `briefs/reports/epp-icann-planning-history-2026-11-24.md`;
 - `briefs/reports/planning-principles-2026-11-24.md` (anti-patterns in section D);

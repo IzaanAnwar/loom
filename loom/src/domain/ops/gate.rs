@@ -7,7 +7,7 @@ use crate::store::{DecisionQuery, Reader, Tx};
 
 use super::{Ctx, need_work};
 
-/// The PR URL a decision names at the end of its `unblocks` ("CER-1 merge (<url>)"): on github.com or a GitHub
+/// The PR URL a decision names at the end of its `unblocks` ("ITEM-1 merge (<url>)"): on github.com or a GitHub
 /// Enterprise Server, read by the shared PR URL parser.
 pub fn pr_of(unblocks: &str) -> Option<&str> {
     let inner = unblocks.trim_end().strip_suffix(')')?;
@@ -62,7 +62,7 @@ pub fn hub_ctx<'a>(tx: &mut dyn Tx, ctx: &Ctx<'a>) -> Result<Ctx<'a>> {
     Ok(Ctx { actor, session_id: None, run_id: None, grant: None, on_behalf_of: None, ..ctx.clone() })
 }
 
-/// A gate whose PR is closed without merging: moot, whatever its state says (gates from before CER-583).
+/// A gate whose PR is closed without merging: moot, whatever its state says (gates from before LOOM-583).
 pub fn on_closed_pr(r: &dyn Reader, d: &Decision) -> Result<bool> {
     let Some(url) = pr_of(&d.unblocks) else { return Ok(false) };
     Ok(r.pr(url)?.is_some_and(|p| p.state == PrState::Closed))
@@ -101,7 +101,7 @@ pub fn check(r: &dyn Reader, ctx: &Ctx, work_id: Option<&str>, pr: Option<&str>,
     let open = work.as_deref().map(|w| holding(r, w, before)).transpose()?.unwrap_or_default();
     let ok = open.is_empty();
     let pr = pr.map(str::to_string);
-    Ok(GateCheck { work_id: work, pr, before, ok, open, claimed_by: None, ready: None, refused: None })
+    Ok(GateCheck { work_id: work, pr, before, ok, open, claimed_by: None, ready: None, refused: None, claims: None })
 }
 
 /// Whether the caller may merge the PR at `url` now, at exactly what `pin` pins: its readiness and who may merge it
@@ -116,7 +116,17 @@ pub fn check_merge(r: &dyn Reader, ctx: &Ctx, url: &str, pin: &super::merge::Pin
     };
     let ok = claimed_by.is_none() && ready.as_ref().is_some_and(|x| x.ready);
     let (work_id, pr) = (p.work_id, Some(p.url));
-    Ok(GateCheck { work_id, pr, before: GateFor::Merge, ok, open: Vec::new(), claimed_by, ready, refused })
+    Ok(GateCheck {
+        work_id,
+        pr,
+        before: GateFor::Merge,
+        ok,
+        open: Vec::new(),
+        claimed_by,
+        ready,
+        refused,
+        claims: None,
+    })
 }
 
 /// Why an item's open gates are dropped once it shipped or was cancelled.
@@ -126,8 +136,13 @@ pub const SHIPPED_GATE: &str = "the item shipped; its gate is moot";
 /// council's or a rule's, and not an agent acting on the owner's behalf.
 pub fn answered_by_owner(d: &Decision) -> bool {
     match &d.answer_from {
-        Some(f) => matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Import) && d.answered_grant.is_none(),
-        None => d.answered_grant.is_none() && d.answered_by.as_deref().is_some_and(|b| !b.starts_with("service:") && !b.starts_with("agent:")),
+        Some(f) => {
+            matches!(f.via, AnswerVia::Board | AnswerVia::Terminal | AnswerVia::Import) && d.answered_grant.is_none()
+        }
+        None => {
+            d.answered_grant.is_none()
+                && d.answered_by.as_deref().is_some_and(|b| !b.starts_with("service:") && !b.starts_with("agent:"))
+        }
     }
 }
 

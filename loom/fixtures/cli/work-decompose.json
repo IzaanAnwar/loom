@@ -1,13 +1,13 @@
 {
-  "parent_id": "CER-130",
+  "parent_id": "ITEM-130",
   "applied": false,
   "approved_by": null,
   "items": [
-    {"key": "core", "id": "CER-142", "title": "Alert scheduler", "repo": "acme-cert-manager",
+    {"key": "core", "id": "ITEM-142", "title": "Alert scheduler", "repo": "acme-cert-manager",
      "type": "feature", "risk": "medium", "priority": "high", "accountable_id": "owner", "blocked_by": [],
      "domains": ["schema"], "proofs": ["A cert 14 days from expiry produces one alert row"]},
-    {"key": "mail", "id": "CER-143", "title": "Alert email", "repo": "acme-app", "type": "feature",
-     "risk": "low", "priority": "medium", "accountable_id": "owner", "blocked_by": ["CER-142"], "domains": [],
+    {"key": "mail", "id": "ITEM-143", "title": "Alert email", "repo": "acme-app", "type": "feature",
+     "risk": "low", "priority": "medium", "accountable_id": "owner", "blocked_by": ["ITEM-142"], "domains": [],
      "proofs": ["The QA inbox receives the alert"]}
   ]
 }

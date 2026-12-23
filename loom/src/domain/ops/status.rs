@@ -30,6 +30,7 @@ pub fn status(r: &dyn Reader, ctx: &Ctx) -> Result<Status> {
         model_weekly_pct: weekly.and(super::usage::latest_for(r, ctx, "seven_day")?.map(|s| s.pct)),
         full_access: super::grant::active(r, ctx.now)?,
         sync_stalled: crate::domain::ops::status::sync_stalled(r, ctx.cfg, ctx.now)?,
+        throttle: super::throttle::active(r, ctx.now)?,
         line: String::new(),
     };
     Ok(Status { line: line(&s), ..s })
@@ -53,6 +54,9 @@ fn line(s: &Status) -> String {
     }
     if s.full_access.is_some() {
         parts.push("agents: full access".into());
+    }
+    if s.throttle.is_some() {
+        parts.push("full throttle".into());
     }
     if s.sync_stalled.is_some() {
         parts.push("GitHub sync stalled".into());

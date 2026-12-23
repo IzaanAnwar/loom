@@ -70,6 +70,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
 
         // Room.
         RoomWho => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room::who(r, ctx, true)?))),
+        RoomNow => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::room_now::now(r, ctx)?))),
         RoomChannels => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::channel::channels(r, ctx)?))),
         RoomStream => arguments::<StreamArgs>(args).and_then(|a| {
             let channel = a.channel.clone().unwrap_or_else(|| ops::channel::ALL.to_string());
@@ -86,18 +87,9 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             let hours = a.hours.unwrap_or(24 * 7).min(24 * 90);
             read(app, &|r, ctx| value(ops::room::threads(r, ctx.now.minus(Duration::from_secs(hours * 3600)))?))
         }),
-        RoomThread => arguments::<ItemArgs>(args).and_then(|a| {
-            read(app, &|r, ctx| {
-                let work = ops::need_work(r, &a.id)?;
-                Ok(json!({
-                    "messages": ops::room::thread(r, ctx, &work.id)?,
-                    "pins": ops::pin::list(r, Some(&work.id), false)?,
-                    "artefacts": ops::artefact::list(r, Some(&work.id))?,
-                    "work": work.id,
-                    "title": work.title,
-                }))
-            })
-        }),
+        RoomThread => {
+            arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::room::item_thread(r, ctx, &a.id)?)))
+        }
         RoomDigest => arguments::<HoursArgs>(args).and_then(|a| {
             let hours = a.hours.unwrap_or(24).min(24 * 30);
             read(app, &|r, ctx| value(ops::room::digest(r, ctx.now, ctx.now.minus(Duration::from_secs(hours * 3600)))?))
@@ -266,8 +258,40 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SettingsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::settings::list(r, ctx.cfg)?))),
         CapacitySet => arguments::<CapacityArgs>(args).and_then(|a| capacity_set(app, a)),
 
+        // Sessions.
+        SessionsList => empty(args).and_then(|()| sessions_list(app)),
+        SessionResume => arguments::<ItemArgs>(args).and_then(|a| session_resume(app, &a.id)),
+        SessionsRestore => arguments::<SessionsRestoreArgs>(args).and_then(|a| sessions_restore(app, &a.ids)),
+
         _ => return None,
     })
+}
+
+/// Recent sessions with their resume command, restore mark and description.
+fn sessions_list(app: &mut App) -> Result<Value> {
+    let facts = loom::host::ResumeFacts::read();
+    app.read(|r, ctx| {
+        let within = ops::settings::duration(r, ctx.cfg, "session.restore_within")?;
+        value(ops::resume::list(r, ctx.now, within, &facts.probe())?)
+    })
+}
+
+/// The `session.terminal` setting, else Ghostty or iTerm when installed, else Terminal.
+fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
+    let setting = app.read(|r, ctx| ops::settings::get(r, ctx.cfg, "session.terminal"))?;
+    loom::terminal::choose(&setting, None, &loom::terminal::installed)
+}
+
+/// Opens one session in a new terminal tab; refused while it runs or opens.
+fn session_resume(app: &mut App, id: &str) -> Result<Value> {
+    let terminal = session_terminal(app)?;
+    value(loom::cli::core::session::resume_session(app, Source::Ui, id, terminal)?)
+}
+
+/// Opens the restore set the page showed (`ids`), one tab each; returns those opened and those that failed.
+fn sessions_restore(app: &mut App, ids: &[String]) -> Result<Value> {
+    let terminal = session_terminal(app)?;
+    value(loom::cli::core::session::restore_sessions(app, Source::Ui, None, Some(ids), terminal)?)
 }
 
 fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {
@@ -282,14 +306,15 @@ fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> 
     })
 }
 
-/// The owner confirms an act with loom's words: one system check (Touch ID or the password), never for a test
-/// database. Nothing is written when it is declined.
-fn confirm(app: &mut App, words: &str) -> Result<()> {
+/// The owner confirms an act with loom's words: one system check (Touch ID or the password) for a critical act
+/// (`owner::Act`), none for an ordinary one (the signed-in owner, as on the board), never for a test database.
+/// Nothing is written when it is declined.
+fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
     let ask = app.read(|r, ctx| {
         require_owner(ctx)?;
         ask_native(r)
     })?;
-    if ask { loom::owner::confirm_action(words) } else { Ok(()) }
+    if ask { loom::owner::confirm_action(act, words) } else { Ok(()) }
 }
 
 /// One line of an owner's text in a confirm dialog.
@@ -300,13 +325,16 @@ fn line(text: &str) -> String {
 
 fn home(app: &mut App) -> Result<Value> {
     use ops::home::{HomePart, assemble, home_part};
-    let (home, locks, grant, cfg) = app.read(|r, ctx| {
+    let home = app.read(|r, ctx| {
         let head = home_part(r, ctx, HomePart::Head)?;
         let live = home_part(r, ctx, HomePart::Live)?;
         let rest = home_part(r, ctx, HomePart::Rest)?;
-        Ok((assemble(ctx, head, live, rest), r.locks()?, ops::grant::active(r, ctx.now)?, ctx.cfg.clone()))
+        let throttle = ops::throttle::active(r, ctx.now)?;
+        Ok((assemble(ctx, head, live, rest), r.locks()?, ops::grant::active(r, ctx.now)?, ctx.cfg.clone(), throttle))
     })?;
+    let (home, locks, grant, cfg, throttle) = home;
     let mut view = value(home)?;
+    view["throttle"] = value(throttle.as_ref().map(|t| json!({"throttle": t, "line": ops::throttle::line(t)})))?;
     view["machine"] = value(loom::server::machine::read(&cfg, locks, grant))?;
     view["demo"] = false.into();
     Ok(view)
@@ -356,7 +384,8 @@ fn close_decision(app: &mut App, operation: Operation, id: &str) -> Result<Value
     })?;
     let verb = if operation == Operation::DecisionDone { "Close" } else { "Drop" };
     if decision.gate_for.is_some() {
-        confirm(app, &format!("{verb} gate {}: {}", decision.id, line(&decision.what)))?;
+        let act = loom::owner::Act::of_gate(decision.gate_for);
+        confirm(app, act, &format!("{verb} gate {}: {}", decision.id, line(&decision.what)))?;
     }
     owner_write(app, |tx, ctx| {
         if need_decision(&*tx, id)? != decision {
@@ -380,11 +409,15 @@ fn supersede(app: &mut App, a: SupersedeArgs) -> Result<Value> {
     })?;
     if let Some((words, head)) = approval {
         let ask = app.read(|r, _| ask_native(r))?;
-        let proof = proven::Proven::by(words, head, &|text| if ask { loom::owner::confirm_action(text) } else { Ok(()) })?;
+        let act = loom::owner::Act::of_gate(decision.gate_for);
+        let proof =
+            proven::Proven::by(words, head, &|text| if ask { loom::owner::confirm_action(act, text) } else { Ok(()) })?;
         return owner_write(app, |tx, ctx| value(proven::supersede(tx, ctx, &decision, &a.answer, &a.reason, &proof)?));
     }
     if decision.gate_for.is_some() {
-        confirm(app, &format!("Change the answer to gate {} to \"{}\"", decision.id, line(&a.answer)))?;
+        // Not an approval (that took the branch above): ordinary.
+        let act = loom::owner::Act::Ordinary;
+        confirm(app, act, &format!("Change the answer to gate {} to \"{}\"", decision.id, line(&a.answer)))?;
     }
     owner_write(app, |tx, ctx| {
         if need_decision(&*tx, &a.id)? != decision {
@@ -403,7 +436,8 @@ fn approve_plan(app: &mut App, a: PlanApproveArgs) -> Result<Value> {
     if decision.kind != DecisionKind::Approval || decision.work_id.as_deref() != Some(parent.id.as_str()) {
         return Err(Error::usage(format!("{} is not the plan approval of {}", decision.id, parent.id)));
     }
-    confirm(app, &format!("Approve plan {} and create its items under {}: {}", decision.id, parent.id, line(&parent.title)))?;
+    let words = format!("Approve plan {} and create its items under {}: {}", decision.id, parent.id, line(&parent.title));
+    confirm(app, loom::owner::Act::Ordinary, &words)?;
     owner_write(app, |tx, ctx| {
         if need_decision(&*tx, &a.decision)? != decision {
             return Err(Error::refused("this plan changed. Review the current proposal first"));
@@ -576,7 +610,8 @@ fn promote(app: &mut App, id: &str) -> Result<Value> {
             .collect();
         Ok((epic, waiting))
     })?;
-    confirm(app, &format!("Put {} and {} waiting children on now: {}", epic.id, waiting.len(), line(&epic.title)))?;
+    let words = format!("Put {} and {} waiting children on now: {}", epic.id, waiting.len(), line(&epic.title));
+    confirm(app, loom::owner::Act::Ordinary, &words)?;
     owner_write(app, |tx, ctx| {
         let mut planned = Vec::new();
         if epic.horizon != Horizon::Now {
@@ -631,7 +666,7 @@ fn releases(r: &dyn Reader, ctx: &Ctx) -> Result<Value> {
 
 /// The owner's review profile for a repo: confirmed once, as every owner-only setting.
 fn review_set(app: &mut App, a: ReviewSetArgs) -> Result<Value> {
-    confirm(app, &format!("Change the review profile of {}", line(&a.repo)))?;
+    confirm(app, loom::owner::Act::Ordinary, &format!("Change the review profile of {}", line(&a.repo)))?;
     let (cfg, key, edits) = app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
         ops::review::set(tx, ctx, &a.repo, &a.body_md, a.why.as_deref())?;
@@ -654,7 +689,7 @@ fn rule_act(app: &mut App, operation: Operation, args: Value) -> Result<Value> {
         r.rules(true)?.into_iter().find(|rule| rule.id == id).ok_or_else(|| Error::not_found("rule", &id))
     })?;
     let verb = if why.is_none() { "Accept" } else { "Retire" };
-    confirm(app, &format!("{verb} rule {}: {}", rule.id, line(&rule.text)))?;
+    confirm(app, loom::owner::Act::Ordinary, &format!("{verb} rule {}: {}", rule.id, line(&rule.text)))?;
     owner_write(app, |tx, ctx| {
         let done = match &why {
             None => ops::rule::confirm(tx, ctx, &id)?,
@@ -747,7 +782,7 @@ fn capacity_set(app: &mut App, a: CapacityArgs) -> Result<Value> {
     if changes.is_empty() {
         return Err(Error::usage("nothing to change"));
     }
-    confirm(app, &format!("Set loom's capacity: {}", words.join(", ")))?;
+    confirm(app, loom::owner::Act::Ordinary, &format!("Set loom's capacity: {}", words.join(", ")))?;
     owner_write(app, |tx, ctx| {
         for change in changes {
             ops::capacity::set(tx, ctx, change, a.why.as_deref())?;
@@ -813,6 +848,7 @@ mod tests {
             ("board.get", "columns"),
             ("decision.list", ""),
             ("room.who", "members"),
+            ("room.now", "outcomes"),
             ("room.channels", ""),
             ("room.threads", ""),
             ("room.digest", ""),
@@ -951,7 +987,7 @@ mod tests {
             repo: "acme/acme-app".into(),
             number: 77,
             author_id: None,
-            branch: Some("cer-1-invoices".into()),
+            branch: Some("item-1-invoices".into()),
             base: Some("main".into()),
             work_id: Some(work.into()),
             title: Some("Invoices".into()),

@@ -21,7 +21,7 @@ test('the Mistakes page shows what hooks saw and what people wrote, with agentsâ
   });
   expect(denied).toContain('"deny"');
   const human = loom<{ id: string }>(['mistake', 'add', '--kind', 'process_skip', '--detected-by', 'owner', '-m', 'merged before the final review']);
-  const claim = loom<{ id: string; provenance: string }>(['mistake', 'add', '--kind', 'hallucination', '-m', 'I said the deploy ran', '--impact', 'CER-1'], {
+  const claim = loom<{ id: string; provenance: string }>(['mistake', 'add', '--kind', 'hallucination', '-m', 'I said the deploy ran', '--impact', 'ITEM-1'], {
     LOOM_SESSION: SESSION,
   });
   expect(claim.provenance).toBe('agent_claim');

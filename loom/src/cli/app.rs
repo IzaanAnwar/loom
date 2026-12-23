@@ -8,8 +8,8 @@ use crate::cli::ancestry;
 use crate::clock::{self, Clock, Ts};
 use crate::config::Config;
 use crate::domain::model::{ActorKind, ExecState, RunKind, Source};
-use crate::domain::runtime;
 use crate::domain::ops::{self, Ctx};
+use crate::domain::runtime;
 use crate::error::{Error, Result};
 use crate::store::{Db, Reader, RunQuery, Store, Tx};
 
@@ -165,17 +165,18 @@ impl App {
         app.reconcile_release_keys()?;
         let off = !app.db.proves_owner()?;
         crate::owner::set_mode(if off { crate::owner::Mode::Off } else { crate::owner::Mode::Required });
+        if !off {
+            // The unlock window this database's owner proofs share (`owner::window`).
+            let unlock_for = app.read(|r, ctx| ops::settings::duration(r, ctx.cfg, crate::owner::UNLOCK_FOR))?;
+            let account = crate::system_store::item_account(app.db.path(), crate::owner::window::ITEM);
+            crate::owner::window::configure(account, unlock_for);
+        }
         crate::gh::host::configure(&app.cfg.gh, !off);
         app.read_as_caller();
         Ok(app)
     }
 
-    pub fn open_embedded(
-        cfg: Config,
-        database: &Path,
-        caller: Caller,
-        clock: Box<dyn Clock>,
-    ) -> Result<App> {
+    pub fn open_embedded(cfg: Config, database: &Path, caller: Caller, clock: Box<dyn Clock>) -> Result<App> {
         let mut app = App { db: Db::open(database)?, cfg, clock, caller, json: true };
         app.ensure_self()?;
         app.replay_if_pending()?;
@@ -256,6 +257,12 @@ impl App {
         })
     }
 
+    /// The keys ids are read with: the configured ones and those the store's items and aliases carry.
+    pub fn item_keys(&mut self) -> Result<crate::domain::item_key::ItemKeys> {
+        let cfg = &self.cfg;
+        self.db.read(|r| crate::domain::item_key::ItemKeys::load(cfg, r))
+    }
+
     pub fn read<T>(&mut self, f: impl FnOnce(&dyn Reader, &Ctx) -> Result<T>) -> Result<T> {
         let App { db, cfg, caller, clock, .. } = self;
         db.read(|r| {
@@ -330,25 +337,41 @@ pub struct Out {
     pub exit: i32,
     /// Print `text` with or without `--json` (JSON Lines output).
     pub raw: bool,
+    /// Printed as written, ids included: a rekey's report names the ids it moved items from.
+    pub as_written: bool,
 }
 
 impl Out {
     pub fn new<T: Serialize>(value: &T, text: impl Into<String>) -> Result<Out> {
-        Ok(Out { json: serde_json::to_value(value)?, text: text.into(), exit: 0, raw: false })
+        Ok(Out { json: serde_json::to_value(value)?, text: text.into(), exit: 0, raw: false, as_written: false })
     }
 
     /// Nothing at all, in either mode.
     pub fn silent() -> Out {
-        Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
+        Out { json: Value::Null, text: String::new(), exit: 0, raw: false, as_written: false }
     }
 
     /// Output that is the same in both modes, such as JSON Lines.
     pub fn raw(text: String) -> Out {
-        Out { json: Value::Null, text, exit: 0, raw: true }
+        Out { json: Value::Null, text, exit: 0, raw: true, as_written: false }
     }
 
     pub fn exit(mut self, code: i32) -> Out {
         self.exit = code;
+        self
+    }
+
+    pub fn as_written(mut self) -> Out {
+        self.as_written = true;
+        self
+    }
+
+    /// What people and agents read: each moved item named by its label now (`item_key::Labels`).
+    pub fn labeled(mut self, labels: &crate::domain::item_key::Labels) -> Out {
+        if !self.as_written {
+            self.text = labels.text(&self.text).into_owned();
+            labels.json(&mut self.json);
+        }
         self
     }
 }

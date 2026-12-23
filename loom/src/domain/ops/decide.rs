@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
+use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::input::DecisionAsk;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
 use crate::store::{DecisionQuery, EventQuery, Reader, Tx};
@@ -59,7 +61,7 @@ pub fn ask_with(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: serde_js
     let work_id = match &input.work_id {
         Some(w) => Some(w.clone()),
         None if input.gate_for.is_none() => {
-            super::ask_card::sole_item(&*tx, &ctx.cfg.work.prefix, &format!("{} {}", input.what, input.ask))?
+            super::ask_card::sole_item(&*tx, &ItemKeys::load(ctx.cfg, &*tx)?, &format!("{} {}", input.what, input.ask))?
         }
         None => None,
     };
@@ -136,6 +138,12 @@ pub struct AskContext {
     pub verify: Option<String>,
     /// The before and after text an approval is about.
     pub diff: Option<super::question::Diff>,
+    /// The asker's word that this is critical (`--critical "<why>"`): it waits.
+    pub critical: Option<String>,
+    /// The code-only kind the asker calls this (`--routine <kind>`, one of `ROUTINE_KINDS`): loom may answer it.
+    pub routine: Option<String>,
+    /// The text of the ask's body file, scanned with the rest.
+    pub body: Option<String>,
 }
 
 const FIELDS_MAX: usize = 12;
@@ -197,6 +205,150 @@ pub enum Asked {
     New(Decision),
     Existing(Decision, String),
     Refused(Decision, String),
+    /// Not critical: answered at once with its recommended option (`auto_decide`).
+    Decided(Decision, String),
+}
+
+/// The setting: agents' routine asks are decided at once.
+pub const CRITICAL_ONLY: &str = "decide.critical_only";
+
+/// The code-only kinds of ask loom answers for the owner (`--routine <kind>`); any other ask waits for him.
+pub const ROUTINE_KINDS: [&str; 9] =
+    ["naming", "structure", "style", "tests", "refactor", "perf", "docs", "design", "order"];
+
+/// What each routine kind covers, for the refusal that lists them.
+const ROUTINE_KINDS_TEXT: &str = "naming, structure, style, tests, refactor, perf (performance), docs, design \
+     (internal code design or approach within the repo) or order (the order of work items)";
+
+/// The kind the digest shows for an auto-answer recorded before asks named one.
+const UNSPECIFIED: &str = "unspecified";
+
+/// The routine kind `label` names, or a usage error listing the kinds.
+pub fn routine_kind(label: &str) -> Result<&'static str> {
+    let label = label.trim().to_ascii_lowercase();
+    ROUTINE_KINDS.into_iter().find(|k| *k == label).ok_or_else(|| {
+        Error::usage(format!(
+            "--routine takes a code-only kind: {ROUTINE_KINDS_TEXT}. Anything else (people, access, money, \
+             messages that leave loom) is --critical \"<why>\""
+        ))
+    })
+}
+
+/// Whole words that make an ask critical.
+const CRITICAL_WORDS: &str = "prod drop drops dropping users database databases wipe rebase grant grants everyone \
+     ship email emails slack tweet post money pay payout funds funding secret secrets legal vendor vendors \
+     admin admins administrator revoke revoked token tokens public publicly subscription subscriptions org orgs \
+     organization organisation 2fa mfa sso env firewall cancel seat seats license licence licensing budget buy \
+     collaborator collaborators maintainer maintainers ownership nuke bypass archive live open-source gdpr privacy";
+
+/// Stems that make an ask critical at the start of a word.
+const CRITICAL_STEMS: &str = "production migrat delet truncat purg destroy irreversib eras backup credential \
+     password rotat billing invoice stripe refund pric payment spend charg publish announc permission deploy releas \
+     customer contract upload invit force-push purchas offboard";
+
+/// Phrases that make an ask critical.
+const CRITICAL_PHRASES: &str = "force push|git log|git history|rewrite history|rewritten history|api key|api keys|\
+     api token|access token|private key|ssh key|to main|into main|to master|into master|main branch|go live|to live|\
+     on live|live database|live site|admin on|admin access|admin rights|access to|release tag|git tag|public repo|\
+     repo public|make it public|write access|read access|push access|from the org|from the team|off the team|\
+     to the team|upgrade the plan|downgrade the plan|paid plan|team plan|repo private|make it private|open source|\
+     branch protection|dns record|dns records|point dns";
+
+/// The critical word, stem or phrase `text` holds, or a `$` in it, if any.
+pub fn critical_stem(text: &str) -> Option<&'static str> {
+    if text.contains('$') {
+        return Some("$");
+    }
+    let text = text.to_lowercase();
+    let words: Vec<&str> =
+        text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).filter(|w| !w.is_empty()).collect();
+    let joined = format!(" {} ", words.join(" "));
+    let word = CRITICAL_WORDS.split_whitespace().find(|c| words.contains(c));
+    let stem = || CRITICAL_STEMS.split_whitespace().find(|c| words.iter().any(|w| w.starts_with(c)));
+    let phrase = || CRITICAL_PHRASES.split('|').find(|p| joined.contains(&format!(" {p} ")));
+    word.or_else(stem).or_else(phrase)
+}
+
+/// An ask loom may sort into critical or routine: a decision or approval that gates nothing.
+fn sortable(input: &DecisionAsk) -> bool {
+    input.gate_for.is_none() && matches!(input.kind, DecisionKind::Decision | DecisionKind::Approval)
+}
+
+/// Why an agent's ask waits for the owner, or `None` when loom may decide it. Gates, commands, tasks and notes
+/// always wait; a question waits unless the asker names a routine kind and no field holds a critical stem.
+pub fn critical_why(input: &DecisionAsk, extra: &AskContext) -> Option<String> {
+    if let Some(g) = input.gate_for {
+        return Some(format!("a {g} gate"));
+    }
+    if matches!(input.kind, DecisionKind::Command | DecisionKind::Task | DecisionKind::Note) {
+        return Some(format!("a {} for the owner", input.kind));
+    }
+    if let Some(why) = extra.critical.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        return Some(format!("marked critical: {why}"));
+    }
+    if extra.routine.as_deref().is_none_or(|k| routine_kind(k).is_err()) {
+        return Some("not one of the routine kinds".into());
+    }
+    let fields = [&input.what, &input.ask, &input.unblocks].into_iter().map(String::as_str);
+    let rest = [&extra.situation, &extra.body].into_iter().flatten().chain(&extra.does).map(String::as_str);
+    let text: Vec<&str> = fields.chain(rest).chain(input.options.iter().map(String::as_str)).collect();
+    critical_stem(&text.join("\n")).map(|s| format!("it names \"{s}\""))
+}
+
+/// Answers a routine ask of `kind` with its first option, as loom, and records it for the owner's digest.
+fn auto_decide(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision, kind: &str) -> Result<Decision> {
+    let option = d.options.first().cloned().ok_or_else(|| Error::internal("an auto-decided ask has no option"))?;
+    let why = format!(
+        "routine ({kind}, the asker's word), so its recommended option stands; the owner reads it in the digest"
+    );
+    let loom = super::gate::loom_ctx(tx, ctx)?;
+    let how = How { relayed: false, context: Some(why.clone()), head: None };
+    answer_with(tx, &loom, &d.id, &option, &how)??;
+    let ev = loom.event(ty::DECISION_AUTO).decision(&d.id).work(d.work_id.as_deref());
+    emit(tx, &loom, ev.data(json!({"option": option, "asked_by": d.asked_by, "kind": kind, "why": why})))?;
+    need_decision(tx, &d.id)
+}
+
+/// One ask loom decided for the owner, for `loom decide digest`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct AutoDecided {
+    pub id: String,
+    pub what: String,
+    pub option: String,
+    /// The routine kind its asker named.
+    pub kind: String,
+    pub asked_by: String,
+    pub at: Ts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+}
+
+/// What loom decided for the owner since `since`, grouped by routine kind in `ROUTINE_KINDS` order, newest first in each.
+pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
+    let q = EventQuery {
+        kinds: vec![ty::DECISION_AUTO.into()],
+        since: Some(since),
+        newest_first: true,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for e in r.events(&q)? {
+        let Some(id) = e.decision_id.clone() else { continue };
+        let Some(d) = r.decision(&id)? else { continue };
+        let kind = e.data.get("kind").and_then(|v| v.as_str()).filter(|k| !k.is_empty());
+        out.push(AutoDecided {
+            what: d.what,
+            option: e.data.get("option").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+            kind: kind.unwrap_or(UNSPECIFIED).to_string(),
+            asked_by: d.asked_by,
+            at: e.ts,
+            work_id: d.work_id,
+            id,
+        });
+    }
+    let rank = |k: &str| ROUTINE_KINDS.iter().position(|r| *r == k).unwrap_or(ROUTINE_KINDS.len());
+    out.sort_by_key(|a| rank(&a.kind));
+    Ok(out)
 }
 
 /// `decide ask`. An agent's question carries its four parts (what and where from, the situation, why it
@@ -208,6 +360,14 @@ pub enum Asked {
 pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
     let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
     let agent = ctx.actor.kind == ActorKind::Agent;
+    let sorts = agent && sortable(input) && super::settings::flag(&*tx, ctx.cfg, CRITICAL_ONLY)?;
+    if sorts && extra.critical.is_none() && extra.routine.is_none() {
+        return Err(Error::usage(format!(
+            "say which kind of ask this is: --critical \"<why>\" (prod, money, secrets, deletes, access, people, or \
+             anything that leaves loom) or --routine <kind> for a code-only ask: {ROUTINE_KINDS_TEXT}"
+        )));
+    }
+    let routine = extra.routine.as_deref().map(routine_kind).transpose()?;
     if agent && question {
         let parts = super::question::Parts {
             what: input.what.clone(),
@@ -218,7 +378,7 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
             does: extra.does.clone(),
             work: input.work_id.clone(),
         };
-        let gaps = super::question::gaps(&ctx.cfg.work.prefix, &parts);
+        let gaps = super::question::gaps(&ItemKeys::load(ctx.cfg, &*tx)?, &parts);
         if !gaps.is_empty() {
             return Err(Error::usage(super::question::missing_text(&gaps)));
         }
@@ -287,8 +447,26 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     if !follows.is_empty() {
         data["follows"] = json!(follows);
     }
+    // An agent's routine question is decided now instead of waiting for the owner.
+    let decides = sorts && critical_why(input, extra).is_none();
+    if decides && input.options.is_empty() {
+        return Err(Error::refused(
+            "a routine ask with no options isn't put to the owner: decide it yourself and say what you chose in your \
+             report, or give options with your recommended one first and loom records it for the owner's digest",
+        ));
+    }
     let d = ask_with(tx, ctx, input, data)?;
     record_distinct(tx, ctx, &d, &extra.distinct_from)?;
+    if let (true, Some(kind)) = (decides, routine) {
+        let decided = auto_decide(tx, ctx, &d, kind)?;
+        let line = format!(
+            "{} is routine, so loom answered it with your recommended option \"{}\": act on it now. The owner \
+             reads it in `loom decide digest`.",
+            decided.id,
+            decided.answer.clone().unwrap_or_default()
+        );
+        return Ok(Asked::Decided(decided, line));
+    }
     Ok(Asked::New(d))
 }
 
@@ -394,7 +572,7 @@ pub fn polarity(answer: &str) -> Option<bool> {
     }
 }
 
-/// The owner asked a question back instead of answering ("what is cer 469?"): the whole answer is one sentence that
+/// The owner asked a question back instead of answering ("what is item 469?"): the whole answer is one sentence that
 /// starts with a question word and ends in a question mark, says no yes or no and names none of the options. An
 /// answer that states a choice and then asks something ("Sectigo, it is cheaper. Any objection?") is an answer.
 /// Never recorded as the answer (D-622's answer was a question).
@@ -673,7 +851,7 @@ fn pick(options: &[String], answer: &str) -> Option<usize> {
 }
 
 /// Answers an open decision. A second answer to one already answered is the same answer (nothing changes), the same
-/// answer in other words or the standing answer and more (a `decision.noted` note, CER-584, F-S1), or a conflict:
+/// answer in other words or the standing answer and more (a `decision.noted` note, LOOM-584, F-S1), or a conflict:
 /// recorded as a `decision.conflict` fact whoever gives it, and refused with the supersede command.
 pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How) -> Result<Outcome<Decision>> {
     let d = need_decision(tx, id)?;
@@ -706,7 +884,7 @@ pub fn answer_with(tx: &mut dyn Tx, ctx: &Ctx, id: &str, answer: &str, how: &How
         if same_answer_to(&d.options, &standing, answer) && worded_alike {
             return Ok(Ok(d));
         }
-        // CER-584, final review F-S1: a note only when the answers clearly agree: the same answer (or option) in other
+        // LOOM-584, final review F-S1: a note only when the answers clearly agree: the same answer (or option) in other
         // words, or the new one saying the standing answer and more. Free text that merely names no other option is
         // a conflict for the owner to settle, not a note filed quietly.
         let says_standing = {
@@ -1335,7 +1513,7 @@ mod tests {
     #[test]
     fn a_question_back_is_not_an_answer() {
         let opts = vec!["Ship now (Recommended)".to_string(), "Wait".to_string()];
-        assert!(is_question_back(&opts, "what is cer 469?"));
+        assert!(is_question_back(&opts, "what is item 469?"));
         assert!(is_question_back(&[], "Which tag does it go out with?"));
         assert!(!is_question_back(&opts, "ok, ship it?"), "a yes with a question mark is still a yes");
         assert!(!is_question_back(&opts, "Ship now?"), "it names an option");

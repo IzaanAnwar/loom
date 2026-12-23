@@ -192,7 +192,7 @@
     color: var(--text-3);
     font-size: var(--text-xs);
   }
-  /* A long session name or item id gives way before the row runs off a phone (CER-316's e2e found it). */
+  /* A long session name or item id gives way before the row runs off a phone (LOOM-316's e2e found it). */
   .row .faint {
     flex: 0 1 auto;
     min-width: 0;

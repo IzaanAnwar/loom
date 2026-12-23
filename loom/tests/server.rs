@@ -685,7 +685,7 @@ fn run_decision_and_release_pages_carry_their_data() {
             repo: "acme/acme-app".into(),
             number: 600,
             author_id: Some("owner".into()),
-            branch: Some("cer-9-thing".into()),
+            branch: Some("item-9-thing".into()),
             base: Some("release".into()),
             work_id: None,
             title: Some("Merged after the release".into()),
@@ -753,7 +753,7 @@ fn a_task_page_carries_its_body_rendered_and_as_plain_text_with_its_files() {
             "decide",
             "ask",
             "Send it",
-            "CER-1",
+            "ITEM-1",
             "--kind",
             "task",
             "--body-file",
@@ -945,7 +945,7 @@ fn the_search_index_builds_while_the_token_read_waits() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(indexed, "serve indexed nothing while its token read waited");
-    assert_eq!(out["results"][0]["id"], "work:CER-1", "{out}");
+    assert_eq!(out["results"][0]["id"], "work:ITEM-1", "{out}");
     assert!(line.contains("loom serve: http://127.0.0.1:"), "serve went on once the token came: {line}");
 }
 
@@ -963,9 +963,9 @@ fn work_new_and_find_need_no_serve_or_index() {
         .unwrap();
     assert!(out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("similar to CER-1"), "{err}");
+    assert!(err.contains("similar to ITEM-1"), "{err}");
     let found = cli(&dir, T0, &["work", "find", "placeholders"]);
-    assert_eq!(found[0]["id"], "CER-2", "{found}");
+    assert_eq!(found[0]["id"], "ITEM-2", "{found}");
     assert_eq!(cli(&dir, T0, &["work", "find", "public audit"]).as_array().map(|a| a.len()), Some(2));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1012,7 +1012,7 @@ fn a_reexec_after_install_hands_the_token_over_and_keeps_indexing() {
     cli(&dir, T0, &["work", "new", "Webhook retries after a 502 from Stripe", "--repo", "r", "--type", "chore"]);
     let found = (0..60).any(|_| {
         std::thread::sleep(Duration::from_millis(250));
-        cli(&dir, T0, &["search", "webhook retries"])["results"][0]["id"] == "work:CER-2"
+        cli(&dir, T0, &["search", "webhook retries"])["results"][0]["id"] == "work:ITEM-2"
     });
     let _ = child.kill();
     let _ = child.wait();
@@ -1451,7 +1451,7 @@ fn a_guest_token_opens_only_the_guest_routes_and_speaks_as_the_guest() {
         ("POST", "/api/decisions/D-1/answer"),
         ("POST", "/api/decisions/D-1/explain"),
         ("GET", "/api/decisions/D-1/card"),
-        ("POST", "/api/work/CER-1/move"),
+        ("POST", "/api/work/ITEM-1/move"),
         ("GET", "/api/room/desk"),
     ] {
         let r = request(&s, method, path, &with(&bearer, &[("Origin", origin.as_str())]), "{}");
@@ -1540,7 +1540,7 @@ fn the_board_counts_page_views_and_kpi_v3_reads_them() {
     let cookie = format!("loom_token={}", s.token);
     let origin = format!("http://127.0.0.1:{}", s.port);
     let h = [("Cookie", cookie.as_str()), ("Origin", origin.as_str()), ("Content-Type", "application/json")];
-    for page in ["/work/CER-1", "/work/CER-2", "/room"] {
+    for page in ["/work/ITEM-1", "/work/ITEM-2", "/room"] {
         let r = request(&s, "POST", "/api/views", &h, &format!(r#"{{"page": "{page}"}}"#));
         assert_eq!(r.status, 200, "{}", r.body);
     }

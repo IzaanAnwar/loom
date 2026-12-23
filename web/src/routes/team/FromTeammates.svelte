@@ -6,7 +6,7 @@
   import type { OpenedSecret, TeammateSend } from '../../lib/types';
   import Icon from '../../lib/icons/Icon.svelte';
 
-  /** CER-632: secrets and files teammates sent you, end-to-end encrypted. Each opens once: the hub deletes every copy
+  /** LOOM-632: secrets and files teammates sent you, end-to-end encrypted. Each opens once: the hub deletes every copy
    *  as it hands one out, and nothing of the value is kept here or given to an agent. */
   let sends = $state<TeammateSend[]>([]);
   let shown = $state<OpenedSecret | null>(null);

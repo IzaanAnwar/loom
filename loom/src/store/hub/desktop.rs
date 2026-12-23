@@ -91,8 +91,8 @@ fn load(db: &Connection, ids: &[String]) -> Result<Vec<SharedItem>> {
         let shared_id: SharedId = id.parse()?;
         let mut own = parts.remove(&outcome).unwrap_or_default();
         own.sort();
-        let own: Vec<AgentPart> = own.into_iter().map(|(laptop, local_id, stage)| {
-            AgentPart { link: AgentItemLink { laptop, local_id, shared_id }, stage }
+        let own: Vec<AgentPart> = own.into_iter().map(|(laptop, local_id, stage, label)| {
+            AgentPart { link: AgentItemLink { laptop, local_id, label, shared_id }, stage }
         }).collect();
         Ok(SharedItem {
             id: shared_id, title, body, parent: parent.map(|p| p.parse()).transpose()?, assignee,
@@ -106,20 +106,24 @@ fn load(db: &Connection, ids: &[String]) -> Result<Vec<SharedItem>> {
     }).collect()
 }
 
+/// A part as read: (laptop or `legacy:<person>`, its first id, its stage, its label).
+type PartRow = (String, String, Stage, Option<String>);
+
 /// Each outcome's parts: linked laptops whose token is live, and the legacy children its facts name (a fact whose
 /// stage this binary can't read is skipped, as on the team board).
-fn read_parts(db: &Connection, items: &str, outcomes: &[&str]) -> Result<BTreeMap<String, Vec<(String, String, Stage)>>> {
-    let mut parts: BTreeMap<String, Vec<(String, String, Stage)>> = BTreeMap::new();
+fn read_parts(db: &Connection, items: &str, outcomes: &[&str]) -> Result<BTreeMap<String, Vec<PartRow>>> {
+    let mut parts: BTreeMap<String, Vec<PartRow>> = BTreeMap::new();
     let rows = db.prepare(
-        "SELECT d.outcome_id, p.token_id, p.local_id, p.stage FROM desktop_part p
+        "SELECT d.outcome_id, p.token_id, p.local_id, p.stage, p.label FROM desktop_part p
          JOIN desktop_item d ON d.id=p.item_id JOIN laptop_token l ON l.id=p.token_id AND l.revoked_at IS NULL
          WHERE p.item_id IN (SELECT value FROM json_each(?1))",
     )?.query_map([items], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for (outcome, laptop, local_id, stage) in rows {
+    for (outcome, laptop, local_id, stage, label) in rows {
         let Ok(stage) = stage.parse() else { continue };
-        parts.entry(outcome).or_default().push((laptop, local_id, stage));
+        parts.entry(outcome).or_default().push((laptop, local_id, stage, label));
     }
     let mut legacy: BTreeMap<String, Vec<crate::hub::model::ItemState>> = BTreeMap::new();
     for row in super::outcome_item_rows(db, outcomes)? {
@@ -127,7 +131,8 @@ fn read_parts(db: &Connection, items: &str, outcomes: &[&str]) -> Result<BTreeMa
     }
     for (outcome, rows) in legacy {
         for child in crate::hub::board::child_rows(rows) {
-            parts.entry(outcome.clone()).or_default().push((format!("legacy:{}", child.person_id), child.work_id, child.stage));
+            let row = (format!("legacy:{}", child.person_id), child.work_id, child.stage, child.label);
+            parts.entry(outcome.clone()).or_default().push(row);
         }
     }
     Ok(parts)
@@ -401,9 +406,10 @@ pub(super) fn parts(db: &mut Connection, laptop: &LaptopToken, incoming: Vec<Age
         return Err(Error::usage("too many linked items"));
     }
     let tx = db.transaction()?;
-    let old: BTreeMap<String, (String, String)> = {
-        let mut stmt = tx.prepare("SELECT local_id, item_id, stage FROM desktop_part WHERE token_id=?1")?;
-        stmt.query_map([&laptop.id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?
+    let old: BTreeMap<String, (String, String, Option<String>)> = {
+        let mut stmt = tx.prepare("SELECT local_id, item_id, stage, label FROM desktop_part WHERE token_id=?1")?;
+        stmt.query_map([&laptop.id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+            .collect::<rusqlite::Result<_>>()?
     };
     let mut current = BTreeMap::new();
     for part in incoming {
@@ -419,19 +425,25 @@ pub(super) fn parts(db: &mut Connection, laptop: &LaptopToken, incoming: Vec<Age
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM desktop_item WHERE id=?1)", [&shared], |r| r.get::<_, bool>(0))? {
             continue;
         }
-        current.insert(id, (shared, part.stage.as_str().to_string()));
+        // A label is for people to read: one that is not an item id's shape, or is the id itself, is left out.
+        let label = part.link.label.filter(|l| crate::domain::item_key::id_shaped(l) && *l != id);
+        current.insert(id, (shared, part.stage.as_str().to_string(), label));
     }
     let mut affected = BTreeSet::new();
-    for (key, (id, _)) in &old {
+    for (key, (id, _, _)) in &old {
         if current.get(key) != old.get(key) {
             affected.insert(id.clone());
             tx.execute("DELETE FROM desktop_part WHERE token_id=?1 AND local_id=?2", params![laptop.id, key])?;
         }
     }
-    for (key, (id, stage)) in &current {
-        if old.get(key) != Some(&(id.clone(), stage.clone())) {
+    for (key, part) in &current {
+        if old.get(key) != Some(part) {
+            let (id, stage, label) = part;
             affected.insert(id.clone());
-            tx.execute("INSERT INTO desktop_part VALUES (?1,?2,?3,?4)", params![laptop.id, key, id, stage])?;
+            tx.execute(
+                "INSERT INTO desktop_part (token_id, local_id, item_id, stage, label) VALUES (?1,?2,?3,?4,?5)",
+                params![laptop.id, key, id, stage, label],
+            )?;
         }
     }
     for id in affected {
@@ -739,12 +751,68 @@ mod tests {
         let token = laptop(&h, "alex");
         let item = h.shared_create("alex", draft("Notes"), now()).unwrap();
         let part = |local: &str, shared_id| AgentPart {
-            link: AgentItemLink { laptop: String::new(), local_id: local.into(), shared_id },
+            link: AgentItemLink { laptop: String::new(), local_id: local.into(), label: None, shared_id },
             stage: Stage::InPr,
         };
         let elsewhere: SharedId = "shared:01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         h.shared_parts(&token, vec![part("ENG-1", elsewhere), part("ENG-2", item.id)], now()).unwrap();
         assert_eq!(h.shared_items().unwrap()[0].stage, Stage::InPr);
+    }
+
+    /// S26: a part carries the label its laptop shows it with (`loom work rekey`), so another laptop's shared board
+    /// names it as its owner does. A label changes the part (every laptop hears it); one that is not an item id, or
+    /// that is its own id, is left out and the part stays.
+    #[test]
+    fn a_part_shows_the_label_its_laptop_gives_it() {
+        let h = hub("part-label");
+        let token = laptop(&h, "alex");
+        let item = h.shared_create("alex", draft("Notes"), now()).unwrap();
+        let part = |local: &str, label: Option<&str>| -> AgentPart {
+            serde_json::from_value(json!({
+                "link": {"laptop": "", "local_id": local, "label": label, "shared_id": item.id.to_string()},
+                "stage": "in_pr",
+            }))
+            .unwrap()
+        };
+        let labels = |h: &SqliteHub| -> Vec<serde_json::Value> {
+            let parts = serde_json::to_value(&h.shared_items().unwrap()[0].parts).unwrap();
+            parts.as_array().unwrap().iter().map(|p| p["link"]["label"].clone()).collect()
+        };
+        h.shared_parts(&token, vec![part("ITEM-1", Some("OPS-1")), part("ITEM-2", None)], now()).unwrap();
+        assert_eq!(labels(&h), vec![json!("OPS-1"), json!(null)]);
+        let other = laptop(&h, "sam");
+        let (_, cursor) = changes(&h, &other, 0);
+        h.shared_parts(&token, vec![part("ITEM-1", Some("WEB-4")), part("ITEM-2", None)], now()).unwrap();
+        let (changed, _) = changes(&h, &other, cursor);
+        assert!(!changed.is_empty(), "a new label reaches every laptop");
+        assert_eq!(labels(&h), vec![json!("WEB-4"), json!(null)]);
+        let odd = vec![part("ITEM-1", Some("<b>-1")), part("ITEM-2", Some("ITEM-2"))];
+        h.shared_parts(&token, odd, now()).unwrap();
+        assert_eq!(labels(&h), vec![json!(null), json!(null)]);
+    }
+
+    /// S26: a hub from before part labels gets the column on open and keeps the parts it held.
+    #[test]
+    fn an_older_hub_gains_the_part_label_and_keeps_its_parts() {
+        let dir = std::env::temp_dir().join(format!("loom-desktop-store-older-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("hub.db");
+        let h = SqliteHub::open(&path).unwrap();
+        let token = laptop(&h, "alex");
+        let item = h.shared_create("alex", draft("Notes"), now()).unwrap();
+        let link = AgentItemLink { laptop: String::new(), local_id: "ITEM-1".into(), label: None, shared_id: item.id };
+        h.shared_parts(&token, vec![AgentPart { link, stage: Stage::InPr }], now()).unwrap();
+        drop(h);
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch("ALTER TABLE desktop_part DROP COLUMN label").unwrap();
+        drop(c);
+        let h = SqliteHub::open(&path).unwrap();
+        let parts = &h.shared_items().unwrap()[0].parts;
+        assert_eq!((parts.len(), parts[0].link.local_id.as_str(), parts[0].link.label.as_deref()), (1, "ITEM-1", None));
+        let link = AgentItemLink { label: Some("OPS-1".into()), ..parts[0].link.clone() };
+        h.shared_parts(&token, vec![AgentPart { link, stage: Stage::InPr }], now()).unwrap();
+        assert_eq!(h.shared_items().unwrap()[0].parts[0].link.label.as_deref(), Some("OPS-1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A revoked laptop's parts stop counting, and every laptop hears the item changed.
@@ -753,7 +821,7 @@ mod tests {
         let h = hub("revoked");
         let (left, right) = (laptop(&h, "alex"), laptop(&h, "sam"));
         let item = h.shared_create("alex", draft("Notes"), now()).unwrap();
-        let part = AgentPart { link: AgentItemLink { laptop: String::new(), local_id: "ENG-1".into(), shared_id: item.id }, stage: Stage::InPr };
+        let part = AgentPart { link: AgentItemLink { laptop: String::new(), local_id: "ENG-1".into(), label: None, shared_id: item.id }, stage: Stage::InPr };
         h.shared_parts(&left, vec![part], now()).unwrap();
         assert_eq!(h.shared_items().unwrap()[0].stage, Stage::InPr);
         let (_, cursor) = changes(&h, &right, 0);

@@ -5,11 +5,11 @@
   import Lines from '../../lib/charts/Lines.svelte';
   import { shortDay } from '../../lib/charts/scale';
 
-  /** CER-489/491: the item's approved plan, live, in one line a manager reads (status, likely and latest dates, how
+  /** LOOM-489/491: the item's approved plan, live, in one line a manager reads (status, likely and latest dates, how
    * much is done), the items with where each stands, the plan's open problems once, and the management report as a
    * document to copy, download or record as sent. */
   let { id }: { id: string } = $props();
-  /** CER-589: the plan's burn-up: its scope and what reached prod, day by day. */
+  /** LOOM-589: the plan's burn-up: its scope and what reached prod, day by day. */
   let burn = $state<BurnUp | null>(null);
   $effect(() => {
     const want = id;

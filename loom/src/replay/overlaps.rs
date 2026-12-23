@@ -26,31 +26,89 @@ pub const M9: Measure = Measure {
     definition: "loom's warnings that two open branches change the same files in a way git cannot merge or that \
                  both add one migration number (overlap.found), one per pair. A stand-in for the overlaps on loom's \
                  own log: edits the detector never saw (no commits read, or no session on either branch) are not in \
-                 it. A controlled run's arms are compared by `loom replay conflicts`, the same detector over the \
-                 branches each arm left, whoever held them.",
+                 it. The claim guard's coverage is reported beside it (changes made, and of them those whose own \
+                 tool call or commit the guard judged; warnings whose both branches passed the guard); what the rule \
+                 leaves is filled only for a window the guard covered whole. A controlled run's arms are compared by `loom replay conflicts`, the same \
+                 detector over the branches each arm left, whoever held them.",
 };
 
 #[derive(Default)]
 pub struct Overlaps {
     both_held: u64,
     one_held: u64,
+    /// The overlaps' two branches, by key, to tell those whose both sides passed the claim guard.
+    pairs: Vec<(Option<String>, Option<String>)>,
+    /// Branches (by key) a change of reached the guard (`claim.take`).
+    guarded: BTreeSet<String>,
+    /// The tool calls (by key) the guard judged, taken or refused, and the commits (by key) it landed.
+    judged_calls: BTreeSet<String>,
+    judged_commits: BTreeSet<String>,
+    /// Changes made, by the tool call or commit that made them; and changes the log ties to neither, which no
+    /// verdict can be shown for.
+    made_calls: BTreeSet<String>,
+    made_commits: BTreeSet<String>,
+    made_untied: u64,
 }
 
 impl Overlaps {
     pub fn see(&mut self, e: &Event, counts: bool) {
-        if e.kind != ty::OVERLAP_FOUND || !counts {
+        if !counts {
             return;
         }
-        match e.data.get("held").and_then(Value::as_u64) {
-            Some(2) => self.both_held += 1,
-            _ => self.one_held += 1,
+        let key = |k: &str| e.data.get(k).and_then(Value::as_str).map(str::to_string);
+        let made = e.outcome.as_deref() != Some("fail");
+        match e.kind.as_str() {
+            ty::CLAIM_TAKE => {
+                self.guarded.extend(key("branch_key"));
+                self.judged_calls.extend(key("call"));
+                self.judged_commits.extend(key("commit_key"));
+            }
+            ty::CLAIM_REFUSED => self.judged_calls.extend(key("call")),
+            // A commit is judged after the command that made it: reserved (its take names it) or reported.
+            ty::CLAIM_HELD | ty::CLAIM_CONFLICT => self.judged_commits.extend(key("commit_key")),
+            ty::FILE_CHANGED if made => match key("call") {
+                Some(call) => {
+                    self.made_calls.insert(call);
+                }
+                None => self.made_untied += 1,
+            },
+            ty::GIT_COMMIT if made => match key("commit_key") {
+                Some(commit) => {
+                    self.made_commits.insert(commit);
+                }
+                None => self.made_untied += 1,
+            },
+            ty::OVERLAP_FOUND => {
+                match e.data.get("held").and_then(Value::as_u64) {
+                    Some(2) => self.both_held += 1,
+                    _ => self.one_held += 1,
+                }
+                self.pairs.push((key("a_key"), key("b_key")));
+            }
+            _ => {}
         }
     }
 
+    /// The warnings observed, and apart from them how much the guard covered, change by change: a change counts as
+    /// judged only when the guard judged the very call or commit that made it. `with_rules` is filled only when every
+    /// change made in the window was judged and every warning's two branches passed the guard, since a warning about
+    /// a change the guard never saw says nothing of the rule.
     pub fn row(&self) -> Row {
-        Row::of(M9, self.both_held + self.one_held)
+        let seen = self.both_held + self.one_held;
+        let guarded = |k: &Option<String>| k.as_ref().is_some_and(|k| self.guarded.contains(k));
+        let both_guarded = self.pairs.iter().filter(|(a, b)| guarded(a) && guarded(b)).count() as u64;
+        let made = (self.made_calls.len() + self.made_commits.len()) as u64 + self.made_untied;
+        let judged = (self.made_calls.intersection(&self.judged_calls).count()
+            + self.made_commits.intersection(&self.judged_commits).count()) as u64;
+        let mut row = Row::of(M9, seen)
             .part("both_branches_held_by_sessions", self.both_held)
             .part("one_branch_held_by_a_session", self.one_held)
+            .part("warnings_with_both_branches_guarded", both_guarded)
+            .part("changes_made_and_judged", judged)
+            .part("changes_made", made);
+        let covered = made > 0 && judged == made && both_guarded == seen;
+        row.with_rules = covered.then_some(seen);
+        row
     }
 }
 
