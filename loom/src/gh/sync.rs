@@ -134,6 +134,7 @@ pub fn apply(
         pr: None,
         merged_on_local_proof: None,
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
+        pages: resp.pages.clone(),
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
     let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, repo_ids: data.repo_ids(), renames };

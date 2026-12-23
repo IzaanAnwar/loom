@@ -1188,6 +1188,34 @@ fn a_hanging_or_signed_out_gh_is_a_recorded_failure_not_a_silent_stall() {
     assert!(err.contains("`gh auth status`") && err.contains("`gh auth login`"), "a sign-in problem says so: {err}");
 }
 
+/// A `gh` that refuses PR pages over 25 as too big still syncs: loom reads each repo in smaller pages and says so.
+#[cfg(unix)] // fake tools as shell scripts on PATH
+#[test]
+fn a_pr_page_over_githubs_resource_limit_falls_back_to_smaller_pages() {
+    let cli = Cli::new("cli-gh-page-fallback");
+    let bin = cli.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let refuse = r#"{"data":null,"errors":[{"type":"RESOURCE_LIMITS_EXCEEDED","message":"Resource limits for this query exceeded."}]}"#;
+    let empty = r#"{"data":{"open":{"nodes":[]},"done":{"nodes":[]}}}"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n  *'ISSUE, first: 100'*|*'ISSUE, first: 50'*) echo '{refuse}'; exit 1 ;;\nesac\necho '{empty}'\n"
+    );
+    std::fs::write(bin.join("gh"), script).unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = cli.cmd(T0, &["sync", "gh"]).env("PATH", &path).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    let said = text.contains("acme/acme-app's open PRs were read 25 at a time")
+        || text.contains(r#"{"repo":"acme/acme-app","search":"open","page":25}"#);
+    assert!(said, "the sync names the repo and the page size: {text}");
+    let failed = Db::open(&cli.db())
+        .unwrap()
+        .read(|r| r.events(&EventQuery { kinds: vec![ty::SYNC_FAILED.into()], ..Default::default() }))
+        .unwrap();
+    assert!(failed.is_empty(), "the sync did not fail: {failed:?}");
+}
+
 /// With no `loom serve` running, a session's tool call starts the sync once nothing synced for `[sync]
 /// interval`, or once a push's request went unserved; the hooks running in between start none. Before, only `loom ui`
 /// kept the sync going and it stopped for days.

@@ -4,16 +4,29 @@ use serde::Deserialize;
 
 use crate::clock::Ts;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Response {
     pub data: Option<Data>,
     #[serde(default)]
     pub errors: Vec<GqlError>,
+    /// The repos whose PR pages the sync read smaller than usual (`client::sync_prs`).
+    #[serde(skip)]
+    pub pages: Vec<super::client::PageFallback>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct GqlError {
     pub message: String,
+}
+
+/// A search page's place in its results.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPage {
+    #[serde(default)]
+    pub has_next_page: bool,
+    #[serde(default)]
+    pub end_cursor: Option<String>,
 }
 
 /// `open` and `done` answer the sync of every repo; `r0` answers `--pr`.
@@ -81,11 +94,14 @@ pub struct RepoNode {
 pub struct Nodes<T> {
     #[serde(default = "Vec::new")]
     pub nodes: Vec<Option<T>>,
+    /// Asked for only by the search pages of a sync.
+    #[serde(default, rename = "pageInfo")]
+    pub page: Option<SearchPage>,
 }
 
 impl<T> Default for Nodes<T> {
     fn default() -> Self {
-        Nodes { nodes: Vec::new() }
+        Nodes { nodes: Vec::new(), page: None }
     }
 }
 

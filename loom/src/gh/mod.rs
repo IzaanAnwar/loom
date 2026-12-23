@@ -325,6 +325,9 @@ pub struct SyncReport {
     pub merged_on_local_proof: Option<crate::domain::ops::local_proof::LocalProof>,
     /// Repos GitHub could not read; the others were still synced.
     pub errors: Vec<String>,
+    /// Repos whose PRs were read in smaller pages, since a full page was over GitHub's resource limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<client::PageFallback>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

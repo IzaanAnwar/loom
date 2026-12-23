@@ -67,6 +67,7 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 pr: None,
                 merged_on_local_proof: None,
                 errors: Vec::new(),
+                pages: Vec::new(),
             };
             return Out::new(&report, "skipped: synced recently");
         }
@@ -107,6 +108,9 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
     );
     for e in &report.errors {
         text.push_str(&format!("\nGitHub: {e}"));
+    }
+    for p in &report.pages {
+        text.push_str(&format!("\nGitHub: {}", p.text()));
     }
     Out::new(&report, text)
 }

@@ -224,6 +224,8 @@ fn minutes(secs: i64) -> String {
 pub struct Plan {
     pub full: bool,
     pub prs_query: String,
+    /// Closed PRs updated since then are read.
+    pub prs_since: Ts,
     pub lineage: lineage::Ask,
     pub lineage_query: Option<String>,
     /// (owner/name, sha, clone dir) whose containing tags are read.
@@ -265,6 +267,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     let full = health.full_at.is_none_or(|t| now.secs_since(t) >= full_every.as_secs() as i64);
     let since = sync::last_synced(r)?.map(|t| t.minus(OVERLAP)).unwrap_or_else(|| now.minus(FIRST_LOOKBACK));
     let prs_query = client::repos_query(&cfg.gh, since)?;
+    let prs_since = since;
 
     let people = cfg.people().iter().filter_map(|p| p.gh_login.clone()).collect();
     let mut linked: Vec<String> = r.issue_links(None)?.into_iter().map(|l| l.reference).collect();
@@ -355,6 +358,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     Ok(Plan {
         full,
         prs_query,
+        prs_since,
         lineage,
         lineage_query,
         tags,
@@ -518,7 +522,7 @@ pub struct Fetched {
 
 pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     let t = plan.gh_timeout;
-    let prs = client::run(&plan.prs_query, t).map_err(|e| e.message);
+    let prs = client::sync_prs(&plan.clones, plan.prs_since, &mut |q| client::run(q, t)).map_err(|e| e.message);
     let renames = match &prs {
         Ok(resp) => sync::prefetch(&plan.clones, &plan.self_logins, resp, at),
         Err(_) => Default::default(),
@@ -721,6 +725,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
         Ok(resp) => {
             let report = sync::apply(tx, caller, resp, &f.renames, f.at, None)?;
             health.warnings.extend(report.errors.iter().map(|e| format!("GitHub: {e}")));
+            health.warnings.extend(report.pages.iter().map(|p| format!("GitHub: {}", p.text())));
             out.prs = Some(report);
         }
         Err(e) => {
