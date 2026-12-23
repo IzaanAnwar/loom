@@ -1602,6 +1602,9 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         ops::learning::subagent_lessons(r, ctx.cfg, &repos, ctx.now)
     })?;
     let mut join = text::subagent_join(&handle, &parent);
+    if let Some(t) = app.read(|r, ctx| ops::throttle::active(r, ctx.now))? {
+        join.push_str(&format!("\nloom: {}", ops::throttle::line(&t)));
+    }
     if !lessons.is_empty() {
         join.push_str(&format!(
             "\nloom: this repo's top mistake classes (`loom mistake classes`):\n- {}",
@@ -1638,9 +1641,31 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     if let (Some(sid), Some(id)) = (input.session_id.as_deref(), run_id) {
         report_check(app, input, sid, agent, &id);
+        review_evidence(app, input, agent, &id);
         count_usage(app, sid, Some(&id));
     }
     Ok(silent())
+}
+
+/// Records a reviewer run's final report as its review evidence (`ops::review_report`).
+fn review_evidence(app: &mut App, input: &Input, agent: &str, run: &str) {
+    let transcript = input
+        .agent_transcript_path
+        .clone()
+        .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
+    let handback = transcript.as_deref().and_then(system::last_handback);
+    let Some(report) = handback.or_else(|| input.last_assistant_message.clone()) else { return };
+    let done = app.write(Source::Hook, |tx, ctx| {
+        let Some(run) = tx.run(run)? else { return Ok(Vec::new()) };
+        ops::review_report::record(tx, ctx, &run, &report)
+    });
+    match done {
+        Ok(ids) if !ids.is_empty() => {
+            crate::errln!("loom: recorded the reviewer's verdicts as review evidence {}", ids.join(", "))
+        }
+        Ok(_) => {}
+        Err(e) => crate::errln!("loom hook: review evidence from the report: {}", e.message),
+    }
 }
 
 /// A builder's final report names the rules its change touched in a "Rules followed" section; when it

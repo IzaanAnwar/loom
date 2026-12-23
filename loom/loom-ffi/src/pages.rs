@@ -291,13 +291,16 @@ fn line(text: &str) -> String {
 
 fn home(app: &mut App) -> Result<Value> {
     use ops::home::{HomePart, assemble, home_part};
-    let (home, locks, grant, cfg) = app.read(|r, ctx| {
+    let home = app.read(|r, ctx| {
         let head = home_part(r, ctx, HomePart::Head)?;
         let live = home_part(r, ctx, HomePart::Live)?;
         let rest = home_part(r, ctx, HomePart::Rest)?;
-        Ok((assemble(ctx, head, live, rest), r.locks()?, ops::grant::active(r, ctx.now)?, ctx.cfg.clone()))
+        let throttle = ops::throttle::active(r, ctx.now)?;
+        Ok((assemble(ctx, head, live, rest), r.locks()?, ops::grant::active(r, ctx.now)?, ctx.cfg.clone(), throttle))
     })?;
+    let (home, locks, grant, cfg, throttle) = home;
     let mut view = value(home)?;
+    view["throttle"] = value(throttle.as_ref().map(|t| json!({"throttle": t, "line": ops::throttle::line(t)})))?;
     view["machine"] = value(loom::server::machine::read(&cfg, locks, grant))?;
     view["demo"] = false.into();
     Ok(view)
