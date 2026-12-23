@@ -322,6 +322,8 @@ fn risky_phrasings_are_critical_and_everyday_asks_stay_routine() {
     assert!(critical_why(&in_option, &routine).is_some(), "an option names it");
     let does = AskContext { does: vec!["pushes to prod".into()], ..routine.clone() };
     assert!(critical_why(&ask("x", "Which way?", &["A", "B"]), &does).is_some(), "a --does names it");
+    let unknown = AskContext { routine: Some("small".into()), ..Default::default() };
+    assert!(critical_why(&ask("names", "Call it cache or store?", &["cache", "store"]), &unknown).is_some(), "no kind");
     let unsaid = AskContext::default();
     assert!(critical_why(&ask("names", "Call it cache or store?", &["cache", "store"]), &unsaid).is_some());
     let gate = DecisionAsk { gate_for: Some(GateFor::Release), ..ask("x", "Release?", &["Approve"]) };

@@ -220,6 +220,9 @@ pub const ROUTINE_KINDS: [&str; 9] =
 const ROUTINE_KINDS_TEXT: &str = "naming, structure, style, tests, refactor, perf (performance), docs, design \
      (internal code design or approach within the repo) or order (the order of work items)";
 
+/// The kind the digest shows for an auto-answer recorded before asks named one.
+const UNSPECIFIED: &str = "unspecified";
+
 /// The routine kind `label` names, or a usage error listing the kinds.
 pub fn routine_kind(label: &str) -> Result<&'static str> {
     let label = label.trim().to_ascii_lowercase();
@@ -332,10 +335,11 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
     for e in r.events(&q)? {
         let Some(id) = e.decision_id.clone() else { continue };
         let Some(d) = r.decision(&id)? else { continue };
+        let kind = e.data.get("kind").and_then(|v| v.as_str()).filter(|k| !k.is_empty());
         out.push(AutoDecided {
             what: d.what,
             option: e.data.get("option").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            kind: e.data.get("kind").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+            kind: kind.unwrap_or(UNSPECIFIED).to_string(),
             asked_by: d.asked_by,
             at: e.ts,
             work_id: d.work_id,
