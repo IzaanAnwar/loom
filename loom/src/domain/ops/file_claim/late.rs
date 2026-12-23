@@ -15,10 +15,10 @@ use super::made::{self, Checker, How, Unjudged};
 use super::reflog::{self, Entry, Files};
 use super::{By, IN_FLIGHT, Ledger, Proposal, Skip, Who, repo_of_slug, subject};
 use crate::domain::event::ty;
-use crate::domain::model::{ClaimsVerdict, Pr, PrState};
+use crate::domain::model::{ClaimKind, ClaimsVerdict, Pr, PrState};
 use crate::domain::ops::{Ctx, emit};
 use crate::error::Result;
-use crate::store::{EventQuery, PrQuery, Tx};
+use crate::store::{EventQuery, PrQuery, Reader, Tx};
 
 /// When the store was last swept (loom's clock).
 pub const SWEEP: &str = "claims.sweep";
@@ -448,7 +448,8 @@ fn post_merge(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
             break;
         }
         let (Some(head), Some(merge)) = (pr.head_sha.clone(), pr.merge_sha.clone()) else { continue };
-        let skip = Skip { branch: pr.branch.as_deref(), pr: Some(&pr.url) };
+        let owner = l.read(|r, ctx| pr_owner(r, ctx, &pr.url))?;
+        let skip = Skip { branch: pr.branch.as_deref(), pr: Some(&pr.url), owner: owner.as_deref(), onto: None };
         let named =
             Proposal { repo: repo.clone(), tree: named_tree(files, &pr, &head), by: By::Commit, tool_use: None };
         if !super::has_rivals(l, &named, None, skip)? {
@@ -531,6 +532,12 @@ fn named_tree(files: &Files, pr: &Pr, head: &str) -> git::Tree {
     }
 }
 
+/// The session that owns PR `url` (its claim), whose other branches are never the PR's rivals.
+fn pr_owner(r: &dyn Reader, ctx: &Ctx, url: &str) -> Result<Option<String>> {
+    let owner = crate::domain::ops::claim::owner(r, ctx.now, ClaimKind::Pr, url)?;
+    Ok(owner.map(|o| o.claim.session_id))
+}
+
 /// The claims part of `loom gate check --before merge` (§4): the PR's net change at the pinned head against every
 /// other live reservation and open PR on its files, but those on its own head branch and the PR itself. No rival:
 /// pass, with no git. A pass is recorded (`claim.gate`); a refusal says what clears it.
@@ -546,7 +553,8 @@ pub fn gate(
     let Some(head) = head.map(str::to_string).or_else(|| pr.head_sha.clone()) else { return Ok(None) };
     let base = base.map(str::to_string).or_else(|| pr.base.clone()).unwrap_or_else(|| "main".into());
     let repo = l.read(|_, ctx| Ok(repo_of_slug(ctx, &pr.repo)))?;
-    let skip = Skip { branch: pr.branch.as_deref(), pr: Some(url) };
+    let owner = l.read(|r, ctx| pr_owner(r, ctx, url))?;
+    let skip = Skip { branch: pr.branch.as_deref(), pr: Some(url), owner: owner.as_deref(), onto: None };
     let clone = clone_of(l, &repo, &pr.repo, cwd, b)?;
     let here = clone.clone().unwrap_or_else(|| Files {
         top: cwd.to_path_buf(),
@@ -604,6 +612,7 @@ pub fn gate(
         Ok(None) => return Ok(None),
         Err(e) => return Ok(Some(no_answer(url, e))),
     };
+    let skip = Skip { onto: tip.as_deref(), ..skip };
     let v = super::judge_made(l, &p, None, skip, b)?;
     if let Some((path, who, _)) = v.conflicts.first() {
         let text = format!(

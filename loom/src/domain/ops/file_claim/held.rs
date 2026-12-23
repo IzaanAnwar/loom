@@ -6,7 +6,7 @@
 //! branch's PR finished after it was taken. `active` is the one predicate both the guard and `room.now` use.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,6 +85,8 @@ pub struct Reservation {
     pub branch: Option<String>,
     pub work: Option<String>,
     pub dir: String,
+    /// The worktree's own git folder (`.git/worktrees/<name>`, or the repo's for its main worktree).
+    pub gitdir: Option<PathBuf>,
     pub objects: PathBuf,
     pub head: String,
     pub tree: String,
@@ -102,6 +104,21 @@ impl Reservation {
     /// The commit its change sits on for a merge: the one git recorded it in, else the HEAD it was made on.
     pub fn base(&self) -> &str {
         self.commit.as_deref().unwrap_or(&self.head)
+    }
+
+    /// Whether its worktree is still there: where it was made, or where `git worktree move` put it, as the
+    /// worktree's git folder records. A folder loom can't look at counts as there.
+    pub fn worktree_there(&self) -> bool {
+        let gone =
+            |p: &Path| matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if !gone(Path::new(&self.dir)) {
+            return true;
+        }
+        let Some(admin) = &self.gitdir else { return false };
+        match std::fs::read_to_string(admin.join("gitdir")) {
+            Ok(link) => !gone(Path::new(link.trim())),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 }
 
@@ -178,6 +195,7 @@ pub fn parse(e: &Event) -> Option<Reservation> {
         branch: s("branch"),
         work: s("work"),
         dir: s("dir")?,
+        gitdir: s("gitdir").map(PathBuf::from),
         objects: PathBuf::from(s("objects")?),
         head: s("head")?,
         tree: s("tree")?,
