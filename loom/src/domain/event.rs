@@ -216,6 +216,8 @@ pub mod ty {
         SESSION_REOPENED = "session.reopened";
         /// A reopened session's first prompt from its person: loom may wake it again.
         SESSION_PROMPTED = "session.prompted";
+        /// A session's description, by hand or by a model refresh.
+        SESSION_DESCRIBED = "session.described";
         /// The owner set a session to work as a teammate's login (data: login; empty clears it).
         SESSION_WORKS_AS = "session.works_as";
         /// An unanswered request escalated (subject: its M-n; data: to whom).

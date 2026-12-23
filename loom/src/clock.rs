@@ -25,6 +25,14 @@ impl Ts {
         Ts(dt)
     }
 
+    /// An HTTP `Date` header's time (`Tue, 23 Dec 2026 09:35:10 GMT`), as a server's clock read it.
+    pub fn from_http_date(text: &str) -> Option<Ts> {
+        let format = time::macros::format_description!(
+            "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
+        );
+        Some(Ts(time::PrimitiveDateTime::parse(text.trim(), format).ok()?.assume_utc()))
+    }
+
     pub fn unix_ms(self) -> i64 {
         (self.0.unix_timestamp_nanos() / 1_000_000) as i64
     }
@@ -174,6 +182,13 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_http_date_reads_as_its_time() {
+        let at = super::Ts::from_http_date("Tue, 23 Dec 2026 09:35:10 GMT").unwrap();
+        assert_eq!(at, "2026-12-23T09:35:10Z".parse().unwrap());
+        assert_eq!(super::Ts::from_http_date("2026-12-23T09:35:10Z"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -88,6 +88,8 @@ struct Reply {
     status: u16,
     body: Vec<u8>,
     next: Option<String>,
+    /// The `Date` header: when GitHub answered, by its clock.
+    date: Option<String>,
 }
 
 fn http() -> Result<reqwest::blocking::Client, String> {
@@ -167,6 +169,7 @@ impl Api {
             let status = resp.status().as_u16();
             let wait = rate_wait(status, resp.headers(), (self.now_secs)());
             let next = header(resp.headers(), "link").and_then(|l| next_link(&l));
+            let date = header(resp.headers(), "date");
             let mut buf = Vec::new();
             resp.take(MAX_RESPONSE + 1).read_to_end(&mut buf).map_err(|e| format!("reading GitHub's answer: {e}"))?;
             if buf.len() as u64 > MAX_RESPONSE {
@@ -183,7 +186,7 @@ impl Api {
                 (self.sleep)(w);
                 continue;
             }
-            return Ok(Reply { status, body: buf, next });
+            return Ok(Reply { status, body: buf, next, date });
         }
     }
 
@@ -212,13 +215,25 @@ impl Api {
 
     /// One REST call on `path` (`repos/acme/app/issues/1`); `Null` for an empty answer (204).
     pub fn rest(&self, method: Method, path: &str, body: Option<&Value>, deadline: Duration) -> Result<Value, String> {
+        self.rest_dated(method, path, body, deadline).map(|(v, _)| v)
+    }
+
+    /// A REST call's JSON answer and its `Date` header.
+    pub fn rest_dated(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        deadline: Duration,
+    ) -> Result<(Value, Option<String>), String> {
         let url = format!("{}/{}", self.ep.api, path.trim_start_matches('/'));
         let what = format!("GitHub {method} {}", path.split('?').next().unwrap_or(path));
         let r = self.check(&what, self.send(&method, &url, body, Instant::now() + deadline)?)?;
         if r.body.iter().all(u8::is_ascii_whitespace) {
-            return Ok(Value::Null);
+            return Ok((Value::Null, r.date));
         }
-        serde_json::from_slice(&r.body).map_err(|e| format!("{what}: not JSON: {e}"))
+        let v = serde_json::from_slice(&r.body).map_err(|e| format!("{what}: not JSON: {e}"))?;
+        Ok((v, r.date))
     }
 
     /// Every item of a listed GET, page by page.

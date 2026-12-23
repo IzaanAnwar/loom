@@ -138,7 +138,6 @@ pub fn commands(t: Terminal, dir: &str, line: &str) -> Vec<(String, Vec<String>)
     out
 }
 
-/// Opens `line` in a new tab of `t`, starting in `dir`.
 /// Refuses a folder that isn't an existing absolute directory, and control characters a terminal would act on.
 pub fn check(dir: &str, line: &str) -> Result<()> {
     if dir.chars().chain(line.chars()).any(char::is_control) {
@@ -150,6 +149,7 @@ pub fn check(dir: &str, line: &str) -> Result<()> {
     Ok(())
 }
 
+/// Opens `line` in a new tab of `t`, starting in `dir`.
 pub fn open(t: Terminal, dir: &str, line: &str) -> Result<()> {
     check(dir, line)?;
     if !cfg!(target_os = "macos") {

@@ -2038,6 +2038,34 @@ impl Reader for SqliteTx<'_> {
         )
     }
 
+    fn pr_marks(&self) -> Result<Vec<PrMark>> {
+        let mut stmt = self.c.prepare_cached(
+            "SELECT url, repo, state, head_sha, base, ci, opened_at, synced_at, \
+             json_extract(detail, '$.updated_at'), json_extract(detail, '$.mergeable'), json_extract(detail, '$.read_at'), \
+             (SELECT NULLIF(MAX(MAX(COALESCE(json_extract(c.value, '$.started_at'), ''), \
+                                    COALESCE(json_extract(c.value, '$.completed_at'), ''))), '') \
+              FROM json_each(pr.checks) c) \
+             FROM pr",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PrMark {
+                url: r.get(0)?,
+                repo: r.get(1)?,
+                state: r.get(2)?,
+                head_sha: r.get(3)?,
+                base: r.get(4)?,
+                ci: r.get(5)?,
+                opened_at: r.get(6)?,
+                synced_at: r.get(7)?,
+                updated_at: r.get(8)?,
+                mergeable: r.get(9)?,
+                read_at: r.get(10)?,
+                checks_at: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     fn prs_synced_at(&self) -> Result<Option<Ts>> {
         Ok(self.c.query_row("SELECT MAX(synced_at) FROM pr", [], |r| r.get(0))?)
     }
@@ -3083,6 +3111,19 @@ impl Tx for SqliteTx<'_> {
                 json_text(&e.flags)
             ],
         )?;
+        Ok(())
+    }
+
+    fn touch_prs(&mut self, urls: &[String], at: Ts) -> Result<()> {
+        // A row from before `read_at` keeps its full read's time there, so a later full read still compares with it.
+        let mut stmt = self.c.prepare_cached(
+            "UPDATE pr SET detail = CASE WHEN json_extract(detail, '$.read_at') IS NULL \
+             THEN json_set(detail, '$.read_at', synced_at) ELSE detail END, synced_at = ?1 \
+             WHERE url = ?2 AND synced_at < ?1",
+        )?;
+        for url in urls {
+            stmt.execute(params![at, url])?;
+        }
         Ok(())
     }
 

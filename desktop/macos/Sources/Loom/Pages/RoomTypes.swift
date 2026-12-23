@@ -158,6 +158,7 @@ struct RoomChannel: Identifiable, Hashable {
         kind = json["kind"].string ?? ""
         label = json["label"].text
         unread = json["unread"].int ?? 0
+        described = json["described"].string
         lastAt = json["last_at"].string ?? ""
     }
 
@@ -185,6 +186,8 @@ struct RoomMember: Hashable {
     /// A teammate's session's address, "person/handle".
     let address: String
     let unread: Int
+    /// What it is working on, in a line: its description.
+    let described: String?
     let lastSeen: JSON
     let started: Date?
 
@@ -195,6 +198,7 @@ struct RoomMember: Hashable {
         work = json["work"].array.compactMap(\.string)
         address = json["address"].text
         unread = json["unread"].int ?? 0
+        described = json["described"].string
         lastSeen = json["last_seen_at"]
         started = json["since"].date
     }

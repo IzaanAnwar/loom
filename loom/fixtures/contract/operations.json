@@ -106,5 +106,6 @@
   "capacity.set",
   "sessions.list",
   "session.resume",
-  "sessions.restore"
+  "sessions.restore",
+  "session.describe"
 ]

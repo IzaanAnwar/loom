@@ -294,14 +294,14 @@ pub fn config_prompt(changes: &[(String, String)]) -> Option<String> {
     Some(format!("change loom's owner config: {}", each.join(", ")))
 }
 
-/// loom's words for one setting as it will be stored (`settings::normalized`): `key = value`, or for who merges what
-/// it does (`merge::grant_words`). None when the value is too long to show whole in one dialog.
+/// The most the owner is asked to read in one confirmation.
+pub const WORDS_MAX: usize = 2000;
+
+/// loom's words for one setting as it will be stored (`settings::normalized`): `key = value`. None when the value is
+/// too long to show whole in one dialog. A repo grant shows its change instead (`settings::confirmation`).
 pub fn setting_prompt(key: &str, value: &str) -> Option<String> {
     if value.chars().count() > CONFIG_VALUE_CHARS || value.contains('\n') {
         return None;
-    }
-    if key == super::merge::AGENT_REPOS {
-        return Some(super::merge::grant_words(value));
     }
     Some(format!("change the loom setting {} = {}", shown(key), shown(value)))
 }

@@ -136,6 +136,7 @@ fn page_operation_args_round_trip() {
                 args::<ItemArgs>(name, value)
             }
             DecisionList => args::<DecisionListArgs>(name, value),
+            SessionDescribe => args::<SessionDescribeArgs>(name, value),
             DecisionExplain => args::<ExplainArgs>(name, value),
             DecisionSupersede => args::<SupersedeArgs>(name, value),
             PlanApprove => args::<PlanApproveArgs>(name, value),

@@ -348,7 +348,9 @@ struct RoomSessions: View {
                                     Text(title).font(TextStyle.rowTitle).foregroundStyle(Ink.label).lineLimit(1)
                                         .layoutPriority(1)
                                     // A session named for its only item says it once.
-                                    if let work = work(member), member.name == member.handle || member.work.count > 1 {
+                                    if let described = member.described {
+                                        Text(described).foregroundStyle(Ink.secondary).lineLimit(1)
+                                    } else if let work = work(member), member.name == member.handle || member.work.count > 1 {
                                         Text(work).foregroundStyle(Ink.secondary).lineLimit(1)
                                     }
                                     Spacer(minLength: 8)

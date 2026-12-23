@@ -94,6 +94,24 @@ pub struct DecisionQuery {
     pub unblocks_pr: Option<String>,
 }
 
+/// What the sync's PR list compares a stored PR with (`Reader::pr_marks`): its columns, not its checks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrMark {
+    pub url: String,
+    pub repo: String,
+    pub state: PrState,
+    pub head_sha: Option<String>,
+    pub base: Option<String>,
+    pub ci: CiState,
+    pub opened_at: Option<Ts>,
+    pub synced_at: Ts,
+    pub updated_at: Option<Ts>,
+    pub mergeable: Option<String>,
+    pub read_at: Option<Ts>,
+    /// The newest start or finish of its stored checks.
+    pub checks_at: Option<Ts>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PrQuery {
     pub states: Vec<PrState>,
@@ -248,6 +266,8 @@ pub trait Reader {
     fn prs(&self, q: &PrQuery) -> Result<Vec<Pr>>;
     /// The newest `synced_at` over all PRs: when the GitHub sync last wrote, if ever.
     fn prs_synced_at(&self) -> Result<Option<Ts>>;
+    /// Every stored PR's `PrMark`.
+    fn pr_marks(&self) -> Result<Vec<PrMark>>;
 
     fn release(&self, id: &str) -> Result<Option<Release>>;
     fn releases(&self) -> Result<Vec<Release>>;
@@ -442,6 +462,8 @@ pub trait Tx: Reader {
     fn insert_evidence(&mut self, e: &Evidence) -> Result<()>;
 
     fn upsert_pr(&mut self, p: &Pr) -> Result<()>;
+    /// Marks stored PRs as synced at `at`, when GitHub showed them unchanged; a row synced later stays.
+    fn touch_prs(&mut self, urls: &[String], at: Ts) -> Result<()>;
 
     fn insert_release(&mut self, r: &Release, num: i64) -> Result<()>;
     fn update_release(&mut self, r: &Release) -> Result<()>;
