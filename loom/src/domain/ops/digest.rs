@@ -109,7 +109,7 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
             id: a.id,
             title: a.what,
             at: Some(a.at),
-            note: format!("loom chose \"{}\" (asked by {}; not critical)", a.option, a.asked_by),
+            note: format!("loom chose \"{}\" (routine: {}; asked by {})", a.option, a.kind, a.asked_by),
         })
         .collect();
     Ok(Digest { at: now, reached_prod, verified_waiting, blocked, aging_decisions, stale_owned, decided_for_you })

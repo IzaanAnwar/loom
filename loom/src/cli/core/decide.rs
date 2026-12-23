@@ -95,10 +95,10 @@ pub enum DecideCmd {
         /// --routine.
         #[arg(long, conflicts_with = "routine")]
         critical: Option<String>,
-        /// Why this is not critical: loom answers it with its first (recommended) option and lists it in
-        /// `loom decide digest`, unless its words name prod, money, secrets, deletes, access or anything that
-        /// leaves loom.
-        #[arg(long)]
+        /// A code-only kind (naming, structure, style, tests, refactor, perf, docs, design or order): loom answers it
+        /// with its first (recommended) option and lists it by kind in `loom decide digest`, unless its words name
+        /// prod, money, secrets, deletes, access or anything that leaves loom. Any other ask is --critical.
+        #[arg(long, value_name = "KIND")]
         routine: Option<String>,
         #[command(flatten)]
         shown: Box<ShownArgs>,
@@ -526,13 +526,17 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         DecideCmd::Digest { since } => {
             let since = app.clock.now().minus(parse_duration(&since)?);
             let all = app.read(|r, _| decide::digest(r, since))?;
-            let lines: Vec<String> = all
-                .iter()
-                .map(|a| format!("{} {} · \"{}\" (asked by {}, {})", a.id, a.what, a.option, a.asked_by, a.at))
-                .collect();
+            let (mut lines, mut kind) = (Vec::new(), None);
+            for a in &all {
+                if kind != Some(a.kind.as_str()) {
+                    lines.push(format!("{}:", a.kind));
+                    kind = Some(a.kind.as_str());
+                }
+                lines.push(format!("  {} {} · \"{}\" (asked by {}, {})", a.id, a.what, a.option, a.asked_by, a.at));
+            }
             let text = match lines.is_empty() {
                 true => "loom decided nothing for you in that time.".to_string(),
-                false => format!("Decided for you (not critical, their recommended option):\n{}", lines.join("\n")),
+                false => format!("Decided for you (routine, their recommended option), by kind:\n{}", lines.join("\n")),
             };
             Out::new(&all, text)
         }

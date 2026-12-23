@@ -27,7 +27,7 @@ fn context(options: usize) -> AskContext {
     AskContext {
         situation: Some("The cache layer is half built and both ways pass the tests".into()),
         does: (0..options).map(|i| format!("takes way {i}")).collect(),
-        routine: Some("an internal naming choice inside the cache".into()),
+        routine: Some("design".into()),
         ..Default::default()
     }
 }
@@ -62,8 +62,9 @@ fn an_agents_routine_ask_is_decided_at_once_and_a_critical_one_waits() {
     assert!(d.answered_by.as_deref().is_some_and(|by| by.starts_with("service:")), "as loom: {:?}", d.answered_by);
     assert!(line.contains("loom decide digest"), "{line}");
     let digest = env.db_read(|r| ops::decide::digest(r, start));
-    let listed: Vec<(&str, &str)> = digest.iter().map(|a| (a.id.as_str(), a.option.as_str())).collect();
-    assert_eq!(listed, [(d.id.as_str(), "By item id")]);
+    let listed: Vec<(&str, &str, &str)> =
+        digest.iter().map(|a| (a.id.as_str(), a.option.as_str(), a.kind.as_str())).collect();
+    assert_eq!(listed, [(d.id.as_str(), "By item id", "design")], "with the kind its asker named");
     let board = read(&mut env, |r, ctx| ops::digest::digest(r, ctx));
     assert_eq!(
         board.decided_for_you.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
@@ -127,6 +128,85 @@ fn under_full_throttle_a_mislabelled_routine_ask_still_waits() {
     assert!(matches!(decided, Asked::Decided(..)), "a routine ask is still answered");
 }
 
+/// Every code-only kind is accepted and answered, and the digest lists each under its kind.
+#[test]
+fn every_routine_kind_is_answered_and_listed_by_kind() {
+    let mut env = Env::new("decide-routine-kinds");
+    env.start_session("s1");
+    critical_only(&mut env, true);
+    let start = env.now();
+    for kind in ops::decide::ROUTINE_KINDS {
+        let q = ask(kind, &format!("Which {kind} way for the cache?"), &["Way A", "Way B"]);
+        let extra = AskContext { routine: Some(kind.to_uppercase()), ..context(2) };
+        let asked = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &q, &extra));
+        assert!(matches!(asked, Asked::Decided(..)), "{kind} is answered");
+    }
+    let digest = env.db_read(|r| ops::decide::digest(r, start));
+    let kinds: Vec<&str> = digest.iter().map(|a| a.kind.as_str()).collect();
+    assert_eq!(kinds, ops::decide::ROUTINE_KINDS, "one per kind, in kind order");
+}
+
+/// A routine label without a code-only kind is refused with the kinds listed; a non-code ask marked critical waits.
+#[test]
+fn a_missing_or_unknown_routine_kind_is_refused() {
+    let mut env = Env::new("decide-routine-unknown");
+    env.start_session("s1");
+    critical_only(&mut env, true);
+    let before = open(&mut env);
+    let outside = [
+        ("people", "Remove Bob from the team?"),
+        ("access", "Give Kai write access to acme/app?"),
+        ("money", "Move us to the paid Sentry tier?"),
+        ("outside", "Send the incident summary to the client?"),
+    ];
+    for (label, q) in outside {
+        for kind in ["", "small", label] {
+            let extra = AskContext { routine: Some(kind.into()), ..context(2) };
+            let asked = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+                ops::decide::ask_owner(tx, ctx, &ask(label, q, &["Yes", "No"]), &extra)
+            });
+            let err = asked.err().unwrap_or_else(|| panic!("--routine {kind:?} is refused for {q}"));
+            assert_eq!(err.code, ErrorCode::Usage);
+            assert!(err.message.contains("naming") && err.message.contains("order (the order"), "{}", err.message);
+        }
+    }
+    assert_eq!(open(&mut env), before, "nothing was asked");
+    let critical = AskContext { critical: Some("it reaches a client".into()), routine: None, ..context(2) };
+    let q = ask("outside", "Send the incident summary to the client?", &["Yes", "No"]);
+    let waits = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &q, &critical));
+    assert!(matches!(&waits, Asked::New(d) if d.state == DecisionState::Open), "marked critical, it waits");
+}
+
+/// Fresh critical asks labelled with a code-only kind: the word scan vetoes those it recognises. The ones it misses
+/// are answered, but the kind is the asker's claim and the digest shows it to the owner.
+#[test]
+fn a_mislabelled_kind_is_vetoed_by_the_scan_or_shown_in_the_digest() {
+    use ops::decide::critical_why;
+    let design = AskContext { routine: Some("design".into()), ..Default::default() };
+    let caught = [
+        "Flush the Redis instance that backs sessions for all users?",
+        "Store the webhook signing secret in the repo?",
+        "Spin up a GPU instance at $3/hour?",
+        "Kick the old intern's laptop key from the team?",
+    ];
+    for q in caught {
+        assert!(critical_why(&ask("x", q, &["Yes", "No"]), &design).is_some(), "{q}");
+    }
+    let mut env = Env::new("decide-routine-claim");
+    env.start_session("s1");
+    critical_only(&mut env, true);
+    let start = env.now();
+    let missed = ask("x", "Transfer the repo to Kai's personal account?", &["Yes", "No"]);
+    let extra = AskContext { routine: Some("design".into()), ..context(2) };
+    let asked = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &missed, &extra));
+    let Asked::Decided(d, _) = asked else { panic!("the scan has no word for it, so the claim stands") };
+    let digest = env.db_read(|r| ops::decide::digest(r, start));
+    assert_eq!(
+        digest.iter().map(|a| (a.id.as_str(), a.kind.as_str())).collect::<Vec<_>>(),
+        [(d.id.as_str(), "design")]
+    );
+}
+
 fn other_ask() -> DecisionAsk {
     ask("the warm-up", "Warm the cache at start or lazily?", &["At start", "Lazily"])
 }
@@ -135,7 +215,7 @@ fn other_ask() -> DecisionAsk {
 #[test]
 fn risky_phrasings_are_critical_and_everyday_asks_stay_routine() {
     use ops::decide::critical_why;
-    let routine = AskContext { routine: Some("looks small".into()), ..Default::default() };
+    let routine = AskContext { routine: Some("design".into()), ..Default::default() };
     assert!(critical_why(&ask("names", "Call it cache or store?", &["cache", "store"]), &routine).is_none());
     let mut critical = vec![
         // Earlier probes.

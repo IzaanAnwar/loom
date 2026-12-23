@@ -116,7 +116,7 @@ pub const SPECS: &[Spec] = &[
         key: super::decide::CRITICAL_ONLY,
         kind: Kind::Flag,
         fallback: "on",
-        about: "Agents ask you only critical things (prod, money, secrets, deletes, grants, outside messages, or what they mark --critical): any other question is answered at once with its recommended option and listed in `loom decide digest`; off: every ask waits for you",
+        about: "Agents' code-only asks (--routine naming, structure, style, tests, refactor, perf, docs, design or order) are answered at once with their recommended option and listed by kind in `loom decide digest`, unless their words name prod, money, secrets, deletes, access or outside messages; every other ask waits for you. The kind is the agent's claim, shown in the digest. Off: every ask waits for you",
     },
     Spec {
         key: merge::AGENT_REPOS,
