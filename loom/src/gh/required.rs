@@ -1,6 +1,6 @@
 //! The base branches' required checks as GitHub's REST API names them, where GraphQL hides the protection rule. Each
-//! read is kept in the store for `FRESH`, so a sync asks about each branch rarely. A failed read never replaces a
-//! list that named checks; it is noted and tried again after `RETRY`, so it isn't asked every minute either.
+//! read is kept in the store for `FRESH`, so a sync asks about each branch rarely. A failed read never replaces the
+//! last good list, empty or not; it is noted and tried again after `RETRY`, so it isn't asked every minute either.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -35,7 +35,7 @@ pub struct Read {
     /// Why the latest attempt failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// When the latest attempt failed, where an earlier list that named checks still stands.
+    /// When the latest attempt failed, where the last good list still stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tried_at: Option<Ts>,
 }
@@ -260,11 +260,10 @@ mod tests {
         assert_eq!(wanted(&r, &have, then.plus(RETRY)).len(), 1, "tried again after the retry wait");
     }
 
-    /// A failed read never replaces a list that named checks: the checks it names still hold the head, as of when
-    /// they were read, and the failure is tried again after `RETRY`. A list that named none gives way, leaving the
-    /// checks unknown.
+    /// A failed read never replaces the last good list, empty or not: it still holds, as of when it was read, and the
+    /// failure is tried again after `RETRY`.
     #[test]
-    fn a_failed_read_keeps_the_list_that_named_checks() {
+    fn a_failed_read_keeps_the_last_good_list() {
         let (good, failed) = (at("2026-12-22T17:30:00Z"), at("2026-12-22T17:50:00Z"));
         let main = ("o/r".to_string(), "main".to_string());
         let timeout = [(main.clone(), outcome(Err("GitHub gave no answer before the deadline".into()), failed))];
