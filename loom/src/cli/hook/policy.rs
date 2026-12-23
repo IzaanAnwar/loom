@@ -1464,6 +1464,10 @@ mod tests {
         assert!(calls_loom("cd /x && loom decide ask a b c"));
         assert!(calls_loom("/Users/me/.local/bin/loom status"));
         assert!(!calls_loom("echo loom"));
+        let looped = r#"cd /tmp && R=/x/r.md; for p in "A-1 32" "A-2 33"; do set -- $p; loom evidence add --work $1 --file $R 2>&1 | tail -2; done"#;
+        assert!(calls_loom(looped), "a loom call inside a loop body");
+        let expanded = r#"cd /tmp && export GH_TOKEN=$(gh auth token --user me); R=/x/r.md; for p in A-1:32 A-2:33; do loom evidence add --work ${p%%:*} --ref o/r#${p##*:} --file $R 2>&1 | tail -2; done"#;
+        assert!(calls_loom(expanded), "a loom call right after `do`");
         let own = "export LOOM_SESSION='s-1' LOOM_AGENT='a1'; loom status";
         assert_eq!(without_own_prefix(own, "s-1", Some("a1")), "loom status");
         assert_eq!(without_own_prefix("export LOOM_SESSION='s-1'; loom status", "s-1", None), "loom status");

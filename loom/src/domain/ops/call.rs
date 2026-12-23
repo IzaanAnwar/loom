@@ -202,6 +202,25 @@ mod tests {
         assert_eq!(attribute(&calls, &[linux]), Some(Some("a1".into())));
     }
 
+    /// A loom call in a loop, run from another folder with a token exported first, is the subagent's.
+    #[test]
+    fn a_looped_call_from_another_folder_matches() {
+        let raw = r#"cd /tmp && export GH_TOKEN=$(gh auth token --user me); R=/x/r.md; for p in "A-1 32" "A-2 33"; do set -- $p; loom evidence add --work $1 --ref o/r#$2 --file $R 2>&1 | tail -2; done"#;
+        let calls = [call("t1", None, "loom pr prove ITEM-1"), call("t2", Some("a1"), &mask_command(raw))];
+        let own = "loom evidence add --work A-1 --ref o/r#32 --file /x/r.md".to_string();
+        assert_eq!(attribute(&calls, &[own, shell(raw), shell(raw)]), Some(Some("a1".into())));
+    }
+
+    /// Lines that each set a token for one loom call, as `ps` prints them on macOS, are the subagent's.
+    #[test]
+    fn token_prefixed_lines_match_as_ps_prints_them() {
+        let raw = "cd /w && GH_TOKEN=$(gh auth token --user me) loom evidence add --work A-1 --file /x/r.md\nGH_TOKEN=$(gh auth token --user me) loom evidence add --work A-2 --file /x/r.md";
+        let calls = [call("t1", None, "loom wait pid 42"), call("t2", Some("a1"), &mask_command(raw))];
+        let mac = shell(raw).replace('\n', "\\012");
+        let own = "loom evidence add --work A-2 --file /x/r.md".to_string();
+        assert_eq!(attribute(&calls, &[own, mac]), Some(Some("a1".into())));
+    }
+
     #[test]
     fn a_masked_secret_still_matches() {
         let calls = [
