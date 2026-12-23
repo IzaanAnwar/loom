@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Recent sessions with what each is on: Resume opens a terminal tab on the same conversation; Restore reopens
@@ -5,12 +6,15 @@ import SwiftUI
 struct SessionsPage: View {
     let model: TodayModel
     @State private var data = PageData("sessions.list")
+    @State private var paste: PasteLines?
+    @State private var restoring = false
 
     var body: some View {
         PageBody(data: data, title: "Sessions") { list in
             let restore = list.array.filter { $0["restore"].bool }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let paste { PastePanel(paste: paste) { self.paste = nil } }
                     if !restore.isEmpty {
                         HStack {
                             Label("\(restore.count) session\(restore.count == 1 ? "" : "s") cut off: \(restore.map(name).joined(separator: ", "))",
@@ -18,27 +22,70 @@ struct SessionsPage: View {
                             Spacer()
                             Button("Restore \(restore.count)") {
                                 let ids = JSON.array(restore.map { $0["session_id"] })
+                                paste = nil
+                                restoring = true
                                 Task {
+                                    defer { restoring = false }
                                     guard let done = await data.fetch(model, "sessions.restore", ["ids": ids]) else { return }
                                     data.notice = restoreNotice(done)
+                                    paste = PasteLines(failed: done["failed"].array)
                                     await data.load(model)
                                 }
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(data.acting)
+                            .disabled(data.acting || restoring)
                         }
                         .pagePanel()
                     }
                     PageHeading(title: "Recent sessions", count: list.count, detail: "the last 7 days")
                     if list.array.isEmpty { EmptyLine("No session seen in the last 7 days.") }
-                    ForEach(Array(list.array.enumerated()), id: \.offset) { _, session in
-                        SessionRow(session: session, data: data, model: model)
+                    ForEach(list.array, id: \.["session_id"].text) { session in
+                        SessionRow(session: session, data: data, model: model, paste: $paste)
                     }
                 }
                 .padding(20)
             }
         }
         .keepsFresh(data, model, every: 15)
+    }
+}
+
+/// Commands loom couldn't open a tab for, for the person to paste, and why.
+private struct PasteLines {
+    let why: String
+    let lines: [String]
+
+    init?(why: String, lines: [String]) {
+        guard !lines.isEmpty else { return nil }
+        self.why = why
+        self.lines = lines
+    }
+
+    init?(failed: [JSON]) {
+        let pastable = failed.filter { $0["paste"].string != nil }
+        self.init(why: pastable.map { $0["why"].text }.first ?? "", lines: pastable.compactMap { $0["paste"].string })
+    }
+}
+
+/// "Paste this in your terminal", with the commands and a Copy button.
+private struct PastePanel: View {
+    let paste: PasteLines
+    let dismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Paste this in your terminal", systemImage: "doc.on.clipboard").font(.headline)
+            Text(paste.why).font(.caption).foregroundStyle(.secondary)
+            Text(paste.lines.joined(separator: "\n")).font(.caption.monospaced()).textSelection(.enabled)
+            HStack {
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(paste.lines.joined(separator: "\n"), forType: .string)
+                }
+                Button("Dismiss", action: dismiss)
+            }
+        }
+        .pagePanel()
     }
 }
 
@@ -58,6 +105,8 @@ private struct SessionRow: View {
     let session: JSON
     let data: PageData
     let model: TodayModel
+    @Binding var paste: PasteLines?
+    @State private var resuming = false
     @State private var editing = false
     @State private var draft = ""
 
@@ -83,9 +132,17 @@ private struct SessionRow: View {
             }
             Spacer()
             Button("Resume") {
-                Task { await data.act(model, "session.resume", ["id": session["session_id"]], done: "Opened \(name(session))") }
+                paste = nil
+                resuming = true
+                Task {
+                    defer { resuming = false }
+                    guard let done = await data.fetch(model, "session.resume", ["id": session["session_id"]]) else { return }
+                    paste = PasteLines(why: done["not_opened"].text, lines: done["paste"].string.map { [$0] } ?? [])
+                    if paste == nil { data.notice = "Opened \(name(session))" }
+                    await data.load(model)
+                }
             }
-            .disabled(session["running"].int != nil || session["command"].string == nil || data.acting)
+            .disabled(session["running"].int != nil || session["command"].string == nil || data.acting || resuming)
             .help(session["running"].int != nil ? "Running now: opening it again would fork its conversation"
                   : session["missing"].string ?? "Open a terminal tab on this conversation")
         }
