@@ -1,6 +1,6 @@
-//! The base branches' required checks as GitHub's REST API names them, where GraphQL hides the protection rule from
-//! a viewer who doesn't administer the repo. Each read is kept in the store for `FRESH`, so a sync asks about each
-//! branch rarely; a read GitHub refused is kept too, so it isn't asked again every minute.
+//! The base branches' required checks as GitHub's REST API names them, where GraphQL hides the protection rule. Each
+//! read is kept in the store for `FRESH`, so a sync asks about each branch rarely. A failed read never replaces a
+//! list that named checks; it is noted and tried again after `RETRY`, so it isn't asked every minute either.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,6 +18,8 @@ use crate::store::{Reader, Tx};
 pub const KEY: &str = "gh.required_checks";
 /// How long a read stands before a sync asks again.
 pub const FRESH: Duration = Duration::from_secs(30 * 60);
+/// How long after a failed read a sync tries again.
+pub const RETRY: Duration = Duration::from_secs(5 * 60);
 /// A read older than this is dropped from the store.
 const KEEP: Duration = Duration::from_secs(24 * 3600);
 
@@ -27,10 +29,32 @@ pub type Branch = (String, String);
 /// One branch's read: its required checks, or what GitHub said instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Read {
+    /// When GitHub named `checks`, by its clock where it said; with none, when loom asked.
     pub at: Ts,
     pub checks: Option<Vec<String>>,
+    /// Why the latest attempt failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// When the latest attempt failed, where an earlier list that named checks still stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried_at: Option<Ts>,
+}
+
+impl Read {
+    /// The latest attempt, and whether it failed.
+    fn last_try(&self) -> (Ts, bool) {
+        (self.tried_at.unwrap_or(self.at), self.error.is_some())
+    }
+
+    /// This read after `next`: a failed attempt keeps a list that named checks, as the checks it names still hold.
+    fn then(self, next: Read) -> Read {
+        match self.checks {
+            Some(checks) if next.checks.is_none() && !checks.is_empty() => {
+                Read { at: self.at, checks: Some(checks), error: next.error, tried_at: Some(next.at) }
+            }
+            _ => next,
+        }
+    }
 }
 
 /// Every branch read, by `owner/name:branch`.
@@ -54,17 +78,22 @@ impl Required {
         Some(RestChecks { names: read.checks.as_deref()?, read_at: read.at })
     }
 
-    /// When `repo`'s `branch` was last read, refused or not.
-    fn read_at(&self, repo: &str, branch: &str) -> Option<Ts> {
-        self.0.get(&key(repo, branch)).map(|r| r.at)
+    /// When `repo`'s `branch` was last tried, and whether that failed.
+    fn last_try(&self, repo: &str, branch: &str) -> Option<(Ts, bool)> {
+        self.0.get(&key(repo, branch)).map(Read::last_try)
     }
 
-    /// With `reads` added, without reads older than a day.
+    /// With `reads` added, without branches last tried over a day ago.
     pub fn with(mut self, reads: &[(Branch, Read)], now: Ts) -> Required {
         for ((repo, branch), read) in reads {
-            self.0.insert(key(repo, branch), read.clone());
+            let k = key(repo, branch);
+            let merged = match self.0.remove(&k) {
+                Some(old) => old.then(read.clone()),
+                None => read.clone(),
+            };
+            self.0.insert(k, merged);
         }
-        self.0.retain(|_, r| now.secs_since(r.at) < KEEP.as_secs() as i64);
+        self.0.retain(|_, r| now.secs_since(r.last_try().0) < KEEP.as_secs() as i64);
         self
     }
 
@@ -79,16 +108,17 @@ impl Required {
     }
 }
 
-/// The base branches to read over REST: those of open PRs where GraphQL shows no protection rule, whose last read
-/// (refused or not) is older than `FRESH`, or older than the last check of a head that reads green, as a check
+/// The base branches to read over REST: those of open PRs where GraphQL shows no protection rule, last read longer
+/// ago than `FRESH` (`RETRY` after a failure), or before the last check of a head that reads green, as a check
 /// required since that read would otherwise go unseen. The read lands in the same sync, before the head is judged.
 pub fn wanted(resp: &Response, have: &Required, now: Ts) -> Vec<Branch> {
     let Some(data) = resp.data.as_ref() else { return Vec::new() };
     let mut out: Vec<Branch> = Vec::new();
     for (repo, n) in data.prs() {
         let Some(branch) = n.base_ref_name.as_deref().filter(|_| hidden(n)) else { continue };
-        let stale = have.read_at(repo, branch).is_none_or(|at| {
-            now.secs_since(at) >= FRESH.as_secs() as i64 || ci::green_since(n).is_some_and(|green| at < green)
+        let stale = have.last_try(repo, branch).is_none_or(|(at, failed)| {
+            let wait = if failed { RETRY } else { FRESH };
+            now.secs_since(at) >= wait.as_secs() as i64 || ci::green_since(n).is_some_and(|green| at < green)
         });
         let b = (repo.to_string(), branch.to_string());
         if stale && !out.contains(&b) {
@@ -105,7 +135,7 @@ fn hidden(n: &PrNode) -> bool {
     n.state == "OPEN" && !rule_shown
 }
 
-/// Reads each branch's required checks from GitHub, at `at`.
+/// Reads each branch's required checks from GitHub, asked at `at` by loom's clock.
 pub fn read(branches: &[Branch], at: Ts, deadline: Duration) -> Vec<(Branch, Read)> {
     if branches.is_empty() {
         return Vec::new();
@@ -115,11 +145,13 @@ pub fn read(branches: &[Branch], at: Ts, deadline: Duration) -> Vec<(Branch, Rea
     branches.iter().map(|b| (b.clone(), read(b))).collect()
 }
 
-/// One branch read as kept: its required checks, or GitHub's refusal, which leaves them unknown.
-fn outcome(answer: std::result::Result<Value, String>, at: Ts) -> Read {
-    match answer.and_then(|v| parse(&v)) {
-        Ok(checks) => Read { at, checks: Some(checks), error: None },
-        Err(e) => Read { at, checks: None, error: Some(e) },
+/// One branch read: its required checks dated by GitHub's clock (its checks are dated by it too), else by loom's
+/// `at`; or the failure, which names no checks.
+fn outcome(answer: std::result::Result<(Value, Option<Ts>), String>, at: Ts) -> Read {
+    let answer = answer.and_then(|(v, date)| Ok((parse(&v)?, date)));
+    match answer {
+        Ok((checks, date)) => Read { at: date.unwrap_or(at), checks: Some(checks), error: None, tried_at: None },
+        Err(e) => Read { at, checks: None, error: Some(e), tried_at: None },
     }
 }
 
@@ -182,7 +214,7 @@ mod tests {
     }
 
     fn found(at: Ts, checks: &[&str]) -> Read {
-        Read { at, checks: Some(checks.iter().map(|c| c.to_string()).collect()), error: None }
+        Read { at, checks: Some(checks.iter().map(|c| c.to_string()).collect()), error: None, tried_at: None }
     }
 
     fn one(read: Read) -> Required {
@@ -211,27 +243,61 @@ mod tests {
         assert_eq!(wanted(&r, &stale, now), both, "main read half an hour ago");
     }
 
-    /// A read GitHub refused leaves the checks unknown, so GitHub's merge block still stands in, and is kept as
-    /// fresh as any other, so it isn't asked again every minute.
+    /// A read GitHub refused, with no list before it, leaves the checks unknown, so GitHub's merge block still
+    /// stands in; it is tried again after `RETRY`, not every minute.
     #[test]
     fn a_refused_read_stays_unknown_and_is_kept() {
         let now = at("2026-12-22T18:00:00Z");
         let then = now.minus(Duration::from_secs(60));
         let refused = outcome(Err("gh: Not Found (HTTP 404)".into()), then);
         assert_eq!((refused.checks.as_ref(), refused.error.is_some()), (None, true));
-        let not_found = outcome(Ok(json!({"message": "Branch not found", "status": "404"})), then);
+        let not_found = outcome(Ok((json!({"message": "Branch not found", "status": "404"}), None)), then);
         assert_eq!(not_found.checks, None, "an answer with no protection is no list");
         let have = one(refused);
         assert!(have.checks("o/r", "main", now).is_none());
         let r = resp(json!([pr(1, "main", json!({}))]));
         assert!(wanted(&r, &have, now).is_empty(), "refused a minute ago");
-        assert_eq!(wanted(&r, &have, now.plus(FRESH)).len(), 1, "asked again once it is stale");
+        assert_eq!(wanted(&r, &have, then.plus(RETRY)).len(), 1, "tried again after the retry wait");
     }
 
-    /// A head whose checks read green, `state` its rollup, its last check done at 17:06.
+    /// A failed read never replaces a list that named checks: the checks it names still hold the head, as of when
+    /// they were read, and the failure is tried again after `RETRY`. A list that named none gives way, leaving the
+    /// checks unknown.
+    #[test]
+    fn a_failed_read_keeps_the_list_that_named_checks() {
+        let (good, failed) = (at("2026-12-22T17:30:00Z"), at("2026-12-22T17:50:00Z"));
+        let main = ("o/r".to_string(), "main".to_string());
+        let timeout = [(main.clone(), outcome(Err("GitHub gave no answer before the deadline".into()), failed))];
+        let kept = one(found(good, &["lint2"])).with(&timeout, failed);
+        let list = kept.checks("o/r", "main", failed).unwrap();
+        assert_eq!((list.names, list.read_at), (&["lint2".to_string()][..], good));
+        let r = resp(json!([pr(1, "main", json!({}))]));
+        assert!(wanted(&r, &kept, failed.plus(Duration::from_secs(60))).is_empty(), "tried a minute ago");
+        assert_eq!(wanted(&r, &kept, failed.plus(RETRY)).len(), 1, "tried again after the retry wait");
+        let read = [(main, found(failed.plus(RETRY), &["lint3"]))];
+        let replaced = kept.with(&read, failed.plus(RETRY));
+        assert_eq!(
+            replaced.checks("o/r", "main", failed.plus(RETRY)).map(|c| c.names),
+            Some(&["lint3".to_string()][..])
+        );
+        let none = one(found(good, &[])).with(&timeout, failed);
+        assert!(none.checks("o/r", "main", failed).is_none(), "an empty list gives way to unknown");
+    }
+
+    /// A read is dated by GitHub's clock when it answers with a `Date`, as the head's checks are, so a skewed local
+    /// clock can't make a list read before a check count after it.
+    #[test]
+    fn a_read_is_dated_by_githubs_clock() {
+        let (asked, github) = (at("2026-12-22T17:10:00Z"), at("2026-12-22T17:04:00Z"));
+        let body = json!({"protected": false});
+        assert_eq!(outcome(Ok((body.clone(), Some(github))), asked).at, github);
+        assert_eq!(outcome(Ok((body, None)), asked).at, asked, "no date: loom's own");
+    }
+
+    /// A head whose checks read green, `state` its rollup, its one check run from 17:01 to 17:06.
     fn checked(state: &str, extra: Value) -> Value {
         let check = json!({"name": "e2e", "status": "COMPLETED", "conclusion": "SUCCESS",
-            "completedAt": "2026-12-22T17:06:00Z"});
+            "startedAt": "2026-12-22T17:01:00Z", "completedAt": "2026-12-22T17:06:00Z"});
         let rollup = json!({"state": state, "contexts": {"nodes": [check]}});
         let mut v = pr(
             1,
