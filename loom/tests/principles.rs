@@ -373,7 +373,9 @@ fn a_secret_never_reaches_the_limit_list() {
     assert!(loom(&env, true, &["hook", "session-start"], Some(start)).status.success());
     assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "the failed call is its proof");
 
-    let tried = format!("RELEASE_PIN=Qw3rTy9Zx81 {call} -H 'Authorization: Bearer letmeinplease' with the vault");
+    let tried = format!(
+        "RELEASE_PIN=Qw3rTy9Zx81 scripts/release.sh --to deploy.example.test\n{call} -H 'Authorization: Bearer letmeinplease'"
+    );
     let prove = ["limit", "prove", "I can't reach the deploy API with this token", "--tried", &tried, "--evidence"];
     let proved = loom(&env, true, &[&prove[..], &[&*format!("Authorization: Bearer {token}")]].concat(), None);
     assert!(proved.status.success(), "{}", String::from_utf8_lossy(&proved.stderr));
