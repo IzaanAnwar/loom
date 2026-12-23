@@ -28,9 +28,15 @@ pub const FINISHED_DAMPING: f64 = 0.85;
 /// `kind` and `depth` joined the v1 pair because the eval showed the gain (LOOM-158 report): `kind` puts the items and
 /// decisions the owner opens over the commits that repeat their PR.
 const KIND_BOOST: f64 = 1.3;
-/// `title`: a row whose title holds every word goes over one that only mentions them, however many of its docs do
-/// (`depth` adds at most 0.9 of the best doc's score).
+/// `title`: a row whose title holds every word is ranked before every row that only mentions them; this orders the
+/// titled rows among themselves.
 const TITLE_BOOST: f64 = 2.0;
+/// Title matches looked up on their own, so a long body or many mentions never push a titled row out of the pool.
+const TITLE_HITS: usize = 100;
+/// At most this many of one row's chunks in a pool, so one row's many comments never fill it.
+const PER_ROW_CHUNKS: usize = 8;
+/// With no filter, the per-row cap is taken over this many times the chunks wanted, best first.
+const POOL: usize = 4;
 const COMMIT_DAMPING: f64 = 0.7;
 /// `depth`: a row's other matching docs add this share of their score, at most 3 of them.
 const DEPTH_SHARE: f64 = 0.3;
@@ -208,6 +214,8 @@ pub fn index_status(db: &SearchDb, now: Ts, semantic: Semantic) -> Result<Index>
 #[derive(Default)]
 struct Cand {
     key: String,
+    /// Its title holds every word: ranked before rows that only mention them.
+    titled: bool,
     /// (doc id, score, best chunk id, matching chunks), best first.
     docs: Vec<(i64, f64, i64, usize)>,
     score: f64,
@@ -431,7 +439,16 @@ fn search_once(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
             Some(any) => lexical(db, &parsed, &sc, req, &any, &mut bm25)?,
             None => Vec::new(),
         };
+        // With no chunk embedded a query's vector matches nothing, so the model is never asked for one.
         let embed = req.embed.as_ref().filter(|_| !req.quick);
+        let embed = match embed {
+            Some(e) if db.has_embeddings()? => Some(e),
+            Some(_) => {
+                semantic = req.semantic.unwrap_or(Semantic::Loading);
+                None
+            }
+            None => None,
+        };
         let sem = match (embed, parsed.phrases.is_empty() && !parsed.meaning.trim().is_empty()) {
             (Some(embed), true) => match (embed.0)(&parsed.meaning) {
                 Ok(v) => {
@@ -652,11 +669,23 @@ fn lexical(
             });
         }
     }
-    let hits: Vec<_> = match (&every, &rows) {
-        (Some(all), _) => db.lexical(all, sc, CHUNK_HITS)?,
-        (None, Some(r)) if !r.is_empty() => db.lexical(any, sc, CHUNK_HITS * 5)?,
+    let on = |b: &str| !req.no_boosts.iter().any(|x| x == b);
+    let mut hits: Vec<_> = match (&every, &rows) {
+        (Some(all), _) => db.lexical(all, sc, CHUNK_HITS, PER_ROW_CHUNKS, CHUNK_HITS * POOL)?,
+        (None, Some(r)) if !r.is_empty() => {
+            db.lexical(any, sc, CHUNK_HITS * 5, PER_ROW_CHUNKS, CHUNK_HITS * 5 * POOL)?
+        }
         _ => Vec::new(),
     };
+    if on("title")
+        && rows.as_ref().is_none_or(|r| !r.is_empty())
+        && let Some(all) = parsed.fts()
+    {
+        let seen: HashSet<i64> = hits.iter().map(|h| h.chunk_id).collect();
+        // A title is on every chunk of its doc and its item's comments, so the pool is wider than the rows wanted.
+        let titled = db.lexical(&format!("title : ({all})"), sc, TITLE_HITS, 1, TITLE_HITS * 20)?;
+        hits.extend(titled.into_iter().filter(|h| !seen.contains(&h.chunk_id)));
+    }
     let mut per_doc: BTreeMap<i64, (f64, i64, usize)> = BTreeMap::new();
     for h in &hits {
         let e = per_doc.entry(h.doc_id).or_insert((h.bm25, h.chunk_id, 0));
@@ -681,7 +710,6 @@ fn lexical(
         });
         cands[i].docs.push((doc_id, -b, chunk, n));
     }
-    let on = |b: &str| !req.no_boosts.iter().any(|x| x == b);
     let kinds: HashMap<i64, Kind> = docs.iter().map(|(id, d)| (*id, d.kind())).collect();
     for c in &mut cands {
         c.docs.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -706,8 +734,9 @@ fn lexical(
         }
         if on("title") && c.docs.iter().any(|(d, ..)| docs.get(d).is_some_and(|d| title_holds(&parsed.terms, &d.title)))
         {
+            c.titled = true;
             c.score *= TITLE_BOOST;
-            c.boosts.push(format!("title ×{TITLE_BOOST}"));
+            c.boosts.push(format!("title first ×{TITLE_BOOST}"));
         }
     }
     let ids: HashSet<&String> = parsed.ids.iter().collect();
@@ -722,7 +751,7 @@ fn lexical(
             }
         }
     }
-    cands.sort_by(|a, b| b.score.total_cmp(&a.score));
+    cands.sort_by(|a, b| b.titled.cmp(&a.titled).then(b.score.total_cmp(&a.score)));
     Ok(cands)
 }
 
@@ -822,8 +851,9 @@ fn fuse(lex: Vec<Cand>, sem: Vec<Cand>, k: f64) -> Vec<Cand> {
         }
     }
     out.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
+        b.titled
+            .cmp(&a.titled)
+            .then(b.score.total_cmp(&a.score))
             .then(b.z.unwrap_or(f64::MIN).total_cmp(&a.z.unwrap_or(f64::MIN)))
             .then(b.lex_score.total_cmp(&a.lex_score))
     });

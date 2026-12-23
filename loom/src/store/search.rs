@@ -19,12 +19,16 @@ pub use log::{KEEP_DAYS, LogEntry, LogStats, REPHRASE_S};
 pub use vectors::{Near, Pending, Spread};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the write lock stays free after each commit: a waiting writer's busy handler retries at 1, 3, 8 and 18 ms,
+/// so one of those retries lands in the gap and back-to-back index writes never starve it.
+pub const WRITE_GAP: Duration = Duration::from_millis(12);
 /// Event types that change nothing search shows.
 const UNINDEXED: &str = "('tool.bash', 'run.usage', 'msg.received', 'test.ran', 'lock.acquired', 'lock.released', \
                          'file.changed', 'job.started', 'job.ended')";
 
 pub struct SearchDb {
     conn: Connection,
+    committed: Option<std::time::Instant>,
 }
 
 impl SearchDb {
@@ -47,6 +51,19 @@ pub struct Scope {
     pub skip_kinds_for_session: Vec<String>,
     /// Kinds this reader never gets, whatever matched (an agent: room messages, LOOM-316 review r3 S7).
     pub skip_kinds: Vec<String>,
+}
+
+impl Scope {
+    /// No filter at all: every doc is in.
+    pub fn is_open(&self) -> bool {
+        self.kinds.is_empty()
+            && self.skip_kinds.is_empty()
+            && self.repo.is_none()
+            && self.work_id.is_none()
+            && self.by.is_empty()
+            && self.since.is_none()
+            && self.skip_session.is_none()
+    }
 }
 
 pub struct ChunkHit {
@@ -171,6 +188,10 @@ pub struct Live {
     pub answered_at: Option<String>,
 }
 
+/// A doc's row: an item with its handoff, comments and evidence is one; any other doc is its own.
+const ROW_KEY: &str = "CASE WHEN d.kind IN ('item', 'handoff', 'comment', 'evidence') AND d.work_id IS NOT NULL \
+                       THEN 'work:' || d.work_id ELSE d.key END";
+
 fn hash(doc: &NewDoc) -> String {
     let mut h = Sha256::new();
     for part in [doc.kind.as_str(), &doc.target, &doc.title, doc.work_id.as_deref().unwrap_or("")] {
@@ -237,27 +258,59 @@ impl SearchDb {
             conn.pragma_update(None, "foreign_keys", "ON")?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
-        Ok(SearchDb { conn })
+        Ok(SearchDb { conn, committed: None })
     }
 
     fn tx<T>(&mut self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        if let Some(left) = self.committed.and_then(|at| WRITE_GAP.checked_sub(at.elapsed())) {
+            std::thread::sleep(left);
+        }
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let out = f(&tx)?;
         tx.commit()?;
+        self.committed = Some(std::time::Instant::now());
         Ok(out)
     }
 
-    /// Writes the docs whose text changed, in one transaction; returns how many changed.
+    /// The docs whose text differs from what is stored, told apart without the write lock.
+    pub fn changed(&self, docs: Vec<NewDoc>) -> Result<Vec<NewDoc>> {
+        let mut st = self.conn.prepare_cached("SELECT hash FROM search_doc WHERE key = ?")?;
+        let mut out = Vec::new();
+        for doc in docs {
+            let old: Option<String> = st.query_row([&doc.key], |r| r.get(0)).optional()?;
+            if old.as_deref() != Some(hash(&doc).as_str()) {
+                out.push(doc);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes the docs whose text changed, in one transaction; returns how many changed. Unchanged docs are told
+    /// apart before the write lock, so a pass that changes nothing never takes it.
     pub fn put(&mut self, docs: &[NewDoc]) -> Result<usize> {
-        self.tx(|c| {
-            let mut changed = 0;
+        let mut changed_docs = Vec::new();
+        {
+            let mut st = self.conn.prepare_cached("SELECT hash FROM search_doc WHERE key = ?")?;
             for doc in docs {
                 let h = hash(doc);
+                let old: Option<String> = st.query_row([&doc.key], |r| r.get(0)).optional()?;
+                if old.as_deref() != Some(h.as_str()) {
+                    changed_docs.push((doc, h));
+                }
+            }
+        }
+        if changed_docs.is_empty() {
+            return Ok(0);
+        }
+        self.tx(|c| {
+            let mut changed = 0;
+            for (doc, h) in changed_docs {
                 let old: Option<(i64, String)> = c
                     .query_row("SELECT id, hash FROM search_doc WHERE key = ?", [&doc.key], |r| {
                         Ok((r.get(0)?, r.get(1)?))
                     })
                     .optional()?;
+                // Another writer may have put it since the look above.
                 if old.as_ref().is_some_and(|(_, oh)| *oh == h) {
                     continue;
                 }
@@ -309,6 +362,18 @@ impl SearchDb {
     }
 
     pub fn remove(&mut self, keys: &[String]) -> Result<usize> {
+        let mut st = self.conn.prepare_cached("SELECT 1 FROM search_doc WHERE key = ?")?;
+        let mut any = false;
+        for k in keys {
+            if st.exists([k])? {
+                any = true;
+                break;
+            }
+        }
+        drop(st);
+        if !any {
+            return Ok(0);
+        }
         self.tx(|c| {
             let mut n = 0;
             for k in keys {
@@ -416,16 +481,39 @@ impl SearchDb {
         })
     }
 
-    /// Chunks matching an FTS5 expression within `scope`, best first.
-    pub fn lexical(&self, expr: &str, scope: &Scope, limit: usize) -> Result<Vec<ChunkHit>> {
-        let mut sql = String::from(
-            "SELECT c.id, c.doc_id, bm25(search_fts, 3.0, 1.0) AS s FROM search_fts \
-             JOIN search_chunk c ON c.id = search_fts.rowid JOIN search_doc d ON d.id = c.doc_id \
-             WHERE search_fts MATCH ?",
-        );
+    /// The best `limit` chunks matching `expr` within `scope`, at most `per_row` of them from one row, so one row's
+    /// many chunks never crowd the others out; with no filter the cap is taken over the best `pool` chunks.
+    pub fn lexical(
+        &self,
+        expr: &str,
+        scope: &Scope,
+        limit: usize,
+        per_row: usize,
+        pool: usize,
+    ) -> Result<Vec<ChunkHit>> {
         let mut args = vec![SqlValue::Text(expr.to_string())];
-        scope_sql(scope, &mut sql, &mut args);
-        sql.push_str(" ORDER BY s LIMIT ?");
+        let ranked = if scope.is_open() {
+            // With no filter the best `pool` chunks come from the index alone, and only they are joined to their docs.
+            args.push(SqlValue::Integer(pool as i64));
+            format!(
+                "SELECT c.id, c.doc_id, f.s, {ROW_KEY} AS row FROM (SELECT rowid, bm25(search_fts, 3.0, 1.0) AS s \
+                 FROM search_fts WHERE search_fts MATCH ? ORDER BY s LIMIT ?) f \
+                 JOIN search_chunk c ON c.id = f.rowid JOIN search_doc d ON d.id = c.doc_id"
+            )
+        } else {
+            let mut sql = format!(
+                "SELECT c.id, c.doc_id, bm25(search_fts, 3.0, 1.0) AS s, {ROW_KEY} AS row FROM search_fts \
+                 JOIN search_chunk c ON c.id = search_fts.rowid JOIN search_doc d ON d.id = c.doc_id \
+                 WHERE search_fts MATCH ?"
+            );
+            scope_sql(scope, &mut sql, &mut args);
+            sql
+        };
+        let sql = format!(
+            "SELECT id, doc_id, s FROM (SELECT id, doc_id, s, ROW_NUMBER() OVER (PARTITION BY row ORDER BY s) AS n \
+             FROM ({ranked})) WHERE n <= ? ORDER BY s LIMIT ?"
+        );
+        args.push(SqlValue::Integer(per_row as i64));
         args.push(SqlValue::Integer(limit as i64));
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(params_from_iter(args), |r| {
@@ -437,11 +525,10 @@ impl SearchDb {
     /// The rows (an item with its handoff, comments and evidence is one; any other doc is its own) with a chunk
     /// matching `expr` within `scope`.
     pub fn rows_matching(&self, expr: &str, scope: &Scope) -> Result<std::collections::HashSet<String>> {
-        let mut sql = String::from(
-            "SELECT DISTINCT CASE WHEN d.kind IN ('item', 'handoff', 'comment', 'evidence') AND d.work_id IS NOT NULL \
-             THEN 'work:' || d.work_id ELSE d.key END FROM search_fts \
+        let mut sql = format!(
+            "SELECT DISTINCT {ROW_KEY} FROM search_fts \
              JOIN search_chunk c ON c.id = search_fts.rowid JOIN search_doc d ON d.id = c.doc_id \
-             WHERE search_fts MATCH ?",
+             WHERE search_fts MATCH ?"
         );
         let mut args = vec![SqlValue::Text(expr.to_string())];
         scope_sql(scope, &mut sql, &mut args);

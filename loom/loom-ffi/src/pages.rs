@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use loom::cli::app::App;
 use loom::contract::*;
-use loom::domain::model::{
-    DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState,
-};
+use loom::domain::model::{DecisionKind, DecisionState, Event, Horizon, Pr, Source, WorkRef, WorkState};
 use loom::domain::ops::{self, Ctx, decide, need_decision, proven};
 use loom::error::{Error, Result};
 use loom::store::{DecisionQuery, EventQuery, Reader, RunQuery, WorkQuery};
@@ -57,9 +55,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::cockpit::card_for(r, ctx, &a.id)?)))
         }
         DecisionDone | DecisionDrop => arguments::<ItemArgs>(args).and_then(|a| close_decision(app, operation, &a.id)),
-        DecisionExplain => arguments::<ExplainArgs>(args).and_then(|a| {
-            owner_write(app, |tx, ctx| value(decide::explain(tx, ctx, &a.id, a.note.as_deref())?))
-        }),
+        DecisionExplain => arguments::<ExplainArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(decide::explain(tx, ctx, &a.id, a.note.as_deref())?))),
         DecisionSupersede => arguments::<SupersedeArgs>(args).and_then(|a| supersede(app, a)),
         PlanApprove => arguments::<PlanApproveArgs>(args).and_then(|a| approve_plan(app, a)),
         PresenceSet => arguments::<AwayArgs>(args).and_then(|a| {
@@ -78,9 +75,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             let channel = a.channel.clone().unwrap_or_else(|| ops::channel::ALL.to_string());
             read(app, &|r, ctx| value(ops::channel::stream(r, ctx, &channel, a.before, a.notices)?))
         }),
-        RoomRead => arguments::<ReadArgs>(args).and_then(|a| {
-            owner_write(app, |tx, ctx| value(ops::channel::mark_read(tx, ctx, &a.channel, a.upto)?))
-        }),
+        RoomRead => arguments::<ReadArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::channel::mark_read(tx, ctx, &a.channel, a.upto)?))),
         RoomMessage => {
             arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::room::show(r, ctx, &a.id)?)))
         }
@@ -112,9 +108,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SessionGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| session_view(r, ctx, &a.id))),
         SessionMessage => arguments::<MessageArgs>(args)
             .and_then(|a| owner_write(app, |tx, ctx| value(ops::msg::send(tx, ctx, &a.id, &a.text)?))),
-        SessionName => arguments::<NameArgs>(args).and_then(|a| {
-            owner_write(app, |tx, ctx| value(ops::claim::name_session(tx, ctx, Some(&a.id), &a.name)?))
-        }),
+        SessionName => arguments::<NameArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::claim::name_session(tx, ctx, Some(&a.id), &a.name)?))),
         CoordGet => empty(args).and_then(|()| coord(app)),
         TeamGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::progress::team(r, ctx)?))),
         CapacityGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::capacity::compute(r, ctx)?))),
@@ -130,12 +125,10 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         // The item page.
         WorkGet => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| work_view(r, ctx, &a.id))),
         WorkWhy => arguments::<ItemArgs>(args).and_then(|a| read(app, &|r, ctx| value(ops::why::why(r, ctx, &a.id)?))),
-        WorkComment => arguments::<CommentArgs>(args).and_then(|a| {
-            owner_write(app, |tx, ctx| value(ops::comment::add(tx, ctx, &a.id, &a.body_md, a.mirror)?))
-        }),
-        WorkHandoffSet => arguments::<HandoffArgs>(args).and_then(|a| {
-            owner_write(app, |tx, ctx| value(ops::handoff::write(tx, ctx, &a.id, &a.body_md, false)?))
-        }),
+        WorkComment => arguments::<CommentArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::comment::add(tx, ctx, &a.id, &a.body_md, a.mirror)?))),
+        WorkHandoffSet => arguments::<HandoffArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::handoff::write(tx, ctx, &a.id, &a.body_md, false)?))),
         WorkPlan => arguments::<PlanArgs>(args)
             .and_then(|a| owner_write(app, |tx, ctx| value(ops::plan::plan(tx, ctx, &a.id, a.horizon, a.rank)?))),
         WorkPlanLive => {
@@ -160,12 +153,10 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         RoadmapPromote => arguments::<PromoteArgs>(args).and_then(|a| promote(app, &a.id)),
         EpicsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::epic_rows::rows(r, ctx)?))),
         PlannedGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::plan::planned(r, ctx)?))),
-        PlannedIssue => arguments::<IssueArgs>(args).and_then(|a| {
-            owner_write(app, |tx, ctx| value(ops::plan::plan_issue(tx, ctx, &a.issue, a.horizon)?))
-        }),
-        PlannedPark => arguments::<ParkArgs>(args).and_then(|a| {
-            owner_write(app, |tx, ctx| Ok(json!({"parked": ops::plan::park_issues(tx, ctx, &a.refs)?})))
-        }),
+        PlannedIssue => arguments::<IssueArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| value(ops::plan::plan_issue(tx, ctx, &a.issue, a.horizon)?))),
+        PlannedPark => arguments::<ParkArgs>(args)
+            .and_then(|a| owner_write(app, |tx, ctx| Ok(json!({"parked": ops::plan::park_issues(tx, ctx, &a.refs)?})))),
         OverviewGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::roadmap::overview(r, ctx)?))),
         ProgressGet => arguments::<WeeksArgs>(args)
             .and_then(|a| read(app, &|r, ctx| value(ops::progress::progress(r, ctx, a.weeks)?))),
@@ -188,9 +179,8 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
 
         // Releases, reviews, rules, mistakes and learning.
         ReleasesGet => empty(args).and_then(|()| read(app, &releases)),
-        TrainGet => arguments::<TrainArgs>(args).and_then(|a| {
-            read(app, &|r, ctx| value(ops::train::train(r, ctx.cfg, ctx.now, a.repo.as_deref())?))
-        }),
+        TrainGet => arguments::<TrainArgs>(args)
+            .and_then(|a| read(app, &|r, ctx| value(ops::train::train(r, ctx.cfg, ctx.now, a.repo.as_deref())?))),
         ReviewList => empty(args).and_then(|()| {
             let (cfg, edits) = app.read(|r, ctx| Ok((ctx.cfg.clone(), ops::review::all_edits(r)?)))?;
             value(ops::review::profiles(&cfg, edits))
@@ -215,9 +205,7 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
             };
             owner_write(app, |tx, ctx| value(ops::mistake::note(tx, ctx, &a.id, &note)?.mistake))
         }),
-        LearningGet => {
-            empty(args).and_then(|()| read(app, &|r, ctx| value(ops::learning::page(r, ctx.cfg, ctx.now)?)))
-        }
+        LearningGet => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::learning::page(r, ctx.cfg, ctx.now)?))),
 
         // Docs, search, feed, digest and settings.
         DocView => arguments::<DocArgs>(args).and_then(|a| doc_view(app, &a.path)),
@@ -349,7 +337,11 @@ fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
 /// One line of an owner's text in a confirm dialog.
 fn line(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default().trim();
-    if first.chars().count() > 120 { format!("{}…", first.chars().take(119).collect::<String>()) } else { first.into() }
+    if first.chars().count() > 120 {
+        format!("{}…", first.chars().take(119).collect::<String>())
+    } else {
+        first.into()
+    }
 }
 
 fn home(app: &mut App) -> Result<Value> {
@@ -420,7 +412,11 @@ fn close_decision(app: &mut App, operation: Operation, id: &str) -> Result<Value
         if need_decision(&*tx, id)? != decision {
             return Err(Error::refused("this decision changed. Review the current request first"));
         }
-        let closed = if operation == Operation::DecisionDone { decide::done(tx, ctx, id)? } else { decide::drop(tx, ctx, id, None)? };
+        let closed = if operation == Operation::DecisionDone {
+            decide::done(tx, ctx, id)?
+        } else {
+            decide::drop(tx, ctx, id, None)?
+        };
         value(closed)
     })
 }
@@ -431,9 +427,10 @@ fn supersede(app: &mut App, a: SupersedeArgs) -> Result<Value> {
     let (decision, approval) = app.read(|r, ctx| {
         require_owner(ctx)?;
         let decision = need_decision(r, &a.id)?;
-        let approval = (decision.gate_for.is_some() && decide::gate_approves(decision.kind, &decision.options, &a.answer))
-            .then(|| proven::gate_prompt(r, &decision))
-            .transpose()?;
+        let approval = (decision.gate_for.is_some()
+            && decide::gate_approves(decision.kind, &decision.options, &a.answer))
+        .then(|| proven::gate_prompt(r, &decision))
+        .transpose()?;
         Ok((decision, approval))
     })?;
     if let Some((words, head)) = approval {
@@ -465,7 +462,8 @@ fn approve_plan(app: &mut App, a: PlanApproveArgs) -> Result<Value> {
     if decision.kind != DecisionKind::Approval || decision.work_id.as_deref() != Some(parent.id.as_str()) {
         return Err(Error::usage(format!("{} is not the plan approval of {}", decision.id, parent.id)));
     }
-    let words = format!("Approve plan {} and create its items under {}: {}", decision.id, parent.id, line(&parent.title));
+    let words =
+        format!("Approve plan {} and create its items under {}: {}", decision.id, parent.id, line(&parent.title));
     confirm(app, loom::owner::Act::Ordinary, &words)?;
     owner_write(app, |tx, ctx| {
         if need_decision(&*tx, &a.decision)? != decision {
@@ -513,7 +511,8 @@ fn room_post(app: &mut App, a: PostArgs) -> Result<Value> {
 fn secret_send(app: &mut App, a: SecretSendArgs) -> Result<Value> {
     use loom::domain::team::sealed::SealedKind;
     app.read(|_, ctx| require_owner(ctx))?;
-    let sent = loom::link::sealed::send(app, Source::Ui, SealedKind::Secret, &a.to, &a.label, None, a.value.into_bytes())?;
+    let sent =
+        loom::link::sealed::send(app, Source::Ui, SealedKind::Secret, &a.to, &a.label, None, a.value.into_bytes())?;
     value(sent)
 }
 
@@ -532,7 +531,8 @@ fn secret_open(app: &mut App, id: &str) -> Result<Value> {
             }))
         }
         SealedKind::File | SealedKind::Attachment => {
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or_else(|| Error::usage("no home folder"))?;
+            let home =
+                std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or_else(|| Error::usage("no home folder"))?;
             let (_, path) = loom::link::sealed::take_into(app, Source::Ui, &w, &home.join("Downloads"))?;
             Ok(json!({"id": w.id, "kind": "file", "label": w.label, "from": w.from, "saved": path}))
         }
@@ -586,7 +586,8 @@ fn coord(app: &mut App) -> Result<Value> {
     let (facts, health) = loom::server::machine::health(&cfg);
     let (listeners, host) = (loom::host::listeners(), loom::host::hostname());
     let coord = app.read(|r, ctx| {
-        let seen = ops::process::Seen { listeners: &listeners, orbstack: &orbstack, host: &host, alive: &loom::host::alive };
+        let seen =
+            ops::process::Seen { listeners: &listeners, orbstack: &orbstack, host: &host, alive: &loom::host::alive };
         let procs = ops::process::view(r, ctx, &seen)?.into_iter().filter(|p| p.alive).collect();
         ops::coord::view(r, ctx, procs)
     })?;
@@ -656,7 +657,8 @@ fn promote(app: &mut App, id: &str) -> Result<Value> {
 fn team_insights(app: &mut App, a: TeamInsightsArgs) -> Result<Value> {
     let days = a.days.unwrap_or(30).clamp(1, 365);
     let weeks = a.weeks.unwrap_or(12).clamp(1, 52);
-    let hub = loom::link::linked_hub(app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
+    let hub =
+        loom::link::linked_hub(app)?.ok_or_else(|| Error::refused("link this laptop to a hub with loom link join"))?;
     hub.team_insights(days, weeks)
 }
 
@@ -674,7 +676,8 @@ fn releases(r: &dyn Reader, ctx: &Ctx) -> Result<Value> {
     let due = ops::truth::CHECKS_DUE.as_secs() as i64;
     let mut rows = Vec::new();
     for release in releases {
-        let work = release.work_ids.iter().filter_map(|id| work_ref(r, Some(id)).transpose()).collect::<Result<Vec<_>>>()?;
+        let work =
+            release.work_ids.iter().filter_map(|id| work_ref(r, Some(id)).transpose()).collect::<Result<Vec<_>>>()?;
         let is_checked = checked.contains(&release.id);
         let mut row = value(&release)?;
         row["work"] = value(work)?;
@@ -770,10 +773,10 @@ fn doc_view(app: &mut App, path: &str) -> Result<Value> {
     Ok(view)
 }
 
-/// The owner's search: loom's rows caught up to the event log first, then the words and, unless `quick`, the
-/// meaning leg on this app's own model.
+/// The owner's search: the words and, unless `quick`, loom's rows caught up first and the meaning leg on the keeper's
+/// model (this app's when it keeps the index, `loom serve`'s over the socket when that does).
 fn search(app: &mut App, a: SearchArgs) -> Result<Value> {
-    use loom::search::{engine, fresh};
+    use loom::search::{engine, fresh, sock};
     let path = app.db.path().to_path_buf();
     // Only the full pass catches up: the as-you-type pass never waits for the index's writer turn.
     if !a.quick {
@@ -784,8 +787,8 @@ fn search(app: &mut App, a: SearchArgs) -> Result<Value> {
         kinds: a.kinds,
         limit: a.limit.unwrap_or(20).clamp(1, engine::MAX_ROWS),
         now: Some(app.clock.now()),
-        embed: (!a.quick).then(|| fresh::local_embed(fresh::embedder(&path))),
-        semantic: a.quick.then(|| fresh::embedder(&path).status()),
+        embed: (!a.quick).then(|| sock::embed_for(&path)),
+        semantic: Some(sock::status_for(&path)),
         quick: a.quick,
         correct: !a.exact,
         ..Default::default()
@@ -857,7 +860,13 @@ mod tests {
         let dir = scratch_dir(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let cfg = Config::layered(config, "test config").unwrap();
+        let mut cfg = Config::layered(config, "test config").unwrap();
+        // Search reads no transcripts or docs of this machine's: the default accounts glob names the owner's own.
+        if !config.contains("[search]") {
+            cfg.search.transcripts.clear();
+            cfg.search.docs.clear();
+            cfg.search.accounts = Some(String::new());
+        }
         // loom/.cargo/config.toml births test databases without owner proof: no Touch ID is asked.
         App::open_embedded(cfg, &dir.join("loom.db"), Caller::default(), Box::new(SystemClock)).unwrap()
     }
@@ -960,7 +969,8 @@ mod tests {
         }
         let error = dispatch(&mut app, Operation::NowGet, json!({"x": 1})).unwrap().unwrap_err();
         assert!(error.message.contains("empty JSON object"));
-        let error = dispatch(&mut app, Operation::RoomPost, json!({"text": "hi", "colour": "red"})).unwrap().unwrap_err();
+        let error =
+            dispatch(&mut app, Operation::RoomPost, json!({"text": "hi", "colour": "red"})).unwrap().unwrap_err();
         assert!(error.message.contains("invalid arguments"));
     }
 
@@ -1032,6 +1042,14 @@ mod tests {
         // The as-you-type pass never takes the writer's turn: it reads the index as it stands.
         let early = ask(&mut app, json!({"q": "quokka resume", "quick": true}));
         assert_ne!(early["index"]["behind"], 0, "the quick pass left the catch-up to the full one: {}", early["index"]);
+        // The app's runtime keeps the index; a test app starts its keeper here, after the quick pass's look.
+        use loom::search::fresh;
+        let _keeper = fresh::start_keeper(path.clone(), app.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+        let start = std::time::Instant::now();
+        while !fresh::keeps(&path) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "the keeper never took its lock");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         for quick in [false, true] {
             let found = ask(&mut app, json!({"q": "quokka resume", "quick": quick}));
             assert_eq!(found["top"]["id"], key, "quick {quick}: {found}");
@@ -1080,7 +1098,8 @@ mod tests {
         assert!(all.to_string().contains("release at noon"), "the owner's post to everyone is in All: {all}");
         let unaddressed = dispatch(&mut app, Operation::RoomPost, json!({"text": "x"})).unwrap();
         assert!(unaddressed.is_err(), "a post names who it is for");
-        let refused = dispatch(&mut app, Operation::RoomPost, json!({"to": "all", "text": "x", "kind": "handoff"})).unwrap();
+        let refused =
+            dispatch(&mut app, Operation::RoomPost, json!({"to": "all", "text": "x", "kind": "handoff"})).unwrap();
         assert!(refused.unwrap_err().message.contains("handoff names its item"));
     }
 
@@ -1142,8 +1161,12 @@ mod tests {
         let seen = app.read(|r, _| need_decision(r, &id)).unwrap();
         let (words, head) = app.read(|r, _| proven::gate_prompt(r, &seen)).unwrap();
         let proof = proven::Proven::by(words, head, &|_| Ok(())).unwrap();
-        app.write(Source::Ui, |tx, ctx| decide::supersede(tx, ctx, &id, "Reject", "still failing", &decide::How::default())).unwrap();
-        let stale = app.write(Source::Ui, |tx, ctx| proven::supersede(tx, ctx, &seen, "Approve", "the fix landed", &proof));
+        app.write(Source::Ui, |tx, ctx| {
+            decide::supersede(tx, ctx, &id, "Reject", "still failing", &decide::How::default())
+        })
+        .unwrap();
+        let stale =
+            app.write(Source::Ui, |tx, ctx| proven::supersede(tx, ctx, &seen, "Approve", "the fix landed", &proof));
         assert!(stale.unwrap_err().message.contains("changed while the owner confirmed"));
         let args = json!({"id": id, "answer": "Approve", "reason": "the fix landed"});
         dispatch(&mut app, Operation::DecisionSupersede, args).unwrap().unwrap();
@@ -1156,9 +1179,10 @@ mod tests {
     #[test]
     fn a_teammate_post_needs_the_teammate_on_this_laptops_team() {
         let mut app = scratch("teammate-post");
-        let refused = dispatch(&mut app, Operation::RoomPost, json!({"to": "teammate-a", "teammate": true, "text": "hi"}))
-            .unwrap()
-            .unwrap_err();
+        let refused =
+            dispatch(&mut app, Operation::RoomPost, json!({"to": "teammate-a", "teammate": true, "text": "hi"}))
+                .unwrap()
+                .unwrap_err();
         assert!(refused.message.contains("not on this laptop's team"), "{}", refused.message);
         let stream = dispatch(&mut app, Operation::RoomStream, json!({})).unwrap().unwrap();
         assert!(!stream.to_string().contains("\"hi\""), "nothing was sent to a local mailbox: {stream}");
@@ -1175,7 +1199,11 @@ mod tests {
         let sent = dispatch(&mut app, Operation::RoomPost, json!({"to": "all", "teammate": true, "text": "hi"}))
             .unwrap()
             .unwrap();
-        let queued = app.read(|r, ctx| ops::team::queued_for(r, sent["id"].as_str().unwrap(), ctx.now.minus(Duration::from_secs(60)))).unwrap();
+        let queued = app
+            .read(|r, ctx| {
+                ops::team::queued_for(r, sent["id"].as_str().unwrap(), ctx.now.minus(Duration::from_secs(60)))
+            })
+            .unwrap();
         assert!(queued.is_some(), "it went as a team envelope: {sent}");
     }
 

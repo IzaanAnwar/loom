@@ -74,6 +74,15 @@ impl SearchDb {
         )?)
     }
 
+    /// Whether any chunk has a vector yet: with none, a query's vector would match nothing.
+    pub fn has_embeddings(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM search_chunk WHERE length(emb) = ?1)",
+            [BLOB_LEN as i64],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Chunks waiting for a vector, newest first (fresh words are searchable soonest).
     pub fn pending_embed(&self, limit: usize) -> Result<Vec<Pending>> {
         let mut st =

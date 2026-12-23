@@ -1,7 +1,5 @@
-//! `loom search`: the index, first brought up to loom's event log (`search::fresh`), then read on a read-only
-//! connection of its own. Agents get no finished-item
-//! damping and never their own session's turns; owner words and agents' answers come back as snippets, marked as
-//! data.
+//! `loom search`: the index brought up to loom's event log, then read on a read-only connection; agents never see
+//! their own session's turns, and owner words and agents' answers come back as snippets marked as data.
 
 use std::path::PathBuf;
 
@@ -44,10 +42,10 @@ pub struct SearchArgs {
 pub enum SearchCmd {
     /// Deletes a doc (by its id or what it opens) from the index and keeps it out (owner only).
     Forget { target: String },
-    /// Empties the index and builds it again here (`loom serve` keeps it current after that).
+    /// Empties the index and builds it again here (the keeper, the app or `loom serve`, keeps it current after that).
     Reindex,
-    /// Ranks an eval file's expected keys against this index (read-only) and checks the targets. The meaning leg
-    /// needs `loom serve` (query vectors over search.sock).
+    /// Ranks an eval file's expected keys against this index (read-only) and checks the targets; the meaning leg
+    /// needs a keeper (the loom app or `loom serve`) on search.sock.
     Eval {
         file: PathBuf,
         /// Measure a boost switched off: `no-entity`, `no-finished`, `no-kind`, `no-depth`, `no-title`.
@@ -118,6 +116,8 @@ fn search(app: &mut App, a: SearchArgs) -> Result<Out> {
         session: app.caller.session_id.clone().or_else(|| app.caller.agent_session.clone()),
         now: Some(now),
         embed: Some(crate::search::sock::embed_for(app.db.path())),
+        // Looks at the installed files only; this process never loads the model.
+        semantic: Some(crate::search::sock::status_for(app.db.path())),
         ..Default::default()
     };
     crate::search::fresh::catch_up_quietly(app.db.path(), &app.cfg);
@@ -221,6 +221,9 @@ fn forget(app: &mut App, target: &str) -> Result<Out> {
     let words = format!("forget {target} from loom's search index");
     let refusal = "`loom search forget` is the owner's";
     app.write(Source::Cli, |_, ctx| ctx.as_owner_for(crate::owner::Act::Delete, &words, refusal).map(|_| ()))?;
+    // On the writer turn, so no pass is half way through putting it back.
+    let _turn = crate::search::fresh::Writer::take(app.db.path(), std::time::Duration::from_secs(30))?
+        .ok_or_else(|| Error::refused("another process is writing the search index; try again in a moment"))?;
     let mut db = SearchDb::open(app.db.path(), false)?;
     let keys = db.keys_for(target)?;
     let removed = db.remove(&keys)?;

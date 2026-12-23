@@ -447,7 +447,7 @@ impl loom::search::embed::Passages for Concepts {
 
 fn embed_all(fx: &Fixture) {
     let mut db = SearchDb::open(&fx.env.dir.join("loom.db"), false).unwrap();
-    while loom::search::index::embed_step(&mut db, &Concepts).unwrap() > 0 {}
+    while loom::search::index::embed_step(&mut db, &Concepts, None).unwrap() > 0 {}
 }
 
 /// `floor` is in standard deviations above the query's mean cosine, as the engine's.
@@ -769,17 +769,52 @@ fn a_reader_waits_its_turn_behind_another_writer() {
     assert_eq!(ids(&ask(&fx, "wallaby")), [format!("work:{id}")]);
 }
 
-/// With no keeper on the socket, the CLI's meaning leg is this process's own model: it says what the model needs,
-/// never that a server is missing.
+/// With no keeper on the socket, a search is words only and says the app turns meaning on: even with the model's
+/// files installed, a process that is not the keeper never loads it.
 #[test]
-fn the_meaning_leg_needs_no_server() {
-    let fx = fixture("search-no-serve");
+fn a_search_with_no_keeper_never_loads_a_model() {
+    use loom::search::embed::{MODEL, Semantic, VOCAB, models_dir, runtime};
+    let fx = fixture("search-no-keeper");
+    let Some(rt) = runtime() else { return };
+    let dir = models_dir(&db_path(&fx));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [MODEL.name, VOCAB.name, rt.name] {
+        std::fs::write(dir.join(name), b"stand-in").unwrap();
+    }
     let embed = loom::search::sock::embed_for(&db_path(&fx));
-    let state = (embed.0)("tld scope").unwrap_err();
-    assert!(
-        matches!(state, loom::search::embed::Semantic::NoModel | loom::search::embed::Semantic::Unsupported),
-        "{state:?}"
-    );
+    assert_eq!((embed.0)("tld scope").unwrap_err(), Semantic::NoServe);
+    assert_eq!(loom::search::fresh::embedder(&db_path(&fx)).failure(), None, "no load was tried");
+    assert_eq!(loom::search::sock::status_for(&db_path(&fx)), Semantic::NoServe, "the model's files are not a keeper");
+    assert!(Semantic::NoServe.line().contains("loom app is open"), "{}", Semantic::NoServe.line());
+}
+
+/// With no chunk embedded yet a query's vector would match nothing, so the model is not asked for one.
+#[test]
+fn nothing_embedded_asks_the_model_for_nothing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut fx = fixture("search-none-embedded");
+    seed(&mut fx);
+    index(&fx, quiet_all(&fx));
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let embed = engine::Embed(std::sync::Arc::new(move |q: &str| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(concept_vector(q))
+    }));
+    let req = |embed: &engine::Embed| Request {
+        q: "tld scope".into(),
+        limit: 20,
+        now: Some(fx.env.now()),
+        embed: Some(embed.clone()),
+        floor: Some(1.0),
+        ..Default::default()
+    };
+    let r = engine::search(&reader(&fx), &fx.env.cfg, &req(&embed)).unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(r.index.semantic, loom::search::embed::Semantic::Loading);
+    embed_all(&fx);
+    engine::search(&reader(&fx), &fx.env.cfg, &req(&embed)).unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "asked once there is something to match");
 }
 
 /// The meaning leg in this process, a stand-in model in place of the pinned one: the engine fuses its vectors with
@@ -868,6 +903,7 @@ fn the_quick_pass_is_words_only() {
     let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "no vector asked");
     assert!(r.results.iter().all(|x| x.why != "phrase" && x.why != "similar"), "{:?}", ids(&r));
+    embed_all(&fx);
     let full = engine::search(&reader(&fx), &fx.env.cfg, &Request { quick: false, ..req }).unwrap();
     assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0, "the full pass asks for one");
     assert!(full.results.iter().any(|x| x.why == "phrase"), "{:?}", ids(&full));
@@ -1020,5 +1056,332 @@ fn measure_fifty_thousand(dense: bool) {
                 "MEASURE dense={dense} quick={quick} {ms:7.1} ms  {q:<18} total {total:<5} suggestion {suggestion:?}"
             );
         }
+        let mut ms: Vec<f64> = took.iter().map(|t| t.0).collect();
+        ms.sort_by(f64::total_cmp);
+        eprintln!(
+            "MEASURE dense={dense} quick={quick} p50 {:.1} ms p95 {:.1} ms",
+            percentile(&ms, 0.5),
+            percentile(&ms, 0.95)
+        );
     }
+}
+
+fn doc(
+    key: &str,
+    kind: loom::search::model::Kind,
+    title: &str,
+    work: Option<&str>,
+    body: &str,
+) -> loom::search::model::NewDoc {
+    use loom::search::model::{NewChunk, NewDoc};
+    NewDoc {
+        key: key.into(),
+        kind,
+        target: format!("/{key}"),
+        title: title.into(),
+        work_id: work.map(str::to_string),
+        session_id: None,
+        repo: None,
+        actor_id: None,
+        at: "2026-12-01T00:00:00.000Z".into(),
+        chunks: vec![NewChunk { body: body.into(), keep: true, src_line: None, src_from: None, src_len: None }],
+        refs: Vec::new(),
+    }
+}
+
+/// A title holding the words goes first however long its body: over 450 short messages that say them twice, and over
+/// an item with 450 comments that say them, whose comments also never crowd another row out of the as-you-type pass.
+#[test]
+fn a_title_beats_long_bodies_and_many_mentions() {
+    use loom::search::model::Kind;
+    let body: String = (0..30).map(|n| format!("Sentence {n} about the desktop shell and its windows. ")).collect();
+    for crowd in ["messages", "comments"] {
+        let fx = fixture(&format!("search-title-{crowd}"));
+        index(&fx, fx.env.now());
+        let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+        let mut docs = vec![doc("work:ACME-1", Kind::Item, "Session resume from the app", Some("ACME-1"), &body)];
+        if crowd == "messages" {
+            docs.extend((0..450).map(|n| {
+                doc(&format!("msg:M-{n}"), Kind::Message, "room", None, &format!("session resume {n} session resume"))
+            }));
+        } else {
+            docs.extend((0..450).map(|n| {
+                doc(
+                    &format!("comment:c{n}"),
+                    Kind::Comment,
+                    "Notes",
+                    Some("ACME-2"),
+                    &format!("session resume note {n}"),
+                )
+            }));
+            docs.push(doc("work:ACME-2", Kind::Item, "Notes", Some("ACME-2"), "A running list."));
+            docs.push(doc(
+                "work:ACME-3",
+                Kind::Item,
+                "Other",
+                Some("ACME-3"),
+                &format!("{body} A session resume was slow."),
+            ));
+        }
+        for part in docs.chunks(200) {
+            db.put(part).unwrap();
+        }
+        for quick in [false, true] {
+            let req =
+                Request { q: "session resume".into(), limit: 20, now: Some(fx.env.now()), quick, ..Default::default() };
+            let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
+            assert_eq!(
+                r.top.as_ref().map(|t| t.id.as_str()),
+                Some("work:ACME-1"),
+                "{crowd}, quick {quick}: {:?}",
+                ids(&r)
+            );
+            if crowd == "comments" {
+                assert!(
+                    ids(&r).contains(&"work:ACME-3".to_string()),
+                    "quick {quick}: room for another row: {:?}",
+                    ids(&r)
+                );
+            }
+        }
+    }
+}
+
+/// Index commits leave loom.db's write lock free between them, so a hook's write gets in between two.
+#[test]
+fn index_commits_leave_the_write_lock_free_between_them() {
+    let fx = fixture("search-gap");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    let start = std::time::Instant::now();
+    for n in 0..3 {
+        db.set_meta("gap.probe", &n.to_string()).unwrap();
+    }
+    assert!(start.elapsed() >= loom::store::search::WRITE_GAP * 2, "{:?}", start.elapsed());
+}
+
+/// A pass that changes nothing never takes the database's write lock, so it never makes a hook wait.
+#[test]
+fn a_pass_that_changes_nothing_takes_no_write_lock() {
+    use loom::search::model::Kind;
+    let fx = fixture("search-no-op");
+    index(&fx, fx.env.now());
+    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
+    let docs = vec![doc("work:ACME-1", Kind::Item, "Quokka count", Some("ACME-1"), "A body.")];
+    assert_eq!(db.put(&docs).unwrap(), 1);
+    let hook = rusqlite::Connection::open(db_path(&fx)).unwrap();
+    hook.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(db.put(&docs).unwrap(), 0);
+    assert!(start.elapsed() < Duration::from_millis(500), "it did not wait for the lock: {:?}", start.elapsed());
+    hook.execute_batch("ROLLBACK").unwrap();
+}
+
+/// A reader with its budget spent writes one batch, or moves past one small page, so a long backlog never holds one
+/// search for seconds; the cursor passes a page only once all its docs are written.
+#[test]
+fn a_reader_catches_up_a_small_page_at_a_time() {
+    let mut fx = fixture("search-pages");
+    seed(&mut fx);
+    index(&fx, fx.env.now());
+    let id = fx.env.work("Kestrel backlog");
+    for n in 0..400 {
+        fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &id, &format!("Kestrel note {n}"), false));
+    }
+    let behind = |fx: &Fixture| ask(fx, "kestrel").index.behind;
+    let before = behind(&fx);
+    assert!(before > loom::search::index::EVENT_PAGE as i64, "{before}");
+    let (mut last, mut rounds, mut drops) = (before, 0, Vec::new());
+    while last > 0 {
+        loom::search::fresh::catch_up(&db_path(&fx), &fx.env.cfg, Duration::ZERO).unwrap();
+        rounds += 1;
+        assert!(rounds < 200, "stuck at {last}");
+        let now = behind(&fx);
+        if now < last {
+            drops.push(last - now);
+        }
+        last = now;
+    }
+    // The first page dirties the item's 400 comment docs: one batch a round, the cursor held until the last.
+    assert!(rounds - drops.len() >= 10, "{rounds} rounds, drops {drops:?}");
+    let page = loom::search::index::EVENT_PAGE as i64;
+    assert!(drops.len() >= 2 && drops[..drops.len() - 1].iter().all(|d| *d == page), "{drops:?}");
+    assert_eq!(ids(&ask(&fx, "kestrel")), [format!("work:{id}")]);
+}
+
+/// A doc forgotten while a keeper runs stays out: every pass reads the forget list again.
+#[test]
+fn a_forgotten_doc_stays_out_while_a_keeper_runs() {
+    let mut fx = fixture("search-forget-keeper");
+    seed(&mut fx);
+    let id = fx.env.work_with(WorkCreate {
+        title: "Secret rotation".into(),
+        body_md: "The zebra passphrase is kept here.".into(),
+        ..Default::default()
+    });
+    let cfg = fx.env.cfg.clone();
+    let mut keeper = Indexer::new(SearchDb::open(&db_path(&fx), false).unwrap(), &cfg).unwrap();
+    keeper.once(fx.env.now()).unwrap();
+    assert_eq!(ids(&ask(&fx, "zebra")), [format!("work:{id}")]);
+    let mut other = SearchDb::open(&db_path(&fx), false).unwrap();
+    let key = format!("work:{id}");
+    other.remove(std::slice::from_ref(&key)).unwrap();
+    other.set_meta(loom::search::index::DENY, &serde_json::to_string(&[&key]).unwrap()).unwrap();
+    fx.env.as_(&human(), |tx, ctx| ops::comment::add(tx, ctx, &id, "Rotated today.", false));
+    keeper.loom_pass().unwrap();
+    assert!(ask(&fx, "zebra").results.is_empty(), "the keeper's pass after the forget kept it out");
+}
+
+/// One keeper per process however often it is started; its model answers its own searches, and dropping its last
+/// handle stops it and frees the keeper lock.
+#[test]
+fn one_keeper_per_process_stops_with_its_last_handle() {
+    use loom::search::fresh;
+    let fx = fixture("search-one-keeper");
+    index(&fx, fx.env.now());
+    let path = db_path(&fx);
+    let first = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+    let second = fresh::start_keeper(path.clone(), fx.env.cfg.clone(), false, fresh::embedder(&path)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "one keeper thread");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !fresh::keeps(&path) && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(fresh::keeps(&path));
+    let state = (loom::search::sock::embed_for(&path).0)("tld").unwrap_err();
+    assert_ne!(state, loom::search::embed::Semantic::NoServe, "the keeper's own model answers it: {state:?}");
+    drop((first, second));
+    let lock = std::fs::OpenOptions::new().read(true).write(true).open(fresh::beside(&path, fresh::KEEPER)).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while lock.try_lock().is_err() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!fresh::keeps(&path), "stopped");
+    assert!(lock.try_lock().is_ok(), "the keeper lock is free");
+    assert!(!loom::search::sock::path(&path).exists(), "its socket is gone");
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    let at = ((sorted.len() as f64 - 1.0) * p).round() as usize;
+    sorted[at.min(sorted.len() - 1)]
+}
+
+/// The catch-up a stale index costs: 600 items with 8 comments each, then 3,000 comment events while nothing kept the
+/// index; each search catches up within its budget while a hook writes every 2 ms on its own connection.
+#[test]
+#[ignore = "a measurement: run by hand"]
+fn catching_up_a_backlog_measured() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut fx = fixture("search-backlog");
+    let ids: Vec<String> = (0..600).map(|n| fx.env.work(&format!("Backlog item {n} for the release train"))).collect();
+    for id in &ids {
+        for c in 0..8 {
+            fx.env.as_(&human(), |tx, ctx| {
+                ops::comment::add(tx, ctx, id, &format!("Seed note {c} on the build gate"), false)
+            });
+        }
+    }
+    index(&fx, fx.env.now());
+    for n in 0..3000 {
+        let id = &ids[n % ids.len()];
+        fx.env.as_(&human(), |tx, ctx| {
+            ops::comment::add(tx, ctx, id, &format!("Backlog note {n} about the merge gate"), false)
+        });
+    }
+    let path = db_path(&fx);
+    // The hook's writes alone, for the baseline its own commit costs on this machine now.
+    let alone = {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let mut w: Vec<f64> = (0..500)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                c.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+                start.elapsed().as_secs_f64() * 1000.0 - 2.0
+            })
+            .collect();
+        w.sort_by(f64::total_cmp);
+        w
+    };
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let epoch = std::time::Instant::now();
+    let hook = {
+        let (path, stop) = (path.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.busy_timeout(Duration::from_secs(5)).unwrap();
+            let mut waits = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                let start = std::time::Instant::now();
+                c.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+                let w = start.elapsed().as_secs_f64() * 1000.0;
+                if w > 5.0 {
+                    eprintln!("MEASURE slow hook write {w:.2} ms at {:.0} ms", (start - epoch).as_secs_f64() * 1000.0);
+                }
+                waits.push(w);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            waits
+        })
+    };
+    let mut searches = Vec::new();
+    loop {
+        let start = std::time::Instant::now();
+        loom::search::fresh::catch_up_quietly(&path, &fx.env.cfg);
+        let r = ask(&fx, "merge gate");
+        searches.push(start.elapsed().as_secs_f64() * 1000.0);
+        eprintln!(
+            "MEASURE search {:6.1} ms behind {} (from {:.0} ms)",
+            searches.last().unwrap(),
+            r.index.behind,
+            (start - epoch).as_secs_f64() * 1000.0
+        );
+        if r.index.behind == 0 {
+            break;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let mut waits = hook.join().unwrap();
+    waits.sort_by(f64::total_cmp);
+    let mut sorted = searches.clone();
+    sorted.sort_by(f64::total_cmp);
+    eprintln!(
+        "MEASURE {} searches to catch up: worst {:.1} ms p50 {:.1} ms; hook waits over {} writes: p50 {:.2} ms p95 {:.2} ms worst {:.2} ms",
+        searches.len(),
+        sorted.last().unwrap(),
+        percentile(&sorted, 0.5),
+        waits.len(),
+        percentile(&waits, 0.5),
+        percentile(&waits, 0.95),
+        waits.last().unwrap()
+    );
+    eprintln!(
+        "MEASURE the hook alone over {} writes: p50 {:.2} ms p95 {:.2} ms worst {:.2} ms",
+        alone.len(),
+        percentile(&alone, 0.5),
+        percentile(&alone, 0.95),
+        alone.last().unwrap()
+    );
+    // How long one index commit of 32 one-chunk docs holds loom.db's write lock (a fresh connection: no gap).
+    let mut holds: Vec<f64> = (0..50)
+        .map(|i| {
+            let docs: Vec<_> = (0..32)
+                .map(|j| {
+                    let key = format!("msg:H-{i}-{j}");
+                    doc(&key, loom::search::model::Kind::Message, "room", None, "A hold probe about the merge gate.")
+                })
+                .collect();
+            let mut db = SearchDb::open(&path, false).unwrap();
+            let start = std::time::Instant::now();
+            db.put(&docs).unwrap();
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    holds.sort_by(f64::total_cmp);
+    eprintln!(
+        "MEASURE one commit of 32 docs: p50 {:.2} ms p95 {:.2} ms worst {:.2} ms",
+        percentile(&holds, 0.5),
+        percentile(&holds, 0.95),
+        holds.last().unwrap()
+    );
 }

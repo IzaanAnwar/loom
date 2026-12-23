@@ -97,7 +97,7 @@ pub enum Semantic {
     NoModel,
     /// No ONNX Runtime is pinned for this platform.
     Unsupported,
-    /// No keeper answered and this process could not embed (kept for older keepers' replies).
+    /// No keeper answered: the loom app (or `loom serve`) holds the model, and without one search is words only.
     NoServe,
     Failed,
 }
@@ -109,8 +109,8 @@ impl Semantic {
             Semantic::Loading => "semantic: loading (meaning search starts in a moment)",
             Semantic::NoModel => "semantic: off (no model: run `loom search setup`)",
             Semantic::Unsupported => "semantic: off (no pinned ONNX Runtime for this platform)",
-            Semantic::NoServe => "semantic: off (words only)",
-            Semantic::Failed => "semantic: off (the model failed to load; see serve.log)",
+            Semantic::NoServe => "semantic: off (meaning search is on while the loom app is open)",
+            Semantic::Failed => "semantic: off (the model failed to load)",
         }
     }
 }

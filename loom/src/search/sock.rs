@@ -1,6 +1,5 @@
-//! The CLI's side of `search.sock`: a query's vector from the keeper (the app or `loom serve`), whose model is
-//! already loaded; with no keeper the CLI loads the model itself, and only when that can't work does search stay
-//! lexical and say so.
+//! The reader's side of `search.sock`: a query's vector from the keeper (the app or `loom serve`), whose model is
+//! already loaded; with no keeper, search is words only and says so.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -18,14 +17,26 @@ pub fn path(db: &Path) -> std::path::PathBuf {
     db.parent().map(|d| d.join(NAME)).unwrap_or_else(|| std::path::PathBuf::from(NAME))
 }
 
-/// The CLI's meaning leg: query vectors from the keeper on `db`'s socket, else from this process's own model.
+/// The meaning leg for a search on `db`: this process's model when it is the keeper, else the keeper's over the
+/// socket. A process that is not the keeper never loads a model of its own.
 pub fn embed_for(db: &Path) -> super::engine::Embed {
     let sock = path(db);
     let db = db.to_path_buf();
-    super::engine::Embed(std::sync::Arc::new(move |q: &str| match query_vector(&sock, q) {
-        Err(Semantic::NoServe) => (super::fresh::local_embed(super::fresh::embedder(&db)).0)(q),
-        other => other,
+    super::engine::Embed(std::sync::Arc::new(move |q: &str| {
+        if super::fresh::keeps(&db) {
+            return (super::fresh::local_embed(super::fresh::embedder(&db)).0)(q);
+        }
+        query_vector(&sock, q)
     }))
+}
+
+/// What the meaning leg can do for a search on `db`: this process's model when it keeps the index, else on when a
+/// keeper answers the socket, else off.
+pub fn status_for(db: &Path) -> Semantic {
+    if super::fresh::keeps(db) {
+        return super::fresh::embedder(db).status();
+    }
+    if connect(&path(db)).is_ok() { Semantic::On } else { Semantic::NoServe }
 }
 
 pub fn encode_err(state: Semantic, why: &str) -> String {

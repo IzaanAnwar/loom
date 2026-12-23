@@ -9,7 +9,6 @@ use tokio::sync::oneshot;
 use crate::clock::{self, Ts};
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::search::embed::{Embedder, models_dir};
 use crate::store::search::SearchDb;
 
 type Job = Box<dyn FnOnce(&SearchDb, &Config, Ts) + Send>;
@@ -19,7 +18,9 @@ pub struct SearchHandle {
     tx: mpsc::Sender<Job>,
     path: PathBuf,
     cfg: Config,
-    pub embedder: Arc<Embedder>,
+    /// Serve's bid to keep the index, stopped when serve drops it.
+    #[allow(dead_code)]
+    keeper: Option<Arc<crate::search::fresh::Keeper>>,
 }
 
 /// Starts the query thread and serve's bid to keep the index (`search::fresh`: the indexer with the embedding
@@ -52,14 +53,13 @@ pub fn start(path: PathBuf, cfg: Config, files: bool) -> Result<SearchHandle> {
             }
         }
     })?;
-    crate::search::fresh::start_keeper(path, cfg.clone(), files, embedder.clone())?;
-    Ok(SearchHandle { tx, path: db_path_for_writes, cfg, embedder })
+    let keeper = crate::search::fresh::start_keeper(path, cfg.clone(), files, embedder.clone())?;
+    Ok(SearchHandle { tx, path: db_path_for_writes, cfg, keeper: Some(keeper) })
 }
 
 /// The query thread alone, lexical: no indexer, no embedding model, no `search.sock` (`loom bench`).
 pub fn queries_only(path: PathBuf, cfg: Config) -> Result<SearchHandle> {
     let (tx, rx) = mpsc::channel::<Job>();
-    let embedder = Arc::new(Embedder::new(models_dir(&path)));
     let (db_path, qcfg) = (path.clone(), cfg.clone());
     std::thread::Builder::new().name("loom-search".into()).spawn(move || {
         let Ok(db) = SearchDb::open(&db_path, true) else { return };
@@ -68,7 +68,7 @@ pub fn queries_only(path: PathBuf, cfg: Config) -> Result<SearchHandle> {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&db, &qcfg, clock.now())));
         }
     })?;
-    Ok(SearchHandle { tx, path, cfg, embedder })
+    Ok(SearchHandle { tx, path, cfg, keeper: None })
 }
 
 impl SearchHandle {
@@ -87,9 +87,9 @@ impl SearchHandle {
         .map_err(|e| Error::internal(e.to_string()))?
     }
 
-    /// The meaning leg for the board's searches, in process.
+    /// The meaning leg for the board's searches: serve's own model when it keeps the index, else the keeper's.
     pub fn embed(&self) -> crate::search::engine::Embed {
-        crate::search::fresh::local_embed(self.embedder.clone())
+        crate::search::sock::embed_for(&self.path)
     }
 
     /// Brings loom's rows in the index up to the event log before a search (`search::fresh::catch_up`).
