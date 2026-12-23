@@ -44,10 +44,7 @@ struct RoomBubble: View {
         .accessibilityElement(children: .contain)
         .accessibilityActions {
             if let reply { Button("Reply in Thread", action: reply) }
-            Button("Copy Message") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(post.text, forType: .string)
-            }
+            Button("Copy Message") { Pasteboard.copy(post.text) }
         }
     }
 

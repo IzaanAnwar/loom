@@ -1,7 +1,6 @@
 // The one ask card. Everything the owner needs to answer is on it: what it is, who asked and when, the full ask, why
-// it matters, the facts the asker gathered, the options with what each does, and the answer itself. Approving a gate
-// asks for Touch ID in loom's core, with loom's own words.
-import AppKit
+// it matters, the facts the asker gathered, the options with what each does, and the answer itself. Approving a
+// release or prod gate asks for Touch ID in loom's core, with loom's own words; the card says when (`needs_proof`).
 import SwiftUI
 
 struct AskCard: View {
@@ -100,29 +99,29 @@ struct AskCard: View {
     private var actions: some View {
         HStack(spacing: 8) {
             if let plan = ask.plan {
-                primary("Approve and Create \(plural(plan.items.count, "Item"))", symbol: "touchid") {
+                primary("Approve and Create \(plural(plan.items.count, "Item"))", symbol: ask.approveSymbol, help: ask.approveHelp) {
                     await model.act("plan.approve", ["id": .string(plan.parent), "decision": .string(ask.id)],
                                     done: "\(plural(plan.items.count, "item")) created")
                 }
-                .help("Asks for Touch ID, then creates the items")
             } else if ask.isReadyToMerge {
                 // loom closes the line when it sees the PR merged, so the command is what the owner needs from it.
-                primary("Copy Command", symbol: nil) { copy(ask.command) }
-                    .help("Copies \(ask.command); the line goes once loom sees the merge")
+                primary("Copy Command", symbol: nil, help: "Copies \(ask.command); the line goes once loom sees the merge") {
+                    Pasteboard.copy(ask.command)
+                }
             } else if ask.isChore {
-                primary("Done", symbol: nil) { await finish() }
-                    .help("Tells the session you did it")
+                primary("Done", symbol: nil, help: "Tells the session you did it") { await finish() }
             } else if ask.gate != nil || ask.options.count <= 1 {
                 let approve = ask.gate != nil ? ask.approveTitle : (ask.options.first ?? "Approve")
-                primary(approve, symbol: ask.gate != nil ? "touchid" : nil) { await answer(ask.gate != nil ? "Approve" : approve) }
-                    .help(ask.gate != nil ? "Asks for Touch ID" : "Sends this answer to the session")
+                primary(approve, symbol: ask.approveSymbol, help: ask.gate != nil ? ask.approveHelp : "Sends this answer to the session") {
+                    await answer(ask.gate != nil ? "Approve" : approve)
+                }
             } else {
                 // Until an option is picked it is a plain button: a primary one that does nothing reads as broken.
-                primary("Send Answer", symbol: nil, isPlain: picked == nil) { if let picked { await answer(ask.options[picked]) } }
+                let help = picked == nil ? "Pick an answer first"
+                    : askerStopped ? "\(ask.asker ?? "Its session") has stopped: it reads this answer when it starts again"
+                    : "Sends the picked option to the session"
+                primary("Send Answer", symbol: nil, help: help, isPlain: picked == nil) { if let picked { await answer(ask.options[picked]) } }
                     .off(picked == nil ? "Pick an answer first" : nil)
-                    .help(picked == nil ? "Pick an answer first"
-                          : askerStopped ? "\(ask.asker ?? "Its session") has stopped: it reads this answer when it starts again"
-                          : "Sends the picked option to the session")
             }
             Button(replying ? "Cancel" : ask.plan == nil ? "Reply" : "Ask for Changes") {
                 withMotion(replying ? Motion.shut : Motion.fold) { replying.toggle() }
@@ -151,9 +150,9 @@ struct AskCard: View {
                     Task { await model.act("decision.drop", ["id": .string(ask.id)], done: "Ask dropped") }
                 }
                 Divider()
-                Button("Copy ID") { copy(ask.id) }
+                Button("Copy ID") { Pasteboard.copy(ask.id) }
                 let commands = ask.card["for_agents"].array.compactMap(\.string)
-                if !commands.isEmpty { Button("Copy Commands for an Agent") { copy(commands.joined(separator: "\n")) } }
+                if !commands.isEmpty { Button("Copy Commands for an Agent") { Pasteboard.copy(commands.joined(separator: "\n")) } }
             } label: {
                 Label("More actions for \(ask.id)", systemImage: "ellipsis")
             }
@@ -174,10 +173,11 @@ struct AskCard: View {
     }
 
     @ViewBuilder
-    private func primary(_ title: String, symbol: String?, isPlain: Bool = false, action: @escaping () async -> Void) -> some View {
+    private func primary(_ title: String, symbol: String?, help: String, isPlain: Bool = false,
+                         action: @escaping () async -> Void) -> some View {
         // The first ask answers with ⌘↩, and its button says so once there is something to send.
         let hint = isFirst && !isPlain
-        let button = ActionButton(action: action) {
+        let button = ActionButton(help: help, action: action) {
             HStack(spacing: 6) {
                 if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
                 if hint { Text("⌘↩").font(TextStyle.footnote).opacity(0.6).accessibilityHidden(true) }
@@ -222,11 +222,6 @@ struct AskCard: View {
         guard !text.isEmpty, await model.answer(ask.id, text) else { return }
         reply = ""
         replying = false
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 

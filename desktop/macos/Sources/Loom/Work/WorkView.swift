@@ -73,9 +73,9 @@ struct WorkView: View {
                 .compactMap { $0 }.joined(separator: " · ")
         case .changes:
             if model.workSinceFailure != nil { return "Can’t read what moved" }
+            // Mark All Seen's own rule: a filter that hides what moved says 0, never that nothing moved.
+            if model.nothingMovedSinceLook { return "Nothing moved since \(Clock.when(shell.lookedAt))" }
             let moved = groups.first { $0.id == WorkGroup.moved }?.items.count ?? 0
-            let stuck = groups.contains { $0.id.hasPrefix(WorkGroup.stuck) && !$0.items.isEmpty }
-            if moved == 0 && !stuck { return "Nothing moved since \(Clock.when(shell.lookedAt))" }
             return "\(moved) moved since you looked"
         case .plan: return "\(count) open"
         }
@@ -95,7 +95,7 @@ private struct WorkTools: View {
                     .buttonStyle(.secondary)
                     .help("Everything moved so far counts as seen")
                     .off(model.workSinceFailure.map { _ in "loom couldn’t say what moved" }
-                        ?? (model.workSince?.moved.isEmpty ?? true ? "Nothing has moved since you looked" : nil))
+                        ?? (model.nothingMovedSinceLook ? "Nothing has moved since you looked" : nil))
             } else {
                 Segments(selection: $shell.layout, options: WorkLayout.allCases.map { ($0, $0.title) })
                     .help("List or board (⇧⌘L)")
@@ -136,8 +136,8 @@ struct WorkGroup: Identifiable {
     static let moved = "moved"
 
     /// On Since You Looked, the stuck items for one reason: folded to one line with its count.
-    static func stuck(_ reason: WorkSince.Reason) -> String { "\(stuck)\(reason.rawValue)" }
-    static let stuck = "stuck."
+    static func stuck(_ reason: WorkSince.Reason) -> String { "\(stuckPrefix)\(reason.rawValue)" }
+    static let stuckPrefix = "stuck."
 
     /// Whether the board shows it as a column: the list keeps finished items (unless finished is the grouping), what is
     /// not moving and what no one started.
@@ -147,9 +147,9 @@ struct WorkGroup: Identifiable {
 }
 
 /// What he looks for when he comes back to Work: what moved after he last looked, what is stuck by reason, and the rest
-/// out of the way; an item that asks him carries its chip wherever it sits. loom says what moved, in what order, and what is stuck (`work.since`); each
-/// open item goes to the first group that holds, a finished one to none. The rest are by how long they have been where
-/// they are.
+/// out of the way; an item that asks him carries its chip wherever it sits. loom says what moved, in what order, and
+/// what is stuck (`work.since`); each open item goes to the first group that holds, a finished one to none. The rest
+/// are by how long they have been where they are.
 struct SinceYouLooked {
     private(set) var moved: [BoardItem] = [], rest: [BoardItem] = []
     private(set) var stuck: [WorkSince.Reason: [BoardItem]] = [:]
@@ -177,6 +177,15 @@ struct SinceYouLooked {
 }
 
 extension TodayModel {
+    /// The Since You Looked report the page shows (`SinceYouLooked.current`).
+    var sinceReport: WorkSince? {
+        SinceYouLooked.current(workSince, failure: workSinceFailure, lookedAt: shell.lookedAt)
+    }
+
+    /// Whether nothing moved since the owner's look, by the report the page shows: one rule for the subtitle and Mark
+    /// All Seen, whatever the filters hide.
+    var nothingMovedSinceLook: Bool { sinceReport?.moved.isEmpty ?? true }
+
     /// Everything moved so far counts as seen; loom is asked again what moved after now.
     func markWorkSeen() {
         shell.leftWork()
@@ -196,7 +205,7 @@ extension TodayModel {
             let waiting = items.filter { $0.place == nil && !$0.isDone }.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }
             return started + [WorkGroup(id: WorkGroup.notStarted, title: "Not started", items: waiting, folds: true)]
         case .changes:
-            let report = SinceYouLooked.current(workSince, failure: workSinceFailure, lookedAt: shell.lookedAt)
+            let report = sinceReport
             let split = SinceYouLooked(items, report: report)
             let notes = report?.notes ?? [:]
             let stuck = WorkSince.Reason.allCases.compactMap { reason in
@@ -204,7 +213,9 @@ extension TodayModel {
                     WorkGroup(id: WorkGroup.stuck(reason), title: reason.title, items: $0, place: .notMoving, folds: true, notes: notes)
                 }
             }
-            return [WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true, notes: notes)] + stuck + [WorkGroup(id: WorkGroup.unchanged, title: report == nil ? "Open work" : "No change", items: split.rest, folds: true)]
+            let moved = WorkGroup(id: WorkGroup.moved, title: "Moved since you looked", items: split.moved, folds: true, notes: notes)
+            let unchanged = WorkGroup(id: WorkGroup.unchanged, title: report == nil ? "Open work" : "No change", items: split.rest, folds: true)
+            return [moved] + stuck + [unchanged]
         case .plan, .shared:
             // A lane holds what is still to do; the team's finished items fold away at the end, out of the plan.
             let lanes = Lane.allCases.map { lane in

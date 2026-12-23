@@ -99,10 +99,7 @@ private struct PastePanel: View {
             Text(paste.why).font(TextStyle.detail).foregroundStyle(Ink.secondary)
             Text(paste.lines.joined(separator: "\n")).font(TextStyle.mono).foregroundStyle(Ink.label).textSelection(.enabled)
             HStack {
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(paste.lines.joined(separator: "\n"), forType: .string)
-                }
+                Button("Copy") { Pasteboard.copy(paste.lines.joined(separator: "\n")) }
                 Button("Dismiss", action: dismiss)
             }
         }
@@ -147,7 +144,8 @@ private struct SessionRow: View {
                 .font(TextStyle.detail).foregroundStyle(Ink.tertiary)
             }
             Spacer(minLength: 8)
-            ActionButton {
+            ActionButton(help: isRunning ? "Running now: opening it again would fork its conversation"
+                         : session["missing"].string ?? "Open a terminal tab on this conversation") {
                 paste = nil
                 guard let done = await data.fetch(model, "session.resume", ["id": session["session_id"]]) else { return }
                 paste = PasteLines(why: done["not_opened"].text, lines: done["paste"].string.map { [$0] } ?? [])
@@ -157,8 +155,6 @@ private struct SessionRow: View {
                 Text("Resume")
             }
             .disabled(isRunning || session["command"].string == nil)
-            .help(isRunning ? "Running now: opening it again would fork its conversation"
-                  : session["missing"].string ?? "Open a terminal tab on this conversation")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
@@ -186,13 +182,12 @@ private struct SessionRow: View {
                 Text(described["text"].string ?? "No description yet")
                     .font(TextStyle.body).foregroundStyle(Ink.secondary).lineLimit(2)
                 if described["stale"].bool { StateWord("Items changed", isBad: true) }
-                ActionButton {
+                ActionButton(help: "Rewrite it from the session's recent messages, items and handoffs with a small model") {
                     await data.act(model, "session.describe", ["id": id, "refresh": true], done: "Description updated")
                 } title: {
                     Text("Regenerate description")
                 }
                 .buttonStyle(.link)
-                .help("Rewrite it from the session's recent messages, items and handoffs with a small model")
                 Button("Edit") {
                     draft = described["text"].string ?? ""
                     editing = true

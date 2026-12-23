@@ -46,12 +46,25 @@ import Testing
         #expect(led.commandLeadIn == "Run this once")
     }
 
+    @Test(arguments: [
+        ("Run `make app` then restart", "Run then restart"),
+        ("Run this:  `make app`  : then restart it", "Run this then restart it"),
+        ("`make app`", nil as String?),
+    ])
+    func theWordsAroundACommandReadAsOneLine(_ text: String, _ leadIn: String?) {
+        let command = Ask(card: .object(["id": .string("D-6"), "kind": .string("command"), "headline": .string("Build"),
+                                         "ask_plain": .string(text)]))
+        #expect(command.command == "make app")
+        #expect(command.commandLeadIn == leadIn)
+    }
+
     @Test func aLookLineIsNotOneTheOwnerMerges() throws {
         let look = try ask(#"""
-            {"id": "D-3", "kind": "decision", "headline": "Look at app#13 before it merges",
+            {"id": "D-3", "kind": "review", "headline": "Look at app#13 before it merges", "options": ["Looks good", "Not yet"],
              "merge": {"pr_url": "https://x/13", "pr_label": "app#13", "line": "look", "look": true}}
             """#)
         #expect(!look.isReadyToMerge)
+        #expect(!look.isChore && look.options == ["Looks good", "Not yet"], "the owner answers it, as loom asks it")
         #expect(look.merge?["screenshots"].array.isEmpty ?? false)
     }
 }

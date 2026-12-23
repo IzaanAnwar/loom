@@ -26,8 +26,7 @@ struct CopyButton: View {
                     SecretCopy.clear(.general, ifStill: written)
                 }
             } else {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text(), forType: .string)
+                Pasteboard.copy(text())
             }
             copied = true
             Task {
@@ -39,16 +38,27 @@ struct CopyButton: View {
     }
 }
 
+/// Plain text on the general pasteboard, the one way the app copies anything but a secret (`SecretCopy`).
+enum Pasteboard {
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
 /// A button whose work takes a moment: it shows progress on itself and takes no second press until the work ends.
-/// Every other button keeps working.
+/// Every other button keeps working. Its tooltip is `help`: one set around it would be hidden by its own.
 struct ActionButton<Title: View>: View {
     var role: ButtonRole?
+    var help: String?
     let action: () async -> Void
     @ViewBuilder let title: () -> Title
     @State private var running = false
 
-    init(role: ButtonRole? = nil, action: @escaping () async -> Void, @ViewBuilder title: @escaping () -> Title) {
+    init(role: ButtonRole? = nil, help: String? = nil, action: @escaping () async -> Void,
+         @ViewBuilder title: @escaping () -> Title) {
         self.role = role
+        self.help = help
         self.action = action
         self.title = title
     }
@@ -66,13 +76,13 @@ struct ActionButton<Title: View>: View {
                 .overlay { if running { ProgressView().controlSize(.small) } }
         }
         .disabled(running)
-        .help(running ? "Working on it" : "")
+        .help(running ? "Working on it" : help ?? "")
     }
 }
 
 extension ActionButton where Title == Text {
-    init(_ title: String, role: ButtonRole? = nil, action: @escaping () async -> Void) {
-        self.init(role: role, action: action) { Text(title) }
+    init(_ title: String, role: ButtonRole? = nil, help: String? = nil, action: @escaping () async -> Void) {
+        self.init(role: role, help: help, action: action) { Text(title) }
     }
 }
 
