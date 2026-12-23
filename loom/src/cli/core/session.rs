@@ -3,8 +3,9 @@ use clap::Subcommand;
 use crate::cli::app::{App, Out};
 use crate::domain::model::{ClaimHow, ClaimKind, Source};
 use crate::domain::ops::resume::{self, Resume};
-use crate::domain::ops::{area, claim, describe, names, session, settings};
+use crate::domain::ops::{area, claim, names, session, settings};
 use crate::error::{Error, Result};
+use crate::sessions::{self, label};
 use crate::terminal::{self, Terminal};
 
 fn kind_target(what: &str, target: Option<String>) -> Result<(ClaimKind, String)> {
@@ -238,110 +239,8 @@ fn pick_terminal(app: &mut App, flag: Option<&str>) -> Result<Terminal> {
     terminal::choose(&setting, std::env::var("TERM_PROGRAM").ok().as_deref(), &terminal::installed)
 }
 
-fn label(x: &Resume) -> String {
-    x.name.clone().unwrap_or_else(|| x.session_id.chars().take(8).collect())
-}
-
-/// Opening a session is a person's act: agents and guests may only print the command.
-fn person_only(app: &mut App) -> Result<()> {
-    app.read(|_, ctx| match ctx.is_human() {
-        true => Ok(()),
-        false => Err(Error::refused(
-            "only a person opens sessions: run it in your own terminal or use the app; `--print` shows the command",
-        )),
-    })
-}
-
-/// Opens a terminal tab on session `spec`, marked opening first so no second tab opens for it.
-pub fn resume_session(app: &mut App, source: Source, spec: &str, t: Terminal) -> Result<Resume> {
-    person_only(app)?;
-    let facts = crate::host::ResumeFacts::read();
-    let x = app.write(source, |tx, ctx| {
-        let x = resume::claim_one(tx, ctx, spec, &facts.probe())?;
-        resume::backfill(tx, std::slice::from_ref(&x))?;
-        Ok(x)
-    })?;
-    terminal::open(t, x.cwd.as_deref().unwrap_or_default(), x.command.as_deref().unwrap_or_default())?;
-    Ok(x)
-}
-
-/// What a restore opened, and what it couldn't open with why.
-#[derive(Debug, serde::Serialize)]
-pub struct Restored {
-    pub opened: Vec<Resume>,
-    pub failed: Vec<(String, String)>,
-}
-
-/// Opens every session in the restore set (only `ids` when given), each marked opening first; one failure doesn't
-/// stop the rest.
-pub fn restore_sessions(
-    app: &mut App,
-    source: Source,
-    within: Option<std::time::Duration>,
-    ids: Option<&[String]>,
-    t: Terminal,
-) -> Result<Restored> {
-    person_only(app)?;
-    let facts = crate::host::ResumeFacts::read();
-    let set = app.write(source, |tx, ctx| {
-        let within = match within {
-            Some(w) => w,
-            None => settings::duration(&*tx, ctx.cfg, "session.restore_within")?,
-        };
-        let set = resume::claim_restore(tx, ctx, within, ids, &facts.probe())?;
-        resume::backfill(tx, &set)?;
-        Ok(set)
-    })?;
-    let mut done = Restored { opened: Vec::new(), failed: Vec::new() };
-    for x in set {
-        let line = x.command.as_deref().unwrap_or_default();
-        match terminal::open(t, x.cwd.as_deref().unwrap_or_default(), line) {
-            Ok(()) => done.opened.push(x),
-            Err(e) => done.failed.push((label(&x), e.message)),
-        }
-    }
-    Ok(done)
-}
-
-/// Shows, refreshes or writes session `spec`'s description: the one path for the CLI and the app.
-pub fn describe_session(
-    app: &mut App,
-    source: Source,
-    spec: &str,
-    refresh: bool,
-    text: Option<String>,
-) -> Result<describe::Description> {
-    let home = crate::host::home_dir();
-    let live = Default::default();
-    let probe = resume::Probe { home: &home, booted_at: None, runs: &|_, _| false, live: &live };
-    let x = app.read(|r, ctx| resume::find(r, ctx.now, spec, &probe))?;
-    let sid = x.session_id.clone();
-    let words = match (text, refresh) {
-        (Some(text), _) => Some((text, "hand")),
-        (None, true) => {
-            let req = app.read(|r, ctx| {
-                describe::may_write(r, ctx, &sid)?;
-                describe::request(r, ctx.cfg, &x, &home)
-            })?;
-            let model = match req.runtime == crate::domain::runtime::CODEX {
-                true => crate::model_call::Model::Codex { home: req.account },
-                false => crate::model_call::Model::Claude { config_dir: req.account },
-            };
-            Some((crate::model_call::ask(&model, &req.prompt)?, "model"))
-        }
-        (None, false) => None,
-    };
-    match words {
-        Some((text, by)) => app.write(source, |tx, ctx| describe::set(tx, ctx, &sid, &text, by)),
-        None => app.read(|r, _| {
-            let s = r.session(&sid)?.ok_or_else(|| Error::not_found("session", &sid))?;
-            describe::current(r, &s)
-        }),
-    }
-}
-
 fn describe_one(app: &mut App, spec: &str, refresh: bool, set: Option<String>) -> Result<Out> {
-    let d = describe_session(app, Source::Cli, spec, refresh, set)?;
+    let d = sessions::describe_session(app, Source::Cli, spec, refresh, set)?;
     let text = d.text.clone();
     Out::new(&d, text)
 }
@@ -367,7 +266,7 @@ fn resume_one(app: &mut App, spec: &str, print: bool, flag: Option<&str>) -> Res
         return print_one(app, spec);
     }
     let t = pick_terminal(app, flag)?;
-    let x = resume_session(app, Source::Cli, spec, t)?;
+    let x = sessions::resume_session(app, Source::Cli, spec, t)?;
     let text = format!("Opened {} in {}: {}", label(&x), t.name(), x.command.as_deref().unwrap_or_default());
     Out::new(&x, text)
 }
@@ -410,16 +309,14 @@ fn restore(app: &mut App, dry_run: bool, within: Option<&str>, flag: Option<&str
         return Out::new(&all, text);
     }
     let t = pick_terminal(app, flag)?;
-    let done = restore_sessions(app, Source::Cli, within, None, t)?;
+    let done = sessions::restore_sessions(app, Source::Cli, within, None, t)?;
     let mut lines: Vec<String> = done.opened.iter().map(|x| format!("  {}", label(x))).collect();
-    lines.extend(done.failed.iter().map(|(name, why)| format!("  {name} not opened: {why}")));
+    lines.extend(done.failed.iter().map(|f| format!("  {} not opened: {}", f.name, f.why)));
     let total = done.opened.len() + done.failed.len();
     let text = match total {
         0 => "Nothing to restore: no session was cut off.".to_string(),
         n => format!("Reopened {} of {n} in {}:\n{}", done.opened.len(), t.name(), lines.join("\n")),
     };
-    if !done.failed.is_empty() {
-        return Err(Error::usage(text));
-    }
-    Out::new(&done, text)
+    let exit = if done.failed.is_empty() { 0 } else { 2 };
+    Ok(Out::new(&done, text)?.exit(exit))
 }

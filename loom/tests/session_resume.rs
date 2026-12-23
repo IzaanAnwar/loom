@@ -239,9 +239,12 @@ fn restore_reopens_the_sessions_cut_off_together() {
     let mut env = Env::new("resume-restore");
     let home = env.dir.join("home");
     std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let work = env.dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let dir = work.to_str().unwrap().to_string();
     let start = |env: &mut Env, sid: &str, pid: Option<i64>| {
         env.as_(&session(sid), |tx, ctx| {
-            ops::session::start(tx, ctx, sid, Some("/w"), "startup", None)?;
+            ops::session::start(tx, ctx, sid, Some(&dir), "startup", None)?;
             tx.set_session_account(sid, ".claude")?;
             let data = match pid {
                 Some(p) => json!({"pid": p, "comm": "claude", "host": "h", "runtime": "claude"}),
@@ -337,7 +340,8 @@ fn a_resumed_session_waits_for_its_person_before_loom_mail() {
     }
 }
 
-/// The real binary as a person at a terminal, on `env`'s database, with a stand-in `osascript` that logs each tab.
+/// The real binary as a person at a terminal, on `env`'s database, with a stand-in `osascript` that logs each tab
+/// and fails to open one in a folder named `broken`.
 struct Person<'a> {
     env: &'a Env,
     home: PathBuf,
@@ -352,8 +356,10 @@ impl Person<'_> {
         let bin = env.dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let stub = bin.join("osascript");
-        std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s\\n' \"$5\" >> {}\n", env.dir.join("tabs").display()))
-            .unwrap();
+        let tabs = env.dir.join("tabs");
+        let script =
+            format!("#!/bin/sh\ncase \"$4\" in */broken) exit 1;; esac\nprintf '%s\\n' \"$5\" >> {}\n", tabs.display());
+        std::fs::write(&stub, script).unwrap();
         Command::new("chmod").args(["755", stub.to_str().unwrap()]).status().unwrap();
         Person { env, home }
     }
@@ -414,6 +420,9 @@ fn only_a_person_opens_a_session_and_only_once() {
     std::fs::create_dir_all(&gone_dir).unwrap();
     let three = cut_off(&mut env, "three", &gone_dir, 30);
     std::fs::remove_dir_all(&gone_dir).unwrap();
+    let broken = env.dir.join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    let four = cut_off(&mut env, "four", &broken, 30);
     env.advance(60);
     let p = Person::new(&env);
 
@@ -431,16 +440,26 @@ fn only_a_person_opens_a_session_and_only_once() {
     assert!(String::from_utf8_lossy(&again.stderr).contains("opening now"), "{again:?}");
     assert_eq!(p.tabs().len(), 1);
 
-    // A restore skips the one opening, opens the rest, and reports the one whose folder is gone.
-    let restore = p.run(None, &["session", "restore", "--terminal", "terminal"]);
-    let said = String::from_utf8_lossy(&restore.stderr);
-    assert!(!restore.status.success() && said.contains("Reopened 1 of 2") && said.contains("not opened"), "{said}");
+    // A restore skips the one opening and the one whose folder is gone, goes on past a tab that fails, and keeps
+    // what it opened in its answer.
+    let restore = p.run(None, &["--json", "session", "restore", "--terminal", "terminal"]);
+    assert_eq!(restore.status.code(), Some(2), "{restore:?}");
+    let done: Value = serde_json::from_slice(&restore.stdout).unwrap();
+    assert_eq!(done["opened"][0]["session_id"], two.as_str(), "{done}");
+    assert_eq!(done["failed"][0]["session_id"], four.as_str(), "{done}");
     let tabs = p.tabs();
     assert_eq!(tabs.len(), 2);
     assert!(tabs[1].ends_with(&two) && !tabs.iter().any(|t| t.ends_with(&three)), "{tabs:?}");
+
+    // The tab that failed released its hold; nothing that opened is offered again.
     let again = p.run(None, &["--json", "session", "restore", "--dry-run"]);
     let all: Value = serde_json::from_slice(&again.stdout).unwrap();
-    assert!(all.as_array().unwrap().iter().all(|x| x["restore"] == false), "nothing is opened twice: {all}");
+    let by = |sid: &str| all.as_array().unwrap().iter().find(|x| x["session_id"] == sid).unwrap().clone();
+    assert!(by(&four)["restore"] == true && by(&four)["reopened_at"].is_null(), "{all}");
+    assert!(by(&three)["why"].as_str().unwrap().contains("folder"), "{all}");
+    for sid in [&one, &two, &three] {
+        assert_eq!(by(sid)["restore"], false, "{all}");
+    }
 }
 
 /// A folder that is an option or holds control characters, a bad account or a malformed id is never a command.

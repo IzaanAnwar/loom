@@ -375,7 +375,10 @@ export const register: Register = on => {
       if (stopped !== undefined) stopped.nextAt = Math.max(stopped.nextAt, until)
       for (const [, a] of stoppedAgents) if (!a.running && !a.told) a.nextAt = Math.max(a.nextAt, until)
     }
+    // A session the process moved to since (a /resume) gets no resume prompt: its error was another session's,
+    // and loom holds a resumed session until its person prompts it.
     const tryResume = async () => {
+      await followSession()
       const sid = sessionId
       if (!isDue(await $.clock.now())) return
       const usage = await soft(() => $.session.usage())

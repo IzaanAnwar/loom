@@ -141,31 +141,53 @@ pub fn clean(text: &str) -> String {
     }
 }
 
+/// A terminal sequence whose body is skipped: CSI ends at its final byte, the string kinds (OSC, DCS and the like)
+/// at BEL or ST.
+enum Sequence {
+    Csi,
+    Text,
+}
+
 /// Text with terminal escape sequences and control characters (other than line breaks) taken out.
 fn strip_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => {
-                // A CSI sequence (`ESC [ ... final`) ends at its first letter; any other escape is one character.
-                if chars.peek() == Some(&'[') {
-                    chars.next();
-                    for d in chars.by_ref() {
-                        if d.is_ascii_alphabetic() {
-                            break;
-                        }
-                    }
-                } else {
-                    chars.next();
-                }
+        let seq = match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => Sequence::Csi,
+                Some(']' | 'P' | 'X' | '^' | '_') => Sequence::Text,
+                _ => continue,
+            },
+            '\u{9b}' => Sequence::Csi,
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => Sequence::Text,
+            '\n' => {
+                out.push('\n');
+                continue;
             }
-            '\n' => out.push('\n'),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
+            c if c.is_control() => continue,
+            c => {
+                out.push(c);
+                continue;
+            }
+        };
+        skip_sequence(&mut chars, seq);
     }
     out
+}
+
+fn skip_sequence(chars: &mut std::iter::Peekable<std::str::Chars>, seq: Sequence) {
+    while let Some(d) = chars.next() {
+        match seq {
+            Sequence::Csi if ('\u{40}'..='\u{7e}').contains(&d) => return,
+            Sequence::Text if d == '\u{7}' || d == '\u{9c}' => return,
+            Sequence::Text if d == '\u{1b}' && chars.peek() == Some(&'\\') => {
+                chars.next();
+                return;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Refuses a writer other than the owner or the session itself, and an agent over the owner's words.
@@ -207,16 +229,44 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, sid: &str, text: &str, by: &str) -> Resul
     current(&*tx, &s)
 }
 
-/// Openings of context a runtime or a hook adds to a conversation, not a person's or an agent's words.
+/// Tags whose blocks a runtime or a hook adds to a conversation, or that hold `!` shell input and output: never a
+/// person's or an agent's words.
 const INJECTED: &[&str] = &[
-    "<system-reminder>",
-    "<environment_context>",
-    "<user_instructions>",
-    "<command-name>",
-    "<command-message>",
-    "<local-command-stdout>",
-    "<task-notification>",
+    "system-reminder",
+    "environment_context",
+    "user_instructions",
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "task-notification",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "user-prompt-submit-hook",
 ];
+
+/// `text` with every injected block taken out; a block left open runs to the end.
+fn without_injected(text: &str) -> String {
+    let mut out = text.to_string();
+    for tag in INJECTED {
+        let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+        let mut from = 0;
+        while let Some(at) = out[from..].find(&open).map(|i| from + i) {
+            let next = out[at + open.len()..].chars().next();
+            if !matches!(next, Some('>' | ' ' | '\n')) {
+                from = at + open.len();
+                continue;
+            }
+            let end = out[at..].find(&close).map_or(out.len(), |i| at + i + close.len());
+            out.replace_range(at..end, "");
+            from = at;
+        }
+    }
+    out
+}
 
 /// One transcript line's words as `(who, text)`, from Claude Code or Codex; tool traffic and injected context are
 /// left out.
@@ -244,8 +294,9 @@ fn message(line: &str) -> Option<(&'static str, String)> {
             .join("\n"),
         _ => return None,
     };
+    let text = without_injected(&text);
     let text = text.trim();
-    if text.is_empty() || INJECTED.iter().any(|tag| text.starts_with(tag)) {
+    if text.is_empty() {
         return None;
     }
     Some((who, text.to_string()))
@@ -324,4 +375,59 @@ pub fn request(r: &dyn Reader, cfg: &crate::config::Config, session: &Resume, ho
     let chosen = Some(paying.trim()).filter(|a| !a.is_empty() && rt == runtime::CLAUDE_CODE).map(str::to_string);
     let account = chosen.or(session.account.clone()).filter(|a| a != rt.home_dir()).map(|a| home.join(a));
     Ok(Request { prompt: prompt(&on, &tail), runtime: rt, account })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(text: &str) -> Option<String> {
+        let line = json!({"type": "user", "message": {"role": "user", "content": text}}).to_string();
+        message(&line).map(|(_, words)| words)
+    }
+
+    /// Item lists match in any order, and a repeated id is not the same list.
+    #[test]
+    fn item_lists_compare_in_any_order() {
+        let v = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(same_items(&v(&["A-1", "B-2"]), &v(&["B-2", "A-1"])));
+        assert!(!same_items(&v(&["A-1", "A-1", "B-2"]), &v(&["A-1", "B-2", "B-2"])));
+        assert!(!same_items(&v(&["A-1"]), &v(&["A-1", "A-1"])));
+    }
+
+    /// CSI, OSC, 8-bit sequences, bells and a lone escape at the end leave only the words.
+    #[test]
+    fn every_terminal_sequence_is_stripped() {
+        assert_eq!(strip_escapes("\u{1b}[2J\u{1b}[31;1mred\u{1b}[0m"), "red");
+        assert_eq!(strip_escapes("\u{1b}]0;window title\u{7}after"), "after");
+        assert_eq!(strip_escapes("\u{1b}]8;;https://x.test\u{1b}\\link\u{1b}]8;;\u{1b}\\"), "link");
+        assert_eq!(strip_escapes("\u{9b}31mred\u{9d}0;title\u{9c}"), "red");
+        assert_eq!(strip_escapes("\u{1b}Pq#0\u{1b}\\ok"), "ok");
+        assert_eq!(strip_escapes("one\u{7}\ntwo\u{1b}"), "one\ntwo");
+    }
+
+    /// Each injected block is left out, alone or inside a person's words, with or without attributes.
+    #[test]
+    fn each_injected_block_is_left_out() {
+        for tag in INJECTED {
+            assert_eq!(said(&format!("<{tag}>machine api password hunter2</{tag}>")), None, "{tag}");
+            let mixed = format!("Build the list\n<{tag} id=\"1\">secret-value</{tag}>\nthen ship");
+            assert_eq!(said(&mixed).as_deref(), Some("Build the list\n\nthen ship"), "{tag}");
+            assert_eq!(said(&format!("Keep this <{tag}>cut to the end")).as_deref(), Some("Keep this"), "{tag}");
+        }
+        assert_eq!(
+            said("<bash-inputs> is not a tag loom knows").as_deref(),
+            Some("<bash-inputs> is not a tag loom knows")
+        );
+    }
+
+    /// A description keeps two lines and is cut at the character limit with an ellipsis.
+    #[test]
+    fn a_description_is_cut_at_the_limit() {
+        let long = "a".repeat(MAX_CHARS + 20);
+        let kept = clean(&long);
+        assert_eq!(kept.chars().count(), MAX_CHARS + 1);
+        assert!(kept.ends_with('…'));
+        assert_eq!(clean("one\n\n two \nthree"), "one\ntwo");
+    }
 }

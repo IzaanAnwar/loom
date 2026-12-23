@@ -285,7 +285,7 @@ fn sessions_list(app: &mut App) -> Result<Value> {
 
 /// A session's description: shown, refreshed by its runtime's small model, or written by the owner.
 fn session_describe(app: &mut App, a: SessionDescribeArgs) -> Result<Value> {
-    value(loom::cli::core::session::describe_session(app, Source::Ui, &a.id, a.refresh, a.text)?)
+    value(loom::sessions::describe_session(app, Source::Ui, &a.id, a.refresh, a.text)?)
 }
 
 /// The `session.terminal` setting, else Ghostty or iTerm when installed, else Terminal.
@@ -297,13 +297,13 @@ fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
 /// Opens one session in a new terminal tab; refused while it runs or opens.
 fn session_resume(app: &mut App, id: &str) -> Result<Value> {
     let terminal = session_terminal(app)?;
-    value(loom::cli::core::session::resume_session(app, Source::Ui, id, terminal)?)
+    value(loom::sessions::resume_session(app, Source::Ui, id, terminal)?)
 }
 
 /// Opens the restore set the page showed (`ids`), one tab each; returns those opened and those that failed.
 fn sessions_restore(app: &mut App, ids: &[String]) -> Result<Value> {
     let terminal = session_terminal(app)?;
-    value(loom::cli::core::session::restore_sessions(app, Source::Ui, None, Some(ids), terminal)?)
+    value(loom::sessions::restore_sessions(app, Source::Ui, None, Some(ids), terminal)?)
 }
 
 fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {

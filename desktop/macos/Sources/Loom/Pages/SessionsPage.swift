@@ -18,7 +18,11 @@ struct SessionsPage: View {
                             Spacer()
                             Button("Restore \(restore.count)") {
                                 let ids = JSON.array(restore.map { $0["session_id"] })
-                                Task { await data.act(model, "sessions.restore", ["ids": ids], done: "Opening \(restore.count)") }
+                                Task {
+                                    guard let done = await data.fetch(model, "sessions.restore", ["ids": ids]) else { return }
+                                    data.notice = restoreNotice(done)
+                                    await data.load(model)
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(data.acting)
@@ -36,6 +40,14 @@ struct SessionsPage: View {
         }
         .keepsFresh(data, model, every: 15)
     }
+}
+
+/// What a restore opened, and each tab that didn't open with why.
+private func restoreNotice(_ done: JSON) -> String {
+    let opened = done["opened"].array.count
+    let failed = done["failed"].array.map { "\($0["name"].text) (\($0["why"].text))" }
+    if failed.isEmpty { return "Opened \(opened)" }
+    return "Opened \(opened); not opened: \(failed.joined(separator: ", "))"
 }
 
 private func name(_ session: JSON) -> String {

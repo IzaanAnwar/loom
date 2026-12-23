@@ -1,6 +1,6 @@
-//! Asks a runtime's own small model one question without a session: Claude Code with `claude -p`, Codex with
-//! `codex exec`. No tools, no MCP servers, no saved session, loom's hooks off, and a hard time limit that ends the
-//! whole process group.
+//! Asks a runtime's own small model one question without a session: Claude Code's Haiku with `claude -p`, Codex's
+//! [`CODEX_MODEL`] with `codex exec`. No tools (Codex keeps only a read-only sandbox), no MCP servers, no saved
+//! session, loom's hooks off, and a hard time limit that ends the whole process group.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,13 @@ use crate::error::{Error, Result};
 
 /// How long a call may take.
 pub const TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Codex's small model for easy tasks.
+pub const CODEX_MODEL: &str = "gpt-6-luna";
+
+/// Codex features that act or reach out: a description needs none of them.
+const CODEX_OFF: &[&str] =
+    &["shell_tool", "unified_exec", "apps", "plugins", "hooks", "browser_use", "computer_use", "image_generation"];
 
 /// Which runtime answers, and the account folder it runs under (`None`: its default).
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +52,11 @@ impl Model {
             Model::Codex { home } => {
                 let mut c = Command::new("codex");
                 c.args(["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"]);
-                c.args(["--sandbox", "read-only", "-c", "model_reasoning_effort=\"low\"", "-o"]);
+                c.args(["-m", CODEX_MODEL, "--sandbox", "read-only", "-c", "model_reasoning_effort=\"low\""]);
+                for feature in CODEX_OFF {
+                    c.args(["--disable", feature]);
+                }
+                c.arg("-o");
                 c.arg(out).arg("-");
                 c.env_remove("CODEX_HOME");
                 if let Some(dir) = home {
@@ -65,9 +76,9 @@ pub fn ask(model: &Model, prompt: &str) -> Result<String> {
 }
 
 pub fn ask_within(model: &Model, prompt: &str, limit: Duration) -> Result<String> {
-    let out = tempfile_path();
+    let out = answer_file()?;
     let answer = run(model.command(&out), prompt, limit);
-    let written = std::fs::read_to_string(&out).ok();
+    let written = std::fs::read_to_string(&out).ok().filter(|w| !w.trim().is_empty());
     let _ = std::fs::remove_file(&out);
     match model {
         Model::Codex { .. } => answer.map(|printed| written.unwrap_or(printed)),
@@ -124,9 +135,18 @@ fn kill_group(child: &mut Child) {
     let _ = child.kill();
 }
 
-fn tempfile_path() -> PathBuf {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    std::env::temp_dir().join(format!("loom-answer-{}-{n}.txt", std::process::id()))
+/// A new, empty answer file under an unguessable name that only this user can read.
+fn answer_file() -> Result<PathBuf> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| Error::usage(format!("can't name the answer file: {e}")))?;
+    let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let path = std::env::temp_dir().join(format!("loom-answer-{name}.txt"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&path)?;
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -136,7 +156,7 @@ mod tests {
     /// A model that hangs, never reads its prompt and leaves a child behind is ended whole within the limit.
     #[test]
     fn a_hung_model_and_its_children_end_at_the_limit() {
-        let pid_file = tempfile_path();
+        let pid_file = answer_file().unwrap();
         let mut cmd = Command::new("sh");
         cmd.args(["-c", &format!("sleep 30 & echo $! > {}; wait", pid_file.display())]);
         let started = Instant::now();
@@ -152,5 +172,20 @@ mod tests {
             !alive
         });
         assert!(gone, "the model's child was left running");
+    }
+
+    /// Each answer file is new, private to this user and named unpredictably.
+    #[cfg(unix)]
+    #[test]
+    fn answer_files_are_private_and_unguessable() {
+        use std::os::unix::fs::PermissionsExt;
+        let (a, b) = (answer_file().unwrap(), answer_file().unwrap());
+        let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+        let _ = (std::fs::remove_file(&a), std::fs::remove_file(&b));
+        assert_eq!(mode, 0o600);
+        assert_ne!(a, b);
+        let name = a.file_name().unwrap().to_string_lossy().to_string();
+        let random = name.strip_prefix("loom-answer-").and_then(|n| n.strip_suffix(".txt")).unwrap_or_default();
+        assert!(random.len() == 32 && random.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
     }
 }
