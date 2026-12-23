@@ -35,12 +35,15 @@ struct Ask: Identifiable {
     var isReadyToMerge: Bool { merge?["line"].string == "ready" }
 
     /// A command ask in its parts: the words that lead in to it and the command itself, its backticked span when it
-    /// has one, else the whole ask without its "! ".
+    /// has one, else the whole ask without its "! ". The words around the span lose the colon that pointed at it and
+    /// read as one line, one space between words.
     private var commandParts: (leadIn: String?, command: String) {
         let text = ask.hasPrefix("! ") ? String(ask.dropFirst(2)) : ask
         let spans = text.split(separator: "`", omittingEmptySubsequences: false).map(String.init)
         guard spans.count == 3, !spans[1].trimmed.isEmpty else { return (nil, text) }
-        let words = (spans[0] + " " + spans[2]).trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmed
+        let colon = CharacterSet(charactersIn: ":").union(.whitespacesAndNewlines)
+        let around = [spans[0].trimmingCharacters(in: colon), spans[2].trimmingCharacters(in: colon)]
+        let words = around.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return (words.nilIfEmpty, spans[1].trimmed)
     }
     var command: String { commandParts.command }
@@ -70,6 +73,21 @@ struct Ask: Identifiable {
 
     /// A command or a task with nothing to choose ends by being done; there is nothing to approve or reject.
     var isChore: Bool { gate == nil && options.count <= 1 && ["command", "task"].contains(card["kind"].string) }
+
+    /// Approving it asks for the owner's Touch ID, as loom decides it and sends it on the card (`needs_proof`).
+    var needsProof: Bool { card["needs_proof"].bool }
+    /// The approve button's mark, only where loom asks for Touch ID.
+    var approveSymbol: String? { needsProof ? "touchid" : nil }
+
+    /// What approving does, as the approve button's tooltip says it.
+    var approveHelp: String {
+        switch (plan != nil, needsProof) {
+        case (true, true): "Asks for Touch ID, then creates the items"
+        case (true, false): "Creates the items"
+        case (false, true): "Asks for Touch ID, then approves"
+        case (false, false): "Sends your approval"
+        }
+    }
 
     /// A gate's approve button names what it lets through.
     var approveTitle: String {

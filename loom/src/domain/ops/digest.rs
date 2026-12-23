@@ -103,7 +103,13 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
         })
         .collect();
     stale_owned.sort_by_key(|l| l.at);
-    let decided_for_you = super::decide::digest(r, since)?
+    let decided_for_you = decided_for_you(r, now)?;
+    Ok(Digest { at: now, reached_prod, verified_waiting, blocked, aging_decisions, stale_owned, decided_for_you })
+}
+
+/// The agents' non-critical asks loom answered for the owner in the last day, each with the option it chose.
+pub fn decided_for_you(r: &dyn Reader, now: Ts) -> Result<Vec<Line>> {
+    Ok(super::decide::digest(r, now.minus(DAY))?
         .into_iter()
         .map(|a| Line {
             id: a.id,
@@ -111,8 +117,7 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
             at: Some(a.at),
             note: format!("loom chose \"{}\" (routine: {}; asked by {})", a.option, a.kind, a.asked_by),
         })
-        .collect();
-    Ok(Digest { at: now, reached_prod, verified_waiting, blocked, aging_decisions, stale_owned, decided_for_you })
+        .collect())
 }
 
 /// A plan's burn-up, one point per day from its first child: how many children it had (its scope) and how many had

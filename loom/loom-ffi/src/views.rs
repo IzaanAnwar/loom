@@ -64,6 +64,10 @@ pub(crate) fn today(app: &mut App, args: TodayArgs, link_refused: bool) -> Resul
         view["flight"] = json!(groups.check(ctx.cfg.me.id.trim(), ctx.now, limit, ship_days));
         view["in_flight"] = json!(groups);
         view["moved_today"] = json!(moved_today::read(r, ctx)?);
+        // Full throttle's line while it is on, and the owner's asks loom answered for him in the last day.
+        let throttle = ops::throttle::active(r, ctx.now)?;
+        view["throttle"] = json!(throttle.as_ref().map(|t| json!({"line": ops::throttle::line(t)})));
+        view["decided_for_you"] = if owner { json!(ops::digest::decided_for_you(r, ctx.now)?) } else { json!([]) };
         view["me"] =
             json!({"id": ctx.cfg.me.id, "name": ctx.cfg.me.name.clone().unwrap_or_else(|| ctx.cfg.me.id.clone())});
         if let Some(filter) = args.agents {
@@ -214,6 +218,7 @@ mod tests {
             assert!(!view[key].is_null(), "{key} missing: {view}");
         }
         assert!(view.get("agents").is_none() && view.get("shared").is_none(), "only when asked for");
+        assert_eq!((&view["throttle"], &view["decided_for_you"]), (&Value::Null, &json!([])), "full throttle is off");
         assert_eq!(view["flight"]["limit"], ops::in_flight::LIMIT);
         let board = agent_board(&mut app, AgentFilter::Open).unwrap();
         assert!(board["items"].as_array().unwrap().is_empty() && board["sessions"].as_array().unwrap().is_empty());

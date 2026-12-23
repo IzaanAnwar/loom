@@ -7,6 +7,8 @@ struct ItemThread: View {
     let item: BoardItem
     let card: SharedCard?
     @State private var thread: JSON?
+    /// Why the thread could not be read, shown in its place.
+    @State private var readError: String?
     @State private var showsNotes = false
     @State private var draft = ""
 
@@ -27,7 +29,11 @@ struct ItemThread: View {
                 if !people.isEmpty {
                     Text(people.joined(separator: ", ")).font(TextStyle.caption).foregroundStyle(Ink.tertiary).lineLimit(2)
                 }
-                if messages.isEmpty {
+                if let readError {
+                    InlineError(reason: "loom can’t read this thread: \(readError)") { await load() }
+                } else if waitsForCard {
+                    Text("The shared card is still loading.").font(TextStyle.callout).foregroundStyle(Ink.tertiary)
+                } else if messages.isEmpty {
                     Text("No messages about this item yet. A message here reaches the sessions working on it.")
                         .font(TextStyle.callout).foregroundStyle(Ink.tertiary)
                 }
@@ -65,22 +71,33 @@ struct ItemThread: View {
                     .lineLimit(1...6)
                     .onSubmit(send)
                     .accessibilityLabel(card == nil ? "Message the thread" : "Comment")
-                SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty, action: send)
+                SendButton(help: "Send (↩)", isEnabled: !draft.trimmed.isEmpty && !waitsForCard, action: send)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).fill(Ink.card))
             .overlay(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).strokeBorder(Ink.strongLine))
-            Text(card == nil ? reachCaption : "Everyone on the shared board sees it.")
+            Text(caption)
                 .font(TextStyle.caption).foregroundStyle(Ink.tertiary)
                 .lineLimit(3)
         }
         .padding(.top, 4)
     }
 
+    /// A teammate's shared item whose card has not loaded: its comments have nowhere to go yet, and the room is not
+    /// where the owner meant them.
+    private var waitsForCard: Bool { card == nil && ItemReach.isShared(item.id) }
+
+    private var caption: String {
+        if card != nil { return "Everyone on the shared board sees it." }
+        if waitsForCard { return "Comments go to the shared card once it loads." }
+        if readError != nil { return "Who it reaches shows once loom can read the thread." }
+        return ItemReach.caption(thread?["reaches"])
+    }
+
     private func send() {
         let text = draft.trimmed
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !waitsForCard else { return }
         Task {
             if let card {
                 if await model.comment(on: card.id, text: text) { draft = "" }
@@ -91,46 +108,39 @@ struct ItemThread: View {
         }
     }
 
-    private var reachCaption: String { ItemReach.caption(thread?["reaches"]) }
-
     private func load() async {
-        guard card == nil, let client = model.client else { return }
-        thread = try? await client.call("room.thread", arguments: ["id": JSON.string(item.id)])
+        guard card == nil, !waitsForCard, let client = model.client else { return }
+        do {
+            thread = try await client.call("room.thread", arguments: ["id": JSON.string(item.id)])
+            readError = nil
+        } catch {
+            readError = error.localizedDescription
+        }
     }
 }
 
 /// Who a message on an item reaches: its address (`work:<ID>`, the sessions working on it, never the whole room) and
 /// the caption that names them, from `room.thread`'s `reaches`, which loom works out from its own facts.
 enum ItemReach {
+    /// A teammate's item on the shared board: no session on this laptop works on it.
+    static func isShared(_ work: String) -> Bool { work.hasPrefix("shared:") }
+
     /// The address a message on `work` goes to; a teammate's shared item has no local sessions and keeps the room's.
     static func address(_ work: String) -> String {
-        work.hasPrefix("shared:") ? "all" : "work:" + work
+        isShared(work) ? "all" : "work:" + work
     }
 
+    /// Who it goes to, with each session's reason in loom's own words (`words`).
     static func caption(_ reaches: JSON?) -> String {
         guard let reaches, !reaches.isNull else { return "Goes to the sessions working on this item." }
         let names = reaches["members"].array.compactMap { member -> String? in
             guard let handle = member["handle"].string else { return nil }
-            guard let why = member["why"][0].string.flatMap(reason) else { return handle }
+            guard let why = member["words"].string?.nilIfEmpty else { return handle }
             return "\(handle) (\(why))"
         }
         if names.isEmpty {
             return "Nobody is on this item now: it waits and reaches the next session that takes it."
         }
         return "Goes to " + ListFormatter.localizedString(byJoining: names) + ". Nobody else gets it."
-    }
-
-    /// Why a session counts as on the item, in core's words (`item_reach::Why::words`).
-    private static func reason(_ why: String) -> String? {
-        switch why {
-        case "runs": "runs on it"
-        case "holds": "holds it"
-        case "pr": "holds its PR"
-        case "branch": "is on its branch"
-        case "files": "holds files for it"
-        case "handoff": "wrote its handoff"
-        case "thread": "wrote in its thread"
-        default: nil
-        }
     }
 }

@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 /// A card's menu: open, rename, plan, labels, module, copy, archive.
@@ -54,18 +53,13 @@ struct ItemMenu: View {
             }
         }
         Divider()
-        Button("Copy ID") { copy(item.id) }
-        Button("Copy Link") { copy(item.link) }
-        Button("Copy for an Agent") { copy(model.agentBrief(for: item)) }
+        Button("Copy ID") { Pasteboard.copy(item.id) }
+        Button("Copy Link") { Pasteboard.copy(item.link) }
+        Button("Copy for an Agent") { Pasteboard.copy(model.agentBrief(for: item)) }
         if item.kind == .shared {
             Divider()
             Button(item.isArchived ? "Restore" : "Archive") { Task { await model.setArchived(item.id, !item.isArchived) } }
         }
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 

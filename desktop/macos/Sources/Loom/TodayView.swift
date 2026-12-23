@@ -85,6 +85,7 @@ struct TodayView: View {
                 ItemSection(model: model, title: "Finished today", items: model.finishedToday,
                             none: "", finished: true, narrow: narrow)
             }
+            if let decided = board.decidedForYou, !decided.isEmpty { DecidedSection(lines: decided) }
         }
     }
 
@@ -112,22 +113,19 @@ struct TodayView: View {
     }
 }
 
-/// Full throttle's line while it is on: agents settle what they can and the owner reads their choices later.
+/// Full throttle's line while it is on, from Today's own read: agents settle what they can and the owner reads
+/// their choices under Decided for you.
 private struct ThrottleNote: View {
     let model: TodayModel
-    @State private var home = PageData("home.get")
 
     var body: some View {
-        Group {
-            if let line = home.value?["throttle"]["line"].string {
-                Label(line, systemImage: "bolt.fill")
-                    .font(TextStyle.caption)
-                    .foregroundStyle(Ink.secondary)
-                    .help("`loom throttle off` gives you your waits back.")
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
-            }
+        if let line = model.snapshot?.throttleLine {
+            Label(line, systemImage: "bolt.fill")
+                .font(TextStyle.caption)
+                .foregroundStyle(Ink.secondary)
+                .help("`loom throttle off` gives you your waits back.")
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
         }
-        .keepsFresh(home, model, every: 30)
     }
 }

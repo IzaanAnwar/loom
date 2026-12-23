@@ -154,6 +154,7 @@ fn the_thread_says_who_a_message_would_reach() {
     assert!(run.why.contains(&ops::item_reach::Why::Runs), "{run:?}");
     let talk = reach.members.iter().find(|m| m.session == "s-talk").unwrap();
     assert_eq!(talk.why, [ops::item_reach::Why::Thread]);
+    assert_eq!((run.words.as_str(), talk.words.as_str()), ("runs on it", "wrote in its thread"), "core's own words");
     let view = read(&mut env, |r, ctx| ops::room::item_thread(r, ctx, &a));
     assert_eq!(view.reaches, reach);
     assert_eq!(view.work, a);

@@ -24,6 +24,8 @@ struct RoomConversation: View {
     @State private var asRequest = false
     /// Who a message in an item's channel reaches now (`room.thread`'s `reaches`).
     @State private var reaches: JSON?
+    /// Why loom could not say who it reaches, said where the caption would.
+    @State private var reachError: String?
     /// Too narrow for the feed and a thread side by side: the thread takes the feed's place, with a way back.
     @State private var isNarrow = false
 
@@ -95,7 +97,9 @@ struct RoomConversation: View {
         case .person: "They get it on their laptops at once."
         case .teammateSession: "That session reads it after its next step."
         default:
-            if work == nil || to == "all" { "Everyone in the room gets it." } else { ItemReach.caption(reaches) }
+            if work == nil || to == "all" { "Everyone in the room gets it." }
+            else if let reachError { "loom can’t say who it reaches: \(reachError)" }
+            else { ItemReach.caption(reaches) }
         }
     }
 
@@ -137,10 +141,17 @@ struct RoomConversation: View {
     private func readReach() async {
         guard let work, to != "all", let client = model.client else {
             reaches = nil
+            reachError = nil
             return
         }
-        let thread: JSON? = try? await client.call("room.thread", arguments: ["id": JSON.string(work)])
-        reaches = thread?["reaches"]
+        do {
+            let thread: JSON = try await client.call("room.thread", arguments: ["id": JSON.string(work)])
+            reaches = thread["reaches"]
+            reachError = nil
+        } catch {
+            reaches = nil
+            reachError = error.localizedDescription
+        }
     }
 
     /// The thread beside the feed. It opens by growing to its width, the thread laid out whole and cut to it so it
@@ -444,10 +455,7 @@ struct NoteLine: View {
                 Text(Clock.time(date)).font(TextStyle.footnote).monospacedDigit().foregroundStyle(Ink.tertiary)
             }
             Menu {
-                Button("Copy Note") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(message.text, forType: .string)
-                }
+                Button("Copy Note") { Pasteboard.copy(message.text) }
                 if let work = note.work, work != threadWork { Button("Open \(work)") { openItem(work) } }
                 ForEach(message.paths, id: \.self) { url in
                     Button("Reveal \(url.lastPathComponent) in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }

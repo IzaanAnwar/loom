@@ -1747,3 +1747,32 @@ fn short_questions_warn_and_follow_ups_are_recorded() {
     let brief = env.db.read(|r| ops::question::brief(r, &second)).unwrap();
     assert_eq!(brief.follows, vec![first]);
 }
+
+/// The card says whether approving it asks for the owner's system check, by loom's act rule: only a release or prod
+/// gate does; a done gate, a plan and an ordinary ask don't (merges ask nobody). A setting says the same for its key.
+#[test]
+fn a_card_and_a_setting_say_whether_they_need_the_owners_proof() {
+    let mut env = Env::new("cockpit-needs-proof");
+    env.start_session("s1");
+    let gates = [(GateFor::Release, true), (GateFor::Prod, true), (GateFor::Done, false)];
+    for (gate, needs) in gates {
+        let id = ask_with(&mut env, "s1", DecisionKind::Approval, Some(gate), &format!("Ship the {gate:?} step"));
+        let card = read(&mut env, move |r, ctx| cockpit::card_for(r, ctx, &id));
+        assert_eq!(card.needs_proof, needs, "{gate:?} gate");
+    }
+    let plain = ask_with(&mut env, "s1", DecisionKind::Approval, None, "Approve the copy");
+    assert!(!read(&mut env, move |r, ctx| cockpit::card_for(r, ctx, &plain)).needs_proof, "an ordinary ask");
+    let w = env.work("Expiry alerts");
+    let proposed = env.as_(&session("s1"), |tx, ctx| ops::proposal::propose(tx, ctx, &w, &plan()));
+    let card = read(&mut env, move |r, ctx| cockpit::card_for(r, ctx, &proposed.id));
+    assert!(card.plan.is_some() && !card.needs_proof, "a plan's approval");
+
+    let list = read(&mut env, |r, ctx| settings::list(r, ctx.cfg));
+    let needs = |key: &str| list.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key}")).needs_proof;
+    for key in ["merge.agent_repos", "merge.local_proof_repos", "owner.unlock_for", "self.github_logins"] {
+        assert!(needs(key), "{key} is critical");
+    }
+    for key in ["capacity.laptop_builders", "room.window", "session.terminal"] {
+        assert!(!needs(key), "{key} is ordinary");
+    }
+}

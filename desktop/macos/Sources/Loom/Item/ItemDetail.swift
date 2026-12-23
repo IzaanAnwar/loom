@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 /// An item in full, in the inspector or in its own window: its stage, with the fact that moved it there and what it
@@ -11,6 +10,8 @@ struct ItemDetail: View {
     @State private var links: [LinkedWork] = []
     @State private var tab = ItemTab.overview
     @State private var failure: String?
+    /// Why a shared card's links could not be read: the card still shows, with the reason where its links go.
+    @State private var linksFailure: String?
     @Environment(\.openWindow) private var openWindow
 
     enum ItemTab: String, CaseIterable { case overview = "Overview", activity = "Activity", thread = "Thread" }
@@ -37,7 +38,11 @@ struct ItemDetail: View {
                         Properties(model: model, item: item, stage: stage(of: item), card: shared, detail: detail, since: since, cause: detail?.movedBy)
                         Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
                         switch tab {
-                        case .overview: ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
+                        case .overview:
+                            if let linksFailure {
+                                InlineError(reason: "loom can’t read this card’s links: \(linksFailure)") { await load() }
+                            }
+                            ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
                         case .activity: ItemActivity(entries: activity)
                         case .thread: ItemThread(model: model, item: item, card: shared)
                         }
@@ -111,9 +116,9 @@ struct ItemDetail: View {
             }
             Menu {
                 Button("Rename") { model.shell.renaming = selection }
-                Button("Copy for an Agent") { copy(model.agentBrief(for: item)) }
-                Button("Copy Link") { copy(item.link) }
-                Button("Copy ID") { copy(item.id) }
+                Button("Copy for an Agent") { Pasteboard.copy(model.agentBrief(for: item)) }
+                Button("Copy Link") { Pasteboard.copy(item.link) }
+                Button("Copy ID") { Pasteboard.copy(item.id) }
                 if let card = shared {
                     ShareLink("Share Link", item: card.link)
                     Divider()
@@ -138,11 +143,6 @@ struct ItemDetail: View {
         .background(Ink.window)
     }
 
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
     private func load() async {
         guard let client = model.client else { return }
         do {
@@ -151,7 +151,13 @@ struct ItemDetail: View {
                 detail = try await client.call("agent.get", args: ["id": id])
             case .shared(let id):
                 detail = nil
-                links = (try? await client.call("shared.links", args: ["id": id])) ?? []
+                do {
+                    links = try await client.call("shared.links", args: ["id": id])
+                    linksFailure = nil
+                } catch {
+                    links = []
+                    linksFailure = error.localizedDescription
+                }
             }
             failure = nil
         } catch {

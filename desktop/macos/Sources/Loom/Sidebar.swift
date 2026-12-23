@@ -208,12 +208,16 @@ extension AgentBoard.LiveSession {
         Dictionary(sessions.map { (Need.asker($0.name), $0) }) { first, _ in first }
     }
 
-    /// In need order: agents that wait on you, the longest waiting first; then those at work, then the quiet, each the
-    /// most recently active first; stopped ones last. Ties keep loom's order.
-    static func ordered(_ sessions: [Self], oldestAsk: (String) -> Date?) -> [Self] {
+    /// In need order: agents that wait on you, the longest waiting first (by its oldest ask, else since it began to
+    /// wait); then those at work, then the quiet, each the most recently active first; stopped ones last. Ties keep
+    /// loom's order.
+    static func ordered(_ sessions: [Self], now: Date = Date(), oldestAsk: (String) -> Date?) -> [Self] {
         func key(_ session: Self) -> (rank: Int, since: Double) {
             if let asked = oldestAsk(session.name) { return (0, asked.timeIntervalSinceReferenceDate) }
             if session.endedAt != nil { return (3, 0) }
+            if session.state == .waits {
+                return (0, now.addingTimeInterval(-60 * Double(session.minutes)).timeIntervalSinceReferenceDate)
+            }
             return (session.state == .working ? 1 : 2, Double(session.minutes))
         }
         return sessions.enumerated().sorted { a, b in

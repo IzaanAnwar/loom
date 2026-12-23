@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// loom's own settings: how many builders and heavy runs go at once, every runtime setting with where its value came
-/// from, and this Mac's version, config files and guard. Each change is the owner's and asks for Touch ID in loom's
-/// core.
+/// from, and this Mac's version, config files and guard. Each change is the owner's; loom's core says which ask for
+/// Touch ID (`needs_proof`), and only those carry the mark.
 struct RuntimeSettingsPage: View {
     let model: TodayModel
     @State private var info = PageData("settings.get")
@@ -13,7 +13,7 @@ struct RuntimeSettingsPage: View {
 
     var body: some View {
         PageBody(data: settings, title: "loom’s settings") { list in
-            SettingsPane(title: "loom", lead: "Limits and rules for the agents on this Mac. Each change asks for your Touch ID.") {
+            SettingsPane(title: "loom", lead: SettingProof.lead(list.array)) {
                 if let value = info.value { capacity(value["capacity"]) }
                 ForEach(PlainWords.Setting.groups, id: \.title) { group in
                     let rows = list.array.filter { PlainWords.Setting.group(of: $0["key"].text) == group.title }
@@ -90,6 +90,7 @@ private struct SettingRow: View {
         let copy = PlainWords.Setting.words[setting["key"].text]
         SettingsLine(title: copy?.title ?? setting["key"].text.replacingOccurrences(of: ".", with: " ").replacingOccurrences(of: "_", with: " ").sentence,
                      detail: (copy?.detail ?? setting["about"].text) + by) {
+            if SettingProof.needed(setting) { proofMark }
             if setting["kind"].string == "flag" {
                 Toggle(setting["key"].text, isOn: Binding(get: { ["true", "on"].contains(setting["value"].string) }, set: { save($0 ? "true" : "false") }))
                     .labelsHidden()
@@ -114,6 +115,14 @@ private struct SettingRow: View {
         .onChange(of: setting["value"], initial: true) { _, _ in draft = shown }
     }
 
+    /// Beside the control, for a setting whose change asks for Touch ID.
+    private var proofMark: some View {
+        Image(systemName: "touchid")
+            .foregroundStyle(Ink.tertiary)
+            .help("Changing it asks for your Touch ID")
+            .accessibilityLabel("Asks for Touch ID")
+    }
+
     /// A list setting ("qa,prod,production") reads as words, "qa, prod, production", in a field wide enough for it.
     private var isList: Bool { (setting["value"].string ?? setting["default"].text).contains(",") }
     private var shown: String {
@@ -130,5 +139,16 @@ private struct SettingRow: View {
     private func save(_ value: String) {
         let value = isList ? value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ",") : value
         Task { await data.act(model, "settings.set", ["key": setting["key"], "value": .string(value)], done: "Setting saved") }
+    }
+}
+
+/// Which settings ask for Touch ID, as loom says it on each (`needs_proof`); the app never judges it.
+enum SettingProof {
+    static func needed(_ setting: JSON) -> Bool { setting["needs_proof"].bool }
+
+    /// The page's lead: what a change asks for, only as far as loom says it does.
+    static func lead(_ settings: [JSON]) -> String {
+        let lead = "Limits and rules for the agents on this Mac."
+        return settings.contains(where: needed) ? lead + " A change marked with Touch ID asks for it first; the rest save at once." : lead
     }
 }

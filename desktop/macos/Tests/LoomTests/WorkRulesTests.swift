@@ -278,8 +278,10 @@ import Testing
         let sessions = try [Self.session("quiet", 900, name: "Aki"), Self.session("working", 2, name: "Kai"),
                             Self.session("quiet", 60, name: "Asahi"), Self.session("working", 9, name: "Kaze"),
                             Self.session("waits", 2, name: "Rin", ended: true), Self.session("working", 3, name: "Umi"),
-                            Self.session("working", 2, name: "Moss")]
-        #expect(AgentBoard.LiveSession.ordered(sessions) { asked[$0] }.map(\.name) == ["Kai", "Moss", "Umi", "Kaze", "Asahi", "Aki", "Rin"])
+                            Self.session("working", 2, name: "Moss"), Self.session("waits", 30, name: "Sora")]
+        let now = Self.date("2026-12-18T12:00:00Z")
+        let order = AgentBoard.LiveSession.ordered(sessions, now: now) { asked[$0] }.map(\.name)
+        #expect(order == ["Kai", "Moss", "Sora", "Umi", "Kaze", "Asahi", "Aki", "Rin"], "one that waits with no ask, by its wait")
     }
 
     /// The board's columns: what moves. Finished items stay in the list, except when finished is the grouping, and so do

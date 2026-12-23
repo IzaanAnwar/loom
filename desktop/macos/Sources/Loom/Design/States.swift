@@ -74,3 +74,19 @@ struct ErrorState: View {
         }
     }
 }
+
+/// A read that failed inside part of a page: the reason loom gave, in place of what it would have shown, and Try Again.
+struct InlineError: View {
+    let reason: String
+    var retry: (() async -> Void)?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.bad)
+            Text(reason).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if let retry { ActionButton("Try Again", action: retry).buttonStyle(.aside) }
+        }
+        .font(TextStyle.callout)
+    }
+}

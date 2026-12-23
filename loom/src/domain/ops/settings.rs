@@ -355,6 +355,8 @@ pub struct Setting {
     pub set_at: Option<Ts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// A change asks for the owner's system check (Touch ID): who the owner is, money, who merges (`owner::Act`).
+    pub needs_proof: bool,
 }
 
 fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
@@ -746,6 +748,7 @@ pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>>
                     .filter(|_| value.is_some())
                     .and_then(|e| e.data.get("why").and_then(|w| w.as_str()).map(str::to_string)),
                 value: value.unwrap_or_else(|| default_of(cfg, s)),
+                needs_proof: crate::owner::Act::of_key(s.key).critical(),
             }
         })
         .collect())

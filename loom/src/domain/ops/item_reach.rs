@@ -62,6 +62,9 @@ pub struct Reached {
     /// Its room handle (`room who`).
     pub handle: String,
     pub why: Vec<Why>,
+    /// Its strongest reason in words (`Why::words`), so the apps never keep their own copy.
+    #[serde(default)]
+    pub words: String,
 }
 
 /// Who a message on the item would reach now (`room.thread`'s `reaches`).
@@ -272,7 +275,8 @@ impl People<'_> {
         match session_live(self.r, session, self.ctx.now)? {
             Some(s) if !s.is_guest() => {
                 let handle = msg::handle(self.r, &msg::Member::main(session))?;
-                self.found.push(Reached { session: session.to_string(), handle, why: vec![why] });
+                let words = why.words().to_string();
+                self.found.push(Reached { session: session.to_string(), handle, why: vec![why], words });
             }
             _ => {}
         }
