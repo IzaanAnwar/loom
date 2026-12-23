@@ -348,7 +348,7 @@ fn detached_background_and_codex_commits_are_judged() {
     assert!(context(&out).contains("item-2-b") || out.to_string().contains("item-2-b"), "{out}");
 }
 
-/// Writes a git wrapper that exits 129 when asked for `merge-tree --merge-base` (git before 2.40) and passes
+/// Writes a git wrapper that exits 129 when asked for `merge-tree --write-tree` (an old git) and passes
 /// everything else to the real git; it goes first on every bench process's PATH.
 fn old_git(b: &Bench) {
     let wrap = b.dir.join("oldgit");
@@ -357,7 +357,7 @@ fn old_git(b: &Bench) {
         String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout)
             .unwrap();
     let script = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --merge-base=*) echo 'error: unknown option' >&2; exit 129;; \
+        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --write-tree) echo 'error: unknown option' >&2; exit 129;; \
          esac; done\nexec '{}' \"$@\"\n",
         real.trim()
     );
@@ -366,7 +366,7 @@ fn old_git(b: &Bench) {
     *b.path_front.borrow_mut() = Some(wrap);
 }
 
-/// T25 (Q12): a git that can't take `merge-tree --merge-base`: an edit with a rival refuses as unjudgeable, naming
+/// A git that can't take `merge-tree --write-tree`: an edit with a rival refuses as unjudgeable, naming
 /// the version it needs; a commit is reported once per session and worktree, and its paths are still reserved.
 #[test]
 fn an_old_git_is_named_not_guessed() {

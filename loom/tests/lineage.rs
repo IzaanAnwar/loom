@@ -989,3 +989,35 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
         assert!(c.is_some_and(|c| c.carries(&reviewed)), "merge head {n} carries the review on {reviewed}");
     }
 }
+
+/// The closed-PR search starts from the last search, so a single PR read since never moves it past a close.
+#[test]
+fn a_single_pr_read_never_moves_the_closed_pr_search_past_a_close() {
+    let mut env = Env::new("lineage-done-window");
+    sync(&mut env, Ok(REPOS));
+    let searched = env.now();
+    env.advance(30);
+    let read = Pr { state: PrState::Open, work_id: None, synced_at: env.now(), ..merged_pr("", env.now()) };
+    env.as_(&human(), |tx, _| tx.upsert_pr(&read));
+    env.advance(1);
+    let from = searched.minus(pipeline::OVERLAP).to_string();
+    let from = from.split('.').next().unwrap();
+    let q = plan(&mut env).prs_query;
+    assert!(q.contains(&format!("updated:>={from}Z")), "{q}");
+}
+
+/// The next search starts from when the last one was asked, not from when its answer was written down.
+#[test]
+fn the_closed_pr_search_starts_from_when_the_last_search_was_asked() {
+    let mut env = Env::new("lineage-asked-at");
+    let mut p = plan(&mut env);
+    p.lineage.commits = vec![("acme/acme-app".into(), SHA.into())];
+    let f = fetched(&env, Ok(REPOS));
+    let asked = env.now();
+    env.advance(20);
+    env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap();
+    let from = asked.minus(pipeline::OVERLAP).to_string();
+    let from = from.split('.').next().unwrap();
+    let q = plan(&mut env).prs_query;
+    assert!(q.contains(&format!("updated:>={from}Z")), "{q}");
+}

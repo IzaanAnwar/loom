@@ -26,7 +26,7 @@ pub mod own;
 pub mod reflog;
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,7 @@ use super::{Ctx, emit};
 use crate::domain::event::ty;
 use crate::domain::model::{Pr, PrState};
 use crate::error::Result;
-use crate::store::{EventQuery, PrQuery, Reader, Tx};
+use crate::store::{EventQuery, PrQuery, Reader, RunQuery, Tx};
 pub use git::{Budget, Content, NoAnswer, Tree};
 pub use held::{Holder, Reservation, Settle, State, active};
 
@@ -117,6 +117,8 @@ struct Rival {
     theirs: git::Theirs,
     /// The reservation it is, judged where its version stands now (`current`); `None` for a PR's head.
     res: Option<Reservation>,
+    /// A live session or run works in the reservation's worktree.
+    occupied: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -137,7 +139,7 @@ enum Why {
     Unreadable(Who),
     /// The caller's own object store reads another (`objects/info/alternates`).
     OwnStore,
-    /// git can't take `merge-tree --merge-base` (before 2.40).
+    /// git can't run `merge-tree --write-tree` as loom asks (before 2.40).
     OldGit(Who),
     Moved(usize),
     OutOfTime(usize),
@@ -164,6 +166,7 @@ pub trait Ledger {
 pub fn claim(l: &mut impl Ledger, p: &Proposal, b: &Budget) -> Result<Verdict> {
     let settled = settle_mine(l, p, &b.slice(SETTLE_TIME))?;
     let mut judged: BTreeSet<String> = BTreeSet::new();
+    let mut branches = git::Branches::default();
     let mut first: Option<i64> = None;
     for _ in 0..=RETRIES {
         let (rivals, seen) = l.read(|r, ctx| Ok((rivals(r, ctx, p)?, generation(r, p)?)))?;
@@ -176,7 +179,7 @@ pub fn claim(l: &mut impl Ledger, p: &Proposal, b: &Budget) -> Result<Verdict> {
             if judged.contains(&rival.key) {
                 continue;
             }
-            let theirs = match current(&p.tree, rival, b) {
+            let theirs = match current(&p.tree, rival, &mut branches, b) {
                 Ok(Some(t)) => t,
                 Ok(None) => {
                     judged.insert(rival.key.clone());
@@ -333,16 +336,37 @@ pub fn slug_of_url(url: &str, host: &str) -> Option<String> {
 /// Live rivals of the files: reservations by anyone but the caller, and open PRs changing them, less the pairs
 /// settled.
 fn rivals(r: &dyn Reader, ctx: &Ctx, p: &Proposal) -> Result<Vec<Rival>> {
-    rivals_of(r, ctx, p, Holder::of(ctx).as_ref())
+    let me = Holder::of(ctx);
+    rivals_of(r, ctx, p, me.as_ref(), Own::item(me.as_ref().map(|h| h.session.as_str())))
+}
+
+/// The session a change belongs to, and how much of its own work it passes over.
+#[derive(Clone, Copy, Debug, Default)]
+struct Own<'a> {
+    session: Option<&'a str>,
+    /// Every branch of the session, not only those for the change's item: only the gate, for the PR's owner, who
+    /// orders its own series. At an edit or a commit, a session's parallel subagents on other items still meet.
+    series: bool,
+}
+
+impl<'a> Own<'a> {
+    fn item(session: Option<&'a str>) -> Own<'a> {
+        Own { session, series: false }
+    }
+
+    fn is(&self, session: Option<&str>) -> bool {
+        self.session.is_some() && session == self.session
+    }
 }
 
 /// Live rivals of the files for the holder `me`: reservations by anyone else, less those in the same worktree on
 /// the same branch (S26: never a rival, whoever holds it; a detached HEAD is no branch, P15), and open PRs changing
-/// them, less the pairs settled.
-fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>) -> Result<Vec<Rival>> {
+/// them, less the pairs settled and the branches `own` passes over.
+fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>, own: Own) -> Result<Vec<Rival>> {
     let dir = p.tree.dir.display().to_string();
     let prs = open_prs(r, ctx, &p.repo)?;
     let bases = stack_bases(&prs);
+    let mut workplaces: Option<Vec<PathBuf>> = None;
     let mut out: Vec<Rival> = Vec::new();
     for path in p.paths() {
         for res in held::on(r, &p.repo, path)? {
@@ -366,12 +390,38 @@ fn rivals_of(r: &dyn Reader, ctx: &Ctx, p: &Proposal, me: Option<&Holder>) -> Re
                 tree: res.tree.clone(),
                 objects: Some(res.objects.clone()),
             };
-            if !settled(r, ctx, p, &who, &bases, me.map(|h| h.session.as_str()))? {
-                out.push(Rival { key: res.id.clone(), who, theirs, res: Some(res) });
+            if !settled(r, ctx, p, &who, &bases, own)? {
+                let occupied = if res.commit.is_some() && res.branch.is_some() {
+                    let places = match &mut workplaces {
+                        Some(places) => places,
+                        None => workplaces.insert(live_workplaces(r, ctx)?),
+                    };
+                    places.iter().any(|w| w.starts_with(&res.dir))
+                } else {
+                    false
+                };
+                out.push(Rival { key: res.id.clone(), who, theirs, res: Some(res), occupied });
             }
         }
     }
-    out.extend(pr_rivals_in(r, ctx, p, &prs, &bases, me.map(|h| h.session.as_str()))?);
+    out.extend(pr_rivals_in(r, ctx, p, &prs, &bases, own)?);
+    Ok(out)
+}
+
+/// Where live sessions and runs work: their folders, as recorded and as they resolve on disk.
+fn live_workplaces(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<PathBuf>> {
+    let ttl = crate::domain::ops::claim::CLAIM_TTL.as_secs() as i64;
+    let sessions =
+        r.live_sessions()?.into_iter().filter(|s| ctx.now.secs_since(s.last_seen_at) < ttl).filter_map(|s| s.cwd);
+    let q = RunQuery { states: crate::domain::ops::live_states(), ..Default::default() };
+    let runs = r.runs(&q)?.into_iter().filter(|x| x.ended_at.is_none()).filter_map(|x| x.cwd);
+    let mut out = Vec::new();
+    for dir in sessions.chain(runs).map(PathBuf::from) {
+        if let Ok(real) = std::fs::canonicalize(&dir) {
+            out.push(real);
+        }
+        out.push(dir);
+    }
     Ok(out)
 }
 
@@ -409,16 +459,32 @@ pub struct MadeVerdict {
     pub unjudged: Vec<(String, NoAnswer)>,
 }
 
-/// Rivals a judgement after the fact passes over: a PR's own head branch and the PR itself (the gate, Q9).
+/// What a judgement after the fact passes over: a PR's own head branch and the PR itself (the gate), and the
+/// other branches of `owner`, the session that holds the PR. With `onto`, the commit the PR lands on, each rival is
+/// judged as it would stand once it took that commit, so its own conflicts with it stay its own.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Skip<'a> {
     pub branch: Option<&'a str>,
     pub pr: Option<&'a str>,
+    pub owner: Option<&'a str>,
+    pub onto: Option<&'a str>,
+}
+
+impl Skip<'_> {
+    /// The change's own session and the branches it passes over: a holder's for its item, or at the gate every
+    /// branch of the PR's owner.
+    fn own<'h>(&'h self, holder: Option<&'h Holder>) -> Own<'h> {
+        match holder {
+            Some(h) => Own::item(Some(h.session.as_str())),
+            None => Own { session: self.owner, series: self.owner.is_some() },
+        }
+    }
 }
 
 /// Whether any live rival (but `skip`'s) holds one of the proposal's files: no git runs without one.
 pub fn has_rivals(l: &mut impl Ledger, p: &Proposal, holder: Option<&Holder>, skip: Skip) -> Result<bool> {
-    Ok(!l.read(|r, ctx| rivals_of(r, ctx, p, holder))?.iter().all(|r| skipped(r, skip)))
+    let rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder, skip.own(holder)))?;
+    Ok(!rivals.iter().all(|r| skipped(r, skip)))
 }
 
 fn skipped(r: &Rival, skip: Skip) -> bool {
@@ -436,17 +502,19 @@ pub fn judge_made(
     skip: Skip,
     b: &Budget,
 ) -> Result<MadeVerdict> {
-    let mut rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder))?;
+    let mut rivals = l.read(|r, ctx| rivals_of(r, ctx, p, holder, skip.own(holder)))?;
     rivals.retain(|r| !skipped(r, skip));
     let mut v = MadeVerdict::default();
     let mine: Vec<String> = p.paths().into_iter().map(str::to_string).collect();
+    let mut branches = git::Branches::default();
     for rival in &rivals {
-        let judged = match current(&p.tree, rival, b) {
+        let theirs = match current(&p.tree, rival, &mut branches, b) {
             Ok(None) => continue,
-            Ok(Some(theirs)) => git::conflicted(&p.tree, &theirs, b),
+            Ok(Some(theirs)) => Ok(theirs),
             Err(NoAnswer::OutOfTime) => Err(NoAnswer::OutOfTime),
-            Err(_) => git::conflicted(&p.tree, &rival.theirs, b),
+            Err(_) => Ok(rival.theirs.clone()),
         };
+        let judged = theirs.and_then(|t| git::conflicted_onto(&p.tree, &t, skip.onto, b));
         match judged {
             Ok(paths) => {
                 for path in paths {
@@ -474,38 +542,56 @@ pub fn judge_made(
 ///
 /// `None` when the caller already has it: the same blob at the path, or the commit it landed in (a stack, however its
 /// base was rebased). Otherwise the branch's current tip when [`git::since`] finds one, else the reservation as it
-/// was made. A PR's head is judged as synced.
-fn current(ours: &git::Tree, rival: &Rival, b: &Budget) -> std::result::Result<Option<git::Theirs>, NoAnswer> {
+/// was made, while it can still land (`landable`). A PR's head is judged as synced.
+fn current(
+    ours: &git::Tree,
+    rival: &Rival,
+    branches: &mut git::Branches,
+    b: &Budget,
+) -> std::result::Result<Option<git::Theirs>, NoAnswer> {
     let Some(res) = &rival.res else { return Ok(Some(rival.theirs.clone())) };
     let (blob, mode) = (res.blob.as_deref(), res.mode.as_deref());
     let since = git::since(ours, &res.path, blob, mode, res.commit.as_deref(), res.branch.as_deref(), b)?;
     Ok(match since {
         git::Since::Contained => None,
         git::Since::Tip { head, tree } => Some(git::Theirs { head, tree, objects: None }),
+        git::Since::Unknown if !landable(ours, rival, res, branches, b)? => None,
         git::Since::Unknown => Some(rival.theirs.clone()),
     })
+}
+
+/// Whether a reservation no branch tip carries can still land. An edit can while its worktree is there, where it was
+/// or where it was moved. A commit can while its branch exists here or in its own repo, a branch reaches it, or a live
+/// session or run works in its worktree; one made on a detached HEAD always can.
+fn landable(
+    ours: &git::Tree,
+    rival: &Rival,
+    res: &Reservation,
+    branches: &mut git::Branches,
+    b: &Budget,
+) -> std::result::Result<bool, NoAnswer> {
+    match (res.commit.as_deref(), res.branch.as_deref()) {
+        (None, _) => Ok(res.worktree_there()),
+        (Some(_), None) => Ok(true),
+        (Some(commit), Some(branch)) => {
+            Ok(rival.occupied || !branches.abandoned(&ours.dir, &res.objects, branch, commit, b)?)
+        }
+    }
 }
 
 /// Open PRs changing one of `p`'s files, each at its head, other than one the caller's session holds, less the
 /// pairs settled. Read again inside the take's transaction: a PR that moved since it was judged is judged again.
 fn pr_rivals(r: &dyn Reader, ctx: &Ctx, p: &Proposal) -> Result<Vec<Rival>> {
     let prs = open_prs(r, ctx, &p.repo)?;
-    pr_rivals_in(r, ctx, p, &prs, &stack_bases(&prs), ctx.session_id.as_deref())
+    pr_rivals_in(r, ctx, p, &prs, &stack_bases(&prs), Own::item(ctx.session_id.as_deref()))
 }
 
-fn pr_rivals_in(
-    r: &dyn Reader,
-    ctx: &Ctx,
-    p: &Proposal,
-    prs: &[Pr],
-    bases: &Bases,
-    session: Option<&str>,
-) -> Result<Vec<Rival>> {
+fn pr_rivals_in(r: &dyn Reader, ctx: &Ctx, p: &Proposal, prs: &[Pr], bases: &Bases, own: Own) -> Result<Vec<Rival>> {
     let paths = p.paths();
     let mut out = Vec::new();
     for pr in prs {
-        if let Some(rival) = pr_rival(r, ctx, pr, &paths, session)?
-            && !settled(r, ctx, p, &rival.who, bases, session)?
+        if let Some(rival) = pr_rival(r, ctx, pr, &paths, own.session)?
+            && !settled(r, ctx, p, &rival.who, bases, own)?
         {
             out.push(rival);
         }
@@ -538,14 +624,18 @@ fn pr_rival(
         hold: None,
     };
     let theirs = git::Theirs { tree: head.clone(), head: head.clone(), objects: None };
-    Ok(Some(Rival { key: format!("{}@{head}", pr.url), who, theirs, res: None }))
+    Ok(Some(Rival { key: format!("{}@{head}", pr.url), who, theirs, res: None, occupied: false }))
 }
 
 /// A pair the sessions settled: acknowledged (`loom coord ack`), stacked one on the other (K4: a stack is an order,
 /// the upper branch lands after the lower and rebases on it, so at an edit, a commit or the gate neither stops the
-/// other), its work ordered either way, or one session's own branches for one item (`me`, the caller's session: it
-/// stacks them itself; another session on the same item still meets it).
-fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases, me: Option<&str>) -> Result<bool> {
+/// other), its work ordered either way, or the change's own session's branches: those for its item (it stacks them
+/// itself; another session on the item still meets it), and at the gate all of them (`Own::series`).
+fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases, own: Own) -> Result<bool> {
+    let ours = own.is(theirs.session.as_deref());
+    if ours && own.series {
+        return Ok(true);
+    }
     if let (Some(mine), Some(other)) = (p.tree.branch.as_deref(), theirs.branch.as_deref())
         && (r.has_dedupe(&super::overlap::ack_key(&p.repo, mine, other))?
             || stacked_on(bases, mine, other)
@@ -555,7 +645,7 @@ fn settled(r: &dyn Reader, ctx: &Ctx, p: &Proposal, theirs: &Who, bases: &Bases,
     }
     let Some(other) = theirs.work.clone() else { return Ok(false) };
     let Some(mine) = p.work(r, ctx) else { return Ok(false) };
-    if mine == other && me.is_some() && theirs.session.as_deref() == me {
+    if mine == other && ours {
         return Ok(true);
     }
     let after = |a: &str| super::work::ordered_after(r, a);
@@ -576,10 +666,11 @@ fn take(tx: &mut dyn Tx, ctx: &Ctx, p: &Proposal) -> Result<()> {
             files.push((was, None, Some(&c.path)));
         }
     }
+    let gitdir = reflog::Files::of(&p.tree.dir).map(|f| f.gitdir.display().to_string());
     for (path, blob, renamed_to) in files {
         let data = json!({
             "repo": p.repo, "path": path, "renamed_to": renamed_to, "by": p.by, "branch": p.tree.branch,
-            "dir": p.tree.dir.display().to_string(), "objects": p.tree.objects.display().to_string(),
+            "dir": p.tree.dir.display().to_string(), "gitdir": gitdir, "objects": p.tree.objects.display().to_string(),
             "head": p.tree.head, "tree": p.tree.tree, "blob": blob.map(|b| &b.id), "mode": blob.map(|b| &b.mode),
             "work": work, "tool_use": p.tool_use,
         });
