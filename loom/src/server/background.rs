@@ -184,15 +184,16 @@ pub async fn settle_waits(db: &DbHandle) -> Result<(), String> {
         let have = crate::gh::required::Required::load(r)?;
         Ok((ops::wait::pr_targets(r)?, triggers, ctx.cfg.clone(), cmd::timeout(r, ctx.cfg), have))
     });
-    let (prs, triggers, cfg, timeout, have) = read.await.map_err(|e| e.message)?;
+    let (prs, triggers, cfg, timeout, mut have) = read.await.map_err(|e| e.message)?;
     for pr in prs {
-        let (cfg, have, at) = (cfg.clone(), have.clone(), now(db).await?);
-        let fetched =
-            tokio::task::spawn_blocking(move || crate::gh::sync::fetch_pr(&cfg, &pr, &have, timeout, at))
+        let (cfg, known, at) = (cfg.clone(), have.clone(), now(db).await?);
+        let fetched = tokio::task::spawn_blocking(move || crate::gh::sync::fetch_pr(&cfg, &pr, &known, timeout, at))
             .await
             .map_err(|e| e.to_string())?;
         match fetched {
             Ok(f) => {
+                // A branch read for this PR stands for the next one on it.
+                have = have.with(f.required(), at);
                 let apply = move |tx: &mut dyn crate::store::Tx, ctx: &ops::Ctx| crate::gh::sync::apply_pr(tx, ctx, &f);
                 db.write_as(ACTOR, Source::Sync, apply).await.map_err(|e| e.message)?;
             }

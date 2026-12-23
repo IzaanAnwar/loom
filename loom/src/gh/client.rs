@@ -12,7 +12,6 @@ const PR_FIELDS: &str =
     baseRef { branchProtectionRule { requiresStrictStatusChecks requiredStatusCheckContexts }
       rules(first: 20) { pageInfo { hasNextPage }
         nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } }
-    baseRepository { viewerPermission }
     restarts: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT]) {
       nodes { ... on HeadRefForcePushedEvent { createdAt afterCommit { oid } } ... on ReopenedEvent { createdAt }
         ... on ReadyForReviewEvent { createdAt } } }
@@ -101,7 +100,6 @@ mod tests {
         assert!(q.contains("requiredStatusChecks { context }"), "{q}");
         assert!(q.contains("checkSuites(first: 50) { pageInfo { hasNextPage }"), "{q}");
         assert!(q.contains("nodes { status conclusion createdAt app { slug }"), "{q}");
-        assert!(q.contains("baseRepository { viewerPermission }"), "{q}");
         assert!(q.contains("restarts: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT"), "{q}");
         assert!(q.contains("\"is:pr is:open sort:updated-desc repo:acme/acme-app repo:acme/acme-cert-manager\""));
         assert!(q.contains("is:pr is:closed sort:updated-desc updated:>=2026-11-03T10:00:00Z repo:"));

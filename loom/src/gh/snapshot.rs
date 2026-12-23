@@ -104,7 +104,8 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, facts: CiFacts) -> Sn
     };
     let commit = n.commits.iter().next().map(|c| &c.commit);
     let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
-    let ci::Verdict { state: ci, contexts, hold: ci_hold, blocked: ci_blocked } = ci::verdict(n, commit, now, facts);
+    let ci::Verdict { state: ci, contexts, hold: ci_hold, blocked: ci_blocked, slow_check: ci_slow_check } =
+        ci::verdict(n, commit, now, facts);
     let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
     let failed_checks = contexts
         .iter()
@@ -161,6 +162,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, facts: CiFacts) -> Sn
         head_tree: commit.and_then(|c| c.tree.as_ref()).map(|t| t.oid.clone()),
         more_checks: rollup.is_some_and(|r| r.truncated()),
         ci_hold,
+        ci_slow_check,
         ci_blocked,
         head_seen_at: facts.head_seen,
         unrelated_check_urls: rollup

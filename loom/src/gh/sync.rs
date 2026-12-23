@@ -79,6 +79,11 @@ impl PrFetch {
         self.at
     }
 
+    /// The base branch's required checks it read over REST, if any.
+    pub fn required(&self) -> &[(required::Branch, required::Read)] {
+        &self.required
+    }
+
     /// The fetched PR's head; `None` when GitHub named no head commit. A head repository GitHub no longer has is
     /// taken as the PR's own.
     pub fn head(&self) -> Option<FetchedHead> {
@@ -252,7 +257,7 @@ fn sync_one(
     let work_id = works.first().cloned();
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
     let who = Who { self_logins: &self_logins, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
-    let required = node.base_ref_name.as_deref().and_then(|b| known.required.checks(repo, b));
+    let required = node.base_ref_name.as_deref().and_then(|b| known.required.checks(repo, b, fetched_at));
     let facts = CiFacts { settle: known.ci_settle, head_seen: head_seen(old.as_ref(), node, fetched_at), required };
     let mut snap = snapshot(repo, node, who, fetched_at, facts);
     snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));

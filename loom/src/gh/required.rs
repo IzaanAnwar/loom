@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::ci::{self, RestChecks};
 use super::node::{PrNode, Response};
 use crate::clock::Ts;
 use crate::error::Result;
@@ -46,48 +47,62 @@ impl Required {
         Ok(r.meta(KEY)?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
     }
 
-    /// The required checks of `repo`'s `branch`, when REST named them.
-    pub fn checks(&self, repo: &str, branch: &str) -> Option<&[String]> {
-        self.0.get(&key(repo, branch))?.checks.as_deref()
+    /// The required checks of `repo`'s `branch` as REST last named them, and when; none from a refused read or one
+    /// older than a day.
+    pub fn checks(&self, repo: &str, branch: &str, now: Ts) -> Option<RestChecks<'_>> {
+        let read = self.0.get(&key(repo, branch)).filter(|r| now.secs_since(r.at) < KEEP.as_secs() as i64)?;
+        Some(RestChecks { names: read.checks.as_deref()?, read_at: read.at })
     }
 
-    fn fresh(&self, repo: &str, branch: &str, now: Ts) -> bool {
-        self.0.get(&key(repo, branch)).is_some_and(|r| now.secs_since(r.at) < FRESH.as_secs() as i64)
+    /// When `repo`'s `branch` was last read, refused or not.
+    fn read_at(&self, repo: &str, branch: &str) -> Option<Ts> {
+        self.0.get(&key(repo, branch)).map(|r| r.at)
     }
 
-    /// Adds `reads` and keeps the list in the store, without reads older than a day.
-    pub fn store(mut self, tx: &mut dyn Tx, reads: &[(Branch, Read)], now: Ts) -> Result<Required> {
-        if reads.is_empty() {
-            return Ok(self);
-        }
+    /// With `reads` added, without reads older than a day.
+    pub fn with(mut self, reads: &[(Branch, Read)], now: Ts) -> Required {
         for ((repo, branch), read) in reads {
             self.0.insert(key(repo, branch), read.clone());
         }
         self.0.retain(|_, r| now.secs_since(r.at) < KEEP.as_secs() as i64);
-        tx.set_meta(KEY, &serde_json::to_string(&self).unwrap_or_default())?;
-        Ok(self)
+        self
+    }
+
+    /// Adds `reads` and keeps the list in the store.
+    pub fn store(self, tx: &mut dyn Tx, reads: &[(Branch, Read)], now: Ts) -> Result<Required> {
+        if reads.is_empty() {
+            return Ok(self);
+        }
+        let all = self.with(reads, now);
+        tx.set_meta(KEY, &serde_json::to_string(&all).unwrap_or_default())?;
+        Ok(all)
     }
 }
 
-/// The base branches whose required checks only REST can name, and that `have` holds no fresh read of: those of open
-/// PRs where GraphQL shows no protection rule to a viewer who doesn't administer the repo.
+/// The base branches to read over REST: those of open PRs where GraphQL shows no protection rule, whose last read
+/// (refused or not) is older than `FRESH`, or older than the head's CI on a PR GitHub blocks, as a check required
+/// since that read would otherwise go unseen.
 pub fn wanted(resp: &Response, have: &Required, now: Ts) -> Vec<Branch> {
     let Some(data) = resp.data.as_ref() else { return Vec::new() };
     let mut out: Vec<Branch> = Vec::new();
     for (repo, n) in data.prs() {
         let Some(branch) = n.base_ref_name.as_deref().filter(|_| hidden(n)) else { continue };
+        let stale = have.read_at(repo, branch).is_none_or(|at| {
+            now.secs_since(at) >= FRESH.as_secs() as i64 || (ci::github_blocks(n) && at < ci::head_started(n))
+        });
         let b = (repo.to_string(), branch.to_string());
-        if !have.fresh(repo, branch, now) && !out.contains(&b) {
+        if stale && !out.contains(&b) {
             out.push(b);
         }
     }
     out
 }
 
-/// An open PR whose base branch's rule GraphQL may be hiding.
+/// An open PR whose base branch's protection rule GraphQL doesn't show: it hides it from all but admins, and from
+/// a token without the right to read it.
 fn hidden(n: &PrNode) -> bool {
     let rule_shown = n.base_ref.as_ref().is_some_and(|b| b.branch_protection_rule.is_some());
-    n.state == "OPEN" && !rule_shown && !super::ci::administers(n)
+    n.state == "OPEN" && !rule_shown
 }
 
 /// Reads each branch's required checks from GitHub, at `at`.
@@ -96,12 +111,16 @@ pub fn read(branches: &[Branch], at: Ts, deadline: Duration) -> Vec<(Branch, Rea
         return Vec::new();
     }
     let host = super::host::current();
-    let one = |repo: &str, branch: &str| host.branch(repo, branch, deadline).and_then(|v| parse(&v));
-    let read = |(repo, branch): &Branch| match one(repo, branch) {
+    let read = |(repo, branch): &Branch| outcome(host.branch(repo, branch, deadline), at);
+    branches.iter().map(|b| (b.clone(), read(b))).collect()
+}
+
+/// One branch read as kept: its required checks, or GitHub's refusal, which leaves them unknown.
+fn outcome(answer: std::result::Result<Value, String>, at: Ts) -> Read {
+    match answer.and_then(|v| parse(&v)) {
         Ok(checks) => Read { at, checks: Some(checks), error: None },
         Err(e) => Read { at, checks: None, error: Some(e) },
-    };
-    branches.iter().map(|b| (b.clone(), read(b))).collect()
+    }
 }
 
 /// The required checks REST's branch answer names: none for an unprotected branch, or one whose required checks are
@@ -158,25 +177,86 @@ mod tests {
         v
     }
 
-    /// Only open PRs whose rule GraphQL may hide want a read, each base once, and a fresh read is reused.
+    fn at(t: &str) -> Ts {
+        t.parse().unwrap()
+    }
+
+    fn found(at: Ts, checks: &[&str]) -> Read {
+        Read { at, checks: Some(checks.iter().map(|c| c.to_string()).collect()), error: None }
+    }
+
+    fn one(read: Read) -> Required {
+        Required(BTreeMap::from([(key("o/r", "main"), read)]))
+    }
+
+    /// Every open PR whose rule GraphQL doesn't show wants a read, an admin's too (its token may not read the rule),
+    /// each base once, and a fresh read is reused.
     #[test]
-    fn only_hidden_rules_without_a_fresh_read_are_asked_for() {
-        let now: Ts = "2026-12-22T18:00:00Z".parse().unwrap();
+    fn every_hidden_rule_without_a_fresh_read_is_asked_for() {
+        let now = at("2026-12-22T18:00:00Z");
         let shown = json!({"baseRef": {"branchProtectionRule": {"requiredStatusCheckContexts": []}}});
-        let admin = json!({"baseRepository": {"viewerPermission": "ADMIN"}});
         let r = resp(json!([
             pr(1, "main", json!({})),
             pr(2, "main", json!({})),
             pr(3, "dev", shown),
-            pr(4, "rel", admin),
+            pr(4, "rel", json!({"baseRepository": {"viewerPermission": "ADMIN"}})),
             pr(5, "old", json!({"state": "MERGED"}))
         ]));
-        assert_eq!(wanted(&r, &Required::default(), now), [("o/r".to_string(), "main".to_string())]);
-        let read = Read { at: now.minus(Duration::from_secs(60)), checks: Some(vec!["e2e".into()]), error: None };
-        let have = Required(BTreeMap::from([(key("o/r", "main"), read.clone())]));
-        assert!(wanted(&r, &have, now).is_empty(), "read a minute ago");
-        assert_eq!(have.checks("o/r", "main"), Some(&["e2e".to_string()][..]));
-        let stale = Required(BTreeMap::from([(key("o/r", "main"), Read { at: now.minus(FRESH), ..read })]));
-        assert_eq!(wanted(&r, &stale, now).len(), 1, "read half an hour ago");
+        let both = [("o/r".to_string(), "main".to_string()), ("o/r".to_string(), "rel".to_string())];
+        assert_eq!(wanted(&r, &Required::default(), now), both);
+        let have = one(found(now.minus(Duration::from_secs(60)), &["e2e"]));
+        assert_eq!(wanted(&r, &have, now), both[1..], "main read a minute ago");
+        assert_eq!(have.checks("o/r", "main", now).map(|c| c.names), Some(&["e2e".to_string()][..]));
+        let stale = one(found(now.minus(FRESH), &["e2e"]));
+        assert_eq!(wanted(&r, &stale, now), both, "main read half an hour ago");
+    }
+
+    /// A read GitHub refused leaves the checks unknown, so GitHub's merge block still stands in, and is kept as
+    /// fresh as any other, so it isn't asked again every minute.
+    #[test]
+    fn a_refused_read_stays_unknown_and_is_kept() {
+        let now = at("2026-12-22T18:00:00Z");
+        let then = now.minus(Duration::from_secs(60));
+        let refused = outcome(Err("gh: Not Found (HTTP 404)".into()), then);
+        assert_eq!((refused.checks.as_ref(), refused.error.is_some()), (None, true));
+        let not_found = outcome(Ok(json!({"message": "Branch not found", "status": "404"})), then);
+        assert_eq!(not_found.checks, None, "an answer with no protection is no list");
+        let have = one(refused);
+        assert!(have.checks("o/r", "main", now).is_none());
+        let r = resp(json!([pr(1, "main", json!({}))]));
+        assert!(wanted(&r, &have, now).is_empty(), "refused a minute ago");
+        assert_eq!(wanted(&r, &have, now.plus(FRESH)).len(), 1, "asked again once it is stale");
+    }
+
+    /// On a PR GitHub blocks, a list read before the head's CI started is read again, once.
+    #[test]
+    fn a_blocked_head_newer_than_the_read_is_read_again() {
+        let now = at("2026-12-22T17:10:00Z");
+        let blocked = json!({"mergeStateStatus": "BLOCKED", "reviewDecision": "APPROVED"});
+        let r = resp(json!([pr(1, "main", blocked)]));
+        let before = one(found(at("2026-12-22T16:55:00Z"), &[]));
+        assert_eq!(wanted(&r, &before, now).len(), 1, "read before the PR opened at 17:00");
+        let after = one(found(at("2026-12-22T17:05:00Z"), &[]));
+        assert!(wanted(&r, &after, now).is_empty(), "read since");
+        let clean = resp(json!([pr(1, "main", json!({"mergeStateStatus": "CLEAN"}))]));
+        assert!(wanted(&clean, &before, now).is_empty(), "nothing blocks it");
+    }
+
+    /// A list older than a day names nothing: the branch is read again before it counts.
+    #[test]
+    fn a_list_older_than_a_day_names_nothing() {
+        let now = at("2026-12-23T18:00:00Z");
+        let old = one(found(at("2026-12-22T17:00:00Z"), &["e2e"]));
+        assert!(old.checks("o/r", "main", now).is_none());
+        assert!(one(found(at("2026-12-23T17:00:00Z"), &["e2e"])).checks("o/r", "main", now).is_some());
+    }
+
+    /// A read added to the cache counts at once, so a second PR on the same base doesn't read it again.
+    #[test]
+    fn a_read_counts_for_the_next_pr_at_once() {
+        let now = at("2026-12-22T18:00:00Z");
+        let r = resp(json!([pr(1, "main", json!({}))]));
+        let reads = [(("o/r".to_string(), "main".to_string()), found(now, &["e2e"]))];
+        assert!(wanted(&r, &Required::default().with(&reads, now), now).is_empty());
     }
 }

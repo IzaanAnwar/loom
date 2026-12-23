@@ -18,9 +18,16 @@ pub struct CiFacts<'a> {
     pub settle: Duration,
     /// When loom first saw this commit as the PR's head; None when it saw no other head before.
     pub head_seen: Option<Ts>,
-    /// The base branch's required checks as GitHub's REST API names them, where GraphQL hides the protection rule
-    /// from the viewer; None when they weren't read.
-    pub required: Option<&'a [String]>,
+    /// The base branch's required checks as GitHub's REST API names them, where GraphQL shows no protection rule;
+    /// None when they weren't read.
+    pub required: Option<RestChecks<'a>>,
+}
+
+/// A base branch's required checks as REST named them, and when loom read them.
+#[derive(Clone, Copy, Debug)]
+pub struct RestChecks<'a> {
+    pub names: &'a [String],
+    pub read_at: Ts,
 }
 
 /// The head's CI: the verdict, the checks read, and why it is held beyond its checks.
@@ -30,21 +37,28 @@ pub struct Verdict<'a> {
     pub hold: Option<String>,
     /// The hold waits on something no running check will deliver: a person, or a check that may never report.
     pub blocked: bool,
+    /// The blocked hold may end when a slow check reports, so waiting again can help.
+    pub slow_check: bool,
 }
 
-/// Why a head isn't green yet, and whether waiting alone will clear it.
+/// Why a head isn't green yet, whether waiting alone will clear it, and whether a check still to report may.
 struct Hold {
     why: String,
     blocked: bool,
+    slow_check: bool,
 }
 
 impl Hold {
     fn running(why: String) -> Hold {
-        Hold { why, blocked: false }
+        Hold { why, blocked: false, slow_check: false }
     }
 
     fn blocked(why: String) -> Hold {
-        Hold { why, blocked: true }
+        Hold { why, blocked: true, slow_check: false }
+    }
+
+    fn slow_check(why: String) -> Hold {
+        Hold { why, blocked: true, slow_check: true }
     }
 }
 
@@ -55,22 +69,31 @@ pub fn verdict<'a>(n: &'a PrNode, commit: Option<&'a Commit>, now: Ts, facts: Ci
     let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
     let (state, contexts) = pr_checks(rollup, &n.head_ref_name);
     if state == CiState::Failure || n.state != "OPEN" {
-        return Verdict { state, contexts, hold: None, blocked: false };
+        return Verdict { state, contexts, hold: None, blocked: false, slow_check: false };
     }
     let suites = head_suites(commit, &n.head_ref_name);
     if let Some(why) = broken_workflow(&suites) {
-        return Verdict { state: CiState::Failure, contexts, hold: Some(why), blocked: false };
+        return Verdict { state: CiState::Failure, contexts, hold: Some(why), blocked: false, slow_check: false };
     }
     let more_checks = rollup.is_some_and(|r| r.truncated());
+    let started = started_on_github(n, &suites, &contexts);
+    let appeared = facts.head_seen.map_or(started, |seen| seen.max(started));
+    let names = facts.required.map(|r| r.names);
     let hold = unfinished_workflows(&suites)
         .or_else(|| suites_truncated(commit))
         .or_else(|| approval_needed(&suites))
-        .or_else(|| (!more_checks).then(|| missing_required(n, &contexts, facts.required)).flatten())
-        .or_else(|| merge_blocked(n, facts.required))
-        .or_else(|| settling(n, state, &suites, &contexts, now, facts));
+        .or_else(|| (!more_checks).then(|| missing_required(n, &contexts, names)).flatten())
+        .or_else(|| merge_blocked(n, facts.required, started))
+        .or_else(|| settling(state, appeared, now, facts.settle));
     match hold {
-        Some(h) => Verdict { state: CiState::Pending, contexts, hold: Some(h.why), blocked: h.blocked },
-        None => Verdict { state, contexts, hold: None, blocked: false },
+        Some(h) => Verdict {
+            state: CiState::Pending,
+            contexts,
+            hold: Some(h.why),
+            blocked: h.blocked,
+            slow_check: h.slow_check,
+        },
+        None => Verdict { state, contexts, hold: None, blocked: false, slow_check: false },
     }
 }
 
@@ -123,7 +146,7 @@ fn suites_truncated(commit: Option<&Commit>) -> Option<Hold> {
 fn missing_required(n: &PrNode, contexts: &[&CheckContext], rest: Option<&[String]>) -> Option<Hold> {
     let shown = |name: &str| contexts.iter().any(|c| c.name.as_deref().or(c.context.as_deref()) == Some(name));
     let missing: Vec<&str> = required_checks(n, rest).into_iter().filter(|name| !shown(name)).collect();
-    (!missing.is_empty()).then(|| Hold::blocked(format!("required checks not reported yet: {}", missing.join(", "))))
+    (!missing.is_empty()).then(|| Hold::slow_check(format!("required checks not reported yet: {}", missing.join(", "))))
 }
 
 /// The checks the base branch requires: its protection rule's (from GraphQL, else REST) and its rulesets', each once.
@@ -144,37 +167,30 @@ fn required_checks<'a>(n: &'a PrNode, rest: Option<&'a [String]>) -> Vec<&'a str
 }
 
 /// Where loom can't tell every required check, GitHub's own merge state stands in: blocked for a reason other than
-/// a missing review. Loom can tell them when GraphQL shows the protection rule, REST named its checks, or the viewer
-/// administers the repo (then no rule means none), and the rulesets fit in the first page.
-fn merge_blocked(n: &PrNode, rest: Option<&[String]>) -> Option<Hold> {
+/// a missing review. Loom can tell them when GraphQL shows the protection rule, or REST named its checks after the
+/// head's CI started (a check required since an older read would go unseen), and the rulesets fit in the first page.
+fn merge_blocked(n: &PrNode, rest: Option<RestChecks>, started: Ts) -> Option<Hold> {
     let base = n.base_ref.as_ref();
-    let rule_known = base.is_some_and(|b| b.branch_protection_rule.is_some()) || rest.is_some() || administers(n);
+    let rest_current = rest.is_some_and(|r| r.read_at >= started);
+    let rule_known = base.is_some_and(|b| b.branch_protection_rule.is_some()) || rest_current;
     let rules_cut = base.and_then(|b| b.rules.as_ref()).is_some_and(|r| r.truncated());
-    if rule_known && !rules_cut {
+    if (rule_known && !rules_cut) || !github_blocks(n) {
         return None;
     }
-    let review_missing = matches!(n.review_decision.as_deref(), Some("REVIEW_REQUIRED" | "CHANGES_REQUESTED"));
-    let blocked = n.merge_state_status.as_deref() == Some("BLOCKED") && !review_missing && !n.is_draft;
     let why = "GitHub blocks the merge (a required check, review, conversations or signatures), and loom can't read \
                this branch's required checks";
-    blocked.then(|| Hold::blocked(why.into()))
+    Some(Hold::slow_check(why.into()))
 }
 
-/// The viewer administers the PR's repository, so GitHub shows it any protection rule the base branch has.
-pub fn administers(n: &PrNode) -> bool {
-    n.base_repository.as_ref().and_then(|r| r.viewer_permission.as_deref()) == Some("ADMIN")
+/// GitHub blocks the PR's merge for a reason other than a missing review, and not as a draft.
+pub fn github_blocks(n: &PrNode) -> bool {
+    let review_missing = matches!(n.review_decision.as_deref(), Some("REVIEW_REQUIRED" | "CHANGES_REQUESTED"));
+    n.merge_state_status.as_deref() == Some("BLOCKED") && !review_missing && !n.is_draft
 }
 
-/// Inside the settle window after the head appeared, a head that reads green or has no checks yet is held.
-fn settling(
-    n: &PrNode,
-    state: CiState,
-    suites: &[&HeadSuite],
-    contexts: &[&CheckContext],
-    now: Ts,
-    facts: CiFacts,
-) -> Option<Hold> {
-    let from = appeared(n, suites, contexts, facts.head_seen).plus(facts.settle);
+/// Inside the settle window after the head `appeared`, a head that reads green or has no checks yet is held.
+fn settling(state: CiState, appeared: Ts, now: Ts, settle: Duration) -> Option<Hold> {
+    let from = appeared.plus(settle);
     match state {
         _ if now >= from => None,
         CiState::Success => {
@@ -187,12 +203,19 @@ fn settling(
     }
 }
 
-/// When the head appeared to the PR's CI: the latest of its first suite or check, the PR's opening (its
-/// pull_request workflows start then), the last event that started them again and loom's first sight of it as the
-/// head (a push back to an older commit).
-fn appeared(n: &PrNode, suites: &[&HeadSuite], contexts: &[&CheckContext], head_seen: Option<Ts>) -> Ts {
+/// When GitHub shows the head's CI starting: the latest of its first suite or check, the PR's opening (its
+/// pull_request workflows start then) and the last event that started them again. The settle window runs from this
+/// or from loom's first sight of the head (a push back to an older commit), whichever is later.
+fn started_on_github(n: &PrNode, suites: &[&HeadSuite], contexts: &[&CheckContext]) -> Ts {
     let first = first_shown(suites, contexts);
-    [first, Some(n.created_at), restarted(n), head_seen].into_iter().flatten().max().unwrap_or(n.created_at)
+    [first, Some(n.created_at), restarted(n)].into_iter().flatten().max().unwrap_or(n.created_at)
+}
+
+/// When GitHub shows the PR's head's CI starting, read from the PR alone.
+pub fn head_started(n: &PrNode) -> Ts {
+    let commit = n.commits.iter().next().map(|c| &c.commit);
+    let (_, contexts) = pr_checks(commit.and_then(|c| c.status_check_rollup.as_ref()), &n.head_ref_name);
+    started_on_github(n, &head_suites(commit, &n.head_ref_name), &contexts)
 }
 
 /// When GitHub last started the PR's workflows again on this head: a reopen, a draft marked ready, or a force push
@@ -446,7 +469,7 @@ mod tests {
     #[test]
     fn a_required_check_read_over_rest_is_waited_for() {
         let required = ["e2e".to_string()];
-        let facts = CiFacts { settle: SETTLE, head_seen: None, required: Some(&required) };
+        let facts = CiFacts { settle: SETTLE, head_seen: None, required: Some(rest(&required, NOW)) };
         let mut pr = green_pr();
         pr["reviewDecision"] = "REVIEW_REQUIRED".into();
         let (ci, hold, blocked) = ci_with(&pr, NOW, facts);
@@ -458,22 +481,45 @@ mod tests {
         assert_eq!(ci_with(&reported, NOW, facts), (CiState::Success, None, false));
     }
 
-    /// GitHub's merge block stands in only where loom can't tell the required checks: never for an admin, who sees
-    /// any protection rule, nor once REST named them. Its hold doesn't blame a check alone.
+    /// REST's list of required checks, read at `at`.
+    fn rest<'a>(names: &'a [String], at: &str) -> RestChecks<'a> {
+        RestChecks { names, read_at: at.parse().unwrap() }
+    }
+
+    /// GitHub's merge block stands in only where loom can't tell the required checks: none read, or read before the
+    /// head's CI started, when a check required since would go unseen. Its hold doesn't blame a check alone.
     #[test]
     fn the_merge_block_stands_in_only_where_required_checks_are_unknown() {
         let mut pr = green_pr();
         pr["mergeStateStatus"] = "BLOCKED".into();
         pr["reviewDecision"] = "APPROVED".into();
-        let (_, hold, _) = ci_at(&pr, NOW);
+        let (ci, hold, blocked) = ci_at(&pr, NOW);
+        assert_eq!((ci, blocked), (CiState::Pending, true), "no rule shown and none read");
         assert!(hold.as_deref().is_some_and(|h| h.contains("conversations or signatures")), "{hold:?}");
         let none: [String; 0] = [];
-        let read = CiFacts { settle: SETTLE, head_seen: None, required: Some(&none) };
-        assert_eq!(ci_with(&pr, NOW, read).0, CiState::Success, "REST named the checks");
-        pr["baseRepository"] = json!({"viewerPermission": "ADMIN"});
-        assert_eq!(ci_at(&pr, NOW).0, CiState::Success, "an admin sees any rule");
-        pr["baseRepository"] = json!({"viewerPermission": "WRITE"});
-        assert_eq!(ci_at(&pr, NOW).0, CiState::Pending, "a writer may not");
+        let after = CiFacts { settle: SETTLE, head_seen: None, required: Some(rest(&none, "2026-12-22T17:38:00Z")) };
+        assert_eq!(ci_with(&pr, NOW, after).0, CiState::Success, "REST named the checks after the push");
+        let before = CiFacts { required: Some(rest(&none, "2026-12-22T17:30:00Z")), ..after };
+        assert_eq!(ci_with(&pr, NOW, before).1, hold, "a list read before the push may miss a check required since");
+        pr["mergeStateStatus"] = "CLEAN".into();
+        assert_eq!(ci_with(&pr, NOW, before).0, CiState::Success, "an older list stands while GitHub doesn't block");
+    }
+
+    /// A hold a slow check may still end says so; one waiting on a person doesn't.
+    #[test]
+    fn only_holds_a_check_may_end_ask_to_wait_again() {
+        let slow = |pr: &Value| {
+            let n: PrNode = serde_json::from_value(pr.clone()).unwrap();
+            let commit = n.commits.iter().next().map(|c| &c.commit);
+            let facts = CiFacts { settle: SETTLE, ..CiFacts::default() };
+            let v = verdict(&n, commit, NOW.parse().unwrap(), facts);
+            (v.blocked, v.slow_check)
+        };
+        let required = json!({"branchProtectionRule": {"requiredStatusCheckContexts": ["e2e"]}});
+        assert_eq!(slow(&pr_on(Some("SUCCESS"), green_checks(), done_suites(), required)), (true, true));
+        let mut approval = done_suites();
+        approval.push(concluded(ACTIONS_APP, "ACTION_REQUIRED"));
+        assert_eq!(slow(&pr_on(Some("SUCCESS"), green_checks(), approval, json!(null))), (true, false));
     }
 
     /// A reopen, a draft marked ready, or a force push back to this head starts its workflows again: the settle

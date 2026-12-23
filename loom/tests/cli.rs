@@ -2047,11 +2047,12 @@ fn evidence_shows_the_revision_and_work_list_filters_by_accountable() {
 }
 
 /// A fake `gh` on PATH, for `wait ci`: it answers every GraphQL read with the file `answer`, and a REST read of a
-/// branch with the file `branch` (failing while there is none).
+/// branch with the file `branch` (failing while there is none), and logs each call's first two words to `calls`.
 #[cfg(unix)]
 struct FakeGh {
     answer: std::path::PathBuf,
     branch: std::path::PathBuf,
+    calls: std::path::PathBuf,
     path: String,
 }
 
@@ -2060,16 +2061,17 @@ fn fake_gh(cli: &Cli) -> FakeGh {
     let bin = cli.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let gh = bin.join("gh");
-    let (answer, branch) = (cli.dir.join("pr.json"), cli.dir.join("branch.json"));
+    let (answer, branch, calls) = (cli.dir.join("pr.json"), cli.dir.join("branch.json"), cli.dir.join("calls"));
     let script = format!(
-        "#!/bin/sh\ncase \"$1 $2\" in\n'api graphql') cat {} ;;\n'api repos/'*/branches/*) cat {} ;;\n*) exit 1 ;;\nesac\n",
+        "#!/bin/sh\necho \"$1 $2\" >> {}\ncase \"$1 $2\" in\n'api graphql') cat {} ;;\n'api repos/'*/branches/*) cat {} ;;\n*) exit 1 ;;\nesac\n",
+        calls.display(),
         answer.display(),
         branch.display()
     );
     std::fs::write(&gh, script).unwrap();
     std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    FakeGh { answer, branch, path }
+    FakeGh { answer, branch, calls, path }
 }
 
 /// Writes PR 37 of someone/elsewhere, pushed at 09:55, as the fake `gh`'s answer: its Actions suite in `actions`, a
@@ -2086,7 +2088,7 @@ fn elsewhere_pr(answer: &std::path::Path, actions: &str, checks: Value) {
         "id": "PR_37", "number": 37, "title": "fix: domains", "url": "https://github.com/someone/elsewhere/pull/37",
         "state": "OPEN", "isDraft": false, "createdAt": "2026-11-03T09:00:00Z", "headRefName": "fix-domains",
         "headRefOid": "6e0167e000", "baseRefName": "main", "author": {"login": "someone", "__typename": "User"},
-        "baseRef": {"branchProtectionRule": null}, "baseRepository": {"viewerPermission": "READ"},
+        "baseRef": {"branchProtectionRule": null},
         "commits": {"nodes": [{"commit": {"oid": "6e0167e000", "checkSuites": {"nodes": suites},
             "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": checks, "pageInfo": {"hasNextPage": false}}}}}]}
     });
@@ -2139,6 +2141,29 @@ fn wait_ci_from_a_pr_url_waits_for_a_queued_workflow() {
     let (code, out, err) = wait(&["wait", "ci", url, "--for", "1m"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("fired (success): CI passed on 6e0167e"), "{out}{err}");
+}
+
+/// A branch read GitHub refuses leaves the required checks unknown, so GitHub's merge block holds `wait ci`, and the
+/// refusal is kept rather than asked again at the next look.
+#[cfg(unix)] // a fake gh as a shell script on PATH
+#[test]
+fn wait_ci_keeps_githubs_merge_block_when_the_branch_read_is_refused() {
+    let cli = Cli::new("cli-wait-ci-rest-refused");
+    let gh = fake_gh(&cli);
+    let url = "https://github.com/someone/elsewhere/pull/37";
+    elsewhere_pr(&gh.answer, "COMPLETED", json!([passed_check("Type check and test", "github-actions")]));
+    let mut body: Value = serde_json::from_str(&std::fs::read_to_string(&gh.answer).unwrap()).unwrap();
+    body["data"]["r0"]["pullRequest"]["mergeStateStatus"] = "BLOCKED".into();
+    body["data"]["r0"]["pullRequest"]["reviewDecision"] = "APPROVED".into();
+    std::fs::write(&gh.answer, body.to_string()).unwrap();
+    for look in ["first", "second"] {
+        let (code, out, err) = with_gh(&cli, &gh, &["--json", "wait", "ci", url, "--detach"]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        let armed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(armed["state"], "armed", "{look} look: GitHub blocks it and the required checks are unknown");
+    }
+    let calls = std::fs::read_to_string(&gh.calls).unwrap();
+    assert_eq!(calls.lines().filter(|l| l.contains("/branches/")).count(), 1, "read once: {calls}");
 }
 
 /// A required check that GraphQL hides from a read-only viewer, named by the branch's REST read, holds `wait ci`

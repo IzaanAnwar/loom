@@ -285,6 +285,7 @@ fn a_ci_wait_held_on_a_missing_required_check_ends_as_held() {
             let mut p = tx.pr(PR)?.unwrap();
             p.detail.ci_hold = Some("required checks not reported yet: e2e".into());
             p.detail.ci_blocked = true;
+            p.detail.ci_slow_check = true;
             tx.upsert_pr(&p)
         });
     };
@@ -302,6 +303,31 @@ fn a_ci_wait_held_on_a_missing_required_check_ends_as_held() {
     assert_eq!(found.outcome, "held");
     assert!(found.detail.contains("required checks not reported yet: e2e"), "{}", found.detail);
     assert!(found.detail.contains("arm `loom wait ci` again"), "a held wait isn't final: {}", found.detail);
+}
+
+/// A CI wait held on a person (a workflow run awaiting approval) ends as held without asking to wait again.
+#[test]
+fn a_ci_wait_held_on_an_approval_does_not_ask_to_wait_again() {
+    let mut env = Env::new("waits-ci-held-approval");
+    env.start_session("s1");
+    let (now, fake) = (env.now(), Fake::default());
+    let hold = |env: &mut Env, at: Ts| {
+        set_pr(env, "aaaaaaa1", CiState::Pending, vec![check("lint", "success", Some(now))], at);
+        env.as_(&human(), |tx, _| {
+            let mut p = tx.pr(PR)?.unwrap();
+            p.detail.ci_hold = Some("1 workflow waiting for approval to run".into());
+            p.detail.ci_blocked = true;
+            tx.upsert_pr(&p)
+        });
+    };
+    hold(&mut env, now);
+    let w = arm_as(&mut env, "s1", ci_wait("aaaaaaa1", now), &fake);
+    env.advance(11);
+    let at = env.now();
+    hold(&mut env, at);
+    let found = settle(&mut env, "s1", &w.id, &fake).found.unwrap();
+    assert_eq!(found.outcome, "held");
+    assert!(!found.detail.contains("arm `loom wait ci` again"), "{}", found.detail);
 }
 
 /// A cancelled CI run ends a CI wait as cancelled, never as a failure or a pass.
