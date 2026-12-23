@@ -71,7 +71,8 @@ fn page_operation_args_round_trip() {
         let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
         use Operation::*;
         match op {
-            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | SecretWaiting | AgentsList
+            NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | RoomSnapshot
+            | SecretWaiting | AgentsList
             | CoordGet | TeamGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
                 empty(name, value)
@@ -93,6 +94,10 @@ fn page_operation_args_round_trip() {
             RoomPost => args::<PostArgs>(name, value),
             RoomThreads | RoomDigest => args::<HoursArgs>(name, value),
             RoomSearch => args::<RoomSearchArgs>(name, value),
+            RoomEvents => args::<RoomEventsArgs>(name, value),
+            RoomDeskPin => args::<DeskPinArgs>(name, value),
+            RoomDeskUnpin => args::<DeskArgs>(name, value),
+            RoomDeskHold => args::<DeskHoldArgs>(name, value),
             SecretSend => args::<SecretSendArgs>(name, value),
             SessionMessage => args::<MessageArgs>(name, value),
             SessionName => args::<NameArgs>(name, value),

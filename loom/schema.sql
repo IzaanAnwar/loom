@@ -805,6 +805,17 @@ CREATE TABLE IF NOT EXISTS inbox_count (
   n          INTEGER NOT NULL,
   PRIMARY KEY (session_id, to_agent, from_self)
 ) WITHOUT ROWID;
+-- v28: where each session sits on the room map, in metres, keyed by its handle so a resumed session keeps its desk.
+-- Operational state like claims; `room.desk_placed`, `room.desk_pinned` and `room.desk_unpinned` record each change.
+CREATE TABLE IF NOT EXISTS room_desks (
+  handle    TEXT PRIMARY KEY COLLATE NOCASE,
+  x         REAL NOT NULL,
+  z         REAL NOT NULL,
+  pinned    INTEGER NOT NULL DEFAULT 0,
+  pinned_by TEXT,
+  pinned_at TEXT,
+  placed_at TEXT NOT NULL
+);
 -- Words of room messages and item history (titles, bodies, comments, decisions, evidence, handoffs), by event seq.
 CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5 (
   text, content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2');

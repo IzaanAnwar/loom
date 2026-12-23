@@ -54,6 +54,7 @@ pub mod merge;
 pub mod mistake;
 pub mod msg;
 pub mod names;
+pub mod near;
 pub mod next;
 pub mod next_step;
 pub mod overlap;

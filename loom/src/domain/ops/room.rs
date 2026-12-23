@@ -95,6 +95,21 @@ pub struct RoomMember {
     /// What the session says it is on, when someone wrote or refreshed it (`session describe`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub described: Option<String>,
+    /// The agent runtime it runs under (`claude`, `codex`), when its process was recorded; a subagent's is its
+    /// session's. Filled by `near::view::map`, as are the fields below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// What it is doing in plain words, as the text output says it; never a raw command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_at: Option<Ts>,
+    /// A session's desk on the room map (a subagent sits at its session's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<super::near::Desk>,
+    /// A session's room mates, the one it hears first first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub near: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -309,6 +324,11 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             unread: msg::unread_of(r, &main, &inbox),
             claims: claims.len(),
             described: super::describe::written(r, &s.id)?,
+            runtime: None,
+            action: None,
+            action_at: None,
+            desk: None,
+            near: Vec::new(),
         };
         waits.fill(&mut row, &main, session_run.map(|run| run.id.as_str()));
         members.push(row);
@@ -350,6 +370,11 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 unread: msg::unread_of(r, &m, &inbox),
                 claims: 0,
                 described: None,
+                runtime: None,
+                action: None,
+                action_at: None,
+                desk: None,
+                near: Vec::new(),
             };
             waits.fill(&mut row, &m, Some(run.id.as_str()));
             members.push(row);

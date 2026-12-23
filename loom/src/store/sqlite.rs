@@ -2347,6 +2347,24 @@ impl Reader for SqliteTx<'_> {
         self.many(&sql, params_from_iter(f.args), issue_link_row)
     }
 
+    fn room_desks(&self) -> Result<Vec<RoomDesk>> {
+        self.many(
+            "SELECT handle, x, z, pinned, pinned_by, pinned_at, placed_at FROM room_desks ORDER BY handle",
+            [],
+            |r| {
+                Ok(RoomDesk {
+                    handle: r.get(0)?,
+                    x: r.get(1)?,
+                    z: r.get(2)?,
+                    pinned: r.get(3)?,
+                    pinned_by: r.get(4)?,
+                    pinned_at: r.get(5)?,
+                    placed_at: r.get(6)?,
+                })
+            },
+        )
+    }
+
     fn area_claims(&self, session_id: Option<&str>) -> Result<Vec<AreaClaim>> {
         let mut f = Filter::default();
         f.eq("session_id", session_id);
@@ -3461,6 +3479,19 @@ impl Tx for SqliteTx<'_> {
         Ok(n > 0)
     }
 
+    fn put_room_desk(&mut self, d: &RoomDesk) -> Result<()> {
+        self.c.execute(
+            "INSERT OR REPLACE INTO room_desks (handle, x, z, pinned, pinned_by, pinned_at, placed_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![d.handle, d.x, d.z, d.pinned, d.pinned_by, d.pinned_at, d.placed_at],
+        )?;
+        Ok(())
+    }
+
+    fn delete_room_desk(&mut self, handle: &str) -> Result<bool> {
+        Ok(self.c.execute("DELETE FROM room_desks WHERE handle = ?", [handle])? > 0)
+    }
+
     fn delete_area_claim(&mut self, repo: &str, glob: Option<&str>) -> Result<bool> {
         Ok(self.c.execute("DELETE FROM area_claim WHERE repo = ? AND glob = ?", params![repo, glob.unwrap_or("")])? > 0)
     }
@@ -4085,7 +4116,7 @@ mod tests {
             conn.pragma_update(None, "user_version", from).unwrap();
             drop(conn);
             let store = SqliteStore::open(&path).unwrap();
-            assert_eq!(store.schema_version().unwrap(), 27);
+            assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
             let idx: i64 = store
                 .conn
                 .query_row(
@@ -4097,6 +4128,25 @@ mod tests {
             assert_eq!(idx, 1, "from v{from}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// v28: a v27 database opens with the room map's desks table, empty.
+    #[test]
+    fn v27_opens_as_v28_with_room_desks() {
+        let dir = std::env::temp_dir().join(format!("loom-migrate-v28-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loom.db");
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE room_desks;").unwrap();
+        conn.pragma_update(None, "user_version", 27).unwrap();
+        drop(conn);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 28);
+        let n: i64 = store.conn.query_row("SELECT count(*) FROM room_desks", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn migrated_from(version: i64) -> SqliteStore {

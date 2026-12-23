@@ -100,6 +100,38 @@ pub struct RoomSearchArgs {
     pub work: Option<String>,
 }
 
+/// `room.events`: the room map's feed after `since_seq`, at most `limit` events (500).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomEventsArgs {
+    pub since_seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// `room.desk.pin`: the owner dropped a roommate at (x, z) metres on the floor.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeskPinArgs {
+    pub session: String,
+    pub x: f64,
+    pub z: f64,
+}
+
+/// `room.desk.unpin`: "Let loom place it".
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeskArgs {
+    pub session: String,
+}
+
+/// `room.desk.hold`: a drag began or the pointer is over the map: loom moves no desk for `secs` (at most 600).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeskHoldArgs {
+    pub secs: u64,
+}
+
 /// `room.threads` and `room.digest`: the last `hours` (a week and a day by default).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

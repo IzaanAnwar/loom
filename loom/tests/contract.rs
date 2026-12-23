@@ -111,6 +111,8 @@ fixtures! {
     "cli/brief.json" => loom::domain::ops::briefing::Briefing,
     "cli/msg-list.json" => Vec<loom::domain::ops::msg::Message>,
     "cli/room-who.json" => loom::domain::ops::room::Room,
+    "cli/room-near.json" => loom::domain::ops::near::view::Near,
+    "cli/room-desk-spots.json" => Vec<loom::domain::ops::near::view::SpotView>,
     "cli/room-search.json" => loom::domain::ops::room::Found,
     "cli/room-digest.json" => loom::domain::ops::room::Digest,
     "cli/work-handoff.json" => loom::domain::ops::handoff::Handoff,

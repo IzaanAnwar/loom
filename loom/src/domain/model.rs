@@ -1188,6 +1188,21 @@ pub struct AreaClaim {
     pub claimed_at: Ts,
 }
 
+/// Where a session sits on the room map (v28), by its handle so a resumed session keeps it. Metres on the floor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoomDesk {
+    pub handle: String,
+    pub x: f64,
+    pub z: f64,
+    /// Placed by the owner: loom never moves it.
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<Ts>,
+    pub placed_at: Ts,
+}
+
 impl AreaClaim {
     /// `repo:NAME` or `repo:NAME:GLOB`, as commands and the board show it.
     pub fn label(&self) -> String {

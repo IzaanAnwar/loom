@@ -23,7 +23,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -321,6 +321,8 @@ pub trait Reader {
     fn issue_links(&self, work_id: Option<&str>) -> Result<Vec<IssueLink>>;
     /// Every area claim, or one session's.
     fn area_claims(&self, session_id: Option<&str>) -> Result<Vec<AreaClaim>>;
+    /// Every room-map desk, by handle.
+    fn room_desks(&self) -> Result<Vec<RoomDesk>>;
     fn hold(&self, id: &str) -> Result<Option<Hold>>;
     /// Oldest first.
     fn holds(&self, q: &HoldQuery) -> Result<Vec<Hold>>;
@@ -504,6 +506,9 @@ pub trait Tx: Reader {
     /// Marks a live hold released; false when it was not live.
     fn release_hold(&mut self, id: &str, at: Ts, why: &str) -> Result<bool>;
     fn delete_area_claim(&mut self, repo: &str, glob: Option<&str>) -> Result<bool>;
+    /// Stores a room-map desk, replacing the handle's.
+    fn put_room_desk(&mut self, d: &RoomDesk) -> Result<()>;
+    fn delete_room_desk(&mut self, handle: &str) -> Result<bool>;
     /// Replaces the row and adds its items (an item once linked stays).
     fn put_feed(&mut self, row: &FeedRow) -> Result<()>;
     fn delete_feed(&mut self, id: &str) -> Result<()>;

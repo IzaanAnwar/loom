@@ -65,6 +65,12 @@ pub mod ty {
     pub const ARTEFACT_ADDED: &str = "artefact.added";
     pub const SUPERVISOR_SET: &str = "room.supervisor_set";
     pub const SUPERVISOR_CLEARED: &str = "room.supervisor_cleared";
+    /// Loom moved a session's room-map desk nearer its peers (subject the handle; data `{x, z}`).
+    pub const ROOM_DESK_PLACED: &str = "room.desk_placed";
+    /// The owner put a session's desk somewhere; loom never moves it (subject the handle; data `{x, z, swapped}`).
+    pub const ROOM_DESK_PINNED: &str = "room.desk_pinned";
+    /// The owner let loom place the desk again (subject the handle).
+    pub const ROOM_DESK_UNPINNED: &str = "room.desk_unpinned";
 
     pub const AREA_CLAIMED: &str = "area.claimed";
     pub const AREA_RELEASED: &str = "area.released";

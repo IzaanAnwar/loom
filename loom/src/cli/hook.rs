@@ -1559,10 +1559,12 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
     if me.agent.is_none() {
         ops::room::set_presence(tx, sid, "busy", ctx.now)?;
     }
+    ops::near::settle_if_due(tx, ctx)?;
     let unread = ops::msg::list_for(&*tx, ctx.now, &me, false)?;
     if unread.is_empty() {
         return Ok(String::new());
     }
+    let unread = ops::near::route::ordered(&*tx, ctx, &me, unread)?;
     let more = unread.len().saturating_sub(text::MID_TURN);
     let shown = &unread[..unread.len() - more];
     ops::msg::mark_seen(tx, ctx, &me, &shown.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;

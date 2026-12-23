@@ -27,6 +27,9 @@ pub struct Card {
     pub item: Option<WorkRef>,
     /// What it does now ("running the tests"), or did last ("ran the tests, 12 min ago") when not working.
     pub doing: String,
+    /// When that action began.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_at: Option<Ts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<String>,
     /// When its current work should be done ("~10 min"), from measured run times.
@@ -265,6 +268,8 @@ pub struct SubCard {
     pub item: Option<WorkRef>,
     pub doing: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_at: Option<Ts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<String>,
 }
 
@@ -450,7 +455,11 @@ pub fn describe(command: &str, key: Option<&str>, item: Option<&str>) -> String 
 
 /// Every live session as a card, the orchestrator first.
 pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
-    let room = room::who(r, ctx, false)?;
+    cards_of(r, ctx, &room::who(r, ctx, false)?)
+}
+
+/// `cards` for a room already read.
+pub fn cards_of(r: &dyn Reader, ctx: &Ctx, room: &room::Room) -> Result<Vec<Card>> {
     let typical = super::queue::typical(r, ctx.now)?;
     let weekly = r.latest_usage("seven_day")?.map(|u| u.pct);
     let window = super::settings::duration(r, ctx.cfg, FRESH_KEY)?;
@@ -543,6 +552,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
         } else {
             "idle"
         };
+        let action_at = m.running.as_ref().map(|x| x.since).or(action.map(|e| e.ts));
         let (source, key) = match (&m.running, action) {
             (Some(x), _) => (x.command.clone(), action.and_then(|e| action_text(e).1)),
             (None, Some(e)) => action_text(e),
@@ -553,6 +563,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
             .iter()
             .map(|s| {
                 let ev = events.iter().find(|e| ACTION_KINDS.contains(&e.kind.as_str()) && e.run_id == s.run_id);
+                let action_at = s.running.as_ref().map(|x| x.since).or(ev.map(|e| e.ts));
                 let (cmd, key) = match (&s.running, ev) {
                     (Some(x), _) => (x.command.clone(), ev.and_then(|e| action_text(e).1)),
                     (None, Some(e)) => action_text(e),
@@ -570,6 +581,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
                         None => None,
                     },
                     doing: if busy { words } else { past(&words) },
+                    action_at,
                     waiting_on: first_wait(&s.waiting_on),
                 })
             })
@@ -605,6 +617,7 @@ pub fn cards(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Card>> {
             status: status.into(),
             item,
             doing,
+            action_at,
             waiting_on,
             eta,
             subagents: subs.len() as u32,
@@ -749,6 +762,7 @@ mod tests {
             status: "working".into(),
             item: None,
             doing: "running the Rust tests | and more".into(),
+            action_at: None,
             waiting_on: None,
             eta: Some("~4 min".into()),
             subagents: 1,

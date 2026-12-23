@@ -177,7 +177,11 @@ pub fn reroute(tx: &mut dyn Tx, ctx: &Ctx, id: &str, to: &str, why: Option<&str>
         work: s("work"),
         by: s("by").and_then(|b| b.parse().ok()),
         covered_by: s("covered_by"),
-        detail: Some(json!({"rerouted_from": id})),
+        // A `--near` question stays one: its next timeout moves it on again.
+        detail: Some(match super::near::route::near_ask(&orig) {
+            true => json!({"rerouted_from": id, "near": true}),
+            false => json!({"rerouted_from": id}),
+        }),
         ..Default::default()
     };
     let asked = msg::post(tx, ctx, &p)?;
