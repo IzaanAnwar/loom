@@ -7,6 +7,7 @@ use crate::domain::input::RunStart;
 use crate::domain::model::*;
 use crate::domain::ops::{self, run};
 use crate::error::{Error, Result};
+use crate::owner::Act;
 use crate::store::RunQuery;
 
 /// How often a blocking command (`room wait`, `decide wait`, `loom wait`) tells loom its caller's run is alive.
@@ -310,13 +311,15 @@ fn rerun_github(app: &mut App, url: &str) -> Result<Out> {
     let (key, _) = app.cfg.gh.resolve(repo).ok_or_else(|| Error::usage("the run's repository is not configured"))?;
     let repo = app.cfg.gh.repo_full(&app.cfg.gh.repos[&key])?;
     let deadline = app.read(|r, ctx| Ok(crate::gh::cmd::timeout(r, ctx.cfg)))?;
-    // Outside pull_request CI only the owner reruns a workflow, proven at the terminal like any owner act.
-    let owner = || {
+    // Outside pull_request CI only the owner reruns a workflow; one that deploys is a prod act.
+    let owner = |facts: &RunFacts| {
         app.read(|_, ctx| {
             if !ctx.is_human() {
                 return Err(Error::refused("only the owner can rerun a workflow outside pull_request CI"));
             }
-            ctx.prove_owner()
+            let act = rerun_act(&ctx.cfg.deploy, Some(&key), facts);
+            let words = format!("rerun the workflow {} on {} in {repo}", facts.name, facts.head_branch);
+            ctx.prove_owner_for(act, &words)
         })
     };
     retry_startup_failure(&repo, id, owner, |args| {
@@ -327,25 +330,89 @@ fn rerun_github(app: &mut App, url: &str) -> Result<Out> {
     Out::new(&serde_json::json!({"url": url}), format!("Requested a full rerun of {url}"))
 }
 
+/// A workflow run as GitHub describes it, and outside pull_request CI its workflow file's text.
+#[derive(Debug, Default, serde::Deserialize)]
+struct RunFacts {
+    #[serde(default)]
+    conclusion: String,
+    #[serde(default)]
+    event: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    head_branch: String,
+    #[serde(default)]
+    head_sha: String,
+    #[serde(skip)]
+    text: Option<String>,
+}
+
+/// What in a workflow file marks a deploy: an environment, a tag trigger, or a step that ships.
+const DEPLOY_MARKS: [&str; 11] = [
+    "environment:",
+    "tags:",
+    "deploy",
+    "publish",
+    "kubectl",
+    "helm upgrade",
+    "terraform apply",
+    "docker push",
+    "flyctl",
+    "vercel",
+    "wrangler",
+];
+
+/// A rerun is a prod act when the workflow deploys: a `[deploy]` workflow; a name, path or branch naming deploy,
+/// release, prod, publish or cd; a release, deployment or tag trigger; or a file with an environment, a tag trigger
+/// or a deploy step. A file loom couldn't read counts as one that deploys.
+fn rerun_act(deploy: &crate::config::DeployConfig, repo_key: Option<&str>, run: &RunFacts) -> Act {
+    let named = |s: &str| {
+        let s = s.to_ascii_lowercase();
+        ["deploy", "release", "prod", "publish"].iter().any(|w| s.contains(w))
+            || s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "cd")
+    };
+    let branch = &run.head_branch;
+    let tag = branch.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let trigger = matches!(run.event.as_str(), "release" | "deployment" | "deployment_status" | "registry_package");
+    let file = run.text.as_deref().map(str::to_ascii_lowercase);
+    let steps = file.as_deref().is_none_or(|t| DEPLOY_MARKS.iter().any(|m| t.contains(m)));
+    let deploys = deploy.is_qa_deploy(repo_key, &run.name)
+        || [&run.name, &run.path, branch].into_iter().any(|s| named(s))
+        || tag
+        || trigger
+        || steps;
+    if deploys { Act::Prod } else { Act::Ordinary }
+}
+
+/// The text of the run's workflow file at its head, when GitHub gives it.
+fn workflow_text(gh: &mut impl FnMut(&[&str]) -> Result<Vec<u8>>, repo: &str, run: &RunFacts) -> Option<String> {
+    use base64::Engine;
+    if run.path.is_empty() || run.head_sha.is_empty() {
+        return None;
+    }
+    let at = format!("repos/{repo}/contents/{}?ref={}", run.path, run.head_sha);
+    let out = gh(&["api", &at, "--jq", ".content"]).ok()?;
+    let encoded: String = String::from_utf8_lossy(&out).chars().filter(|c| !c.is_whitespace() && *c != '"').collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 fn retry_startup_failure(
     repo: &str,
     id: &str,
-    owner: impl FnOnce() -> Result<()>,
+    owner: impl FnOnce(&RunFacts) -> Result<()>,
     mut gh: impl FnMut(&[&str]) -> Result<Vec<u8>>,
 ) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct RunState {
-        conclusion: String,
-        event: String,
-    }
-
-    let output = gh(&["run", "view", id, "--repo", repo, "--json", "conclusion,event"])?;
-    let state: RunState = serde_json::from_slice(&output)?;
-    if state.conclusion != "startup_failure" {
+    let output = gh(&["api", &format!("repos/{repo}/actions/runs/{id}")])?;
+    let mut run: RunFacts = serde_json::from_slice(&output)?;
+    if run.conclusion != "startup_failure" {
         return Err(Error::refused(format!("run {id} did not fail at startup")));
     }
-    if state.event != "pull_request" {
-        owner()?;
+    if run.event != "pull_request" {
+        run.text = workflow_text(&mut gh, repo, &run);
+        owner(&run)?;
     }
     // A startup failure can have zero failed jobs. Omit --failed so GitHub starts the entire workflow again.
     gh(&["run", "rerun", id, "--repo", repo])?;
@@ -356,14 +423,21 @@ fn retry_startup_failure(
 #[test]
 fn a_startup_failure_reruns_the_whole_workflow() {
     let mut calls = Vec::new();
-    retry_startup_failure("acme/project", "42", || panic!("a PR run needs no owner"), |args| {
-        calls.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
-        if args[1] == "view" {
-            Ok(br#"{"conclusion":"startup_failure","event":"pull_request"}"#.to_vec())
-        } else {
-            Ok(Vec::new())
-        }
-    }).unwrap();
+    retry_startup_failure(
+        "acme/project",
+        "42",
+        |_| panic!("a PR run needs no owner"),
+        |args| {
+            calls.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+            if args[0] == "api" {
+                Ok(br#"{"conclusion":"startup_failure","event":"pull_request"}"#.to_vec())
+            } else {
+                Ok(Vec::new())
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(calls[0], ["api", "repos/acme/project/actions/runs/42"]);
     assert_eq!(calls[1], ["run", "rerun", "42", "--repo", "acme/project"]);
 }
 
@@ -371,17 +445,66 @@ fn a_startup_failure_reruns_the_whole_workflow() {
 #[cfg(test)]
 #[test]
 fn a_rerun_outside_pr_ci_needs_the_owners_proof() {
+    let run = br#"{"conclusion":"startup_failure","event":"push","name":"Lint","path":".github/workflows/lint.yml","head_branch":"main","head_sha":"abc"}"#;
     let push = |args: &[&str], calls: &mut Vec<String>| {
-        calls.push(args[1].to_string());
-        Ok(if args[1] == "view" { br#"{"conclusion":"startup_failure","event":"push"}"#.to_vec() } else { Vec::new() })
+        calls.push(args.get(1).map_or("", |a| if a.contains("/contents/") { "file" } else { a }).to_string());
+        Ok(match args[0] {
+            "api" if args[1].contains("/contents/") => br#""b246IHB1c2gK""#.to_vec(),
+            "api" => run.to_vec(),
+            _ => Vec::new(),
+        })
     };
     let mut calls = Vec::new();
-    let refused = retry_startup_failure("acme/project", "42", || Err(Error::refused("not confirmed")), |a| push(a, &mut calls));
-    assert!(refused.is_err() && calls == ["view"], "{calls:?}");
+    let refused = retry_startup_failure("acme/project", "42", |_| Err(Error::refused("no")), |a| push(a, &mut calls));
+    assert!(refused.is_err() && calls == ["repos/acme/project/actions/runs/42", "file"], "{calls:?}");
     let mut calls = Vec::new();
-    let mut asked = false;
-    retry_startup_failure("acme/project", "42", || { asked = true; Ok(()) }, |a| push(a, &mut calls)).unwrap();
-    assert!(asked && calls == ["view", "rerun"], "{calls:?}");
+    let mut seen = None;
+    retry_startup_failure(
+        "acme/project",
+        "42",
+        |facts| {
+            seen = facts.text.clone();
+            Ok(())
+        },
+        |a| push(a, &mut calls),
+    )
+    .unwrap();
+    assert_eq!(seen.as_deref(), Some("on: push\n"), "the workflow file is read for the owner's check");
+    assert_eq!(calls.last().map(String::as_str), Some("rerun"), "{calls:?}");
+}
+
+/// Rerunning a workflow that deploys is a prod act; any other rerun is ordinary.
+#[cfg(test)]
+#[test]
+fn rerunning_a_deploy_workflow_is_a_prod_act() {
+    let mut deploy = crate::config::DeployConfig::default();
+    deploy.repos.insert("app".into(), vec!["Ship QA".into()]);
+    let lint = "on: push\njobs:\n  lint:\n    steps:\n      - run: cargo build --release && cargo clippy\n";
+    let run = |name: &str, path: &str, event: &str, branch: &str, text: Option<&str>| RunFacts {
+        name: name.into(),
+        path: path.into(),
+        event: event.into(),
+        head_branch: branch.into(),
+        text: text.map(str::to_string),
+        ..Default::default()
+    };
+    let act = |r: RunFacts| rerun_act(&deploy, Some("app"), &r);
+    let plain = ".github/workflows/ci.yml";
+    assert_eq!(act(run("Lint", plain, "push", "main", Some(lint))), Act::Ordinary);
+    assert_eq!(act(run("Ship QA", plain, "push", "main", Some(lint))), Act::Prod, "a [deploy] workflow");
+    assert_eq!(act(run("Deploy web", plain, "push", "main", Some(lint))), Act::Prod);
+    assert_eq!(act(run("Build", plain, "push", "release/2.1", Some(lint))), Act::Prod);
+    assert_eq!(act(run("CD", plain, "push", "main", Some(lint))), Act::Prod, "a CD workflow");
+    assert_eq!(act(run("Build", ".github/workflows/publish.yml", "push", "main", Some(lint))), Act::Prod);
+    assert_eq!(act(run("Build", plain, "push", "v1.4.0", Some(lint))), Act::Prod, "a tag push");
+    assert_eq!(act(run("Build", plain, "release", "main", Some(lint))), Act::Prod, "a release trigger");
+    let env = "on: push\njobs:\n  up:\n    environment: production\n";
+    assert_eq!(act(run("Build", plain, "push", "main", Some(env))), Act::Prod, "an environment");
+    let tags = "on:\n  push:\n    tags: ['*']\n";
+    assert_eq!(act(run("Build", plain, "push", "main", Some(tags))), Act::Prod, "a tag trigger");
+    let step = "on: push\njobs:\n  up:\n    steps:\n      - run: kubectl apply -f k8s/\n";
+    assert_eq!(act(run("Build", plain, "push", "main", Some(step))), Act::Prod, "a deploy step");
+    assert_eq!(act(run("Build", plain, "push", "main", None)), Act::Prod, "an unread file");
 }
 
 /// Whether a worktree has uncommitted changes; None when it isn't a git checkout.

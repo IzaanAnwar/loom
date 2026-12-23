@@ -66,8 +66,11 @@ fn save(
     may: &str,
     pr_review: Option<ReviewGrant>,
 ) -> Result<Scope> {
-    let ctx =
-        ctx.as_owner("who may act on an answer is the owner's to say: `loom decide scope` in your own terminal")?;
+    let ctx = ctx.as_owner_for(
+        crate::owner::Act::Grant,
+        &format!("let {} act on the answer to {id}: {}", who.join(", "), may.trim()),
+        "who may act on an answer is the owner's to say: `loom decide scope` in your own terminal",
+    )?;
     let d = need_decision(&*tx, id)?;
     if who.is_empty() || may.trim().is_empty() {
         return Err(Error::usage("say who may act (--who NAME, or * for anyone) and what they may do (--may \"...\")"));
