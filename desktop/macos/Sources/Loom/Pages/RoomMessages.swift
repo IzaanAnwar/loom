@@ -118,17 +118,29 @@ struct RoomConversation: View {
             before = nil
             data.args = ["channel": .string(Self.channel(of: target)), "notices": .bool(show)]
         }
-        .task(id: data.value?["posts"].array.last?["id"].string) {
-            guard case .channel(let id) = target, data.value != nil else { return }
-            _ = await data.fetch(model, "room.read", ["channel": .string(id)])
-        }
+        .task(id: data.value?["posts"].array.last?["id"].string) { await markRead() }
         .task(id: "\(work ?? "")|\(model.refreshCount)|\(data.value?["posts"].array.last?["id"].string ?? "")") {
-            guard let work, to != "all", let client = model.client else { reaches = nil; return }
-            reaches = (try? await client.call("room.thread", arguments: ["id": JSON.string(work)]))?["reaches"]
+            await readReach()
         }
         .keepsFresh(data, model, every: 4, key: "\(notes)")
         .onChange(of: data.revision) { lines = Self.lines(target, older: older, page: data.value) }
         .onChange(of: older.count) { lines = Self.lines(target, older: older, page: data.value) }
+    }
+
+    /// Marks the channel read up to its newest message.
+    private func markRead() async {
+        guard case .channel(let id) = target, data.value != nil else { return }
+        _ = await data.fetch(model, "room.read", ["channel": .string(id)])
+    }
+
+    /// Who a message on this item's thread reaches.
+    private func readReach() async {
+        guard let work, to != "all", let client = model.client else {
+            reaches = nil
+            return
+        }
+        let thread: JSON? = try? await client.call("room.thread", arguments: ["id": JSON.string(work)])
+        reaches = thread?["reaches"]
     }
 
     /// The thread beside the feed. It opens by growing to its width, the thread laid out whole and cut to it so it
