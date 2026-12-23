@@ -201,7 +201,7 @@ mod tests {
     /// macOS `ps` prints a newline as `\012`: an agent's multi-line call is still never taken for the owner's.
     #[test]
     fn a_multi_line_agent_call_is_never_the_owners() {
-        let raw = "cd /tmp && R=/x/review.md\nloom evidence add --work ITEM-2 --file $R | tail -3";
+        let raw = "cd /tmp && loom evidence list\nloom evidence add --work ITEM-2 | tail -3";
         let calls = [call("t1", Some("a1"), &mask_command(raw))];
         assert!(any_holds(&calls, &[ps(raw)]));
     }
