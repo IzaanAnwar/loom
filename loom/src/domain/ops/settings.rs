@@ -17,7 +17,11 @@ use super::proven::{Confirmation, Proven};
 use super::{Ctx, emit, merge};
 use crate::config::Config;
 
+pub mod list;
+
 const STORED: &str = "settings";
+/// The longest entry of a list setting, and the longest value of a text one.
+const ENTRY_CHARS: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +30,28 @@ pub enum Kind {
     Count,
     Text,
     Flag,
+    /// Comma-separated entries, changed whole (`set`) or entry by entry (`add`, `rm`).
+    List,
+}
+
+/// A change to a setting: a whole new value (`None`: back to its default), or entries, comma separated, added to or
+/// removed from a list setting.
+#[derive(Clone, Copy, Debug)]
+pub enum Edit<'a> {
+    To(Option<&'a str>),
+    Add(&'a str),
+    Remove(&'a str),
+}
+
+impl<'a> Edit<'a> {
+    /// The text whose repos need GitHub's ids: none for a removal.
+    fn named(self) -> Option<&'a str> {
+        match self {
+            Edit::To(v) => v,
+            Edit::Add(v) => Some(v),
+            Edit::Remove(_) => None,
+        }
+    }
 }
 
 pub struct Spec {
@@ -96,7 +122,7 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         key: "cockpit.distinct_words",
-        kind: Kind::Text,
+        kind: Kind::List,
         fallback: "qa,prod,production,staging,preprod,dev",
         about: "Environment words: two asks naming different ones are two questions, however alike their wording",
     },
@@ -114,13 +140,13 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         key: merge::AGENT_REPOS,
-        kind: Kind::Text,
+        kind: Kind::List,
         fallback: "",
-        about: "Repos (keys or names, comma separated, * for all) whose ready PRs the agent that owns them merges; every other repo's ready PR waits on Needs you for you to merge",
+        about: "Repos (keys or names, comma separated, * for all) whose ready PRs the agent that owns them merges; every other repo's ready PR waits on Needs you for you to merge; `loom setting add` and `rm` change one repo at a time",
     },
     Spec {
         key: super::local_proof::LOCAL_PROOF_REPOS,
-        kind: Kind::Text,
+        kind: Kind::List,
         fallback: "",
         about: "Repos (keys or names, comma separated) whose PRs may merge when GitHub refuses to start their CI, on loom's own passing runs of the repo's [local_proof] checks in a fresh export of the head commit (`loom pr prove`); a red CI that ran still blocks",
     },
@@ -376,8 +402,16 @@ fn check(s: &Spec, value: &str) -> Result<String> {
             }
         }
         Kind::Text => {
-            if v.len() > 300 || v.contains('\n') {
-                return Err(Error::usage(format!("{} is one line of at most 300 characters", s.key)));
+            if v.chars().count() > ENTRY_CHARS || v.contains('\n') {
+                return Err(Error::usage(format!("{} is one line of at most {ENTRY_CHARS} characters", s.key)));
+            }
+        }
+        Kind::List => {
+            if v.contains('\n') || list::entries(v).iter().any(|e| e.chars().count() > ENTRY_CHARS) {
+                return Err(Error::usage(format!(
+                    "{} is one line of comma-separated entries, each at most {ENTRY_CHARS} characters",
+                    s.key
+                )));
             }
         }
     }
@@ -387,16 +421,41 @@ fn check(s: &Spec, value: &str) -> Result<String> {
 /// The owner changes a setting that needs no confirmation (`None` goes back to the default); in force at the next
 /// read.
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
-    spec(key)?;
-    let ctx = owners_setting(ctx, key, value)?;
+    change(tx, ctx, key, Edit::To(value), why)
+}
+
+/// The owner makes `edit` to a setting that needs no confirmation; in force at the next read.
+pub fn change(tx: &mut dyn Tx, ctx: &Ctx, key: &str, edit: Edit, why: Option<&str>) -> Result<Setting> {
+    let s = spec(key)?;
+    let ctx = owners_setting(ctx, key, edit)?;
     if needs_confirmation(key) {
         return Err(Error::refused(format!(
             "{key} changes only once the owner confirmed the exact repos it names: in a terminal, on the board's \
-             Settings, or with his system check for an agent's `loom setting set`"
+             Settings, or with his system check for an agent's `loom setting set`, `add` or `rm`"
         )));
     }
-    let stored = value.map(|v| check(spec(key)?, v)).transpose()?;
+    let stored = match edit {
+        Edit::To(v) => v.map(|v| check(s, v)).transpose()?,
+        Edit::Add(_) | Edit::Remove(_) => Some(list_edited(s, &get(&*tx, ctx.cfg, key)?, edit)?),
+    };
     write(tx, &ctx, key, stored, why)
+}
+
+/// `before` with `edit`'s entries added or removed, for a list setting that names no repos.
+fn list_edited(s: &Spec, before: &str, edit: Edit) -> Result<String> {
+    if s.kind != Kind::List {
+        return Err(Error::usage(format!(
+            "{} holds one value, not a list: `loom setting set {} <value>`",
+            s.key, s.key
+        )));
+    }
+    match edit {
+        Edit::Add(v) => Ok(list::with(before, &check(s, v)?, false)),
+        Edit::Remove(v) => {
+            list::without(s.key, before, &list::entries(v).into_iter().map(String::from).collect::<Vec<_>>())
+        }
+        Edit::To(v) => Ok(v.map(|v| check(s, v)).transpose()?.unwrap_or_default()),
+    }
 }
 
 /// Settings the owner confirms before they change: who merges and which repos merge on local proof, whose words name
@@ -405,25 +464,77 @@ pub fn needs_confirmation(key: &str) -> bool {
     key == merge::AGENT_REPOS || key == super::local_proof::LOCAL_PROOF_REPOS
 }
 
-/// What the owner confirms before `key` takes `value` (None: back to its default): loom's words for it
-/// (`proven::setting_prompt`), and as its identity the value as stored, with GitHub's ids (`ids`) for who merges.
-pub fn confirmation(cfg: &Config, key: &str, value: Option<&str>, ids: &merge::RepoIds) -> Result<Confirmation> {
-    let stored = match value {
-        Some(v) => stored_form(cfg, key, v, ids)?,
-        None => String::new(),
-    };
+/// What the owner confirms before `edit` changes `key`: loom's words for the change against the value in force (each
+/// repo added or taken away, whole), and as its identity the value as it will be stored, with GitHub's ids (`ids`).
+pub fn confirmation(r: &dyn Reader, cfg: &Config, key: &str, edit: Edit, ids: &merge::RepoIds) -> Result<Confirmation> {
+    Ok(confirmed_change(r, cfg, key, edit, ids)?.0)
+}
+
+/// The confirmation for `edit` (`confirmation`) and the value it stores (None: back to the default).
+fn confirmed_change(
+    r: &dyn Reader,
+    cfg: &Config,
+    key: &str,
+    edit: Edit,
+    ids: &merge::RepoIds,
+) -> Result<(Confirmation, Option<String>)> {
+    let before = get(r, cfg, key)?;
+    let after = edited(cfg, key, &before, edit, ids)?;
+    let stored = after.clone().unwrap_or_default();
     let words = match key {
-        super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::grant_words(cfg, &stored)?,
+        super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::change_words(cfg, &before, &stored),
+        merge::AGENT_REPOS => merge::change_words(&before, &stored),
         _ => super::proven::setting_prompt(key, &stored)
             .ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?,
     };
-    Ok(Confirmation { words, identity: stored })
+    let shown = words.chars().count();
+    if shown > super::proven::WORDS_MAX {
+        return Err(Error::usage(format!(
+            "this change is too long to show whole in one confirmation ({shown} characters, at most {}): change fewer \
+             entries at a time with `loom setting add {key}` or `loom setting rm {key}`",
+            super::proven::WORDS_MAX
+        )));
+    }
+    Ok((Confirmation { words, identity: stored }, after))
 }
 
-/// The ids loom has for the repos `value` grants, the rest to ask GitHub (`merge::GrantIds::complete`); none for
-/// another setting.
-pub fn grant_ids(r: &dyn Reader, cfg: &Config, key: &str, value: Option<&str>) -> Result<merge::GrantIds> {
-    match (needs_confirmation(key), value) {
+/// What `key` stores once `edit` changes `before`: a whole value as `stored_form` makes it, or `before` with the
+/// entries added (each in place of the entry of its name) or removed. None: back to the default.
+fn edited(cfg: &Config, key: &str, before: &str, edit: Edit, ids: &merge::RepoIds) -> Result<Option<String>> {
+    let all_repos = || {
+        Error::usage(format!(
+            "{key} gives agents every repo (*): `loom setting set {key} <repos>` names only the ones they merge"
+        ))
+    };
+    match edit {
+        Edit::To(None) => Ok(None),
+        Edit::To(Some(v)) => stored_form(cfg, key, v, ids).map(Some),
+        Edit::Add(v) => {
+            let added = stored_form(cfg, key, v, ids)?;
+            match (before.trim(), added.as_str()) {
+                (_, "*") => Ok(Some(added)),
+                ("*", _) => Err(all_repos()),
+                _ if needs_confirmation(key) => Ok(Some(list::with(before, &added, true))),
+                _ => Ok(Some(list::with(before, &added, false))),
+            }
+        }
+        Edit::Remove(v) => {
+            let names = match needs_confirmation(key) {
+                true => merge::repo_names(cfg, &check(spec(key)?, v)?)?,
+                false => list::entries(v).into_iter().map(String::from).collect(),
+            };
+            if before.trim() == "*" && names.iter().any(|n| n != "*") {
+                return Err(all_repos());
+            }
+            list::without(key, before, &names).map(Some)
+        }
+    }
+}
+
+/// The ids loom has for the repos `edit` names, the rest to ask GitHub (`merge::GrantIds::complete`); none for a
+/// removal or another setting.
+pub fn grant_ids(r: &dyn Reader, cfg: &Config, key: &str, edit: Edit) -> Result<merge::GrantIds> {
+    match (needs_confirmation(key), edit.named()) {
         (true, Some(v)) => merge::grant_ids(r, cfg, v),
         _ => Ok(merge::GrantIds { known: merge::RepoIds::new(), unknown: Vec::new() }),
     }
@@ -437,32 +548,31 @@ pub struct Confirmed<'a> {
     pub ids_after: &'a merge::RepoIds,
 }
 
-/// `key` takes `value` as the owner confirmed it, checked again here, in the write, against the ids synced PRs give
-/// now (GitHub's own read after he confirmed for a repo with none): his own act, or an agent's command with his
-/// proof of its words. A repo whose id changed while he confirmed grants nothing.
+/// `edit` changes `key` as the owner confirmed it, checked again here, in the write, against the value in force and
+/// the ids synced PRs give now (GitHub's own read after he confirmed for a repo with none): his own act, or an agent's
+/// command with his proof of its words. A change to the list or to a repo's id while he confirmed changes nothing.
 pub fn set_confirmed(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     key: &str,
-    value: Option<&str>,
+    edit: Edit,
     why: Option<&str>,
     confirmed: &Confirmed,
 ) -> Result<Setting> {
     spec(key)?;
     let mut ids = confirmed.ids_after.clone();
     ids.extend(merge::synced_repo_ids(&*tx)?);
-    let now = confirmation(ctx.cfg, key, value, &ids)?;
+    let (now, stored) = confirmed_change(&*tx, ctx.cfg, key, edit, &ids)?;
     let ctx = match ctx.is_human() {
-        true => owners_setting(ctx, key, value)?,
+        true => owners_setting(ctx, key, edit)?,
         false => ctx.clone(),
     };
     let owner = super::proven::owner_confirmed(&ctx, confirmed.confirmation, &now, confirmed.proven)?;
-    let stored = value.map(|_| now.identity);
     write(tx, &owner, key, stored, why)
 }
 
-/// The owner's own context to change `key`.
-fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, value: Option<&str>) -> Result<Ctx<'a>> {
+/// The owner's own context to make `edit` to `key`.
+fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, edit: Edit) -> Result<Ctx<'a>> {
     let act = crate::owner::Act::of_key(key);
     if act.critical() {
         // Who the owner is, how he is proven, money: his own, asked every time, never an agent's, whatever access.
@@ -473,7 +583,11 @@ fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, value: Option<&str>) -> Result<C
         }
         // Who merges was already shown with its exact repos (`confirmation`) before this write.
         if !needs_confirmation(key) {
-            let words = format!("change loom's setting {key} to {}", value.unwrap_or("its default"));
+            let words = match edit {
+                Edit::To(v) => format!("change loom's setting {key} to {}", v.unwrap_or("its default")),
+                Edit::Add(v) => format!("add {v} to loom's setting {key}"),
+                Edit::Remove(v) => format!("remove {v} from loom's setting {key}"),
+            };
             ctx.prove_owner_for(act, &words)?;
         }
         return Ok(ctx.clone());

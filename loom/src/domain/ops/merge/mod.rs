@@ -26,8 +26,8 @@ pub use look::{
 pub use old_gates::{GATES_GONE, drop_old_gates};
 pub use waiver::{MERGED_BEFORE_GREEN, Pin};
 pub use who::{
-    AGENT_REPOS, GrantIds, Handover, RepoIds, canonical_repos, grant_ids, grant_words, hand_over, handed_to, handover,
-    merger, synced_repo_ids,
+    AGENT_REPOS, GrantIds, Handover, RepoIds, canonical_repos, change_words, grant_ids, hand_over, handed_to, handover,
+    merger, repo_count, repo_names, synced_repo_ids,
 };
 
 /// Who presses merge on a ready PR.

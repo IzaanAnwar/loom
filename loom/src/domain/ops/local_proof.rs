@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::evidence;
 use super::gate::short;
+use super::settings::list;
 use super::{Ctx, emit};
 use crate::clock::Ts;
 use crate::config::Config;
@@ -56,9 +57,6 @@ pub const BASE_ENV: &[&str] = &["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "T
 const SYSTEM_PATH: &[&str] = &["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 #[cfg(windows)]
 const SYSTEM_PATH: &[&str] = &[r"C:\Windows\System32", r"C:\Windows"];
-
-/// The most the owner is asked to read in one confirmation of the checks.
-const WORDS_MAX: usize = 2000;
 
 /// A check a repo's PRs need from a machine when GitHub refuses to run their CI: `argv` (the program by its full path,
 /// then each argument exactly) run in `dir`, a folder of the repo ("" for its top), with `BASE_ENV`, its own PATH
@@ -508,31 +506,35 @@ pub fn stored_grant(cfg: &Config, repos: &str) -> Result<String> {
     Ok(entries.join(","))
 }
 
-/// loom's words for the grant `stored` (`stored_grant`) as the owner confirms it: each repo and its checks, every value
-/// exactly. Refused when too long to read whole in one confirmation.
-pub fn grant_words(cfg: &Config, stored: &str) -> Result<String> {
-    let repos: Vec<String> = stored
-        .split(',')
-        .filter_map(|e| e.trim().split('@').next().filter(|n| !n.is_empty()))
-        .map(|full| {
-            let checks: Vec<String> = checks_for(cfg, full).iter().map(LocalCheck::exact).collect();
-            format!("{}: {}", super::proven::shown(full), checks.join("; "))
-        })
-        .collect();
-    if repos.is_empty() {
-        return Ok("Merge PRs only on green CI (no local proof)".to_string());
+/// loom's words for the grant changing from `before` to `after` (both as stored, `stored_grant`): each repo it adds,
+/// or whose checks or GitHub id changed, with its checks, every value exactly; each repo it takes away; how many then.
+pub fn change_words(cfg: &Config, before: &str, after: &str) -> String {
+    let d = list::diff(before, after);
+    if d.count == 0 {
+        return "Merge PRs only on green CI (no local proof)".to_string();
     }
-    let words = format!(
+    let checked = |entry: &str, note: &str| {
+        let full = list::name(entry);
+        let checks: Vec<String> = checks_for(cfg, full).iter().map(LocalCheck::exact).collect();
+        format!("{}{note}: {}", super::proven::shown(full), checks.join("; "))
+    };
+    let mut gained: Vec<String> = d.added.iter().map(|e| checked(e, "")).collect();
+    gained.extend(d.replaced.iter().map(|e| checked(e, " (changed)")));
+    let removed: Vec<String> = d.removed.iter().map(|e| super::proven::shown(list::name(e))).collect();
+    let allowed = format!(
         "Let PRs merge when GitHub refuses to start their CI, on loom's own passing runs, in a fresh export of the head \
          commit, of: {}",
-        repos.join(" | ")
+        gained.join(" | ")
     );
-    match words.chars().count() > WORDS_MAX {
-        true => Err(Error::usage(format!(
-            "these checks are too long to show whole in one confirmation ({} characters, at most {WORDS_MAX})",
-            words.chars().count()
-        ))),
-        false => Ok(words),
+    if list::entries(before).is_empty() {
+        return allowed;
+    }
+    let (removed, n) = (removed.join(", "), super::merge::repo_count(d.count));
+    match (gained.is_empty(), removed.is_empty()) {
+        (false, false) => format!("{allowed}; no longer for {removed} ({n} in all)"),
+        (false, true) => format!("{allowed} ({n} in all)"),
+        (true, false) => format!("Stop local proof for {removed} ({n} left)"),
+        (true, true) => format!("Keep local proof for the same {n} (nothing changes)"),
     }
 }
 

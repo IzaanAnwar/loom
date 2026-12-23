@@ -124,7 +124,10 @@ pub async fn setting_confirmation(
     }
     let ids = repo_ids(&s, &key, req.value.clone()).await?;
     let confirmation =
-        s.db.read(move |_, ctx| ops::settings::confirmation(ctx.cfg, &key, req.value.as_deref(), &ids)).await?;
+        s.db.read(move |r, ctx| {
+            ops::settings::confirmation(r, ctx.cfg, &key, ops::settings::Edit::To(req.value.as_deref()), &ids)
+        })
+        .await?;
     Ok(Json(Some(confirmation)))
 }
 
@@ -144,7 +147,8 @@ pub async fn set_setting(
         s.db.write(move |tx, ctx| match &req.confirmed {
             Some(c) => {
                 let confirmed = ops::settings::Confirmed { confirmation: c, proven: None, ids_after: &ids_after };
-                ops::settings::set_confirmed(tx, ctx, &key, req.value.as_deref(), req.why.as_deref(), &confirmed)
+                let edit = ops::settings::Edit::To(req.value.as_deref());
+                ops::settings::set_confirmed(tx, ctx, &key, edit, req.why.as_deref(), &confirmed)
             }
             None => ops::settings::set(tx, ctx, &key, req.value.as_deref(), req.why.as_deref()),
         })
@@ -155,7 +159,9 @@ pub async fn set_setting(
 /// GitHub's ids for the repos `value` gives agents: the synced PRs', else GitHub's own, read off the async thread.
 async fn repo_ids(s: &Shared, key: &str, value: Option<String>) -> ApiResult<ops::merge::RepoIds> {
     let key = key.to_string();
-    let ids = s.db.read(move |r, ctx| ops::settings::grant_ids(r, ctx.cfg, &key, value.as_deref())).await?;
+    let ids =
+        s.db.read(move |r, ctx| ops::settings::grant_ids(r, ctx.cfg, &key, ops::settings::Edit::To(value.as_deref())))
+            .await?;
     Ok(tokio::task::spawn_blocking(move || ids.complete(crate::gh::repo_id))
         .await
         .map_err(|e| Error::internal(e.to_string()))??)
