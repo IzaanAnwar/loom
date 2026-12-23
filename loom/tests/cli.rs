@@ -545,12 +545,13 @@ impl Proving {
         pr.detail.head_tree = Some(self.tree.clone());
         let key = ops::local_proof::LOCAL_PROOF_REPOS;
         let ids = ops::merge::RepoIds::from([("acme/acme-app".into(), 101)]);
-        let c = ops::settings::confirmation(&cfg, key, Some("acme/acme-app"), &ids).unwrap();
+        let edit = ops::settings::Edit::To(Some("acme/acme-app"));
+        let c = db.read(|r| ops::settings::confirmation(r, &cfg, key, edit, &ids)).unwrap().expect("a change");
         db.write(|tx| {
             tx.upsert_pr(&pr)?;
             let ctx = loom::cli::app::Caller::default().resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Ui)?;
             let confirmed = ops::settings::Confirmed { confirmation: &c, proven: None, ids_after: &ids };
-            ops::settings::set_confirmed(tx, &ctx, key, Some("acme/acme-app"), None, &confirmed)
+            ops::settings::set_confirmed(tx, &ctx, key, edit, None, &confirmed)
         })
         .unwrap();
     }
