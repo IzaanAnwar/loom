@@ -7,6 +7,7 @@ struct SessionsPage: View {
     let model: TodayModel
     @State private var data = PageData("sessions.list")
     @State private var paste: PasteLines?
+    @State private var restoring = false
 
     var body: some View {
         PageBody(data: data, title: "Sessions") { list in
@@ -21,7 +22,10 @@ struct SessionsPage: View {
                             Spacer()
                             Button("Restore \(restore.count)") {
                                 let ids = JSON.array(restore.map { $0["session_id"] })
+                                paste = nil
+                                restoring = true
                                 Task {
+                                    defer { restoring = false }
                                     guard let done = await data.fetch(model, "sessions.restore", ["ids": ids]) else { return }
                                     data.notice = restoreNotice(done)
                                     paste = PasteLines(failed: done["failed"].array)
@@ -29,7 +33,7 @@ struct SessionsPage: View {
                                 }
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(data.acting)
+                            .disabled(data.acting || restoring)
                         }
                         .pagePanel()
                     }
@@ -102,6 +106,7 @@ private struct SessionRow: View {
     let data: PageData
     let model: TodayModel
     @Binding var paste: PasteLines?
+    @State private var resuming = false
     @State private var editing = false
     @State private var draft = ""
 
@@ -127,14 +132,17 @@ private struct SessionRow: View {
             }
             Spacer()
             Button("Resume") {
+                paste = nil
+                resuming = true
                 Task {
+                    defer { resuming = false }
                     guard let done = await data.fetch(model, "session.resume", ["id": session["session_id"]]) else { return }
                     paste = PasteLines(why: done["not_opened"].text, lines: done["paste"].string.map { [$0] } ?? [])
                     if paste == nil { data.notice = "Opened \(name(session))" }
                     await data.load(model)
                 }
             }
-            .disabled(session["running"].int != nil || session["command"].string == nil || data.acting)
+            .disabled(session["running"].int != nil || session["command"].string == nil || data.acting || resuming)
             .help(session["running"].int != nil ? "Running now: opening it again would fork its conversation"
                   : session["missing"].string ?? "Open a terminal tab on this conversation")
         }

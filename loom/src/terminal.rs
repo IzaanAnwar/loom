@@ -179,7 +179,18 @@ pub fn open_with(
         return Err(why);
     }
     let (program, args) = command(t, dir, line);
-    run(&program, &args).map_err(|e| format!("{} didn't open a tab: {e}", t.name()))
+    run(&program, &args).map_err(|e| not_opened(t, &e))
+}
+
+/// Why `t` opened no tab, from its script's error; macOS answers -1743 when loom may not send it Apple Events.
+fn not_opened(t: Terminal, err: &str) -> String {
+    match err.contains("-1743") {
+        true => format!(
+            "loom may not control {}: allow it in System Settings > Privacy & Security > Automation, or paste this",
+            t.app().trim_end_matches(".app")
+        ),
+        false => format!("{} didn't open a tab: {err}", t.name()),
+    }
 }
 
 #[cfg(test)]
@@ -240,7 +251,8 @@ mod tests {
         app
     }
 
-    /// One click runs exactly one command, the terminal's own AppleScript; a failed one runs nothing after it.
+    /// One click runs exactly one command, the terminal's own AppleScript; a failed one runs nothing after it, and a
+    /// refused Automation permission says how to allow it.
     #[test]
     fn one_opener_runs_and_a_failure_runs_no_other() {
         let scriptable = app("scriptable", Some("Ghostty.sdef"), true);
@@ -253,6 +265,11 @@ mod tests {
             assert_eq!(ran, vec![command(t, "/w", "claude --resume x")], "{t:?}");
             assert_eq!(got.is_ok(), answer.is_ok());
         }
+        let refused = open_with(Terminal::Ghostty, "/w", "claude", &scriptable, &mut |_, _| {
+            Err("execution error: Not authorized to send Apple events to Ghostty. (-1743)".into())
+        });
+        let why = refused.unwrap_err();
+        assert!(why.starts_with("loom may not control Ghostty: allow it in System Settings > Privacy"), "{why}");
         let _ = std::fs::remove_dir_all(scriptable.parent().unwrap());
     }
 
