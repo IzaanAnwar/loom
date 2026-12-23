@@ -782,26 +782,16 @@ fn the_meaning_leg_needs_no_server() {
     );
 }
 
-/// The real model in this process (no `loom serve`, no socket): the fixture embedded by it, and a query that shares
-/// no word with the registry item finds it by meaning. Needs the pinned files: `LOOM_TEST_MODELS=<models dir>
-/// cargo test --test search -- --ignored`.
+/// The meaning leg in this process, a stand-in model in place of the pinned one: the engine fuses its vectors with
+/// the words with no `loom serve` and no socket, and says meaning search is on.
 #[test]
-#[ignore = "needs the pinned model files in LOOM_TEST_MODELS"]
-fn meaning_results_come_back_with_the_real_model_in_process() {
-    let dir = PathBuf::from(std::env::var("LOOM_TEST_MODELS").expect("LOOM_TEST_MODELS names a models dir"));
-    let mut fx = fixture("search-real-model");
+fn meaning_results_come_back_in_process() {
+    let mut fx = fixture("search-in-process");
     seed(&mut fx);
     index(&fx, quiet_all(&fx));
-    let model = std::sync::Arc::new(loom::search::embed::Embedder::new(dir));
-    let mut db = SearchDb::open(&db_path(&fx), false).unwrap();
-    while loom::search::index::embed_step(&mut db, model.as_ref()).unwrap() > 0 {}
-    let req = Request {
-        q: "which domain endings need more info before they can be bought".into(),
-        limit: 20,
-        now: Some(fx.env.now()),
-        embed: Some(loom::search::fresh::local_embed(model)),
-        ..Default::default()
-    };
+    embed_all(&fx);
+    let embed = engine::Embed(std::sync::Arc::new(|q: &str| Ok(concept_vector(q))));
+    let req = Request { q: "tld scope".into(), limit: 20, now: Some(fx.env.now()), embed: Some(embed), floor: Some(1.0), ..Default::default() };
     let r = engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap();
     assert_eq!(r.index.semantic, loom::search::embed::Semantic::On);
     assert!(r.results.iter().any(|x| x.why == "similar" || x.why == "both"), "{:?}", ids(&r));
