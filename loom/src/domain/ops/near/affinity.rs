@@ -1,6 +1,4 @@
-//! How closely two sessions work together, from what loom recorded over the last week: their messages to each
-//! other, the items and files they share, the overlaps between their branches and the repos they both work in.
-//! A day-old fact counts half; a week-old one not at all.
+//! How closely two sessions work together over the last week; a day-old fact counts half. `settle` reads it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,18 +97,21 @@ pub fn between(r: &dyn Reader, ctx: &Ctx, sessions: &[Session]) -> Result<BTreeM
         }
     }
 
-    // Each session's newest touch of an item: a claim it holds now, or a run of its in the window.
+    // Each session's newest touch of an item: a claim it holds now, or a run of its seen in the window.
     let mut items: BTreeMap<String, BTreeMap<&str, Ts>> = BTreeMap::new();
+    let mut repos: Vec<(&str, BTreeSet<String>)> = Vec::new();
     for s in sessions {
         for c in r.claims(Some(&s.id))?.into_iter().filter(|c| c.kind == ClaimKind::Work) {
             touch(&mut items, c.target, &s.id, ctx.now);
         }
-        let runs = r.runs(&RunQuery { session_id: Some(s.id.clone()), ..Default::default() })?;
-        for run in runs.into_iter().filter(|run| run.last_seen_at >= since) {
-            if let Some(w) = run.work_id {
-                touch(&mut items, w, &s.id, run.last_seen_at);
+        let q = RunQuery { session_id: Some(s.id.clone()), seen_after: Some(since), ..Default::default() };
+        let runs = r.runs(&q)?;
+        for run in &runs {
+            if let Some(w) = &run.work_id {
+                touch(&mut items, w.clone(), &s.id, run.last_seen_at);
             }
         }
+        repos.push((s.id.as_str(), area::repos_with_runs(r, ctx.cfg, s, &runs)?.into_iter().collect()));
     }
     shared(&mut out, &items, ITEM, ctx.now, |p, x| p.items += x);
 
@@ -134,10 +135,6 @@ pub fn between(r: &dyn Reader, ctx: &Ctx, sessions: &[Session]) -> Result<BTreeM
         }
     }
 
-    let repos: Vec<(&str, BTreeSet<String>)> = sessions
-        .iter()
-        .map(|s| Ok((s.id.as_str(), area::session_repos(r, ctx.cfg, s)?.into_iter().collect())))
-        .collect::<Result<_>>()?;
     for (i, (a, ra)) in repos.iter().enumerate() {
         for (b, rb) in &repos[i + 1..] {
             let n = ra.intersection(rb).count().min(REPOS_COUNTED);

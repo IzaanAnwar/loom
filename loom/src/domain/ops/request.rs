@@ -178,9 +178,10 @@ pub fn reroute(tx: &mut dyn Tx, ctx: &Ctx, id: &str, to: &str, why: Option<&str>
         by: s("by").and_then(|b| b.parse().ok()),
         covered_by: s("covered_by"),
         // A `--near` question stays one: its next timeout moves it on again.
-        detail: Some(match super::near::route::near_ask(&orig) {
-            true => json!({"rerouted_from": id, "near": true}),
-            false => json!({"rerouted_from": id}),
+        detail: Some(if super::near::route::near_ask(&orig) {
+            json!({"rerouted_from": id, "near": true})
+        } else {
+            json!({"rerouted_from": id})
         }),
         ..Default::default()
     };

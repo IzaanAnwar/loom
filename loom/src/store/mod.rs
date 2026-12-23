@@ -64,6 +64,8 @@ pub struct RunQuery {
     pub started_after: Option<Ts>,
     /// Only runs whose `last_seen_at` is before this.
     pub seen_before: Option<Ts>,
+    /// Only runs whose `last_seen_at` is at or after this.
+    pub seen_after: Option<Ts>,
     pub domain: Option<String>,
     pub limit: Option<usize>,
     /// Newest start first (with `limit`, the latest runs).

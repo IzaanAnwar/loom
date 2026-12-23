@@ -1912,6 +1912,9 @@ impl Reader for SqliteTx<'_> {
                 if let Some(t) = q.seen_before {
                     f.raw("last_seen_at < ?", [SqlValue::Text(t.to_string())]);
                 }
+                if let Some(t) = q.seen_after {
+                    f.raw("last_seen_at >= ?", [SqlValue::Text(t.to_string())]);
+                }
                 if let Some(d) = &q.domain {
                     f.raw(
                         "EXISTS (SELECT 1 FROM run_domain d WHERE d.run_id = run.id AND d.domain = ?)",
@@ -2349,7 +2352,7 @@ impl Reader for SqliteTx<'_> {
 
     fn room_desks(&self) -> Result<Vec<RoomDesk>> {
         self.many(
-            "SELECT handle, x, z, pinned, pinned_by, pinned_at, placed_at FROM room_desks ORDER BY handle",
+            "SELECT handle, x, z, pinned, pinned_by, pinned_at, placed_at, seen_at FROM room_desks ORDER BY handle",
             [],
             |r| {
                 Ok(RoomDesk {
@@ -2360,6 +2363,7 @@ impl Reader for SqliteTx<'_> {
                     pinned_by: r.get(4)?,
                     pinned_at: r.get(5)?,
                     placed_at: r.get(6)?,
+                    seen_at: r.get(7)?,
                 })
             },
         )
@@ -3481,9 +3485,9 @@ impl Tx for SqliteTx<'_> {
 
     fn put_room_desk(&mut self, d: &RoomDesk) -> Result<()> {
         self.c.execute(
-            "INSERT OR REPLACE INTO room_desks (handle, x, z, pinned, pinned_by, pinned_at, placed_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params![d.handle, d.x, d.z, d.pinned, d.pinned_by, d.pinned_at, d.placed_at],
+            "INSERT OR REPLACE INTO room_desks (handle, x, z, pinned, pinned_by, pinned_at, placed_at, seen_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![d.handle, d.x, d.z, d.pinned, d.pinned_by, d.pinned_at, d.placed_at, d.seen_at],
         )?;
         Ok(())
     }

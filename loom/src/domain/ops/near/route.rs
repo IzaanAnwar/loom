@@ -1,5 +1,4 @@
-//! What nearness changes in the room: the order a member reads its unread messages in, and who a `--near`
-//! question reaches, then the next nearest when nobody answers in time.
+//! What nearness changes in the room: the order inside a delivered batch, and who a `--near` question reaches.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -17,31 +16,53 @@ use crate::store::{Reader, Tx};
 const CHAIN_MAX: usize = 32;
 const NEXT_NEAREST: &str = "no answer in time: asking the next nearest";
 
-/// `batch` in the order `me` hears it: direct requests to it first, then threads, the one with the nearest sender
-/// first (the owner before any desk; loom's notices and teammates after them), each thread in the order it was sent.
+/// The oldest `max` of `unread`, in the order `me` hears them, and how many wait: nearness never keeps one out.
+pub fn window(r: &dyn Reader, ctx: &Ctx, me: &Member, mut unread: Vec<Message>, max: usize) -> (Vec<Message>, usize) {
+    unread.sort_by_key(sent_seq);
+    let more = unread.len().saturating_sub(max);
+    unread.truncate(max);
+    (in_order(r, ctx, me, unread), more)
+}
+
+/// `batch` in hearing order, or in the order sent when the map can't be read: the map never stops the mail.
+pub fn in_order(r: &dyn Reader, ctx: &Ctx, me: &Member, mut batch: Vec<Message>) -> Vec<Message> {
+    batch.sort_by_key(sent_seq);
+    match ordered(r, ctx, me, batch.clone()) {
+        Ok(out) => out,
+        Err(e) => {
+            crate::errln!("loom: room map: {}; messages go in the order sent", e.message);
+            batch
+        }
+    }
+}
+
+/// `batch` in the order `me` hears it, by thread, each thread in the order sent: threads with a direct request
+/// or handoff to it first, then the one with the nearest sender (the owner before any desk, loom's notices and
+/// teammates after them).
 pub fn ordered(r: &dyn Reader, ctx: &Ctx, me: &Member, batch: Vec<Message>) -> Result<Vec<Message>> {
     if batch.len() < 2 {
         return Ok(batch);
     }
     let lay = layout(r, ctx)?;
-    let (mut out, rest): (Vec<Message>, Vec<Message>) = batch.into_iter().partition(direct);
-    out.sort_by_key(sent_seq);
     let mut threads: Vec<(String, Vec<Message>)> = Vec::new();
-    for m in rest {
-        let key = thread_of(r, &m)?;
+    for m in batch {
+        let key = thread_of(r, &m);
         match threads.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(m),
             None => threads.push((key, vec![m])),
         }
     }
     let mine = lay.seat_of_session(&me.session);
-    let rank = |m: &Message| hearing_rank(ctx, &lay, mine, m);
+    let rank = |list: &[Message]| {
+        let asks = list.iter().any(direct);
+        let heard = if asks { None } else { list.iter().map(|m| hearing_rank(ctx, &lay, mine, m)).min() };
+        (!asks, heard, sent_seq(&list[0]))
+    };
     for (_, list) in &mut threads {
         list.sort_by_key(sent_seq);
     }
-    threads.sort_by_key(|(_, list)| (list.iter().map(rank).min(), sent_seq(&list[0])));
-    out.extend(threads.into_iter().flat_map(|(_, list)| list));
-    Ok(out)
+    threads.sort_by_cached_key(|(_, list)| rank(list));
+    Ok(threads.into_iter().flat_map(|(_, list)| list).collect())
 }
 
 /// A request or hand-over to this member by name, not to everyone, a repo or an item.
@@ -68,23 +89,23 @@ fn hearing_rank(ctx: &Ctx, lay: &Layout, mine: Option<&Seated>, m: &Message) -> 
     }
 }
 
-/// The thread a message is in: its item, else the first message of its reply chain.
-fn thread_of(r: &dyn Reader, m: &Message) -> Result<String> {
-    if let Some(w) = &m.work {
-        return Ok(format!("work:{w}"));
-    }
-    let mut id = m.id.clone();
+/// The thread a message is in: the first message of its reply chain, by that message's item when it has one, so
+/// a reply never leaves its question's thread.
+fn thread_of(r: &dyn Reader, m: &Message) -> String {
+    let mut root = m.id.clone();
+    let mut work = m.work.clone();
     let mut parent = m.reply_to.clone();
     for _ in 0..CHAIN_MAX {
         let Some(p) = parent else { break };
         let Ok(e) = msg::original(r, &p) else { break };
-        if let Some(w) = e.work_id.as_deref() {
-            return Ok(format!("work:{w}"));
-        }
-        id = p;
+        work = e.work_id.clone();
+        root = p;
         parent = e.data.get("reply_to").and_then(Value::as_str).map(str::to_string);
     }
-    Ok(id)
+    match work {
+        Some(w) => format!("work:{w}"),
+        None => root,
+    }
 }
 
 /// The session a `--near` question from the caller goes to: the nearest live one, idle before busy.

@@ -906,7 +906,7 @@ fn desk_cmd(app: &mut App, cmd: DeskCmd) -> Result<Out> {
             let (x, z) = point(&at)?;
             let p = app.write(Source::Cli, |tx, ctx| near::pin(tx, ctx, &session, x, z))?;
             let swap = p.swapped.as_ref().map(|s| format!("; {} moved to its old place", s.handle)).unwrap_or_default();
-            let text = format!("{}'s desk is pinned at ({x:.1}, {z:.1}){swap}", p.handle);
+            let text = format!("{}'s desk is pinned at ({:.1}, {:.1}){swap}", p.handle, p.desk.x, p.desk.z);
             Out::new(&p, text)
         }
         DeskCmd::Unpin { session } => {
@@ -1029,9 +1029,10 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
             let (s, routed) = app.write(Source::Cli, |tx, ctx| {
                 let by = by(deadline.as_deref(), ctx.now)?;
                 let routed = about.as_deref().map(|id| msg::about(&*tx, ctx, id)).transpose()?;
-                let (to, detail) = match near {
-                    true => (Some(near::route::nearest_for(&*tx, ctx)?.session_id), Some(json!({"near": true}))),
-                    false => (routed.as_ref().map(|a| a.to.clone()).or(to), None),
+                let (to, detail) = if near {
+                    (Some(near::route::nearest_for(&*tx, ctx)?.session_id), Some(json!({"near": true})))
+                } else {
+                    (routed.as_ref().map(|a| a.to.clone()).or(to), None)
                 };
                 let work = work.or_else(|| about.as_ref().filter(|id| !id.to_uppercase().starts_with("D-")).cloned());
                 let p = Post { kind: Kind::Request, to, text, work, by, covered_by, detail, confirm_public: confirmed, ..Default::default() };
@@ -1134,7 +1135,7 @@ pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
                 let list: Vec<Message> = if ids.is_empty() {
                     msg::deliver_pending(tx, ctx, &me.session)?;
                     let unread = msg::list_for(&*tx, ctx.now, &me, false)?;
-                    near::route::ordered(&*tx, ctx, &me, unread)?
+                    near::route::in_order(&*tx, ctx, &me, unread)
                 } else {
                     let all = msg::list_for(&*tx, ctx.now, &me, true)?;
                     let mut picked: Vec<Message> = all.into_iter().filter(|m| ids.contains(&m.id)).collect();

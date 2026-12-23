@@ -1201,6 +1201,8 @@ pub struct RoomDesk {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<Ts>,
     pub placed_at: Ts,
+    /// When its session was last in the room: an away pin lapses a week after.
+    pub seen_at: Ts,
 }
 
 impl AreaClaim {

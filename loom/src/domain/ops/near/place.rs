@@ -1,12 +1,13 @@
-//! Where desks go: the spots of the floor's lot grid, and the seating that puts close collaborators near each
-//! other. Plain arithmetic over positions and weights, so it is tested without a database.
+//! Where desks go: the floor's lot grid, and a seating that puts close collaborators near each other.
 
 use serde::{Deserialize, Serialize};
 
 /// The distance between lot centres, in metres (a cubicle and its aisle).
 pub const PITCH: f64 = 6.6;
-/// Two desks closer than this share one spot.
-pub const SAME_SPOT: f64 = 1.5;
+/// Two desks closer than this are on one lot.
+pub const SAME_SPOT: f64 = PITCH / 2.0;
+/// The most lots a desk may stand from the origin, either way.
+pub const LOTS_MAX: f64 = 30.0;
 /// The pull of the room's centre on each desk, against the pull of its peers: keeps the room compact.
 const CENTRE_PULL: f64 = 0.04;
 
@@ -21,6 +22,12 @@ impl Spot {
     pub fn distance(self, other: Spot) -> f64 {
         (self.x - other.x).hypot(self.z - other.z)
     }
+}
+
+/// The centre of the lot nearest (x, z): every desk stands on one.
+pub fn snap(x: f64, z: f64) -> Spot {
+    let lot = |v: f64| (v / PITCH).round().clamp(0.0, LOTS_MAX) * PITCH;
+    Spot { x: lot(x), z: lot(z) }
 }
 
 /// The lot grid for `n` desks: 3×2 up to 4, else ⌈√(1.5n)⌉ columns and rows until at least 2 lots are free.
@@ -171,6 +178,13 @@ mod tests {
             m[b][a] = x;
         }
         Seating { at: vec![None; n], pinned: vec![false; n], w: m, spots: spots(n), centre: centre(n) }
+    }
+
+    #[test]
+    fn a_point_snaps_to_its_lot() {
+        assert_eq!(snap(2.0, 7.0), Spot { x: 0.0, z: PITCH });
+        assert_eq!(snap(4.0, -9.0), Spot { x: PITCH, z: 0.0 });
+        assert_eq!(snap(1e6, 0.0).x, LOTS_MAX * PITCH);
     }
 
     #[test]

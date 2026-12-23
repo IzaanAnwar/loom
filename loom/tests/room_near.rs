@@ -1,5 +1,5 @@
-//! Nearness on the room map changes who hears whom first and where an open question goes (proof 3). Fixture
-//! sessions: ann (A), ben (B) and cal (C), with dee where a fourth is needed.
+//! Nearness on the room map: who hears whom first, where an open question goes, and that the map never costs the
+//! room its mail. Fixture sessions: ann (A), ben (B) and cal (C), with dee where a fourth is needed.
 
 mod common;
 
@@ -11,7 +11,7 @@ use loom::domain::ops::msg::{Kind, Member, Post};
 use loom::domain::ops::near::place::PITCH;
 use loom::domain::ops::near::{self, route};
 use loom::domain::ops::{self, msg};
-use loom::store::{Reader, Store};
+use loom::store::{Reader, Store, fault};
 use serde_json::json;
 
 const NAMES: [(&str, &str); 4] = [("sa", "ann"), ("sb", "ben"), ("sc", "cal"), ("sd", "dee")];
@@ -118,11 +118,12 @@ fn direct_request_first() {
 fn ask_near_routes_to_nearest() {
     let mut env = seated("near-ask");
     assert_eq!(nearest(&mut env, &session("sa")).handle, "ben");
-    pin(&mut env, "cal", 0.0, 3.0);
+    pin(&mut env, "ben", 2.0 * PITCH, 0.0);
+    pin(&mut env, "cal", 0.0, PITCH);
     assert_eq!(nearest(&mut env, &session("sa")).handle, "cal", "the owner seated cal nearer");
 
     // Equal distances: the idle one is asked, whichever it is.
-    pin(&mut env, "cal", 0.0, PITCH);
+    pin(&mut env, "ben", PITCH, 0.0);
     presence(&mut env, "sb", "busy");
     presence(&mut env, "sc", "idle");
     assert_eq!(nearest(&mut env, &session("sa")).handle, "cal");
@@ -195,7 +196,8 @@ fn subagent_ask_goes_to_parent() {
     let mut env = seated("near-subagent");
     let w = env.work("sync");
     env.subagent("sa", "ag-aa11bb22", &w);
-    pin(&mut env, "cal", 0.0, 2.0);
+    pin(&mut env, "ben", 2.0 * PITCH, 0.0);
+    pin(&mut env, "cal", 0.0, PITCH);
     let ask = Post { kind: Kind::Request, text: "tests pass; push?".into(), ..Default::default() };
     let sent = env.as_(&agent("sa", "ag-aa11bb22"), |tx, ctx| msg::post(tx, ctx, &ask));
     assert_eq!(sent.recipients, vec!["sa".to_string()], "an unaddressed ask still reaches the parent");
@@ -243,6 +245,7 @@ fn affinity_from_data() {
             ctx.event(ty::MSG_SENT).session(Some("sa")).subject("cal".to_string()).data(data)
         });
     }
+    env.as_(&human(), |tx, ctx| near::settle(tx, ctx));
     let lay = read(&mut env, |r, ctx| near::layout(r, ctx));
     let (ab, bc, ac) =
         (lay.sources("ann", "ben").unwrap(), lay.sources("ben", "cal").unwrap(), lay.sources("ann", "cal").unwrap());
@@ -298,4 +301,223 @@ fn placement_is_stable() {
     assert!(!moved.moved.contains(&"dee".to_string()) && !moved.moved.is_empty(), "{moved:?}");
     assert_eq!(desk(&mut env, "dee").at, dee);
     assert!(gap(&mut env) <= 1.0 + 1e-9);
+}
+
+/// ann's inbox as the mid-turn hook takes it: the oldest `max`, in hearing order.
+fn window(env: &mut Env, sid: &str, max: usize) -> (Vec<String>, usize) {
+    let me = Member::main(sid);
+    let (shown, more) = read(env, |r, ctx| Ok(route::window(r, ctx, &me, msg::list_for(r, ctx.now, &me, false)?, max)));
+    (shown.into_iter().map(|m| m.text).collect(), more)
+}
+
+fn to(whom: &str, text: &str) -> Post {
+    Post { to: Some(whom.into()), text: text.into(), ..Default::default() }
+}
+
+#[test]
+fn nearness_never_starves_a_message() {
+    let mut env = seated("near-starve");
+    post(&mut env, "sc", to("ann", "far fyi from cal"));
+    for n in 0..6 {
+        post(&mut env, "sb", to("ann", &format!("near {n}")));
+    }
+    let (shown, more) = window(&mut env, "sa", 5);
+    assert!(shown.contains(&"far fyi from cal".to_string()), "the oldest is in the first five: {shown:?}");
+    assert_eq!(more, 2);
+    assert_eq!(shown[0], "near 0", "inside the window the nearer desk is heard first: {shown:?}");
+}
+
+#[test]
+fn a_reply_never_comes_before_its_question() {
+    // A reply filed under another item stays in its question's thread, though a nearer desk wrote on that item.
+    let mut env = seated("near-reply");
+    let other = env.work("other item");
+    let q = post(&mut env, "sc", to("ann", "which branch?"));
+    post(&mut env, "sb", Post { work: Some(other.clone()), ..to("ann", "notes on the other item") });
+    post(&mut env, "sc", Post { reply_to: Some(q), work: Some(other), ..to("ann", "main, see the other item") });
+    let got = batch(&mut env, "sa");
+    let at = |t: &str| got.iter().position(|g| g == t).unwrap_or_else(|| panic!("{t} missing: {got:?}"));
+    assert!(at("which branch?") < at("main, see the other item"), "{got:?}");
+
+    // A request sent in reply still waits for its question.
+    let mut env = seated("near-reply-ask");
+    let q = post(&mut env, "sc", to("ann", "which branch?"));
+    post(&mut env, "sc", Post { kind: Kind::Request, reply_to: Some(q), ..to("ann", "and can you check CI?") });
+    assert_eq!(batch(&mut env, "sa"), ["which branch?", "and can you check CI?"]);
+}
+
+#[test]
+fn the_map_never_stops_the_mail() {
+    let mut env = seated("near-fault");
+    post(&mut env, "sc", to("ann", "first note"));
+    post(&mut env, "sb", to("ann", "second note"));
+    fault::drop_table(&env.dir.join("loom.db"), "room_desks").unwrap();
+    let me = Member::main("sa");
+    let err = read(&mut env, |r, ctx| Ok(route::ordered(r, ctx, &me, msg::list_for(r, ctx.now, &me, false)?).is_err()));
+    assert!(err, "the map can't be read");
+    assert_eq!(window(&mut env, "sa", 5).0, ["first note", "second note"], "the mail goes on, in the order sent");
+
+    // The hook itself: its look at the map fails on its own, and the messages still reach ann mid-turn.
+    let config = env.dir.join("loom.toml");
+    let clones = format!("clones = \"{}\"", toml_path(&env.dir.join("clones")));
+    let cfg = include_str!("../fixtures/test-loom.toml")
+        .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]")
+        .replace("clones = \"~/Work/acme\"", &clones);
+    std::fs::write(&config, cfg).unwrap();
+    let input = json!({"session_id": "sa", "cwd": "/tmp", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_use_id": "toolu_near_1", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}});
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_loom"))
+        .args(["hook", "post-tool"])
+        .env("LOOM_DB", env.dir.join("loom.db"))
+        .env("LOOM_CONFIG", &config)
+        .env("LOOM_NOW", env.now().to_string())
+        .env_remove("LOOM_SESSION")
+        .env_remove("LOOM_AGENT")
+        .env_remove("LOOM_RUN")
+        .env_remove("LOOM_ACTOR")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDECODE")
+        .env_remove("CODEX_THREAD_ID")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let (said, errs) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("first note") && said.contains("second note"), "delivered mid-turn: {said} / {errs}");
+    assert!(errs.contains("room map"), "the failure is printed: {errs}");
+}
+
+#[test]
+fn away_pins_keep_their_lot_and_lapse() {
+    let mut env = room("near-away", 4);
+    for (h, x, z) in [("ann", 0.0, 0.0), ("ben", PITCH, 0.0), ("cal", 2.0 * PITCH, 0.0), ("dee", 0.0, PITCH)] {
+        pin(&mut env, h, x, z);
+    }
+    for sid in ["sc", "sd"] {
+        env.as_(&human(), |tx, ctx| ops::session::end(tx, ctx, sid, "exit", None));
+    }
+    let spots = read(&mut env, |r, ctx| near::view::spots(r, ctx));
+    let on = |x: f64, z: f64| spots.iter().find(|s| s.x == x && s.z == z).and_then(|s| s.taken_by.clone());
+    assert_eq!(on(2.0 * PITCH, 0.0).as_deref(), Some("cal"), "an away pin keeps its lot: {spots:?}");
+    let snap = read(&mut env, |r, ctx| near::view::snapshot(r, ctx));
+    assert_eq!(snap.away.iter().map(|a| a.handle.as_str()).collect::<Vec<_>>(), ["cal", "dee"]);
+
+    // Dropping ben on cal's lot swaps them: never two desks on one lot.
+    let p = env.as_(&human(), |tx, ctx| near::pin(tx, ctx, "ben", 2.0 * PITCH + 1.0, 0.5));
+    assert_eq!(p.desk, near::Desk { x: 2.0 * PITCH, z: 0.0, pinned: true }, "an off-lot drop snaps to the lot");
+    assert_eq!(p.swapped.map(|s| (s.handle, s.desk.x)), Some(("cal".to_string(), PITCH)));
+
+    // The owner frees an away desk by its handle.
+    env.as_(&human(), |tx, ctx| near::unpin(tx, ctx, "dee"));
+    let away = read(&mut env, |r, ctx| near::layout(r, ctx)).away;
+    assert_eq!(away.iter().map(|a| a.handle.as_str()).collect::<Vec<_>>(), ["cal"]);
+
+    // A week away, the pin lapses and its lot is free again.
+    env.advance(7 * 24 * 60 + 1);
+    let settled = env.as_(&human(), |tx, ctx| near::settle(tx, ctx));
+    assert!(settled.lapsed.contains(&"cal".to_string()), "{settled:?}");
+    assert!(read(&mut env, |r, ctx| near::layout(r, ctx)).away.iter().all(|a| a.handle != "cal"));
+    let feed = read(&mut env, |r, ctx| near::view::events(r, ctx, 0, 500));
+    let lapse = feed.events.iter().find(|e| e.kind == ty::ROOM_DESK_UNPINNED && e.who.as_deref() == Some("cal"));
+    assert_eq!(lapse.and_then(|e| e.why.as_deref()), Some("lapsed"));
+}
+
+#[test]
+fn the_feed_shows_first_desks_and_swaps() {
+    let mut env = room("near-feed", 2);
+    let seq = read(&mut env, |r, _| r.last_seq());
+    env.as_(&human(), |tx, ctx| near::settle(tx, ctx));
+    let feed = read(&mut env, |r, ctx| near::view::events(r, ctx, seq, 500));
+    let first: Vec<_> = feed.events.iter().filter(|e| e.kind == ty::ROOM_DESK_PLACED).collect();
+    assert_eq!(first.len(), 2, "each first desk is news: {feed:?}");
+    assert!(first.iter().all(|e| e.why.as_deref() == Some("new") && e.desk.is_some()));
+
+    let ben = desk(&mut env, "ben").at;
+    let seq = feed.next_seq;
+    pin(&mut env, "ann", ben.x, ben.z);
+    let feed = read(&mut env, |r, ctx| near::view::events(r, ctx, seq, 500));
+    let swap = feed.events.iter().find(|e| e.kind == ty::ROOM_DESK_PINNED).and_then(|e| e.swapped.clone());
+    assert_eq!(swap.map(|s| s.handle), Some("ben".to_string()), "the desk that made way moves in the feed too");
+
+    // A cursor past the log (another database) says so.
+    let past = read(&mut env, |r, ctx| near::view::events(r, ctx, feed.next_seq + 100, 500));
+    assert!(past.reset && past.next_seq == feed.next_seq && past.events.is_empty());
+
+    // Desks are the owner's.
+    let refused = env.try_as(&session("sb"), Source::Cli, |tx, ctx| near::pin(tx, ctx, "ben", 0.0, 0.0));
+    assert_eq!(refused.unwrap_err().code, loom::error::ErrorCode::Refused);
+}
+
+#[test]
+fn bubbles_withhold_secrets() {
+    let mut env = seated("near-mask");
+    let seq = read(&mut env, |r, _| r.last_seq());
+    let data =
+        json!({"to": "ann", "text": "password: Hunter22 is the staging login", "recipients": ["sa"], "kind": "fyi"});
+    env.emit(&session("sb"), Source::Cli, |ctx| ctx.event(ty::MSG_SENT).subject("ann".to_string()).data(data));
+    let feed = read(&mut env, |r, ctx| near::view::events(r, ctx, seq, 500));
+    let text = feed.events.iter().find_map(|e| e.text.clone()).unwrap();
+    assert!(!text.contains("Hunter22") && text.contains("withheld"), "{text}");
+}
+
+/// What the room map costs: one `settle` (once a minute) and one hook's read of the stored map, on a room of
+/// `NEAR_COST` sessions × runs (default `5x100`). Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn hook_cost_on_a_busy_room() {
+    let size = std::env::var("NEAR_COST").unwrap_or_else(|_| "5x100".into());
+    let (n, runs) = size.split_once('x').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).unwrap();
+    let mut env = Env::new(&format!("near-cost-{size}"));
+    let w = env.work("busy");
+    let sids: Vec<String> = (0..n).map(|k| format!("s{k:02}")).collect();
+    let t = std::time::Instant::now();
+    for sid in &sids {
+        env.start_session(sid);
+        let who = Caller { actor_id: Some("agent:builder".into()), ..session(sid) };
+        env.as_(&who, |tx, ctx| {
+            // One live run and one ended one through loom; the rest of its history as copies of the ended one.
+            let input = |k: usize| loom::domain::input::RunStart {
+                agent_id: Some(format!("ag-{sid}-{k:04}")),
+                enforce: false,
+                ..start(&w)
+            };
+            ops::run::start(tx, ctx, &input(0))?.unwrap();
+            let done = ops::run::start(tx, ctx, &input(1))?.unwrap();
+            let done = ops::run::stop(tx, ctx, &done.id, RunOutcome::Completed, None)?;
+            for k in 2..runs {
+                tx.insert_run(&Run {
+                    id: format!("{}-{k}", done.id),
+                    agent_id: Some(format!("ag-{sid}-{k:04}")),
+                    ..done.clone()
+                })?;
+            }
+            Ok(())
+        });
+    }
+    for (k, sid) in sids.iter().enumerate() {
+        for m in 0..25 {
+            let peer = sids[(k + m % 5 + 1) % sids.len()].clone();
+            post(
+                &mut env,
+                sid,
+                Post { kind: Kind::Request, to: Some(peer), text: format!("q {k}-{m}"), ..Default::default() },
+            );
+        }
+    }
+    let setup = t.elapsed();
+    let t = std::time::Instant::now();
+    env.as_(&human(), |tx, ctx| near::settle(tx, ctx));
+    let settle = t.elapsed();
+    let t = std::time::Instant::now();
+    read(&mut env, |r, ctx| near::layout(r, ctx));
+    let layout = t.elapsed();
+    let t = std::time::Instant::now();
+    window(&mut env, "s00", 5);
+    let hook = t.elapsed();
+    println!(
+        "room map at {size}: setup {setup:?}, settle {settle:?}, one layout read {layout:?}, one hook read {hook:?}"
+    );
 }

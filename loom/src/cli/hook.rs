@@ -557,7 +557,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
                 ops::msg::deliver_pending(tx, ctx, sid)?;
                 let unread = ops::msg::list(&*tx, ctx.now, sid, false)?;
                 ops::msg::ack(tx, ctx, sid, &unread.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-                unread
+                ops::near::route::in_order(&*tx, ctx, &ops::msg::Member::main(sid), unread)
             }
             None => Vec::new(),
         };
@@ -1488,6 +1488,7 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             crate::errln!("loom hook: overlaps: {}", e.message);
         }
     }
+    settle_room_map(app);
     let how = match (input.session_id.clone(), ended_job.clone(), input.tool_use_id.clone()) {
         (Some(session), Some(job), _) => Some(How::Job { session, job }),
         (_, None, Some(id)) => Some(How::Call(id)),
@@ -1518,6 +1519,19 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     let text: Vec<String> =
         [weakened_notes.join("\n"), delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
     Ok(added_context(input, "PostToolUse", text.join("\n\n")))
+}
+
+/// The room map's once-a-minute look, in a write of its own: a failure is printed and never holds up the mail.
+fn settle_room_map(app: &mut App) {
+    match app.read(ops::near::due) {
+        Ok(false) => {}
+        Ok(true) => {
+            if let Err(e) = app.write(Source::Hook, |tx, ctx| ops::near::settle_if_due(tx, ctx)) {
+                crate::errln!("loom hook: room map: {}", e.message);
+            }
+        }
+        Err(e) => crate::errln!("loom hook: room map: {}", e.message),
+    }
 }
 
 /// A one-off `loom sync gh` in its own process group: it outlives this hook, and the tool call never waits on it.
@@ -1559,16 +1573,14 @@ fn mid_turn(tx: &mut dyn Tx, ctx: &Ctx, input: &Input) -> Result<String> {
     if me.agent.is_none() {
         ops::room::set_presence(tx, sid, "busy", ctx.now)?;
     }
-    ops::near::settle_if_due(tx, ctx)?;
     let unread = ops::msg::list_for(&*tx, ctx.now, &me, false)?;
     if unread.is_empty() {
         return Ok(String::new());
     }
-    let unread = ops::near::route::ordered(&*tx, ctx, &me, unread)?;
-    let more = unread.len().saturating_sub(text::MID_TURN);
-    let shown = &unread[..unread.len() - more];
+    // The oldest go first, as always; nearness only orders the ones shown.
+    let (shown, more) = ops::near::route::window(&*tx, ctx, &me, unread, text::MID_TURN);
     ops::msg::mark_seen(tx, ctx, &me, &shown.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-    Ok(text::mid_turn(shown, more))
+    Ok(text::mid_turn(&shown, more))
 }
 
 fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::Fact>, input: &Input) -> Result<()> {

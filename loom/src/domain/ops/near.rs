@@ -1,6 +1,5 @@
-//! The room map: where each session's desk is, and what nearness changes. Desks sit on the floor in metres; loom
-//! seats sessions that work together near each other, and the owner can put a desk anywhere (a pin loom never
-//! moves). Routing reads distances off the same desks the map draws, so what the owner drags is what routes.
+//! The room map: each session's desk on a lot of the floor, and what nearness changes. `settle` works the ties
+//! out once a minute and stores them; every read uses the stored desks and ties.
 
 pub mod affinity;
 pub mod place;
@@ -32,16 +31,22 @@ const MIN_DROP: f64 = 0.15;
 const MIN_GAIN: f64 = 0.25;
 /// The longest the app may hold the seating still (a drag, the pointer over the map).
 const HOLD_MAX: Duration = Duration::from_secs(10 * 60);
+/// A pin of a session away this long lapses, freeing its lot.
+const PIN_LAPSE: Duration = Duration::from_secs(7 * 86_400);
+/// How stale a present desk's `seen_at` may get before settle renews it.
+const SEEN_EVERY: Duration = Duration::from_secs(3600);
 /// Distances closer than this are equal.
 const EVEN: f64 = 0.05;
-/// How far from the room a pinned desk may go, in metres.
+/// How far from the room a pin may point, in metres.
 const FLOOR_LIMIT: f64 = 200.0;
 
 const CHECKED_KEY: &str = "room.desks.checked_at";
 const MOVED_KEY: &str = "room.desks.moved_at";
 const HOLD_KEY: &str = "room.desks.hold_until";
+/// The ties `settle` last worked out, by handle pair.
+const TIES_KEY: &str = "room.desks.ties";
 
-/// A session's desk as `room who --json` shows it.
+/// A desk as the map shows it: its lot's centre in metres.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Desk {
     pub x: f64,
@@ -68,12 +73,24 @@ impl Seated {
     }
 }
 
+/// The pinned desk of a session not in the room: its lot stays taken until the pin lapses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Away {
+    pub handle: String,
+    pub desk: Desk,
+    pub seen_at: Ts,
+}
+
+type Ties = BTreeMap<(String, String), Sources>;
+
 /// Everyone's desk, the ties between them and the floor's spots.
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub seats: Vec<Seated>,
+    pub away: Vec<Away>,
     pub spots: Vec<Spot>,
-    ties: BTreeMap<(String, String), Sources>,
+    ties: Ties,
+    stored: BTreeMap<String, RoomDesk>,
     seating: Seating,
 }
 
@@ -86,10 +103,16 @@ impl Layout {
         self.seats.iter().find(|s| s.session_id == session_id)
     }
 
+    /// Who sits on the lot at `spot`, present or away.
+    pub fn on_lot(&self, spot: Spot) -> Option<(&str, Spot)> {
+        let here = self.seats.iter().map(|s| (s.handle.as_str(), s.at));
+        let away = self.away.iter().map(|a| (a.handle.as_str(), Spot { x: a.desk.x, z: a.desk.z }));
+        here.chain(away).find(|(_, at)| at.distance(spot) < place::SAME_SPOT)
+    }
+
     /// What ties two handles, when anything does.
     pub fn sources(&self, a: &str, b: &str) -> Option<&Sources> {
-        let (a, b) = (a.to_lowercase(), b.to_lowercase());
-        self.ties.get(&if a < b { (a, b) } else { (b, a) })
+        self.ties.get(&pair(a, b))
     }
 
     pub fn w(&self, a: &str, b: &str) -> f64 {
@@ -131,7 +154,7 @@ impl Layout {
             })
     }
 
-    /// Every tied pair, the strongest first.
+    /// Every tied pair in the room, the strongest first.
     pub fn pairs(&self) -> Vec<view::Pair> {
         let mut out: Vec<view::Pair> = Vec::new();
         for (i, a) in self.seats.iter().enumerate() {
@@ -152,6 +175,12 @@ impl Layout {
     }
 }
 
+/// A handle pair as the ties key it: lowercase, the smaller first.
+fn pair(a: &str, b: &str) -> (String, String) {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    if a < b { (a, b) } else { (b, a) }
+}
+
 /// A distance in steps of `EVEN`, so near-equal ones compare equal.
 fn even(d: f64) -> i64 {
     (d / EVEN).round() as i64
@@ -161,8 +190,11 @@ fn round(x: f64) -> f64 {
     (x * 1000.0).round() / 1000.0
 }
 
+/// A session in the room: the session, its handle and its turn state.
+type Person = (Session, String, String);
+
 /// The sessions that hold a desk: live, not a guest, and seen within a day; one per handle, oldest start first.
-fn present(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<(Session, String, String)>> {
+fn present(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<Person>> {
     let quiet_after = ctx.cfg.lost_after()?.as_secs() as i64;
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
@@ -186,39 +218,38 @@ fn present(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<(Session, String, String)>> 
     Ok(out)
 }
 
-/// The room as it stands: recorded desks, and where loom would seat each session that has none yet.
+/// The room as it stands: recorded desks and ties, and where loom would seat each session that has none yet.
 pub fn layout(r: &dyn Reader, ctx: &Ctx) -> Result<Layout> {
     let people = present(r, ctx)?;
-    let stored: BTreeMap<String, RoomDesk> =
-        r.room_desks()?.into_iter().map(|d| (d.handle.to_lowercase(), d)).collect();
+    Ok(arrange(people, r.room_desks()?, stored_ties(r)?))
+}
+
+/// The ties `settle` stored; none when there are none yet or they don't read.
+fn stored_ties(r: &dyn Reader) -> Result<Ties> {
+    let Some(raw) = r.meta(TIES_KEY)? else { return Ok(Ties::new()) };
+    let list: Vec<(String, String, Sources)> = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(list.into_iter().map(|(a, b, s)| (pair(&a, &b), s)).collect())
+}
+
+fn arrange(people: Vec<Person>, desks: Vec<RoomDesk>, ties: Ties) -> Layout {
+    let stored: BTreeMap<String, RoomDesk> = desks.into_iter().map(|d| (d.handle.to_lowercase(), d)).collect();
     let here: BTreeSet<String> = people.iter().map(|(_, h, _)| h.to_lowercase()).collect();
-    // An absent session's pinned desk keeps its spot for when it comes back.
-    let away: Vec<&RoomDesk> =
-        stored.values().filter(|d| d.pinned && !here.contains(&d.handle.to_lowercase())).collect();
-    let sessions: Vec<Session> = people.iter().map(|(s, _, _)| s.clone()).collect();
-    let by_id = affinity::between(r, ctx, &sessions)?;
-    let handle_of: BTreeMap<&str, String> = people.iter().map(|(s, h, _)| (s.id.as_str(), h.to_lowercase())).collect();
-    let mut ties: BTreeMap<(String, String), Sources> = BTreeMap::new();
-    for ((a, b), s) in by_id {
-        if let (Some(ha), Some(hb)) = (handle_of.get(a.as_str()), handle_of.get(b.as_str())) {
-            let k = if ha < hb { (ha.clone(), hb.clone()) } else { (hb.clone(), ha.clone()) };
-            ties.insert(k, s);
-        }
-    }
+    let away: Vec<Away> = stored
+        .values()
+        .filter(|d| d.pinned && !here.contains(&d.handle.to_lowercase()))
+        .map(|d| Away { handle: d.handle.clone(), desk: Desk { x: d.x, z: d.z, pinned: true }, seen_at: d.seen_at })
+        .collect();
     let n = people.len() + away.len();
     let mut w = vec![vec![0.0; n]; n];
     for (i, (_, a, _)) in people.iter().enumerate() {
         for (j, (_, b, _)) in people.iter().enumerate() {
-            let (a, b) = (a.to_lowercase(), b.to_lowercase());
-            if let Some(s) = ties.get(&if a < b { (a, b) } else { (b, a) }) {
-                w[i][j] = s.w();
-            }
+            w[i][j] = ties.get(&pair(a, b)).map_or(0.0, Sources::w);
         }
     }
     let row = |h: &str| stored.get(&h.to_lowercase());
     let mut at: Vec<Option<Spot>> = people.iter().map(|(_, h, _)| row(h).map(|d| Spot { x: d.x, z: d.z })).collect();
     let mut pinned: Vec<bool> = people.iter().map(|(_, h, _)| row(h).is_some_and(|d| d.pinned)).collect();
-    at.extend(away.iter().map(|d| Some(Spot { x: d.x, z: d.z })));
+    at.extend(away.iter().map(|a| Some(Spot { x: a.desk.x, z: a.desk.z })));
     pinned.extend(away.iter().map(|_| true));
     let spots = place::spots(n);
     let mut seating = Seating { at, pinned, w, spots: spots.clone(), centre: place::centre(n) };
@@ -235,7 +266,7 @@ pub fn layout(r: &dyn Reader, ctx: &Ctx) -> Result<Layout> {
             status,
         })
         .collect();
-    Ok(Layout { seats, spots, ties, seating })
+    Layout { seats, away, spots, ties, stored, seating }
 }
 
 /// What one `settle` changed.
@@ -245,31 +276,55 @@ pub struct Settled {
     pub placed: Vec<String>,
     /// Handles loom moved nearer their peers.
     pub moved: Vec<String>,
+    /// Handles whose pin lapsed while they were away.
+    pub lapsed: Vec<String>,
 }
 
-/// `settle` when the last look is older than `CHECK_EVERY`: what the hooks call on each tool call.
+/// Whether the last look is older than `CHECK_EVERY`, so `settle` is due.
+pub fn due(r: &dyn Reader, ctx: &Ctx) -> Result<bool> {
+    Ok(since(r, CHECKED_KEY)?.is_none_or(|t| ctx.now.secs_since(t) >= CHECK_EVERY.as_secs() as i64))
+}
+
+/// `settle` when it is due: what the hooks call, in a write of their own.
 pub fn settle_if_due(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Settled> {
-    if since(&*tx, CHECKED_KEY)?.is_some_and(|t| ctx.now.secs_since(t) < CHECK_EVERY.as_secs() as i64) {
+    if !due(&*tx, ctx)? {
         return Ok(Settled::default());
     }
     settle(tx, ctx)
 }
 
-/// Records a desk for each session that has none where the map already seats it (nobody moves for it), forgets the unpinned desks of sessions
-/// gone for a day, and, at most every `MOVE_EVERY` and never while held, moves up to two unpinned desks when
-/// that cuts the seating's cost by `MIN_DROP`.
+/// Works the ties out and stores them, records newcomers' desks, lets away pins lapse, and at most every
+/// `MOVE_EVERY`, never while held, makes the one step that cuts the seating's cost by `MIN_DROP`.
 pub fn settle(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Settled> {
-    let lay = layout(&*tx, ctx)?;
+    let people = present(&*tx, ctx)?;
+    let ties = work_out_ties(&*tx, ctx, &people)?;
+    let list: Vec<(&String, &String, &Sources)> = ties.iter().map(|((a, b), s)| (a, b, s)).collect();
+    tx.set_meta(TIES_KEY, &serde_json::to_string(&list)?)?;
+    let lay = arrange(people, tx.room_desks()?, ties);
+    let loom = super::overlap::as_loom(tx, ctx)?;
     let mut out = Settled::default();
-    // A first desk is only recorded: the map already drew it there, so nothing moved.
-    for s in lay.seats.iter().filter(|s| !s.stored) {
-        put(tx, &s.handle, s.at, None, ctx.now)?;
-        out.placed.push(s.handle.clone());
+    for s in &lay.seats {
+        match lay.stored.get(&s.handle.to_lowercase()) {
+            None => {
+                tx.put_room_desk(&new_row(&s.handle, s.at, ctx.now))?;
+                placed(tx, &loom, &s.handle, s.at, "new")?;
+                out.placed.push(s.handle.clone());
+            }
+            Some(d) if ctx.now.secs_since(d.seen_at) >= SEEN_EVERY.as_secs() as i64 => {
+                tx.put_room_desk(&RoomDesk { seen_at: ctx.now, ..d.clone() })?;
+            }
+            Some(_) => {}
+        }
     }
     let here: BTreeSet<String> = lay.seats.iter().map(|s| s.handle.to_lowercase()).collect();
-    for d in tx.room_desks()? {
-        if !d.pinned && !here.contains(&d.handle.to_lowercase()) {
+    for d in lay.stored.values().filter(|d| !here.contains(&d.handle.to_lowercase())) {
+        if !d.pinned {
             tx.delete_room_desk(&d.handle)?;
+        } else if ctx.now.secs_since(d.seen_at) >= PIN_LAPSE.as_secs() as i64 {
+            tx.delete_room_desk(&d.handle)?;
+            let ev = loom.event(ty::ROOM_DESK_UNPINNED).subject(d.handle.clone()).data(json!({"why": "lapsed"}));
+            emit(tx, &loom, ev)?;
+            out.lapsed.push(d.handle.clone());
         }
     }
     tx.set_meta(CHECKED_KEY, &ctx.now.to_string())?;
@@ -282,15 +337,29 @@ pub fn settle(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Settled> {
     if step.cost > cost * (1.0 - MIN_DROP) || cost - step.cost < MIN_GAIN {
         return Ok(out);
     }
-    let loom = super::overlap::as_loom(tx, ctx)?;
     for (i, spot) in step.moves {
         let s = &lay.seats[i];
-        put(tx, &s.handle, spot, None, ctx.now)?;
-        moved(tx, &loom, &s.handle, spot)?;
+        let row =
+            lay.stored.get(&s.handle.to_lowercase()).cloned().unwrap_or_else(|| new_row(&s.handle, s.at, ctx.now));
+        tx.put_room_desk(&RoomDesk { x: spot.x, z: spot.z, placed_at: ctx.now, ..row })?;
+        placed(tx, &loom, &s.handle, spot, "nearer")?;
         out.moved.push(s.handle.clone());
     }
     tx.set_meta(MOVED_KEY, &ctx.now.to_string())?;
     Ok(out)
+}
+
+/// The ties between the sessions in the room, keyed by their handles.
+fn work_out_ties(r: &dyn Reader, ctx: &Ctx, people: &[Person]) -> Result<Ties> {
+    let sessions: Vec<Session> = people.iter().map(|(s, _, _)| s.clone()).collect();
+    let handle_of: BTreeMap<&str, &str> = people.iter().map(|(s, h, _)| (s.id.as_str(), h.as_str())).collect();
+    let mut ties = Ties::new();
+    for ((a, b), s) in affinity::between(r, ctx, &sessions)? {
+        if let (Some(ha), Some(hb)) = (handle_of.get(a.as_str()), handle_of.get(b.as_str())) {
+            ties.insert(pair(ha, hb), s);
+        }
+    }
+    Ok(ties)
 }
 
 /// Holds the seating still for `for_` (a drag on the map, the pointer over it): loom moves no desk until then.
@@ -309,35 +378,36 @@ fn since(r: &dyn Reader, key: &str) -> Result<Option<Ts>> {
     Ok(r.meta(key)?.and_then(|v| v.parse().ok()))
 }
 
+/// Desks are the owner's: from a terminal with the owner's proof, or from the app.
 fn owner_only(ctx: &Ctx) -> Result<()> {
-    match ctx.is_human() {
-        true => Ok(()),
-        false => Err(Error::refused(
+    if !ctx.is_human() {
+        return Err(Error::refused(
             "only the owner places desks: drag the roommate on the room map, or run `loom room desk` in a terminal",
-        )),
+        ));
     }
+    ctx.prove_owner()
 }
 
-/// Records a desk; `pin` is who pinned it, none for a desk loom placed.
-fn put(tx: &mut dyn Tx, handle: &str, at: Spot, pin: Option<&str>, now: Ts) -> Result<()> {
-    tx.put_room_desk(&RoomDesk {
+fn new_row(handle: &str, at: Spot, now: Ts) -> RoomDesk {
+    RoomDesk {
         handle: handle.to_string(),
         x: at.x,
         z: at.z,
-        pinned: pin.is_some(),
-        pinned_by: pin.map(str::to_string),
-        pinned_at: pin.map(|_| now),
+        pinned: false,
+        pinned_by: None,
+        pinned_at: None,
         placed_at: now,
-    })
+        seen_at: now,
+    }
 }
 
-fn moved(tx: &mut dyn Tx, loom: &Ctx, handle: &str, at: Spot) -> Result<()> {
-    let ev = loom.event(ty::ROOM_DESK_PLACED).subject(handle.to_string()).data(json!({"x": at.x, "z": at.z}));
-    emit(tx, loom, ev)?;
+fn placed(tx: &mut dyn Tx, loom: &Ctx, handle: &str, at: Spot, why: &str) -> Result<()> {
+    let data = json!({"x": at.x, "z": at.z, "why": why});
+    emit(tx, loom, loom.event(ty::ROOM_DESK_PLACED).subject(handle.to_string()).data(data))?;
     Ok(())
 }
 
-/// What a pin did: the desk's new place, and the desk it swapped with when the spot was taken.
+/// What a pin did: the desk's new place, and the desk it swapped with when the lot was taken.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pinned {
     pub handle: String,
@@ -352,57 +422,73 @@ pub struct Swapped {
     pub desk: Desk,
 }
 
-/// The owner puts `session`'s desk at (x, z) and pins it. A desk already on that spot takes the pinned desk's old
-/// place, keeping its own pin.
-pub fn pin(tx: &mut dyn Tx, ctx: &Ctx, session: &str, x: f64, z: f64) -> Result<Pinned> {
+/// A desk the owner names: a session in the room, or an away pin by its handle.
+struct Named {
+    handle: String,
+    at: Spot,
+    row: Option<RoomDesk>,
+    away: bool,
+}
+
+fn named(tx: &mut dyn Tx, ctx: &Ctx, lay: &Layout, spec: &str) -> Result<Named> {
+    let row = |h: &str| lay.stored.get(&h.to_lowercase()).cloned();
+    if let Some(a) = lay.away.iter().find(|a| a.handle.eq_ignore_ascii_case(spec)) {
+        let at = Spot { x: a.desk.x, z: a.desk.z };
+        return Ok(Named { handle: a.handle.clone(), at, row: row(&a.handle), away: true });
+    }
+    let id = msg::resolve_session(&*tx, ctx, spec)?;
+    let s = lay.seat_of_session(&id).ok_or_else(|| {
+        Error::usage(format!("{spec} has no desk: only live sessions seen in the last day sit in the room"))
+    })?;
+    Ok(Named { handle: s.handle.clone(), at: s.at, row: row(&s.handle), away: false })
+}
+
+/// The owner puts `spec`'s desk on the lot nearest (x, z) and pins it. A desk already on that lot takes the pinned
+/// desk's old lot, keeping its own pin.
+pub fn pin(tx: &mut dyn Tx, ctx: &Ctx, spec: &str, x: f64, z: f64) -> Result<Pinned> {
     owner_only(ctx)?;
     if !(x.is_finite() && z.is_finite() && x.abs() <= FLOOR_LIMIT && z.abs() <= FLOOR_LIMIT) {
         return Err(Error::usage(format!("a desk stands on the floor: x and z within ±{FLOOR_LIMIT} m")));
     }
+    let to = place::snap(x, z);
     let lay = layout(&*tx, ctx)?;
-    let me = seat_named(tx, ctx, &lay, session)?;
-    let to = Spot { x, z };
-    let other = lay
-        .seats
-        .iter()
-        .filter(|s| s.session_id != me.session_id)
-        .find(|s| s.at.distance(to) < place::SAME_SPOT)
-        .cloned();
-    let swapped = match other {
-        Some(o) => {
-            let by = match o.pinned {
-                true => Some(pinned_by(&*tx, &o.handle)?.unwrap_or_else(|| ctx.actor.id.clone())),
-                false => None,
-            };
-            put(tx, &o.handle, me.at, by.as_deref(), ctx.now)?;
-            Some(Swapped { handle: o.handle.clone(), desk: Desk { x: me.at.x, z: me.at.z, pinned: o.pinned } })
-        }
-        None => None,
+    let me = named(tx, ctx, &lay, spec)?;
+    let other = lay.on_lot(to).filter(|(h, _)| !h.eq_ignore_ascii_case(&me.handle)).map(|(h, _)| h.to_string());
+    let mut swapped = None;
+    if let Some(o) = other {
+        let row = lay.stored.get(&o.to_lowercase()).cloned().unwrap_or_else(|| new_row(&o, me.at, ctx.now));
+        tx.put_room_desk(&RoomDesk { x: me.at.x, z: me.at.z, placed_at: ctx.now, ..row.clone() })?;
+        swapped = Some(Swapped { handle: row.handle, desk: Desk { x: me.at.x, z: me.at.z, pinned: row.pinned } });
+    }
+    let base = me.row.unwrap_or_else(|| new_row(&me.handle, to, ctx.now));
+    let row = RoomDesk {
+        x: to.x,
+        z: to.z,
+        pinned: true,
+        pinned_by: Some(ctx.actor.id.clone()),
+        pinned_at: Some(ctx.now),
+        placed_at: ctx.now,
+        ..base
     };
-    put(tx, &me.handle, to, Some(&ctx.actor.id), ctx.now)?;
-    let data = json!({"x": x, "z": z, "swapped": swapped});
+    tx.put_room_desk(&row)?;
+    let data = json!({"x": to.x, "z": to.z, "swapped": swapped});
     emit(tx, ctx, ctx.event(ty::ROOM_DESK_PINNED).subject(me.handle.clone()).data(data))?;
-    Ok(Pinned { handle: me.handle, desk: Desk { x, z, pinned: true }, swapped })
+    Ok(Pinned { handle: me.handle, desk: Desk { x: to.x, z: to.z, pinned: true }, swapped })
 }
 
-/// The owner lets loom place `session`'s desk again: it stays where it is until a better seating moves it.
-pub fn unpin(tx: &mut dyn Tx, ctx: &Ctx, session: &str) -> Result<Desk> {
+/// The owner lets loom place `spec`'s desk again: a desk in the room stays until a better seating moves it, an away
+/// one frees its lot.
+pub fn unpin(tx: &mut dyn Tx, ctx: &Ctx, spec: &str) -> Result<Desk> {
     owner_only(ctx)?;
     let lay = layout(&*tx, ctx)?;
-    let me = seat_named(tx, ctx, &lay, session)?;
-    put(tx, &me.handle, me.at, None, ctx.now)?;
-    emit(tx, ctx, ctx.event(ty::ROOM_DESK_UNPINNED).subject(me.handle.clone()))?;
+    let me = named(tx, ctx, &lay, spec)?;
+    if me.away {
+        tx.delete_room_desk(&me.handle)?;
+    } else {
+        let base = me.row.unwrap_or_else(|| new_row(&me.handle, me.at, ctx.now));
+        tx.put_room_desk(&RoomDesk { pinned: false, pinned_by: None, pinned_at: None, ..base })?;
+    }
+    let data = json!({"x": me.at.x, "z": me.at.z});
+    emit(tx, ctx, ctx.event(ty::ROOM_DESK_UNPINNED).subject(me.handle.clone()).data(data))?;
     Ok(Desk { x: me.at.x, z: me.at.z, pinned: false })
-}
-
-fn pinned_by(r: &dyn Reader, handle: &str) -> Result<Option<String>> {
-    Ok(r.room_desks()?.into_iter().find(|d| d.handle.eq_ignore_ascii_case(handle)).and_then(|d| d.pinned_by))
-}
-
-/// The seat of the session `spec` names (a name, an id or its prefix).
-fn seat_named(tx: &mut dyn Tx, ctx: &Ctx, lay: &Layout, spec: &str) -> Result<Seated> {
-    let id = msg::resolve_session(&*tx, ctx, spec)?;
-    lay.seat_of_session(&id).cloned().ok_or_else(|| {
-        Error::usage(format!("{spec} has no desk: only live sessions seen in the last day sit in the room"))
-    })
 }

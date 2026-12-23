@@ -1,5 +1,4 @@
-//! What the room map reads: `room who` with desks, runtimes and plain-words actions, the ties behind nearness,
-//! the floor's spots, and a feed of what happened since a seq, so the app animates events instead of polling.
+//! What the room map reads: the room with its desks, the ties, the floor's lots, and a feed of what happened.
 
 use std::collections::BTreeMap;
 
@@ -9,10 +8,11 @@ use serde_json::Value;
 use super::super::msg::{self, Kind, Member};
 use super::super::{Ctx, cards, room};
 use super::affinity::Sources;
-use super::place::{self, Spot};
-use super::{Desk, layout};
+use super::place::Spot;
+use super::{Away, Desk, Layout, Swapped, layout};
 use crate::clock::Ts;
 use crate::domain::event::ty;
+use crate::domain::mask;
 use crate::domain::model::Event;
 use crate::domain::runtime::Runtime;
 use crate::error::Result;
@@ -71,26 +71,25 @@ pub struct SpotView {
     pub taken_by: Option<String>,
 }
 
-/// `loom room desk spots`: the spots the floor's lot grid has for this room, row by row.
+/// `loom room desk spots`: the lots of the floor's grid for this room, row by row, and who is on each.
 pub fn spots(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<SpotView>> {
-    let lay = layout(r, ctx)?;
-    Ok(lay
-        .spots
-        .iter()
-        .map(|s| SpotView {
-            x: s.x,
-            z: s.z,
-            taken_by: lay.seats.iter().find(|d| d.at.distance(*s) < place::SAME_SPOT).map(|d| d.handle.clone()),
-        })
-        .collect())
+    Ok(spots_of(&layout(r, ctx)?))
+}
+
+fn spots_of(lay: &Layout) -> Vec<SpotView> {
+    let taken = |s: Spot| lay.on_lot(s).map(|(h, _)| h.to_string());
+    lay.spots.iter().map(|s| SpotView { x: s.x, z: s.z, taken_by: taken(*s) }).collect()
 }
 
 /// `room who` for the map: each member's runtime and action in plain words, each session's desk and the room
 /// mates it hears first.
 pub fn map(r: &dyn Reader, ctx: &Ctx) -> Result<room::Room> {
+    map_with(r, ctx, &layout(r, ctx)?)
+}
+
+fn map_with(r: &dyn Reader, ctx: &Ctx, lay: &Layout) -> Result<room::Room> {
     let mut room = room::who(r, ctx, false)?;
     let cards = cards::cards_of(r, ctx, &room)?;
-    let lay = layout(r, ctx)?;
     let mut runtimes: BTreeMap<String, Option<String>> = BTreeMap::new();
     for m in &mut room.members {
         if !runtimes.contains_key(&m.session_id) {
@@ -135,12 +134,15 @@ fn runtime(r: &dyn Reader, session: &str) -> Result<Option<String>> {
     }))
 }
 
-/// The app's first read of the map: the room as `map` reads it, the floor's spots and the ties.
+/// The app's first read of the map: the room as `map` reads it, the floor's lots, away pins and the ties.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(flatten)]
     pub room: room::Room,
-    pub spots: Vec<Spot>,
+    pub spots: Vec<SpotView>,
+    /// Pinned desks of sessions not in the room: their lots stay taken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub away: Vec<Away>,
     pub pairs: Vec<Pair>,
     /// The newest event seq: the feed's first `since_seq`.
     pub seq: i64,
@@ -148,9 +150,9 @@ pub struct Snapshot {
 
 pub fn snapshot(r: &dyn Reader, ctx: &Ctx) -> Result<Snapshot> {
     let seq = r.last_seq()?;
-    let room = map(r, ctx)?;
     let lay = layout(r, ctx)?;
-    Ok(Snapshot { room, spots: lay.spots.clone(), pairs: lay.pairs(), seq })
+    let room = map_with(r, ctx, &lay)?;
+    Ok(Snapshot { room, spots: spots_of(&lay), away: lay.away.clone(), pairs: lay.pairs(), seq })
 }
 
 /// What happened in the room after a seq, for the map to act out, and each session's turn state now.
@@ -159,6 +161,9 @@ pub struct Feed {
     pub events: Vec<RoomEvent>,
     /// The seq to read after next time.
     pub next_seq: i64,
+    /// `since_seq` was past the newest event (another or a rebuilt database): read the snapshot again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
     pub presence: Vec<Presence>,
 }
 
@@ -186,6 +191,12 @@ pub struct RoomEvent {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desk: Option<Desk>,
+    /// A pin's other desk: the one already on the lot, moved to the pinned desk's old lot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swapped: Option<Swapped>,
+    /// Why a desk changed: `new`, `nearer` (loom placed it), `lapsed` (an away pin ended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// A session's turn state, as `room who` says it.
@@ -224,10 +235,9 @@ pub fn events(r: &dyn Reader, ctx: &Ctx, since_seq: i64, limit: usize) -> Result
         events.push(room_event(r, e)?);
     }
     // A full page ends at its last event; a short one read everything, so the next read starts at the newest.
-    let next_seq = match page.len() == limit {
-        true => page.last().map_or(since_seq, |e| e.seq),
-        false => r.last_seq()?.max(since_seq),
-    };
+    let newest = r.last_seq()?;
+    let next_seq = if page.len() == limit { page.last().map_or(since_seq, |e| e.seq) } else { newest };
+    let reset = since_seq > newest;
     let presence = super::present(r, ctx)?
         .into_iter()
         .map(|(s, handle, status)| {
@@ -235,7 +245,7 @@ pub fn events(r: &dyn Reader, ctx: &Ctx, since_seq: i64, limit: usize) -> Result
             Ok(Presence { handle, status, since })
         })
         .collect::<Result<_>>()?;
-    Ok(Feed { events, next_seq, presence })
+    Ok(Feed { events, next_seq, reset, presence })
 }
 
 fn room_event(r: &dyn Reader, e: &Event) -> Result<RoomEvent> {
@@ -250,6 +260,8 @@ fn room_event(r: &dyn Reader, e: &Event) -> Result<RoomEvent> {
         msg_kind: None,
         text: None,
         desk: None,
+        swapped: None,
+        why: None,
     };
     match e.kind.as_str() {
         ty::MSG_SENT => {
@@ -278,21 +290,32 @@ fn room_event(r: &dyn Reader, e: &Event) -> Result<RoomEvent> {
                 None => None,
             };
         }
-        _ => {
+        ty::ROOM_DESK_PLACED | ty::ROOM_DESK_UNPINNED => {
             out.who = e.subject.clone();
-            let num = |k: &str| e.data.get(k).and_then(Value::as_f64);
-            if let (Some(x), Some(z)) = (num("x"), num("z")) {
-                out.desk = Some(Desk { x, z, pinned: e.kind == ty::ROOM_DESK_PINNED });
-            }
+            out.desk = desk_of(e, false);
+            out.why = text("why");
         }
+        ty::ROOM_DESK_PINNED => {
+            out.who = e.subject.clone();
+            out.desk = desk_of(e, true);
+            out.swapped = e.data.get("swapped").and_then(|v| serde_json::from_value(v.clone()).ok());
+        }
+        _ => {}
     }
     Ok(out)
 }
 
+fn desk_of(e: &Event, pinned: bool) -> Option<Desk> {
+    let num = |k: &str| e.data.get(k).and_then(Value::as_f64);
+    Some(Desk { x: num("x")?, z: num("z")?, pinned })
+}
+
+/// A message's words for a speech bubble: likely secrets withheld, one line, clipped.
 fn bubble(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.chars().count() > BUBBLE_CHARS {
-        true => format!("{}…", line.chars().take(BUBBLE_CHARS).collect::<String>()),
-        false => line,
+    let line = mask::withhold_lines(text).split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > BUBBLE_CHARS {
+        format!("{}…", line.chars().take(BUBBLE_CHARS).collect::<String>())
+    } else {
+        line
     }
 }
