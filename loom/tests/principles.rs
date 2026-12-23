@@ -519,14 +519,14 @@ fn a_hand_back_is_checked_before_it_reaches_the_caller() {
     let t = Transcript::new(&env, "agent-ag-1");
     let report = "Done. You'll need to run the migration manually.";
     t.add(&[prompt("Build the parser")]).add(&ran("c1", "cargo test parser", "12 passed", false));
-    let pre_as = |agent: &str, t: &Transcript, report: &str| -> Value {
+    let pre_as = |env: &Env, agent: &str, t: &Transcript, report: &str| -> Value {
         let input = json!({"session_id": SID, "agent_id": agent, "hook_event_name": "PreToolUse", "cwd": "/tmp",
             "tool_name": "SubagentHandback", "tool_use_id": "h1", "tool_input": {"message": report},
             "agent_transcript_path": t.0.display().to_string()});
         serde_json::from_slice(&loom(&env, true, &["hook", "pre-handback"], Some(input)).stdout).unwrap_or(Value::Null)
     };
-    let pre = |t: &Transcript, report: &str| pre_as("ag-1", t, report);
-    let out = pre(&t, report);
+    let pre = |env: &Env, t: &Transcript, report: &str| pre_as(env, "ag-1", t, report);
+    let out = pre(&env, &t, report);
     let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default();
     assert!(
         out["hookSpecificOutput"]["permissionDecision"] == "deny" && why.contains("run the migration manually"),
@@ -537,14 +537,14 @@ fn a_hand_back_is_checked_before_it_reaches_the_caller() {
         {"type": "tool_result", "tool_use_id": "h1", "is_error": true, "content": why}]}});
     t.add(&[handback("h1", report), refused]).add(&ran("c2", "scripts/run_migration.sh up", "migration ran: 3", false));
     let again = "Done, and the migration ran: 3 applied.";
-    assert_eq!(pre(&t, again), Value::Null, "the next hand-back goes through");
+    assert_eq!(pre(&env, &t, again), Value::Null, "the next hand-back goes through");
     assert_eq!(count(&settled(&mut env)[0], "overturned"), 1, "{:?}", settled(&mut env));
     t.add(&[handback("h2", again)]);
     assert!(!challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&t.0))), "checked once");
 
     let t2 = Transcript::new(&env, "agent-ag-2");
     t2.add(&[prompt("Build the lexer")]);
-    let out = pre_as("ag-2", &t2, report);
+    let out = pre_as(&env, "ag-2", &t2, report);
     let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string();
     let refused = json!({"type": "user", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "h1", "is_error": true, "content": why}]}});
