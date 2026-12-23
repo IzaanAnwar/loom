@@ -248,7 +248,7 @@ fn a_token_split_or_cut_is_still_withheld() {
         let mut env = Env::new(&format!("describe-mask-{name}"));
         env.as_(&session(SID), |tx, ctx| ops::session::start(tx, ctx, SID, Some("/w"), "startup", None).map(|_| ()));
         let d = env.as_(&session(SID), |tx, ctx| ops::describe::set(tx, ctx, SID, &text, "agent"));
-        assert!(!d.text.contains("hp_abcdefghij"), "{name}: {}", d.text);
+        assert!(!d.text.contains("hp_abcde"), "{name}: {}", d.text);
     }
 }
 
