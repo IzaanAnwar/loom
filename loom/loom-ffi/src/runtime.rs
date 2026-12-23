@@ -453,15 +453,24 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
-    let repo_ids = |app: &mut App| {
-        app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, Some(&args.value)))?.complete(loom::gh::repo_id)
-    };
+    let edit = settings::Edit::To(Some(&args.value));
+    if !settings::needs_confirmation(&args.key) {
+        return app.write(Source::Ui, |tx, ctx| {
+            require_owner(ctx)?;
+            settings::change(tx, ctx, &args.key, edit, None)
+        });
+    }
+    let repo_ids =
+        |app: &mut App| app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit))?.complete(loom::gh::repo_id);
     let native = app.read(|r, ctx| {
         require_owner(ctx)?;
         ask_native(r)
     })?;
     let ids = repo_ids(app)?;
-    let confirmation = settings::confirmation(&app.cfg, &args.key, Some(&args.value), &ids)?;
+    // A change that changes nothing asks nobody and writes nothing.
+    let Some(confirmation) = app.read(|r, ctx| settings::confirmation(r, ctx.cfg, &args.key, edit, &ids))? else {
+        return app.read(|r, ctx| settings::unchanged(r, ctx.cfg, &args.key, edit));
+    };
     if native {
         loom::owner::confirm_action(loom::owner::Act::of_key(&args.key), &confirmation.words)?;
     }
@@ -473,9 +482,9 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
             true => {
                 let confirmed =
                     settings::Confirmed { confirmation: &confirmation, proven: None, ids_after: &ids_after };
-                settings::set_confirmed(tx, ctx, &args.key, Some(&args.value), None, &confirmed)
+                settings::set_confirmed(tx, ctx, &args.key, edit, None, &confirmed)
             }
-            false => settings::set(tx, ctx, &args.key, Some(&args.value), None),
+            false => settings::change(tx, ctx, &args.key, edit, None),
         }
     })
 }
