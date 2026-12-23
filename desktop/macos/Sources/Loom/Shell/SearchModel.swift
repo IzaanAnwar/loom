@@ -317,17 +317,18 @@ nonisolated enum SearchSections {
 
     /// The palette's sections for one answer: the top hit, then the groups the engine picked with two rows each (every
     /// message of the owner's holding the words as typed, when those lead). Narrowed to a kind, one list of that kind.
-    static func build(_ answer: SearchAnswer, filter: SearchFilter) -> [SearchSection] {
+    /// `all` (⌘Return) lists every row the answer holds, in every group.
+    static func build(_ answer: SearchAnswer, filter: SearchFilter, all: Bool = false) -> [SearchSection] {
         if filter != .everything {
             let rows = answer.results.filter { filter.admits($0.kind) }
-            return rows.isEmpty ? [] : [SearchSection(title: filter.label, hits: Array(rows.prefix(narrowed)))]
+            return rows.isEmpty ? [] : [SearchSection(title: filter.label, hits: all ? rows : Array(rows.prefix(narrowed)))]
         }
         var out: [SearchSection] = []
         let top = answer.top
         if let top { out.append(SearchSection(title: "Top hit", hits: [top])) }
-        for group in answer.groups where group.shown {
+        for group in answer.groups where group.shown || all {
             let typedHere = group.rows.contains { $0.why == "phrase" }
-            let rows = group.rows.filter { $0.id != top?.id }.prefix(typedHere ? typed : perGroup)
+            let rows = group.rows.filter { $0.id != top?.id }.prefix(all ? group.rows.count : typedHere ? typed : perGroup)
             guard !rows.isEmpty else { continue }
             let held = rows.count + (group.rows.contains { $0.id == top?.id } ? 1 : 0)
             out.append(SearchSection(title: typedHere ? "Your messages" : group.label, hits: Array(rows),
@@ -427,6 +428,9 @@ nonisolated struct SearchRecents: Hashable, Sendable {
         let kind: String
         let title: String
         let target: String
+        /// Where it stood and which item it is on: an open ask opens on Today, a message on an item in its thread.
+        var state: String?
+        var workID: String?
     }
 
     static let limit = 5
@@ -436,7 +440,7 @@ nonisolated struct SearchRecents: Hashable, Sendable {
 
     /// Puts `hit` first, once.
     mutating func remember(_ hit: SearchHit) {
-        let entry = Opened(id: hit.id, kind: hit.kind.rawValue, title: hit.title, target: hit.target)
+        let entry = Opened(id: hit.id, kind: hit.kind.rawValue, title: hit.title, target: hit.target, state: hit.state, workID: hit.workID)
         opened = Array(([entry] + opened.filter { $0.id != hit.id }).prefix(Self.limit))
     }
 
@@ -457,6 +461,9 @@ nonisolated struct SearchRecents: Hashable, Sendable {
 nonisolated extension SearchRecents.Opened {
     /// A hit rebuilt from what was kept, so a recent opens as it did.
     var hit: SearchHit? {
-        SearchHit(.object(["id": .string(id), "kind": .string(kind), "title": .string(title), "target": .string(target)]))
+        SearchHit(.object([
+            "id": .string(id), "kind": .string(kind), "title": .string(title), "target": .string(target),
+            "state": state.map(JSON.string) ?? .null, "work_id": workID.map(JSON.string) ?? .null,
+        ]))
     }
 }

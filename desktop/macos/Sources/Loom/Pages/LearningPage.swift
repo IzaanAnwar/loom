@@ -183,47 +183,47 @@ struct LearningMistakes: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-        PageBody(data: data, title: "Mistakes") { page in
-            let stats = page["stats"]
-            let records = page["mistakes"].array
-            InsightsColumn {
-                PageHeadline(title: "\(plural(stats["escaped"].int ?? 0, "mistake")) escaped in \(days) days; \(stats["caught_before_merge"].text) caught before a merge",
-                             lead: "Guards stopped \(stats["prevented"].text) more. Only mistakes loom saw or you recorded count\((stats["claims_left_out"].int ?? 0) > 0 ? "; \(plural(stats["claims_left_out"].int ?? 0, "agent claim")) left out" : "").")
-                StatLine(stats: [
-                    .init(value: stats["escaped"].text, label: "escaped", isBad: (stats["escaped"].int ?? 0) > 0),
-                    .init(value: stats["caught_before_merge"].text, label: "caught before a merge"),
-                    .init(value: stats["prevented"].text, label: "stopped by guards"),
-                    .init(value: stats["total"].text, label: "recorded in all"),
-                ])
-                ChartCard(title: "By kind", note: "What sort of mistake it was.") {
-                    CountBars(rows: stats["by_kind"].array.prefix(8).map { ($0["key"].text.sentence, $0["n"].double ?? 0) })
-                }
-                ChartCard(title: "Who found them", note: "Where each mistake was noticed.") {
-                    CountBars(rows: stats["by_detected_by"].array.prefix(8).map { ($0["key"].text.sentence, $0["n"].double ?? 0) })
-                }
-                SectionLabel("Latest records")
-                if records.isEmpty { EmptyState.line("No mistakes recorded.").padding(.horizontal, 10) }
-                ForEach(Array(records.prefix(40).enumerated()), id: \.offset) { _, mistake in
-                    ReportRow(title: (mistake["error_text"].string ?? mistake["signal"].string ?? mistake["kind"].text).plainLine,
-                              detail: [mistake["kind"].string?.sentence, mistake["repo"].string, mistake["work_id"].string, mistake["detected_by"].string.map { "found by \($0)" }]
-                                .compactMap { $0 }.joined(separator: " · "),
-                              action: { noting = mistake }) {
-                        if let outcome = StateWord(state: mistake["outcome"].string) { outcome }
-                        Ago(value: mistake["at"])
+            PageBody(data: data, title: "Mistakes") { page in
+                let stats = page["stats"]
+                let records = page["mistakes"].array
+                InsightsColumn {
+                    PageHeadline(title: "\(plural(stats["escaped"].int ?? 0, "mistake")) escaped in \(days) days; \(stats["caught_before_merge"].text) caught before a merge",
+                                 lead: "Guards stopped \(stats["prevented"].text) more. Only mistakes loom saw or you recorded count\((stats["claims_left_out"].int ?? 0) > 0 ? "; \(plural(stats["claims_left_out"].int ?? 0, "agent claim")) left out" : "").")
+                    StatLine(stats: [
+                        .init(value: stats["escaped"].text, label: "escaped", isBad: (stats["escaped"].int ?? 0) > 0),
+                        .init(value: stats["caught_before_merge"].text, label: "caught before a merge"),
+                        .init(value: stats["prevented"].text, label: "stopped by guards"),
+                        .init(value: stats["total"].text, label: "recorded in all"),
+                    ])
+                    ChartCard(title: "By kind", note: "What sort of mistake it was.") {
+                        CountBars(rows: stats["by_kind"].array.prefix(8).map { ($0["key"].text.sentence, $0["n"].double ?? 0) })
                     }
-                    .help("Add a note to \(mistake["id"].text)")
-                    .id(mistake["id"].text)
+                    ChartCard(title: "Who found them", note: "Where each mistake was noticed.") {
+                        CountBars(rows: stats["by_detected_by"].array.prefix(8).map { ($0["key"].text.sentence, $0["n"].double ?? 0) })
+                    }
+                    SectionLabel("Latest records")
+                    if records.isEmpty { EmptyState.line("No mistakes recorded.").padding(.horizontal, 10) }
+                    ForEach(Array(records.prefix(40).enumerated()), id: \.offset) { _, mistake in
+                        ReportRow(title: (mistake["error_text"].string ?? mistake["signal"].string ?? mistake["kind"].text).plainLine,
+                                  detail: [mistake["kind"].string?.sentence, mistake["repo"].string, mistake["work_id"].string, mistake["detected_by"].string.map { "found by \($0)" }]
+                                    .compactMap { $0 }.joined(separator: " · "),
+                                  action: { noting = mistake }) {
+                            if let outcome = StateWord(state: mistake["outcome"].string) { outcome }
+                            Ago(value: mistake["at"])
+                        }
+                        .help("Add a note to \(mistake["id"].text)")
+                        .id(mistake["id"].text)
+                    }
                 }
             }
-        }
-        // The mistake a search found, once the list holds it.
-        .onChange(of: "\(data.revision)|\(String(describing: model.openAt))", initial: true) {
-            guard case .mistake(let id)? = model.openAt else { return }
-            guard id == nil || data.value != nil else { return }
-            let held = data.value?["mistakes"].array.contains { $0["id"].string == id } ?? false
-            model.openAt = nil
-            if let id, held { withMotion(Motion.panel) { proxy.scrollTo(id, anchor: .center) } }
-        }
+            // The mistake a search found, once the list holds it.
+            .onChange(of: "\(data.revision)|\(String(describing: model.openAt))", initial: true) {
+                guard case .mistake(let id)? = model.openAt else { return }
+                guard id == nil || data.value != nil else { return }
+                let held = data.value?["mistakes"].array.contains { $0["id"].string == id } ?? false
+                model.openAt = nil
+                if let id, held { withMotion(Motion.panel) { proxy.scrollTo(id, anchor: .center) } }
+            }
         }
         .sheet(item: Binding(get: { noting.map(Picked.init) }, set: { if $0 == nil { noting = nil } })) { pick in
             MistakeNote(mistake: pick.value, data: data, model: model) { noting = nil }

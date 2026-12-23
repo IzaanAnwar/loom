@@ -171,6 +171,24 @@ import Testing
         #expect(SearchRecents.load(defaults).opened.first?.hit?.id == hits[2].id, "a recent opens as it did")
     }
 
+    @Test func aRecentOpensWhereItDidThen() {
+        var recents = SearchRecents()
+        let ask = SearchHit(Self.row("decision:D-8", "decision", group: "items", target: "/decisions/D-8", state: "open"))!
+        let onItem = SearchHit(Self.row("msg:M-10", "message", group: "messages", target: "/room?m=M-10", work: "ACME-1"))!
+        recents.remember(ask)
+        recents.remember(onItem)
+        let back = recents.opened.compactMap(\.hit).map(SearchOpening.of)
+        #expect(back == [.item("ACME-1", .thread), .ask("D-8")], "state and item kept: \(back)")
+    }
+
+    @Test func commandReturnListsEveryRowHeld() {
+        let answer = Self.answer()
+        let shown = SearchSections.build(answer, filter: .everything).flatMap(\.hits).count
+        let every = SearchSections.build(answer, filter: .everything, all: true)
+        #expect(every.flatMap(\.hits).count == answer.results.count, "every row, docs too")
+        #expect(shown < answer.results.count)
+    }
+
     @Test func theFootSaysWhatIsNotUpToDate() {
         var index = SearchIndex()
         index.lagSeconds = 0
@@ -333,5 +351,75 @@ private func answered(_ call: FakeCore.Call) -> JSON {
         #expect(search.failure == nil && search.answer?.query == "gamma full")
         search.ask("")
         #expect(search.answer == nil && search.failure == nil && !search.pending, "an empty field clears it all")
+    }
+}
+
+/// Which line Return opens: the best result, never a line that changes the search unless it is picked.
+@MainActor @Suite struct PaletteLinesTests {
+    private static func answer(corrected: String? = nil, suggestion: String? = nil, total: Int = 2, relax: Bool = false) -> SearchAnswer {
+        let rows = total == 0 ? [] : (1...total).map { SearchPaletteTests.row("work:ACME-\($0)", "item", group: "items", target: "/work/ACME-\($0)") }
+        return SearchAnswer(.object([
+            "query": "quokka", "corrected_from": corrected.map(JSON.string) ?? .null, "suggestion": suggestion.map(JSON.string) ?? .null,
+            "top": rows.first ?? .null, "results": .array(rows), "total": .number(Double(total)),
+            "groups": .array([.object(["group": "items", "label": "Items", "total": .number(Double(total)), "rows": .array(rows), "shown": true])]),
+            "relax": relax ? .object(["kind": "repo", "label": "loom", "token": "repo:loom"]) : .null,
+        ]))
+    }
+
+    private static func opened(_ lines: [PaletteLine], picked: String? = nil) -> String? {
+        PaletteLines.current(in: lines, picked: picked).map { lines[$0].id }
+    }
+
+    @Test func returnOnACorrectedTypoOpensTheTopHit() {
+        let lines = PaletteLines.build(query: "quokkka", answer: Self.answer(corrected: "quokkka"), filter: .everything, entries: [])
+        #expect(lines.first?.id == "typed", "the correction leads the list")
+        #expect(Self.opened(lines) == "h-work:ACME-1", "Return opens the top hit, not the words as typed")
+        #expect(Self.opened(lines, picked: "typed") == "typed", "picked, it searches as typed")
+    }
+
+    @Test func returnWithADidYouMeanOpensTheTopHit() {
+        let lines = PaletteLines.build(query: "quokka", answer: Self.answer(suggestion: "quokkas"), filter: .everything, entries: [])
+        #expect(lines.first?.isLink == true)
+        #expect(Self.opened(lines) == "h-work:ACME-1", "Return opens the top hit, not the spelling nearby")
+        let up = PaletteLines.step(in: lines, from: PaletteLines.current(in: lines, picked: nil), by: -1)
+        #expect(up.map { lines[$0].id } == "suggestion", "the arrows reach it")
+    }
+
+    @Test func aFilterToDropIsTheDefaultOnlyWhenNothingElseIs() {
+        let alone = PaletteLines.build(query: "x repo:loom", answer: Self.answer(total: 0, relax: true), filter: .everything, entries: [])
+        #expect(Self.opened(alone) == "relax")
+        let place = PaletteEntry(kind: .place, title: "Room", mark: .symbol("bubble")) {}
+        let withPlace = PaletteLines.build(query: "room repo:loom", answer: Self.answer(total: 0, relax: true), filter: .everything, entries: [place])
+        #expect(Self.opened(withPlace)?.hasPrefix("e-") == true, "a place named this opens before the filter comes off")
+        #expect(PaletteLines.current(in: [], picked: nil) == nil)
+    }
+
+    @Test func aPickGoneFromTheListFallsBackToTheBest() {
+        let lines = PaletteLines.build(query: "quokka", answer: Self.answer(), filter: .everything, entries: [])
+        #expect(Self.opened(lines, picked: "h-work:ACME-2") == "h-work:ACME-2", "the pick stays on its row")
+        #expect(Self.opened(lines, picked: "h-work:ACME-9") == "h-work:ACME-1")
+    }
+}
+
+/// A search's landing lives for one navigation, and the room's everyone conversation takes a message once its first
+/// page is in, whether that page holds it or not.
+@MainActor @Suite struct OpenAtTests {
+    @Test func theRoomTakesAMessageOnceItsPageIsIn() {
+        let model = TodayModel()
+        model.openAt = .message("M-9")
+        #expect(model.takeMessage(channel: "all", loaded: false) == nil, "not before the page is in")
+        #expect(model.takeMessage(channel: "repo:loom", loaded: true) == nil, "another channel leaves it")
+        #expect(model.openAt == .message("M-9"))
+        #expect(model.takeMessage(channel: "all", loaded: true) == "M-9", "a reply or an old message opens by id")
+        #expect(model.openAt == nil && model.takeMessage(channel: "all", loaded: true) == nil, "taken once")
+    }
+
+    @Test func aLandingNoViewTookIsDroppedOnTheNextPage() {
+        let model = TodayModel()
+        let hit = SearchHit(SearchPaletteTests.row("msg:M-9", "message", group: "messages", target: "/room?m=M-9"))!
+        model.open(hit)
+        #expect(model.page == .room && model.openAt == .message("M-9"), "its own page change keeps it")
+        model.page = .work
+        #expect(model.openAt == nil, "the next navigation drops it")
     }
 }

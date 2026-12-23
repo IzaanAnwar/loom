@@ -34,35 +34,35 @@ struct ItemDetail: View {
         VStack(alignment: .leading, spacing: 0) {
             if let item {
                 ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        TitleLine(model: model, item: item)
-                        Steps(stage: stage(of: item), hue: item.place?.hue).padding(.top, 2)
-                        Properties(model: model, item: item, stage: stage(of: item), card: shared, detail: detail, since: since, cause: detail?.movedBy)
-                        Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
-                        switch tab {
-                        case .overview:
-                            if let linksFailure {
-                                InlineError(reason: "loom can’t read this card’s links: \(linksFailure)") { await load() }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            TitleLine(model: model, item: item)
+                            Steps(stage: stage(of: item), hue: item.place?.hue).padding(.top, 2)
+                            Properties(model: model, item: item, stage: stage(of: item), card: shared, detail: detail, since: since, cause: detail?.movedBy)
+                            Segments(selection: $tab, options: ItemTab.allCases.map { ($0, title(of: $0)) })
+                            switch tab {
+                            case .overview:
+                                if let linksFailure {
+                                    InlineError(reason: "loom can’t read this card’s links: \(linksFailure)") { await load() }
+                                }
+                                ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
+                            case .activity: ItemActivity(entries: activity)
+                            case .thread: ItemThread(model: model, item: item, card: shared)
                             }
-                            ItemOverview(model: model, item: item, card: shared, detail: detail, links: links, open: open)
-                        case .activity: ItemActivity(entries: activity)
-                        case .thread: ItemThread(model: model, item: item, card: shared)
                         }
+                        .padding(.horizontal, isPanel ? 20 : 28)
+                        .padding(.bottom, 40)
+                        .frame(maxWidth: isPanel ? .infinity : Metrics.column, alignment: .leading)
                     }
-                    .padding(.horizontal, isPanel ? 20 : 28)
-                    .padding(.bottom, 40)
-                    .frame(maxWidth: isPanel ? .infinity : Metrics.column, alignment: .leading)
-                }
-                .scrollIndicators(.automatic)
-                .pinnedHeader { header(item) }
-                .task(id: "\(String(describing: spot))|\(detail != nil)") {
-                    guard let wanted = spot, detail != nil else { return }
-                    // The section is laid out a frame after its tab shows.
-                    await Task.yield()
-                    withMotion(Motion.panel) { proxy.scrollTo(wanted, anchor: .top) }
-                    spot = nil
-                }
+                    .scrollIndicators(.automatic)
+                    .pinnedHeader { header(item) }
+                    .task(id: "\(String(describing: spot))|\(detail != nil)") {
+                        guard let wanted = spot, detail != nil else { return }
+                        // The section is laid out a frame after its tab shows.
+                        await Task.yield()
+                        withMotion(Motion.panel) { proxy.scrollTo(wanted, anchor: .top) }
+                        spot = nil
+                    }
                 }
             } else if let failure {
                 ErrorState(title: "Can’t open this item", reason: failure) { await load() }
@@ -78,8 +78,8 @@ struct ItemDetail: View {
         .onExitCommand { if isPanel { model.select(nil) } }
         .task(id: "\(selection)|\(model.refreshCount)") { await load() }
         .onChange(of: model.openAt, initial: true) { _, wanted in
-            // Only the item the hit named takes it: another item still on screen leaves it be.
-            guard case .item(let id, let part)? = wanted, case .agent(id) = selection else { return }
+            // Only the panel showing the item the hit named takes it; an item's own window leaves it be.
+            guard isPanel, case .item(let id, let part)? = wanted, case .agent(id) = selection else { return }
             model.openAt = nil
             tab = part.onThread ? .thread : .overview
             spot = part == .handoff || part == .links ? part : nil

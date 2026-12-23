@@ -3,9 +3,10 @@ import SwiftUI
 
 /// ⌘K: one field over the page that searches everything loom knows (items, decisions, PRs, room messages, sessions,
 /// what the owner said and agents answered, docs) and finds agents, places, repos and commands. Up and down pick,
-/// Return opens a row where it matched or runs a command (it waits for the answer while one is coming), ⌥Return opens
-/// the item a message led to, Tab and Shift-Tab narrow to a kind, Esc or a click outside closes it. It and its scrim
-/// open together in 150 ms, and close quicker.
+/// Return opens the best row, or the one picked, where it matched or runs a command (it waits for the answer while one
+/// is coming), ⌥Return opens the item a message led to, ⌘Return lists every result, Tab and Shift-Tab narrow to a kind,
+/// Backspace at the start takes off the last filter, Esc or a click outside closes it. It and its scrim open together
+/// in 150 ms, and close quicker.
 struct SearchPalette: View {
     @Bindable var model: TodayModel
     @State private var height: CGFloat = 800
@@ -48,10 +49,19 @@ private struct PaletteCard: View {
     @Bindable private var search: PaletteSearch
     /// The row picked, by its id, so it stays picked when a newer answer moves it.
     @State private var picked: String?
-    /// Return came before the answer: it opens the picked row once the answer is in (with ⌥, the item a message
-    /// led to).
+    /// Return came before the answer: it opens the current row once the answer is in (with ⌥, the item a message led
+    /// to).
     @State private var opening: Bool?
+    /// ⌘Return: every row the answer holds, until the words change.
+    @State private var showsAll = false
+    @State private var pointer = Pointer()
     @FocusState private var focused: Bool
+
+    /// Where the mouse last was, so a row picks only when the mouse moves over it, never as rows move under a still
+    /// mouse.
+    private final class Pointer {
+        var last = NSEvent.mouseLocation
+    }
 
     init(model: TodayModel, close: @escaping () -> Void) {
         self.model = model
@@ -59,75 +69,12 @@ private struct PaletteCard: View {
         search = model.paletteSearch
     }
 
-    struct Entry {
-        enum Kind: String { case place = "Places", agent = "Agents", command = "Commands", item = "Items", space = "Repos" }
-        /// What leads a line: an item's status and an agent's own mark, so a result reads like the line it opens.
-        enum Mark { case symbol(String), item(BoardItem), agent(AgentBoard.LiveSession) }
-        let kind: Kind
-        let title: String
-        var detail = ""
-        /// Words it is found by beyond its title and detail: an item's full title behind its short name.
-        var also = ""
-        /// A hub item: loom's search on this Mac does not hold it, so it is always matched here.
-        var isShared = false
-        let mark: Mark
-        let run: () -> Void
-    }
-
-    /// One line of the list: a place, agent or command found here, a row loom's search found, or one of the lines
-    /// that change the search (the words as typed, a spelling nearby, a filter to take off, a kind's other rows).
-    struct Line: Identifiable {
-        enum Content {
-            case entry(Entry)
-            case hit(SearchHit, rank: Int?)
-            case typed(corrected: String, typed: String)
-            case suggestion(String)
-            case relax(SearchChip)
-            case more(Int, SearchFilter)
-        }
-        let id: String
-        let section: String
-        let content: Content
-
-        /// What VoiceOver says when the line is picked.
-        var spoken: String {
-            switch content {
-            case .entry(let entry): [entry.title, entry.detail].filter { !$0.isEmpty }.joined(separator: ", ")
-            case .hit(let hit, _): [hit.kind.name, hit.title, hit.state].compactMap { $0 }.joined(separator: ", ")
-            case .typed(_, let typed): "Search instead for \(typed)"
-            case .suggestion(let word): "Did you mean \(word)?"
-            case .relax(let chip): "Remove \(chip.kind) \(chip.label)"
-            case .more(let n, let filter): "\(n) more in \(filter.label)"
-            }
-        }
-    }
-
     var body: some View {
         let lines = lines
-        let at = index(in: lines)
+        let at = PaletteLines.current(in: lines, picked: picked)
         let shape = RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous)
         VStack(spacing: 0) {
-            TextField("Search work, room, sessions and docs", text: $model.query)
-                .textFieldStyle(.plain)
-                .font(TextStyle.field)
-                .foregroundStyle(Ink.label)
-                .focused($focused)
-                .padding(.horizontal, 18)
-                .frame(height: 50)
-                .onKeyPress(keys: [.return]) { press in
-                    submit(lines, at: at, alt: press.modifiers.contains(.option))
-                    return .handled
-                }
-                .onKeyPress(.downArrow) { move(lines, from: at, by: 1); return .handled }
-                .onKeyPress(.upArrow) { move(lines, from: at, by: -1); return .handled }
-                // Shift-Tab arrives as Tab with Shift, or as the back-tab character.
-                .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
-                    step(filter: press.modifiers.contains(.shift) || press.key == KeyEquivalent("\u{19}") ? -1 : 1)
-                    return .handled
-                }
-                .onKeyPress(.escape) { close(); return .handled }
-                .accessibilityLabel("Search")
-                .accessibilityValue(lines.indices.contains(at) ? lines[at].spoken : "")
+            field(lines, at: at)
             if !model.query.trimmed.isEmpty {
                 Segments(selection: $search.filter, options: SearchFilter.allCases.map { ($0, $0.label) })
                     .padding(.horizontal, 14)
@@ -136,35 +83,7 @@ private struct PaletteCard: View {
                 if let chips = search.answer?.chips, !chips.isEmpty { chipRow(chips) }
             }
             Rectangle().fill(Ink.line).frame(height: 1)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(lines.indices, id: \.self) { index in
-                            let line = lines[index]
-                            if index == 0 || lines[index - 1].section != line.section, !line.section.isEmpty {
-                                Text(line.section)
-                                    .font(TextStyle.caption)
-                                    .foregroundStyle(Ink.tertiary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, index == 0 ? 4 : 12)
-                                    .padding(.bottom, 4)
-                                    .accessibilityAddTraits(.isHeader)
-                            }
-                            Button { open(line, alt: false) } label: { row(line) }
-                                .buttonStyle(.row(selected: index == at))
-                                .accessibilityLabel(line.spoken)
-                                .accessibilityAddTraits(index == at ? .isSelected : [])
-                                .onHover { if $0 { picked = line.id } }
-                                .id(line.id)
-                        }
-                        if lines.isEmpty { empty }
-                    }
-                    .padding(6)
-                }
-                .frame(maxHeight: Metrics.paletteList)
-                .fixedSize(horizontal: false, vertical: true)
-                .onChange(of: picked) { _, id in if let id { proxy.scrollTo(id) } }
-            }
+            list(lines, at: at)
             Rectangle().fill(Ink.line).frame(height: 1)
             keys
         }
@@ -176,16 +95,16 @@ private struct PaletteCard: View {
         .onChange(of: model.query, initial: true) {
             picked = nil
             opening = nil
+            showsAll = false
             search.ask(model.query)
         }
         .onChange(of: search.filter) { picked = nil }
-        // A Return that came early opens the row once the answer to the newest words is in.
+        // A Return that came early opens the current row once the answer to the newest words is in.
         .onChange(of: search.pending) { _, waiting in
             guard !waiting, let alt = opening else { return }
             opening = nil
             let now = self.lines
-            let at = index(in: now)
-            if now.indices.contains(at) { open(now[at], alt: alt) }
+            if let at = PaletteLines.current(in: now, picked: picked) { open(now[at], alt: alt) }
         }
         .onChange(of: search.answer?.correctedFrom) { _, typed in
             guard let typed, let corrected = search.answer?.query else { return }
@@ -205,6 +124,71 @@ private struct PaletteCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Search")
         .accessibilityAddTraits(.isModal)
+    }
+
+    /// The words, and every key the palette answers. VoiceOver hears a move once, from its announcement.
+    private func field(_ lines: [PaletteLine], at: Int?) -> some View {
+        TextField("Search work, room, sessions and docs", text: $model.query)
+            .textFieldStyle(.plain)
+            .font(TextStyle.field)
+            .foregroundStyle(Ink.label)
+            .focused($focused)
+            .padding(.horizontal, 18)
+            .frame(height: 50)
+            .onKeyPress(keys: [.return]) { press in
+                if press.modifiers.contains(.command) { showAll() } else { submit(lines, at: at, alt: press.modifiers.contains(.option)) }
+                return .handled
+            }
+            .onKeyPress(.downArrow) { move(lines, from: at, by: 1); return .handled }
+            .onKeyPress(.upArrow) { move(lines, from: at, by: -1); return .handled }
+            // Shift-Tab arrives as Tab with Shift, or as the back-tab character. With nothing typed the filters are
+            // hidden, so Tab leaves them be.
+            .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                guard !model.query.trimmed.isEmpty else { return .handled }
+                step(filter: press.modifiers.contains(.shift) || press.key == KeyEquivalent("\u{19}") ? -1 : 1)
+                return .handled
+            }
+            .onKeyPress(.delete) { removeLastChip() ? .handled : .ignored }
+            .onKeyPress(.escape) { close(); return .handled }
+            .accessibilityLabel("Search")
+    }
+
+    private func list(_ lines: [PaletteLine], at: Int?) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(lines.indices, id: \.self) { index in
+                        let line = lines[index]
+                        if index == 0 || lines[index - 1].section != line.section, !line.section.isEmpty {
+                            Text(line.section)
+                                .font(TextStyle.caption)
+                                .foregroundStyle(Ink.tertiary)
+                                .padding(.horizontal, 12)
+                                .padding(.top, index == 0 ? 4 : 12)
+                                .padding(.bottom, 4)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        Button { open(line, alt: false) } label: { row(line) }
+                            .buttonStyle(.row(selected: index == at))
+                            .accessibilityLabel(line.spoken)
+                            .accessibilityAddTraits(index == at ? .isSelected : [])
+                            .onContinuousHover { phase in
+                                guard case .active = phase else { return }
+                                let now = NSEvent.mouseLocation
+                                guard now != pointer.last else { return }
+                                pointer.last = now
+                                picked = line.id
+                            }
+                            .id(line.id)
+                    }
+                    if lines.isEmpty { empty }
+                }
+                .padding(6)
+            }
+            .frame(maxHeight: Metrics.paletteList)
+            .fixedSize(horizontal: false, vertical: true)
+            .onChange(of: picked) { _, id in if let id { proxy.scrollTo(id) } }
+        }
     }
 
     /// The filters the words hold, each with a way to take it off.
@@ -238,16 +222,27 @@ private struct PaletteCard: View {
         }
     }
 
-    @ViewBuilder private func row(_ line: Line) -> some View {
+    @ViewBuilder private func row(_ line: PaletteLine) -> some View {
         switch line.content {
         case .entry(let entry): entryRow(entry)
         case .hit(let hit, _): hitRow(hit)
         case .typed(let corrected, let typed):
-            actionRow("arrow.uturn.backward", "Showing results for “\(corrected)”", action: "Search instead for “\(typed)”")
-        case .suggestion(let word): actionRow("text.magnifyingglass", "Did you mean “\(word)”?", action: nil)
+            linkRow(lead: "Showing results for “\(corrected)” · ", link: "Search instead for “\(typed)”")
+        case .suggestion(let word): linkRow(lead: "Did you mean ", link: "“\(word)”?")
         case .relax(let chip): actionRow("line.3.horizontal.decrease", "Remove \(chip.kind): \(chip.label)", action: "Nothing matches with it")
         case .more(let n, let filter): actionRow("ellipsis", "\(n) more in \(filter.label)", action: nil)
         }
+    }
+
+    /// The engine's correction or a spelling nearby: a link above the results, as the board shows it. Return opens
+    /// the best result, never this, unless it is picked.
+    private func linkRow(lead: String, link: String) -> some View {
+        Text("\(Text(lead).foregroundStyle(Ink.secondary))\(Text(link).foregroundStyle(Ink.accent))")
+            .font(TextStyle.callout)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .contentShape(Rectangle())
     }
 
     /// A line that changes the search rather than opening something.
@@ -262,8 +257,7 @@ private struct PaletteCard: View {
         .frame(height: 32)
         .contentShape(Rectangle())
     }
-
-    private func entryRow(_ entry: Entry) -> some View {
+    private func entryRow(_ entry: PaletteEntry) -> some View {
         HStack(spacing: 10) {
             Group {
                 switch entry.mark {
@@ -342,7 +336,7 @@ private struct PaletteCard: View {
     private var keys: some View {
         HStack(spacing: 14) {
             HStack(spacing: 14) {
-                ForEach([("↑↓", "Move"), ("↩", "Open"), ("⇥", "Narrow"), ("esc", "Close")], id: \.0) { key, word in
+                ForEach([("↑↓", "Move"), ("↩", "Open"), ("⌘↩", "All"), ("⇥", "Narrow"), ("esc", "Close")], id: \.0) { key, word in
                     HStack(spacing: 5) {
                         Text(key).foregroundStyle(Ink.secondary)
                         Text(word).foregroundStyle(Ink.tertiary)
@@ -360,15 +354,8 @@ private struct PaletteCard: View {
         .frame(height: 30)
     }
 
-    /// Where the picked row is now; the first row when it is gone or none was picked.
-    private func index(in lines: [Line]) -> Int {
-        guard let picked, let at = lines.firstIndex(where: { $0.id == picked }) else { return 0 }
-        return at
-    }
-
-    private func move(_ lines: [Line], from at: Int, by step: Int) {
-        guard !lines.isEmpty else { return }
-        let next = min(max(0, at + step), lines.count - 1)
+    private func move(_ lines: [PaletteLine], from at: Int?, by step: Int) {
+        guard let next = PaletteLines.step(in: lines, from: at, by: step) else { return }
         picked = lines[next].id
         AccessibilityNotification.Announcement(lines[next].spoken).post()
     }
@@ -380,80 +367,63 @@ private struct PaletteCard: View {
         AccessibilityNotification.Announcement("Showing \(search.filter.label)").post()
     }
 
+    /// ⌘Return: every result the answer holds, in the palette, as the board's opens its search page.
+    private func showAll() {
+        guard !model.query.trimmed.isEmpty, !showsAll else { return }
+        showsAll = true
+        AccessibilityNotification.Announcement("Showing every result").post()
+    }
+
+    /// Backspace with the caret at the start takes off the last filter the words hold, as the board's does.
+    private func removeLastChip() -> Bool {
+        guard let chip = search.answer?.chips.last,
+              let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+              editor.selectedRange() == NSRange(location: 0, length: 0) else { return false }
+        model.query = chip.removed(from: model.query)
+        return true
+    }
+
     /// Return: a command runs at once; a search row waits for the newest words' answer, as the board's does.
-    private func submit(_ lines: [Line], at: Int, alt: Bool) {
+    private func submit(_ lines: [PaletteLine], at: Int?, alt: Bool) {
         var isCommand = false
-        if lines.indices.contains(at), case .entry(let entry) = lines[at].content { isCommand = entry.kind == .command }
+        if let at, case .entry(let entry) = lines[at].content { isCommand = entry.kind == .command }
         if search.pending, !model.query.trimmed.isEmpty, !isCommand {
             opening = alt
             return
         }
-        if lines.indices.contains(at) { open(lines[at], alt: alt) }
+        if let at { open(lines[at], alt: alt) }
     }
 
-    private var lines: [Line] {
-        let entries = entries
-        let query = model.query.trimmed
-        guard !query.isEmpty else {
-            let recent = search.recents.opened.compactMap(\.hit).map { Line(id: "o-\($0.id)", section: "Recent", content: .hit($0, rank: nil)) }
-            let prompts = search.recentPrompts.map { Line(id: "p-\($0.id)", section: "Your last prompts", content: .hit($0, rank: nil)) }
-            return recent + prompts + entries.map { Line(id: "e-\($0.kind.rawValue)-\($0.title)", section: $0.kind.rawValue, content: .entry($0)) }
-        }
-        var out: [Line] = []
-        var rank = 0
-        if let answer = search.answer {
-            if let typed = answer.correctedFrom {
-                out.append(Line(id: "typed", section: "", content: .typed(corrected: answer.query, typed: typed)))
-            } else if let word = answer.suggestion {
-                out.append(Line(id: "suggestion", section: "", content: .suggestion(word)))
-            }
-            if answer.total == 0, let chip = answer.relax {
-                out.append(Line(id: "relax", section: "", content: .relax(chip)))
-            }
-            for section in SearchSections.build(answer, filter: search.filter) {
-                for hit in section.hits {
-                    rank += 1
-                    out.append(Line(id: "h-\(hit.id)", section: section.title, content: .hit(hit, rank: rank)))
-                }
-                if search.filter == .everything, section.more > 0, let narrows = section.narrows {
-                    out.append(Line(id: "more-\(section.title)", section: section.title, content: .more(section.more, narrows)))
-                }
-            }
-        }
-        // Until loom answers, the items this window holds; after, the places, agents and commands named this.
-        let here = entries.filter { search.answer == nil || $0.kind != .item || $0.isShared }
-        let named = search.filter == .everything ? here : here.filter { $0.kind == .item && search.filter == .items }
-        out += named.prefix(search.answer == nil ? 60 : 6).map {
-            Line(id: "e-\($0.kind.rawValue)-\($0.title)-\($0.detail)", section: search.answer == nil ? $0.kind.rawValue : "Go to", content: .entry($0))
-        }
-        return out
+    private var lines: [PaletteLine] {
+        PaletteLines.build(query: model.query, answer: search.answer, filter: search.filter, all: showsAll, entries: entries,
+                           recents: search.recents.opened.compactMap(\.hit), prompts: search.recentPrompts)
     }
 
-    private var entries: [Entry] {
+    private var entries: [PaletteEntry] {
         let places = Destination.places.flatMap { page in
             ([page.title] + (model.query.isEmpty ? [] : page.aliases)).map { name in
-                Entry(kind: .place, title: name, detail: name == page.title ? "⌘\(String(page.shortcut.character))" : "in \(page.title)",
+                PaletteEntry(kind: .place, title: name, detail: name == page.title ? "⌘\(String(page.shortcut.character))" : "in \(page.title)",
                       mark: .symbol(page.symbol)) {
                     if page == .insights { model.insightsTab = InsightsPage.Tab(alias: name) }
                     model.page = page
                 }
             }
-        } + [Entry(kind: .place, title: "Settings", detail: "⌘,", mark: .symbol("gearshape")) { model.openSettings() }]
+        } + [PaletteEntry(kind: .place, title: "Settings", detail: "⌘,", mark: .symbol("gearshape")) { model.openSettings() }]
         let agents = model.liveSessions.map { session in
             // The sidebar's own second line, so an agent reads the same in both places.
             let line = session.sidebarLine(oldestAsk: model.oldestAsk(from: session.name), now: .now)
-            return Entry(kind: .agent, title: session.name, detail: line.shown + (line.age.map { " · \($0)" } ?? ""),
+            return PaletteEntry(kind: .agent, title: session.name, detail: line.shown + (line.age.map { " · \($0)" } ?? ""),
                          mark: .agent(session)) { model.showAgent(session.id) }
         }
         let commands = model.actions.filter { $0.isEnabled && $0.menu != .navigate && $0.id != "search" }.map { action in
-            Entry(kind: .command, title: action.title, detail: action.shortcutText, mark: .symbol(action.symbol), run: action.run)
+            PaletteEntry(kind: .command, title: action.title, detail: action.shortcutText, mark: .symbol(action.symbol), run: action.run)
         }
         guard !model.query.trimmed.isEmpty else { return places + agents + commands }
         let spaces = model.shell.spaces.map { space in
-            Entry(kind: .space, title: space.name, detail: space.repo, mark: .symbol("folder")) { model.shell.spaceKey = space.key }
+            PaletteEntry(kind: .space, title: space.name, detail: space.repo, mark: .symbol("folder")) { model.shell.spaceKey = space.key }
         }
         let shared = model.sharedItems.map { item in
-            Entry(kind: .item, title: item.short, detail: StageTrack.name(item.stage), also: item.title, isShared: true,
+            PaletteEntry(kind: .item, title: item.short, detail: StageTrack.name(item.stage), also: item.title, isShared: true,
                   mark: item.isArchived ? .symbol("archivebox") : .item(item)) {
                 model.shell.grouping = .shared
                 model.page = .work
@@ -461,7 +431,7 @@ private struct PaletteCard: View {
             }
         }
         let items = model.agentItems.map { item in
-            Entry(kind: .item, title: item.short, detail: "\(item.id) · \(item.place?.title ?? StageTrack.name(item.stage))", also: item.title,
+            PaletteEntry(kind: .item, title: item.short, detail: "\(item.id) · \(item.place?.title ?? StageTrack.name(item.stage))", also: item.title,
                   mark: .item(item)) {
                 if model.shell.grouping == .shared { model.shell.grouping = .status }
                 model.page = .work
@@ -480,7 +450,7 @@ private struct PaletteCard: View {
         return Array((best + rest).prefix(60))
     }
 
-    private func open(_ line: Line, alt: Bool) {
+    private func open(_ line: PaletteLine, alt: Bool) {
         switch line.content {
         case .entry(let entry):
             close()

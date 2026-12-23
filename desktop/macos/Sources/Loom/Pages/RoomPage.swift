@@ -45,7 +45,7 @@ struct RoomPage: View {
             let session = members.first { $0["session_id"].string == wanted || $0["handle"].string == wanted }
             if let id = session?["session_id"].string { show(.session(id)) } else { model.notice = "That session has ended" }
         }
-        // A message search found is in the room's own conversation; that conversation opens it.
+        // A message search found is in the everyone conversation, and only that conversation takes it.
         .onChange(of: model.openAt, initial: true) { _, wanted in
             if case .message? = wanted, target != .channel("all") { show(.channel("all")) }
         }

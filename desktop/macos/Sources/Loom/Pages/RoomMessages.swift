@@ -117,8 +117,7 @@ struct RoomConversation: View {
         .onGeometryChange(for: Bool.self) { $0.size.width < 1100 } action: { isNarrow = $0 }
         .environment(\.roomThreadWork, work)
         .onExitCommand { if thread != nil { open(nil) } }
-        .onChange(of: lines.map(\.id), initial: true) { _, ids in openFound(in: ids) }
-        .onChange(of: model.openAt) { openFound(in: lines.map(\.id)) }
+        .onChange(of: "\(data.value != nil)|\(String(describing: model.openAt))", initial: true) { openFound() }
         .onChange(of: notes) { _, show in
             older = []
             before = nil
@@ -206,11 +205,10 @@ struct RoomConversation: View {
         }
     }
 
-    /// A message search found opens with its thread once it is among the lines read.
-    private func openFound(in ids: [String]) {
-        guard case .message(let id)? = model.openAt, ids.contains(id) else { return }
-        model.openAt = nil
-        open(id)
+    /// A message search found opens with its thread once the first page is in.
+    private func openFound() {
+        guard case .channel(let channel) = target else { return }
+        if let id = model.takeMessage(channel: channel, loaded: data.value != nil) { open(id) }
     }
 
     private func open(_ id: String?) {
