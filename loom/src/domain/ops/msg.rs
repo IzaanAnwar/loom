@@ -217,6 +217,9 @@ impl To {
             };
             return Ok(holder.map(To::Session).unwrap_or_else(|| To::Mailbox(role.to_string())));
         }
+        if let Some(m) = resident_member(r, ctx.now, spec)? {
+            return Ok(m);
+        }
         if mailbox_name(spec) {
             return Ok(To::Mailbox(spec.to_string()));
         }
@@ -242,6 +245,26 @@ impl To {
             To::Work(id) => item_reach::mailbox(id),
         })
     }
+}
+
+/// A helper by its town name: a living one's given name, or any one's full name (a retired helper's mail waits
+/// for it, as for any ended subagent).
+fn resident_member(r: &dyn Reader, now: Ts, spec: &str) -> Result<Option<To>> {
+    let found = match r.resident_by_full_name(spec)? {
+        Some(res) => Some(res),
+        None => match super::resident::living_named(r, spec, now)?.as_slice() {
+            [one] => Some(one.clone()),
+            [] => None,
+            many => {
+                let full: Vec<&str> = many.iter().map(|m| m.full_name.as_str()).collect();
+                return Err(Error::usage(format!("{spec:?} names {} residents; use one of {}", many.len(), full.join(", "))));
+            }
+        },
+    };
+    Ok(found.map(|res| match res.agent_id {
+        Some(agent) => To::Agent(Member { session: res.session_id, agent: Some(agent) }),
+        None => To::Session(res.session_id),
+    }))
 }
 
 /// `[self]`'s id, name or one of its logins.
@@ -284,7 +307,8 @@ fn resolve_agent(r: &dyn Reader, session: &str, spec: &str) -> Result<Member> {
     let matching = |run: &&Run| {
         agent_part(run) == spec
             || agent_type(run) == spec
-            || super::names::agent_name(r, run).is_ok_and(|n| n.eq_ignore_ascii_case(spec))
+            || super::names::agent_name_among(r, run, &agents).is_ok_and(|n| n.eq_ignore_ascii_case(spec))
+            || super::names::default_agent_name(run, &agents).eq_ignore_ascii_case(spec)
             || run.agent_id.as_deref().is_some_and(|a| a.starts_with(spec))
     };
     let live: Vec<&Run> = agents.iter().filter(|run| run.exec_state.is_live()).filter(matching).collect();

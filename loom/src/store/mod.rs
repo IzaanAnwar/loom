@@ -23,7 +23,7 @@ use crate::error::Result;
 pub type Db = SqliteStore;
 
 pub const SCHEMA: &str = include_str!("../../schema.sql");
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 pub use sqlite::REPLAY_KEY;
 
 pub trait Store {
@@ -323,6 +323,15 @@ pub trait Reader {
     fn issue_links(&self, work_id: Option<&str>) -> Result<Vec<IssueLink>>;
     /// Every area claim, or one session's.
     fn area_claims(&self, session_id: Option<&str>) -> Result<Vec<AreaClaim>>;
+    fn resident(&self, id: &str) -> Result<Option<Resident>>;
+    fn resident_by_agent(&self, agent_id: &str) -> Result<Option<Resident>>;
+    fn resident_by_full_name(&self, full_name: &str) -> Result<Option<Resident>>;
+    /// Every resident ever given `name` (case-insensitive), oldest first.
+    fn residents_named(&self, name: &str) -> Result<Vec<Resident>>;
+    /// A session's residents, oldest first.
+    fn residents_of_session(&self, session_id: &str) -> Result<Vec<Resident>>;
+    /// The newest residents, newest first.
+    fn residents_newest(&self, limit: usize) -> Result<Vec<Resident>>;
     /// Every room-map desk, by handle.
     fn room_desks(&self) -> Result<Vec<RoomDesk>>;
     fn hold(&self, id: &str) -> Result<Option<Hold>>;
@@ -508,6 +517,8 @@ pub trait Tx: Reader {
     /// Marks a live hold released; false when it was not live.
     fn release_hold(&mut self, id: &str, at: Ts, why: &str) -> Result<bool>;
     fn delete_area_claim(&mut self, repo: &str, glob: Option<&str>) -> Result<bool>;
+    /// Stores a newly named resident (projection of `resident.named`).
+    fn put_resident(&mut self, r: &Resident) -> Result<()>;
     /// Stores a room-map desk, replacing the handle's.
     fn put_room_desk(&mut self, d: &RoomDesk) -> Result<()>;
     fn delete_room_desk(&mut self, handle: &str) -> Result<bool>;

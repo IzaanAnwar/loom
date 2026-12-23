@@ -1649,6 +1649,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(pid) = input.agent_pid.or_else(host_pid) {
             ops::run::track_agent_process(tx, &run, pid)?;
         }
+        ops::resident::mint(tx, ctx, &run)?;
         if let Some(topic) = spawn.and_then(|s| s.headline) {
             let ctx = Ctx { session_id: input.session_id.clone(), run_id: Some(run.id.clone()), ..ctx.clone() };
             if let Err(e) = ops::topic::claim(tx, &ctx, &topic, run.work_id.as_deref(), Some(&run.id), &|_, _| None) {
@@ -1657,16 +1658,18 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         }
         Ok(())
     })?;
-    let (handle, parent) = app.read(|r, _| {
+    let (handle, parent, resident) = app.read(|r, _| {
         let session = input.session_id.clone().unwrap_or_default();
         let parent = ops::msg::handle(r, &ops::msg::Member::main(&session))?;
-        Ok((ops::msg::handle(r, &ops::msg::Member { session, agent: Some(agent.clone()) })?, parent))
+        let handle = ops::msg::handle(r, &ops::msg::Member { session, agent: Some(agent.clone()) })?;
+        Ok((handle, parent, r.resident_by_agent(&agent)?))
     })?;
     let lessons = app.read(|r, ctx| {
         let repos: Vec<String> = input.cwd.as_deref().and_then(|d| ctx.cfg.gh.repo_for_path(d)).into_iter().collect();
         ops::learning::subagent_lessons(r, ctx.cfg, &repos, ctx.now)
     })?;
-    let mut join = text::subagent_join(&handle, &parent);
+    let me = resident.map(|res| ops::resident::introduce(&res, &parent));
+    let mut join = text::subagent_join(me.as_deref(), &handle, &parent);
     if let Some(t) = app.read(|r, ctx| ops::throttle::active(r, ctx.now))? {
         join.push_str(&format!("\nloom: {}", ops::throttle::line(&t)));
     }

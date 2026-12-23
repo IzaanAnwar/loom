@@ -1189,6 +1189,31 @@ pub struct AreaClaim {
 }
 
 /// Where a session sits on the room map (v28), by its handle so a resumed session keeps it. Metres on the floor.
+
+/// A named resident of the town (`resident.named`): a session's or a subagent's persona, minted once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Resident {
+    /// `a_<agent id>` for a subagent, `s_<session id>` for a session.
+    pub id: String,
+    pub kind: ResidentKind,
+    /// The given name, unique among the living.
+    pub name: String,
+    /// Never used twice.
+    pub full_name: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Its handle when it was named (`Haru/builder-22`): an alias forever.
+    pub handle: String,
+    pub born_at: Ts,
+    /// The `resident.named` event.
+    pub seq: i64,
+}
+
+str_enum!(ResidentKind { Session = "session", Helper = "helper" });
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RoomDesk {
     pub handle: String,

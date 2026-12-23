@@ -817,6 +817,60 @@ CREATE TABLE IF NOT EXISTS room_desks (
   placed_at TEXT NOT NULL,
   seen_at   TEXT NOT NULL
 );
+-- v29: the town. `resident`, `law` and `yard_plot` are projections (`loom rebuild` recreates them); `delivery` is
+-- operational, one row per letter and recipient.
+CREATE TABLE IF NOT EXISTS resident (
+  id         TEXT PRIMARY KEY,                     -- projection: a_<agent id> or s_<session id>
+  kind       TEXT NOT NULL CHECK (kind IN ('session', 'helper')),
+  name       TEXT NOT NULL COLLATE NOCASE,         -- the given name, unique among the living
+  full_name  TEXT NOT NULL UNIQUE COLLATE NOCASE,  -- never used twice
+  session_id TEXT NOT NULL,
+  agent_id   TEXT UNIQUE,
+  role       TEXT,
+  handle     TEXT NOT NULL COLLATE NOCASE,         -- the handle it had when named: an alias forever
+  born_at    TEXT NOT NULL,
+  seq        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS resident_name ON resident (name);
+CREATE INDEX IF NOT EXISTS resident_session ON resident (session_id);
+CREATE INDEX IF NOT EXISTS resident_handle ON resident (handle);
+CREATE TABLE IF NOT EXISTS delivery (
+  msg        TEXT NOT NULL,                        -- M-n
+  member     TEXT NOT NULL,                        -- session, or session/agent
+  state      TEXT NOT NULL CHECK (state IN ('queued', 'offered', 'confirmed', 'answered', 'held', 'parked',
+                                            'proxied', 'returned')),
+  at         TEXT NOT NULL,
+  via        TEXT,
+  resent     INTEGER NOT NULL DEFAULT 0,           -- sent again once, after the transcript showed it missing
+  PRIMARY KEY (msg, member)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS delivery_member ON delivery (member, state);
+CREATE TABLE IF NOT EXISTS law (
+  id         TEXT PRIMARY KEY,                     -- projection: L-n
+  kind       TEXT NOT NULL,                        -- the kind of ask it grants, as `town::law::Kind` writes it
+  label      TEXT NOT NULL,
+  made_at    TEXT NOT NULL,
+  made_by    TEXT NOT NULL,
+  answers    TEXT NOT NULL DEFAULT '[]',           -- the decisions it answered when made
+  revoked_at TEXT,
+  revoked_by TEXT,
+  seq        INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS yard_plot (
+  id         TEXT PRIMARY KEY,                     -- projection: Y-n
+  repo       TEXT NOT NULL,
+  branch     TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  agent_id   TEXT,
+  opened_at  TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  state      TEXT NOT NULL CHECK (state IN ('open', 'archived', 'promoted')),
+  closed_at  TEXT,
+  why        TEXT,
+  work_id    TEXT,
+  seq        INTEGER NOT NULL,
+  UNIQUE (repo, branch)
+);
 -- Words of room messages and item history (titles, bodies, comments, decisions, evidence, handoffs), by event seq.
 CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5 (
   text, content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2');

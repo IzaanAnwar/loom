@@ -5,7 +5,7 @@ use crate::domain::model::{ExecState, Run, RunKind};
 use crate::error::{Error, Result};
 use crate::store::{Reader, RunQuery, Tx};
 
-const WORDS: &[&str] = &[
+pub const WORDS: &[&str] = &[
     "Kaze", "Hikari", "Raijin", "Sora", "Tsuki", "Hoshi", "Kumo", "Yuki", "Ren", "Akira", "Haru", "Mizu", "Kai",
     "Nami", "Hana", "Rin", "Kiri", "Hotaru", "Taiyo", "Arashi", "Kawa", "Mori", "Iwa", "Hono", "Shizuku", "Kaminari",
     "Fuyu", "Natsu", "Aki", "Yoru", "Asahi", "Umi",
@@ -45,15 +45,37 @@ pub fn agent_name(r: &dyn Reader, run: &Run) -> Result<String> {
     agent_name_among(r, run, &all)
 }
 
-/// `agent_name` from every run of the run's session, read once for all of its agents.
+/// `agent_name` from every run of the run's session, read once for all of its agents: the handle it chose, else
+/// its town name, else `<role>-<n>`.
 pub fn agent_name_among(r: &dyn Reader, run: &Run, session_runs: &[Run]) -> Result<String> {
     if let Some(name) = r.meta(&format!("run.agent_name.{}", run.id))? {
         return Ok(name);
     }
+    if let Some(res) = run.agent_id.as_deref().map(|a| r.resident_by_agent(a)).transpose()?.flatten() {
+        return Ok(res.name);
+    }
     Ok(default_agent_name(run, session_runs))
 }
 
-fn default_agent_name(run: &Run, session_runs: &[Run]) -> String {
+/// `<role>-<n>` for a subagent: its handle before it had a name, which still addresses it.
+pub fn role_name(r: &dyn Reader, run: &Run) -> Result<String> {
+    let Some(session) = run.session_id.clone() else { return Ok(format!("{}-1", role(run))) };
+    let all = r.runs(&RunQuery { session_id: Some(session), states: ExecState::ALL.to_vec(), ..Default::default() })?;
+    Ok(default_agent_name(run, &all))
+}
+
+/// `Kaze/builder-1`: a subagent's handle by its role, kept as an alias once it has a name.
+pub fn legacy_handle(r: &dyn Reader, run: &Run) -> Result<String> {
+    let session = match &run.session_id {
+        Some(id) => {
+            r.session(id)?.map(|s| super::msg::session_label(&s)).unwrap_or_else(|| id.chars().take(8).collect())
+        }
+        None => return role_name(r, run),
+    };
+    Ok(format!("{session}/{}", role_name(r, run)?))
+}
+
+pub(crate) fn default_agent_name(run: &Run, session_runs: &[Run]) -> String {
     let role = role(run);
     if run.session_id.is_none() {
         return format!("{role}-1");
