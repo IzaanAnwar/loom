@@ -2363,7 +2363,7 @@ export interface Confirmation {
 /** v3 runtime settings with where each value came from. */
 export interface RuntimeSetting {
   key: string;
-  kind: 'duration' | 'count' | 'text' | 'flag';
+  kind: 'duration' | 'count' | 'text' | 'flag' | 'list';
   value: string;
   default: string;
   about: string;

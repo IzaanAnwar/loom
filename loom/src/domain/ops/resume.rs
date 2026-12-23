@@ -290,13 +290,14 @@ fn has_control(s: &str) -> bool {
 /// When loom last opened a tab for session `id`.
 fn last_reopen(r: &dyn Reader, id: &str) -> Result<Option<Ts>> {
     let q = EventQuery {
-        kinds: vec![ty::SESSION_REOPENED.to_string()],
+        kinds: vec![ty::SESSION_REOPENED.to_string(), ty::SESSION_OPEN_FAILED.to_string()],
         session_id: Some(id.to_string()),
         newest_first: true,
         limit: Some(5),
         ..Default::default()
     };
-    Ok(r.events(&q)?.into_iter().find(|e| e.data["by"] == "loom").map(|e| e.ts))
+    let last = r.events(&q)?.into_iter().find(|e| e.kind == ty::SESSION_OPEN_FAILED || e.data["by"] == "loom");
+    Ok(last.filter(|e| e.kind == ty::SESSION_REOPENED).map(|e| e.ts))
 }
 
 /// What resuming `s` takes; [`list`] fills the restore fields.
@@ -384,6 +385,9 @@ pub fn restore_reason(x: &Resume, now: Ts) -> std::result::Result<String, String
     }
     if let Some(m) = &x.missing {
         return Err(format!("can't be resumed: {m}"));
+    }
+    if let Some(cwd) = x.cwd.as_deref().filter(|c| !Path::new(c).is_dir()) {
+        return Err(format!("its folder {cwd} is gone"));
     }
     Ok(match x.end_reason.as_deref() {
         None => "never ended: the machine or its terminal went down".into(),
@@ -479,6 +483,12 @@ pub fn reopened(tx: &mut dyn Tx, ctx: &Ctx, session: &str, by: &str) -> Result<(
     Ok(())
 }
 
+/// Records that loom's tab for `session` didn't open: its opening mark and its hold end.
+pub fn open_failed(tx: &mut dyn Tx, ctx: &Ctx, session: &str, why: &str) -> Result<()> {
+    super::emit(tx, ctx, ctx.event(ty::SESSION_OPEN_FAILED).session(Some(session)).data(json!({"why": why})))?;
+    Ok(())
+}
+
 /// Finds session `spec` and marks it opening, in one write: two callers can't both open it.
 pub fn claim_one(tx: &mut dyn Tx, ctx: &Ctx, spec: &str, probe: &Probe) -> Result<Resume> {
     let x = find(&*tx, ctx.now, spec, probe)?;
@@ -522,7 +532,11 @@ pub fn backfill(tx: &mut dyn Tx, found: &[Resume]) -> Result<usize> {
 /// what queued while it was closed waits for the person.
 pub fn awaits_person(r: &dyn Reader, session: &str) -> Result<bool> {
     let q = EventQuery {
-        kinds: vec![ty::SESSION_REOPENED.to_string(), ty::SESSION_PROMPTED.to_string()],
+        kinds: vec![
+            ty::SESSION_REOPENED.to_string(),
+            ty::SESSION_PROMPTED.to_string(),
+            ty::SESSION_OPEN_FAILED.to_string(),
+        ],
         session_id: Some(session.to_string()),
         newest_first: true,
         limit: Some(1),

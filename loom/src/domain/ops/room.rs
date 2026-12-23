@@ -92,6 +92,9 @@ pub struct RoomMember {
     pub owes: Vec<String>,
     pub unread: usize,
     pub claims: usize,
+    /// What the session says it is on, when someone wrote or refreshed it (`session describe`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub described: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -305,6 +308,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             owes: Vec::new(),
             unread: msg::unread_of(r, &main, &inbox),
             claims: claims.len(),
+            described: super::describe::written(r, &s.id)?,
         };
         waits.fill(&mut row, &main, session_run.map(|run| run.id.as_str()));
         members.push(row);
@@ -345,6 +349,7 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 owes: Vec::new(),
                 unread: msg::unread_of(r, &m, &inbox),
                 claims: 0,
+                described: None,
             };
             waits.fill(&mut row, &m, Some(run.id.as_str()));
             members.push(row);

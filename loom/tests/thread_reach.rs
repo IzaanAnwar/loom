@@ -521,6 +521,8 @@ fn every_event_people_reads_is_a_join() {
         ("session.unreachable", "a delivery note"),
         ("session.reopened", "a mark; the session.started that follows revives it"),
         ("session.prompted", "a mark; liveness is unchanged"),
+        ("session.open_failed", "a mark that a resume did not open; liveness is unchanged"),
+        ("session.described", "a description, not liveness"),
         ("guest.added", "makes a guest, never on an item"),
         ("guest.revoked", "ends a guest"),
     ];

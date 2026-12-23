@@ -198,9 +198,9 @@ impl std::fmt::Display for Span {
 /// Fetches the PR from GitHub, waiting no longer than `budget` (and the configured GitHub timeout), and writes it;
 /// the fetch's time is what a PR wait's freshness compares with.
 fn refresh(app: &mut App, pr: &str, budget: Option<Duration>) -> Result<gh::sync::PrFetch> {
-    let timeout = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
+    let (timeout, have) = app.read(|r, ctx| Ok((gh::cmd::timeout(r, ctx.cfg), gh::required::Required::load(r)?)))?;
     let timeout = budget.map_or(timeout, |b| b.min(timeout));
-    let fetched = gh::sync::fetch_pr(&app.cfg, pr, timeout, app.clock.now())?;
+    let fetched = gh::sync::fetch_pr(&app.cfg, pr, &have, timeout, app.clock.now())?;
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))?;
     Ok(fetched)
 }

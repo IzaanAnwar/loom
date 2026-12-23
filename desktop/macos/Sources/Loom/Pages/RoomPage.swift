@@ -125,12 +125,17 @@ private struct RoomSidebar: View {
             HStack {
                 Circle().fill(member["status"].string == "live" || member["status"].string == "working" ? Color.green : Color.secondary.opacity(0.4))
                     .frame(width: 7, height: 7)
-                Text(member["handle"].text).lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(member["handle"].text).lineLimit(1)
+                    if let described = member["described"].string {
+                        Text(described).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
                 Spacer()
                 if let unread = member["unread"].int, unread > 0 { Text("\(unread)").foregroundStyle(.secondary) }
             }
             .padding(.leading, CGFloat(depth) * 14)
-            .help(member["doing"].string ?? member["status"].text)
+            .help(member["described"].string ?? member["doing"].string ?? member["status"].text)
             .tag(RoomTarget.session(member["session_id"].text, member["handle"].text))
             ForEach(children, id: \.self) { child in sessionRow(child, members: members, depth: depth + 1) }
         })
