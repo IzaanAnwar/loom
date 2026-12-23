@@ -238,6 +238,20 @@ fn a_secret_in_the_models_answer_is_withheld() {
     assert!(kept.contains("withheld"), "{kept}");
 }
 
+/// A token is withheld when a control character splits it, and when the description's length cut falls inside it.
+#[test]
+fn a_token_split_or_cut_is_still_withheld() {
+    let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let split = format!("Using g\u{7}{}", &token[1..]);
+    let crossing = format!("{} {token}", "x".repeat(270));
+    for (name, text) in [("split", split), ("crossing", crossing)] {
+        let mut env = Env::new(&format!("describe-mask-{name}"));
+        env.as_(&session(SID), |tx, ctx| ops::session::start(tx, ctx, SID, Some("/w"), "startup", None).map(|_| ()));
+        let d = env.as_(&session(SID), |tx, ctx| ops::describe::set(tx, ctx, SID, &text, "agent"));
+        assert!(!d.text.contains("hp_abcdefghij"), "{name}: {}", d.text);
+    }
+}
+
 /// Only the owner or the session itself writes a description; an agent never overwrites the owner's, and terminal
 /// escapes are stripped.
 #[test]

@@ -208,7 +208,9 @@ pub fn may_write(r: &dyn Reader, ctx: &Ctx, sid: &str) -> Result<()> {
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, sid: &str, text: &str, by: &str) -> Result<Description> {
     let s = tx.session(sid)?.ok_or_else(|| Error::not_found("session", sid))?;
     may_write(&*tx, ctx, sid)?;
-    let text = crate::domain::mask::withhold_lines(&clean(text));
+    // Masked before the cut, so a token crossing it is caught whole, and after, on exactly what is kept.
+    let unmasked = crate::domain::mask::withhold_lines(&strip_escapes(text));
+    let text = crate::domain::mask::withhold_lines(&clean(&unmasked));
     if text.is_empty() {
         return Err(Error::usage("a description needs some words"));
     }
