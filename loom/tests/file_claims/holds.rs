@@ -81,6 +81,22 @@ fn one_sessions_branches_for_one_item_settle() {
     assert!(refused(&edit(&mut env, "s2", &c, 3, "other session")).contains("item-1-"));
 }
 
+/// Two subagents of one session, on two items, still meet at an edit: only one item's branches are its own series.
+#[test]
+fn one_sessions_subagents_on_two_items_still_meet() {
+    let mut env = Env::new("claims-sibling-items");
+    env.start_session("s1");
+    let first = env.work("invoices");
+    let second = env.work("refunds");
+    env.subagent("s1", "agent-b1", &first);
+    env.subagent("s1", "agent-b2", &second);
+    let repo = Repo::new(&env.dir);
+    let a = repo.branch("item-1-a", "main");
+    let b = repo.branch("item-2-b", "main");
+    assert_eq!(edit_as(&mut env, agent("s1", "agent-b1"), &a, 3, "first"), Verdict::Free);
+    assert!(refused(&edit_as(&mut env, agent("s1", "agent-b2"), &b, 3, "second")).contains("item-1-a"));
+}
+
 /// Every live file hold is in `loom coord` with its id, path, branch and holder, the caller's own included. Another
 /// session can't drop it; its holder can, and so can the owner; the refusal names the id.
 #[test]

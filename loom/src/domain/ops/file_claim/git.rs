@@ -70,7 +70,7 @@ impl Budget {
 pub enum NoAnswer {
     OutOfTime,
     Unreadable,
-    /// git can't take `merge-tree --write-tree --merge-base` (before 2.40): the judgement can't be made here.
+    /// git can't run `merge-tree --write-tree` as loom asks (before 2.40): the judgement can't be made here.
     OldGit,
 }
 
@@ -199,10 +199,25 @@ pub fn conflicts(ours: &Tree, theirs: &Theirs, b: &Budget) -> Result<bool, NoAns
     Ok(!conflicted(ours, theirs, b)?.is_empty())
 }
 
-/// The paths of `ours`'s changes that conflict with `theirs` (empty when git merges them). A store that reads further
-/// stores, before or after git ran, or an object git lacks, is unreadable: the judgement would rest on objects nobody
-/// named. A git that can't take `--merge-base` (exit 129) is too old to judge.
+/// The paths of `ours`'s changes that conflict with `theirs` (empty when git merges them).
 pub fn conflicted(ours: &Tree, theirs: &Theirs, b: &Budget) -> Result<BTreeSet<String>, NoAnswer> {
+    conflicted_onto(ours, theirs, None, b)
+}
+
+/// The paths of `ours`'s changes that conflict with `theirs`, as `git merge` would merge the two: each tree is
+/// committed on its head in a scratch store, so git finds the merge base itself (for a criss-cross history, the
+/// virtual one). With `onto`, `theirs` is first taken as it would stand once it merged that commit, keeping its own
+/// side where the two conflict, so only what `ours` adds is charged; a git that can't take `-X` judges `theirs` as it
+/// is.
+///
+/// A store that reads further stores, before or after git ran, or an object git lacks, is unreadable: the judgement
+/// would rest on objects nobody named. A git that can't take `merge-tree --write-tree` (exit 129) is too old to judge.
+pub fn conflicted_onto(
+    ours: &Tree,
+    theirs: &Theirs,
+    onto: Option<&str>,
+    b: &Budget,
+) -> Result<BTreeSet<String>, NoAnswer> {
     let mut stores = vec![ours.objects.clone()];
     if let Some(other) = theirs.objects.as_ref().filter(|o| **o != ours.objects) {
         stores.push(other.clone());
@@ -219,12 +234,20 @@ pub fn conflicted(ours: &Tree, theirs: &Theirs, b: &Budget) -> Result<BTreeSet<S
     let joined = std::env::join_paths(&alternates).map_err(|_| NoAnswer::Unreadable)?;
     let env =
         [("GIT_OBJECT_DIRECTORY", scratch_objects.into_os_string()), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", joined)];
-    let Some(base) = out(&ours.dir, &["merge-base", &ours.head, &theirs.head], &env, None, b)? else {
-        return Err(NoAnswer::Unreadable);
-    };
-    let base = format!("--merge-base={}", base.trim());
-    let args = ["merge-tree", "--write-tree", "--name-only", "-z", &base, &ours.tree, &theirs.tree];
-    let o = run(&ours.dir, &args, &env, None, b)?;
+    let dir = &ours.dir;
+    let mine_c = scratch_commit(dir, &ours.tree, &[&ours.head], &env, b)?;
+    let mut theirs_c = scratch_commit(dir, &theirs.tree, &[&theirs.head], &env, b)?;
+    if let Some(onto) = onto {
+        let o = run(dir, &["merge-tree", "--write-tree", "-X", "theirs", onto, &theirs_c], &env, None, b)?;
+        let tree = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or_default().trim().to_string();
+        match o.status.code() {
+            Some(0 | 1) if is_oid(&tree) => theirs_c = scratch_commit(dir, &tree, &[onto, &theirs_c], &env, b)?,
+            Some(129) => {}
+            _ => return Err(NoAnswer::Unreadable),
+        }
+    }
+    let args = ["merge-tree", "--write-tree", "--name-only", "-z", &mine_c, &theirs_c];
+    let o = run(dir, &args, &env, None, b)?;
     if !readable() {
         return Err(NoAnswer::Unreadable);
     }
@@ -236,6 +259,26 @@ pub fn conflicted(ours: &Tree, theirs: &Theirs, b: &Budget) -> Result<BTreeSet<S
         Some(129) => Err(NoAnswer::OldGit),
         _ => Err(NoAnswer::Unreadable),
     }
+}
+
+/// A commit of `tree` (or a commit's tree) on `parents` in `env`'s scratch store, unsigned whatever the user's config
+/// says.
+fn scratch_commit(dir: &Path, tree: &str, parents: &[&str], env: &Env, b: &Budget) -> Result<String, NoAnswer> {
+    let mut with_id = env.to_vec();
+    for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+        with_id.push((key, "loom".into()));
+    }
+    for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+        with_id.push((key, "loom@localhost".into()));
+    }
+    let tree = format!("{tree}^{{tree}}");
+    let mut args = vec!["commit-tree", "--no-gpg-sign", tree.as_str()];
+    for p in parents {
+        args.extend(["-p", p]);
+    }
+    args.extend(["-m", "loom"]);
+    let commit = need(dir, &args, &with_id, None, b)?.trim().to_string();
+    if is_oid(&commit) { Ok(commit) } else { Err(NoAnswer::Unreadable) }
 }
 
 /// Whether any conflict `git merge-tree --name-only -z` reports names one of `mine`. Its messages name every path a
@@ -585,6 +628,74 @@ fn is_oid(s: &str) -> bool {
 /// The merge base of two commits, when git finds one.
 pub fn merge_base(dir: &Path, a: &str, b2: &str, b: &Budget) -> Result<Option<String>, NoAnswer> {
     Ok(out(dir, &["merge-base", a, b2], &[], None, b)?.map(|s| s.trim().to_string()))
+}
+
+/// What a judgement learned about branches, kept for its length: many reservations share one branch and commit.
+#[derive(Debug, Default)]
+pub struct Branches {
+    named: BTreeMap<(PathBuf, String), bool>,
+    reached: BTreeMap<(PathBuf, String), Option<bool>>,
+}
+
+impl Branches {
+    /// Whether nothing of `commit`, made on `branch`, can land from a branch any more: the caller's repo (`dir`) and
+    /// the rival's own (`objects`'s, when it still exists) both lack `branch`, locally and as `origin`'s, and no
+    /// branch of theirs reaches `commit`. A commit neither repo has is not called abandoned.
+    pub fn abandoned(
+        &mut self,
+        dir: &Path,
+        objects: &Path,
+        branch: &str,
+        commit: &str,
+        b: &Budget,
+    ) -> Result<bool, NoAnswer> {
+        let repos: Vec<&Path> = std::iter::once(dir).chain(objects.parent().filter(|r| r.is_dir())).collect();
+        for repo in &repos {
+            if self.has(repo, branch, b)? {
+                return Ok(false);
+            }
+        }
+        let mut seen = false;
+        for repo in &repos {
+            match self.reach(repo, commit, b)? {
+                Some(true) => return Ok(false),
+                Some(false) => seen = true,
+                None => {}
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Whether `repo` has `branch`, locally or as `origin`'s.
+    fn has(&mut self, repo: &Path, branch: &str, b: &Budget) -> Result<bool, NoAnswer> {
+        let key = (repo.to_path_buf(), branch.to_string());
+        if let Some(known) = self.named.get(&key) {
+            return Ok(*known);
+        }
+        let refs = [format!("refs/heads/{branch}"), format!("refs/remotes/origin/{branch}")];
+        let args = ["for-each-ref", "--format=%(refname)", refs[0].as_str(), refs[1].as_str()];
+        let has = need(repo, &args, &[], None, b)?.lines().any(|l| refs.iter().any(|r| r == l.trim()));
+        self.named.insert(key, has);
+        Ok(has)
+    }
+
+    /// Whether a local or `origin` branch of `repo` reaches `commit`; `None` when `repo` lacks the commit.
+    fn reach(&mut self, repo: &Path, commit: &str, b: &Budget) -> Result<Option<bool>, NoAnswer> {
+        let key = (repo.to_path_buf(), commit.to_string());
+        if let Some(known) = self.reached.get(&key) {
+            return Ok(*known);
+        }
+        let reached = if has_commit(repo, commit, b)? {
+            let contains = format!("--contains={commit}");
+            let args =
+                ["for-each-ref", "--count=1", &contains, "--format=%(refname)", "refs/heads", "refs/remotes/origin"];
+            Some(!need(repo, &args, &[], None, b)?.trim().is_empty())
+        } else {
+            None
+        };
+        self.reached.insert(key, reached);
+        Ok(reached)
+    }
 }
 
 /// Whether `sha` names a commit in this repo.
