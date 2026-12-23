@@ -612,6 +612,25 @@ pub fn gate(
         Ok(None) => return Ok(None),
         Err(e) => return Ok(Some(no_answer(url, e))),
     };
+    // A PR that can't merge with its own base is told so, never charged to a rival on the same files.
+    if let Some(t) = &tip {
+        match git::base_conflicts(&files.top, t, &head, b) {
+            Ok(paths) => {
+                if let Some(path) = paths.into_iter().next() {
+                    return Ok(Some(ClaimsVerdict {
+                        reason: "base_conflict".into(),
+                        path: Some(path.clone()),
+                        theirs: None,
+                        text: format!(
+                            "loom: {url} conflicts with its base {base} on {path}: update it with {base} (merge or \
+                             rebase), then run the gate again."
+                        ),
+                    }));
+                }
+            }
+            Err(e) => return Ok(Some(no_answer(url, e))),
+        }
+    }
     let skip = Skip { onto: tip.as_deref(), ..skip };
     let v = super::judge_made(l, &p, None, skip, b)?;
     if let Some((path, who, _)) = v.conflicts.first() {
