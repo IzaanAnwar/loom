@@ -1952,3 +1952,139 @@ fn spawns_started_out_of_order_each_get_their_own_kind_and_item() {
     assert_eq!(of("ag-build"), ("builder".to_string(), build));
     assert_eq!(of("ag-review"), ("reviewer".to_string(), review));
 }
+
+/// Two spawns whose subagents start in the other order, so each start takes the other's spawn.
+struct Crossed {
+    b: Bin,
+    app: PathBuf,
+    build: String,
+    review: String,
+}
+
+impl Crossed {
+    fn new(name: &str) -> Crossed {
+        let b = Bin::new(name);
+        let app = b.clone_dir("acme-app");
+        b.start("s1", &app);
+        let s1 = [("LOOM_SESSION", "s1")];
+        let item = |title: &str| {
+            let made = b.json(&["work", "new", title, "--repo", "app", "--type", "feature"], &s1);
+            made.pointer("/work/id").or(made.get("id")).and_then(Value::as_str).unwrap().to_string()
+        };
+        let (build, review) = (item("Invoice export"), item("Receipts page"));
+        Crossed { b, app, build, review }
+    }
+
+    /// Spawns `(tool use, agent, prompt)` in order, starts them in reverse, writes each transcript from `lines` and,
+    /// with `meta`, the `.meta.json` naming its Agent call, then runs one tool call each; each agent's (kind, item).
+    fn run(&self, spawns: &[(&str, &str, String)], lines: &dyn Fn(&str, &str) -> Vec<Value>, meta: bool) -> Runs {
+        let (b, app) = (&self.b, &self.app);
+        let session_transcript = b.dir.join("s1.jsonl");
+        for (tool_use, _, prompt) in spawns {
+            b.hook(
+                "pre-agent",
+                json!({"session_id": "s1", "cwd": app, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                       "tool_use_id": tool_use, "tool_input": {"subagent_type": "general-purpose", "prompt": prompt,
+                       "description": "spawn"}}),
+            );
+        }
+        for (tool_use, agent, prompt) in spawns.iter().rev() {
+            b.hook(
+                "subagent-start",
+                json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": app,
+                       "transcript_path": session_transcript, "hook_event_name": "SubagentStart"}),
+            );
+            let path = b.dir.join(format!("s1/subagents/agent-{agent}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text: String = lines(agent, prompt).iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, text).unwrap();
+            if meta {
+                let meta = json!({"agentType": "general-purpose", "toolUseId": tool_use});
+                std::fs::write(path.with_extension("meta.json"), meta.to_string()).unwrap();
+            }
+        }
+        for (tool_use, agent, _) in spawns {
+            b.hook(
+                "pre-bash",
+                json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": app,
+                       "transcript_path": session_transcript, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                       "tool_use_id": format!("{tool_use}-ls"), "tool_input": {"command": "ls"}}),
+            );
+        }
+        Runs(b.json(&["run", "list"], &[]))
+    }
+
+    fn spawns(&self, review: String) -> Vec<(&'static str, &'static str, String)> {
+        let build = format!("Work: {}\n\nBuild the invoice export and open a PR.", self.build);
+        vec![("tu-build", "ag-build", build), ("tu-review", "ag-review", review)]
+    }
+}
+
+struct Runs(Value);
+
+impl Runs {
+    fn of(&self, agent: &str) -> (String, String) {
+        let run = self.0.as_array().unwrap().iter().find(|r| r["agent_id"] == agent).unwrap();
+        (run["kind"].as_str().unwrap().to_string(), run["work_id"].as_str().unwrap_or_default().to_string())
+    }
+}
+
+fn said(agent: &str, content: Value) -> Value {
+    json!({"type": "user", "agentId": agent, "message": {"role": "user", "content": content}})
+}
+
+fn attachment(agent: &str) -> Value {
+    json!({"type": "attachment", "agentId": agent, "isSidechain": true})
+}
+
+/// A run is paired with its own spawn by the Agent call id in its `.meta.json`, though its transcript has no prompt.
+#[test]
+fn the_agent_call_id_pairs_a_run_exactly() {
+    let c = Crossed::new("orch-pair-exact");
+    let spawns = c.spawns(format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review));
+    let runs = c.run(&spawns, &|agent, _| vec![attachment(agent)], true);
+    assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
+    assert_eq!(runs.of("ag-review"), ("reviewer".to_string(), c.review.clone()));
+}
+
+/// With no call id, a prompt that names no kind or item takes neither from the spawn its start guessed.
+#[test]
+fn a_prompt_naming_no_kind_keeps_nothing_from_a_guessed_spawn() {
+    let c = Crossed::new("orch-pair-closed");
+    let spawns = c.spawns("Summarise the changelog.".to_string());
+    let runs = c.run(&spawns, &|agent, prompt| vec![said(agent, json!(prompt))], false);
+    assert_eq!(runs.of("ag-review"), ("other".to_string(), String::new()), "not the builder's kind or item");
+    assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
+}
+
+/// A fork's prompt is its directive, after Claude Code's boilerplate block.
+#[test]
+fn a_fork_takes_the_kind_and_item_its_directive_names() {
+    let c = Crossed::new("orch-pair-fork");
+    let spawns = c.spawns(format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review));
+    let fork = |agent: &str, prompt: &str| {
+        let rules = "You are a worker fork.\n\nHard rules:\n- one\n- two\n- three\n- four\n- five\n";
+        let text = format!("<fork-boilerplate>\n{rules}</fork-boilerplate>\n\nYour directive: {prompt}");
+        let content = json!([{"type": "tool_result", "tool_use_id": "tu-parent", "content": "ok"},
+                             {"type": "text", "text": text}]);
+        vec![attachment(agent), said(agent, content)]
+    };
+    let runs = c.run(&spawns, &fork, false);
+    assert_eq!(runs.of("ag-review"), ("reviewer".to_string(), c.review.clone()));
+    assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
+}
+
+/// The prompt is found however many lines the runtime writes before it.
+#[test]
+fn a_prompt_after_many_attachment_lines_still_pairs() {
+    let c = Crossed::new("orch-pair-late");
+    let spawns = c.spawns(format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review));
+    let late = |agent: &str, prompt: &str| {
+        let mut lines: Vec<Value> = (0..30).map(|_| attachment(agent)).collect();
+        lines.push(said(agent, json!(prompt)));
+        lines
+    };
+    let runs = c.run(&spawns, &late, false);
+    assert_eq!(runs.of("ag-review"), ("reviewer".to_string(), c.review.clone()));
+    assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
+}

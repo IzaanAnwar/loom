@@ -397,14 +397,15 @@ pub fn resumed(
     heartbeat(tx, ctx, &run.id)
 }
 
-/// A subagent's first tool call: its run takes the kind and item its own prompt names. SubagentStart can't tell which
-/// spawn started (its input carries no prompt and the transcript isn't written yet), so the spawn it took is a guess
-/// this corrects, once per run.
-pub fn pair(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, kind: RunKind, work: Option<&str>) -> Result<()> {
+/// A subagent's first tool call: its run takes the kind and item of its own spawn (`exact`: matched by the Agent
+/// call's id), else of its own prompt, and no item when that names none. SubagentStart can't tell which spawn
+/// started (its input carries no prompt or call id), so the spawn it took is a guess this corrects, once per run.
+pub fn pair(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, kind: RunKind, work: Option<&str>, exact: bool) -> Result<()> {
     if let Some(w) = work.filter(|w| run.work_id.as_deref() != Some(*w)) {
         bind(tx, ctx, &run.id, w, run.parent_run_id.as_deref(), Some(kind))?;
     }
-    let data = json!({"kind": kind, "was": run.kind, "work_id": work});
+    let unbound = work.is_none() && run.work_id.is_some();
+    let data = json!({"kind": kind, "was": run.kind, "work_id": work, "exact": exact, "unbound": unbound});
     let on = work.or(run.work_id.as_deref());
     let ev = ctx.event(ty::RUN_PAIRED).session(run.session_id.as_deref()).run(Some(&run.id)).work(on);
     emit(tx, ctx, ev.data(data)).map(drop)

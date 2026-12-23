@@ -13,8 +13,6 @@ const GH_STEP: Duration = Duration::from_millis(50);
 const TRANSCRIPT_TAIL: u64 = 256 * 1024;
 /// A compaction summary sits behind the files Claude Code restores after it, which can be large.
 const SUMMARY_TAIL: u64 = 4 * 1024 * 1024;
-/// A subagent's prompt is its transcript's first user message, within the hook output written before it.
-const PROMPT_LINES: usize = 20;
 const MAX_ANCESTORS: usize = 8;
 
 /// The agent runtime process this hook runs under and its command name: the nearest ancestor that is one
@@ -209,17 +207,29 @@ pub fn last_assistant_text(path: &str) -> Option<String> {
     })
 }
 
-/// The first user message in a transcript: a subagent's prompt.
+/// The first user message in a transcript: a subagent's prompt, or a fork's directive.
 pub fn first_prompt(path: &str) -> Option<String> {
     use std::io::BufRead;
     let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    file.lines().take(PROMPT_LINES).map_while(Result::ok).find_map(|line| {
+    let first = file.lines().map_while(Result::ok).find_map(|line| {
         let v: serde_json::Value = serde_json::from_str(&line).ok()?;
-        if v.get("type")?.as_str()? != "user" {
-            return None;
-        }
-        content_text(v.pointer("/message/content")?)
-    })
+        (v.get("type")?.as_str()? == "user").then_some(v)
+    })?;
+    content_text(first.pointer("/message/content")?).map(directive)
+}
+
+/// A fork's prompt is the text after Claude Code's `<fork-boilerplate>` block and its `Your directive:`.
+fn directive(text: String) -> String {
+    let Some((_, rest)) = text.split_once("</fork-boilerplate>") else { return text };
+    let rest = rest.trim_start();
+    rest.strip_prefix("Your directive:").unwrap_or(rest).trim_start().to_string()
+}
+
+/// The Agent tool call that spawned a subagent, from the `toolUseId` in the `.meta.json` beside its transcript.
+pub fn spawned_by(transcript: &str) -> Option<String> {
+    let meta = format!("{}.meta.json", transcript.strip_suffix(".jsonl")?);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(meta).ok()?).ok()?;
+    v.get("toolUseId")?.as_str().filter(|id| !id.is_empty()).map(str::to_string)
 }
 
 fn tail_lines(path: &str, tail: u64) -> Option<String> {

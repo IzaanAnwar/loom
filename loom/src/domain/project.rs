@@ -280,7 +280,13 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                 }
             }
         }
-        ty::RUN_PAIRED => set_run_kind(tx, run_id(ev)?, ev)?,
+        ty::RUN_PAIRED => {
+            let rid = run_id(ev)?;
+            set_run_kind(tx, rid, ev)?;
+            if ev.data["unbound"] == true {
+                set_run_work(tx, &mut a, rid, None)?;
+            }
+        }
         ty::RUN_CHECK_STARTED => exec(tx, &mut a, run_id(ev)?, ExecSignal::CheckStarted, |_| {})?,
         ty::RUN_CHECK_FINISHED => exec(tx, &mut a, run_id(ev)?, ExecSignal::CheckFinished, |_| {})?,
         ty::RUN_ERROR => exec(tx, &mut a, run_id(ev)?, ExecSignal::Error, |r| {
