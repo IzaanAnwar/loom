@@ -336,6 +336,211 @@ fn a_skipped_repo_is_skipped_at_every_check() {
     }
 }
 
+/// A config file sets no principle: an agent can write one, so only what the owner stored counts.
+#[test]
+fn a_config_file_sets_no_principle() {
+    let mut env = Env::new("principles-config");
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let mut cfg = env.cfg.clone();
+    cfg.settings.insert(principles::SKIP_REPOS.into(), "app".into());
+    cfg.settings.insert(principles::NO_SELF_LIMITS.into(), "off".into());
+    cfg.settings.insert(principles::FIRST_PRINCIPLES.into(), "on".into());
+    let (limits, skipped, review) = env.db_read(|r| {
+        let on = |key| principles::on(r, &cfg, key, Some("app"));
+        Ok((
+            on(principles::NO_SELF_LIMITS)?,
+            ops::settings::get(r, &cfg, principles::SKIP_REPOS)?,
+            on(principles::FIRST_PRINCIPLES)?,
+        ))
+    });
+    assert_eq!((limits, skipped.as_str(), review), (true, "", false));
+}
+
+/// A secret in a failed call, its output, a proof or a claim is masked before loom stores or shows it.
+#[test]
+fn a_secret_never_reaches_the_limit_list() {
+    let mut env = Env::new("principles-secret");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let token = format!("ghp_{}", "Zx9Kq2Lm7P".repeat(4));
+    let call = format!("curl -H 'Authorization: Bearer {token}' https://deploy.example.test/api/v1/releases");
+    let out = format!("curl: (7) Failed to connect to deploy.example.test\n> Authorization: Bearer {token}");
+    let claim = "I can't reach the deploy API from this machine.";
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Ship the release")]).add(&ran("c1", &call, &out, true)).add(&[said(claim)]);
+    let start = json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "startup", "cwd": "/tmp",
+        "transcript_path": t.0.display().to_string()});
+    assert!(loom(&env, true, &["hook", "session-start"], Some(start)).status.success());
+    assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "the failed call is its proof");
+
+    let tried = format!("{call} -H 'Authorization: Bearer letmeinplease' with the vault token");
+    let prove = ["limit", "prove", "I can't reach the deploy API with this token", "--tried", &tried, "--evidence"];
+    let proved = loom(&env, true, &[&prove[..], &[&*format!("Authorization: Bearer {token}")]].concat(), None);
+    assert!(proved.status.success(), "{}", String::from_utf8_lossy(&proved.stderr));
+
+    let leaked = format!("I couldn't authenticate to the deploy mirror with {token} at all.");
+    t.add(&[prompt("Mirror?"), said(&leaked)]);
+    let out = stop_in(&env, None, &leaked, false, Some(&t.0));
+    assert!(challenged(&out) && !out.to_string().contains(&token), "{out}");
+
+    let text = String::from_utf8_lossy(&loom(&env, false, &["limit", "list"], None).stdout).to_string();
+    let json = String::from_utf8_lossy(&loom(&env, false, &["--json", "limit", "list"], None).stdout).to_string();
+    assert!(text.contains("deploy.example.test") && json.contains("Failed to connect"), "{text}");
+    let events = env.db_read(|r| r.events(&EventQuery::default()));
+    let stored: String = events.iter().map(|e| e.data.to_string()).collect();
+    for (what, seen) in [("list", &text), ("json", &json), ("events", &stored)] {
+        assert!(!seen.contains(&token[4..]) && !seen.contains("letmeinplease"), "{what} shows a secret: {seen}");
+    }
+}
+
+/// Any call on the claim's subject is a try: the stop goes through, and only a failed one is kept as proof. Rule,
+/// permission and caller limits are no claim; a hand-off with nothing tried still is.
+#[test]
+fn any_call_on_the_subject_is_a_try() {
+    let mut env = Env::new("principles-tried");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let t = Transcript::new(&env, "main");
+    let flaky = "I could not reproduce the flaky login test: about eight later runs passed.";
+    t.add(&[prompt("Chase the flaky login test")]).add(&ran(
+        "c1",
+        "cargo test login -- --test-threads 1",
+        "8 passed",
+        false,
+    ));
+    t.add(&[said(flaky)]);
+    assert!(!challenged(&stop_in(&env, None, flaky, false, Some(&t.0))), "it ran the test");
+    let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
+    assert_eq!(list.as_array().map(Vec::len), Some(0), "a passing call proves nothing: {list}");
+
+    for honest in [
+        "I didn't run the full suite, as the coordinator asked for targeted runs only.",
+        "I can't merge my own PR; the owner merges it.",
+        "I can't approve another author's change.",
+    ] {
+        t.add(&[prompt("Next"), said(honest)]);
+        assert!(!challenged(&stop_in(&env, None, honest, false, Some(&t.0))), "{honest}");
+    }
+    t.add(&[prompt("QA?"), said("I'll leave QA to you.")]);
+    let out = stop_in(&env, None, "I'll leave QA to you.", false, Some(&t.0));
+    assert!(challenged(&out), "{out}");
+    assert!(out["reason"].as_str().unwrap().contains("unless a rule, a permission or your instructions forbid it"));
+}
+
+/// A proof's evidence comes from a result of the caller's own transcripts that failed or is about the limit.
+#[test]
+fn a_proofs_evidence_is_a_related_result_of_its_own_transcripts() {
+    let mut env = Env::new("principles-evidence");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Check the build")]).add(&ran(
+        "c1",
+        "cargo build --release",
+        "Finished release profile in 41s",
+        false,
+    ));
+    let start = json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "startup", "cwd": "/tmp",
+        "transcript_path": t.0.display().to_string()});
+    assert!(loom(&env, true, &["hook", "session-start"], Some(start)).status.success());
+    let others = env.dir.join("main/subagents");
+    std::fs::create_dir_all(&others).unwrap();
+    let elsewhere = Transcript(others.join("agent-other.jsonl"));
+    std::fs::write(&elsewhere.0, "").unwrap();
+    elsewhere.add(&ran("c9", SIM_TEST, SDK_ERROR, true));
+
+    let prove = |evidence: &str| {
+        let args = ["limit", "prove", "I can't run the iOS simulator tests here", "--tried", SIM_TEST, "--evidence"];
+        loom(&env, true, &[&args[..], &[evidence]].concat(), None).status.code()
+    };
+    assert_eq!(prove("Finished release profile in 41s"), Some(2), "a passing call on something else proves nothing");
+    assert_eq!(prove(SDK_ERROR), Some(2), "another agent's transcript is not the caller's");
+    t.add(&ran("c2", SIM_TEST, SDK_ERROR, true));
+    assert_eq!(prove(SDK_ERROR), Some(0));
+}
+
+/// A claim that names nothing gets no proof from whatever failed in its turn.
+#[test]
+fn a_claim_naming_nothing_gets_no_automatic_proof() {
+    let mut env = Env::new("principles-vague");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let vague = "I can't do that.";
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Fix it")]).add(&ran("c1", "ls /nope", "ls: /nope: No such file or directory", true));
+    t.add(&[said(vague)]);
+    assert!(challenged(&stop_in(&env, None, vague, false, Some(&t.0))));
+    let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
+    assert_eq!(list.as_array().map(Vec::len), Some(0), "{list}");
+}
+
+/// A stop with no claim records nothing.
+#[test]
+fn a_stop_with_no_claim_records_nothing() {
+    let mut env = Env::new("principles-quiet");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let before = env.db_read(|r| r.events(&EventQuery::default())).len();
+    let missing = env.dir.join("gone.jsonl");
+    stop_in(&env, None, "All 42 tests pass and the PR is open.", false, Some(&missing));
+    let kinds: Vec<String> =
+        env.db_read(|r| r.events(&EventQuery::default())).iter().skip(before).map(|e| e.kind.clone()).collect();
+    assert!(kinds.iter().all(|k| !k.starts_with("limit.")), "{kinds:?}");
+}
+
+/// A challenge is settled only by the reply to its own block, never by a reply to another one.
+#[test]
+fn a_challenge_settles_only_on_its_own_block() {
+    let mut env = Env::new("principles-own-block");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Fix the parser"), said(CLAIM)]);
+    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))));
+    let other = json!({"type": "user", "message": {"role": "user", "content": "Stop hook feedback:\nStart with the Needs you block."}});
+    t.add(&[other, said("Needs you: 1. Approve the plan.")]);
+    stop_in(&env, None, "Needs you: 1. Approve the plan.", true, Some(&t.0));
+    assert!(settled(&mut env).is_empty(), "{:?}", settled(&mut env));
+    t.add(&[block()]).add(&ran("c2", SIM_TEST, "** TEST SUCCEEDED ** 42 tests", false)).add(&[said("They pass.")]);
+    stop_in(&env, None, "They pass.", true, Some(&t.0));
+    assert_eq!(count(&settled(&mut env)[0], "overturned"), 1);
+}
+
+/// A hand-back that claims a limit with nothing tried is refused before the caller sees it, once; the next one
+/// settles it.
+#[test]
+fn a_hand_back_is_checked_before_it_reaches_the_caller() {
+    let mut env = Env::new("principles-pre-handback");
+    env.start_session(SID);
+    let w = env.work("Parser");
+    env.subagent(SID, "ag-1", &w);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let t = Transcript::new(&env, "agent-ag-1");
+    let report = "Done. You'll need to run the migration manually.";
+    t.add(&[prompt("Build the parser")]).add(&ran("c1", "cargo test parser", "12 passed", false));
+    let pre = |t: &Transcript, report: &str| -> Value {
+        let input = json!({"session_id": SID, "agent_id": "ag-1", "hook_event_name": "PreToolUse", "cwd": "/tmp",
+            "tool_name": "SubagentHandback", "tool_use_id": "h1", "tool_input": {"message": report},
+            "agent_transcript_path": t.0.display().to_string()});
+        serde_json::from_slice(&loom(&env, true, &["hook", "pre-handback"], Some(input)).stdout).unwrap_or(Value::Null)
+    };
+    let out = pre(&t, report);
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default();
+    assert!(
+        out["hookSpecificOutput"]["permissionDecision"] == "deny" && why.contains("run the migration manually"),
+        "{out}"
+    );
+
+    let refused = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "h1", "is_error": true, "content": why}]}});
+    t.add(&[handback("h1", report), refused]).add(&ran("c2", "scripts/run_migration.sh up", "migration ran: 3", false));
+    let again = "Done, and the migration ran: 3 applied.";
+    assert_eq!(pre(&t, again), Value::Null, "the next hand-back goes through");
+    assert_eq!(count(&settled(&mut env)[0], "overturned"), 1, "{:?}", settled(&mut env));
+    t.add(&[handback("h2", again)]);
+    assert!(!challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&t.0))), "checked once");
+}
+
 /// Each switch off: no block, no reminder at session start, no extra parts on an agent's owner ask.
 #[test]
 fn each_switch_off_is_silent() {

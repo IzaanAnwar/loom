@@ -11,7 +11,7 @@ use crate::store::{Reader, RunQuery};
 #[derive(Debug, Subcommand)]
 pub enum LimitCmd {
     /// Record that a limit is real for this session and repo (24h): what you tried, and its exact output, copied from
-    /// a tool result in this session's transcript.
+    /// a tool result in this session's transcript that failed or is about the limit.
     #[command(after_help = "Example:
   loom limit prove \"the iOS simulator tests need Xcode 17\" --tried \"ran xcodebuild test -scheme App\" \
 --evidence \"xcodebuild: error: SDK iphonesimulator19.0 cannot be located\"")]
@@ -46,7 +46,7 @@ pub fn limit(app: &mut App, cmd: LimitCmd) -> Result<Out> {
                 let repo = cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
                 Ok((repo, transcripts(r, ctx.session_id.as_deref(), ctx.run_id.as_deref())?))
             })?;
-            let seen = crate::cli::transcript::result_holds(&paths, &evidence);
+            let seen = crate::cli::transcript::result_holds(&paths, &evidence, &claim);
             let p = app.write(Source::Cli, |tx, ctx| {
                 principles::prove(tx, ctx, repo.as_deref(), &claim, &tried, &evidence, seen)
             })?;
@@ -68,8 +68,7 @@ pub fn limit(app: &mut App, cmd: LimitCmd) -> Result<Out> {
     }
 }
 
-/// The transcripts a proof's evidence may come from: the caller's run's, its session's, and the session's
-/// subagents' written to within a proof's life.
+/// The transcripts a proof's evidence may come from: the caller's run's and its session's, no others.
 fn transcripts(r: &dyn Reader, session: Option<&str>, run: Option<&str>) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     if let Some(run) = run.map(|id| r.run(id)).transpose()?.flatten() {
@@ -77,18 +76,7 @@ fn transcripts(r: &dyn Reader, session: Option<&str>, run: Option<&str>) -> Resu
     }
     if let Some(sid) = session {
         let q = RunQuery { session_id: Some(sid.into()), kind: Some(RunKind::Session), ..Default::default() };
-        if let Some(path) = r.runs(&q)?.into_iter().rev().find_map(|s| s.transcript_path) {
-            let dir = std::path::PathBuf::from(format!("{}/subagents", path.strip_suffix(".jsonl").unwrap_or(&path)));
-            out.push(path);
-            let fresh = |e: &std::fs::DirEntry| {
-                e.metadata()
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|t| t.elapsed().is_ok_and(|a| a < principles::PROOF_LIFE))
-            };
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(fresh) {
-                out.push(e.path().display().to_string());
-            }
-        }
+        out.extend(r.runs(&q)?.into_iter().rev().find_map(|s| s.transcript_path));
     }
     out.dedup();
     Ok(out)

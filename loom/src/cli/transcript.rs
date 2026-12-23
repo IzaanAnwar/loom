@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::clock::Ts;
 use crate::domain::model::TokenUsage;
 use crate::domain::ops::mistake::TEXT_CAP;
-use crate::domain::ops::principles::{Attempt, Turn};
+use crate::domain::ops::principles::{self, Attempt, CHALLENGE_MARK, Turn};
 
 const TAIL: u64 = 512 * 1024;
 const INSTRUCTION_FILES: [&str; 5] = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "SKILL.md", "MEMORY.md"];
@@ -304,6 +304,7 @@ pub fn turn(path: &str) -> Option<Turn> {
 pub fn turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
     let mut t = Turn::default();
     let mut calls: HashMap<String, String> = HashMap::new();
+    let mut handbacks: Vec<String> = Vec::new();
     for line in lines {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let kind = v.get("type").and_then(Value::as_str);
@@ -315,6 +316,7 @@ pub fn turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
                     let input = p.get("input").cloned().unwrap_or(Value::Null);
                     if name == "SubagentHandback" {
                         t.handback = input.get("message").and_then(Value::as_str).map(str::to_string);
+                        handbacks.extend(p.get("id").and_then(Value::as_str).map(str::to_string));
                         continue;
                     }
                     let what = call_text(name, &input);
@@ -331,16 +333,21 @@ pub fn turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
                 if parts.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("tool_result")) =>
             {
                 for p in parts {
-                    let Some(what) = p.get("tool_use_id").and_then(Value::as_str).and_then(|id| calls.remove(id))
-                    else {
+                    let id = p.get("tool_use_id").and_then(Value::as_str).unwrap_or_default();
+                    // A hand-back loom refused was never delivered; refused as a limit challenge, it is a block.
+                    if handbacks.iter().any(|h| h == id) {
+                        let a = attempt_of(String::new(), p, ATTEMPT_TEXT);
+                        if a.failed {
+                            t.handback = None;
+                        }
+                        if a.result.contains(CHALLENGE_MARK) {
+                            t.since_block.clear();
+                            t.limit_block = Some(true);
+                        }
                         continue;
-                    };
-                    let text = result_text(p);
-                    let exit =
-                        text.strip_prefix("Exit code ").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next());
-                    let failed = p.get("is_error").and_then(Value::as_bool).unwrap_or(false)
-                        || exit.and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| n != 0);
-                    let a = Attempt { what, result: text.chars().take(ATTEMPT_TEXT).collect(), failed };
+                    }
+                    let Some(what) = calls.remove(id) else { continue };
+                    let a = attempt_of(what, p, ATTEMPT_TEXT);
                     t.since_block.push(a.clone());
                     t.attempts.push(a);
                 }
@@ -359,6 +366,7 @@ pub fn turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
                 if said.starts_with("Stop hook feedback") || said.starts_with("SubagentStop hook feedback") {
                     t.since_block.clear();
                     t.handback = None;
+                    t.limit_block = Some(said.contains(CHALLENGE_MARK));
                 } else if !["<task-notification>", "[SYSTEM NOTIFICATION", "<system-reminder>"]
                     .iter()
                     .any(|m| said.starts_with(m))
@@ -372,6 +380,15 @@ pub fn turn_of<'a>(lines: impl Iterator<Item = &'a str>) -> Turn {
     t
 }
 
+/// A call's result as an attempt: the start of its text, failed when the harness says so or it exited non-zero.
+fn attempt_of(what: String, part: &Value, cap: usize) -> Attempt {
+    let text = result_text(part);
+    let exit = text.strip_prefix("Exit code ").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next());
+    let failed = part.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+        || exit.and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| n != 0);
+    Attempt { what, result: text.chars().take(cap).collect(), failed }
+}
+
 /// A call as the turn keeps it: the tool and the inputs that say what it did.
 fn call_text(name: &str, input: &Value) -> String {
     let fields = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"];
@@ -383,9 +400,15 @@ fn call_text(name: &str, input: &Value) -> String {
     format!("{name}: {}", said.join(" "))
 }
 
-/// Whether `evidence` (whitespace and case aside) is in a tool result of any transcript in `paths`, read from each
-/// one's tail.
-pub fn result_holds(paths: &[String], evidence: &str) -> bool {
+/// How much of each transcript a proof's evidence is looked for in, from its end.
+const EVIDENCE_TAIL: u64 = 8 * 1024 * 1024;
+
+/// How much of a result a proof's evidence may come from.
+const EVIDENCE_TEXT: usize = 16 * 1024;
+
+/// Whether `evidence` (whitespace and case aside) is in the result of a call in `paths` that failed or is about
+/// `claim`: a passing call on something else proves nothing. Each transcript is read from its tail.
+pub fn result_holds(paths: &[String], evidence: &str, claim: &str) -> bool {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let want = norm(evidence);
     if want.is_empty() {
@@ -394,17 +417,30 @@ pub fn result_holds(paths: &[String], evidence: &str) -> bool {
     paths.iter().any(|path| {
         let Ok(mut f) = std::fs::File::open(path) else { return false };
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let from = len.saturating_sub(EVIDENCE_TAIL);
         let mut buf = Vec::new();
-        if f.seek(SeekFrom::Start(len.saturating_sub(TURN_TAIL * 4))).is_err() || f.read_to_end(&mut buf).is_err() {
+        if f.seek(SeekFrom::Start(from)).is_err() || f.read_to_end(&mut buf).is_err() {
             return false;
         }
-        String::from_utf8_lossy(&buf).lines().filter(|l| l.contains("tool_result")).any(|line| {
+        let text = String::from_utf8_lossy(&buf);
+        let mut calls: HashMap<String, String> = HashMap::new();
+        text.lines().skip(usize::from(from > 0)).any(|line| {
             let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
             let parts = v.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
-            parts
-                .iter()
-                .filter(|p| p.get("type").and_then(Value::as_str) == Some("tool_result"))
-                .any(|p| norm(&result_text(p)).contains(&want))
+            parts.iter().any(|p| match p.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    let what = call_text(p.get("name").and_then(Value::as_str).unwrap_or_default(), &p["input"]);
+                    calls.extend(p.get("id").and_then(Value::as_str).map(|id| (id.to_string(), what)));
+                    false
+                }
+                Some("tool_result") => {
+                    let what = p.get("tool_use_id").and_then(Value::as_str).and_then(|id| calls.remove(id));
+                    let a = attempt_of(what.unwrap_or_default(), p, EVIDENCE_TEXT);
+                    let related = a.failed || principles::claims::about(claim, &format!("{}\n{}", a.what, a.result));
+                    related && norm(&a.result).contains(&want)
+                }
+                _ => false,
+            })
         })
     })
 }

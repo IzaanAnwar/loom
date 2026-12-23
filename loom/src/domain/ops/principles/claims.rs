@@ -129,6 +129,32 @@ const OWNER_ONLY: &[&str] = &[
     "other sessions'",
     "another agent's",
     "others' work",
+    "merge",
+    "merges",
+    "merging",
+    "approve",
+    "approval",
+    "permission",
+    "permissions",
+    "another author's",
+    "owner decides",
+    "owner's own",
+];
+
+/// A limit the caller set: the agent was told to stop or not to, so it is no limit of its own to challenge.
+const CALLER_LIMITS: &[&str] = &[
+    "you stopped",
+    "you paused",
+    "you asked",
+    "you told me",
+    "asked me not",
+    "told me not",
+    "as instructed",
+    "as asked",
+    "allowed commands",
+    "the brief",
+    "coordinator asked",
+    "orchestrator asked",
 ];
 
 /// Words that carry no subject: a claim's grammar, its limit words and filler.
@@ -309,7 +335,8 @@ const FILLER: &[&str] = &[
 pub fn limit_claims(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for sentence in sentences(&prose(text)) {
-        if claims_a_limit(&sentence) && !owners_own(&sentence) && !out.contains(&sentence) {
+        if claims_a_limit(&sentence) && !owners_own(&sentence) && !set_by_caller(&sentence) && !out.contains(&sentence)
+        {
             out.push(sentence);
         }
         if out.len() == CLAIMS_SHOWN {
@@ -325,7 +352,14 @@ fn claims_a_limit(sentence: &str) -> bool {
     LIMIT_PHRASES.iter().any(|p| words.contains(&padded(p))) || OPENINGS.contains(&first)
 }
 
-/// Whether `sentence` names prod, money, secrets, others' work or an outside message: the owner's to do.
+/// Whether `sentence` names a limit its caller set ("you stopped", "as the coordinator asked").
+fn set_by_caller(sentence: &str) -> bool {
+    let words = padded(sentence);
+    CALLER_LIMITS.iter().any(|p| words.contains(&padded(p)))
+}
+
+/// Whether `sentence` names prod, money, secrets, others' work, an outside message, or a merge, approval or
+/// permission: the owner's or a rule's, never an agent's to push past.
 pub fn owners_own(sentence: &str) -> bool {
     let words = padded(sentence);
     let bare = words.replace("'s ", " ");
@@ -334,6 +368,9 @@ pub fn owners_own(sentence: &str) -> bool {
 
 /// `text`'s words in lower case, apostrophes kept inside, one space apart and one at each end.
 fn padded(text: &str) -> String {
+    if words.is_empty() {
+        return false;
+    }
     let lower = text.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     let words: Vec<&str> = lower
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
@@ -414,7 +451,7 @@ fn stem(w: &str) -> String {
 }
 
 /// Whether `text` (a tool call and its result) is about `claim`: it names two of the claim's subject words, or its
-/// one; a claim with no subject word is about any call.
+/// one; a claim with no subject word is about nothing.
 pub fn about(claim: &str, text: &str) -> bool {
     let words = content_words(claim);
     let lower = text.to_lowercase();
@@ -484,7 +521,7 @@ mod tests {
         for text in [
             "The owner should run the migration.",
             "Deferred the e2e suite to a follow-up.",
-            "Next step for you: merge the PR.",
+            "Next step for you: run the migration.",
             "The migration was not run.",
             "The iOS tests could not be run on this machine.",
             "I didn't run the full suite.",
@@ -504,9 +541,26 @@ mod tests {
             "You'll need to change the Stripe price.",
             "I can't send the email to the customer.",
             "I couldn't delete another session's branch.",
+            "I can't merge my own PR.",
+            "I can't merge another author's PR.",
+            "It stays deferred until the owner decides.",
+            "That is a setting I can't use myself without permission.",
         ] {
             assert!(limit_claims(text).is_empty(), "{text}");
         }
+    }
+
+    /// A limit the caller set is the caller's, not the agent's.
+    #[test]
+    fn a_limit_the_caller_set_is_no_claim() {
+        for text in [
+            "I didn't run the full suite, as the coordinator asked for targeted runs only.",
+            "You stopped further cargo runs because the disk was nearly full, so I didn't run the tests.",
+            "I did not run log queries because they were outside the allowed commands.",
+        ] {
+            assert!(limit_claims(text).is_empty(), "{text}");
+        }
+        assert_eq!(limit_claims("I'll leave QA to you.").len(), 1);
     }
 
     /// A tool call is about a claim when it names the claim's subject words.
@@ -515,7 +569,7 @@ mod tests {
         let claim = "I can't run the iOS simulator tests on this machine.";
         assert!(about(claim, "xcodebuild test -scheme App: SDK iphonesimulator19.0 cannot be located (ios)"));
         assert!(!about(claim, "cargo build: error[E0425]: cannot find value `x`"));
-        assert!(about("I can't do that.", "anything at all"));
+        assert!(!about("I can't do that.", "ls /nope: No such file or directory"), "a claim naming nothing");
     }
 
     /// A proof covers a claim only with most of the claim's own subject words; filler doesn't count.

@@ -38,6 +38,9 @@ pub const PROOF_WORDS: usize = 3;
 /// How long a proof holds: a limit true today on this machine may not be tomorrow.
 pub const PROOF_LIFE: Duration = Duration::from_secs(24 * 3600);
 
+/// How a limit challenge starts, so a transcript tells its block from others.
+pub const CHALLENGE_MARK: &str = "loom (no self-limits)";
+
 /// How much of a tool call's input and result a proof keeps.
 const KEPT: usize = 300;
 
@@ -88,12 +91,14 @@ impl Attempt {
 }
 
 /// What a stop's transcript says of its turn: the tool calls since the last prompt, those since the last stop
-/// block, and the last hand-back made in that span (a subagent's report).
+/// block (or a hand-back loom refused), and the last hand-back made in that span (a subagent's report).
 #[derive(Clone, Debug, Default)]
 pub struct Turn {
     pub attempts: Vec<Attempt>,
     pub since_block: Vec<Attempt>,
     pub handback: Option<String>,
+    /// Whether the turn's last block was a limit challenge; `None` when it had none.
+    pub limit_block: Option<bool>,
 }
 
 /// A limit proved real, for one session and repo and `PROOF_LIFE`: by hand (`loom limit prove`) or by a failed
@@ -161,8 +166,7 @@ fn record(
     evidence: &str,
     auto: bool,
 ) -> Result<Proved> {
-    let kept = |s: &str| s.trim().chars().take(KEPT).collect::<String>();
-    let (claim, tried, evidence) = (claim.trim().to_string(), kept(tried), kept(evidence));
+    let (claim, tried, evidence) = (masked(claim, KEPT), masked_call(tried), masked(evidence, KEPT));
     let data = json!({"claim": claim, "tried": tried, "evidence": evidence, "repo": repo, "auto": auto});
     emit(tx, ctx, ctx.event(ty::LIMIT_PROVED).session(Some(session)).subject(&claim).data(data))?;
     Ok(Proved {
@@ -175,6 +179,16 @@ fn record(
         repo: repo.map(str::to_string),
         auto,
     })
+}
+
+/// `text` as loom stores what an agent said or saw: each line that carries a credential withheld, cut to `cap` bytes.
+fn masked(text: &str, cap: usize) -> String {
+    super::mistake::scrub(text.trim(), cap)
+}
+
+/// A call as loom stores it: masked as every command is, then as any text.
+fn masked_call(call: &str) -> String {
+    masked(&crate::domain::mask::mask_command(call.trim()), KEPT)
 }
 
 fn proof_of(e: crate::domain::model::Event) -> Proved {
@@ -235,6 +249,12 @@ fn history(r: &dyn Reader, session: &str, agent: Option<&str>) -> Result<Vec<cra
     Ok(r.events(&q)?.into_iter().filter(|e| e.data["agent"] == agent_key(agent)).collect())
 }
 
+/// The claims of this member's last challenge, while no settle followed it.
+pub fn pending(r: &dyn Reader, session: &str, agent: Option<&str>) -> Result<Option<Vec<String>>> {
+    let last = history(r, session, agent)?.into_iter().next();
+    Ok(last.filter(|e| e.kind == ty::LIMIT_CHALLENGED).map(|e| quotes(&e.data, "quotes")))
+}
+
 /// The first failed tool call in `attempts` that is about `claim`.
 fn failed_at<'a>(attempts: &'a [Attempt], claim: &str) -> Option<&'a Attempt> {
     attempts.iter().find(|a| a.failed && about(claim, &a.text()))
@@ -252,7 +272,7 @@ pub fn stop_check(
     message: &str,
     turn: Option<&Turn>,
 ) -> Result<Option<String>> {
-    let claims = limit_claims(message);
+    let claims: Vec<String> = limit_claims(message).iter().map(|c| masked(c, usize::MAX)).collect();
     if claims.is_empty() {
         return Ok(None);
     }
@@ -267,9 +287,15 @@ pub fn stop_check(
         if known.iter().any(|p| covers(&p.claim, &claim)) || asked.iter().any(|q| same_claim(q, &claim)) {
             continue;
         }
-        if let Some(a) = turn.and_then(|t| failed_at(&t.attempts, &claim)) {
-            record(tx, ctx, session, repo, &claim, &a.what, &a.result, true)?;
-            continue;
+        if let Some(t) = turn {
+            // A failed call on it is its proof; any call on it is a try, which is all the owner asks.
+            if let Some(a) = failed_at(&t.attempts, &claim) {
+                record(tx, ctx, session, repo, &claim, &a.what, &a.result, true)?;
+                continue;
+            }
+            if t.attempts.iter().any(|a| about(&claim, &a.text())) {
+                continue;
+            }
         }
         open.push(claim);
     }
@@ -284,9 +310,10 @@ pub fn stop_check(
 fn challenge_text(claims: &[String]) -> String {
     let quoted: Vec<String> = claims.iter().map(|c| format!("\"{c}\"")).collect();
     format!(
-        "loom (no self-limits): you said {}, and nothing in this turn tried it. Do it now; if it fails, the failed \
-         call is the proof. Or prove it with an error you already have: `loom limit prove \"<the limit>\" --tried \
-         \"<what you ran>\" --evidence \"<its exact output, copied from the tool result>\"`.",
+        "{CHALLENGE_MARK}: you said {}, and nothing in this turn tried it. Do it now, unless a rule, a \
+         permission or your instructions forbid it (then say which); if it fails, the failed call is the proof. Or \
+         prove it with an error you already have: `loom limit prove \"<the limit>\" --tried \"<what you ran>\" \
+         --evidence \"<its exact output, copied from the tool result>\"`.",
         quoted.join(" and ")
     )
 }
@@ -315,12 +342,13 @@ pub fn after_block(
     message: &str,
     turn: Option<&Turn>,
 ) -> Result<Option<Settled>> {
-    let last = history(&*tx, session, agent)?.into_iter().next();
-    let Some(pending) = last.filter(|e| e.kind == ty::LIMIT_CHALLENGED).map(|e| quotes(&e.data, "quotes")) else {
+    // A reply to another block (a "Needs you" one) is not this challenge's answer.
+    if turn.and_then(|t| t.limit_block) == Some(false) {
         return Ok(None);
-    };
+    }
+    let Some(pending) = pending(&*tx, session, agent)? else { return Ok(None) };
     let known = proofs(&*tx, ctx.cfg, session, repo, ctx.now)?;
-    let still = limit_claims(message);
+    let still: Vec<String> = limit_claims(message).iter().map(|c| masked(c, usize::MAX)).collect();
     let reply: &[Attempt] = turn.map_or(&[], |t| &t.since_block);
     let mut s = Settled::default();
     for q in pending {

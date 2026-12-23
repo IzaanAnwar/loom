@@ -25,7 +25,7 @@ const ENTRY_CHARS: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Kind {
+pub enum Kind || s.key.starts_with("principles.") {
     Duration,
     Count,
     Text,
@@ -380,8 +380,8 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 }
 
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
-    // Who merges is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an agent can
-    // write one.
+    // Who merges and what the principles demand are the owner's own call: a config file (loom.toml, `LOOM_CONFIG`)
+    // never sets them, since an agent can write one.
     if needs_confirmation(s.key) || crate::owner::Act::of_key(s.key).critical() {
         return s.fallback.to_string();
     }
