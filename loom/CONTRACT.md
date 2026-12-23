@@ -38,6 +38,16 @@ shows it as after `work rekey` (left out when never moved, or not an item id of 
 The desktop bridge takes `call(name, args)` and returns a JSON value or a
 structured error. These are the named operations for the first desktop app.
 
+The Room page's office is the board's office (`web/src/lib/office`, built by `pnpm build:room` into
+`Contents/Resources/Room`) in a `WKWebView`, served under `loom-room://office/` with no network
+(`connect-src 'none'`). It calls loom through the message handler `room` with `{id, op, args}`, where `op` is
+`room.snapshot`, `room.events`, `room.desk.pin`, `room.desk.unpin` or `room.desk.hold` with those operations'
+own arguments and limits, or `room.open {session}` (the app shows that session's conversation); anything else is
+refused. The app calls the operation through `call` as the owner and answers with
+`window.loomRoom.reply({id, ok, value | error})`; when loom changes it calls `window.loomRoom.wake()`, and the page
+reads its feed from its last seq. `window.loomOffice.look(night, reduced)` follows the window's appearance and
+reduce-motion setting.
+
 | Name | Args | Result |
 |---|---|---|
 | `today.get` | `{flight_limit?, ship_days?, agents?}` | Today sections, the owner's ask cards in full (`cards`; a proposed plan's carries its items as `plan`, approved with `plan.approve`), why decisions are hidden (`hidden`), in-flight work by what it waits on (`in_flight`), the per-person limit and ship nudge (`flight`), the day's moves (`moved_today`) and workload warnings; with `agents` (`"open"` or `"done"`) the agent board as `agent.list` answers it (`agents`) and the shared cards as `shared.list` marks them (`shared`, left out while the hub link stands refused), from the same read |

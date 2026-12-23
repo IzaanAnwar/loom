@@ -14,15 +14,26 @@ struct RoomPage: View {
     @State private var follow = 0
     @State private var sendingSecret = false
     @State private var list = RoomDirectory()
+    /// The room as conversations, or as the 3D office.
+    @AppStorage("room.view") private var shown = RoomView.conversations
 
     var body: some View {
-        PageFrame(title: "Room", subtitle: name(of: picked)) {
+        PageFrame(title: "Room", subtitle: shown == .office ? "Office" : name(of: picked)) {
+            Segments(selection: $shown, options: [(.conversations, "Conversations"), (.office, "Office")])
+                .help("The room as conversations, or as an office where you can move desks")
             Button("Send a Secret", systemImage: "lock") { sendingSecret = true }
                 .buttonStyle(.secondary)
                 .help("Send a teammate a password or key, sealed so only they can read it")
                 .off(model.teammates.isEmpty ? "Link this Mac to a hub to send a teammate a secret" : nil)
         } content: {
-            page
+            if shown == .office {
+                RoomOffice(model: model) { session in
+                    shown = .conversations
+                    show(.session(session))
+                }
+            } else {
+                page
+            }
         }
     }
 
@@ -116,6 +127,12 @@ struct RoomPage: View {
         case .sessions: "Sessions"
         }
     }
+}
+
+/// How the Room page shows the room.
+enum RoomView: String {
+    case conversations
+    case office
 }
 
 /// What the conversation shows, by id alone, so a new name or count never loses the pick.

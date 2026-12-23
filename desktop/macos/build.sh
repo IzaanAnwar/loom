@@ -40,5 +40,11 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Loom" "$app/Contents/MacOS/Loom"
 cp Info.plist "$app/Contents/Info.plist"
 cp Loom.icns "$app/Contents/Resources/Loom.icns"
+# The Room page's office: the board's web bundle, served from the app's resources.
+if [[ -f "$root/web/vite.room.config.ts" ]]; then
+    (cd "$root/web" && pnpm install --frozen-lockfile && pnpm build:room)
+    rm -rf "$app/Contents/Resources/Room"
+    cp -R "$root/web/dist-room" "$app/Contents/Resources/Room"
+fi
 /usr/bin/codesign --force --sign - "$app"
 printf '%s\n' "$app"

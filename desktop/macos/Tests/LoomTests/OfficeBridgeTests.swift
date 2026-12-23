@@ -1,0 +1,135 @@
+import Foundation
+import Testing
+@testable import Loom
+
+/// The Room page's office asks loom for the room through the `room` message handler: only its five operations and
+/// `room.open` go through, each with loom's own argument shape and limits, and the answer goes back as JSON text.
+@Suite struct OfficeBridgeTests {
+    typealias Body = [String: Any]
+
+    private func call(_ body: Body) throws -> OfficeCall { try OfficeBridge.read(body) }
+
+    private func read(_ body: Any) -> Result<OfficeCall, OfficeRefusal> {
+        do { return .success(try OfficeBridge.read(body)) } catch { return .failure(error) }
+    }
+
+    private func refused(_ body: Body) -> String? {
+        if case .failure(let refusal) = read(body) { return refusal.message }
+        return nil
+    }
+
+    @Test func readsEachOperation() throws {
+        #expect(try call(["id": 1, "op": "room.snapshot", "args": Body()]) == OfficeCall(id: 1, op: .snapshot, args: [:]))
+        #expect(try call(["id": 2, "op": "room.snapshot"]).op == .snapshot)
+        #expect(try call(["id": 3, "op": "room.events", "args": ["since_seq": 41]]).args == ["since_seq": 41])
+        #expect(try call(["id": 4, "op": "room.events", "args": ["since_seq": 0, "limit": 500] as Body]).args == ["since_seq": 0, "limit": 500])
+        #expect(try call(["id": 5, "op": "room.desk.pin", "args": ["session": "Kai", "x": 6.6, "z": -13.2] as Body]).args
+            == ["session": "Kai", "x": 6.6, "z": -13.2])
+        #expect(try call(["id": 6, "op": "room.desk.unpin", "args": ["session": "Kai"]]).op == .unpin)
+        #expect(try call(["id": 7, "op": "room.desk.hold", "args": ["secs": 60]]).args == ["secs": 60])
+        #expect(try call(["id": 0, "op": "room.open", "args": ["session": "s-1"]]).op == .open)
+    }
+
+    @Test func onlyTheDeskOpsWrite() {
+        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold])
+    }
+
+    @Test func refusesOtherOperations() {
+        #expect(refused(["id": 1, "op": "room.post", "args": ["text": "hi"]]) == "the office can't ask for room.post")
+        #expect(refused(["id": 1, "op": "secret.open", "args": ["id": "S-1"]]) != nil)
+        #expect(refused(["id": 1]) != nil)
+        // the refusal still answers the call, so the page's promise settles
+        if case .failure(let refusal) = read(["id": 9, "op": "work.delete"] as Body) { #expect(refusal.id == 9) } else { Issue.record("not refused") }
+    }
+
+    @Test func refusesACallWithoutAnId() {
+        #expect(read(["op": "room.snapshot"] as Body) == .failure(OfficeRefusal(id: nil, message: "a call needs an id")))
+        #expect(read(["id": -1, "op": "room.snapshot"] as Body) == .failure(OfficeRefusal(id: nil, message: "a call needs an id")))
+        #expect(read(["id": 1.5, "op": "room.snapshot"] as Body) == .failure(OfficeRefusal(id: nil, message: "a call needs an id")))
+        #expect(read("room.snapshot") == .failure(OfficeRefusal(id: nil, message: "not a call")))
+    }
+
+    @Test func refusesUnknownArguments() {
+        #expect(refused(["id": 1, "op": "room.snapshot", "args": ["all": true]]) == "room.snapshot: unknown argument all")
+        #expect(refused(["id": 1, "op": "room.desk.pin", "args": ["session": "Kai", "x": 0, "z": 0, "by": "Kai"] as Body]) == "room.desk.pin: unknown argument by")
+        #expect(refused(["id": 1, "op": "room.events", "args": "since=0"]) == "room.events: arguments must be an object")
+    }
+
+    @Test func holdsLoomsLimits() {
+        #expect(refused(["id": 1, "op": "room.events", "args": Body()]) != nil)
+        #expect(refused(["id": 1, "op": "room.events", "args": ["since_seq": -1]]) != nil)
+        #expect(refused(["id": 1, "op": "room.events", "args": ["since_seq": 0, "limit": 501] as Body]) == "room.events: limit is 1 to 500")
+        #expect(refused(["id": 1, "op": "room.events", "args": ["since_seq": 0, "limit": 0] as Body]) != nil)
+        #expect(refused(["id": 1, "op": "room.desk.hold", "args": ["secs": 601]]) == "room.desk.hold: secs is 1 to 600")
+        #expect(refused(["id": 1, "op": "room.desk.hold", "args": ["secs": 0]]) != nil)
+        #expect(refused(["id": 1, "op": "room.desk.pin", "args": ["session": "Kai", "x": 200.5, "z": 0] as Body]) != nil)
+        #expect(refused(["id": 1, "op": "room.desk.pin", "args": ["session": "Kai", "x": "6.6", "z": 0] as Body]) != nil)
+        #expect(refused(["id": 1, "op": "room.desk.pin", "args": ["session": "", "x": 0, "z": 0] as Body]) == "room.desk.pin: a session is needed")
+        #expect(refused(["id": 1, "op": "room.desk.unpin", "args": ["session": String(repeating: "k", count: 201)]]) != nil)
+    }
+
+    @Test func answersAsJSONTextNeverScript() throws {
+        let text = OfficeBridge.reply(id: 7, .value(["handle": "</script><script>alert(1)</script>", "line": "a\u{2028}b"]))
+        let back = try JSONDecoder().decode(JSON.self, from: Data(text.utf8))
+        #expect(back["id"] == 7)
+        #expect(back["ok"] == true)
+        #expect(back["value"]["handle"] == "</script><script>alert(1)</script>")
+        let failed = try JSONDecoder().decode(JSON.self, from: Data(OfficeBridge.reply(id: 8, .failure("only the owner moves desks")).utf8))
+        #expect(failed == ["id": 8, "ok": false, "error": "only the owner moves desks"])
+    }
+}
+
+/// The office's files come only from its folder in the app's resources.
+@Suite struct OfficeFilesTests {
+    final class Folder {
+        let root: URL
+        let outside: URL
+
+        init() throws {
+            let base = FileManager.default.temporaryDirectory.appending(path: "office-files-\(UUID().uuidString)").resolvingSymlinksInPath()
+            root = base.appending(path: "Room")
+            outside = base.appending(path: "secret.js")
+            let files = FileManager.default
+            try files.createDirectory(at: root.appending(path: "assets"), withIntermediateDirectories: true)
+            try Data("<!doctype html>".utf8).write(to: root.appending(path: "room.html"))
+            try Data("export {}".utf8).write(to: root.appending(path: "assets/room-1.js"))
+            try Data("no".utf8).write(to: outside)
+            try Data("no".utf8).write(to: root.appending(path: "notes.txt"))
+            try files.createSymbolicLink(at: root.appending(path: "assets/link.js"), withDestinationURL: outside)
+        }
+    }
+
+    @Test func servesTheBundlesFiles() throws {
+        let b = try Folder()
+        #expect(OfficeFiles.file(for: URL(string: "loom-room://office/room.html?theme=dark")!, root: b.root)?.lastPathComponent == "room.html")
+        #expect(OfficeFiles.file(for: URL(string: "loom-room://office/assets/room-1.js")!, root: b.root) != nil)
+        #expect(OfficeFiles.type(of: b.root.appending(path: "assets/room-1.js")) == "text/javascript; charset=utf-8")
+    }
+
+    @Test func servesNothingElse() throws {
+        let b = try Folder()
+        for url in [
+            "loom-room://office/../secret.js",
+            "loom-room://office/assets/%2E%2E/%2E%2E/secret.js",
+            "loom-room://office/assets/link.js",
+            "loom-room://office/notes.txt",
+            "loom-room://office/.hidden.js",
+            "loom-room://office/",
+            "loom-room://elsewhere/room.html",
+            "file:///etc/hosts",
+        ] {
+            #expect(OfficeFiles.file(for: URL(string: url)!, root: b.root) == nil, "served \(url)")
+        }
+    }
+
+    @Test func thePageStartsInTheWindowsLook() {
+        #expect(OfficeFiles.page(night: true, reduced: false).absoluteString == "loom-room://office/room.html?theme=dark&rm=0")
+        #expect(OfficeFiles.page(night: false, reduced: true).absoluteString == "loom-room://office/room.html?theme=light&rm=1")
+    }
+
+    @Test func thePolicyAllowsNoNetwork() {
+        #expect(OfficeFiles.policy.contains("connect-src 'none'"))
+        #expect(OfficeFiles.policy.contains("script-src 'self'"))
+        #expect(!OfficeFiles.policy.contains("unsafe-eval"))
+    }
+}

@@ -1,0 +1,166 @@
+// The Room page's office is the board's 3D office (a web bundle in the app's resources) in a web view. It asks
+// loom for the room through a message handler named `room`; these are the rules for what it may ask and how the
+// answer goes back. Pure, so the tests read them without a web view.
+import Foundation
+
+/// What the office may ask. The first five are loom's own operations, called as the board's routes call them;
+/// `open` asks the app to show a session's conversation.
+nonisolated enum OfficeOp: String, CaseIterable, Sendable {
+    case snapshot = "room.snapshot"
+    case events = "room.events"
+    case pin = "room.desk.pin"
+    case unpin = "room.desk.unpin"
+    case hold = "room.desk.hold"
+    case open = "room.open"
+
+    /// The owner's writes: the page reads the room again after one.
+    var writes: Bool { self == .pin || self == .unpin || self == .hold }
+}
+
+/// One call the office made: its id comes back with the answer.
+nonisolated struct OfficeCall: Equatable, Sendable {
+    let id: Int
+    let op: OfficeOp
+    let args: JSON
+}
+
+/// A call the bridge refused, with the id to answer when the message had one.
+nonisolated struct OfficeRefusal: Error, Equatable {
+    let id: Int?
+    let message: String
+}
+
+nonisolated enum OfficeAnswer: Equatable, Sendable {
+    case value(JSON)
+    case failure(String)
+}
+
+nonisolated enum OfficeBridge {
+    /// loom's own limits on these calls, checked here too so the page can reach nothing wider.
+    static let eventsMax = 500
+    static let holdMax = 600
+    static let reach = 200.0
+    static let handleMax = 200
+
+    /// Reads a message the page posted, `{id, op, args}`, and checks its arguments against the operation's shape.
+    static func read(_ body: Any) throws(OfficeRefusal) -> OfficeCall {
+        guard JSONSerialization.isValidJSONObject(body),
+              let data = try? JSONSerialization.data(withJSONObject: body),
+              let message = try? JSONDecoder().decode(JSON.self, from: data),
+              case .object(let fields) = message
+        else { throw OfficeRefusal(id: nil, message: "not a call") }
+        guard let id = whole(fields["id"]), id >= 0 else { throw OfficeRefusal(id: nil, message: "a call needs an id") }
+        guard let name = fields["op"]?.string, let op = OfficeOp(rawValue: name) else {
+            throw OfficeRefusal(id: id, message: "the office can't ask for \(fields["op"]?.string ?? "that")")
+        }
+        let given = fields["args"] ?? [:]
+        guard case .object(let args) = given else { throw OfficeRefusal(id: id, message: "\(name): arguments must be an object") }
+        func refuse(_ why: String) -> OfficeRefusal { OfficeRefusal(id: id, message: "\(name): \(why)") }
+        func only(_ keys: Set<String>) throws(OfficeRefusal) {
+            if let extra = Set(args.keys).subtracting(keys).sorted().first { throw refuse("unknown argument \(extra)") }
+        }
+        func session() throws(OfficeRefusal) -> JSON {
+            guard case .string(let s)? = args["session"], !s.isEmpty, s.count <= handleMax else { throw refuse("a session is needed") }
+            return .string(s)
+        }
+        switch op {
+        case .snapshot:
+            try only([])
+            return OfficeCall(id: id, op: op, args: [:])
+        case .events:
+            try only(["since_seq", "limit"])
+            guard let since = whole(args["since_seq"]), since >= 0 else { throw refuse("since_seq must be a whole number") }
+            var out: [String: JSON] = ["since_seq": .number(Double(since))]
+            if let given = args["limit"] {
+                guard let limit = whole(given), (1...eventsMax).contains(limit) else { throw refuse("limit is 1 to \(eventsMax)") }
+                out["limit"] = .number(Double(limit))
+            }
+            return OfficeCall(id: id, op: op, args: .object(out))
+        case .pin:
+            try only(["session", "x", "z"])
+            let who = try session()
+            guard let x = args["x"]?.finite, let z = args["z"]?.finite, abs(x) <= reach, abs(z) <= reach else {
+                throw refuse("x and z are metres within \(Int(reach)) of the room's corner")
+            }
+            return OfficeCall(id: id, op: op, args: ["session": who, "x": .number(x), "z": .number(z)])
+        case .unpin, .open:
+            try only(["session"])
+            return OfficeCall(id: id, op: op, args: ["session": try session()])
+        case .hold:
+            try only(["secs"])
+            guard let secs = whole(args["secs"]), (1...holdMax).contains(secs) else { throw refuse("secs is 1 to \(holdMax)") }
+            return OfficeCall(id: id, op: op, args: ["secs": .number(Double(secs))])
+        }
+    }
+
+    /// The answer as JSON text, `{id, ok, value}` or `{id, ok: false, error}`, which the page parses itself: no part
+    /// of it is ever run as script.
+    static func reply(id: Int, _ answer: OfficeAnswer) -> String {
+        let reply: Reply = switch answer {
+        case .value(let value): Reply(id: id, ok: true, value: value, error: nil)
+        case .failure(let message): Reply(id: id, ok: false, value: nil, error: message)
+        }
+        let data = (try? JSONEncoder().encode(reply)) ?? Data(#"{"id":\#(id),"ok":false,"error":"the answer could not be encoded"}"#.utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private struct Reply: Encodable {
+        let id: Int
+        let ok: Bool
+        let value: JSON?
+        let error: String?
+    }
+
+    /// A whole number, from JSON's numbers.
+    private static func whole(_ value: JSON?) -> Int? {
+        guard case .number(let n)? = value, n.isFinite, n.rounded() == n, abs(n) < 9e15 else { return nil }
+        return Int(n)
+    }
+}
+
+private extension JSON {
+    /// A finite number; a string never counts.
+    nonisolated var finite: Double? {
+        if case .number(let n) = self, n.isFinite { return n }
+        return nil
+    }
+}
+
+/// The office's files: the web bundle in the app's resources, served under `loom-room://office/`, and nothing else.
+nonisolated enum OfficeFiles {
+    static let scheme = "loom-room"
+    static let host = "office"
+    /// No network and no other origin: the page talks to loom only through the bridge.
+    static let policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'"
+    static let types = [
+        "html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8",
+        "svg": "image/svg+xml", "png": "image/png", "json": "application/json", "woff2": "font/woff2",
+    ]
+
+    /// The bundle's folder in the app: `Contents/Resources/Room`.
+    static var root: URL? { Bundle.main.resourceURL?.appending(path: "Room", directoryHint: .isDirectory) }
+
+    /// The page to load, with the look it starts in.
+    static func page(night: Bool, reduced: Bool) -> URL {
+        var parts = URLComponents()
+        parts.scheme = scheme
+        parts.host = host
+        parts.path = "/room.html"
+        parts.queryItems = [URLQueryItem(name: "theme", value: night ? "dark" : "light"), URLQueryItem(name: "rm", value: reduced ? "1" : "0")]
+        return parts.url!
+    }
+
+    /// The file a request names inside `root`, or nil: another scheme or host, a hidden or parent path part, a link
+    /// that leads out, or a type the office doesn't ship.
+    static func file(for url: URL, root: URL) -> URL? {
+        guard url.scheme == scheme, url.host() == host else { return nil }
+        let parts = url.path(percentEncoded: false).split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !parts.contains(where: { $0.hasPrefix(".") || $0.contains("\\") }) else { return nil }
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        let file = parts.reduce(base) { $0.appending(path: $1) }.standardizedFileURL.resolvingSymlinksInPath()
+        guard file.path.hasPrefix(base.path + "/"), types[file.pathExtension.lowercased()] != nil else { return nil }
+        return file
+    }
+
+    static func type(of file: URL) -> String { types[file.pathExtension.lowercased()] ?? "application/octet-stream" }
+}
