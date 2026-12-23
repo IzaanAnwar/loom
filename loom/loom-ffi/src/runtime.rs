@@ -680,6 +680,8 @@ mod tests {
         set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
         assert_eq!(dialogs(), 3, "how the owner is proven");
         let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });
+        assert_eq!(dialogs(), 3, "a value that changes nothing asks nobody");
+        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: "*".into() });
         assert_eq!(dialogs(), 4, "who merges");
         let _ = std::fs::remove_dir_all(dir);
     }
