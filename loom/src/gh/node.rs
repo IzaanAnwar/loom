@@ -9,24 +9,99 @@ pub struct Response {
     pub data: Option<Data>,
     #[serde(default)]
     pub errors: Vec<GqlError>,
-    /// The repos whose PR pages the sync read smaller than usual (`client::sync_prs`).
-    #[serde(skip)]
-    pub pages: Vec<super::client::PageFallback>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct GqlError {
     pub message: String,
+    /// GitHub's error kind, such as `RATE_LIMITED` or `RESOURCE_LIMITS_EXCEEDED`.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// The fields it failed on; the first is the alias.
+    #[serde(default)]
+    pub path: Vec<serde_json::Value>,
 }
 
-/// A search page's place in its results.
+impl GqlError {
+    /// The alias the error belongs to, when it names one.
+    pub fn alias(&self) -> Option<&str> {
+        self.path.first().and_then(serde_json::Value::as_str)
+    }
+
+    /// GitHub refused the query as too big for one call.
+    pub fn too_big(&self) -> bool {
+        self.kind.as_deref() == Some("RESOURCE_LIMITS_EXCEEDED")
+            || self.message.contains("Resource limits for this query exceeded")
+    }
+
+    /// GitHub's rate limit for this sign-in is spent.
+    pub fn rate_limited(&self) -> bool {
+        self.kind.as_deref() == Some("RATE_LIMITED") || self.message.to_ascii_lowercase().contains("rate limit")
+    }
+}
+
+/// An answer whose fields are aliases (`r0`, `p3`), read one by one.
+#[derive(Debug, Deserialize)]
+pub struct Aliased {
+    pub data: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    pub errors: Vec<GqlError>,
+}
+
+/// What a call cost against GitHub's hourly rate limit, and what is left.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimit {
+    pub cost: u32,
+    pub remaining: u32,
+    pub reset_at: Option<Ts>,
+}
+
+/// One PR as the light list reads it: enough to tell whether it changed.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LightPr {
+    pub number: i64,
+    pub url: String,
+    /// OPEN, CLOSED or MERGED.
+    pub state: String,
+    #[serde(default)]
+    pub is_draft: bool,
+    pub updated_at: Option<Ts>,
+    pub head_ref_oid: Option<String>,
+    pub base_ref_name: Option<String>,
+    pub base_ref_oid: Option<String>,
+    pub merged_at: Option<Ts>,
+    pub closed_at: Option<Ts>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SearchPage {
-    #[serde(default)]
+pub struct PageInfo {
     pub has_next_page: bool,
-    #[serde(default)]
     pub end_cursor: Option<String>,
+}
+
+/// One page of a repo's PR list.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LightPage {
+    #[serde(default)]
+    pub page_info: PageInfo,
+    #[serde(default)]
+    pub nodes: Vec<Option<LightPr>>,
+}
+
+/// One repo's answer to the list query: its open and done pages, and its base branches' tips (`b0`, `b1`).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoList {
+    pub name_with_owner: String,
+    pub database_id: Option<i64>,
+    pub open: Option<LightPage>,
+    pub done: Option<LightPage>,
+    #[serde(flatten)]
+    pub refs: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// `open` and `done` answer the sync of every repo; `r0` answers `--pr`.
@@ -94,14 +169,11 @@ pub struct RepoNode {
 pub struct Nodes<T> {
     #[serde(default = "Vec::new")]
     pub nodes: Vec<Option<T>>,
-    /// Asked for only by the search pages of a sync.
-    #[serde(default, rename = "pageInfo")]
-    pub page: Option<SearchPage>,
 }
 
 impl<T> Default for Nodes<T> {
     fn default() -> Self {
-        Nodes { nodes: Vec::new(), page: None }
+        Nodes { nodes: Vec::new() }
     }
 }
 

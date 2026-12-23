@@ -2,13 +2,14 @@
 //! `plan` reads what to ask, `fetch` asks GitHub and the clones (no database), `apply` writes the rows, the
 //! events and the sync's health in one transaction. A failed fetch is recorded, never silent.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{SyncReport, client, cmd, lineage, prod_tag, sync, thread};
+use super::{SyncReport, client, cmd, lineage, prod_tag, prs, sync, thread};
 use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
@@ -47,6 +48,22 @@ pub struct SyncHealth {
     pub warnings: Vec<String>,
     /// When a hook last started a one-off sync (`claim_for_hook`).
     pub started_at: Option<Ts>,
+    /// Each repo's last full PR read, by `owner/name`: where its next list of closed PRs starts.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub repos: BTreeMap<String, RepoSync>,
+    /// Repos the last sync could not read in full; their next read starts from their own last full read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub partial: Vec<String>,
+}
+
+/// One repo's last full PR read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepoSync {
+    pub ok_at: Option<Ts>,
+    /// Its open PRs' base branches and their tips then: a base that moves has its open PRs read again in full.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bases: BTreeMap<String, String>,
 }
 
 impl SyncHealth {
@@ -223,9 +240,7 @@ fn minutes(secs: i64) -> String {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub full: bool,
-    pub prs_query: String,
-    /// Closed PRs updated since then are read.
-    pub prs_since: Ts,
+    pub prs: prs::Ask,
     pub lineage: lineage::Ask,
     pub lineage_query: Option<String>,
     /// (owner/name, sha, clone dir) whose containing tags are read.
@@ -265,9 +280,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     let health = SyncHealth::read(r)?;
     let full_every = cfg.sync_full_every()?;
     let full = health.full_at.is_none_or(|t| now.secs_since(t) >= full_every.as_secs() as i64);
-    let since = sync::last_synced(r)?.map(|t| t.minus(OVERLAP)).unwrap_or_else(|| now.minus(FIRST_LOOKBACK));
-    let prs_query = client::repos_query(&cfg.gh, since)?;
-    let prs_since = since;
+    let prs = prs_ask(r, cfg, &health, now, full)?;
 
     let people = cfg.people().iter().filter_map(|p| p.gh_login.clone()).collect();
     let mut linked: Vec<String> = r.issue_links(None)?.into_iter().map(|l| l.reference).collect();
@@ -357,8 +370,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
     let gh_timeout = cmd::timeout(r, cfg);
     Ok(Plan {
         full,
-        prs_query,
-        prs_since,
+        prs,
         lineage,
         lineage_query,
         tags,
@@ -370,6 +382,57 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
         clones: cfg.gh.clone(),
         self_logins: cfg.me.logins(),
     })
+}
+
+/// The PR read's ask: each configured repo with its own `done_since`, and the stored PRs to compare with.
+fn prs_ask(r: &dyn Reader, cfg: &Config, health: &SyncHealth, now: Ts, full: bool) -> Result<prs::Ask> {
+    if cfg.gh.repos.is_empty() {
+        return Err(crate::error::Error::usage(client::NOT_SET_UP));
+    }
+    let stored = r.prs(&PrQuery::default())?;
+    let mut repos = Vec::new();
+    for repo in cfg.gh.full_repos()? {
+        let last = health.repos.get(&repo);
+        let done_since = last.and_then(|l| l.ok_at).map_or_else(|| now.minus(FIRST_LOOKBACK), |t| t.minus(OVERLAP));
+        let open_here = stored
+            .iter()
+            .filter(|p| p.repo.eq_ignore_ascii_case(&repo) && matches!(p.state, PrState::Open | PrState::Draft));
+        let bases = open_here
+            .filter_map(|p| p.base.clone())
+            .map(|b| {
+                let tip = last.and_then(|l| l.bases.get(&b)).cloned();
+                (b, tip)
+            })
+            .collect();
+        repos.push(prs::RepoAsk { repo, done_since, bases });
+    }
+    let known = stored.into_iter().map(|p| (p.url.clone(), known(&p, now))).collect();
+    Ok(prs::Ask { repos, known, full })
+}
+
+/// An open PR's CI or mergeability is still settling: CI pending within a day of its last update, no CI yet or a
+/// failed one within an hour (a rerun does not touch the PR), or mergeability GitHub had not worked out.
+const SETTLING_PENDING: Duration = Duration::from_secs(86_400);
+const SETTLING_QUIET: Duration = Duration::from_secs(3_600);
+
+fn known(p: &Pr, now: Ts) -> prs::Known {
+    let age = now.secs_since(p.detail.updated_at.or(p.opened_at).unwrap_or(p.synced_at));
+    let within = |d: Duration| age < d.as_secs() as i64;
+    let open = matches!(p.state, PrState::Open | PrState::Draft);
+    let unknown_merge = p.detail.mergeable.as_deref().is_none_or(|m| m == "UNKNOWN");
+    let ci_settling = match p.ci {
+        CiState::Pending => within(SETTLING_PENDING),
+        CiState::None | CiState::Failure => within(SETTLING_QUIET),
+        CiState::Success => false,
+    };
+    let settling = open && (ci_settling || unknown_merge && within(SETTLING_PENDING));
+    prs::Known {
+        state: p.state,
+        head: p.head_sha.clone(),
+        updated_at: p.detail.updated_at,
+        base: p.base.clone(),
+        settling,
+    }
 }
 
 /// Of the newest `FOLLOW_MAX` merged PRs on work in the last `FOLLOW_MERGED`, released or not, those that must
@@ -508,7 +571,8 @@ fn followed(r: &dyn Reader, now: Ts) -> Result<Vec<Pr>> {
 /// What GitHub and the clones answered. Errors are kept as text: they are recorded, not raised.
 pub struct Fetched {
     pub at: Ts,
-    pub prs: std::result::Result<super::node::Response, String>,
+    /// Err when the read stopped before any repo was listed.
+    pub prs: std::result::Result<prs::Got, String>,
     /// The old paths of the renames in `prs`, read before the write (`sync::prefetch`).
     pub renames: super::renames::Renames,
     pub lineage: Option<std::result::Result<lineage::Response, String>>,
@@ -522,9 +586,13 @@ pub struct Fetched {
 
 pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     let t = plan.gh_timeout;
-    let prs = client::sync_prs(&plan.clones, plan.prs_since, &mut |q| client::run(q, t)).map_err(|e| e.message);
+    let got = prs::read(&plan.prs, &mut |q| super::host::graphql(q, t));
+    let prs = match got.stats.stopped.clone() {
+        Some(why) if got.stats.listed == 0 => Err(why),
+        _ => Ok(got),
+    };
     let renames = match &prs {
-        Ok(resp) => sync::prefetch(&plan.clones, &plan.self_logins, resp, at),
+        Ok(got) => sync::prefetch(&plan.clones, &plan.self_logins, &got.resp, at),
         Err(_) => Default::default(),
     };
     let lineage = plan.lineage_query.as_deref().map(|q| lineage::run(q, t).map_err(|e| e.message));
@@ -722,10 +790,27 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
 
     ops::people::reconcile(tx, caller.cfg)?;
     match &f.prs {
-        Ok(resp) => {
-            let report = sync::apply(tx, caller, resp, &f.renames, f.at, None)?;
+        Ok(got) => {
+            let mut report = sync::apply(tx, caller, &got.resp, &f.renames, f.at, None)?;
+            sync::confirm(tx, caller, &got.unchanged, f.at)?;
+            report.errors.extend(got.errors.iter().cloned());
+            report.read = Some(got.stats.clone());
             health.warnings.extend(report.errors.iter().map(|e| format!("GitHub: {e}")));
-            health.warnings.extend(report.pages.iter().map(|p| format!("GitHub: {}", p.text())));
+            health.warnings.extend(got.stats.notes.iter().map(|n| format!("GitHub: {n}")));
+            health.partial.clear();
+            for (repo, outcome) in &got.repos {
+                match &outcome.missed {
+                    None => {
+                        let ok = RepoSync { ok_at: Some(f.at), bases: outcome.bases.clone() };
+                        health.repos.insert(repo.clone(), ok);
+                    }
+                    Some(_) => health.partial.push(repo.clone()),
+                }
+            }
+            if let Some(why) = &got.stats.stopped {
+                health.error = Some(why.clone());
+                health.error_at = Some(caller.now);
+            }
             out.prs = Some(report);
         }
         Err(e) => {
@@ -835,14 +920,15 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     if threads_ok && !f.threads.is_empty() {
         tx.set_meta(thread::SYNCED_KEY, &f.at.to_string())?;
     }
-    if out.prs.is_some() {
+    let read = out.prs.as_ref().is_some_and(|r| r.read.as_ref().is_none_or(|read| read.stopped.is_none()));
+    if read {
         ops::overlap::warn(tx, &ctx)?;
         health.ok_at = Some(caller.now);
         if plan.full {
             health.full_at = Some(caller.now);
         }
     }
-    let ok = out.prs.is_some();
+    let ok = read;
     out.health = health.settle(tx, &ctx, HEALTH_KEY, was_failing, ok)?;
     Ok(out)
 }

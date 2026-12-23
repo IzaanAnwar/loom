@@ -3041,6 +3041,14 @@ impl Tx for SqliteTx<'_> {
         Ok(())
     }
 
+    fn touch_prs(&mut self, urls: &[String], at: Ts) -> Result<()> {
+        let mut stmt = self.c.prepare_cached("UPDATE pr SET synced_at = ?1 WHERE url = ?2 AND synced_at < ?1")?;
+        for url in urls {
+            stmt.execute(params![at, url])?;
+        }
+        Ok(())
+    }
+
     fn upsert_pr(&mut self, p: &Pr) -> Result<()> {
         let p = &Pr { work_id: self.item_of(p.work_id.as_deref())?, also_work: self.items(&p.also_work)?, ..p.clone() };
         self.c.execute(

@@ -54,7 +54,7 @@ fn fetched(env: &Env, prs: Result<&str, &str>) -> pipeline::Fetched {
     pipeline::Fetched {
         renames: Default::default(),
         at: env.now(),
-        prs: prs.map(|t| serde_json::from_str::<node::Response>(t).unwrap()).map_err(str::to_string),
+        prs: prs.map(|t| serde_json::from_str::<node::Response>(t).unwrap().into()).map_err(str::to_string),
         lineage: Some(Ok(serde_json::from_str::<lineage::Response>(LINEAGE).unwrap())),
         tags: vec![("acme/acme-app".into(), SHA.into(), Ok(vec!["rel-v0.3.26".into()]))],
         threads: vec![],

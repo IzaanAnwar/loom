@@ -429,6 +429,8 @@ pub trait Tx: Reader {
     fn insert_evidence(&mut self, e: &Evidence) -> Result<()>;
 
     fn upsert_pr(&mut self, p: &Pr) -> Result<()>;
+    /// Marks stored PRs as synced at `at`, when GitHub showed them unchanged; a row synced later stays.
+    fn touch_prs(&mut self, urls: &[String], at: Ts) -> Result<()>;
 
     fn insert_release(&mut self, r: &Release, num: i64) -> Result<()>;
     fn update_release(&mut self, r: &Release) -> Result<()>;

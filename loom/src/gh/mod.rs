@@ -15,6 +15,7 @@ pub mod mirror;
 pub mod node;
 pub mod pipeline;
 pub mod prod_tag;
+pub mod prs;
 pub mod pushed;
 pub mod release;
 pub mod renames;
@@ -329,9 +330,33 @@ pub struct SyncReport {
     pub merged_on_local_proof: Option<crate::domain::ops::local_proof::LocalProof>,
     /// Repos GitHub could not read; the others were still synced.
     pub errors: Vec<String>,
-    /// Repos whose PRs were read in smaller pages, since a full page was over GitHub's resource limit.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pages: Vec<client::PageFallback>,
+    /// How the whole sync read GitHub's PRs; none for `--pr`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<PrRead>,
+}
+
+/// How the whole sync read the PRs: a light list of each repo, then in full only the PRs that need it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrRead {
+    /// PRs the lists named.
+    pub listed: u32,
+    /// PRs read in full.
+    pub detailed: u32,
+    /// GraphQL calls made.
+    pub calls: u32,
+    /// GitHub rate-limit points they cost.
+    pub cost: u32,
+    /// Points left after the last call, and when the limit resets.
+    pub remaining: Option<u32>,
+    pub reset_at: Option<Ts>,
+    /// Where the read changed course: a call GitHub refused as too big and read again smaller, a rate limit
+    /// running low, the call cap.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Why the read stopped: a spent rate limit, a sign-in problem, a failed call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

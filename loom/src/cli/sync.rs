@@ -67,7 +67,7 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 pr: None,
                 merged_on_local_proof: None,
                 errors: Vec::new(),
-                pages: Vec::new(),
+                read: None,
             };
             return Out::new(&report, "skipped: synced recently");
         }
@@ -90,7 +90,10 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 write_back(app)?;
             }
             match all.prs {
-                Some(r) => r,
+                Some(r) => match r.read.as_ref().and_then(|read| read.stopped.clone()) {
+                    Some(why) => return Err(Error::internal(format!("GitHub sync stopped part way: {why}"))),
+                    None => r,
+                },
                 None => return Err(Error::internal(all.health.error.unwrap_or_else(|| "GitHub sync failed".into()))),
             }
         }
@@ -106,11 +109,20 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
         report.awaiting_team,
         report.stale
     );
+    if let Some(read) = &report.read {
+        text.push_str(&format!(
+            "\nread: {} PRs listed, {} read in full, {} GitHub calls costing {} points",
+            read.listed, read.detailed, read.calls, read.cost
+        ));
+        if let Some(left) = read.remaining {
+            text.push_str(&format!(" ({left} left)"));
+        }
+        for n in &read.notes {
+            text.push_str(&format!("\nGitHub: {n}"));
+        }
+    }
     for e in &report.errors {
         text.push_str(&format!("\nGitHub: {e}"));
-    }
-    for p in &report.pages {
-        text.push_str(&format!("\nGitHub: {}", p.text()));
     }
     Out::new(&report, text)
 }

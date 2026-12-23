@@ -52,6 +52,23 @@ pub fn last_synced(r: &dyn Reader) -> Result<Option<Ts>> {
     r.prs_synced_at()
 }
 
+/// Marks the PRs GitHub listed unchanged as synced at `fetched_at`, and settles the waits on them: their rows are
+/// what GitHub shows now.
+pub fn confirm(tx: &mut dyn Tx, caller: &Ctx, urls: &[String], fetched_at: Ts) -> Result<()> {
+    tx.touch_prs(urls, fetched_at)?;
+    let ctx = Ctx {
+        cfg: caller.cfg,
+        now: caller.now,
+        actor: service_actor(),
+        session_id: None,
+        run_id: None,
+        source: Source::Sync,
+        grant: None,
+        on_behalf_of: None,
+    };
+    ops::wait::settle_synced(tx, &ctx, urls)
+}
+
 /// `fetched_at` is when the response was asked for: a row a later fetch already wrote is never overwritten
 /// by this one (two syncs at once, the minute sync and merge-when-green's `--pr`, each write in turn).
 /// One PR as GitHub has it, fetched outside any transaction: what `apply_pr` writes.
@@ -136,7 +153,7 @@ pub fn apply(
         pr: None,
         merged_on_local_proof: None,
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
-        pages: resp.pages.clone(),
+        read: None,
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
     let ci_settle = ops::settings::duration(&*tx, ctx.cfg, super::snapshot::CI_SETTLE_KEY)?;
