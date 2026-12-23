@@ -1,0 +1,15 @@
+{
+  "town.snapshot": {},
+  "town.next": {"cursor": {"epoch": "01J0000000000000000000EV01.1798000000000", "seq": 120, "tick": 7, "v": 1}},
+  "town.pin": {"resident": "s_6f1c2d3e-0000-4000-8000-000000000001", "district": "acme-app", "x": 112.0, "z": 8.0},
+  "town.unpin": {"resident": "s_6f1c2d3e-0000-4000-8000-000000000001"},
+  "town.hold": {"secs": 30},
+  "town.route": {"to": "a_ag-1234"},
+  "town.say": {"to": "a_ag-1234", "text": "can you look at the release notes?", "reply_to": "M-140"},
+  "town.receipts": {"letter": "M-141"},
+  "town.plaque": {"resident": "a_ag-1234"},
+  "town.laws": {},
+  "town.law.make": {"kind": "config:gh.repos", "from": ["D-12", "D-13"]},
+  "town.law.revoke": {"law": "L-1"},
+  "town.yard": {}
+}

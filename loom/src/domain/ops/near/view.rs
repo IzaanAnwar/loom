@@ -1,6 +1,6 @@
 //! What the room map reads: the room with its desks, the ties, the floor's lots, and a feed of what happened.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,10 +115,7 @@ fn map_with(r: &dyn Reader, ctx: &Ctx, lay: &Layout) -> Result<room::Room> {
         }
     }
     // A session carries its subagents' questions for the owner too: only the lead walks to the owner's door.
-    let mut asks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for m in &room.members {
-        asks.entry(m.session_id.clone()).or_default().extend(m.owner_asks.iter().cloned());
-    }
+    let asks = room::owner_asks_by_session(&room);
     for m in room.members.iter_mut().filter(|m| m.parent.is_none()) {
         m.needs_you = asks.get(&m.session_id).map(|ids| ids.len()).filter(|n| *n > 0);
     }

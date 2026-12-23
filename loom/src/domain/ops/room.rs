@@ -556,6 +556,15 @@ impl Waits {
     }
 }
 
+/// Each session's open questions for the owner, its subagents' included, each id once: the hand at the owner's door.
+pub fn owner_asks_by_session(room: &Room) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut asks: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = Default::default();
+    for m in &room.members {
+        asks.entry(m.session_id.clone()).or_default().extend(m.owner_asks.iter().cloned());
+    }
+    asks
+}
+
 /// A call that blocks until a room request is answered.
 fn awaits_reply(command: &str) -> bool {
     command.contains("loom room wait")

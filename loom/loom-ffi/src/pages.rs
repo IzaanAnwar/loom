@@ -333,7 +333,7 @@ fn owner_write(app: &mut App, f: impl FnOnce(&mut dyn loom::store::Tx, &Ctx) -> 
 /// The owner confirms an act with loom's words: one system check (Touch ID or the password) for a critical act
 /// (`owner::Act`), none for an ordinary one (the signed-in owner, as on the board), never for a test database.
 /// Nothing is written when it is declined.
-fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
+pub(crate) fn confirm(app: &mut App, act: loom::owner::Act, words: &str) -> Result<()> {
     let ask = app.read(|r, ctx| {
         require_owner(ctx)?;
         ask_native(r)

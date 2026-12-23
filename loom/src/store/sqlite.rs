@@ -3711,7 +3711,7 @@ impl Tx for SqliteTx<'_> {
                  resumed_by = NULL, tokens_in = 0, tokens_out = 0, cache_read = 0, cache_write = 0, tokens_exact = 0;
              UPDATE decision SET state = 'open', answer = NULL, answered_by = NULL, answered_grant = NULL, answered_at = NULL, \
                  closed_at = NULL, stage = NULL, reviewed_head = NULL, answer_from = NULL;
-             DELETE FROM work_label; DELETE FROM resident; DELETE FROM law; DELETE FROM yard_plot;",
+             DELETE FROM work_label; DELETE FROM resident;",
         )?;
         Ok(())
     }
@@ -3728,10 +3728,6 @@ impl Tx for SqliteTx<'_> {
              answer_from) FROM decision ORDER BY id",
             "SELECT json_array('resident', id, kind, name, full_name, session_id, agent_id, role, handle, born_at, seq) \
              FROM resident ORDER BY id",
-            "SELECT json_array('law', id, kind, label, made_at, made_by, answers, revoked_at, revoked_by, seq) FROM law \
-             ORDER BY id",
-            "SELECT json_array('yard_plot', id, repo, branch, session_id, agent_id, opened_at, expires_at, state, \
-             closed_at, why, work_id, seq) FROM yard_plot ORDER BY id",
         ];
         let mut out = Vec::new();
         for q in queries {

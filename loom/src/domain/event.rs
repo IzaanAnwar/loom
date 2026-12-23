@@ -75,21 +75,16 @@ pub mod ty {
     /// A session or subagent got its town name, once (subject the resident id; data `{kind, name, full_name,
     /// handle, role?, agent_id?}`).
     pub const RESIDENT_NAMED: &str = "resident.named";
-    /// A letter's delivery moved past the hook's own states (subject `M-n`; data `{member, state, why}`).
-    pub const MSG_PARKED: &str = "msg.parked";
-    pub const MSG_PROXIED: &str = "msg.proxied";
-    pub const MSG_RETURNED: &str = "msg.returned";
-    pub const MSG_REDELIVERED: &str = "msg.redelivered";
     /// The owner made a kind of ask a standing grant (subject `L-n`; data `{kind, label, answers}`).
     pub const LAW_MADE: &str = "law.made";
     /// An agent acted under a law: the receipt (subject `L-n`; data `{kind, what}`).
     pub const LAW_USED: &str = "law.used";
     pub const LAW_REVOKED: &str = "law.revoked";
-    /// A yard plot opened (subject `Y-n`; data `{repo, branch, expires_at}`).
+    /// A yard plot opened (subject `Y-n`; data `{repo, branch, by, agent_id, why}`).
     pub const YARD_OPENED: &str = "yard.opened";
-    /// A yard plot closed (subject `Y-n`; data `{why: expired | dropped}`); its ref is archived, never deleted.
+    /// A yard plot closed (subject `Y-n`; data `{branch}`); its branch stays local, never deleted.
     pub const YARD_CLOSED: &str = "yard.closed";
-    /// A yard plot became an item's branch (subject `Y-n`; data `{work, branch}`).
+    /// The owner took a plot's idea on as an item (subject `Y-n`, the item its work; data `{branch}`).
     pub const YARD_PROMOTED: &str = "yard.promoted";
 
     pub const AREA_CLAIMED: &str = "area.claimed";

@@ -6,6 +6,7 @@ const GIVEN: &str = include_str!("../../../../names/given.txt");
 const FAMILY: &str = include_str!("../../../../names/family.txt");
 
 /// Words that already mean something in the room, never handed out as a name.
+#[rustfmt::skip]
 pub const RESERVED: &[&str] = &[
     "owner", "all", "near", "parent", "supervisor", "orchestrator", "builder", "reviewer", "research", "researcher",
     "qa", "designer", "explore", "agent", "session", "repo", "work", "loom", "main", "self", "everyone",
@@ -19,7 +20,10 @@ pub struct Pool {
 /// The pools, each in its fixed shuffled order.
 pub fn pool() -> &'static Pool {
     static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(|| Pool { given: shuffled(lines(GIVEN), 0x9e37_79b9), family: shuffled(lines(FAMILY), 0x85eb_ca6b) })
+    POOL.get_or_init(|| Pool {
+        given: shuffled(lines(GIVEN), 0x9e37_79b9),
+        family: shuffled(lines(FAMILY), 0x85eb_ca6b),
+    })
 }
 
 fn lines(text: &'static str) -> Vec<&'static str> {

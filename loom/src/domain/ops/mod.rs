@@ -45,6 +45,7 @@ pub mod issue;
 pub mod item_facts;
 pub mod item_reach;
 pub mod lanes;
+pub mod law;
 pub mod learning;
 pub mod lineage;
 pub mod load;
@@ -114,6 +115,7 @@ pub mod views;
 pub mod wait;
 pub mod why;
 pub mod work;
+pub mod yard;
 
 use std::collections::BTreeSet;
 use std::time::{Duration, UNIX_EPOCH};

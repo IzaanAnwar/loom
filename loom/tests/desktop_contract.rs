@@ -130,3 +130,37 @@ fn page_operation_args_round_trip() {
     let secret: SecretSendArgs = serde_json::from_value(all["secret.send"].clone()).unwrap();
     assert!(!format!("{secret:?}").contains(&secret.value), "a secret's value never reaches Debug");
 }
+
+/// Every town operation has an args fixture, and each round-trips through its args type.
+#[test]
+fn town_operation_args_round_trip() {
+    use loom::contract::*;
+    use serde_json::Map;
+
+    fn args<T: DeserializeOwned + Serialize>(name: &str, value: &Value) {
+        let parsed = serde_json::from_value::<T>(value.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(&serde_json::to_value(parsed).unwrap(), value, "{name} round-trips");
+    }
+    let all: Map<String, Value> = serde_json::from_str(include_str!("../fixtures/contract/town-args.json")).unwrap();
+    let town: Vec<Operation> = Operation::ALL.iter().copied().filter(|op| op.name().starts_with("town.")).collect();
+    assert_eq!(all.len(), town.len(), "one fixture per town operation");
+    for op in town {
+        let name = op.name();
+        let value = all.get(name).unwrap_or_else(|| panic!("{name} has no args fixture"));
+        use Operation::*;
+        match op {
+            TownSnapshot | TownLaws | TownYard => assert_eq!(value, &Value::Object(Map::new()), "{name}"),
+            TownNext => args::<TownNextArgs>(name, value),
+            TownPin => args::<TownPinArgs>(name, value),
+            TownUnpin | TownPlaque => args::<TownResidentArgs>(name, value),
+            TownHold => args::<DeskHoldArgs>(name, value),
+            TownRoute => args::<TownRouteArgs>(name, value),
+            TownSay => args::<TownSayArgs>(name, value),
+            TownReceipts => args::<TownLetterArgs>(name, value),
+            TownLawMake => args::<TownLawMakeArgs>(name, value),
+            TownLawRevoke => args::<TownLawArgs>(name, value),
+            other => panic!("{} has no args type here", other.name()),
+        }
+    }
+}
+

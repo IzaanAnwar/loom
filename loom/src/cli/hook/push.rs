@@ -15,6 +15,7 @@ use super::policy::Authors;
 use super::shell;
 use crate::config::Config;
 use crate::domain::ops::file_claim::reflog::Files;
+use crate::domain::ops::yard;
 
 /// Branch names merge-when-green never deletes: long-lived by name.
 pub const LONG_LIVED: &[&str] = &["main", "master", "release", "patch-release", "develop"];
@@ -145,11 +146,6 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
     // `pushInsteadOf`, the command's own `-c`), and the destination config.
     let files = Files::of(&dir)?;
     let config = Config2::read(&files.top, &overrides);
-    let origin = config
-        .first("remote.origin.url")
-        .map(|u| config.rewrite(&u, false))
-        .or_else(|| config_values(&files.common).get("remote.origin.url").and_then(|v| v.first().cloned()))?;
-    let repo = Repo { slug: slug_of(cfg, &origin)?, common: files.common.clone(), branch: files.head().branch };
     let mut flags: BTreeSet<&str> = BTreeSet::new();
     let mut positional: Vec<&str> = Vec::new();
     let mut j = 0;
@@ -167,10 +163,20 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
         }
         j += 1;
     }
+    // A yard branch stays here whatever the remote, so this comes before the remote is read.
+    let branch = files.head().branch;
+    if let Some(why) = yard_push(&files.common, branch.as_deref(), &flags, positional.get(1..).unwrap_or_default()) {
+        return Some(why);
+    }
     let remote = match positional.first() {
         Some(r) => r.to_string(),
-        None => config.remote_for(repo.branch.as_deref()),
+        None => config.remote_for(branch.as_deref()),
     };
+    let origin = config
+        .first("remote.origin.url")
+        .map(|u| config.rewrite(&u, false))
+        .or_else(|| config_values(&files.common).get("remote.origin.url").and_then(|v| v.first().cloned()))?;
+    let repo = Repo { slug: slug_of(cfg, &origin)?, common: files.common.clone(), branch };
     let own_remote = config.push_urls(&remote).iter().any(|u| slug_of(cfg, u).is_some_and(|s| own(cfg, &repo, &s)));
     if !own_remote {
         return None;
@@ -245,6 +251,31 @@ fn git_push(cfg: &Config, words: &[String], dir: &str, authors: &dyn Authors) ->
         let name = dst.trim_start_matches("refs/heads/");
         if is_protected(name) {
             return Some(denied(&repo.slug, name));
+        }
+    }
+    None
+}
+
+/// A push that would carry a yard branch anywhere, to any remote: yard work stays on this machine.
+fn yard_push(common: &Path, branch: Option<&str>, flags: &BTreeSet<&str>, refspecs: &[&str]) -> Option<String> {
+    let current = branch.filter(|b| yard::is_yard(b));
+    if ["--all", "--branches", "--mirror"].iter().any(|f| flags.contains(f)) {
+        let has_yard = common.join("refs/heads/yard").exists()
+            || std::fs::read_to_string(common.join("packed-refs")).is_ok_and(|t| t.contains(" refs/heads/yard/"));
+        return has_yard.then(|| yard::local_only("this repo's yard branches", "be pushed"));
+    }
+    if refspecs.is_empty() {
+        return current.filter(|_| !flags.contains("--tags")).map(|b| yard::local_only(b, "be pushed"));
+    }
+    for spec in refspecs {
+        let spec = spec.trim_start_matches('+');
+        let (src, dst) = spec.split_once(':').unwrap_or((spec, ""));
+        let src = match src {
+            "HEAD" | "@" => branch.unwrap_or(""),
+            other => other,
+        };
+        if let Some(b) = [src, dst].into_iter().find(|b| yard::is_yard(b)) {
+            return Some(yard::local_only(b.trim_start_matches("refs/heads/"), "be pushed"));
         }
     }
     None

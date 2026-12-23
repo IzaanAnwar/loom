@@ -26,8 +26,12 @@ const GENERATIONS: u32 = 9;
 pub enum Life {
     Live,
     /// Every incarnation ended, but it may come back: its session is live, or it ended under a day ago.
-    Parked { since: Ts },
-    Retired { at: Ts },
+    Parked {
+        since: Ts,
+    },
+    Retired {
+        at: Ts,
+    },
 }
 
 impl Life {
@@ -125,17 +129,15 @@ pub fn mint(tx: &mut dyn Tx, ctx: &Ctx, run: &Run) -> Result<Resident> {
     let (name, full) = choose(&*tx, agent, ctx.now)?;
     let id = helper_id(agent);
     let handle = names::legacy_handle(&*tx, run)?;
-    let ev = ctx.event(ty::RESIDENT_NAMED).subject(id.as_str()).dedupe(format!("resident.named:{agent}")).data(
-        json!({
-            "kind": ResidentKind::Helper.as_str(),
-            "name": name,
-            "full_name": full,
-            "handle": handle,
-            "role": names::role(run),
-            "session_id": session,
-            "agent_id": agent,
-        }),
-    );
+    let ev = ctx.event(ty::RESIDENT_NAMED).subject(id.as_str()).dedupe(format!("resident.named:{agent}")).data(json!({
+        "kind": ResidentKind::Helper.as_str(),
+        "name": name,
+        "full_name": full,
+        "handle": handle,
+        "role": names::role(run),
+        "session_id": session,
+        "agent_id": agent,
+    }));
     emit(tx, ctx, ev)?;
     tx.resident_by_agent(agent)?.ok_or_else(|| Error::internal("the new resident was not stored"))
 }

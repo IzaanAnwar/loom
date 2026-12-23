@@ -355,6 +355,7 @@ fn write_checked_by(
     let touched = owner_changes(&next, file)?;
     let act = crate::owner::Act::of_keys(touched.iter().map(|(k, _)| k.as_str()));
     let mut applied: Option<(App, String, bool)> = None;
+    let mut receipt: Option<(App, crate::domain::ops::law::Law, String)> = None;
     if let Writer::Desktop { confirm, .. } = &writer {
         if !touched.is_empty() {
             let words = proven::config_prompt(&touched).ok_or_else(|| {
@@ -406,19 +407,33 @@ fn write_checked_by(
                  agent's, so it would only ask you again. Run this in a separate terminal: `{command}`"
             )));
         }
+        // A standing law over this kind of change lets it through with a receipt, never past a critical key.
+        let kind = crate::domain::ops::law::config_kind(&keys);
+        let law = match &kind {
+            Some(_) if !crate::owner::Act::of_keys(keys.iter().copied()).critical() => {
+                app.read(|r, _| crate::domain::ops::law::covering(r, &keys))?
+            }
+            _ => None,
+        };
         // The owner's proof, the dialog showing each exact `key = value`, lets the agent's change through.
-        let proof = match proven::config_prompt(&touched) {
-            Some(prompt) => {
+        let proof = match (&law, proven::config_prompt(&touched)) {
+            (Some(_), _) => Ok(crate::owner::Pass::Window),
+            (None, Some(prompt)) => {
                 let keys: Vec<&str> = touched.iter().map(|(k, _)| k.as_str()).collect();
                 crate::owner::prove_relayed_keys(&keys, &prompt).map_err(|e| e.message)
             }
-            None => Err("the change is too large to show whole in one owner dialog".to_string()),
+            (None, None) => Err("the change is too large to show whole in one owner dialog".to_string()),
         };
-        if let Ok(pass) = proof {
+        if let Some(law) = law {
+            receipt = Some((app, law, shown.join("; ")));
+        } else if let Ok(pass) = proof {
             applied = Some((app, command, pass == crate::owner::Pass::Window));
         } else {
             let why = proof.err().unwrap_or_default();
-            let extra = json!({"command": command});
+            let mut extra = json!({"command": command});
+            if let Some(k) = kind.filter(|k| k.never().is_none()) {
+                extra["law_kind"] = json!(k.as_string());
+            }
             let d = app.write(Source::Cli, |tx, ctx| crate::domain::ops::decide::ask_with(tx, ctx, &ask, extra))?;
             return Err(Error::refused(format!(
                 "{} {} the owner's to change, and the owner didn't confirm it ({why}); asked the owner as {} (they \
@@ -448,6 +463,10 @@ fn write_checked_by(
     }
     if let Some((mut app, command, on_window)) = applied {
         app.write(Source::Cli, |tx, ctx| proven::config_applied(tx, ctx, &command, on_window))?;
+    }
+    // The receipt follows the change it records.
+    if let Some((mut app, law, what)) = receipt {
+        app.write(Source::Cli, |tx, ctx| crate::domain::ops::law::used(tx, ctx, &law, &what))?;
     }
     Ok(())
 }

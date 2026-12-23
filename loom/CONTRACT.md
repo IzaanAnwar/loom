@@ -163,7 +163,7 @@ The Room page of the desktop app draws loom as a town. The town is a projection 
 state: every number on it is loom's, read again on each delta, and the page only draws. It is reduced in the app's
 core (`domain::town`, held by the desktop runtime), never in an agent's hook, and only while the page reads it; a
 closed or hidden page costs nothing. No town operation calls a model, writes an inbox item or wakes an agent, except
-`town.say`, the owner's own message (`tests/town_zero_tokens.rs`).
+`town.say`, the owner's own message (`tests/replay/town.rs`).
 
 ### Operations
 
@@ -175,10 +175,10 @@ closed or hidden page costs nothing. No town operation calls a model, writes an 
 | `town.unpin` | `{resident}` | `{op: "lot", ...}` |
 | `town.hold` | `{secs}` | as `room.desk.hold`: loom moves no home while the owner drags (0 releases) |
 | `town.route` | `{to}` | `RoutePlan`: how a letter to `to` would travel and what it costs; a pure read |
-| `town.say` | `{to, text, reply_to?, choice?}` | `{letter: LetterView, plan: RoutePlan}`: the owner's letter, as `room.post` |
+| `town.say` | `{to, text, reply_to?}` | `{sent, plan: RoutePlan}`: the owner's letter, as `room.post`; `to` a resident id or any `room say` address |
 | `town.receipts` | `{letter}` | `[LetterView]`: one per recipient |
 | `town.plaque` | `{resident}` | `PlaqueDetail`: a retired resident's record |
-| `town.laws` | `{}` | `[LawView]`, revoked ones included |
+| `town.laws` | `{}` | `[LawView & {receipts: {at, what}[]}]`, revoked ones last |
 | `town.law.make` | `{kind, from?}` | `LawView`: a critical act (the owner's proof every time); `from` the decisions it answers |
 | `town.law.revoke` | `{law}` | `LawView` |
 | `town.yard` | `{}` | `[PlotView]` |
@@ -195,7 +195,7 @@ its own rules and act class. The town adds no power of its own.
 
 ```ts
 type TownCursor = { epoch: string; seq: number; tick: number; v: number };
-// epoch: this database and its rebuild generation; another one means resync. seq: the newest event folded in.
+// epoch: this database's first event and this core's start; another one means resync. seq: the newest event folded in.
 // tick: the core's op counter. v: the protocol version (1).
 
 type TownSnapshot = {
@@ -205,7 +205,7 @@ type TownSnapshot = {
   districts: DistrictView[];
   residents: ResidentView[];     // the living and the parked; the retired are plaques
   blocks: BlockView[];
-  letters: LetterView[];         // letters not yet confirmed or answered: on doorsteps and benches
+  letters: LetterView[];         // the last day's letters not settled, and those settled in the last 15 minutes
   plaques: PlaqueView[];         // the newest 200
   hall: HallView;
   yard: PlotView[];
@@ -246,7 +246,7 @@ type ResidentKind = 'owner' | 'session' | 'helper' | 'teammate' | 'guest';
 type ResidentStatus = 'busy' | 'idle' | 'resting' | 'waiting' | 'limited' | 'dark' | 'parked';
 
 type ResidentView = {
-  id: string;                    // "r_" + ULID, minted once with the name
+  id: string;                    // "a_<agent id>" for a helper, "s_<session id>" for a session: fixed for life
   kind: ResidentKind;
   name: string;                  // the given name, unique among the living ("Mika")
   full_name: string;             // never reused ("Mika Okafor"); a session's is its name
@@ -324,7 +324,7 @@ type RoutePlan = {
   wakes: string[];               // residents it would wake (a turn each)
   turns: number;                 // model turns the send costs
   note: string;                  // "at its next tool call"; "Codex sessions read mail at their next prompt"
-  choices?: { id: 'resume_parent' | 'doorstep' | 'holder' | 'plaque'; label: string; wakes: string[]; turns: number }[];
+  choices?: { id: string; label: string; wakes: string[]; turns: number }[];  // reserved: none are offered yet
 };
 
 type PlaqueView = {
@@ -335,7 +335,7 @@ type PlaqueView = {
   from: string; to: string;      // born, retired
   prs: number;                   // PRs merged from its runs
   items: number;                 // items done that its runs worked on
-  built: string;                 // loom's line from those facts ("LOOM-919 disk floors · 3 PRs merged")
+  built: string;                 // loom's line from those facts ("ACME-7 disk floors · 3 PRs merged")
 };
 type PlaqueDetail = PlaqueView & {
   runs: { id: string; work?: string; started: string; ended?: string; outcome?: string }[];
@@ -345,7 +345,7 @@ type PlaqueDetail = PlaqueView & {
 };
 
 type HallView = {
-  laws: LawView[];               // standing laws only
+  laws: LawView[];               // standing laws first, revoked ones last
   throttle: { on: boolean; until?: string };
   builders: { live: number; limit: number; queued: number };
   yard: { slots: number; used: number; budget_pct: number; spent_pct: number; push: boolean };
@@ -364,9 +364,9 @@ type LawView = {
 type PlotView = {
   id: string;                    // Y-n
   repo: string; branch: string;  // "yard/<name>/<slug>", local only
-  by: string;                    // resident id
+  by: string;                    // the agent's given name
   opened_at: string; expires_at: string;
-  state: 'open' | 'capped' | 'archived' | 'promoted';
+  state: 'open' | 'archived' | 'promoted';  // an open plot reads as archived once its 72 h end
   work?: string;                 // the item it was promoted to
 };
 
@@ -384,7 +384,11 @@ type Summary = {
 
 - `res~` patches to one resident merge field by field, the last write winning; `blk~` likewise.
 - Cues keep at most one `talk` per sender and three `ring`s; the rest count in `dropped`.
-- A cursor more than 4096 ops behind, or from another epoch, gets `resync`.
+- A cursor more than 4096 ticks behind, ahead of the core, from another epoch or wire version, or more than 4000 ops
+  behind gets `resync`.
+- Ticks the page missed come merged in one answer: their ops in order. Cues are news only on the tick they happen:
+  a late page gets the newest tick's cues, and the rest count in `dropped`. A cue older than 5 s is never sent.
+- `town.next` never waits: the core answers each pull on its own thread, so a page has one pull in flight.
 - `needs_you` and `summary.need_you` are recounted by loom from the open decisions and requests whenever the log
   moves; the page never adds or subtracts.
 
@@ -397,6 +401,48 @@ case-insensitively, and is not handed out again until 72 h after its last holder
 twice. A resumed subagent keeps its agent id, so it keeps its name; a re-fired start mints nothing. A session's
 resident takes the session's name. `msg::resolve` reads a name, `<session>/<name>`, the full name, and the old handle
 (`Haru/builder-22`), which stays an alias forever. The SubagentStart line names the helper instead of its handle.
+
+### Letters
+
+A letter's state is read from loom's own delivery facts, so no hook pays for it: `queued` (its `msg.received` is
+not delivered), `offered` (delivered: the hook gave it as context), `confirmed` (the recipient's transcript holds the
+hook's `hook_additional_context` record naming it), `answered` (a reply from that recipient), `parked` (for a helper
+that ended, while its session lives), `proxied` (its session read it for it), `returned` (its session ended unread).
+`held` (a mailbox nobody has taken yet) shows only in `town.route`. A letter is delivered at most once: delivery is
+the `delivered_at` loom sets once.
+
+### Roadblocks
+
+One derived `BlockView` per cause, recomputed on every read and closed only by its facts changing:
+`disk` (free disk under `guard.min_disk_gb`, stopping the heavy queue), `lock:<domain>` (a lease queue; the heavy
+one caused by `disk` when both stand), `slot:builders` (starts queued for a builder slot), `ask:<D-n>` and
+`gate:<D-n>` (a resident waits on the owner), `ci:<repo>` (GitHub refused to start CI), `hold:<file>` (an edit
+refused for a rival's hold in the last 15 minutes), and `limit:<resident>` (a run stalled at its usage limit). The
+blast radius is the resident-minutes lost by a block and every block it causes. Each clear names an existing desktop
+operation and its act; a critical act asks Touch ID as that operation always does.
+
+### Laws
+
+A law (`law.made`, subject `L-n`, data `{kind, label, answers}`) is the owner's standing grant over one kind of ask,
+matched on the kind loom records with the ask (`law_kind`), never on its words: `config:<table>.<name>` covers an
+agent's change of config keys under that prefix. Gates, prod, money, secrets, deletes, legal words and any other
+critical key are refused in core, before any proof. Making one is the `grant` act, so the owner's proof every time;
+the asks of its kind named in `from` are answered with it. Each use writes `law.used` (`{kind, what}`, no inbox
+item), and `law.revoked` ends it. `loom law list|make|revoke` are the terminal's.
+
+### The yard
+
+`loom yard open <slug> --why "<idea>"` gives a named subagent the plot `Y-n` on `yard/<given name>/<slug>`
+(`yard.opened`). The push guard refuses any push carrying a `yard/` branch to any remote, the merge check refuses a
+PR from one, and `loom lock run release:…` refuses to run on one. The yard holds one plot open at a time and at most
+5% of the last day's run time (its agents' run-minutes over all runs'); a plot is archived after 72 h
+(`yard.closed`, or read as archived), and `loom yard promote Y-n --work <item>` is the owner's.
+
+### Zero tokens
+
+The town spends no model call and writes nothing when read: `model_call::ask` takes a permit only `sessions` can
+make, town code may not name a model, a process or the host (a test reads its source), and a replay of a recorded
+day with a town pull after every event leaves every event and inbox as it was.
 
 ## Files and ownership
 
@@ -794,7 +840,7 @@ One list, oldest first, read from the local store only (no GitHub wait): loom co
 
 ## Data model
 
-`schema.sql` is the source. Columns marked "projection" are written only by projection and recreated by `loom rebuild`. Liveness (`last_seen_at` on `session` and `run`), `lock` and `usage_sample` are operational state, not events. Additions to the plan: `work.num`, `state_since`, `overridden`, `block_note`, `blocked_reasons`; `run.resumes_run_id`, `resumed_by`, `run_domain`; `comment`; `pr.title`, `pr.awaiting` (owner|team|stale|none, set by sync: drives the review limits); `pr.base` (the branch a PR merges into, from `baseRefName`; schema v2, added to a v1 database when it is opened); `event.notify` (marks owner-inbox items). Schema v3 (added to v1 and v2 databases when opened): `pr.detail` (`PrDetail`: each reviewer's latest review, requested reviewers, mergeable, merge state, updatedAt, closing issues, author login; and for a merged PR, `files`, its first 100 changed paths, and `changed_files`, both left out when unknown), `session.name`, and the tables `gh_issue`, `deploy`, `commit_tag` (snapshots from `gh` and the clones), `claim` and `issue_link` (operational state, not events: `rebuild` leaves them). Schema v4 (added to older databases when opened): `decision.answered_grant` (projection: the grant an agent answered under). Schema v5 (added to older databases when opened; each column is checked, so a database an older binary reopened opens again): the `comment` columns `edited_at`, `deleted_at`, `mirror_state`, `mirror_target`, `mirror_url`, `mirror_error`, and the `gh_thread` table (a snapshot from `gh`: the conversation on linked issues and work PRs, `ThreadKind` rows keyed by GitHub node id, or `commit:<parent>:<oid>`). Schema v6 (added to older databases when opened, each column checked): `work.horizon` (projection: now, next or later; items from before v6 replay as now) and `work.plan_rank` (projection: the owner's order within the horizon), and the `area_claim` table (operational state like `claim`: repo, glob ('' for the whole repo), session, claimed_at). Schema v9 (added to older databases when opened, each column checked): `run.cache_read`, `run.cache_write`, `run.tokens_exact` (projection, from `run.usage`; `run.model` is set from it too) and `release.merged_into` (snapshot, `release merge`). Schema v10 (added to older databases when opened, each column checked): `work.stage`, `work.stage_since`, `work.stage_cause` (projection), the `pr_link` table (snapshot: every item a PR delivers, seeded from `pr.work_id`) and the `event (work_id, type, seq)` index. Adding the stage columns sets meta `rebuild.pending`; the first `App::open` replays the log (`ops::rebuild`, which clears it) and retires finished claims, so existing items get their stages from their whole history. Schema v11 (added to older databases when opened): the `feed` and `feed_work` tables (projection, `domain::feed`: one row per feed line and the items it names; `rebuild` recreates them). Creating them sets meta `rebuild.pending` to `v11`, so the first `App::open` replays the log into the feed. A replay also records the stage history a log from before stage events lacks: every stage change a fact made before the first recorded `work.stage_changed`'s cause becomes a `work.stage_changed` at that fact's time with `data.replayed`, once (dedupe `work.stage_changed:replay:<item>:<seq>`). Schema v7 (added to older databases when opened, each column checked): `decision.stage` and `decision.reviewed_head` (projection); opening a v6 database sets `awaiting_review` on the gates `service:gh` asked, as a replay would, and the next sync makes those whose PR head already has passing review evidence and green checks ready. Schema v13 (added to older databases when opened; v12 is LOOM-158's search): the `evidence.kind` CHECK gains `deploy_audit` (SQLite can't alter a CHECK, so an evidence table without it is renamed aside, recreated and copied back) and `evidence.flags` (JSON array), review evidence without a revision takes the head its `decision.reviewed` recorded, and `decision.answer_from` (projection, `AnswerFrom` JSON); adding it sets meta `rebuild.pending` to `v13` (when no other replay is pending), so answers from before get their provenance from their events' envelopes (source ui is the board, an agent or service actor a session, a human terminal). Schema v14 drops `work_fts`: search covers it, and `work find` and `work new`'s title check scan the `work` table. Schema v19 (v3; added to older databases when opened, each column checked): the tables `rule` (owner rules), `mailbox` (mail held for a name, a role or a resting session's digest), `lock_wait` (the heavy scheduler's queue) and `run_cache` (passing heavy runs by exact tree), all operational state that `rebuild` leaves alone; `session.account`, `session.rest_since`, `session.rest_by`; `evidence.superseded_by`. Schema v24 (added to older databases when opened, the column checked): `mistake.source`. Schema v25 (added to older databases when opened): the index `event_reply_to`, replies by their target. Schema v26 (added to older databases when opened; nothing else is rewritten, the rollups included): the `work_label` table (label, work_id, key, n, at, current), the labels `work rekey` gave items (only moved items have rows; `current` marks the one shown, none when the first id shows); a projection of `work.rekeyed`, which `rebuild` clears and replays. Schema v28 (added to older databases when opened; nothing else is rewritten): the `room_desks` table (handle, x, z: its lot's centre in metres, pinned, pinned_by, pinned_at, placed_at, seen_at: its session last in the room), operational state like `claim` that `rebuild` leaves alone. Handoffs and messages are events only (`work.handoff`, `msg.sent`, `msg.received`); the brief's cursor is meta. Actor ids: humans by slug (`ada`), agents by type (`agent:builder`, `agent:main` for a session's main agent), services `service:<name>`.
+`schema.sql` is the source. Columns marked "projection" are written only by projection and recreated by `loom rebuild`. Liveness (`last_seen_at` on `session` and `run`), `lock` and `usage_sample` are operational state, not events. Additions to the plan: `work.num`, `state_since`, `overridden`, `block_note`, `blocked_reasons`; `run.resumes_run_id`, `resumed_by`, `run_domain`; `comment`; `pr.title`, `pr.awaiting` (owner|team|stale|none, set by sync: drives the review limits); `pr.base` (the branch a PR merges into, from `baseRefName`; schema v2, added to a v1 database when it is opened); `event.notify` (marks owner-inbox items). Schema v3 (added to v1 and v2 databases when opened): `pr.detail` (`PrDetail`: each reviewer's latest review, requested reviewers, mergeable, merge state, updatedAt, closing issues, author login; and for a merged PR, `files`, its first 100 changed paths, and `changed_files`, both left out when unknown), `session.name`, and the tables `gh_issue`, `deploy`, `commit_tag` (snapshots from `gh` and the clones), `claim` and `issue_link` (operational state, not events: `rebuild` leaves them). Schema v4 (added to older databases when opened): `decision.answered_grant` (projection: the grant an agent answered under). Schema v5 (added to older databases when opened; each column is checked, so a database an older binary reopened opens again): the `comment` columns `edited_at`, `deleted_at`, `mirror_state`, `mirror_target`, `mirror_url`, `mirror_error`, and the `gh_thread` table (a snapshot from `gh`: the conversation on linked issues and work PRs, `ThreadKind` rows keyed by GitHub node id, or `commit:<parent>:<oid>`). Schema v6 (added to older databases when opened, each column checked): `work.horizon` (projection: now, next or later; items from before v6 replay as now) and `work.plan_rank` (projection: the owner's order within the horizon), and the `area_claim` table (operational state like `claim`: repo, glob ('' for the whole repo), session, claimed_at). Schema v9 (added to older databases when opened, each column checked): `run.cache_read`, `run.cache_write`, `run.tokens_exact` (projection, from `run.usage`; `run.model` is set from it too) and `release.merged_into` (snapshot, `release merge`). Schema v10 (added to older databases when opened, each column checked): `work.stage`, `work.stage_since`, `work.stage_cause` (projection), the `pr_link` table (snapshot: every item a PR delivers, seeded from `pr.work_id`) and the `event (work_id, type, seq)` index. Adding the stage columns sets meta `rebuild.pending`; the first `App::open` replays the log (`ops::rebuild`, which clears it) and retires finished claims, so existing items get their stages from their whole history. Schema v11 (added to older databases when opened): the `feed` and `feed_work` tables (projection, `domain::feed`: one row per feed line and the items it names; `rebuild` recreates them). Creating them sets meta `rebuild.pending` to `v11`, so the first `App::open` replays the log into the feed. A replay also records the stage history a log from before stage events lacks: every stage change a fact made before the first recorded `work.stage_changed`'s cause becomes a `work.stage_changed` at that fact's time with `data.replayed`, once (dedupe `work.stage_changed:replay:<item>:<seq>`). Schema v7 (added to older databases when opened, each column checked): `decision.stage` and `decision.reviewed_head` (projection); opening a v6 database sets `awaiting_review` on the gates `service:gh` asked, as a replay would, and the next sync makes those whose PR head already has passing review evidence and green checks ready. Schema v13 (added to older databases when opened; v12 is LOOM-158's search): the `evidence.kind` CHECK gains `deploy_audit` (SQLite can't alter a CHECK, so an evidence table without it is renamed aside, recreated and copied back) and `evidence.flags` (JSON array), review evidence without a revision takes the head its `decision.reviewed` recorded, and `decision.answer_from` (projection, `AnswerFrom` JSON); adding it sets meta `rebuild.pending` to `v13` (when no other replay is pending), so answers from before get their provenance from their events' envelopes (source ui is the board, an agent or service actor a session, a human terminal). Schema v14 drops `work_fts`: search covers it, and `work find` and `work new`'s title check scan the `work` table. Schema v19 (v3; added to older databases when opened, each column checked): the tables `rule` (owner rules), `mailbox` (mail held for a name, a role or a resting session's digest), `lock_wait` (the heavy scheduler's queue) and `run_cache` (passing heavy runs by exact tree), all operational state that `rebuild` leaves alone; `session.account`, `session.rest_since`, `session.rest_by`; `evidence.superseded_by`. Schema v24 (added to older databases when opened, the column checked): `mistake.source`. Schema v25 (added to older databases when opened): the index `event_reply_to`, replies by their target. Schema v26 (added to older databases when opened; nothing else is rewritten, the rollups included): the `work_label` table (label, work_id, key, n, at, current), the labels `work rekey` gave items (only moved items have rows; `current` marks the one shown, none when the first id shows); a projection of `work.rekeyed`, which `rebuild` clears and replays. Schema v28 (added to older databases when opened; nothing else is rewritten): the `room_desks` table (handle, x, z: its lot's centre in metres, pinned, pinned_by, pinned_at, placed_at, seen_at: its session last in the room), operational state like `claim` that `rebuild` leaves alone. Schema v29 (added to older databases when opened): the `resident` table (id, kind, name, full_name unique, session_id, agent_id unique, role, handle, born_at, seq), a projection of `resident.named` that `rebuild` clears and replays. Laws and yard plots are events only (`law.*`, `yard.*`). Handoffs and messages are events only (`work.handoff`, `msg.sent`, `msg.received`); the brief's cursor is meta. Actor ids: humans by slug (`ada`), agents by type (`agent:builder`, `agent:main` for a session's main agent), services `service:<name>`.
 
 ## Events
 
@@ -887,6 +933,9 @@ Envelope: `Event` (`api/events.json`). `dedupe` is unique: re-fired hooks and sy
 | `guest.added` / `guest.revoked` | subject the guest's lowercased name; `{name, session, until, token_sha256}` / `{session, reason: revoked\|expired}` | the guest's session row (named, live) / that session ended (`ops::guest` reads its access from the newest of the two) |
 | `doc.opened` | work?; subject the document's real path; `{kind}` (LOOM-351, `doc open`) | none (the board's Docs page lists them) |
 | `room.desk_placed`, `room.desk_pinned`, `room.desk_unpinned` | subject the session's handle; `{x, z, why: new\|nearer}` by `service:loom` (a first desk, or one moved nearer its peers) / `{x, z, swapped: {handle, desk}?}` by the owner / `{x, z}` by the owner, or `{why: lapsed}` by `service:loom` (an away pin's week ran out) | none (rows written by the op: `room_desks`) |
+| `resident.named` | subject the resident id; `{kind, name, full_name, handle, role?, session_id, agent_id?}`, dedupe `resident.named:<agent_id>` | `resident` row |
+| `law.made` / `law.used` / `law.revoked` | subject `L-n`; `{kind, label, answers}` by the owner / `{kind, what}` by the agent that acted / `{kind}` by the owner; none notify | none (`ops::law::all` reads them) |
+| `yard.opened` / `yard.closed` / `yard.promoted` | subject `Y-n`; `{repo, branch, by, agent_id, why}` / `{branch}` / `{branch}` with the item as its work | none (`ops::yard::plots` reads them) |
 | `hold.set`, `hold.released` | session, work?; subject `H-n`; `{kind, repo, value, label, branch}` / `{kind, value, why, by}` | none (rows written by the op) |
 | `claim.take` | session, run; subject `file:<repo>:<path>`; `{repo, path, renamed_to, by: edit\|patch\|commit, branch, dir, objects, head, tree, blob, mode, work, tool_use, commit, gitdir, how}`; dedupe `claim-take:<tool_use>:<path>` for a tool call | none: the file is reserved, pending until its tool or commit settles it; the old name of a rename is reserved as deleted, naming `renamed_to`; the next change to it is judged against `tree` |
 | `claim.held` | session, run; subject `file:<repo>:<path>`; `{take, commit}`; dedupe `claim-settled:<take>` | none: the reserved change landed; `commit` is the commit it landed in, a rival's merge base from then on |

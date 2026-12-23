@@ -511,7 +511,7 @@ pub fn original(r: &dyn Reader, id: &str) -> Result<Event> {
     r.event(seq)?.filter(|e| e.kind == ty::MSG_SENT).ok_or_else(|| Error::not_found("message", id))
 }
 
-fn live_agent(r: &dyn Reader, agent: &str) -> bool {
+pub fn live_agent(r: &dyn Reader, agent: &str) -> bool {
     r.run_by_agent(agent).ok().flatten().is_some_and(|run| run.exec_state.is_live())
 }
 

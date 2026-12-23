@@ -117,9 +117,8 @@ fn a_name_is_minted_once_and_survives_a_resume_and_a_rebuild() {
     let run = helper(&mut env, "sa", "ag-stable");
     let first = mint(&mut env, &run);
     assert_eq!(mint(&mut env, &run), first, "a re-fired start names nobody again");
-    let n = env.db_read(|r| {
-        r.events(&loom::store::EventQuery { kinds: vec!["resident.named".into()], ..Default::default() })
-    });
+    let n = env
+        .db_read(|r| r.events(&loom::store::EventQuery { kinds: vec!["resident.named".into()], ..Default::default() }));
     assert_eq!(n.len(), 1);
     env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
     let again = env.db_read(|r| r.resident_by_agent("ag-stable")).unwrap();
