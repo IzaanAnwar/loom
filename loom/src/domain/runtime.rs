@@ -51,6 +51,11 @@ impl Runtime {
     pub fn resume_command(&self, id: &str) -> String {
         format!("{} {id}", self.resume)
     }
+
+    /// Its default config folder under home (`.claude`, `.codex`).
+    pub fn home_dir(&self) -> &'static str {
+        self.config_dir.unwrap_or(".claude")
+    }
 }
 
 /// Every variable a runtime sets in its agent's shells: what says who is calling, so commands may not change them.

@@ -8,6 +8,9 @@ use crate::store::{Reader, RunQuery, Tx};
 
 use super::{Ctx, emit, live_states, run};
 
+/// What resuming a session takes, and which sessions a restore reopens (`ops::resume`).
+pub use super::resume::{Probe, Resume, ResumeSpec, restore_set};
+
 /// `session.started` plus the session's run (reused on resume, clear and compact); also sweeps lost runs.
 /// A hook passes `dedupe`, so a re-fire changes nothing.
 pub fn start(
@@ -183,8 +186,12 @@ pub fn wake(tx: &mut dyn Tx, ctx: &Ctx, id: &str, why: &str) -> Result<Session> 
     Ok(tx.session(id)?.expect("exists"))
 }
 
-/// Records which Claude config dir a session runs under, from its transcript path (`~/.claude-work/projects/…`).
+/// Records which Claude config dir a session runs under, from its transcript path (`~/.claude-work/projects/…`),
+/// when none is recorded yet.
 pub fn note_account(tx: &mut dyn Tx, id: &str, transcript: Option<&str>) -> Result<()> {
+    if tx.session(id)?.is_some_and(|s| s.account.is_some()) {
+        return Ok(());
+    }
     let Some(dir) = transcript.and_then(|t| t.split_once("/projects/")).map(|(d, _)| d) else { return Ok(()) };
     let account = dir.rsplit('/').next().unwrap_or(dir);
     if account.starts_with(".claude") {

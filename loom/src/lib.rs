@@ -34,4 +34,5 @@ pub mod skills;
 pub mod store;
 pub mod sys;
 pub mod system_store;
+pub mod terminal;
 pub mod vault;
