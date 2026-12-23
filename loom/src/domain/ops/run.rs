@@ -397,6 +397,30 @@ pub fn resumed(
     heartbeat(tx, ctx, &run.id)
 }
 
+/// A subagent's first tool call: its run takes the kind and item its own prompt names. SubagentStart can't tell which
+/// spawn started (its input carries no prompt and the transcript isn't written yet), so the spawn it took is a guess
+/// this corrects, once per run.
+pub fn pair(tx: &mut dyn Tx, ctx: &Ctx, run: &Run, kind: RunKind, work: Option<&str>) -> Result<()> {
+    if let Some(w) = work.filter(|w| run.work_id.as_deref() != Some(*w)) {
+        bind(tx, ctx, &run.id, w, run.parent_run_id.as_deref(), Some(kind))?;
+    }
+    let data = json!({"kind": kind, "was": run.kind, "work_id": work});
+    let on = work.or(run.work_id.as_deref());
+    let ev = ctx.event(ty::RUN_PAIRED).session(run.session_id.as_deref()).run(Some(&run.id)).work(on);
+    emit(tx, ctx, ev.data(data)).map(drop)
+}
+
+/// Whether `pair` already checked the run.
+pub fn paired(r: &dyn Reader, run_id: &str) -> Result<bool> {
+    let q = EventQuery {
+        kinds: vec![ty::RUN_PAIRED.to_string()],
+        run_id: Some(run_id.to_string()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(!r.events(&q)?.is_empty())
+}
+
 /// A parent's SendMessage that hands a subagent a new `Work: <PREFIX>-n` line moves its run to that item.
 pub fn rebind_on_message(tx: &mut dyn Tx, ctx: &Ctx, agent: &str, message: &str) -> Result<Option<Run>> {
     let keys = crate::domain::item_key::ItemKeys::load(ctx.cfg, &*tx)?;

@@ -30,6 +30,8 @@ pub mod ty {
     /// A completed subagent run working again after its parent resumed it.
     pub const RUN_REOPENED: &str = "run.reopened";
     pub const RUN_RESUMED: &str = "run.resumed";
+    /// A subagent's run checked against its own prompt at its first tool call: {kind, was, work_id}.
+    pub const RUN_PAIRED: &str = "run.paired";
     pub const RUN_USAGE: &str = "run.usage";
     pub const CAPACITY_FREED: &str = "capacity.freed";
     /// The owner changed a capacity setting (data: what, the new value, why).

@@ -320,7 +320,7 @@ fn an_order_survives_a_rekey_and_clears() {
     let held = item(&mut env, "Held", "acme-app");
     env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &held, Some(&first)));
     rekey(&mut env, &[&first], "OPS");
-    assert_eq!(env.db_read(|r| ops::work::ordered_after(r, &held)).as_deref(), Some("ITEM-1"));
+    assert_eq!(env.db_read(|r| ops::work::ordered_after(r, &held)), ["ITEM-1"]);
     assert_eq!(env.db_read(|r| r.deps(&held)), ["ITEM-1"]);
     env.as_(&human(), |tx, ctx| ops::work::order(tx, ctx, &held, Some("OPS-1")));
     assert_eq!(env.db_read(|r| r.deps(&held)), ["ITEM-1"], "the same hold by its label is no change");

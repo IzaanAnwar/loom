@@ -1895,3 +1895,60 @@ fn a_prompt_no_person_typed_answers_nothing() {
     assert_eq!(state(&one), "open");
     assert_eq!(state(&two), "open", "a subagent's prompt is not the owner's");
 }
+
+/// Two spawns of one agent type started in the other order: each run takes the kind and item its own prompt
+/// names by its first tool call, though SubagentStart (no prompt, no transcript yet) matched them crosswise.
+#[test]
+fn spawns_started_out_of_order_each_get_their_own_kind_and_item() {
+    let b = Bin::new("orch-spawn-pairing");
+    let app = b.clone_dir("acme-app");
+    b.start("s1", &app);
+    let s1 = [("LOOM_SESSION", "s1")];
+    let item = |title: &str| {
+        let made = b.json(&["work", "new", title, "--repo", "app", "--type", "feature"], &s1);
+        made.pointer("/work/id").or(made.get("id")).and_then(Value::as_str).unwrap().to_string()
+    };
+    let (build, review) = (item("Invoice export"), item("Receipts page"));
+    let session_transcript = b.dir.join("s1.jsonl");
+    let prompts = [
+        ("tu-build", "ag-build", format!("Work: {build}\n\nBuild the invoice export and open a PR.")),
+        ("tu-review", "ag-review", format!("Work: {review}\nKind: reviewer\n\nReview the receipts page PR.")),
+    ];
+    for (tool_use, _, prompt) in &prompts {
+        b.hook(
+            "pre-agent",
+            json!({"session_id": "s1", "cwd": app, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+                   "tool_use_id": tool_use, "tool_input": {"subagent_type": "general-purpose", "prompt": prompt,
+                   "description": "spawn"}}),
+        );
+    }
+    for (_, agent, prompt) in prompts.iter().rev() {
+        b.hook(
+            "subagent-start",
+            json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": app,
+                   "transcript_path": session_transcript, "hook_event_name": "SubagentStart"}),
+        );
+        let path = b.dir.join(format!("s1/subagents/agent-{agent}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines = [
+            json!({"type": "attachment", "agentId": agent, "isSidechain": true}),
+            json!({"type": "user", "agentId": agent, "message": {"role": "user", "content": prompt}}),
+        ];
+        std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    }
+    for (tool_use, agent, _) in &prompts {
+        b.hook(
+            "pre-bash",
+            json!({"session_id": "s1", "agent_id": agent, "agent_type": "general-purpose", "cwd": app,
+                   "transcript_path": session_transcript, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_use_id": format!("{tool_use}-ls"), "tool_input": {"command": "ls"}}),
+        );
+    }
+    let runs = b.json(&["run", "list"], &[]);
+    let of = |agent: &str| {
+        let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == agent).unwrap();
+        (run["kind"].as_str().unwrap().to_string(), run["work_id"].as_str().unwrap_or_default().to_string())
+    };
+    assert_eq!(of("ag-build"), ("builder".to_string(), build));
+    assert_eq!(of("ag-review"), ("reviewer".to_string(), review));
+}

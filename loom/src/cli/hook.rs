@@ -118,6 +118,11 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
     app.caller = hook_caller(&input);
     app.read_as_caller();
     note_ran(app, &cmd, &input, runtime);
+    if matches!(cmd, HookCmd::PreBash | HookCmd::PreRead | HookCmd::PreAgent | HookCmd::PreAsk | HookCmd::PostTool)
+        && let Err(e) = pair_subagent(app, &input)
+    {
+        crate::errln!("loom hook: pair: {}", e.message);
+    }
     let done = match cmd {
         HookCmd::SessionStart => session_start(app, &input, runtime),
         HookCmd::Context => context(app, &input),
@@ -1592,6 +1597,33 @@ fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::
 /// The runtime hosting this hook's subagent: what stands for the subagent's process when the runtime names none.
 fn host_pid() -> Option<u32> {
     system::agent_process().and_then(|(pid, _)| u32::try_from(pid).ok())
+}
+
+/// A subagent's tool call: on its first, its run takes the kind and item its own prompt names (`ops::run::pair`).
+fn pair_subagent(app: &mut App, input: &Input) -> Result<()> {
+    let Some(agent) = input.agent_id.as_deref() else { return Ok(()) };
+    let Some(run) = app.read(|r, _| r.run_by_agent(agent))? else { return Ok(()) };
+    if app.read(|r, _| ops::run::paired(r, &run.id))? {
+        return Ok(());
+    }
+    let transcript = input
+        .agent_transcript_path
+        .clone()
+        .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
+    let Some(prompt) = transcript.as_deref().and_then(system::first_prompt) else { return Ok(()) };
+    let keys = app.item_keys()?;
+    let kind = match crate::domain::kind::classify_with(&prompt, input.agent_type.as_deref(), &keys, &brief_start) {
+        RunKind::Other => run.kind,
+        kind => kind,
+    };
+    let named = crate::domain::kind::work_ref(&prompt, &keys);
+    app.write(Source::Hook, |tx, ctx| {
+        let work = match &named {
+            Some(w) => crate::domain::item_key::resolve(&*tx, w)?,
+            None => None,
+        };
+        ops::run::pair(tx, ctx, &run, kind, work.as_deref())
+    })
 }
 
 fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {

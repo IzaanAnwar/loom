@@ -13,6 +13,8 @@ const GH_STEP: Duration = Duration::from_millis(50);
 const TRANSCRIPT_TAIL: u64 = 256 * 1024;
 /// A compaction summary sits behind the files Claude Code restores after it, which can be large.
 const SUMMARY_TAIL: u64 = 4 * 1024 * 1024;
+/// A subagent's prompt is its transcript's first user message, within the hook output written before it.
+const PROMPT_LINES: usize = 20;
 const MAX_ANCESTORS: usize = 8;
 
 /// The agent runtime process this hook runs under and its command name: the nearest ancestor that is one
@@ -201,6 +203,19 @@ pub fn last_assistant_text(path: &str) -> Option<String> {
     text.lines().rev().find_map(|line| {
         let v: serde_json::Value = serde_json::from_str(line).ok()?;
         if v.get("type")?.as_str()? != "assistant" {
+            return None;
+        }
+        content_text(v.pointer("/message/content")?)
+    })
+}
+
+/// The first user message in a transcript: a subagent's prompt.
+pub fn first_prompt(path: &str) -> Option<String> {
+    use std::io::BufRead;
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    file.lines().take(PROMPT_LINES).map_while(Result::ok).find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(&line).ok()?;
+        if v.get("type")?.as_str()? != "user" {
             return None;
         }
         content_text(v.pointer("/message/content")?)

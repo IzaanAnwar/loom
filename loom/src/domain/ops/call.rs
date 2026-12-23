@@ -63,8 +63,24 @@ pub fn in_flight(r: &dyn Reader, session: Option<&str>) -> Result<Vec<Call>> {
     Ok(out)
 }
 
+/// The letters and digits of `s`, leaving out the `\ooo` octal escapes macOS `ps` prints for a newline or tab, so
+/// a command compares the same as `ps` lists it and as it was written.
 fn letters(s: &str) -> String {
-    s.chars().filter(char::is_ascii_alphanumeric).collect()
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let escape = chars[i] == '\\' && chars.get(i + 1..i + 4).is_some_and(|d| d.iter().all(|c| c.is_digit(8)));
+        if escape {
+            i += 4;
+            continue;
+        }
+        if chars[i].is_ascii_alphanumeric() {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+    out
 }
 
 /// How much of a recorded call `line` holds: the letters of every unmasked piece of the call, in order, or `None`.
@@ -172,6 +188,18 @@ mod tests {
             format!("/bin/zsh -c source /x/snapshot.sh && eval '{}' < /dev/null", raw.replace('\'', r#"'"'"'"#));
         assert!(!letters(&mask_command(&claude_shell)).contains(&letters(&calls[0].command)), "the quoting differs");
         assert_eq!(attribute(&calls, &[claude_shell]), Some(Some("a1".into())));
+    }
+
+    /// macOS `ps` prints a newline in a command as `\012` (Linux as `?`): a multi-line call still names its agent
+    /// while the main agent has a loom call of its own in flight.
+    #[test]
+    fn a_multi_line_command_matches_as_ps_prints_it() {
+        let raw = "cd /tmp && R=/x/review.md\nloom evidence add --work ITEM-2 --file $R | tail -3\nloom evidence list";
+        let calls = [call("t1", None, "loom pr prove ITEM-1"), call("t2", Some("a1"), &mask_command(raw))];
+        let mac = shell(raw).replace('\n', "\\012");
+        let linux = shell(raw).replace('\n', "?");
+        assert_eq!(attribute(&calls, &[mac]), Some(Some("a1".into())));
+        assert_eq!(attribute(&calls, &[linux]), Some(Some("a1".into())));
     }
 
     #[test]

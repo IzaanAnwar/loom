@@ -280,6 +280,7 @@ pub fn apply(tx: &mut dyn Tx, cfg: &Config, ev: &Event) -> Result<Applied> {
                 }
             }
         }
+        ty::RUN_PAIRED => set_run_kind(tx, run_id(ev)?, ev)?,
         ty::RUN_CHECK_STARTED => exec(tx, &mut a, run_id(ev)?, ExecSignal::CheckStarted, |_| {})?,
         ty::RUN_CHECK_FINISHED => exec(tx, &mut a, run_id(ev)?, ExecSignal::CheckFinished, |_| {})?,
         ty::RUN_ERROR => exec(tx, &mut a, run_id(ev)?, ExecSignal::Error, |r| {
@@ -572,7 +573,7 @@ pub fn refresh_work(tx: &mut dyn Tx, id: &str) -> Result<()> {
         ..Default::default()
     })?;
     let after = crate::domain::ops::work::ordered_after(&*tx, id)?;
-    let reasons = derive::blocked_reasons(&deps, after.as_deref(), &gates, w.block_note.as_deref());
+    let reasons = derive::blocked_reasons(&deps, &after, &gates, w.block_note.as_deref());
     let runs = tx.runs(&RunQuery { work_id: Some(id.to_string()), ..Default::default() })?;
     let summary = derive::exec_summary(runs.iter().filter(|r| r.kind != RunKind::Session));
     if reasons != w.blocked_reasons || summary != w.exec_summary || w.blocked == reasons.is_empty() {
