@@ -449,7 +449,7 @@ fn post_merge(l: &mut impl Ledger, files: &Files, b: &Budget) -> Result<()> {
         }
         let (Some(head), Some(merge)) = (pr.head_sha.clone(), pr.merge_sha.clone()) else { continue };
         let owner = l.read(|r, ctx| pr_owner(r, ctx, &pr.url))?;
-        let skip = Skip { branch: pr.branch.as_deref(), pr: Some(&pr.url), session: owner.as_deref(), base: None };
+        let skip = Skip { branch: pr.branch.as_deref(), pr: Some(&pr.url), owner: owner.as_deref(), onto: None };
         let named =
             Proposal { repo: repo.clone(), tree: named_tree(files, &pr, &head), by: By::Commit, tool_use: None };
         if !super::has_rivals(l, &named, None, skip)? {
@@ -554,7 +554,7 @@ pub fn gate(
     let base = base.map(str::to_string).or_else(|| pr.base.clone()).unwrap_or_else(|| "main".into());
     let repo = l.read(|_, ctx| Ok(repo_of_slug(ctx, &pr.repo)))?;
     let owner = l.read(|r, ctx| pr_owner(r, ctx, url))?;
-    let skip = Skip { branch: pr.branch.as_deref(), pr: Some(url), session: owner.as_deref(), base: None };
+    let skip = Skip { branch: pr.branch.as_deref(), pr: Some(url), owner: owner.as_deref(), onto: None };
     let clone = clone_of(l, &repo, &pr.repo, cwd, b)?;
     let here = clone.clone().unwrap_or_else(|| Files {
         top: cwd.to_path_buf(),
@@ -612,7 +612,7 @@ pub fn gate(
         Ok(None) => return Ok(None),
         Err(e) => return Ok(Some(no_answer(url, e))),
     };
-    let skip = Skip { base: tip.as_deref().or(Some(fork.as_str())), ..skip };
+    let skip = Skip { onto: tip.as_deref(), ..skip };
     let v = super::judge_made(l, &p, None, skip, b)?;
     if let Some((path, who, _)) = v.conflicts.first() {
         let text = format!(

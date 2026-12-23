@@ -6,7 +6,7 @@
 //! branch's PR finished after it was taken. `active` is the one predicate both the guard and `room.now` use.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,6 +85,8 @@ pub struct Reservation {
     pub branch: Option<String>,
     pub work: Option<String>,
     pub dir: String,
+    /// The worktree's own git folder (`.git/worktrees/<name>`, or the repo's for its main worktree).
+    pub gitdir: Option<PathBuf>,
     pub objects: PathBuf,
     pub head: String,
     pub tree: String,
@@ -102,6 +104,21 @@ impl Reservation {
     /// The commit its change sits on for a merge: the one git recorded it in, else the HEAD it was made on.
     pub fn base(&self) -> &str {
         self.commit.as_deref().unwrap_or(&self.head)
+    }
+
+    /// Whether its worktree is still there: where it was made, or where `git worktree move` put it, as the
+    /// worktree's git folder records. A folder loom can't look at counts as there.
+    pub fn worktree_there(&self) -> bool {
+        let gone =
+            |p: &Path| matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if !gone(Path::new(&self.dir)) {
+            return true;
+        }
+        let Some(admin) = &self.gitdir else { return false };
+        match std::fs::read_to_string(admin.join("gitdir")) {
+            Ok(link) => !gone(Path::new(link.trim())),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 }
 
@@ -178,6 +195,7 @@ pub fn parse(e: &Event) -> Option<Reservation> {
         branch: s("branch"),
         work: s("work"),
         dir: s("dir")?,
+        gitdir: s("gitdir").map(PathBuf::from),
         objects: PathBuf::from(s("objects")?),
         head: s("head")?,
         tree: s("tree")?,
@@ -190,8 +208,8 @@ pub fn parse(e: &Event) -> Option<Reservation> {
     })
 }
 
-/// Whether a reservation still holds its file: not cleared, its holder live (`Holder::live`), not an edit in a
-/// worktree that is gone, and its branch not released by a PR. A PR of its branch that merged or closed (`merged_at`, else its last update) at or after it was
+/// Whether a reservation still holds its file: not cleared, its holder live (`Holder::live`), and its branch not
+/// released by a PR. A PR of its branch that merged or closed (`merged_at`, else its last update) at or after it was
 /// taken releases it; one that closed before it, or whose finish loom doesn't know, says nothing of it. A merged
 /// branch's leftover worktree holds nothing either: a reservation taken after its PR merged, with no open PR of the
 /// branch now, is released while it sits on the merged head (taken there, and not since landed in a new commit). That
@@ -208,7 +226,7 @@ type BranchPrs = BTreeMap<(String, String), Vec<Pr>>;
 
 /// `active`, reading each branch's PRs once across calls that share `seen`.
 fn active_among(r: &dyn Reader, ctx: &Ctx, res: &Reservation, seen: &mut BranchPrs) -> Result<bool> {
-    if res.state == State::Cleared || !res.holder.live(r, ctx.now)? || unlandable(res) {
+    if res.state == State::Cleared || !res.holder.live(r, ctx.now)? {
         return Ok(false);
     }
     let Some(branch) = &res.branch else { return Ok(true) };
@@ -226,11 +244,6 @@ fn active_among(r: &dyn Reader, ctx: &Ctx, res: &Reservation, seen: &mut BranchP
     let open = prs.iter().any(|pr| matches!(pr.state, PrState::Open | PrState::Draft));
     let leftover = !open && prs.iter().any(|pr| pr.state == PrState::Merged && at_merged_head(res, pr));
     Ok(!finished && !leftover)
-}
-
-/// An edit no commit holds yet, in a worktree that is gone: it can never land.
-fn unlandable(res: &Reservation) -> bool {
-    res.commit.is_none() && !std::path::Path::new(&res.dir).exists()
 }
 
 /// Whether `res` sits on `pr`'s merged head: taken there, and landed (if it has) in that commit, not a newer one.

@@ -833,7 +833,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     }
     if out.prs.is_some() {
         ops::overlap::warn(tx, &ctx)?;
-        health.ok_at = Some(caller.now);
+        health.ok_at = Some(f.at);
         if plan.full {
             health.full_at = Some(caller.now);
         }

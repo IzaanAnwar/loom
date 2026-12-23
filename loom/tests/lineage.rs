@@ -1005,3 +1005,19 @@ fn a_single_pr_read_never_moves_the_closed_pr_search_past_a_close() {
     let q = plan(&mut env).prs_query;
     assert!(q.contains(&format!("updated:>={from}Z")), "{q}");
 }
+
+/// The next search starts from when the last one was asked, not from when its answer was written down.
+#[test]
+fn the_closed_pr_search_starts_from_when_the_last_search_was_asked() {
+    let mut env = Env::new("lineage-asked-at");
+    let mut p = plan(&mut env);
+    p.lineage.commits = vec![("acme/acme-app".into(), SHA.into())];
+    let f = fetched(&env, Ok(REPOS));
+    let asked = env.now();
+    env.advance(20);
+    env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap();
+    let from = asked.minus(pipeline::OVERLAP).to_string();
+    let from = from.split('.').next().unwrap();
+    let q = plan(&mut env).prs_query;
+    assert!(q.contains(&format!("updated:>={from}Z")), "{q}");
+}
