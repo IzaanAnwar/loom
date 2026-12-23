@@ -1132,6 +1132,7 @@ pub fn digest_cmd(app: &mut App) -> Result<Out> {
         ("Blocked", &d.blocked),
         ("Decisions open a day or more", &d.aging_decisions),
         ("Yours, untouched a week", &d.stale_owned),
+        ("Decided for you (not critical)", &d.decided_for_you),
     ] {
         lines.push(format!("{title}: {}", rows.len()));
         for l in rows.iter() {

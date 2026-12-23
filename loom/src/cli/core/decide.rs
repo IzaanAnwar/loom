@@ -91,8 +91,23 @@ pub enum DecideCmd {
         /// A file shown inside the task on the board (Markdown rendered, images inline); kept as an artefact.
         #[arg(long = "attach")]
         attach: Vec<std::path::PathBuf>,
+        /// Why this is critical: it waits for the owner. An agent's decision or approval says --critical or
+        /// --routine.
+        #[arg(long, conflicts_with = "routine")]
+        critical: Option<String>,
+        /// A code-only kind (naming, structure, style, tests, refactor, perf, docs, design or order): loom answers it
+        /// with its first (recommended) option and lists it by kind in `loom decide digest`, unless its words name
+        /// prod, money, secrets, deletes, access or anything that leaves loom. Any other ask is --critical.
+        #[arg(long, value_name = "KIND")]
+        routine: Option<String>,
         #[command(flatten)]
         shown: Box<ShownArgs>,
+    },
+    /// What loom decided for the owner: agents' non-critical asks answered with their recommended option.
+    Digest {
+        /// How far back: a duration (24h, 7d).
+        #[arg(long, default_value = "24h")]
+        since: String,
     },
     /// Record your check of a task the owner marked done: `--pass` closes it, `--fail` tells the owner on their
     /// desk what you saw, and the task stays answered. Only the asking session checks.
@@ -272,6 +287,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             work,
             body_file,
             attach,
+            critical,
+            routine,
             shown,
         } => {
             let ShownArgs { fields, verify, before_file, after_file } = *shown;
@@ -292,8 +309,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 does,
                 work: work.clone(),
             };
-            if let Some(path) = body_file {
-                body_into(&mut parts, &read(&path)?, kind);
+            let body = body_file.map(|path| read(&path)).transpose()?;
+            if let Some(text) = &body {
+                body_into(&mut parts, text, kind);
             }
             let incomplete = parts.what.trim().is_empty() || parts.ask.trim().is_empty() || parts.why.trim().is_empty();
             // An agent's missing parts are named one by one (`decide::ask_owner`); anyone else gets the usage.
@@ -331,6 +349,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 fields: decide::parse_fields(&fields)?,
                 verify,
                 diff,
+                critical,
+                routine,
+                body,
             };
             let asked = app.write(Source::Cli, |tx, ctx| {
                 let asked = decide::ask_owner(tx, ctx, &input, &extra)?;
@@ -360,6 +381,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     Out::new(&d, hint)
                 }
                 decide::Asked::Refused(_, why) => Err(Error::refused(why)),
+                decide::Asked::Decided(d, line) => Out::new(&d, format!("{}\n{line}", text::decision_line(&d))),
                 decide::Asked::Existing(d, line) => {
                     let text = format!("{}\nNot asked again: {line}.", text::decision_line(&d));
                     Out::new(&d, text)
@@ -500,6 +522,23 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             let q = DecisionQuery { states, work_id: work, ..Default::default() };
             let ds = app.read(|r, _| decide::list(r, &q))?;
             Out::new(&ds, text::lines(&ds, text::decision_line, "No open decisions."))
+        }
+        DecideCmd::Digest { since } => {
+            let since = app.clock.now().minus(parse_duration(&since)?);
+            let all = app.read(|r, _| decide::digest(r, since))?;
+            let (mut lines, mut kind) = (Vec::new(), None);
+            for a in &all {
+                if kind != Some(a.kind.as_str()) {
+                    lines.push(format!("{}:", a.kind));
+                    kind = Some(a.kind.as_str());
+                }
+                lines.push(format!("  {} {} · \"{}\" (asked by {}, {})", a.id, a.what, a.option, a.asked_by, a.at));
+            }
+            let text = match lines.is_empty() {
+                true => "loom decided nothing for you in that time.".to_string(),
+                false => format!("Decided for you (routine, their recommended option), by kind:\n{}", lines.join("\n")),
+            };
+            Out::new(&all, text)
         }
         DecideCmd::Show { id } => {
             let (d, steps, files, brief) = app.read(|r, _| {

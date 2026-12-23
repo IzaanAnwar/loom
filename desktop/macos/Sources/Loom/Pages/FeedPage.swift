@@ -162,6 +162,7 @@ private struct FeedDigest: View {
                     section("Blocked", digest["blocked"], empty: "Nothing is blocked.")
                     section("Decisions getting old", digest["aging_decisions"], empty: "No decision is waiting long.")
                     section("Owned but quiet", digest["stale_owned"], empty: "Nothing owned has gone quiet.")
+                    section("Decided for you", digest["decided_for_you"], empty: "Agents asked you nothing they could decide.")
                 }
                 .padding(20)
             }

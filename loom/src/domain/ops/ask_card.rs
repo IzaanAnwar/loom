@@ -277,8 +277,8 @@ pub const LOOM_SUBCOMMANDS: &[(&str, &[&str])] = &[
     (
         "decide",
         &[
-            "ask", "check", "present", "reword", "wait", "answer", "scope", "suggest", "supersede", "conflicts", "done",
-            "drop", "list", "show",
+            "ask", "check", "present", "reword", "wait", "answer", "scope", "suggest", "supersede", "conflicts", "digest",
+            "done", "drop", "list", "show",
         ],
     ),
 ];
