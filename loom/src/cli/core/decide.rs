@@ -544,6 +544,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     kind = Some(a.kind.as_str());
                 }
                 lines.push(format!("  {} {} · \"{}\" (asked by {}, {})", a.id, a.what, a.option, a.asked_by, a.at));
+                if let Some(alt) = &a.alternatives {
+                    lines.push(format!("    weighed: {alt}"));
+                }
             }
             let text = match lines.is_empty() {
                 true => "loom decided nothing for you in that time.".to_string(),

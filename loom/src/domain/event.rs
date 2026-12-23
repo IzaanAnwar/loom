@@ -42,6 +42,8 @@ pub mod ty {
     pub const LIMIT_SETTLED: &str = "limit.settled";
     /// A limit proved real for its session and repo: `{claim, tried, evidence, repo, auto}`.
     pub const LIMIT_PROVED: &str = "limit.proved";
+    /// A stop claimed a limit, but no transcript showed whether it was tried, so it was let through (`{agent, claims}`).
+    pub const LIMIT_UNREAD: &str = "limit.unread";
     pub const DOMAIN_CONFLICT: &str = "domain.conflict";
 
     pub const WORK_CREATED: &str = "work.created";

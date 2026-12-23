@@ -178,6 +178,27 @@ pub fn parse_fields(raw: &[String]) -> Result<Vec<super::question::Field>> {
         .collect()
 }
 
+/// The asker's own words (`--situation`, `--alternatives`, `--why-not-agent`) are stored and shown on the board, so
+/// one that carries a credential is refused, showing it masked.
+fn check_said(extra: &AskContext) -> Result<()> {
+    let said = [
+        ("--situation", &extra.situation),
+        ("--alternatives", &extra.alternatives),
+        ("--why-not-agent", &extra.why_not_agent),
+    ];
+    for (flag, text) in said {
+        let Some(text) = text.as_deref() else { continue };
+        if let Some(what) = crate::domain::mask::credential_in(text) {
+            let shown = super::mistake::scrub(&crate::domain::mask::mask_command(text), 300);
+            return Err(Error::refused(format!(
+                "{flag} looks like it carries a credential ({what}): \"{shown}\". loom stores none: say the command \
+                 and its error with the secret left out, and name where it lives"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Fields and a diff are shown on the board as they are, so nothing in them may look like a credential.
 fn check_shown(extra: &AskContext) -> Result<()> {
     let texts = extra
@@ -325,6 +346,15 @@ pub struct AutoDecided {
     pub at: Ts,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_id: Option<String>,
+    /// What else the asker weighed, and why not (`--alternatives`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternatives: Option<String>,
+}
+
+/// The `--alternatives` an ask was made with.
+fn alternatives_of(r: &dyn Reader, id: &str) -> Result<Option<String>> {
+    let q = EventQuery { decision_id: Some(id.into()), kinds: vec![ty::DECISION_ASKED.into()], ..Default::default() };
+    Ok(r.events(&q)?.into_iter().find_map(|e| e.data.get("alternatives")?.as_str().map(str::to_string)))
 }
 
 /// What loom decided for the owner since `since`, grouped by routine kind in `ROUTINE_KINDS` order, newest first in each.
@@ -347,6 +377,7 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
             asked_by: d.asked_by,
             at: e.ts,
             work_id: d.work_id,
+            alternatives: alternatives_of(r, &id)?,
             id,
         });
     }
@@ -355,12 +386,6 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
     Ok(out)
 }
 
-/// `decide ask`. An agent's question carries its four parts (what and where from, the situation, why it
-/// matters, what each option does) or is refused (usage, exit 2) naming what is missing. A question matching an
-/// open or recently answered decision is not asked again: the same question the owner answered (same words, options
-/// and scope) hands back that decision; the asker's own open one is handed back; any other match is
-/// `Refused` naming it, and the asker waits on it (the caller reports exit 3 once that is committed). Tasks and notes
-/// are messages, not questions.
 /// With a principle switch on, an agent's ask names what else it weighed (a question), and why an agent can't do
 /// it (a task, or an ask that claims a limit); refused with what is missing otherwise.
 fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<()> {
@@ -382,8 +407,9 @@ fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     let task = input.kind == DecisionKind::Task;
     if (task || claims) && thin(&extra.why_not_agent) && p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo.as_deref())? {
         gaps.push(
-            "--why-not-agent \"<what stops an agent doing it>\": the command you ran and its error, or the rule that \
-             makes it the owner's (prod, money, secrets); otherwise do it yourself"
+            "--why-not-agent \"<what stops an agent doing it>\": the command you ran and its error with any secret left \
+             out (name where it lives), or the rule that makes it the owner's (prod, money, secrets); otherwise do it \
+             yourself"
                 .to_string(),
         );
     }
@@ -393,7 +419,14 @@ fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
 }
 
+/// `decide ask`. An agent's question carries its four parts (what and where from, the situation, why it
+/// matters, what each option does) or is refused (usage, exit 2) naming what is missing. A question matching an
+/// open or recently answered decision is not asked again: the same question the owner answered (same words, options
+/// and scope) hands back that decision; the asker's own open one is handed back; any other match is
+/// `Refused` naming it, and the asker waits on it (the caller reports exit 3 once that is committed). Tasks and notes
+/// are messages, not questions.
 pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
+    check_said(extra)?;
     let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
     let agent = ctx.actor.kind == ActorKind::Agent;
     let sorts = agent && sortable(input) && super::settings::flag(&*tx, ctx.cfg, CRITICAL_ONLY)?;
@@ -711,10 +744,7 @@ pub fn gate_approves(kind: DecisionKind, options: &[String], answer: &str) -> bo
 /// An answer to an open gate that neither passes it nor turns it down (a request for more) keeps it open.
 fn asks_more_on_gate(d: &Decision, answer: &str) -> bool {
     let turned_down = refuses(answer) || pick(&d.options, answer).is_some_and(|i| refuses(&d.options[i]));
-    d.state == DecisionState::Open
-        && d.gate_for.is_some()
-        && !gate_approves(d.kind, &d.options, answer)
-        && !turned_down
+    d.state == DecisionState::Open && d.gate_for.is_some() && !gate_approves(d.kind, &d.options, answer) && !turned_down
 }
 
 /// Tells the session behind `d`: for a gate, its asker or the session holding its PR, whichever is live; else its

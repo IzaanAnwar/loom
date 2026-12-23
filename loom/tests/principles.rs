@@ -27,6 +27,11 @@ fn switch(env: &mut Env, key: &str, on: bool) {
 
 /// The real binary on `env`'s database, as session `sid` when given, with `input` on stdin.
 fn loom_as(env: &Env, sid: Option<&str>, args: &[&str], input: Option<Value>) -> Output {
+    loom_with(env, sid, args, input, &[])
+}
+
+/// `loom_as` with extra variables set.
+fn loom_with(env: &Env, sid: Option<&str>, args: &[&str], input: Option<Value>, vars: &[(&str, &str)]) -> Output {
     let config = env.dir.join("loom.toml");
     std::fs::write(&config, CONFIG).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_loom"));
@@ -42,6 +47,10 @@ fn loom_as(env: &Env, sid: Option<&str>, args: &[&str], input: Option<Value>) ->
     }
     if let Some(sid) = sid {
         c.env("LOOM_SESSION", sid);
+    }
+    c.env("CODEX_HOME", env.dir.join("codex"));
+    for (k, v) in vars {
+        c.env(k, v);
     }
     let mut child = c.spawn().unwrap();
     let stdin = input.map(|v| v.to_string()).unwrap_or_default();
@@ -69,8 +78,11 @@ fn stop_in(env: &Env, agent: Option<&str>, said: &str, after_block: bool, transc
     serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
 }
 
+/// A stop whose transcript holds only a prompt and `said`: nothing tried.
 fn stop(env: &Env, agent: Option<&str>, said: &str, after_block: bool) -> Value {
-    stop_in(env, agent, said, after_block, None)
+    let t = Transcript::new(env, "bare");
+    t.add(&[prompt("Go on"), self::said(said)]);
+    stop_in(env, agent, said, after_block, Some(&t.0))
 }
 
 fn settled(env: &mut Env) -> Vec<Value> {
@@ -220,8 +232,9 @@ fn a_proof_needs_real_evidence_and_holds_for_its_session_for_a_day() {
     let start = json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "startup", "cwd": "/tmp",
         "transcript_path": t.0.display().to_string()});
     assert!(loom(&env, true, &["hook", "session-start"], Some(start)).status.success());
+    t.add(&[prompt("Next"), said("Done."), prompt("And the docs"), said("Done.")]);
     t.add(&[prompt("Status?"), said(CLAIM)]);
-    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))), "the failure was an earlier turn's");
+    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))), "the failure was three prompts back");
 
     let vague = ["limit", "prove", "I can't do this for now", "--tried", "I tried a few different things here"];
     let vague = loom(&env, true, &[&vague[..], &["--evidence", "it did not work"]].concat(), None);
@@ -242,7 +255,7 @@ fn a_proof_needs_real_evidence_and_holds_for_its_session_for_a_day() {
     let elsewhere = "4c0f6f8e-3333-4aaa-8bbb-000000000002";
     env.start_session(elsewhere);
     let input = json!({"session_id": elsewhere, "hook_event_name": "Stop", "cwd": "/tmp",
-        "last_assistant_message": CLAIM, "stop_hook_active": false});
+        "last_assistant_message": CLAIM, "stop_hook_active": false, "transcript_path": t.0.display().to_string()});
     let out: Value =
         serde_json::from_slice(&loom_as(&env, Some(elsewhere), &["hook", "stop"], Some(input)).stdout).unwrap();
     assert!(challenged(&out), "a proof holds for its own session");
@@ -381,7 +394,7 @@ fn a_secret_never_reaches_the_limit_list() {
     assert!(proved.status.success(), "{}", String::from_utf8_lossy(&proved.stderr));
 
     let leaked = format!("I couldn't authenticate to the deploy mirror with {token} at all.");
-    t.add(&[prompt("Mirror?"), said(&leaked)]);
+    t.add(&[prompt("Notes?"), said("Done."), prompt("Docs?"), said("Done."), prompt("Mirror?"), said(&leaked)]);
     let out = stop_in(&env, None, &leaked, false, Some(&t.0));
     assert!(challenged(&out) && !out.to_string().contains(&token), "{out}");
 
@@ -429,7 +442,7 @@ fn any_call_on_the_subject_is_a_try() {
     t.add(&[prompt("QA?"), said("I'll leave QA to you.")]);
     let out = stop_in(&env, None, "I'll leave QA to you.", false, Some(&t.0));
     assert!(challenged(&out), "{out}");
-    assert!(out["reason"].as_str().unwrap().contains("unless a rule, a permission or your instructions forbid it"));
+    assert!(out["reason"].as_str().unwrap().contains("a loom guard or owner rule is a valid reason"), "{out}");
 }
 
 /// A proof's evidence comes from a result of the caller's own transcripts that failed or is about the limit.
@@ -551,11 +564,54 @@ fn a_hand_back_is_checked_before_it_reaches_the_caller() {
     t2.add(&[prompt("Build the lexer")]);
     let out = pre_as(&env, "ag-2", &t2, report);
     let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string();
+    assert!(why.contains("Your report was NOT delivered"), "{why}");
     let refused = json!({"type": "user", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "h1", "is_error": true, "content": why}]}});
     t2.add(&[handback("h1", report), refused, said("I stopped there.")]);
     assert!(!challenged(&stop_in(&env, Some("ag-2"), "I stopped there.", false, Some(&t2.0))));
     assert_eq!(count(&settled(&mut env)[0], "dropped"), 1, "its stop settles it: {:?}", settled(&mut env));
+    let sent = messages(&mut env);
+    let held: Vec<&String> = sent.iter().filter(|m| m.contains("held at its hand-back")).collect();
+    assert_eq!(held.len(), 1, "{sent:?}");
+    assert!(held[0].contains(report) && held[0].contains("challenged, not shown tried"), "{held:?}");
+    stop_in(&env, Some("ag-2"), "I stopped there.", false, Some(&t2.0));
+    assert_eq!(messages(&mut env).iter().filter(|m| m.contains("held at its hand-back")).count(), 1, "sent once");
+}
+
+/// The text of every room message sent so far.
+fn messages(env: &mut Env) -> Vec<String> {
+    let q = EventQuery { kinds: vec!["msg.sent".into()], ..Default::default() };
+    let events = env.db_read(|r| r.events(&q));
+    events.iter().map(|e| e.data["text"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// A second hand-back that settles a challenge is itself checked for claims new to it, before it is delivered.
+#[test]
+fn a_new_claim_in_the_next_hand_back_is_checked_before_delivery() {
+    let mut env = Env::new("principles-next-handback");
+    env.start_session(SID);
+    let w = env.work("Parser");
+    env.subagent(SID, "ag-1", &w);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let t = Transcript::new(&env, "agent-ag-1");
+    t.add(&[prompt("Build the parser")]);
+    let pre = |t: &Transcript, report: &str| -> Value {
+        let input = json!({"session_id": SID, "agent_id": "ag-1", "hook_event_name": "PreToolUse", "cwd": "/tmp",
+            "tool_name": "SubagentHandback", "tool_input": {"message": report},
+            "agent_transcript_path": t.0.display().to_string()});
+        serde_json::from_slice(&loom(&env, true, &["hook", "pre-handback"], Some(input)).stdout).unwrap_or(Value::Null)
+    };
+    let first = "Done. You'll need to run the migration manually.";
+    let out = pre(&t, first);
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string();
+    let refused = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "h1", "is_error": true, "content": why}]}});
+    t.add(&[handback("h1", first), refused]).add(&ran("c2", "scripts/run_migration.sh up", "migration ran: 3", false));
+    let second = "The migration ran. I could not run the e2e browser suite either.";
+    let out = pre(&t, second);
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny", "{out}");
+    assert!(out.to_string().contains("e2e browser suite"), "{out}");
+    assert_eq!(count(&settled(&mut env)[0], "overturned"), 1);
 }
 
 /// Each switch off: no block, no reminder at session start, no extra parts on an agent's owner ask.
@@ -648,4 +704,150 @@ fn a_plan_without_inherited_vs_right_is_refused() {
         ops::proposal::propose(tx, ctx, &parent, &thin)
     });
     assert!(refused.unwrap_err().message.contains("first_principles"));
+}
+
+/// The asker's own words on an owner ask never store a credential: refused with it masked, nothing written.
+#[test]
+fn an_owner_ask_never_stores_a_credential() {
+    let mut env = Env::new("principles-ask-secret");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let token = format!("ghp_{}", "Zx9Kq2Lm7P".repeat(4));
+    let said = format!("I ran curl -H 'Authorization: Bearer {token}' https://api.example.test and it returned 403");
+    for flag in ["--why-not-agent", "--situation", "--alternatives"] {
+        let task = ["decide", "ask", "Rotate the key", "Run the rotate script", "the deploy", "--kind", "task"];
+        let out = loom(&env, true, &[&task[..], &[flag, said.as_str()]].concat(), None);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{flag}: {err}");
+        assert!(err.contains(flag) && err.contains("api.example.test") && !err.contains(&token[4..]), "{err}");
+    }
+    let mut stored = Vec::new();
+    for f in std::fs::read_dir(&env.dir).unwrap().flatten() {
+        if f.file_name().to_string_lossy().starts_with("loom.db") {
+            stored.extend(std::fs::read(f.path()).unwrap());
+        }
+    }
+    let needle = token[4..].as_bytes();
+    assert!(!stored.windows(needle.len()).any(|w| w == needle), "the token reached the database");
+    assert!(env.db_read(|r| r.events(&EventQuery::default())).iter().all(|e| e.kind != "decision.asked"));
+}
+
+/// The digest shows what else a routine ask weighed.
+#[test]
+fn the_digest_shows_what_a_routine_ask_weighed() {
+    let mut env = Env::new("principles-digest");
+    env.start_session(SID);
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, "decide.critical_only", Some("on"), None));
+    let weighed = "a shorter name, but it hides that the delay doubles";
+    let ask = [
+        "decide",
+        "ask",
+        "From Haru: which name for the retry helper",
+        "retry_after or backoff_for?",
+        "the scheduler build",
+        "--option",
+        "backoff_for",
+        "--does",
+        "says the delay grows",
+        "--option",
+        "retry_after",
+        "--does",
+        "the shorter name",
+        "--situation",
+        "the scheduler needs a helper name",
+        "--routine",
+        "naming",
+        "--alternatives",
+        weighed,
+    ];
+    let asked = loom(&env, true, &ask, None);
+    assert!(asked.status.success(), "{}", String::from_utf8_lossy(&asked.stderr));
+    let digest = String::from_utf8_lossy(&loom(&env, false, &["decide", "digest"], None).stdout).to_string();
+    assert!(digest.contains(&format!("weighed: {weighed}")), "{digest}");
+}
+
+/// A Codex rollout line: `payload` under a `response_item`.
+fn item(payload: Value) -> Value {
+    json!({"type": "response_item", "payload": payload})
+}
+
+/// Under Codex the turn is read from its rollout (the hook's path, else found by session id): a tried limit is
+/// silent, an untried one is challenged, and with no rollout nothing is challenged and the stop counts as unread.
+#[test]
+fn codex_reads_its_rollout_and_never_challenges_blind() {
+    let mut env = Env::new("principles-codex");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let day = env.now().to_string()[..10].replace('-', "/");
+    let dir = env.dir.join("codex/sessions").join(day);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rollout = Transcript(dir.join(format!("rollout-2026-12-24T00-00-00-{SID}.jsonl")));
+    std::fs::write(&rollout.0, "").unwrap();
+    let args = json!({"cmd": SIM_TEST}).to_string();
+    rollout.add(&[
+        json!({"type": "session_meta", "payload": {"id": SID, "cwd": "/tmp"}}),
+        item(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix the parser"}]})),
+        item(json!({"type": "function_call", "name": "exec_command", "arguments": args, "call_id": "c1"})),
+        item(json!({"type": "function_call_output", "call_id": "c1",
+            "output": format!("Process exited with code 70\n{SDK_ERROR}")})),
+    ]);
+    let codex_stop = |said: &str, path: Option<&PathBuf>| -> Value {
+        let mut input = json!({"session_id": SID, "hook_event_name": "Stop", "cwd": "/tmp",
+            "last_assistant_message": said, "stop_hook_active": false});
+        if let Some(p) = path {
+            input["transcript_path"] = p.display().to_string().into();
+        }
+        let out = loom(&env, true, &["hook", "--runtime", "codex", "stop"], Some(input));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+    };
+    assert!(!challenged(&codex_stop(CLAIM, None)), "found by its id, and the failed call is the proof");
+    let list: Value = serde_json::from_slice(&loom(&env, false, &["--json", "limit", "list"], None).stdout).unwrap();
+    assert_eq!(list[0]["auto"], true, "{list}");
+    let untried = "I can't reach the staging database from here.";
+    assert!(challenged(&codex_stop(untried, Some(&rollout.0))), "nothing in the rollout tried it");
+
+    std::fs::remove_file(&rollout.0).unwrap();
+    assert!(!challenged(&codex_stop("I couldn't build the docs site on this machine.", None)), "no rollout: no guess");
+    let report = loom(&env, false, &["--json", "principles", "report"], None);
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["no_transcript"], 1, "{report}");
+}
+
+/// A try is any call on the claim's subject in the session's last three prompts, its code words included; the
+/// words an agent writes about its own call are no try.
+#[test]
+fn a_try_is_matched_by_the_claims_code_and_its_last_prompts() {
+    let mut env = Env::new("principles-code-subject");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Run the suite")]).add(&ran("c1", "cargo test --workspace", "test result: ok. 812 passed", false));
+    t.add(&[said("All pass."), prompt("And the docs"), said("Done."), prompt("Status?")]);
+    let claim = "I did not run `cargo test --workspace` again after the docs change.";
+    t.add(&[said(claim)]);
+    assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "ran two prompts back, named in code");
+
+    let described = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c2",
+        "name": "Bash", "input": {"command": "ls", "description": "Run the e2e browser suite"}}]}});
+    let result = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "c2", "is_error": false, "content": "README.md"}]}});
+    let e2e = "I could not run the e2e browser suite.";
+    t.add(&[prompt("E2E?"), described, result, said(e2e)]);
+    assert!(challenged(&stop_in(&env, None, e2e, false, Some(&t.0))), "a description is no try");
+}
+
+/// A reply that names the loom guard or owner rule behind a challenged claim settles it as proved.
+#[test]
+fn a_guard_named_in_the_reply_settles_the_claim() {
+    let mut env = Env::new("principles-guard");
+    env.start_session(SID);
+    switch(&mut env, principles::NO_SELF_LIMITS, true);
+    let t = Transcript::new(&env, "main");
+    t.add(&[prompt("Fix the parser"), said(CLAIM)]);
+    assert!(challenged(&stop_in(&env, None, CLAIM, false, Some(&t.0))));
+    let reply = "The iOS simulator tests need 10 GB free, and loom's disk guard refuses the build under that.";
+    t.add(&[block(), said(reply)]);
+    stop_in(&env, None, reply, true, Some(&t.0));
+    assert_eq!(count(&settled(&mut env)[0], "proved"), 1, "{:?}", settled(&mut env));
 }

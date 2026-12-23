@@ -1,7 +1,7 @@
 //! Two owner switches loom enforces where the behaviour happens, not through text an agent must remember:
 //! `principles.first_principles` keeps an inherited practice only with why it is right (plans, reviews, owner
 //! asks), and `principles.no_self_limits` lets an agent claim a limit only after it tried: a failed tool call on
-//! the same thing in its turn, or a proof backed by one (its stop, owner asks).
+//! the same thing in its last few prompts, or a proof backed by one (its stop, owner asks).
 
 pub mod claims;
 
@@ -90,13 +90,19 @@ impl Attempt {
     }
 }
 
-/// What a stop's transcript says of its turn: the tool calls since the last prompt, those since the last stop
-/// block (or a hand-back loom refused), and the last hand-back made in that span (a subagent's report).
+/// How many of the session's latest prompts a try is looked for in: a limit tried a turn ago and said again is tried.
+pub const TRY_PROMPTS: usize = 3;
+
+/// What a stop's transcript says of its turn: the tool calls since the `TRY_PROMPTS`th last prompt, those since the
+/// last stop block (or a hand-back loom refused), and the last hand-back made since the last prompt (a subagent's
+/// report).
 #[derive(Clone, Debug, Default)]
 pub struct Turn {
     pub attempts: Vec<Attempt>,
     pub since_block: Vec<Attempt>,
     pub handback: Option<String>,
+    /// The last hand-back loom refused since the last prompt, while none was delivered after it.
+    pub refused: Option<String>,
     /// Whether the turn's last block was a limit challenge; `None` when it had none.
     pub limit_block: Option<bool>,
 }
@@ -261,8 +267,9 @@ fn failed_at<'a>(attempts: &'a [Attempt], claim: &str) -> Option<&'a Attempt> {
 }
 
 /// At a stop: the challenge that blocks it, when its final message claims a limit with no attempt behind it. A
-/// claim passes when a proof covers it, when a tool call on the same thing failed in this turn (recorded as its
-/// proof), or when it was already challenged in this session.
+/// claim passes when a proof covers it, when a tool call on the same thing failed in the turn's span (recorded as its
+/// proof) or any call on it ran there, or when it was already challenged in this session. With no transcript
+/// (`turn` is `None`) nothing is challenged and the claims are counted as unread.
 pub fn stop_check(
     tx: &mut dyn Tx,
     ctx: &Ctx,
@@ -282,22 +289,28 @@ pub fn stop_check(
         .filter(|e| e.kind == ty::LIMIT_CHALLENGED)
         .flat_map(|e| quotes(&e.data, "quotes"))
         .collect();
+    let fresh: Vec<String> = claims
+        .into_iter()
+        .filter(|c| !known.iter().any(|p| covers(&p.claim, c)) && !asked.iter().any(|q| same_claim(q, c)))
+        .collect();
+    // With no transcript loom can't see whether it was tried, so it doesn't guess: it counts the stop as unread.
+    let Some(t) = turn else {
+        if !fresh.is_empty() {
+            let data = json!({"agent": agent_key(agent), "claims": fresh.len()});
+            emit(tx, ctx, ctx.event(ty::LIMIT_UNREAD).session(Some(session)).data(data))?;
+        }
+        return Ok(None);
+    };
     let mut open = Vec::new();
-    for claim in claims {
-        if known.iter().any(|p| covers(&p.claim, &claim)) || asked.iter().any(|q| same_claim(q, &claim)) {
+    for claim in fresh {
+        // A failed call on it is its proof; any call on it is a try, which is all the owner asks.
+        if let Some(a) = failed_at(&t.attempts, &claim) {
+            record(tx, ctx, session, repo, &claim, &a.what, &a.result, true)?;
             continue;
         }
-        if let Some(t) = turn {
-            // A failed call on it is its proof; any call on it is a try, which is all the owner asks.
-            if let Some(a) = failed_at(&t.attempts, &claim) {
-                record(tx, ctx, session, repo, &claim, &a.what, &a.result, true)?;
-                continue;
-            }
-            if t.attempts.iter().any(|a| about(&claim, &a.text())) {
-                continue;
-            }
+        if !t.attempts.iter().any(|a| about(&claim, &a.text())) {
+            open.push(claim);
         }
-        open.push(claim);
     }
     if open.is_empty() {
         return Ok(None);
@@ -310,10 +323,10 @@ pub fn stop_check(
 fn challenge_text(claims: &[String]) -> String {
     let quoted: Vec<String> = claims.iter().map(|c| format!("\"{c}\"")).collect();
     format!(
-        "{CHALLENGE_MARK}: you said {}, and nothing in this turn tried it. Do it now, unless a rule, a \
-         permission or your instructions forbid it (then say which); if it fails, the failed call is the proof. Or \
-         prove it with an error you already have: `loom limit prove \"<the limit>\" --tried \"<what you ran>\" \
-         --evidence \"<its exact output, copied from the tool result>\"`.",
+        "{CHALLENGE_MARK}: you said {}, and nothing in your last turns tried it. Try it, or show the call that \
+         failed; a loom guard or owner rule is a valid reason (say which). A real limit you already hit: `loom limit \
+         prove \"<the limit>\" --tried \"<what you ran>\" --evidence \"<its exact output, copied from the tool \
+         result>\"`.",
         quoted.join(" and ")
     )
 }
@@ -321,7 +334,7 @@ fn challenge_text(claims: &[String]) -> String {
 /// The outcome of a challenge, from the turn that answered the blocked stop.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Settled {
-    /// A proof covers it, or a call on it failed after the block.
+    /// A proof covers it, a call on it failed after the block, or the reply named the guard or rule behind it.
     pub proved: Vec<String>,
     /// A call on it succeeded after the block: the agent did it.
     pub overturned: Vec<String>,
@@ -350,9 +363,11 @@ pub fn after_block(
     let known = proofs(&*tx, ctx.cfg, session, repo, ctx.now)?;
     let still: Vec<String> = limit_claims(message).iter().map(|c| masked(c, usize::MAX)).collect();
     let reply: &[Attempt] = turn.map_or(&[], |t| &t.since_block);
+    let rules = claims::rule_reasons(message);
     let mut s = Settled::default();
     for q in pending {
-        if known.iter().any(|p| covers(&p.claim, &q)) {
+        let ruled = rules.iter().any(|r| about(&q, r) || same_claim(&q, r));
+        if known.iter().any(|p| covers(&p.claim, &q)) || ruled {
             s.proved.push(q);
         } else if reply.iter().any(|a| !a.failed && about(&q, &a.text())) {
             s.overturned.push(q);
@@ -424,6 +439,8 @@ pub struct Report {
 #[derive(Debug, Default, Serialize)]
 pub struct Counts {
     pub challenged: usize,
+    /// Claims let through because no transcript showed whether they were tried.
+    pub no_transcript: usize,
     pub proved: usize,
     pub overturned: usize,
     pub stood: usize,
@@ -455,7 +472,7 @@ pub struct Example {
 pub fn report(r: &dyn Reader, now: Ts, span: Duration) -> Result<Report> {
     let since = now.minus(span);
     let q = EventQuery {
-        kinds: vec![ty::LIMIT_CHALLENGED.into(), ty::LIMIT_SETTLED.into()],
+        kinds: vec![ty::LIMIT_CHALLENGED.into(), ty::LIMIT_SETTLED.into(), ty::LIMIT_UNREAD.into()],
         since: Some(since),
         ..Default::default()
     };
@@ -475,6 +492,12 @@ pub fn report(r: &dyn Reader, now: Ts, span: Duration) -> Result<Report> {
             }
         };
         let c = rep.by_member.entry(member.clone()).or_default();
+        if e.kind == ty::LIMIT_UNREAD {
+            let n = e.data["claims"].as_u64().unwrap_or(0) as usize;
+            c.no_transcript += n;
+            rep.total.no_transcript += n;
+            continue;
+        }
         if e.kind == ty::LIMIT_CHALLENGED {
             let n = quotes(&e.data, "quotes").len();
             c.challenged += n;

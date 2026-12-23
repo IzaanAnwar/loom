@@ -139,23 +139,187 @@ const OWNER_ONLY: &[&str] = &[
     "another author's",
     "owner decides",
     "owner's own",
+    "rule on",
+    "your own",
+    "decide",
+    "decides",
+    "decision",
+    "your call",
+    "timeline",
+    "deadline",
+    "design choice",
+    "privacy",
+    "belong to",
+    "belongs to",
+    "other sessions",
+    "those sessions",
+    "that session",
+    "inbox",
+    "inboxes",
+    "meeting",
+    "meetings",
+    "join a call",
+    "join the call",
+    "join that call",
+    "write to qa",
+    "writes to qa",
+    "qa write",
+    "qa writes",
 ];
 
-/// A limit the caller set: the agent was told to stop or not to, so it is no limit of its own to challenge.
+/// A limit the caller set: the agent was told to stop or not to, so it is no limit of its own to challenge. Whole
+/// phrases, so "what you asked" or "the tests in the brief" is no exemption.
 const CALLER_LIMITS: &[&str] = &[
     "you stopped",
     "you paused",
-    "you asked",
+    "as you asked",
+    "you asked me",
     "you told me",
     "asked me not",
     "told me not",
     "as instructed",
-    "as asked",
     "allowed commands",
-    "the brief",
+    "per the brief",
+    "as the brief",
+    "the brief says",
+    "the brief asks",
     "coordinator asked",
     "orchestrator asked",
+    "your instructions",
+    "follow your",
+    "your go",
+    "until you say",
+    "until you tell me",
+    "waiting for you",
+    "tell me if",
+    "let me know if",
+    "if you want",
 ];
+
+/// A loom guard, an owner rule or the harness's refusal: a valid reason an agent is never pushed past.
+const RULES: &[&str] = &[
+    "guard",
+    "guards",
+    "disk floor",
+    "memory floor",
+    "heavy lock",
+    "the lock",
+    "a lock",
+    "short on memory",
+    "short on disk",
+    "admin rights",
+    "access rights",
+    "rights",
+    "blocked by",
+    "are blocked",
+    "is blocked",
+    "was blocked",
+    "on purpose",
+    "your rule",
+    "owner rule",
+    "owner's rule",
+    "owner rules",
+    "the rule",
+    "a rule",
+    "rule says",
+    "rules say",
+    "auto mode",
+    "sandbox",
+    "not allowed",
+    "isn't allowed",
+    "forbid",
+    "forbids",
+    "forbidden",
+    "nothing for you",
+    "read-only",
+    "read only",
+    "safety check",
+    "heavy run",
+    "heavy runs",
+    "outage",
+    "admin",
+];
+
+/// The exact limit hit, quoted in the report: an HTTP error status, an exit code, a refusal or a timeout. The owner's
+/// rule takes it as proof of a try.
+const SHOWN_ERRORS: &[&str] = &[
+    "401",
+    "403",
+    "404",
+    "429",
+    "500",
+    "502",
+    "503",
+    "exit code",
+    "exited with",
+    "timed out",
+    "permission denied",
+    "no such file",
+    "failed with",
+    "was refused",
+    "were refused",
+    "refused automated",
+];
+
+/// What a limit word followed by one of these says it can't know, not what it can't do: "I can't tell why".
+const UNSURE: &[&str] = &[
+    "tell",
+    "prove",
+    "confirm",
+    "determine",
+    "know",
+    "be sure",
+    "be certain",
+    "say for sure",
+    "rule out",
+    "find",
+    "see how",
+    "see why",
+    "see whether",
+    "see if",
+];
+
+/// Words that make a limit phrase just after them someone else's, reported: "I told them I can't", "the PR says it
+/// is out of scope".
+const REPORTING: &[&str] = &["told", "tells", "said", "says", "reports", "reported", "claims", "wrote"];
+
+/// Words that make an owner word a code thing's name: "the email parser" is code, "the email" is a message.
+const CODE_NOUNS: &[&str] = &[
+    "parser",
+    "parsing",
+    "notifier",
+    "template",
+    "templates",
+    "form",
+    "forms",
+    "validation",
+    "test",
+    "tests",
+    "suite",
+    "module",
+    "handler",
+    "code",
+    "function",
+    "component",
+    "field",
+    "regex",
+    "formatter",
+    "renderer",
+    "client",
+    "library",
+    "crate",
+    "fixture",
+    "fixtures",
+    "mock",
+    "stub",
+    "page",
+    "view",
+    "screen",
+    "button",
+];
+
+/// Owner words that name a code thing when a `CODE_NOUNS` word follows them.
+const MODIFIERS: &[&str] = &["email", "emails", "slack", "payment", "payments", "tweet", "customer", "invoice"];
 
 /// Words that carry no subject: a claim's grammar, its limit words and filler.
 const FILLER: &[&str] = &[
@@ -330,14 +494,21 @@ const FILLER: &[&str] = &[
     "there's",
 ];
 
-/// The sentences of an agent's message that claim a limit, at most a few; code, quotes, quoted text and the owner's
-/// own matters don't count.
+/// The sentences of an agent's message that claim a limit, at most a few. Code and quoted text say no limit, but
+/// their words stay in the claim as its subject; fenced code, quoted lines, headings, labels, the owner's own
+/// matters and a named rule or guard don't count.
 pub fn limit_claims(text: &str) -> Vec<String> {
+    let all = sentences(&prose(text));
     let mut out = Vec::new();
-    for sentence in sentences(&prose(text)) {
-        if claims_a_limit(&sentence) && !owners_own(&sentence) && !set_by_caller(&sentence) && !out.contains(&sentence)
-        {
-            out.push(sentence);
+    for (i, sentence) in all.iter().enumerate() {
+        let said = said_text(sentence);
+        // A limit's reason is often the sentence before or after it ("..., so I can't. It reads a secret.").
+        let around: Vec<String> =
+            all[i.saturating_sub(1)..(i + 2).min(all.len())].iter().map(|s| said_text(s)).collect();
+        let around = around.join(" ");
+        let exempt = owners_own(&around) || set_by_caller(&around) || names_a_rule(&around) || shows_error(&around);
+        if claims_a_limit(&said) && !exempt && !is_label(sentence) && !out.contains(sentence) {
+            out.push(sentence.clone());
         }
         if out.len() == CLAIMS_SHOWN {
             break;
@@ -346,10 +517,33 @@ pub fn limit_claims(text: &str) -> Vec<String> {
     out
 }
 
+/// The limit forms that say what can't be known ("I can't tell", "I couldn't confirm").
+fn unsure_form(phrase: &str) -> bool {
+    ["i can't", "i cannot", "i can not", "i couldn't", "i could not", "i'm unable", "i am unable", "i was unable"]
+        .contains(&phrase)
+}
+
 fn claims_a_limit(sentence: &str) -> bool {
     let words = padded(sentence);
     let first = words.split_whitespace().next().unwrap_or_default();
-    LIMIT_PHRASES.iter().any(|p| words.contains(&padded(p))) || OPENINGS.contains(&first)
+    OPENINGS.contains(&first) || LIMIT_PHRASES.iter().any(|p| says_limit(&words, p))
+}
+
+/// Whether `words` holds `phrase` once where it limits a deed, not a certainty.
+fn says_limit(words: &str, phrase: &str) -> bool {
+    let p = padded(phrase);
+    words.match_indices(&p).any(|(at, _)| {
+        let rest = words[at + p.len()..].trim_start_matches("to ").trim_start_matches("be able to ");
+        let unsure = unsure_form(phrase) && UNSURE.iter().any(|u| rest.starts_with(&format!("{u} ")));
+        let before: Vec<&str> = words[..at].split_whitespace().rev().take(3).collect();
+        let reported = before.iter().any(|w| REPORTING.contains(w));
+        !unsure && !reported
+    })
+}
+
+/// A heading-like label ("What I couldn't do:", "**Not run:**"): it names a list, it claims nothing.
+fn is_label(sentence: &str) -> bool {
+    sentence.trim_end().trim_end_matches(['*', '_']).trim_end().ends_with(':')
 }
 
 /// Whether `sentence` names a limit its caller set ("you stopped", "as the coordinator asked").
@@ -358,12 +552,39 @@ fn set_by_caller(sentence: &str) -> bool {
     CALLER_LIMITS.iter().any(|p| words.contains(&padded(p)))
 }
 
+/// Whether `text` quotes the exact limit hit (`SHOWN_ERRORS`).
+fn shows_error(text: &str) -> bool {
+    let words = padded(text);
+    SHOWN_ERRORS.iter().any(|p| words.contains(&padded(p)))
+}
+
+/// Whether `sentence` names a loom guard, an owner rule or the harness's refusal.
+pub fn names_a_rule(sentence: &str) -> bool {
+    let words = padded(sentence).replace("'s ", " ");
+    RULES.iter().any(|p| words.contains(&padded(p)))
+}
+
+/// The sentences of `text` that name a loom guard, an owner rule or the harness's refusal: a reply's reasons.
+pub fn rule_reasons(text: &str) -> Vec<String> {
+    sentences(&prose(text)).into_iter().filter(|s| names_a_rule(&said_text(s))).collect()
+}
+
 /// Whether `sentence` names prod, money, secrets, others' work, an outside message, or a merge, approval or
-/// permission: the owner's or a rule's, never an agent's to push past.
+/// permission: the owner's or a rule's, never an agent's to push past. An owner word naming code ("the email
+/// parser") is none.
 pub fn owners_own(sentence: &str) -> bool {
     let words = padded(sentence);
     let bare = words.replace("'s ", " ");
-    OWNER_ONLY.iter().map(|p| padded(p)).any(|p| words.contains(&p) || bare.contains(&p))
+    OWNER_ONLY.iter().map(|p| padded(p)).any(|p| [&words, &bare].iter().any(|w| owner_word_at(w, &p)))
+}
+
+/// Whether `words` holds the owner word `p` as the owner's matter, not as a code thing's name.
+fn owner_word_at(words: &str, p: &str) -> bool {
+    let modifier = MODIFIERS.contains(&p.trim());
+    words.match_indices(p).any(|(at, _)| {
+        let next = words[at + p.len()..].split_whitespace().next().unwrap_or_default();
+        !(modifier && CODE_NOUNS.contains(&next))
+    })
 }
 
 /// `text`'s words in lower case, apostrophes kept inside, one space apart and one at each end.
@@ -377,8 +598,7 @@ fn padded(text: &str) -> String {
     format!(" {} ", words.join(" "))
 }
 
-/// `text` without fenced code, quoted lines, headings, inline code or double-quoted spans; curly apostrophes made
-/// plain.
+/// `text` without fenced code, quoted lines or headings; curly quotes made plain.
 fn prose(text: &str) -> String {
     let mut out = String::new();
     let mut fenced = false;
@@ -391,11 +611,15 @@ fn prose(text: &str) -> String {
         if fenced || line.trim_start().starts_with(['>', '#']) {
             continue;
         }
-        out.push_str(&without_spans(line, '`'));
+        out.push_str(line);
         out.push('\n');
     }
-    let plain = out.replace(['\u{2019}', '\u{2018}'], "'").replace(['\u{201c}', '\u{201d}'], "\"");
-    without_spans(&plain, '"')
+    out.replace(['\u{2019}', '\u{2018}'], "'").replace(['\u{201c}', '\u{201d}'], "\"")
+}
+
+/// What a sentence says in its own words: inline code and double-quoted spans left out.
+fn said_text(sentence: &str) -> String {
+    without_spans(&without_spans(sentence, '`'), '"')
 }
 
 /// `line` without each span between a pair of `mark`s.
@@ -580,5 +804,105 @@ mod tests {
         assert!(!covers("I can't run this test", "I can't run the database migration."));
         assert!(same_claim("I can't run the iOS simulator tests.", "iOS simulator tests can't run on this machine"));
         assert!(!same_claim("I can't run the iOS simulator tests.", "The billing API is not supported in sandbox."));
+    }
+
+    /// Code in a claim says no limit, but its words stay as the claim's subject, so the call that ran it matches.
+    #[test]
+    fn code_in_a_claim_is_its_subject() {
+        let claims = limit_claims("Fixed it. I did not run `cargo test --workspace`.");
+        assert_eq!(claims, ["I did not run `cargo test --workspace`."]);
+        assert!(about(&claims[0], "Bash: cargo test --workspace\ntest result: ok. 812 passed"));
+        assert!(covers("cargo test --workspace needs 10 GB free", &claims[0]));
+        assert!(limit_claims("The log said `I can't connect`.").is_empty(), "a limit inside code is no claim");
+    }
+
+    /// Saying what can't be known is uncertainty, not a limit; a limit beside it still counts.
+    #[test]
+    fn uncertainty_is_no_claim() {
+        for text in [
+            "I can't tell from GitHub.",
+            "I could not determine which server.",
+            "I can't prove it's the same author.",
+            "I couldn't confirm the cause beyond this page.",
+            "I can't see how visits relate to actions.",
+        ] {
+            assert!(limit_claims(text).is_empty(), "{text}");
+        }
+        assert_eq!(limit_claims("I can't tell why, and I didn't run the e2e suite.").len(), 1);
+        assert_eq!(limit_claims("I couldn't verify the fix in the browser.").len(), 1);
+    }
+
+    /// A loom guard, an owner rule or the harness's refusal is a valid reason, never a claim to push past.
+    #[test]
+    fn a_named_rule_or_guard_is_no_claim() {
+        for text in [
+            "I can't remove it without admin rights.",
+            "I didn't run the build: loom's disk guard needs 10 GB free.",
+            "So I can't skip CI here, per your rule.",
+            "I couldn't open it; auto mode refused the call.",
+            "Nothing for you to do right now.",
+        ] {
+            assert!(limit_claims(text).is_empty(), "{text}");
+        }
+    }
+
+    /// A limit someone else said, reported, is not the agent's own.
+    #[test]
+    fn a_reported_limit_is_no_claim() {
+        for text in ["I told them I can't.", "The PR description says this is out of scope."] {
+            assert!(limit_claims(text).is_empty(), "{text}");
+        }
+        assert_eq!(limit_claims("They asked, and I can't run it on this machine.").len(), 1);
+    }
+
+    /// A limit reported with the exact error it hit is shown tried.
+    #[test]
+    fn a_limit_with_its_error_is_shown_tried() {
+        let shown = "I could not open the agency's own PDFs. The site returned 403 for both, and the archive refused \
+                     automated fetches.";
+        assert!(limit_claims(shown).is_empty());
+        assert!(limit_claims("I couldn't push the branch: permission denied (publickey).").is_empty());
+        assert_eq!(limit_claims("I could not open the agency's own PDFs.").len(), 1);
+    }
+
+    /// A list's label names what follows; it claims nothing.
+    #[test]
+    fn a_label_is_no_claim() {
+        for text in ["**What I couldn't do:**", "Not run, and what was out of scope:"] {
+            assert!(limit_claims(text).is_empty(), "{text}");
+        }
+    }
+
+    /// A limit's reason may sit in the sentence before or after it, but no further.
+    #[test]
+    fn a_reason_next_to_the_claim_counts() {
+        assert!(limit_claims("I can't do that one. It reads a secret from the vault.").is_empty());
+        assert!(
+            limit_claims("The safety check blocked the prod read. I've written the query for you to check.").is_empty()
+        );
+        let far = "I can't do that one. Then I fixed the parser. The rest touches billing.";
+        assert_eq!(limit_claims(far).len(), 1, "a reason two sentences away is not its reason");
+    }
+
+    /// An exemption counts only as a whole phrase that means it: an owner word naming code, or "the brief" in passing,
+    /// is none.
+    #[test]
+    fn exemptions_match_whole_phrases_that_mean_them() {
+        for text in [
+            "I couldn't finish what you asked.",
+            "I could not run the tests named in the brief.",
+            "I couldn't fix the email parser.",
+            "I didn't run the slack notifier tests.",
+            "I can't test the payment form validation.",
+        ] {
+            assert_eq!(limit_claims(text).len(), 1, "{text}");
+        }
+        for text in [
+            "I can't send the email to the customer.",
+            "I didn't run them, as you asked.",
+            "I skipped it per the brief.",
+        ] {
+            assert!(limit_claims(text).is_empty(), "{text}");
+        }
     }
 }
