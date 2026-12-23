@@ -158,7 +158,6 @@ struct RoomChannel: Identifiable, Hashable {
         kind = json["kind"].string ?? ""
         label = json["label"].text
         unread = json["unread"].int ?? 0
-        described = json["described"].string
         lastAt = json["last_at"].string ?? ""
     }
 
