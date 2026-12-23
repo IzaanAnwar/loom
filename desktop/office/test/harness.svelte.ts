@@ -21,5 +21,7 @@ mount(OfficeView, {
     night: q.get('theme') === 'dark',
     reduced: q.get('rm') === '1',
     frozenAt: at === null ? undefined : Number(at),
+    // the app would open the conversation; the test page records whose
+    onopen: (m) => ((window as unknown as { opened?: string }).opened = m.handle),
   },
 });

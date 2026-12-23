@@ -51,6 +51,7 @@ export class World {
   private rugAt: number[] = [];
   private lounges: THREE.Group[] = [];
   private shown = '';
+  private podSet = '';
   private painted = '';
   private steam: { lot: number; puffs: THREE.Mesh[]; ph: number }[] = [];
   private sun = new THREE.DirectionalLight('#FFE2BD', 2.6);
@@ -209,8 +210,10 @@ export class World {
     }
     this.plant(o, ox0 + 0.7, z0 + 0.8, 0.9);
     // the board glows on the office's back wall, facing the room
-    addMesh(o, G.box, M.frame, (ox0 + x1) / 2 - 0.2, 2.15, z0 + 0.15, 3.05, 1.38, 0.06, 0, false, false);
-    addMesh(o, G.vplane, M.board, (ox0 + x1) / 2 - 0.2, 2.15, z0 + 0.19, 2.9, 1.27, 1, 0, false, false);
+    // to the right of the owner's desk, so the owner's name tag never covers it from the room camera
+    const bx = this.floor.boardRight - 1.15;
+    addMesh(o, G.box, M.frame, bx, 2.35, z0 + 0.15, 2.42, 1.12, 0.06, 0, false, false);
+    addMesh(o, G.vplane, M.board, bx, 2.35, z0 + 0.19, 2.3, 1.0, 1, 0, false, false);
     // a mat at the glass door, where whoever needs the owner waits
     addMesh(o, G.plane, M.queueMat, ox0 + 0.8, 0.008, oz1 + 0.35, 1.5, 1, 0.5, 0, false, true);
   }
@@ -290,13 +293,15 @@ export class World {
     this.base = list;
   }
 
-  /** Which lots are pods and how many helper desks each shows (one row up to 3 helpers, two up to 6). Other lots
-   *  become lounges: a sofa, a coffee table, a bookshelf and a floor lamp. */
+  /** Which lots are pods and how many helper desks each shows: one per helper and one spare, at most 6. Other
+   *  lots become lounges: a sofa, a coffee table, a bookshelf and a floor lamp. */
   setPods(pods: Set<number>, helpers: (lot: number) => number) {
-    const need = this.floor.lots.map((_, li) => (pods.has(li) ? (helpers(li) > 3 ? 6 : 3) : -99));
+    const need = this.floor.lots.map((_, li) => (pods.has(li) ? Math.min(6, helpers(li) + 1) : -99));
     const sig = need.join(',');
     if (sig === this.shown) return;
+    const lounges = this.floor.lots.map((_, li) => pods.has(li)).join(',') !== this.podSet;
     this.shown = sig;
+    this.podSet = this.floor.lots.map((_, li) => pods.has(li)).join(',');
     this.floor.lots.forEach((_, li) => {
       for (const s of this.slots[li]) {
         const show = s.seat < need[li];
@@ -304,7 +309,7 @@ export class World {
       }
     });
     for (const k of Object.keys(this.inst) as Part[]) this.inst[k].instanceMatrix.needsUpdate = true;
-    this.buildLounges(pods);
+    if (lounges) this.buildLounges(pods);
     this.painted = '';
   }
 
@@ -388,6 +393,7 @@ export class World {
       M.sky.color.set(noon > 0.6 ? '#CFE6FF' : '#FFD9AE');
       renderer.toneMappingExposure = 0.92;
       M.wall.color.set('#EBE1D2');
+      M.floor.color.set('#FFFFFF');
     } else {
       const dir = new THREE.Vector3(-0.5, 0.9, -1).normalize();
       this.sun.position.copy(c).addScaledVector(dir, 60);
@@ -402,7 +408,9 @@ export class World {
       scene.background = new THREE.Color('#0C0E14');
       M.sky.color.set('#1B2A4C');
       renderer.toneMappingExposure = 1.0;
-      M.wall.color.set('#D9D0C3');
+      // the floor and walls drop to lamplight; the pendants' pools carry the warmth
+      M.wall.color.set('#8E877D');
+      M.floor.color.set('#6A6058');
     }
     this.sun.target.position.copy(c);
     this.painted = '';

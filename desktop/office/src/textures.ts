@@ -173,15 +173,26 @@ export function makeTextures() {
     g.strokeRect(5, 5, w - 10, h - 10);
     g.textBaseline = 'middle';
     g.textAlign = 'left';
+    const label = String(n),
+      word = n === 1 ? 'needs' : 'need';
+    // the number and the two words shrink together until they fit inside the frame
+    const widths = (k: number) => {
+      g.font = `800 ${150 * k}px ${FONT}`;
+      const nw = g.measureText(label).width;
+      g.font = `700 ${66 * k}px ${FONT}`;
+      return { nw, ww: Math.max(g.measureText(word).width, g.measureText('you').width) };
+    };
+    let k = 1;
+    for (let { nw, ww } = widths(k); 30 + nw + 18 * k + ww > w - 30; { nw, ww } = widths(k)) k *= 0.94;
+    const { nw, ww } = widths(k),
+      x = (w - (nw + 18 * k + ww)) / 2;
     g.fillStyle = n ? '#FF9A3D' : '#8FD3B0';
-    g.font = `800 150px ${FONT}`;
-    const label = String(n);
-    g.fillText(label, 30, 120);
-    const nw = g.measureText(label).width;
+    g.font = `800 ${150 * k}px ${FONT}`;
+    g.fillText(label, x, 120);
     g.fillStyle = n ? '#FFE2C4' : '#D6EFE2';
-    g.font = `700 66px ${FONT}`;
-    g.fillText(n === 1 ? 'needs' : 'need', 48 + nw, 84);
-    g.fillText('you', 48 + nw, 152);
+    g.font = `700 ${66 * k}px ${FONT}`;
+    g.fillText(word, x + nw + 18 * k, 120 - 34 * k);
+    g.fillText('you', x + nw + 18 * k, 120 + 34 * k);
     board.needsUpdate = true;
   };
   return { floor, rug, blob, carry, ring, code, pool, sign, art, board, drawBoard };

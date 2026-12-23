@@ -39,8 +39,8 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  position: relative;
   white-space: nowrap;
-  transform: translateY(-6px);
   background: rgba(255, 255, 255, 0.94);
   color: #1b1b1d;
   border-radius: 999px;
@@ -100,6 +100,24 @@
 }
 .office .tag.sub.near {
   display: flex;
+}
+/* zoomed out, an idle roommate's name gives way to the ones that matter now */
+.office .tag.hushed {
+  display: none;
+}
+/* a tag lifted clear of another points back down at its roommate */
+.office .tag.lifted::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1.5px;
+  height: var(--lead, 0px);
+  translate: -50% 0;
+  background: rgba(27, 27, 29, 0.45);
+}
+.office.night .tag.lifted::after {
+  background: rgba(237, 237, 240, 0.45);
 }
 /* the outer element is placed by CSS2DRenderer (an inline transform); only the inner elements animate */
 .office .bubble,

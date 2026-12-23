@@ -117,7 +117,7 @@ export function floorOf(spots: Point[], desks: Point[] = []): Floor {
     ownerDesk,
     office: { x0: ox0, z1: oz1 },
     doorQueue,
-    boardRight: (ox0 + x1) / 2 + 1.3,
+    boardRight: x1 - 0.3,
     meeting: { x: x1 - 3.4, z: z1 - 3.6 },
   };
 }
@@ -144,11 +144,12 @@ export function seatOf(f: Floor, lot: number, idx: number): Seat {
   return { x: l.x + HELPER_XS[idx - 3], z: l.z + 1.5, rot: Math.PI };
 }
 
-/** Desk pods: each roommate's lot plus one spare, the free lot nearest everyone. Every other lot is a lounge. */
-export function podsOf(f: Floor, taken: number[]): Set<number> {
+/** Desk pods: each roommate's lot, plus while a roommate is carried one spare, the free lot nearest everyone.
+ *  Every other lot is a lounge. */
+export function podsOf(f: Floor, taken: number[], spare = false): Set<number> {
   const pods = new Set(taken.filter((i) => i >= 0));
   const free = f.lots.map((_, i) => i).filter((i) => !pods.has(i));
-  if (free.length) {
+  if (spare && free.length) {
     const cost = (i: number) => [...pods].reduce((a, j) => a + dist(f.lots[i], f.lots[j]), 0);
     free.sort((a, b) => cost(a) - cost(b) || a - b);
     pods.add(free[0]);

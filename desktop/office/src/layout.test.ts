@@ -11,9 +11,10 @@ describe('the floor', () => {
     expect(lotAt(f, { x: 3.3, z: 3.3 })).toBe(-1);
   });
 
-  it('pods are the taken lots plus one spare', () => {
+  it('pods are the taken lots, plus one spare while a roommate is carried', () => {
     const f = floorOf(spotsFor(6));
-    expect(podsOf(f, [0, 4]).size).toBe(3);
+    expect([...podsOf(f, [0, 4])].sort()).toEqual([0, 4]);
+    expect(podsOf(f, [0, 4], true).size).toBe(3);
   });
 
   it('walks follow the aisles, never through a desk', () => {

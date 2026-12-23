@@ -7,7 +7,7 @@ import { fromSnapshot, mateOf, moveDesk } from './roster';
 const setup = () => {
   const room = fromSnapshot(sixRoom().snapshot, FIXTURE_EPOCH);
   const floor = floorOf(room.spots, room.mates.map((m) => m.desk));
-  const pods = podsOf(floor, room.mates.map((m) => lotAt(floor, m.desk)));
+  const pods = podsOf(floor, room.mates.map((m) => lotAt(floor, m.desk)), true);
   return { room, floor, pods, lot: (h: string) => lotAt(floor, mateOf(room, h)!.desk) };
 };
 

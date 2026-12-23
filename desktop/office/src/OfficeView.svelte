@@ -4,7 +4,7 @@
   import MatePanel from './MatePanel.svelte';
   import OfficeList from './OfficeList.svelte';
   import type { Office, OfficeView as View, Player } from './office';
-  import { mateOf, needsYouTotal, type Mate } from './roster';
+  import { mateOf, needsYouTotal, type Mate, type TickerLine } from './roster';
   import type { RoomTransport } from './transport';
 
   /** The 3D office with its toolbar, side panel, message ticker and a list view of the same room. The renderer
@@ -51,6 +51,11 @@
       : null,
   );
   const ticker = $derived(room?.ticker.slice(0, 3) ?? []);
+  /** The conversation a ticker line opens: its sender's, a helper's session, else the one it was sent to. */
+  const threadOf = (t: TickerLine): Mate | undefined => {
+    if (!room) return undefined;
+    return mateOf(room, t.from) ?? room.mates.find((m) => m.helpers.some((h) => h.handle === t.from)) ?? (t.to ? mateOf(room, t.to) : undefined);
+  };
 
   onMount(() => {
     let stop = () => {};
@@ -140,10 +145,22 @@
   {#if ticker.length && !list}
     <ol class="glass ticker" aria-label="Just said">
       {#each ticker as t, i (i)}
-        <li class={{ ask: t.toOwner }}><b>{t.from}</b><span>→ {t.to ?? 'everyone'}</span>{t.text}</li>
+        {@render line(t, threadOf(t))}
       {/each}
     </ol>
   {/if}
+
+  {#snippet line(t: TickerLine, thread: Mate | undefined)}
+    <li class={{ ask: t.toOwner }}>
+      {#if thread && onopen}
+        <button type="button" title="Open the conversation with {thread.handle}" onclick={() => onopen(thread)}>
+          <b>{t.from}</b><span>→ {t.to ?? 'everyone'}</span>{t.text}
+        </button>
+      {:else}
+        <p><b>{t.from}</b><span>→ {t.to ?? 'everyone'}</span>{t.text}</p>
+      {/if}
+    </li>
+  {/snippet}
 
   <div class={["glass hint", { on: !!view?.hint }]} aria-live="polite">{view?.hint ?? ''}</div>
   {#if view?.notice}
@@ -261,11 +278,28 @@
     font-size: 12.5px;
     color: var(--o-secondary);
   }
-  .ticker li {
-    white-space: nowrap;
+  .ticker li > * {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
-    padding: 2px 0;
+    margin: 0;
+    padding: 3px 4px;
+    width: 100%;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    background: none;
+    border: 0;
+    border-radius: 6px;
+  }
+  .ticker button {
+    cursor: pointer;
+  }
+  .ticker button:hover,
+  .ticker button:focus-visible {
+    background: var(--o-hover, rgba(127, 127, 127, 0.12));
   }
   .ticker b {
     color: var(--o-label);

@@ -250,7 +250,8 @@ export function makeRig(kit: Kit, cache: RigCache, look: Look, kind?: string): R
     p.rotation.x = -0.4;
     armL.add(p);
   }
-  const scale = kind ? 1.1 : 1.35;
+  // big enough that faces and hats read when the whole office is in view
+  const scale = kind ? 1.45 : 1.75;
   root.scale.setScalar(scale);
   const [tag, tagObj] = label(kind ? 'tag sub' : 'tag');
   const [bubble, bubObj] = label('bubble');

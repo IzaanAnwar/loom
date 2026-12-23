@@ -13,6 +13,22 @@ async function open(page: Page, fixture: string, theme: string, extra = '') {
   return errors;
 }
 
+/** Pairs of shown name tags whose boxes overlap, by their text. */
+async function overlaps(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const tags = [...document.querySelectorAll<HTMLElement>('.office-labels .tag')]
+      .map((e) => ({ name: e.querySelector('b')?.textContent ?? '', r: e.getBoundingClientRect() }))
+      .filter((t) => t.r.width > 0 && Number(getComputedStyle(document.body).opacity) > 0);
+    const hits: string[] = [];
+    for (let i = 0; i < tags.length; i++)
+      for (let j = i + 1; j < tags.length; j++) {
+        const [a, b] = [tags[i].r, tags[j].r];
+        if (a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1) hits.push(`${tags[i].name}/${tags[j].name}`);
+      }
+    return hits;
+  });
+}
+
 /** The canvas is drawn: many distinct colours, not one clear colour. */
 async function colours(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -42,6 +58,7 @@ for (const [fixture, mates] of [
       await expect(page.locator('.office')).toHaveClass(theme === 'dark' ? /night/ : /^(?!.*night)/);
       // one name tag per roommate plus the owner's, and the count of questions on a roommate's tag
       await expect(page.locator('.office-labels .tag:not(.sub)')).toHaveCount(mates + 1);
+      expect(await overlaps(page)).toEqual([]);
       if (fixture === 'six') {
         await expect(page.locator('.office-labels .tag:not(.sub)', { hasText: 'Kai' }).locator('.need')).toHaveText('11');
         await expect(page.locator('.title')).toContainText('6 roommates · 10 helpers');
@@ -49,6 +66,21 @@ for (const [fixture, mates] of [
     });
   }
 }
+
+test('zoomed out, the big room names only the roommates who are live, busy or need the owner', async ({ page }) => {
+  await open(page, 'twenty', 'light');
+  const hushed = page.locator('.office-labels .tag.hushed');
+  expect(await hushed.count()).toBeGreaterThan(0);
+  for (const t of await hushed.all()) await expect(t.locator('.need')).toHaveCount(0);
+});
+
+test('a ticker line opens its conversation', async ({ page }) => {
+  await open(page, 'six', 'light');
+  const first = page.locator('.ticker button').first();
+  const from = await first.locator('b').innerText();
+  await first.click();
+  expect(await page.evaluate(() => (window as unknown as { opened?: string }).opened)).toBe(from);
+});
 
 test('reduced motion: the same frame shows nobody mid-walk', async ({ page }) => {
   await open(page, 'six', 'light', '&rm=1');

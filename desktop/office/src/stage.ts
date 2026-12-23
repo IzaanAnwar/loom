@@ -24,6 +24,16 @@ const VISIT_SECS = 3.4;
 const LIFT = 1.9;
 /** Helper tags show only this close, or for the hovered roommate's team. */
 const HELPER_TAGS_WITHIN = 17;
+/** In a room of more than NAMES_CROWD roommates seen from farther than NAMES_ALL_WITHIN, idle and quiet ones
+ *  hide their names unless they need the owner or are hovered. */
+const NAMES_ALL_WITHIN = 40;
+const NAMES_CROWD = 8;
+/** The speech bubble's offset above its tag's centre, as office.css draws it. */
+const BUBBLE_RISE = 24;
+/** Pixels between two name tags once they are pulled apart. */
+const TAG_GAP = 4;
+/** Extra room kept around a speech bubble, for its tail and pop-in. */
+const BUBBLE_PAD = 8;
 
 type Place = 'seat' | 'walking' | 'visit' | 'door' | 'coffee';
 
@@ -74,6 +84,19 @@ interface Actor {
   visitFrom: End | null;
   shownTag: string;
   shownBubble: string;
+  /** The tag's measured size in pixels (0 until measured) and how far it is lifted to clear other tags. */
+  tagW: number;
+  tagH: number;
+  tagLift: number;
+  bubW: number;
+  bubH: number;
+}
+
+interface Placed {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
 }
 
 export interface StageOptions {
@@ -209,7 +232,6 @@ export class Stage {
       for (const h of m.helpers) want.add(h.handle);
     }
     for (const a of [...this.actors.values()]) if (!want.has(a.handle) && !a.leaving) this.removeActor(a);
-    this.pods = podsOf(this.floor, this.takenLots(room));
     for (const m of room.mates) {
       const lot = this.lotOf(m);
       let a = this.actors.get(m.handle);
@@ -226,7 +248,7 @@ export class Stage {
         if (wantsCoffee(h)) this.placeAtCoffee(ha);
       }
     }
-    this.world!.setPods(this.pods, (lot) => room.mates.find((m) => this.lotOf(m) === lot)?.helpers.length ?? 0);
+    this.refreshPods();
     this.world!.setSteam(room.mates.filter((_, i) => i % 3 !== 2).map((m) => this.lotOf(m)), this.scene);
     if (!keep) this.fit(false);
   }
@@ -246,6 +268,7 @@ export class Stage {
       bubble: '', bubbleUntil: -1, waveUntil: -1, hop: 0, drop: 0, phase: (h % 100) / 16, beat: 1 + (h % 37) / 9, j: {},
       doorSpot: -1, coffeeSpot: -1, pendingCoffee: -1, leaving: false, appear: false, vanish: false, opacity: 1,
       carried: false, lookAt: null, visitUntil: -1, visitTo: null, visitFrom: null, shownTag: '', shownBubble: '',
+      tagW: 0, tagH: 0, tagLift: 0, bubW: 0, bubH: 0,
     };
     rig.root.traverse((o) => {
       if (o instanceof THREE.Mesh) o.userData.actor = handle;
@@ -532,7 +555,7 @@ export class Stage {
   private refreshPods() {
     if (!this.room || !this.world) return;
     const room = this.room;
-    this.pods = podsOf(this.floor, this.takenLots(room));
+    this.pods = podsOf(this.floor, this.takenLots(room), !!this.carrying);
     this.world.setPods(this.pods, (lot) => room.mates.find((m) => this.lotOf(m) === lot)?.helpers.length ?? 0);
   }
 
@@ -575,6 +598,7 @@ export class Stage {
     if (!a) return;
     a.carried = true;
     this.carrying = a;
+    this.refreshPods();
     this.fx.showPods([...this.pods].map((i) => this.floor.lots[i]));
   }
 
@@ -604,7 +628,7 @@ export class Stage {
     const lot = this.lotOfActor(a);
     this.seatActor(a, lot);
     if (!this.opts.reduced) this.fx.puff(seatOf(this.floor, lot, -1));
-    if (!landed) return;
+    if (!landed) return this.refreshPods();
     const fromLot = lotAt(this.floor, landed.fromDesk);
     for (const h of this.actors.values()) {
       if (h.lead !== a.handle || h.isLead) continue;
@@ -635,21 +659,25 @@ export class Stage {
       x1 = -Infinity,
       z0 = Infinity,
       z1 = -Infinity;
+    const taken = this.room ? new Set(this.takenLots(this.room)) : new Set<number>();
     for (const i of this.pods) {
+      if (!taken.has(i)) continue;
       const l = f.lots[i];
       x0 = Math.min(x0, l.x - 2.7);
       x1 = Math.max(x1, l.x + 2.7);
       z0 = Math.min(z0, l.z - 3.2);
       z1 = Math.max(z1, l.z + 2.3);
     }
-    if (!Number.isFinite(x0)) ({ x0, x1, z0, z1 } = b);
-    // a small office also frames the owner's board, the coffee corner and the meeting table; the walls may run off
-    if (f.lots.length <= 9) {
-      x0 = Math.min(x0, f.coffeeTable.x - 0.6);
-      x1 = Math.max(x1, f.boardRight);
-      z0 = Math.min(z0, b.z0 + 0.4);
-      z1 = Math.max(z1, f.meeting.z + 1.2);
+    // the occupied area: the pods in use, wherever someone stands (the door, the coffee corner), and the owner's board
+    for (const a of this.actors.values()) {
+      x0 = Math.min(x0, a.pos.x - 1);
+      x1 = Math.max(x1, a.pos.x + 1);
+      z0 = Math.min(z0, a.pos.z - 1);
+      z1 = Math.max(z1, a.pos.z + 1);
     }
+    if (!Number.isFinite(x0)) ({ x0, x1, z0, z1 } = b);
+    x1 = Math.max(x1, f.boardRight);
+    z0 = Math.min(z0, b.z0 + 0.4);
     const target = new THREE.Vector3((x0 + x1) / 2, 0.8, (z0 + z1) / 2);
     const cam = this.camera.clone();
     const place = (d: number) => {
@@ -921,6 +949,7 @@ export class Stage {
     if (bubble && a.shownBubble !== bubble) {
       a.shownBubble = bubble;
       L.bubble.innerHTML = `<div class="b">${esc(firstWords(bubble))}</div>`;
+      a.bubW = a.bubH = 0;
     }
     let html = '';
     if (a.isLead && m) {
@@ -933,6 +962,7 @@ export class Stage {
     if (html !== a.shownTag) {
       a.shownTag = html;
       L.tag.innerHTML = html;
+      a.tagW = a.tagH = 0;
     }
     L.tag.classList.toggle('hover', this.hovered === a.handle);
     L.tag.classList.toggle('near', !a.isLead && (this.camDistance < HELPER_TAGS_WITHIN || this.hovered === a.lead || a.carried));
@@ -941,6 +971,71 @@ export class Stage {
   render() {
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
+    this.declutter();
+  }
+
+  /** Keeps name tags from covering each other. The tag that matters more (needs the owner, then live, then busy,
+   *  then the nearer) keeps its place; another that would overlap is lifted just clear of it, with a leader line
+   *  down to its owner. Zoomed out, idle and quiet roommates show no name unless they need the owner. */
+  private declutter() {
+    const el = this.renderer.domElement,
+      w = el.clientWidth,
+      h = el.clientHeight;
+    if (!w || !h) return;
+    const far = this.camDistance > NAMES_ALL_WITHIN && (this.room?.mates.length ?? 0) > NAMES_CROWD;
+    const shown: { a: Actor; x: number; y: number; rank: number; talking: boolean }[] = [];
+    const v = new THREE.Vector3();
+    for (const a of [...this.actors.values(), ...(this.you ? [this.you] : [])]) {
+      const L = a.rig.labels;
+      const m = a.isLead ? this.mate(a) : undefined;
+      const hushed = !!m && far && !m.needsYou && (m.status === 'idle' || m.status === 'quiet') && this.hovered !== a.handle && !a.carried && a.bubbleUntil <= this.t;
+      L.tag.classList.toggle('hushed', hushed);
+      const visible = a.isYou || (a.isLead ? !hushed : L.tag.classList.contains('near'));
+      if (!visible || a.opacity < 0.05 || !a.rig.root.visible) continue;
+      L.objects[0].getWorldPosition(v).project(this.camera);
+      if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) continue;
+      if (!a.tagW) {
+        a.tagW = L.tag.offsetWidth;
+        a.tagH = L.tag.offsetHeight;
+      }
+      const talking = a.bubbleUntil > this.t && L.bubble.classList.contains('on');
+      if (talking && !a.bubW) {
+        const b = L.bubble.firstElementChild as HTMLElement | null;
+        a.bubW = b?.offsetWidth ?? 0;
+        a.bubH = b?.offsetHeight ?? 0;
+      }
+      const rank = a.isYou || m?.needsYou ? 0 : m?.status === 'live' ? 1 : m?.status === 'busy' ? 2 : a.isLead ? 3 : 4;
+      shown.push({ a, x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h, rank, talking });
+    }
+    // more important first; among equals the one lower on screen, nearer the camera, keeps its place
+    shown.sort((p, q) => p.rank - q.rank || q.y - p.y || (p.a.handle < q.a.handle ? -1 : 1));
+    const placed: Placed[] = [];
+    for (const { a, x, y, talking } of shown) {
+      // a speaking roommate's box takes in its bubble, which rides with the tag
+      const half = Math.max(a.tagW, talking ? a.bubW : 0) / 2;
+      const r = { x0: x - half, x1: x + half, y0: talking ? Math.min(y - a.tagH / 2, y - BUBBLE_RISE - a.bubH - BUBBLE_PAD) : y - a.tagH / 2, y1: y + a.tagH / 2 };
+      let lift = 0;
+      for (let tries = 0; tries < 8; tries++) {
+        const hit = placed.find((o) => r.x0 < o.x1 && r.x1 > o.x0 && r.y0 - lift < o.y1 && r.y1 - lift > o.y0);
+        if (!hit) break;
+        lift = r.y1 - hit.y0 + TAG_GAP;
+      }
+      placed.push({ x0: r.x0, x1: r.x1, y0: r.y0 - lift, y1: r.y1 - lift });
+      // a tag jumps clear at once and settles back gently, so two tags never cover each other even for a frame
+      a.tagLift = this.opts.reduced || lift > a.tagLift ? lift : a.tagLift + (lift - a.tagLift) * 0.25;
+      if (Math.abs(a.tagLift - lift) < 0.5) a.tagLift = lift;
+      this.liftLabels(a, a.tagLift);
+    }
+    for (const a of this.actors.values()) if (a.tagLift && !shown.some((p) => p.a === a)) this.liftLabels(a, (a.tagLift = 0));
+  }
+
+  private liftLabels(a: Actor, lift: number) {
+    const L = a.rig.labels,
+      y = lift ? `0 ${-Math.round(lift)}px` : '';
+    if (L.tag.style.translate === y) return;
+    for (const e of [L.tag, L.bubble, L.bang, L.zzz]) e.style.translate = y;
+    L.tag.style.setProperty('--lead', `${Math.round(lift)}px`);
+    L.tag.classList.toggle('lifted', lift > 1);
   }
 
   /** Whether anything moves: the app can skip frames at rest under reduced motion. */
