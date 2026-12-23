@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::api::{Api, DeviceCode, Endpoints, HostRepo};
 use super::{GhConfig, cmd, is_slug};
+use crate::clock::Ts;
 use crate::contract::{GithubRepo, GithubStatus};
 use crate::error::{Error, Result};
 
@@ -83,8 +84,9 @@ pub trait GitHost: Send + Sync {
     fn pr_files(&self, repo: &str, number: i64, deadline: Duration) -> std::result::Result<PrFiles, String>;
     /// GitHub's id for a repo (`owner/name`).
     fn repo_id(&self, repo: &str, deadline: Duration) -> std::result::Result<i64, String>;
-    /// A branch as GitHub's REST API shows it (`protected`, and `protection` with its required checks).
-    fn branch(&self, repo: &str, branch: &str, deadline: Duration) -> std::result::Result<Value, String>;
+    /// A branch as GitHub's REST API shows it (`protected`, and `protection` with its required checks), and when
+    /// GitHub answered by its own clock (the `Date` header), when it said.
+    fn branch(&self, repo: &str, branch: &str, deadline: Duration) -> std::result::Result<(Value, Option<Ts>), String>;
     /// Starts a `workflow_dispatch` workflow on `git_ref`.
     fn dispatch(
         &self,
@@ -138,6 +140,19 @@ fn issue_shape(v: &Value) -> Value {
         "state": upper("state"),
         "stateReason": upper("state_reason"),
     })
+}
+
+/// `gh api --include`'s output split into its `Date` header and its body; all body when it has no header block.
+fn included(out: &str) -> (Option<String>, &str) {
+    if !out.starts_with("HTTP/") {
+        return (None, out);
+    }
+    let (head, body) = out.split_once("\r\n\r\n").or_else(|| out.split_once("\n\n")).unwrap_or((out, ""));
+    let date = head.lines().find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        name.trim().eq_ignore_ascii_case("date").then(|| value.trim().to_string())
+    });
+    (date, body)
 }
 
 fn safe_word(s: &str) -> bool {
@@ -309,15 +324,20 @@ impl GitHost for GitHub {
         found.get("id").and_then(Value::as_i64).ok_or_else(|| format!("GitHub gave no id for {repo}"))
     }
 
-    fn branch(&self, repo: &str, branch: &str, deadline: Duration) -> std::result::Result<Value, String> {
+    fn branch(&self, repo: &str, branch: &str, deadline: Duration) -> std::result::Result<(Value, Option<Ts>), String> {
         if !branch.split('/').all(safe_word) {
             return Err(format!("loom won't ask GitHub about the branch name {branch:?}"));
         }
         let path = format!("repos/{repo}/branches/{branch}");
-        match self {
-            GitHub::Api(a) => a.rest(Method::GET, &path, None, deadline),
-            GitHub::Cli(_) => serde_json::from_str(&self.gh(&["api", &path], None, deadline)?).map_err(|e| e.to_string()),
-        }
+        let (v, date) = match self {
+            GitHub::Api(a) => a.rest_dated(Method::GET, &path, None, deadline)?,
+            GitHub::Cli(_) => {
+                let out = self.gh(&["api", &path, "--include"], None, deadline)?;
+                let (date, body) = included(&out);
+                (serde_json::from_str(body).map_err(|e| e.to_string())?, date)
+            }
+        };
+        Ok((v, date.as_deref().and_then(Ts::from_http_date)))
     }
 
     fn dispatch(
@@ -369,7 +389,7 @@ impl GitHost for Isolated {
     fn repo_id(&self, _: &str, _: Duration) -> std::result::Result<i64, String> {
         Err(ISOLATED.into())
     }
-    fn branch(&self, _: &str, _: &str, _: Duration) -> std::result::Result<Value, String> {
+    fn branch(&self, _: &str, _: &str, _: Duration) -> std::result::Result<(Value, Option<Ts>), String> {
         Err(ISOLATED.into())
     }
     fn graphql(&self, _: &str, _: Duration) -> std::result::Result<Vec<u8>, String> {
@@ -618,6 +638,14 @@ pub fn pick_entries(gh: &GhConfig, listed: &[GithubRepo], picks: &[String]) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `gh api --include` gives the `Date` header before the body; a plain body has none.
+    #[test]
+    fn an_included_answer_gives_its_date_and_body() {
+        let out = "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nDate: Tue, 23 Dec 2026 09:35:10 GMT\r\n\r\n{\"protected\":false}";
+        assert_eq!(included(out), (Some("Tue, 23 Dec 2026 09:35:10 GMT".to_string()), "{\"protected\":false}"));
+        assert_eq!(included("{\"protected\":false}"), (None, "{\"protected\":false}"));
+    }
 
     fn listed(names: &[&str]) -> Vec<GithubRepo> {
         names.iter().map(|n| GithubRepo { full_name: n.to_string(), private: true, archived: false, key: None }).collect()

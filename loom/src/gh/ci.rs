@@ -78,16 +78,15 @@ pub fn verdict<'a>(n: &'a PrNode, commit: Option<&'a Commit>, now: Ts, facts: Ci
     let more_checks = rollup.is_some_and(|r| r.truncated());
     let started = started_on_github(n, &suites, &contexts);
     let appeared = facts.head_seen.map_or(started, |seen| seen.max(started));
-    // A REST list counts only if read once the head's checks were done (as `green_since` dates them), or, with no
-    // checks yet, since the head appeared: a check required after the read would go unseen.
-    let ready = last_finished(&contexts).map_or(appeared, |t| t.max(started));
-    let current = facts.required.filter(|r| r.read_at >= ready);
+    let current = facts.required.filter(|r| r.read_at >= list_due(&contexts, started, appeared));
+    // Only a head with dated checks waits for a read: the sync makes it then, as `green_since` dates the head alike.
+    let outdated = facts.required.is_some() && current.is_none() && last_finished(&contexts).is_some();
     let names = facts.required.map(|r| r.names);
     let hold = unfinished_workflows(&suites)
         .or_else(|| suites_truncated(commit))
         .or_else(|| approval_needed(&suites))
         .or_else(|| (!more_checks).then(|| missing_required(n, &contexts, names)).flatten())
-        .or_else(|| list_outdated(n, state, facts.required.is_some() && current.is_none()))
+        .or_else(|| list_outdated(n, state, outdated))
         .or_else(|| merge_blocked(n, current.is_some()))
         .or_else(|| settling(state, appeared, now, facts.settle));
     match hold {
@@ -228,7 +227,13 @@ pub fn green_since(n: &PrNode) -> Option<Ts> {
     let commit = n.commits.iter().next().map(|c| &c.commit);
     let (state, contexts) = pr_checks(commit.and_then(|c| c.status_check_rollup.as_ref()), &n.head_ref_name);
     let started = started_on_github(n, &head_suites(commit, &n.head_ref_name), &contexts);
-    (state == CiState::Success).then(|| last_finished(&contexts).map_or(started, |t| t.max(started)))
+    (state == CiState::Success).then(|| list_due(&contexts, started, started))
+}
+
+/// When a REST list of required checks must have been read by to count for a head: once its checks were done, or,
+/// with no dated check, once the head `appeared`; a check required after the read would go unseen.
+fn list_due(contexts: &[&CheckContext], started: Ts, appeared: Ts) -> Ts {
+    last_finished(contexts).map_or(appeared, |t| t.max(started))
 }
 
 /// When the last of the head's checks finished, as far as GitHub dates them.
@@ -542,6 +547,23 @@ mod tests {
             assert_eq!(ci_with(&open, NOW, read("2026-12-22T17:30:00Z")).0, CiState::Pending, "{field}");
             assert_eq!(ci_with(&open, NOW, read("2026-12-22T17:38:00Z")).0, CiState::Success, "{field}");
         }
+    }
+
+    /// A head waits for a read only when the sync would make it: `green_since` dates a head the same way, so a head
+    /// whose checks carry no time is never held for a read no sync makes.
+    #[test]
+    fn a_head_waits_for_a_read_only_when_the_sync_makes_one() {
+        let none: [String; 0] = [];
+        let undated = vec![json!({"name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"})];
+        let pr = pr_on(Some("SUCCESS"), undated, vec![], json!(null));
+        let read = "2026-12-22T17:20:00Z";
+        let seen = Some("2026-12-22T17:39:00Z".parse().unwrap());
+        let facts = CiFacts { settle: SETTLE, head_seen: seen, required: Some(rest(&none, read)) };
+        let n: PrNode = serde_json::from_value(pr.clone()).unwrap();
+        let rereads = green_since(&n).is_some_and(|green| read.parse::<Ts>().unwrap() < green);
+        let (_, hold, _) = ci_with(&pr, "2026-12-22T17:45:00Z", facts);
+        let waits = hold.as_deref().is_some_and(|h| h.contains("loom reads them again"));
+        assert_eq!(waits, rereads, "the hold and the sync agree: {hold:?}");
     }
 
     /// A head with no checks yet counts a list only if read since loom saw the head, not since the PR opened.
