@@ -57,6 +57,8 @@
 }
 .town .town-labels {
   pointer-events: none;
+  /* its own layer, so a chip's leader line draws under the chips and over the canvas */
+  z-index: 1;
 }
 .town .glass {
   background: var(--glass);
@@ -751,4 +753,21 @@
 .town .moon svg {
   width: 16px;
   height: 16px;
+}
+
+/* a chip moved off its anchor keeps a thin line back to it, drawn under the chip */
+.town .led::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--ll);
+  height: 2px;
+  margin-top: -1px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+  transform-origin: 0 50%;
+  transform: rotate(var(--la));
+  z-index: -1;
+  pointer-events: none;
 }

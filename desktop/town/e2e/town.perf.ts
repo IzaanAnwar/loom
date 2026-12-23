@@ -4,12 +4,13 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 // A 200-resident town for OFFICE_PERF_SECS seconds (10 by default) with the camera always moving: it orbits, and
 // every 3 s it flies between the city and a district, so the frames cover every level of detail; meanwhile a
 // resident changes status 3 times a second. Frame times, draw calls and triangles from requestAnimationFrame.
+// Triangles are reported, not budgeted: the draw calls, GPU bytes and memory are (see `budget.perf.ts`).
 const OUT = process.env.OFFICE_SHOTS ?? 'shots/town';
 mkdirSync(OUT, { recursive: true });
 const SECS = Number(process.env.OFFICE_PERF_SECS ?? 10);
 const N = Number(process.env.TOWN_RESIDENTS ?? 200);
 
-test(`perf: ${N} residents hold 60 fps under 300 draw calls`, async ({ page, browserName }) => {
+test(`perf: ${N} residents hold 60 fps under 250 draw calls`, async ({ page, browserName }) => {
   test.setTimeout((SECS + 60) * 1000);
   await page.goto(`/harness.html?town=big&n=${N}&theme=light`);
   await expect(page.locator('.town[data-ready="true"]')).toBeVisible({ timeout: 30_000 });
@@ -82,8 +83,7 @@ test(`perf: ${N} residents hold 60 fps under 300 draw calls`, async ({ page, bro
   };
   writeFileSync(`${OUT}/town-${N}-${browserName}.perf.json`, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
-  expect(report.draw_calls_max).toBeLessThan(300);
-  expect(report.triangles_max).toBeLessThan(150_000);
+  expect(report.draw_calls_max).toBeLessThan(250);
   expect(calls.length).toBeGreaterThan(gaps.length * 0.9);
   expect(report.full_characters_max).toBeLessThanOrEqual(24);
   expect(report.fps).toBeGreaterThan(55);

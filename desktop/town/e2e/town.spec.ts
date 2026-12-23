@@ -118,6 +118,61 @@ for (const theme of ['light', 'dark']) {
   });
 }
 
+// both looks, day and night: the city, a street, a home's card, talking to a helper, memory lane
+for (const look of ['blocks', 'smooth'] as const)
+  for (const theme of ['light', 'dark']) {
+    test(`the ${look} look, ${theme}`, async ({ page }) => {
+      const errors = await open(page, `town=small&theme=${theme}&look=${look}`);
+      expect(await page.evaluate(() => (window as any).townPage.stage.lookName)).toBe(look);
+      // every shader was compiled at load, the hidden ones too, so no later frame waits on one
+      await page.evaluate(() => (window as any).townPage.stage.compiled);
+      await settle(page);
+      expect(await colours(page)).toBeGreaterThan(60);
+      const shot = (name: string) => page.screenshot({ path: `${OUT}/look-${look}-${name}-${theme}.png` });
+      await shot('city');
+      await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'district', id: 'loom' }, true));
+      await settle(page);
+      await expect(page.locator('.tag', { hasText: 'Haru' })).toBeVisible();
+      await shot('street');
+      await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru' }, true));
+      await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'home', id: 's-haru' }, true));
+      await settle(page);
+      expect((await stats(page)).full).toBeGreaterThan(0);
+      await expect(page.locator('.panel.open')).toContainText('Talk to Haru');
+      await shot('card');
+      await page.evaluate(() => (window as any).townPage.select({ kind: 'resident', id: 's-haru/bram' }, false));
+      await settle(page);
+      await page.locator('.panel.open').getByRole('button', { name: /Talk to Bram/ }).click();
+      expect(await page.evaluate(() => (window as any).opened)).toBe('s-haru/bram');
+      await shot('helper');
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => (window as any).townPage.select({ kind: 'place', id: 'memory' }, true));
+      await page.evaluate(() => (window as any).townPage.stage.go({ kind: 'place', id: 'memory' }, true));
+      await settle(page);
+      await expect(page.locator('.lm', { hasText: 'Memory lane' })).toBeVisible();
+      await shot('memory');
+      const s = await stats(page);
+      console.log(JSON.stringify({ look, theme, memory: s }));
+      expect(s.calls).toBeLessThan(250);
+      expect(errors).toEqual([]);
+    });
+  }
+
+test('⌘K switches the look and remembers it', async ({ page }) => {
+  await open(page, 'town=small&theme=light');
+  expect(await page.evaluate(() => (window as any).townPage.stage.lookName)).toBe('blocks');
+  await page.keyboard.press('Meta+k');
+  await page.keyboard.type('look');
+  await expect(page.getByRole('option', { name: /Look: Blocks \/ Smooth/ })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).townPage.stage.lookName)).toBe('smooth');
+  await settle(page);
+  expect(await colours(page)).toBeGreaterThan(60);
+  await page.reload();
+  await expect(page.locator('.town[data-ready="true"]')).toBeVisible({ timeout: 30_000 });
+  expect(await page.evaluate(() => (window as any).townPage.stage.lookName)).toBe('smooth');
+});
+
 test('the page reaches no network: fetches are refused by its policy', async ({ page }) => {
   await open(page, 'town=small&theme=light');
   const tries = await page.evaluate(async () => {
@@ -137,7 +192,8 @@ test('without WebGL the town is a list, with the same data', async ({ page }) =>
   await expect(tree.getByRole('treeitem', { name: /^Loom district, 31 shipped this month, 5 in review/ })).toBeVisible();
   await expect(tree.getByRole('treeitem', { name: /^Kai, Claude, busy, .*7 questions wait on you, 3 helpers/ })).toBeAttached();
   await page.screenshot({ path: `${OUT}/town-list-nogl.png` });
-  expect(errors).toEqual([]);
+  // three.js reports the missing context itself; nothing else may fail
+  expect(errors.filter((e) => !/Error creating WebGL context/.test(e))).toEqual([]);
 });
 
 test('the keyboard walks the tree and moves a home to another lot', async ({ page }) => {

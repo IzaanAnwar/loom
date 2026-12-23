@@ -39,6 +39,7 @@ if (q.get('page') === 'office') {
     onopen: (m) => (w.opened = m.handle),
   });
 } else {
+  const lookParam = q.get('look') === 'smooth' ? 'smooth' : q.get('look') === 'blocks' ? 'blocks' : undefined;
   const town = q.get('town') === 'big' ? bigTown(Number(q.get('n') ?? 200)) : smallTown();
   installFakeTown(window, town, fixtureNamed('six')!.snapshot, { oldLoom: old });
   const bridge = bridgeTransport();
@@ -47,7 +48,7 @@ if (q.get('page') === 'office') {
     night,
     reduced,
     capture: true,
-    stage: (host, hooks) => new TownStage(host, { ...hooks, night, reduced, capture: true }),
+    stage: (host, hooks) => new TownStage(host, { ...hooks, look: lookParam ?? hooks.look, night, reduced, capture: true }),
     inside: (_r, host) => {
       // the office's six-roommate room, frozen at 8 s like the office's own screenshots
       const six = fixtureNamed('six')!;

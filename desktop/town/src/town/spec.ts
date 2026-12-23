@@ -21,6 +21,8 @@ export type Pane = 'busy' | 'idle' | 'resting' | 'needs' | 'blocked' | 'dark';
 export interface ResidentNode {
   key: string;
   id: string;
+  /** The name its looks are drawn from. */
+  name: string;
   lod: Lod;
   x: number;
   z: number;
@@ -40,6 +42,10 @@ export interface HomeNode {
   x: number;
   z: number;
   hue: string;
+  district: string;
+  seed: number;
+  /** Each helper's item, by seat, for its desk card. */
+  items: string[];
   /** The session's own window, then one pane per helper, by seat. */
   panes: Pane[];
   /** Raise a "!" over the roof: the session has questions for the owner. */
@@ -104,7 +110,8 @@ export function specOf(model: TownModel, places: Places, view: ViewState): Scene
   for (const s of sessions) {
     const helpers = model.helpersOf(s.id);
     homes.set(`home:${s.id}`, {
-      key: `home:${s.id}`, id: s.id, x: s.lot!.x, z: s.lot!.z, hue: hueOf(s.district),
+      key: `home:${s.id}`, id: s.id, x: s.lot!.x, z: s.lot!.z, hue: hueOf(s.district), district: s.district, seed: s.look_seed ?? 0,
+      items: helpers.map((h) => h.work ?? ''),
       panes: [paneOf(s), ...helpers.map(paneOf)], bang: (s.needs_you ?? 0) > 0, flag: (s.unread ?? 0) > 0,
     });
     const waits = (s.needs_you ?? 0) > 0 && atDoor < DOOR_SPOTS && s.status !== 'dark';
@@ -129,7 +136,7 @@ function node(r: ResidentView, kind: 'session' | 'helper', at: { x: number; z: n
   const priority = (r.needs_you ?? 0) > 0 ? 0 : view.selected === r.id ? 1 : r.block ? 2 : kind === 'session' && r.status === 'busy' ? 3 : kind === 'session' ? 4 : 5;
   // the selected resident is always drawn in full, wherever the camera is
   const lod: Lod = view.selected === r.id ? 2 : tierOf(view.tiers.get(key), d);
-  return { key, id: r.id, lod, x: at.x, z: at.z, yaw, pose, hue, seed: r.look_seed ?? 0, kind, role: r.role, priority };
+  return { key, id: r.id, name: r.full_name ?? r.name, lod, x: at.x, z: at.z, yaw, pose, hue, seed: r.look_seed ?? 0, kind, role: r.role, priority };
 }
 
 /** Keeps at most MAX_FULL full characters: the nearest, with the selected one always among them. */

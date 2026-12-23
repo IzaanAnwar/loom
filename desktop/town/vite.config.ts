@@ -1,8 +1,8 @@
 import { defineConfig } from 'vitest/config';
 
 // The office for the desktop apps: relative paths, so an app serves `dist` from its bundle under its own scheme.
-// `--mode harness` also builds the test page (a fake bridge and fixed rooms) into `dist-harness`; the apps never
-// ship it.
+// `--mode harness` also builds the test pages (a fake bridge and fixed rooms; the app's page over a fake bridge)
+// into `dist-harness`; the apps never ship them.
 export default defineConfig(({ mode }) => ({
   base: './',
   build: {
@@ -12,7 +12,7 @@ export default defineConfig(({ mode }) => ({
     target: 'es2022',
     // three.js is one ~650 kB chunk, read from the app's own disk
     chunkSizeWarningLimit: 800,
-    rollupOptions: { input: mode === 'harness' ? ['index.html', 'harness.html'] : ['index.html'] },
+    rollupOptions: { input: mode === 'harness' ? ['index.html', 'harness.html', 'app.html'] : ['index.html'] },
   },
   test: { include: ['src/**/*.test.ts'], environment: 'node' },
 }));

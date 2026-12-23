@@ -5,6 +5,7 @@ import { h } from '../dom';
 import { cardFor } from './card';
 import type { Target } from './labels';
 import { TownModel } from './model';
+import type { LookName } from './look';
 import type { TownStage, View } from './stage';
 import { explainTown, type TownTransport } from './transport';
 import { TownTree } from './tree';
@@ -25,6 +26,8 @@ export interface TownPageOptions {
 }
 
 export interface StageHooks {
+  /** The look the owner chose last time. */
+  look: LookName;
   onPick(t: Target): void;
   onDrop(resident: string, district: string, x: number, z: number): void;
   onCarry(carrying: boolean): void;
@@ -35,6 +38,25 @@ export const CARRY_MAX_MS = 10 * 60_000;
 /** Needs-you changes are spoken at most this often. */
 export const SAY_NEEDS_MS = 10_000;
 const TOAST_MS = 4_200;
+
+const LOOK_KEY = 'loom.town.look';
+
+/** The look the owner chose, Blocks unless they picked Smooth. Storage may be off in a web view. */
+export function savedLook(): LookName {
+  try {
+    return localStorage.getItem(LOOK_KEY) === 'smooth' ? 'smooth' : 'blocks';
+  } catch {
+    return 'blocks';
+  }
+}
+
+function saveLook(name: LookName) {
+  try {
+    localStorage.setItem(LOOK_KEY, name);
+  } catch {
+    // the choice lasts for this page only
+  }
+}
 
 export class TownPage {
   readonly el: HTMLDivElement;
@@ -79,7 +101,7 @@ export class TownPage {
     this.el = h('div', { class: `town${opts.night ? ' night' : ''}` }, p.host, p.top, p.tools, this.tree.el, p.panel, p.bar, p.toast, p.live, p.error, p.command, p.inside);
     target.append(this.el);
     try {
-      this.stage = opts.stage(p.host, { onPick: (t) => this.select(t, false), onDrop: (r, d, x, z) => void this.drop(r, d, x, z), onCarry: (c) => this.carry(c) });
+      this.stage = opts.stage(p.host, { look: savedLook(), onPick: (t) => this.select(t, false), onDrop: (r, d, x, z) => void this.drop(r, d, x, z), onCarry: (c) => this.carry(c) });
     } catch {
       this.stage = null;
     }
@@ -226,7 +248,7 @@ export class TownPage {
     this.parts.bar.replaceChildren(
       h('span', { class: 'c' }, ...path),
       this.stage ? h('span', { class: 'zoom', role: 'group', 'aria-label': 'Zoom' }, zoom('City', '1', 'city', () => this.go(1)), zoom('Street', '2', 'district', () => this.go(2)), zoom('Home', '3', 'home', () => this.go(3))) : '',
-      h('span', { class: 'tert' }, 'Click anyone to talk · drag a home to move it · ', h('kbd', {}, '/'), ' find'),
+      h('span', { class: 'tert' }, 'Click anyone to talk · drag a home to move it · ', h('kbd', {}, '⌘K'), ' find and settings'),
     );
   }
 
@@ -253,6 +275,7 @@ export class TownPage {
       s.selected = t.kind === 'resident' ? t.id : null;
       if (t.kind === 'resident') s.go({ kind: 'home', id: t.id });
       else if (t.kind === 'district') s.go({ kind: 'district', id: t.id });
+      else if (t.kind === 'place' && fly) s.go({ kind: 'place', id: t.id });
       else if (t.kind === 'block') {
         const d = m.blocks.get(t.id)?.district;
         if (d && fly) s.go({ kind: 'district', id: d });
@@ -372,7 +395,9 @@ export class TownPage {
     const c = this.parts.command;
     const input = h('input', { type: 'search', 'aria-label': 'Find a resident, district or place', placeholder: 'Find a resident, district or place' }) as HTMLInputElement;
     const out = h('ul', { role: 'listbox' });
-    const all: { label: string; sub: string; t: Target }[] = [
+    const blocks = (this.stage?.lookName ?? 'blocks') === 'blocks';
+    const all: ({ label: string; sub: string; t: Target } | { label: string; sub: string; run: () => void })[] = [
+      ...(this.stage ? [{ label: 'Look: Blocks / Smooth', sub: blocks ? 'now Blocks' : 'now Smooth', run: () => this.useLook(blocks ? 'smooth' : 'blocks') }] : []),
       ...[...m.residents.values()].map((r) => ({ label: r.name, sub: r.kind === 'helper' ? `${r.role ?? 'helper'} of ${m.residents.get(r.parent ?? '')?.name ?? ''}` : m.districts.get(r.district)?.name ?? '', t: { kind: 'resident', id: r.id } as Target })),
       ...[...m.districts.values()].map((d) => ({ label: d.name, sub: 'district', t: { kind: 'district', id: d.id } as Target })),
       ...(['door', 'hall', 'everyone', 'ideas', 'yard', 'memory'] as const).map((id) => ({ label: { door: 'Your door', hall: 'Town hall', everyone: 'Everyone', ideas: 'Idea board', yard: 'Workshop yard', memory: 'Memory lane' }[id], sub: 'place', t: { kind: 'place', id } as Target })),
@@ -381,15 +406,16 @@ export class TownPage {
     const draw = () => {
       const q = input.value.trim().toLowerCase();
       shown = (q ? all.filter((x) => x.label.toLowerCase().includes(q)) : all).slice(0, 8);
-      out.replaceChildren(...shown.map((x, i) => h('li', { role: 'option', 'aria-selected': i === 0 ? 'true' : 'false', onclick: () => pick(x.t) }, h('b', {}, x.label), ' ', h('span', { class: 'tert' }, x.sub))));
+      out.replaceChildren(...shown.map((x, i) => h('li', { role: 'option', 'aria-selected': i === 0 ? 'true' : 'false', onclick: () => pick(x) }, h('b', {}, x.label), ' ', h('span', { class: 'tert' }, x.sub))));
     };
-    const pick = (t: Target) => {
+    const pick = (x: (typeof all)[number]) => {
       this.closeCommand();
-      this.select(t, true);
+      if ('run' in x) x.run();
+      else this.select(x.t, true);
     };
     input.addEventListener('input', draw);
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && shown[0]) pick(shown[0].t);
+      if (e.key === 'Enter' && shown[0]) pick(shown[0]);
       else if (e.key === 'Escape') this.closeCommand();
       else return;
       e.preventDefault();
@@ -399,6 +425,13 @@ export class TownPage {
     c.hidden = false;
     draw();
     input.focus();
+  }
+
+  /** Switches the town's look and remembers it for next time. */
+  useLook(name: LookName) {
+    this.stage?.useLook(name);
+    saveLook(name);
+    this.toast(name === 'blocks' ? 'Look: Blocks' : 'Look: Smooth');
   }
 
   private closeCommand() {
@@ -416,7 +449,7 @@ export class TownPage {
       return this.closeCard();
     }
     if (this.tree.el.contains(e.target as Node)) return;
-    if (e.key === '/') {
+    if (e.key === '/' || (e.key === 'k' && (e.metaKey || e.ctrlKey))) {
       e.preventDefault();
       this.openCommand();
     } else if (e.key === '1' || e.key === '2' || e.key === '3') this.go(Number(e.key) as 1 | 2 | 3);

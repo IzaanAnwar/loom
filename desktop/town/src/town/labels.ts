@@ -8,6 +8,7 @@ import type { Places } from './layout';
 import type { TownModel } from './model';
 import type { SceneSpec } from './spec';
 import type { BlockView } from './types';
+import { declutter, type Item } from './declutter';
 
 export const MAX_TAGS = 40;
 /** Helper tags show only this close. */
@@ -141,19 +142,41 @@ export class Labels {
       }
   }
 
-  /** Hides resident tags that would cover a more important one, and shrinks roadblock chips to their icon from
-   *  city distance. It reads the laid-out boxes. */
+  /** Lays the labels out so none covers another (see `declutter.ts`), and shrinks roadblock chips to their icon
+   *  from city distance. It reads the laid-out boxes. */
   declutter(camDistance: number) {
     const far = camDistance > FAR_LABELS_M;
-    const kept: DOMRect[] = [];
-    for (const { o } of this.objects.values()) if (o.element.classList.contains('block')) o.element.classList.toggle('mini', far);
-    for (const key of this.tagOrder) {
-      const el = this.objects.get(key)?.o.element;
-      if (!el || el.style.display === 'none') continue;
-      el.classList.remove('gone');
-      const r = el.getBoundingClientRect();
-      if (kept.some((k) => r.left < k.right - 2 && r.right > k.left + 2 && r.top < k.bottom - 2 && r.bottom > k.top + 2)) el.classList.add('gone');
-      else kept.push(r);
+    const items: Item[] = [];
+    const els = new Map<string, HTMLElement>();
+    const order = new Map(this.tagOrder.map((k, i) => [k, i]));
+    const byKind: Record<Item['kind'], { key: string; el: HTMLElement }[]> = { fixed: [], name: [], chip: [] };
+    for (const [key, { o }] of this.objects) {
+      const el = o.element;
+      if (el.style.display === 'none') continue;
+      if (el.classList.contains('block')) el.classList.toggle('mini', far);
+      el.classList.remove('gone', 'led');
+      el.style.translate = '';
+      const kind: Item['kind'] = key.startsWith('r:') ? 'name' : key.startsWith('d:') || key.startsWith('p:') ? 'fixed' : 'chip';
+      byKind[kind].push({ key, el });
+    }
+    byKind.name.sort((a, b) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0));
+    for (const kind of ['fixed', 'name', 'chip'] as const)
+      for (const { key, el } of byKind[kind]) {
+        const r = el.getBoundingClientRect();
+        if (!r.width) continue;
+        items.push({ id: key, kind, rect: r });
+        els.set(key, el);
+      }
+    for (const [key, p] of declutter(items)) {
+      const el = els.get(key)!;
+      if (p.hidden) el.classList.add('gone');
+      else if (p.led) {
+        el.style.translate = `${p.dx}px ${p.dy}px`;
+        // the leader runs from the chip back to where it belongs
+        el.style.setProperty('--ll', `${p.lead}px`);
+        el.style.setProperty('--la', `${p.angle}rad`);
+        el.classList.add('led');
+      }
     }
   }
 
