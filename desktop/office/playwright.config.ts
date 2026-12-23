@@ -1,8 +1,10 @@
 import { defineConfig } from '@playwright/test';
 
-// The test page (`pnpm build:harness`) on a static server, in headless Chrome: screenshots of fixed rooms
-// (`office.spec.ts`) and the frame-rate check (`office.perf.ts`).
+// The test page (`pnpm build:harness`) on a static server, headless: screenshots of fixed rooms (`office.spec.ts`)
+// and the frame-rate check (`office.perf.ts`). `OFFICE_BROWSER=webkit` runs them in WebKit, the engine the Mac
+// app's web view uses; the default is Chrome (`OFFICE_CHROME` picks its channel).
 const port = Number(process.env.OFFICE_PORT ?? 4179);
+const webkit = process.env.OFFICE_BROWSER === 'webkit';
 
 export default defineConfig({
   testDir: 'e2e',
@@ -12,9 +14,10 @@ export default defineConfig({
   webServer: { command: `vite preview --mode harness --outDir dist-harness --host 127.0.0.1 --port ${port} --strictPort`, port, reuseExistingServer: false },
   use: {
     baseURL: `http://127.0.0.1:${port}`,
-    channel: process.env.OFFICE_CHROME ?? 'chromium',
+    browserName: webkit ? 'webkit' : 'chromium',
+    channel: webkit ? undefined : (process.env.OFFICE_CHROME ?? 'chromium'),
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 2,
-    launchOptions: { args: ['--ignore-gpu-blocklist', '--enable-gpu-rasterization'] },
+    launchOptions: webkit ? {} : { args: ['--ignore-gpu-blocklist', '--enable-gpu-rasterization'] },
   },
 });

@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="data:," />
+    <!-- the app's policy, so the tests run the office as the app does: no network -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'" />
     <title>Room (test page)</title>
     <style>
       html,
@@ -18,6 +20,6 @@
   </head>
   <body>
     <div id="room"></div>
-    <script type="module" src="/test/harness.svelte.ts"></script>
+    <script type="module" src="/test/harness.ts"></script>
   </body>
 </html>

@@ -19,6 +19,15 @@ const HOLD_MAX_SECS = 600;
 const holdSecs = (secs: number) => Math.max(1, Math.min(HOLD_MAX_SECS, Math.round(secs)));
 
 /** A reply from the Mac app's bridge: the operation's result, or loom's error message. */
+export const NEEDS_ROOM_MAP = "Office needs loom's room map. Update loom to see the office.";
+
+/** A failed call's words for the owner: an app whose loom predates the room map has none of the office's
+ *  operations, which is an update to make, not an error. */
+export function explain(e: unknown): string {
+  const text = e instanceof Error ? e.message : String(e);
+  return /unknown desktop operation/i.test(text) ? NEEDS_ROOM_MAP : text;
+}
+
 export interface BridgeReply {
   id: number;
   ok: boolean;

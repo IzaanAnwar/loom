@@ -99,7 +99,9 @@ export type RoomEventKind =
   | 'session.named'
   | 'room.desk_placed'
   | 'room.desk_pinned'
-  | 'room.desk_unpinned';
+  | 'room.desk_unpinned'
+  /** A question for the owner opened, was answered or closed: the snapshot's counts changed. */
+  | 'needs_you';
 
 export interface RoomEvent {
   seq: number;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bridgeTransport, type BridgeReply } from './transport';
+import { NEEDS_ROOM_MAP, bridgeTransport, explain, type BridgeReply } from './transport';
 
 /** A window with the app's `room` handler: it records each call and lets the test answer it. */
 function app() {
@@ -53,5 +53,12 @@ describe('the app bridge', () => {
 
   it('refuses to start outside the app', () => {
     expect(() => bridgeTransport({} as Window)).toThrow('the room bridge is not available');
+  });
+});
+
+describe('a failed call in words for the owner', () => {
+  it('a loom without the room map is an update to make, not an error', () => {
+    expect(explain(new Error('unknown desktop operation: room.snapshot'))).toBe(NEEDS_ROOM_MAP);
+    expect(explain(new Error('no desk for Ren'))).toBe('no desk for Ren');
   });
 });

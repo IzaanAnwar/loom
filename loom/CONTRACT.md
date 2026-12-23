@@ -46,7 +46,10 @@ own arguments and limits, or `room.open {session}` (the app shows that session's
 refused. The app calls the operation through `call` as the owner and answers with
 `window.loomRoom.reply({id, ok, value | error})`; when loom changes it calls `window.loomRoom.wake()`, and the page
 reads its feed from its last seq. `window.loomOffice.look(night, reduced)` follows the window's appearance and
-reduce-motion setting.
+reduce-motion setting. The page carries the same policy as a `<meta>` copy. It keeps no count of its own: the raised
+hand and each desk's action come from `room.snapshot`, read again on a `needs_you` event, after a message to or from
+the owner, and every 30 s. A hidden page reads and draws nothing; a loom without these operations shows "Office needs
+loom's room map"; without WebGL the page shows the list; if the page's process ends the app loads it again.
 
 | Name | Args | Result |
 |---|---|---|

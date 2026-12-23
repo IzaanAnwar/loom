@@ -4,6 +4,7 @@
 // for all furniture, whatever the room's size.
 import * as THREE from 'three';
 import { HELPER_XS, seatOf, type Floor } from './layout';
+import { bake, sway, swayTime } from './bake';
 import { addMesh, type Kit } from './materials';
 
 const PENDANT_LIGHTS = 6;
@@ -12,6 +13,7 @@ const C_BUSY = new THREE.Color(1.5, 1.6, 1.7);
 const C_IDLE = new THREE.Color(0.16, 0.2, 0.26);
 const C_OFF = new THREE.Color(0.02, 0.022, 0.026);
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+const PUFF = new THREE.Matrix4();
 const BULB_NIGHT = new THREE.Color(2.6, 1.8, 1.0);
 const BULB_DAY = new THREE.Color(0.85, 0.82, 0.75);
 
@@ -42,8 +44,9 @@ const mtx = (x: number, y: number, z: number, sx: number, sy: number, sz: number
 
 export class World {
   readonly group = new THREE.Group();
-  readonly plants: THREE.Group[] = [];
-  readonly windows: THREE.Mesh[] = [];
+  /** The merged furniture of the room and of each lounge; their geometry is this world's to free. */
+  private baked: THREE.Mesh[] = [];
+  private loungeBaked: THREE.Mesh[] = [];
   private inst = {} as Record<Part, THREE.InstancedMesh>;
   private base = {} as Record<Part, THREE.Matrix4[]>;
   private slots: Slot[][] = [];
@@ -53,7 +56,8 @@ export class World {
   private shown = '';
   private podSet = '';
   private painted = '';
-  private steam: { lot: number; puffs: THREE.Mesh[]; ph: number }[] = [];
+  private steam: { lot: number; ph: number }[] = [];
+  private puffs: THREE.InstancedMesh;
   private sun = new THREE.DirectionalLight('#FFE2BD', 2.6);
   private hemi = new THREE.HemisphereLight('#EEF3FF', '#B89F84', 1.0);
   private moon = new THREE.DirectionalLight('#9DB4FF', 0);
@@ -66,6 +70,14 @@ export class World {
   ) {
     this.buildRoom();
     this.buildFurniture();
+    this.baked = bake(this.group);
+    sway(kit.M.leaf);
+    sway(kit.M.leafDark);
+    this.puffs = new THREE.InstancedMesh(kit.G.sphere, kit.M.steam, STEAM_DESKS * 3);
+    this.puffs.renderOrder = 3;
+    this.puffs.count = 0;
+    this.puffs.frustumCulled = false;
+    this.group.add(this.puffs);
     this.buildLights();
   }
 
@@ -79,7 +91,6 @@ export class World {
     leaves.forEach(([lx, ly, lz, ls], i) => addMesh(g, G.leaf, i % 2 ? M.leafDark : M.leaf, lx, ly, lz, ls, ls * 1.1, ls, i));
     addMesh(g, G.plane, M.blob, 0, 0.004, 0, 0.9, 1, 0.9, 0, false, false);
     parent.add(g);
-    this.plants.push(g);
     return g;
   }
 
@@ -126,7 +137,7 @@ export class World {
       addMesh(w, G.box, M.wall, wx + winW / 2, sill / 2, z0, winW, sill, Tk);
       addMesh(w, G.box, M.wall, wx + winW / 2, (top + H) / 2, z0, winW, H - top, Tk);
       addMesh(w, G.box, M.white, wx + winW / 2, sill, z0 + 0.12, winW + 0.1, 0.06, 0.26);
-      this.windows.push(addMesh(w, G.vplane, M.sky, wx + winW / 2, (sill + top) / 2, z0 - 0.08, winW, top - sill, 1, 0, false, false));
+      addMesh(w, G.vplane, M.sky, wx + winW / 2, (sill + top) / 2, z0 - 0.08, winW, top - sill, 1, 0, false, false);
       for (const [fx, fy, fw, fh] of [[wx, (sill + top) / 2, 0.06, top - sill], [wx + winW, (sill + top) / 2, 0.06, top - sill], [wx + winW / 2, (sill + top) / 2, 0.05, top - sill], [wx + winW / 2, top, winW, 0.06]])
         addMesh(w, G.box, M.white, fx, fy, z0, fw, fh, Tk + 0.04, 0, true, false);
       cursor = wx + winW;
@@ -315,14 +326,9 @@ export class World {
 
   private buildLounges(pods: Set<number>) {
     const { G, M } = this.kit;
-    const gone = new Set<THREE.Object3D>();
-    for (const g of this.lounges) {
-      this.group.remove(g);
-      for (const p of g.children) gone.add(p);
-    }
-    const kept = this.plants.filter((p) => !gone.has(p));
-    this.plants.length = 0;
-    this.plants.push(...kept);
+    for (const g of this.lounges) this.group.remove(g);
+    for (const m of this.loungeBaked) m.geometry.dispose();
+    this.loungeBaked = [];
     this.lounges = [];
     this.floor.lots.forEach((l, li) => {
       if (pods.has(li)) return;
@@ -349,6 +355,7 @@ export class World {
       addMesh(g, G.sphere, M.bulb, -2.2, 1.55, -1.1, 0.14, 0.1, 0.14, 0, false, false);
       this.plant(g, 2.2, 0.9, 0.95);
       this.plant(g, -1.9, 1.1, 0.75, true);
+      this.loungeBaked.push(...bake(g));
     });
   }
 
@@ -454,43 +461,34 @@ export class World {
   }
 
   /** Steam over the mugs of up to 8 occupied desks. */
-  setSteam(lots: number[], scene: THREE.Scene) {
-    const { G, M } = this.kit;
-    for (const s of this.steam) for (const p of s.puffs) scene.remove(p);
-    this.steam = lots.slice(0, STEAM_DESKS).map((lot, i) => ({
-      lot,
-      ph: i * 0.7,
-      puffs: [0, 1, 2].map(() => {
-        const m = new THREE.Mesh(G.sphere, M.steam);
-        m.renderOrder = 3;
-        scene.add(m);
-        return m;
-      }),
-    }));
+  /** Steam over the mugs of up to 8 occupied desks, three puffs each, as one instanced draw. */
+  setSteam(lots: number[]) {
+    this.steam = lots.slice(0, STEAM_DESKS).map((lot, i) => ({ lot, ph: i * 0.7 }));
+    this.puffs.count = this.steam.length * 3;
   }
 
   /** Ambient life: scrolling code, plants that sway, rising steam. Still under reduced motion. */
   life(dt: number, t: number, reduced: boolean) {
     const { T, M } = this.kit;
     if (!reduced) T.code.offset.y = (T.code.offset.y + dt * 0.06) % 1;
-    this.plants.forEach((g, i) => {
-      g.rotation.z = reduced ? 0 : Math.sin(t * 0.9 + i * 1.7) * 0.025;
-      g.rotation.x = reduced ? 0 : Math.sin(t * 0.7 + i) * 0.018;
-    });
+    swayTime.value = reduced ? 0 : t;
     M.steam.opacity = this.theme.night ? 0.3 : 0.5;
+    let n = 0;
     for (const s of this.steam) {
       const l = this.floor.lots[s.lot];
-      s.puffs.forEach((m, k) => {
+      for (let k = 0; k < 3; k++) {
         const u = reduced ? 0.35 + k * 0.2 : (t * 0.45 + s.ph + k / 3) % 1;
-        m.position.set(l.x - 0.45 + Math.sin(u * 6 + k) * 0.05, 0.9 + u * 0.55, l.z - 1.35);
-        m.scale.setScalar((0.1 + u * 0.17) * (reduced ? 1 : Math.sin(u * Math.PI) * 0.8 + 0.2));
-      });
+        const r = (0.1 + u * 0.17) * (reduced ? 1 : Math.sin(u * Math.PI) * 0.8 + 0.2);
+        this.puffs.setMatrixAt(n++, PUFF.makeScale(r, r, r).setPosition(l.x - 0.45 + Math.sin(u * 6 + k) * 0.05, 0.9 + u * 0.55, l.z - 1.35));
+      }
     }
+    this.puffs.instanceMatrix.needsUpdate = true;
   }
 
-  dispose(scene: THREE.Scene) {
-    for (const s of this.steam) for (const p of s.puffs) scene.remove(p);
+  dispose() {
     for (const im of Object.values(this.inst)) im.dispose();
+    this.puffs.dispose();
+    for (const m of [...this.baked, ...this.loungeBaked]) m.geometry.dispose();
     this.sun.shadow.map?.dispose();
   }
 }

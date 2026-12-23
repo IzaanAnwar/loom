@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FIXTURE_EPOCH, sixRoom } from '../test/fixture';
-import { ASK_HOLD_MS, YOU, applyEvent, applyFeed, diff, fromSnapshot, mateOf, moveDesk, poseOf, wantsCoffee, wantsDoor, type Room } from './roster';
+import { ASK_HOLD_MS, YOU, applyEvent, applyFeed, diff, fromSnapshot, mateOf, moveDesk, needsYouTotal, poseOf, wantsCoffee, wantsDoor, type Room } from './roster';
 import type { RoomEvent, Snapshot } from './types';
 
 const NOW = FIXTURE_EPOCH;
@@ -73,8 +73,9 @@ describe('applyEvent: messages', () => {
     const r = room();
     const ren = mateOf(r, 'Ren')!;
     expect(wantsDoor(ren, NOW)).toBe(false);
-    expect(applyEvent(r, msg('Ren', 'owner', 'request', 'may I?'), NOW)).toEqual([{ kind: 'ask', from: 'Ren', text: 'may I?' }]);
-    expect(ren.needsYou).toBe(1);
+    // the walk is acted out at once; the count is loom's, read again from the snapshot
+    expect(applyEvent(r, msg('Ren', 'owner', 'request', 'may I?'), NOW)).toEqual([{ kind: 'ask', from: 'Ren', text: 'may I?' }, { kind: 'reload' }]);
+    expect(ren.needsYou).toBe(0);
     expect(r.ticker[0]).toMatchObject({ to: YOU, toOwner: true });
     expect(wantsDoor(ren, NOW + 1000)).toBe(true);
     // busy again after the ask: it stays at the door only for the hold, then goes back
@@ -93,12 +94,42 @@ describe('applyEvent: messages', () => {
 
   it("a helper's question raises its session's hand", () => {
     const r = room();
-    expect(applyEvent(r, msg('Kai/builder-4', 'owner', 'request'), NOW)).toEqual([{ kind: 'ask', from: 'Kai', text: 'hi' }]);
-    expect(mateOf(r, 'Kai')!.needsYou).toBe(12);
+    expect(applyEvent(r, msg('Kai/builder-4', 'owner', 'request'), NOW)).toEqual([{ kind: 'ask', from: 'Kai', text: 'hi' }, { kind: 'reload' }]);
+    expect(mateOf(r, 'Kai')!.needsYou).toBe(11);
   });
 
   it("the owner's message flies from the owner's desk", () => {
-    expect(applyEvent(room(), msg('owner', 'Kaze', 'request'), NOW)).toEqual([{ kind: 'envelope', from: YOU, to: 'Kaze', owner: true }]);
+    expect(applyEvent(room(), msg('owner', 'Kaze', 'request'), NOW)).toEqual([{ kind: 'envelope', from: YOU, to: 'Kaze', owner: true }, { kind: 'reload' }]);
+  });
+});
+
+describe('the raised hand follows loom, not the feed', () => {
+  const kai = (needs: number) => {
+    const snap = sixRoom().snapshot;
+    return { ...snap, members: snap.members.map((m) => (m.handle === 'Kai' ? { ...m, status: 'idle', needs_you: needs || undefined } : m)) };
+  };
+
+  it("the owner's reply re-reads the snapshot, and an answered question lowers the hand", () => {
+    const r = fromSnapshot(kai(1), NOW);
+    expect(wantsDoor(mateOf(r, 'Kai')!, NOW + ASK_HOLD_MS + 1)).toBe(true);
+    const cues = applyEvent(r, msg('owner', 'Kai', 'reply', 'yes'), NOW);
+    expect(cues).toContainEqual({ kind: 'reload' });
+    const after = fromSnapshot(kai(0), NOW, r);
+    expect(needsYouTotal(after)).toBe(needsYouTotal(r) - 1);
+    expect(wantsDoor(mateOf(after, 'Kai')!, NOW + ASK_HOLD_MS + 1)).toBe(false);
+  });
+
+  it('a question opened or answered off the feed (a decision) re-reads the snapshot', () => {
+    const r = fromSnapshot(kai(2), NOW);
+    expect(applyEvent(r, ev({ kind: 'needs_you', who: 'Kai' }), NOW)).toEqual([{ kind: 'reload' }]);
+    expect(mateOf(fromSnapshot(kai(0), NOW, r), 'Kai')!.needsYou).toBe(0);
+  });
+
+  it('an hour of quiet keeps the count loom last said, never more', () => {
+    const r = fromSnapshot(kai(1), NOW);
+    applyEvent(r, msg('Kai', 'owner', 'request', 'and this?'), NOW);
+    applyFeed(r, { events: [], next_seq: r.seq, presence: [{ handle: 'Kai', status: 'idle', since: '' }] }, NOW + 3_600_000);
+    expect(mateOf(r, 'Kai')!.needsYou).toBe(1);
   });
 });
 

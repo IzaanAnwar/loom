@@ -50,6 +50,13 @@ export function bindInput(office: Office, onOpen: (handle: string | null) => voi
   };
   const wheel = () => stage.cancelCamera();
   const leave = () => office.hover(null);
+  // a gesture the system took away, or the window losing focus, puts a carried roommate back
+  const lost = () => {
+    if (office.carrying) office.cancel();
+    pending = null;
+    stage.controls.enabled = true;
+    canvas.style.cursor = '';
+  };
   const key = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.key === 'Escape') {
@@ -80,6 +87,8 @@ export function bindInput(office: Office, onOpen: (handle: string | null) => voi
   canvas.addEventListener('pointerleave', leave);
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', lost);
+  window.addEventListener('blur', lost);
   office.host.addEventListener('keydown', key);
   const ro = new ResizeObserver(resize);
   ro.observe(office.host);
@@ -90,6 +99,8 @@ export function bindInput(office: Office, onOpen: (handle: string | null) => voi
     canvas.removeEventListener('pointerleave', leave);
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', lost);
+    window.removeEventListener('blur', lost);
     office.host.removeEventListener('keydown', key);
     ro.disconnect();
   };

@@ -203,13 +203,14 @@ function message(room: Room, e: RoomEvent, now: number): Cue[] {
     const lead = leadOf(room, e.who);
     if (!lead) return [];
     lead.askedAt = now;
-    if (e.msg_kind === 'request' || e.msg_kind === 'handoff') lead.needsYou += 1;
-    return [{ kind: 'ask', from: lead.handle, text }];
+    // the count of open questions is loom's: the snapshot is read again, never counted here
+    return [{ kind: 'ask', from: lead.handle, text }, { kind: 'reload' }];
   }
   if (!fromOwner && !drawn(room, e.who)) return [];
   if (to === 'all' || to?.startsWith('repo:') || to?.startsWith('work:')) return fromOwner ? [] : [{ kind: 'broadcast', from, text }];
   if (!to || !drawn(room, to)) return fromOwner ? [] : [{ kind: 'envelope', from, to: null }];
-  if (fromOwner) return [{ kind: 'envelope', from: YOU, to, owner: true }];
+  // the owner's message may answer a question: the snapshot says whether the hand stays up
+  if (fromOwner) return [{ kind: 'envelope', from: YOU, to, owner: true }, { kind: 'reload' }];
   const asks = e.msg_kind === 'request' || e.msg_kind === 'handoff';
   if (asks && mateOf(room, from)) return [{ kind: 'talk', from, to, text }];
   return [{ kind: 'say', from, to, text }];
@@ -241,6 +242,7 @@ export function applyEvent(room: Room, e: RoomEvent, now: number): Cue[] {
     case 'session.started':
     case 'session.ended':
     case 'session.named':
+    case 'needs_you':
       return [{ kind: 'reload' }];
     case 'room.desk_placed':
     case 'room.desk_pinned':

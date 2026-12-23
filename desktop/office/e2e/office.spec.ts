@@ -105,3 +105,72 @@ test('the list view shows the same room and moves a desk by keyboard', async ({ 
   expect(await desk.innerText()).not.toBe(before);
   await page.screenshot({ path: `${OUT}/office-6-list.png` });
 });
+
+test('the page reaches no network: fetches are refused by its policy', async ({ page }) => {
+  await open(page, 'six', 'light');
+  const tries = await page.evaluate(async () => {
+    const reach = (url: string) => fetch(url).then(() => 'reached', () => 'refused');
+    return [await reach('/harness.html'), await reach('https://example.com/')];
+  });
+  expect(tries).toEqual(['refused', 'refused']);
+});
+
+test('without WebGL the list shows the room', async ({ page }) => {
+  const errors = await open(page, 'six', 'light', '&nogl=1');
+  await expect(page.locator('.list tbody tr')).toHaveCount(6);
+  await expect(page.getByRole('alert')).toContainText("can't run here");
+  expect(errors).toEqual([]);
+});
+
+test('a loom without the room map says so instead of failing', async ({ page }) => {
+  await page.goto('/harness.html?fixture=six&theme=light&live=1&old=1');
+  await expect(page.getByRole('alert')).toHaveText("Office needs loom's room map. Update loom to see the office.");
+});
+
+test('a hidden office stops drawing and reading, and catches up when shown', async ({ page }) => {
+  await page.goto('/harness.html?fixture=six&theme=light&live=1');
+  await expect(page.locator('.office[data-ready="true"]')).toBeVisible({ timeout: 30_000 });
+  const state = () => page.evaluate(() => ({ drawn: (window as any).officePage.scene3d.drawn as number, calls: (window as any).bridgeCalls as number }));
+  const hide = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'visibilityState', { value: hidden ? 'hidden' : 'visible', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+  await hide(true);
+  const before = await state();
+  await page.waitForTimeout(3000);
+  expect(await state()).toEqual(before);
+  await hide(false);
+  await expect.poll(async () => (await state()).calls).toBeGreaterThan(before.calls);
+  await expect.poll(async () => (await state()).drawn).toBeGreaterThan(before.drawn);
+});
+
+test('200 helpers come and go and the GPU memory returns to where it was', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto('/harness.html?fixture=six&theme=light&live=1');
+  await expect(page.locator('.office[data-ready="true"]')).toBeVisible({ timeout: 30_000 });
+  const memory = () =>
+    page.evaluate(() => {
+      const st = (window as any).officePage.scene3d.stageForTests;
+      for (let i = 0; i < 300; i++) st.step(1 / 60);
+      st.render();
+      const m = st.renderer.info.memory;
+      return { geometries: m.geometries as number, textures: m.textures as number, characters: st.characters as number };
+    });
+  const base = await memory();
+  for (let i = 0; i < 200; i += 20) {
+    await page.evaluate((from) => {
+      const office = (window as any).officePage.scene3d;
+      const st = office.stageForTests;
+      const kinds = ['builder', 'reviewer', 'designer', 'researcher'];
+      for (let k = from; k < from + 20; k++) {
+        const who = `Kaze/${kinds[k % 4]}-${k}`;
+        office.inject({ event: { kind: 'run.started', who } });
+        for (let f = 0; f < 6; f++) st.step(1 / 60);
+        st.render();
+        office.inject({ event: { kind: 'run.ended', who } });
+      }
+    }, i);
+  }
+  expect(await memory()).toEqual(base);
+});

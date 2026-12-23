@@ -145,6 +145,12 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         action.request.url?.scheme == OfficeFiles.scheme ? .allow : .cancel
     }
 
+    /// The page's process died (memory pressure or a crash): load the office again, with the current look.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let look = look ?? (false, false)
+        webView.load(URLRequest(url: OfficeFiles.page(night: look.night, reduced: look.reduced)))
+    }
+
     private func answer(_ id: Int, _ answer: OfficeAnswer) {
         run("window.loomRoom && window.loomRoom.reply(JSON.parse(text))", ["text": OfficeBridge.reply(id: id, answer)])
     }

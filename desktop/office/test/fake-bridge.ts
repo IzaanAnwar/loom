@@ -46,17 +46,21 @@ export function answer(snap: Snapshot, { op, args }: Call): unknown {
   }
 }
 
-/** Installs the fake handler on `win`; replies arrive a task later, as the app's do. */
-export function installFakeBridge(win: Window, snap: Snapshot) {
-  const w = win as unknown as { webkit: unknown; loomRoom?: { reply(r: BridgeReply): void } };
+/** Installs the fake handler on `win`; replies arrive a task later, as the app's do. `oldLoom` answers as a loom
+ *  without the room map does. Every call is counted in `win.bridgeCalls`. */
+export function installFakeBridge(win: Window, snap: Snapshot, oldLoom = false) {
+  const w = win as unknown as { webkit: unknown; bridgeCalls: number; loomRoom?: { reply(r: BridgeReply): void } };
+  w.bridgeCalls = 0;
   w.webkit = {
     messageHandlers: {
       room: {
         postMessage(call: Call) {
+          w.bridgeCalls++;
           setTimeout(() => {
             if (call.op === 'room.open') return;
             let reply: BridgeReply;
             try {
+              if (oldLoom) throw new Error(`unknown desktop operation: ${call.op}`);
               reply = { id: call.id, ok: true, value: structuredClone(answer(snap, call)) };
             } catch (e) {
               reply = { id: call.id, ok: false, error: e instanceof Error ? e.message : String(e) };

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RigCache, disposeRig, makeRig, setOutline, type Rig } from './characters';
+import { RigCache, disposeRig, makeRig, setOutline } from './characters';
 import { Effects } from './effects';
 import { lookOf } from './look';
 import { makeGeometries, makeMaterials, disposeKit, type Kit } from './materials';
@@ -13,91 +13,25 @@ import {
   coffeeEnd, dist, doorQueueEnd, entranceEnd, floorOf, lotAt, pathLength, pathPoint, podsOf, route, seatEnd, seatOf,
   teammateEnd, visitDoorEnd, visitEnd, DOOR_QUEUE, type End, type Floor, type Point,
 } from './layout';
-import { FADE_HALF, SEATED, ease, eyeOpen, fadeAt, follow, poseTargets, walkSpeed, type Joints, type Pose } from './motion';
+import { FADE_HALF, SEATED, ease, eyeOpen, fadeAt, follow, poseTargets, walkSpeed, type Pose } from './motion';
 import { YOU, helperIn, mateOf, needsYouTotal, poseOf, wantsCoffee, wantsDoor, type Cue, type Mate, type Room } from './roster';
 import { World, type LotState } from './world';
+import type { Actor } from './actor';
+import { Tags, type TagView } from './tags';
 
 /** At most this many roommates walk at once; another request flies as an envelope. */
 export const MAX_WALKERS = 4;
 const BUBBLE_SECS = 3.4;
 const VISIT_SECS = 3.4;
 const LIFT = 1.9;
-/** Helper tags show only this close, or for the hovered roommate's team. */
-const HELPER_TAGS_WITHIN = 17;
-/** In a room of more than NAMES_CROWD roommates seen from farther than NAMES_ALL_WITHIN, idle and quiet ones
- *  hide their names unless they need the owner or are hovered. */
-const NAMES_ALL_WITHIN = 40;
-const NAMES_CROWD = 8;
-/** The speech bubble's offset above its tag's centre, as office.css draws it. */
-const BUBBLE_RISE = 24;
-/** Pixels between two name tags once they are pulled apart. */
-const TAG_GAP = 4;
-/** Extra room kept around a speech bubble, for its tail and pop-in. */
-const BUBBLE_PAD = 8;
-
-type Place = 'seat' | 'walking' | 'visit' | 'door' | 'coffee';
-
-interface Walk {
-  pts: Point[];
-  len: number;
-  d: number;
-  v: number;
-  face?: number;
-  then?: () => void;
-}
-
-interface Actor {
-  handle: string;
-  /** The session it belongs to; itself for a roommate. */
-  lead: string;
-  isLead: boolean;
-  isYou: boolean;
-  hue: string;
-  rig: Rig;
-  pos: Point;
-  rot: number;
-  place: Place;
-  /** Helper seat 0-5, -1 for a roommate's own desk. */
-  seat: number;
-  walk: Walk | null;
-  fade: { t: number; done: boolean; then: () => void } | null;
-  trail: boolean;
-  bubble: string;
-  bubbleUntil: number;
-  waveUntil: number;
-  hop: number;
-  drop: number;
-  phase: number;
-  beat: number;
-  j: Partial<Record<keyof Joints | 'lift' | 'turn' | 'labelY', number>>;
-  doorSpot: number;
-  coffeeSpot: number;
-  pendingCoffee: number;
-  leaving: boolean;
-  appear: boolean;
-  vanish: boolean;
-  opacity: number;
-  carried: boolean;
-  lookAt: Actor | null;
-  visitUntil: number;
-  visitTo: Actor | null;
-  visitFrom: End | null;
-  shownTag: string;
-  shownBubble: string;
-  /** The tag's measured size in pixels (0 until measured) and how far it is lifted to clear other tags. */
-  tagW: number;
-  tagH: number;
-  tagLift: number;
-  bubW: number;
-  bubH: number;
-}
-
-interface Placed {
-  x0: number;
-  x1: number;
-  y0: number;
-  y1: number;
-}
+// scratch values reused every frame, so the frame loop makes no garbage
+const UP = new THREE.Vector3(0, 1, 0);
+const SIDE = new THREE.Vector3();
+const INTO = new THREE.Vector3();
+const WHITE = new THREE.Color('#ffffff');
+const M4 = new THREE.Matrix4();
+/** Soft shadows under everyone, one instanced draw; more characters than this go without. */
+const MAX_BLOBS = 512;
 
 export interface StageOptions {
   reduced: boolean;
@@ -106,11 +40,9 @@ export interface StageOptions {
   hour: number;
   /** The room's wall clock in ms, for asks and dozing. */
   clock: () => number;
+  /** Keep the drawn frame readable (screenshots and pixel checks); off in the app, where it costs memory. */
+  capture?: boolean;
 }
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-const firstWords = (t: string) => (t.length > 58 ? `${t.slice(0, 56).replace(/\s+\S*$/, '')}…` : t);
-const vendor = (rt?: string) => (rt === 'codex' ? 'Codex' : rt === 'claude' ? 'Claude' : '');
 
 export class Stage {
   readonly renderer: THREE.WebGLRenderer;
@@ -134,6 +66,11 @@ export class Stage {
   private camAnim: { p0: THREE.Vector3; t0: THREE.Vector3; p1: THREE.Vector3; t1: THREE.Vector3; u: number; dur: number } | null = null;
   private pmrem: THREE.PMREMGenerator;
   private envMap: THREE.Texture;
+  private blobs: THREE.InstancedMesh;
+  private tags = new Tags();
+  private walks: { pts: Point[]; d: number; color: THREE.Color }[] = [];
+  /** Called when something the camera sees changed outside the cues (orbiting, resizing). */
+  onChange: () => void = () => {};
   private carrying: Actor | null = null;
   private boardCount = -1;
 
@@ -141,7 +78,7 @@ export class Stage {
     readonly host: HTMLElement,
     public opts: StageOptions,
   ) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: !!opts.capture, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -153,12 +90,33 @@ export class Stage {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     Object.assign(this.controls, { enableDamping: true, dampingFactor: 0.08, minPolarAngle: 0.45, maxPolarAngle: 1.18, screenSpacePanning: false });
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    this.controls.addEventListener('change', () => this.onChange());
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envMap = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.envMap;
     const T = makeTextures();
     this.kit = { T, M: makeMaterials(T), G: makeGeometries() };
     this.fx = new Effects(this.kit, this.scene);
+    this.blobs = new THREE.InstancedMesh(this.kit.G.plane, this.kit.M.blob, MAX_BLOBS);
+    this.blobs.renderOrder = -1;
+    this.blobs.frustumCulled = false;
+    this.blobs.count = 0;
+    this.scene.add(this.blobs);
+  }
+
+  /** One soft shadow under each character that shows, as one instanced draw. */
+  private placeBlobs() {
+    let n = 0;
+    const put = (a: Actor) => {
+      const r = a.rig.root;
+      if (n >= MAX_BLOBS || !r.visible || a.opacity < 0.3 || a.carried) return;
+      const k = 0.9 * a.rig.scale;
+      this.blobs.setMatrixAt(n++, M4.makeScale(k, 1, k).setPosition(r.position.x, 0.006, r.position.z));
+    };
+    for (const a of this.actors.values()) put(a);
+    if (this.you) put(this.you);
+    this.blobs.count = n;
+    this.blobs.instanceMatrix.needsUpdate = true;
   }
 
   /** Draw calls in the last frame, for the fps readout. */
@@ -181,6 +139,7 @@ export class Stage {
     this.labels.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.onChange();
   }
 
   // ---- the room ----
@@ -197,7 +156,7 @@ export class Stage {
   private rebuild(floor: Floor) {
     if (this.world) {
       this.scene.remove(this.world.group);
-      this.world.dispose(this.scene);
+      this.world.dispose();
     }
     for (const a of this.actors.values()) this.removeActor(a);
     if (this.you) this.removeActor(this.you);
@@ -249,7 +208,7 @@ export class Stage {
       }
     }
     this.refreshPods();
-    this.world!.setSteam(room.mates.filter((_, i) => i % 3 !== 2).map((m) => this.lotOf(m)), this.scene);
+    this.world!.setSteam(room.mates.filter((_, i) => i % 3 !== 2).map((m) => this.lotOf(m)));
     if (!keep) this.fit(false);
   }
 
@@ -268,7 +227,7 @@ export class Stage {
       bubble: '', bubbleUntil: -1, waveUntil: -1, hop: 0, drop: 0, phase: (h % 100) / 16, beat: 1 + (h % 37) / 9, j: {},
       doorSpot: -1, coffeeSpot: -1, pendingCoffee: -1, leaving: false, appear: false, vanish: false, opacity: 1,
       carried: false, lookAt: null, visitUntil: -1, visitTo: null, visitFrom: null, shownTag: '', shownBubble: '',
-      tagW: 0, tagH: 0, tagLift: 0, bubW: 0, bubH: 0,
+      tagW: 0, tagH: 0, tagLift: 0, bubW: 0, bubH: 0, trailColor: new THREE.Color(hue).lerp(WHITE, 0.35), sx: 0, sy: 0, rank: 0, talking: false,
     };
     rig.root.traverse((o) => {
       if (o instanceof THREE.Mesh) o.userData.actor = handle;
@@ -282,7 +241,9 @@ export class Stage {
   private removeActor(a: Actor) {
     this.scene.remove(a.rig.root);
     disposeRig(a.rig);
-    this.actors.delete(a.handle);
+    this.cache.release(a.rig.look, a.rig.kind);
+    // a handle started again has a new actor under the same name: only this one goes
+    if (this.actors.get(a.handle) === a) this.actors.delete(a.handle);
     for (const o of this.actors.values()) if (o.lookAt === a) o.lookAt = null;
   }
 
@@ -497,7 +458,11 @@ export class Stage {
       }
       case 'arrive': {
         const at = this.room ? helperIn(this.room, c.helper) : undefined;
-        if (!at || this.actors.has(c.helper)) return;
+        if (!at) return;
+        // started again while its old self is still walking out: the old one goes at once, the new one walks in
+        const old = this.actors.get(c.helper);
+        if (old && !old.leaving) return;
+        if (old) this.removeActor(old);
         const a = this.makeActor(c.helper, at.lead.handle, at.lead.hue, at.helper.kind);
         a.seat = at.helper.seat;
         a.pos = { ...this.floor.entrance };
@@ -789,8 +754,9 @@ export class Stage {
       this.animate(this.you, dt);
     }
     this.fx.step(dt, this.opts.reduced);
-    const walks = [...this.actors.values()].filter((a) => a.walk && a.trail).map((a) => ({ pts: a.walk!.pts, d: a.walk!.d, color: new THREE.Color(a.hue).lerp(new THREE.Color('#ffffff'), 0.35) }));
-    this.fx.trails(walks, this.t, this.opts.reduced);
+    this.walks.length = 0;
+    for (const a of this.actors.values()) if (a.walk && a.trail) this.walks.push({ pts: a.walk.pts, d: a.walk.d, color: a.trailColor });
+    this.fx.trails(this.walks, this.t, this.opts.reduced);
     this.world.life(dt, this.t, this.opts.reduced);
     this.paint(room);
     if (this.camAnim) {
@@ -878,9 +844,8 @@ export class Stage {
     r.torso.scale.set(1, reduced ? 1 : 1 + Math.sin(ph * 1.6) * 0.012, 1);
     // seated characters sit into the chair; standing ones step beside it
     const so = j('standOff', T.standOff, k);
-    const up = new THREE.Vector3(0, 1, 0);
-    const side = new THREE.Vector3(0.5 * so, 0, 0.25 * so).applyAxisAngle(up, a.rot);
-    const into = SEATED.has(pose) ? new THREE.Vector3(0, 0, 0.06).applyAxisAngle(up, a.rot) : new THREE.Vector3();
+    const side = SIDE.set(0.5 * so, 0, 0.25 * so).applyAxisAngle(UP, a.rot);
+    const into = SEATED.has(pose) ? INTO.set(0, 0, 0.06).applyAxisAngle(UP, a.rot) : INTO.set(0, 0, 0);
     const lift = j('lift', a.carried ? LIFT : 0, ease(dt, 14, reduced));
     a.drop = Math.max(0, a.drop - dt * 3.5);
     a.hop = Math.max(0, a.hop - dt * 3);
@@ -910,7 +875,7 @@ export class Stage {
     // a visitor's labels ride higher, so they don't cover the host's tag
     const ly = j('labelY', a.place === 'visit' ? 0.78 : 0.4, ease(dt, 8, reduced));
     for (const o of r.labels.objects) o.position.y = ly;
-    this.label(a, pose);
+    this.tags.label(a, pose, this.tagView());
     // fades: a reduced-motion move, an arrival, a departure
     if (a.fade) {
       a.fade.t += dt;
@@ -935,107 +900,34 @@ export class Stage {
     r.labels.tag.style.opacity = r.labels.bubble.style.opacity = String(a.opacity);
   }
 
-  private label(a: Actor, pose: Pose) {
-    const L = a.rig.labels;
-    if (a.isYou) return;
-    const m = this.mate(a);
-    const asks = (pose === 'wave' || pose === 'wait') && a.isLead;
-    L.bang.classList.toggle('on', asks);
-    L.bubble.classList.toggle('hi', asks);
-    L.zzz.classList.toggle('on', pose === 'sleep');
-    L.zzz.classList.toggle('still', this.opts.reduced);
-    const bubble = a.bubbleUntil > this.t ? a.bubble : '';
-    L.bubble.classList.toggle('on', !!bubble);
-    if (bubble && a.shownBubble !== bubble) {
-      a.shownBubble = bubble;
-      L.bubble.innerHTML = `<div class="b">${esc(firstWords(bubble))}</div>`;
-      a.bubW = a.bubH = 0;
-    }
-    let html = '';
-    if (a.isLead && m) {
-      const v = vendor(m.runtime);
-      html = `<i class="dot ${esc(m.status)}"></i><b>${esc(m.handle)}</b>${v ? `<span class="v">${v}</span>` : ''}${m.needsYou ? `<span class="need">${m.needsYou}</span>` : ''}${m.action ? `<span class="act">${esc(m.action)}</span>` : ''}`;
-    } else if (m) {
-      const h = m.helpers.find((x) => x.handle === a.handle);
-      html = `<b>${esc(h?.name ?? a.handle)}</b>${h?.item ? `<span class="item">${esc(h.item)}</span>` : ''}`;
-    }
-    if (html !== a.shownTag) {
-      a.shownTag = html;
-      L.tag.innerHTML = html;
-      a.tagW = a.tagH = 0;
-    }
-    L.tag.classList.toggle('hover', this.hovered === a.handle);
-    L.tag.classList.toggle('near', !a.isLead && (this.camDistance < HELPER_TAGS_WITHIN || this.hovered === a.lead || a.carried));
-  }
-
   render() {
+    this.placeBlobs();
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
-    this.declutter();
+    this.tags.layout(this.everyone(), this.camera, this.renderer.domElement, this.tagView());
   }
 
-  /** Keeps name tags from covering each other. The tag that matters more (needs the owner, then live, then busy,
-   *  then the nearer) keeps its place; another that would overlap is lifted just clear of it, with a leader line
-   *  down to its owner. Zoomed out, idle and quiet roommates show no name unless they need the owner. */
-  private declutter() {
-    const el = this.renderer.domElement,
-      w = el.clientWidth,
-      h = el.clientHeight;
-    if (!w || !h) return;
-    const far = this.camDistance > NAMES_ALL_WITHIN && (this.room?.mates.length ?? 0) > NAMES_CROWD;
-    const shown: { a: Actor; x: number; y: number; rank: number; talking: boolean }[] = [];
-    const v = new THREE.Vector3();
-    for (const a of [...this.actors.values(), ...(this.you ? [this.you] : [])]) {
-      const L = a.rig.labels;
-      const m = a.isLead ? this.mate(a) : undefined;
-      const hushed = !!m && far && !m.needsYou && (m.status === 'idle' || m.status === 'quiet') && this.hovered !== a.handle && !a.carried && a.bubbleUntil <= this.t;
-      L.tag.classList.toggle('hushed', hushed);
-      const visible = a.isYou || (a.isLead ? !hushed : L.tag.classList.contains('near'));
-      if (!visible || a.opacity < 0.05 || !a.rig.root.visible) continue;
-      L.objects[0].getWorldPosition(v).project(this.camera);
-      if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) continue;
-      if (!a.tagW) {
-        a.tagW = L.tag.offsetWidth;
-        a.tagH = L.tag.offsetHeight;
-      }
-      const talking = a.bubbleUntil > this.t && L.bubble.classList.contains('on');
-      if (talking && !a.bubW) {
-        const b = L.bubble.firstElementChild as HTMLElement | null;
-        a.bubW = b?.offsetWidth ?? 0;
-        a.bubH = b?.offsetHeight ?? 0;
-      }
-      const rank = a.isYou || m?.needsYou ? 0 : m?.status === 'live' ? 1 : m?.status === 'busy' ? 2 : a.isLead ? 3 : 4;
-      shown.push({ a, x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h, rank, talking });
-    }
-    // more important first; among equals the one lower on screen, nearer the camera, keeps its place
-    shown.sort((p, q) => p.rank - q.rank || q.y - p.y || (p.a.handle < q.a.handle ? -1 : 1));
-    const placed: Placed[] = [];
-    for (const { a, x, y, talking } of shown) {
-      // a speaking roommate's box takes in its bubble, which rides with the tag
-      const half = Math.max(a.tagW, talking ? a.bubW : 0) / 2;
-      const r = { x0: x - half, x1: x + half, y0: talking ? Math.min(y - a.tagH / 2, y - BUBBLE_RISE - a.bubH - BUBBLE_PAD) : y - a.tagH / 2, y1: y + a.tagH / 2 };
-      let lift = 0;
-      for (let tries = 0; tries < 8; tries++) {
-        const hit = placed.find((o) => r.x0 < o.x1 && r.x1 > o.x0 && r.y0 - lift < o.y1 && r.y1 - lift > o.y0);
-        if (!hit) break;
-        lift = r.y1 - hit.y0 + TAG_GAP;
-      }
-      placed.push({ x0: r.x0, x1: r.x1, y0: r.y0 - lift, y1: r.y1 - lift });
-      // a tag jumps clear at once and settles back gently, so two tags never cover each other even for a frame
-      a.tagLift = this.opts.reduced || lift > a.tagLift ? lift : a.tagLift + (lift - a.tagLift) * 0.25;
-      if (Math.abs(a.tagLift - lift) < 0.5) a.tagLift = lift;
-      this.liftLabels(a, a.tagLift);
-    }
-    for (const a of this.actors.values()) if (a.tagLift && !shown.some((p) => p.a === a)) this.liftLabels(a, (a.tagLift = 0));
+  private cast: Actor[] = [];
+
+  /** Every character and You, in one reused list. */
+  private everyone(): Actor[] {
+    this.cast.length = 0;
+    for (const a of this.actors.values()) this.cast.push(a);
+    if (this.you) this.cast.push(this.you);
+    return this.cast;
   }
 
-  private liftLabels(a: Actor, lift: number) {
-    const L = a.rig.labels,
-      y = lift ? `0 ${-Math.round(lift)}px` : '';
-    if (L.tag.style.translate === y) return;
-    for (const e of [L.tag, L.bubble, L.bang, L.zzz]) e.style.translate = y;
-    L.tag.style.setProperty('--lead', `${Math.round(lift)}px`);
-    L.tag.classList.toggle('lifted', lift > 1);
+  private view: TagView = { t: 0, reduced: false, hovered: null, camDistance: 0, crowd: 0, mate: (a) => this.mate(a) };
+
+  /** What the tag layout needs to know about the stage this frame, kept in one object. */
+  private tagView(): TagView {
+    const v = this.view;
+    v.t = this.t;
+    v.reduced = this.opts.reduced;
+    v.hovered = this.hovered;
+    v.camDistance = this.camDistance;
+    v.crowd = this.room?.mates.length ?? 0;
+    return v;
   }
 
   /** Whether anything moves: the app can skip frames at rest under reduced motion. */
@@ -1055,8 +947,9 @@ export class Stage {
     if (this.you) this.removeActor(this.you);
     if (this.world) {
       this.scene.remove(this.world.group);
-      this.world.dispose(this.scene);
+      this.world.dispose();
     }
+    this.blobs.dispose();
     this.fx.dispose();
     this.cache.dispose();
     disposeKit(this.kit);
