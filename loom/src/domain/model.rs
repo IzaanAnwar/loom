@@ -978,6 +978,10 @@ pub struct PrDetail {
     /// When loom first saw the head as this PR's head, after seeing another; the settle window runs from it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_seen_at: Option<Ts>,
+    /// When GitHub was last asked for every field of the PR. The row's `synced_at` also moves when the sync's list
+    /// shows the PR unchanged; which of two full reads is newer is decided by this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<Ts>,
 }
 
 impl PrDetail {

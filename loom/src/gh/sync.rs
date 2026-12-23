@@ -215,7 +215,7 @@ fn sync_one(
 ) -> Result<Option<Snapshot>> {
     let (blocked, manual) = (&known.blocked, &known.manual);
     let old = tx.pr(&node.url)?;
-    if old.as_ref().is_some_and(|o| o.synced_at > fetched_at) {
+    if old.as_ref().is_some_and(|o| o.detail.read_at.unwrap_or(o.synced_at) > fetched_at) {
         return Ok(None);
     }
     let self_logins = ctx.cfg.me.logins();

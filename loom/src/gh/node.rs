@@ -34,9 +34,15 @@ impl GqlError {
             || self.message.contains("Resource limits for this query exceeded")
     }
 
+    /// GitHub gave up on the query as taking too long.
+    pub fn too_slow(&self) -> bool {
+        self.message.contains(super::prs::TIMEOUT_MESSAGE)
+    }
+
     /// GitHub's rate limit for this sign-in is spent.
     pub fn rate_limited(&self) -> bool {
-        self.kind.as_deref() == Some("RATE_LIMITED") || self.message.to_ascii_lowercase().contains("rate limit")
+        matches!(self.kind.as_deref(), Some("RATE_LIMIT" | "RATE_LIMITED"))
+            || self.message.to_ascii_lowercase().contains("rate limit")
     }
 }
 

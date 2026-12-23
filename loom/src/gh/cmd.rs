@@ -169,15 +169,51 @@ fn first_line(s: &str) -> String {
 pub fn graphql_on(host: &str, query: &str, deadline: Duration) -> Result<Vec<u8>, String> {
     let q = format!("query={query}");
     match run_on(host, &["api", "graphql", "-f", &q], None, deadline) {
-        Ok(o) if o.success || !o.stdout.is_empty() => Ok(o.stdout),
-        Ok(o) => Err(format!("gh api graphql failed: {}", o.stderr)),
+        Ok(o) => graphql_answer(o),
         Err(f) => Err(f.text("gh api graphql")),
     }
+}
+
+/// What an error names when GitHub gave up on a query as too slow (HTTP 502 or 504).
+pub const GAVE_UP: &str = "GitHub gave up on the query";
+
+/// What `gh api graphql` printed. On an HTTP error `gh` exits non-zero with GitHub's body on stdout: a GraphQL body
+/// is the answer, for the caller to read its errors; a gateway error (502 or 504, or GitHub's HTML error page) is a
+/// query GitHub gave up on.
+pub fn graphql_answer(o: Output) -> Result<Vec<u8>, String> {
+    if o.success {
+        return Ok(o.stdout);
+    }
+    let body = String::from_utf8_lossy(&o.stdout);
+    let gateway = ["HTTP 502", "HTTP 504"].into_iter().find(|s| o.stderr.contains(s));
+    if let Some(status) = gateway.or_else(|| body.trim_start().starts_with('<').then_some("an HTML error page")) {
+        return Err(format!("gh api graphql failed: {GAVE_UP} ({status})"));
+    }
+    if body.trim_start().starts_with('{') {
+        return Ok(o.stdout);
+    }
+    Err(format!("gh api graphql failed: {}", o.stderr))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gh_error_bodies_read_as_github_answered() {
+        let out = |stdout: &str, stderr: &str| Output { stdout: stdout.into(), stderr: stderr.into(), success: false };
+        let timeout = r#"{"data":null,"errors":[{"message":"Something went wrong while executing your query. This may be the result of a timeout."}]}"#;
+        assert_eq!(graphql_answer(out(timeout, "gh: Something went wrong")).unwrap(), timeout.as_bytes());
+        let e = graphql_answer(out("{\"message\":\"Server Error\"}", "gh: HTTP 502")).unwrap_err();
+        assert!(e.contains(GAVE_UP) && e.contains("HTTP 502"), "{e}");
+        let e = graphql_answer(out("<html><title>502 Bad Gateway</title></html>", "gh: exit 1")).unwrap_err();
+        assert!(e.contains(GAVE_UP), "{e}");
+        let pr_502 = r#"{"data":{"p0":{"pullRequest":{"number":502}}},"errors":[{"message":"x"}]}"#;
+        assert!(graphql_answer(out(pr_502, "gh: x")).is_ok(), "a 502 in the data is not a gateway error");
+        assert!(graphql_answer(out("", "gh: not logged in")).unwrap_err().contains("not logged in"));
+        let ok = Output { stdout: b"{}".to_vec(), stderr: String::new(), success: true };
+        assert!(graphql_answer(ok).is_ok());
+    }
 
     #[test]
     fn sign_in_problems_read_as_such() {

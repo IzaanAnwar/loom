@@ -17,7 +17,7 @@ use crate::domain::input::EvidenceAdd;
 use crate::domain::model::*;
 use crate::domain::ops::{self, Ctx};
 use crate::error::Result;
-use crate::store::{PrQuery, Reader, Tx, WorkQuery};
+use crate::store::{PrMark, PrQuery, Reader, Tx, WorkQuery};
 
 pub const HEALTH_KEY: &str = "sync.gh";
 /// Set by hooks after a push, a PR create or a merge; the server syncs soon after.
@@ -54,6 +54,23 @@ pub struct SyncHealth {
     /// Repos the last sync could not read in full; their next read starts from their own last full read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub partial: Vec<String>,
+    /// When the full refresh under way began: it ends once every open PR was read in full since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_from: Option<Ts>,
+    /// PRs GitHub could not read in full, by URL: each is tried again by number, later each time.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread: BTreeMap<String, UnreadPr>,
+}
+
+/// A PR GitHub could not read in full.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnreadPr {
+    /// `owner/name`, as configured.
+    pub repo: String,
+    pub number: i64,
+    pub tries: u32,
+    pub retry_at: Ts,
+    pub error: String,
 }
 
 /// One repo's last full PR read.
@@ -150,6 +167,34 @@ impl SyncHealth {
             minutes(age),
             feed.stale_data
         ))
+    }
+
+    /// Records what the PR read reached: each repo read in full moves its watermark, the others are partial, each
+    /// PR GitHub could not read is tried again later, and a read that stopped is the sync's error.
+    fn note_read(&mut self, plan: &Plan, got: &prs::Got, at: Ts, now: Ts) {
+        self.partial.clear();
+        for (repo, outcome) in &got.repos {
+            match &outcome.missed {
+                None => {
+                    self.repos.insert(repo.clone(), RepoSync { ok_at: Some(at), bases: outcome.bases.clone() });
+                }
+                Some(_) => self.partial.push(repo.clone()),
+            }
+        }
+        let read: std::collections::BTreeSet<&str> =
+            got.resp.data.iter().flat_map(|d| d.prs()).map(|(_, p)| p.url.as_str()).collect();
+        let configured = |repo: &str| plan.prs.repos.iter().any(|r| r.repo.eq_ignore_ascii_case(repo));
+        self.unread.retain(|url, u| !read.contains(url.as_str()) && configured(&u.repo));
+        for u in &got.unread {
+            let tries = self.unread.get(&u.url).map_or(0, |p| p.tries) + 1;
+            let retry_at = at.plus(retry_after(tries));
+            let pr = UnreadPr { repo: u.repo.clone(), number: u.number, tries, retry_at, error: u.error.clone() };
+            self.unread.insert(u.url.clone(), pr);
+        }
+        if let Some(why) = &got.stats.stopped {
+            self.error = Some(why.clone());
+            self.error_at = Some(now);
+        }
     }
 
     /// Records this attempt's outcome under `key`: a first failure emits `sync.failed` and a success after failures
@@ -389,12 +434,12 @@ fn prs_ask(r: &dyn Reader, cfg: &Config, health: &SyncHealth, now: Ts, full: boo
     if cfg.gh.repos.is_empty() {
         return Err(crate::error::Error::usage(client::NOT_SET_UP));
     }
-    let stored = r.prs(&PrQuery::default())?;
+    let marks = r.pr_marks()?;
     let mut repos = Vec::new();
     for repo in cfg.gh.full_repos()? {
         let last = health.repos.get(&repo);
         let done_since = last.and_then(|l| l.ok_at).map_or_else(|| now.minus(FIRST_LOOKBACK), |t| t.minus(OVERLAP));
-        let open_here = stored
+        let open_here = marks
             .iter()
             .filter(|p| p.repo.eq_ignore_ascii_case(&repo) && matches!(p.state, PrState::Open | PrState::Draft));
         let bases = open_here
@@ -406,20 +451,32 @@ fn prs_ask(r: &dyn Reader, cfg: &Config, health: &SyncHealth, now: Ts, full: boo
             .collect();
         repos.push(prs::RepoAsk { repo, done_since, bases });
     }
-    let known = stored.into_iter().map(|p| (p.url.clone(), known(&p, now))).collect();
-    Ok(prs::Ask { repos, known, full })
+    let (due, waiting): (Vec<_>, Vec<_>) = health.unread.iter().partition(|(_, u)| u.retry_at <= now);
+    let retry = due
+        .into_iter()
+        .map(|(url, u)| prs::Retry { url: url.clone(), repo: u.repo.clone(), number: u.number })
+        .collect();
+    Ok(prs::Ask {
+        repos,
+        known: marks.iter().map(|p| (p.url.clone(), known(p, now))).collect(),
+        refresh_before: full.then(|| health.refresh_from.unwrap_or(now)),
+        watched: ops::wait::pr_targets(r)?.into_iter().collect(),
+        retry,
+        backoff: waiting.into_iter().map(|(url, _)| url.clone()).collect(),
+    })
 }
 
-/// An open PR's CI or mergeability is still settling: CI pending within a day of its last update, no CI yet or a
-/// failed one within an hour (a rerun does not touch the PR), or mergeability GitHub had not worked out.
+/// An open PR's CI or mergeability is still settling: CI pending within a day of its last check activity, no CI yet
+/// or a failed one within an hour of it, or mergeability GitHub had not worked out within a day. A PR with no checks
+/// yet counts from its last update.
 const SETTLING_PENDING: Duration = Duration::from_secs(86_400);
 const SETTLING_QUIET: Duration = Duration::from_secs(3_600);
 
-fn known(p: &Pr, now: Ts) -> prs::Known {
-    let age = now.secs_since(p.detail.updated_at.or(p.opened_at).unwrap_or(p.synced_at));
-    let within = |d: Duration| age < d.as_secs() as i64;
+fn known(p: &PrMark, now: Ts) -> prs::Known {
+    let activity = p.checks_at.or(p.updated_at).or(p.opened_at).unwrap_or(p.synced_at);
+    let within = |d: Duration| now.secs_since(activity) < d.as_secs() as i64;
     let open = matches!(p.state, PrState::Open | PrState::Draft);
-    let unknown_merge = p.detail.mergeable.as_deref().is_none_or(|m| m == "UNKNOWN");
+    let unknown_merge = p.mergeable.as_deref().is_none_or(|m| m.eq_ignore_ascii_case("unknown"));
     let ci_settling = match p.ci {
         CiState::Pending => within(SETTLING_PENDING),
         CiState::None | CiState::Failure => within(SETTLING_QUIET),
@@ -429,10 +486,17 @@ fn known(p: &Pr, now: Ts) -> prs::Known {
     prs::Known {
         state: p.state,
         head: p.head_sha.clone(),
-        updated_at: p.detail.updated_at,
+        updated_at: p.updated_at,
         base: p.base.clone(),
         settling,
+        read_at: p.read_at,
     }
+}
+
+/// When a PR GitHub could not read is tried again: ten minutes after the first failure, doubling to six hours.
+pub fn retry_after(tries: u32) -> Duration {
+    let first = 600u64;
+    Duration::from_secs(first.saturating_mul(1 << tries.saturating_sub(1).min(16)).min(6 * 3_600))
 }
 
 /// Of the newest `FOLLOW_MAX` merged PRs on work in the last `FOLLOW_MERGED`, released or not, those that must
@@ -789,6 +853,8 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     };
 
     ops::people::reconcile(tx, caller.cfg)?;
+    // A full sync counts as done once every open PR it listed was refreshed; until then each sync is full again.
+    let refreshed = matches!(&f.prs, Ok(got) if got.refreshed);
     match &f.prs {
         Ok(got) => {
             let mut report = sync::apply(tx, caller, &got.resp, &f.renames, f.at, None)?;
@@ -797,20 +863,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
             report.read = Some(got.stats.clone());
             health.warnings.extend(report.errors.iter().map(|e| format!("GitHub: {e}")));
             health.warnings.extend(got.stats.notes.iter().map(|n| format!("GitHub: {n}")));
-            health.partial.clear();
-            for (repo, outcome) in &got.repos {
-                match &outcome.missed {
-                    None => {
-                        let ok = RepoSync { ok_at: Some(f.at), bases: outcome.bases.clone() };
-                        health.repos.insert(repo.clone(), ok);
-                    }
-                    Some(_) => health.partial.push(repo.clone()),
-                }
-            }
-            if let Some(why) = &got.stats.stopped {
-                health.error = Some(why.clone());
-                health.error_at = Some(caller.now);
-            }
+            health.note_read(plan, got, f.at, caller.now);
             out.prs = Some(report);
         }
         Err(e) => {
@@ -924,8 +977,11 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     if read {
         ops::overlap::warn(tx, &ctx)?;
         health.ok_at = Some(caller.now);
-        if plan.full {
+        if plan.full && refreshed {
             health.full_at = Some(caller.now);
+            health.refresh_from = None;
+        } else if plan.full {
+            health.refresh_from = plan.prs.refresh_before;
         }
     }
     let ok = read;

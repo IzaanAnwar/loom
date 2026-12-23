@@ -1,7 +1,8 @@
 //! The whole sync's PR read, in two passes. A light list names every open PR of each repo and the PRs closed or
-//! merged since that repo's last full read. Only PRs that changed, whose CI or mergeability is still settling or
-//! whose base branch moved are read again in full, in batches sized to GitHub's per-query limits. Each repo's
-//! outcome is its own; a spent rate limit, a sign-in problem or a failed call stops the read and says so.
+//! merged since that repo's last full read. Only PRs that changed, whose CI or mergeability is still settling, whose
+//! base branch moved or that a wait watches are read again in full, in batches sized to GitHub's per-query limits;
+//! a full sync also refreshes every open PR, the longest unread first. Each repo's outcome is its own, and so is each
+//! PR's; a spent rate limit, a sign-in problem or a failed call stops the read and says so.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -18,9 +19,10 @@ use crate::domain::model::PrState;
 pub const RATE_RESERVE: u32 = 500;
 /// GraphQL calls one sync makes at most.
 pub const MAX_CALLS: u32 = 40;
-/// Nodes one detail call asks for at most: about four PRs, which GitHub answers in about four seconds. It stops a
-/// query at about ten (HTTP 502), and refuses one far bigger as over its resource limits.
+/// Nodes one detail call asks for at most: a few PRs, well inside the time GitHub gives one query.
 pub const DETAIL_NODES: u32 = 2_600;
+/// Single-PR calls GitHub times out on in a row before the read takes GitHub as failing and stops.
+const TIMEOUTS_ALONE: u32 = 2;
 
 /// One GraphQL call: the raw body, or why no answer came.
 pub type Call<'a> = dyn FnMut(&str) -> std::result::Result<Vec<u8>, String> + 'a;
@@ -31,8 +33,15 @@ pub struct Ask {
     pub repos: Vec<RepoAsk>,
     /// The stored PRs, by URL.
     pub known: BTreeMap<String, Known>,
-    /// Read every open PR in full (`sync.full_every`).
-    pub full: bool,
+    /// On a full sync (`sync.full_every`), every open PR last read in full before this is refreshed, the longest
+    /// unread first; the refresh may take more than one sync.
+    pub refresh_before: Option<Ts>,
+    /// PRs an unsettled wait watches: read in full on every sync.
+    pub watched: BTreeSet<String>,
+    /// PRs GitHub could not read before, due to be tried again by number.
+    pub retry: Vec<Retry>,
+    /// PRs GitHub could not read before, not yet due.
+    pub backoff: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +63,17 @@ pub struct Known {
     pub base: Option<String>,
     /// Its CI or mergeability was still settling when it was read.
     pub settling: bool,
+    /// When it was last read in full.
+    pub read_at: Option<Ts>,
+}
+
+/// A PR to read again by number.
+#[derive(Clone, Debug)]
+pub struct Retry {
+    pub url: String,
+    /// `owner/name`, as configured.
+    pub repo: String,
+    pub number: i64,
 }
 
 /// What the read brought back.
@@ -68,11 +88,15 @@ pub struct Got {
     pub stats: PrRead,
     /// A repo or PR GitHub could not read, with its reason.
     pub errors: Vec<String>,
+    /// PRs GitHub could not read in full this time; each is tried again by number later.
+    pub unread: Vec<Unread>,
+    /// No open PR due a refresh was left unread.
+    pub refreshed: bool,
 }
 
 impl From<Response> for Got {
     fn from(resp: Response) -> Got {
-        Got { resp, ..Default::default() }
+        Got { resp, refreshed: true, ..Default::default() }
     }
 }
 
@@ -84,14 +108,24 @@ pub struct RepoGot {
     pub bases: BTreeMap<String, String>,
 }
 
+/// A PR GitHub could not read in full.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unread {
+    pub url: String,
+    pub repo: String,
+    pub number: i64,
+    pub error: String,
+}
+
 /// Lists every repo, then reads in full the PRs that need it.
 pub fn read(ask: &Ask, call: &mut Call) -> Got {
-    let mut r = Reader { ask, call, got: Got::default(), halt: None };
+    let mut r = Reader { ask, call, got: Got { refreshed: true, ..Default::default() }, halt: None, timeouts: 0 };
     for repo in &ask.repos {
         r.got.repos.insert(repo.repo.clone(), RepoGot::default());
     }
     let listed = r.list();
-    let wants = r.choose(listed);
+    let mut wants = r.choose(listed);
+    r.add_retries(&mut wants);
     r.details(wants);
     r.got
 }
@@ -102,6 +136,8 @@ struct Reader<'a, 'c> {
     got: Got,
     /// Why no further call is made this sync.
     halt: Option<String>,
+    /// Single-PR calls GitHub timed out on in a row.
+    timeouts: u32,
 }
 
 /// A repo's list, while it reads.
@@ -111,16 +147,30 @@ struct Listing {
     bases: Vec<String>,
 }
 
+impl Listing {
+    fn pending(&self) -> bool {
+        self.open.is_some() || self.done.is_some()
+    }
+
+    fn ended() -> Listing {
+        Listing { open: None, done: None, bases: Vec::new() }
+    }
+}
+
 /// A call's answer, or GitHub refusing the whole call as too big or too slow.
 enum Reply {
     Answer(Aliased),
     TooBig(String),
 }
 
-/// GitHub gave up on a slow query.
+/// GitHub gave up on a slow query: a gateway error from the API or from `gh` (`cmd::graphql_answer`), or its
+/// GraphQL timeout message.
 fn timed_out(e: &str) -> bool {
-    e.contains("HTTP 502") || e.contains("HTTP 504")
+    e.contains("HTTP 502") || e.contains("HTTP 504") || e.contains(super::cmd::GAVE_UP) || e.contains(TIMEOUT_MESSAGE)
 }
+
+/// What GitHub's GraphQL says when a query ran out of time.
+pub const TIMEOUT_MESSAGE: &str = "may be the result of a timeout";
 
 /// Why a PR is read in full, most pressing first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -134,14 +184,17 @@ enum Why {
 struct Want {
     repo: usize,
     number: i64,
+    url: String,
     why: Why,
+    /// Its last full read, oldest first within a reason.
+    read_at: Option<Ts>,
 }
 
 impl Reader<'_, '_> {
-    /// One call, unless the read halted. A spent rate limit, a sign-in problem, a failed call or an answer that
-    /// is not GraphQL stops the read; a rate limit running low halts it. With `split`, a call GitHub timed out on is
-    /// refused as too big rather than stopping the read.
-    fn ask_github(&mut self, query: &str, split: bool) -> Option<Reply> {
+    /// One call, unless the read halted. A spent rate limit, a sign-in problem, a failed call or an answer that is
+    /// not GraphQL stops the read; a rate limit running low halts it. For a detail call, GitHub timing out is a
+    /// refusal as too big rather than a stop.
+    fn ask_github(&mut self, query: &str, detail: bool) -> Option<Reply> {
         if self.halt.is_some() {
             return None;
         }
@@ -152,18 +205,29 @@ impl Reader<'_, '_> {
         self.got.stats.calls += 1;
         let body = match (self.call)(query) {
             Ok(body) => body,
-            Err(e) if split && timed_out(&e) => return Some(Reply::TooBig(e)),
+            Err(e) if detail && timed_out(&e) => return Some(Reply::TooBig(e)),
             Err(e) => return self.stop(e),
         };
-        let answer = match serde_json::from_slice::<Aliased>(&body) {
+        let answer = self.parse(&body)?;
+        match answer.errors.iter().find(|e| (e.too_big() || e.too_slow()) && e.alias().is_none()) {
+            Some(e) => Some(Reply::TooBig(e.message.clone())),
+            None => Some(Reply::Answer(answer)),
+        }
+    }
+
+    /// A GraphQL body, its rate limit counted; a body that isn't one, or a spent rate limit, stops the read.
+    fn parse(&mut self, body: &[u8]) -> Option<Aliased> {
+        let answer = match serde_json::from_slice::<Aliased>(body) {
             Ok(a) if a.data.is_some() || !a.errors.is_empty() => a,
             _ => {
-                let text: String = String::from_utf8_lossy(&body).chars().take(200).collect();
-                return self.stop(format!("gh api graphql: not a GraphQL answer: {text}"));
+                let text: String = String::from_utf8_lossy(body).chars().take(200).collect();
+                self.stop(format!("gh api graphql: not a GraphQL answer: {text}"));
+                return None;
             }
         };
         if let Some(e) = answer.errors.iter().find(|e| e.rate_limited()) {
-            return self.stop(format!("GitHub's rate limit is spent: {}", e.message));
+            self.stop(format!("GitHub's rate limit is spent: {}", e.message));
+            return None;
         }
         let rate = answer.data.as_ref().and_then(|d| d.get("rateLimit")).cloned();
         if let Some(rate) = rate.and_then(|v| serde_json::from_value::<RateLimit>(v).ok()) {
@@ -176,10 +240,7 @@ impl Reader<'_, '_> {
                 self.halt_with(format!("GitHub's rate limit is low ({} points left{reset})", rate.remaining));
             }
         }
-        match answer.errors.iter().find(|e| e.too_big() && e.alias().is_none()) {
-            Some(e) => Some(Reply::TooBig(e.message.clone())),
-            None => Some(Reply::Answer(answer)),
-        }
+        Some(answer)
     }
 
     fn stop(&mut self, why: String) -> Option<Reply> {
@@ -203,21 +264,23 @@ impl Reader<'_, '_> {
         self.mark_missed(repo, why);
     }
 
-    fn miss_pr(&mut self, w: &Want, why: &str) {
-        let name = &self.ask.repos[w.repo].repo;
-        self.got.errors.push(format!("{name}#{}: {why}", w.number));
-        self.mark_missed(w.repo, &format!("#{} not read", w.number));
-    }
-
     fn mark_missed(&mut self, repo: usize, why: &str) {
         let got = self.got.repos.entry(self.ask.repos[repo].repo.clone()).or_default();
         got.missed.get_or_insert_with(|| why.to_string());
     }
 
+    /// A PR GitHub could not read in full: an error of its own, tried again by number later. Its repo still counts
+    /// as read.
+    fn unread(&mut self, w: &Want, why: &str) {
+        let repo = self.ask.repos[w.repo].repo.clone();
+        self.got.errors.push(format!("{repo}#{}: {why}", w.number));
+        self.got.unread.push(Unread { url: w.url.clone(), repo, number: w.number, error: why.to_string() });
+    }
+
     /// Every repo's open PRs to the end of the list, and its done PRs back to its `done_since`.
     fn list(&mut self) -> Vec<(usize, LightPr)> {
-        let ask = self.ask;
-        let mut lists: Vec<Listing> = ask
+        let mut lists: Vec<Listing> = self
+            .ask
             .repos
             .iter()
             .map(|r| Listing {
@@ -227,61 +290,51 @@ impl Reader<'_, '_> {
             })
             .collect();
         let mut out = Vec::new();
-        loop {
-            let pending: Vec<usize> =
-                (0..lists.len()).filter(|&i| lists[i].open.is_some() || lists[i].done.is_some()).collect();
-            if pending.is_empty() {
-                break;
+        while self.list_round(&mut lists, &mut out) {}
+        out
+    }
+
+    /// One list call for every repo with pages left; false once none has, or the read halted.
+    fn list_round(&mut self, lists: &mut [Listing], out: &mut Vec<(usize, LightPr)>) -> bool {
+        let ask = self.ask;
+        let pending: Vec<usize> = (0..lists.len()).filter(|&i| lists[i].pending()).collect();
+        if pending.is_empty() {
+            return false;
+        }
+        let asks: Vec<ListAsk> = pending
+            .iter()
+            .map(|&i| ListAsk {
+                repo: &ask.repos[i].repo,
+                open: lists[i].open.as_ref(),
+                done: lists[i].done.as_ref(),
+                bases: &lists[i].bases,
+            })
+            .collect();
+        let reply = match client::list_query(&asks) {
+            Ok(q) => self.ask_github(&q, false),
+            Err(e) => self.stop(e.message),
+        };
+        let answer = match reply {
+            Some(Reply::Answer(a)) => a,
+            Some(Reply::TooBig(why)) => {
+                pending.iter().for_each(|&i| self.miss_repo(i, &why));
+                return false;
             }
-            let asks: Vec<ListAsk> = pending
-                .iter()
-                .map(|&i| ListAsk {
-                    repo: &ask.repos[i].repo,
-                    open: lists[i].open.as_ref(),
-                    done: lists[i].done.as_ref(),
-                    bases: &lists[i].bases,
-                })
-                .collect();
-            let reply = match client::list_query(&asks) {
-                Ok(q) => self.ask_github(&q, false),
-                Err(e) => {
-                    self.got.stats.stopped = Some(e.message.clone());
-                    self.halt = Some(e.message);
-                    None
-                }
-            };
-            let answer = match reply {
-                Some(Reply::Answer(a)) => a,
-                Some(Reply::TooBig(why)) => {
-                    for &i in &pending {
-                        self.miss_repo(i, &why);
-                    }
-                    break;
-                }
-                None => {
-                    let why = self.halted();
-                    for &i in &pending {
-                        self.mark_missed(i, &why);
-                    }
-                    break;
-                }
-            };
-            for (k, &i) in pending.iter().enumerate() {
-                match alias::<RepoList>(&answer, &format!("r{k}")) {
-                    Ok(list) => {
-                        if let Err(why) = self.read_list(i, &mut lists[i], list, &mut out) {
-                            self.miss_repo(i, &why);
-                            lists[i] = Listing { open: None, done: None, bases: Vec::new() };
-                        }
-                    }
-                    Err(why) => {
-                        self.miss_repo(i, &why);
-                        lists[i] = Listing { open: None, done: None, bases: Vec::new() };
-                    }
-                }
+            None => {
+                let why = self.halted();
+                pending.iter().for_each(|&i| self.mark_missed(i, &why));
+                return false;
+            }
+        };
+        for (k, &i) in pending.iter().enumerate() {
+            let read =
+                alias::<RepoList>(&answer, &format!("r{k}")).and_then(|l| self.read_list(i, &mut lists[i], l, out));
+            if let Err(why) = read {
+                self.miss_repo(i, &why);
+                lists[i] = Listing::ended();
             }
         }
-        out
+        true
     }
 
     /// One answer's pages of a repo: its PRs, the next cursors, and its base tips (asked on the first call only).
@@ -321,36 +374,57 @@ impl Reader<'_, '_> {
         Ok(())
     }
 
-    /// The listed PRs to read in full, most pressing first; the others stand as stored.
+    /// The listed PRs to read in full, most pressing first and the longest unread first within each reason; the
+    /// others stand as stored.
     fn choose(&mut self, listed: Vec<(usize, LightPr)>) -> Vec<Want> {
-        let mut seen: BTreeMap<String, (usize, LightPr)> = BTreeMap::new();
-        for (i, p) in listed {
-            match seen.get(&p.url) {
-                Some((_, q)) if q.updated_at >= p.updated_at => {}
-                _ => {
-                    seen.insert(p.url.clone(), (i, p));
-                }
-            }
-        }
+        let seen = newest_by_url(listed);
         self.got.stats.listed = seen.len() as u32;
-        let ask = self.ask;
         let mut wants = Vec::new();
+        let mut waiting = 0;
         for (url, (i, p)) in seen {
-            let open = p.state == "OPEN";
-            let why = match ask.known.get(&url) {
-                None => Some(Why::Changed),
-                Some(k) if changed(k, &p) => Some(Why::Changed),
-                Some(k) if open && (k.settling || self.base_moved(i, k)) => Some(Why::Settling),
-                Some(_) if open && ask.full => Some(Why::Refresh),
-                Some(_) => None,
-            };
-            match why {
-                Some(why) => wants.push(Want { repo: i, number: p.number, why }),
+            if self.ask.backoff.contains(&url) {
+                waiting += 1;
+                continue;
+            }
+            let read_at = self.ask.known.get(&url).and_then(|k| k.read_at);
+            match self.why(&url, i, &p) {
+                Some(why) => wants.push(Want { repo: i, number: p.number, url, why, read_at }),
                 None => self.got.unchanged.push(url),
             }
         }
-        wants.sort_by_key(|w| (w.why, w.repo, w.number));
+        if waiting > 0 {
+            self.got.stats.notes.push(format!("{waiting} PRs GitHub could not read wait to be tried again"));
+        }
+        wants.sort_by_key(|w| (w.why, w.read_at, w.repo, w.number));
         wants
+    }
+
+    /// Why a listed PR is read in full, if it is.
+    fn why(&self, url: &str, repo: usize, p: &LightPr) -> Option<Why> {
+        let open = p.state == "OPEN";
+        match self.ask.known.get(url) {
+            None => Some(Why::Changed),
+            Some(k) if changed(k, p) => Some(Why::Changed),
+            Some(k) if k.settling && open || self.ask.watched.contains(url) || open && self.base_moved(repo, k) => {
+                Some(Why::Settling)
+            }
+            Some(k) if open && self.ask.refresh_before.is_some_and(|t| k.read_at.is_none_or(|r| r < t)) => {
+                Some(Why::Refresh)
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// The PRs due to be tried again, unless the list already wants them.
+    fn add_retries(&self, wants: &mut Vec<Want>) {
+        for r in &self.ask.retry {
+            let Some(repo) = self.ask.repos.iter().position(|a| a.repo.eq_ignore_ascii_case(&r.repo)) else { continue };
+            if !wants.iter().any(|w| w.url == r.url) {
+                let want = Want { repo, number: r.number, url: r.url.clone(), why: Why::Changed, read_at: None };
+                let at = wants.iter().position(|w| w.why > Why::Changed).unwrap_or(wants.len());
+                wants.insert(at, want);
+            }
+        }
     }
 
     /// The stored PR's base branch has a new tip since its repo's last full read.
@@ -361,86 +435,122 @@ impl Reader<'_, '_> {
         matches!((was, now), (Some(was), Some(now)) if was != *now)
     }
 
-    /// Reads the wanted PRs in full, in batches of `DETAIL_NODES`. A batch GitHub refuses as too big is read again
-    /// in halves; a PR it refuses even alone fails by itself.
+    /// Reads the wanted PRs in full, in batches of `DETAIL_NODES`. A batch GitHub refuses as too big or too slow is
+    /// read again in halves; a PR it refuses even alone fails by itself.
     fn details(&mut self, wants: Vec<Want>) {
-        let ask = self.ask;
         let size = (DETAIL_NODES / client::detail_nodes().max(1)).max(1) as usize;
         let mut queue: VecDeque<Vec<Want>> = wants.chunks(size).map(<[Want]>::to_vec).collect();
-        let (mut open, mut done) = (Vec::new(), Vec::new());
+        let mut read = Vec::new();
         while let Some(batch) = queue.pop_front() {
-            let prs: Vec<(&str, i64)> = batch.iter().map(|w| (ask.repos[w.repo].repo.as_str(), w.number)).collect();
-            let reply = match client::detail_query(&prs) {
-                Ok(q) => self.ask_github(&q, batch.len() > 1),
-                Err(e) => {
-                    batch.iter().for_each(|w| self.miss_pr(w, &e.message));
-                    continue;
-                }
-            };
-            let Some(reply) = reply else {
-                let left: Vec<Want> = batch.into_iter().chain(queue.drain(..).flatten()).collect();
-                let why = self.halted();
-                // A full sync's refresh left unread misses no change: it does not hold the repo's watermark.
-                for w in left.iter().filter(|w| w.why != Why::Refresh) {
-                    self.mark_missed(w.repo, &why);
-                }
-                if self.got.stats.stopped.is_none() {
-                    self.got.stats.notes.push(format!("{} PRs wait for the next sync to be read in full", left.len()));
-                }
-                break;
-            };
-            let answer = match reply {
-                Reply::Answer(a) => a,
-                Reply::TooBig(why) if batch.len() == 1 => {
-                    self.miss_pr(&batch[0], &format!("GitHub refuses to read it in full even alone: {why}"));
-                    continue;
-                }
-                Reply::TooBig(why) => {
-                    self.got
-                        .stats
-                        .notes
-                        .push(format!("GitHub refused {} PRs in one call ({why}); read again in halves", batch.len()));
-                    let (a, b) = batch.split_at(batch.len() / 2);
-                    queue.push_front(b.to_vec());
-                    queue.push_front(a.to_vec());
-                    continue;
-                }
-            };
-            let mut alone = Vec::new();
-            for (k, w) in batch.iter().enumerate() {
-                let refused = answer.errors.iter().find(|e| e.too_big() && e.alias() == Some(format!("p{k}").as_str()));
-                if let Some(e) = refused {
-                    if batch.len() == 1 {
-                        self.miss_pr(w, &format!("GitHub refuses to read it in full even alone: {}", e.message));
-                    } else {
-                        alone.push(w.clone());
+            match self.ask_batch(&batch) {
+                Some(Reply::Answer(answer)) => {
+                    self.timeouts = 0;
+                    let alone = self.take_batch(&batch, &answer, &mut read);
+                    for w in alone.into_iter().rev() {
+                        queue.push_front(vec![w]);
                     }
-                    continue;
                 }
-                match alias::<RepoNode>(&answer, &format!("p{k}")) {
-                    Ok(RepoNode { name_with_owner, database_id, pull_request: Some(pr) }) => {
-                        self.got.stats.detailed += 1;
-                        let found = SearchPr { repository: RepoName { name_with_owner, database_id }, pr };
-                        if found.pr.state == "OPEN" { open.push(Some(found)) } else { done.push(Some(found)) }
-                    }
-                    Ok(_) => self.miss_pr(w, "GitHub has no such PR"),
-                    Err(why) => self.miss_pr(w, &why),
-                }
-            }
-            if !alone.is_empty() {
-                self.got.stats.notes.push(format!(
-                    "GitHub refused {} PRs as over its resource limits in a call of {}; each is read again alone",
-                    alone.len(),
-                    batch.len()
-                ));
-                for w in alone.into_iter().rev() {
-                    queue.push_front(vec![w]);
+                Some(Reply::TooBig(why)) => self.split(batch, &why, &mut queue),
+                None => {
+                    self.halt_remaining(batch.into_iter().chain(queue.drain(..).flatten()).collect());
+                    break;
                 }
             }
         }
-        let data = Data { open: Some(Nodes { nodes: open }), done: Some(Nodes { nodes: done }), r0: None };
+        let (open, done): (Vec<_>, Vec<_>) = read.into_iter().partition(|p: &SearchPr| p.pr.state == "OPEN");
+        let nodes = |v: Vec<SearchPr>| Some(Nodes { nodes: v.into_iter().map(Some).collect() });
+        let data = Data { open: nodes(open), done: nodes(done), r0: None };
         self.got.resp = Response { data: Some(data), errors: Vec::new() };
     }
+
+    fn ask_batch(&mut self, batch: &[Want]) -> Option<Reply> {
+        let ask = self.ask;
+        let prs: Vec<(&str, i64)> = batch.iter().map(|w| (ask.repos[w.repo].repo.as_str(), w.number)).collect();
+        match client::detail_query(&prs) {
+            Ok(q) => self.ask_github(&q, true),
+            Err(e) => self.stop(e.message),
+        }
+    }
+
+    /// A call GitHub refused as too big or too slow: two halves go back on the queue, and a single PR fails by
+    /// itself. Single PRs timing out `TIMEOUTS_ALONE` times in a row stop the read.
+    fn split(&mut self, batch: Vec<Want>, why: &str, queue: &mut VecDeque<Vec<Want>>) {
+        if let [w] = batch.as_slice() {
+            self.unread(w, &format!("GitHub refuses to read it in full even alone: {why}"));
+            if timed_out(why) {
+                self.timeouts += 1;
+                if self.timeouts >= TIMEOUTS_ALONE {
+                    self.stop(format!("GitHub keeps timing out, even on one PR: {why}"));
+                }
+            }
+            return;
+        }
+        let n = batch.len();
+        self.got.stats.notes.push(format!("GitHub refused {n} PRs in one call ({why}); read again in halves"));
+        let (a, b) = batch.split_at(n / 2);
+        queue.push_front(b.to_vec());
+        queue.push_front(a.to_vec());
+    }
+
+    /// One detail answer: each PR read, or its error. Returns the PRs GitHub refused within a bigger call, to read
+    /// again alone.
+    fn take_batch(&mut self, batch: &[Want], answer: &Aliased, read: &mut Vec<SearchPr>) -> Vec<Want> {
+        let mut alone = Vec::new();
+        for (k, w) in batch.iter().enumerate() {
+            let name = format!("p{k}");
+            let refused =
+                answer.errors.iter().find(|e| (e.too_big() || e.too_slow()) && e.alias() == Some(name.as_str()));
+            if let Some(e) = refused {
+                match batch.len() {
+                    1 => self.unread(w, &format!("GitHub refuses to read it in full even alone: {}", e.message)),
+                    _ => alone.push(w.clone()),
+                }
+                continue;
+            }
+            match alias::<RepoNode>(answer, &name) {
+                Ok(RepoNode { name_with_owner, database_id, pull_request: Some(pr) }) => {
+                    self.got.stats.detailed += 1;
+                    read.push(SearchPr { repository: RepoName { name_with_owner, database_id }, pr });
+                }
+                Ok(_) => self.unread(w, "GitHub has no such PR"),
+                Err(why) => self.unread(w, &why),
+            }
+        }
+        if !alone.is_empty() {
+            self.got.stats.notes.push(format!(
+                "GitHub refused {} PRs as over its resource limits in a call of {}; each is read again alone",
+                alone.len(),
+                batch.len()
+            ));
+        }
+        alone
+    }
+
+    /// The read halted with `left` unread. A change left unread holds its repo's watermark; a full sync's refresh
+    /// left unread does not, but the refresh is not complete.
+    fn halt_remaining(&mut self, left: Vec<Want>) {
+        let why = self.halted();
+        for w in &left {
+            match w.why {
+                Why::Refresh => self.got.refreshed = false,
+                _ => self.mark_missed(w.repo, &why),
+            }
+        }
+        if self.got.stats.stopped.is_none() {
+            self.got.stats.notes.push(format!("{} PRs wait for the next sync to be read in full", left.len()));
+        }
+    }
+}
+
+/// Each listed PR once: a PR on two lists (closed while the read paged) is taken as last updated.
+fn newest_by_url(listed: Vec<(usize, LightPr)>) -> BTreeMap<String, (usize, LightPr)> {
+    let mut seen: BTreeMap<String, (usize, LightPr)> = BTreeMap::new();
+    for (i, p) in listed {
+        if seen.get(&p.url).is_none_or(|(_, q)| q.updated_at < p.updated_at) {
+            seen.insert(p.url.clone(), (i, p));
+        }
+    }
+    seen
 }
 
 /// The list's next page, or none at its end.

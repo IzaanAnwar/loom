@@ -161,6 +161,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, timing: CiTiming) -> 
         ci_hold,
         ci_blocked,
         head_seen_at: timing.head_seen,
+        read_at: Some(now),
         unrelated_check_urls: rollup
             .into_iter()
             .flat_map(|r| r.contexts.checks.iter())

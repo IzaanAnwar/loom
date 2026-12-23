@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::gh::cmd::Output;
 
 const T0: &str = "2026-11-03T10:00:00.000Z";
 
@@ -40,8 +41,10 @@ struct Fake {
     missing: Vec<String>,
     /// The call (1-based) that fails as the network or sign-in would, and what it says.
     fail_call: Option<(usize, &'static str)>,
-    /// Detail calls naming more PRs than this time out (HTTP 502).
+    /// Detail calls naming more PRs than this time out, as `gh` shows it.
     slow_over: Option<usize>,
+    /// The timeout comes as GitHub's HTML error page rather than its GraphQL message.
+    slow_html: bool,
     remaining: u32,
 }
 
@@ -67,12 +70,17 @@ impl Fake {
         self
     }
 
+    /// What `gh api graphql` returns for `q`: GitHub's body on stdout, exiting non-zero when it carries errors.
     fn answer(&mut self, q: &str) -> std::result::Result<Vec<u8>, String> {
+        crate::gh::cmd::graphql_answer(self.gh(q))
+    }
+
+    fn gh(&mut self, q: &str) -> Output {
         self.calls.push(q.to_string());
         if let Some((n, why)) = self.fail_call
             && n == self.calls.len()
         {
-            return Err(why.into());
+            return Output { stdout: Vec::new(), stderr: why.into(), success: false };
         }
         let mut data = serde_json::Map::new();
         let mut errors = Vec::new();
@@ -89,12 +97,24 @@ impl Fake {
             })
             .collect();
         if self.slow_over.is_some_and(|max| details.len() > max) {
-            return Err("gh api graphql failed: gh: HTTP 502".into());
+            if self.slow_html {
+                let page = "<html><head><title>502 Bad Gateway</title></head></html>";
+                return Output { stdout: page.into(), stderr: "gh: HTTP 502".into(), success: false };
+            }
+            let msg = "Something went wrong while executing your query. This may be the result of a timeout, or it \
+                       could be a GitHub bug.";
+            let body = json!({"data": null, "errors": [{"message": msg}]}).to_string();
+            return Output { stdout: body.into_bytes(), stderr: format!("gh: {msg}"), success: false };
         }
         let refused = |n: &i64| self.never.contains(n) || (details.len() > 1 && self.heavy.contains(n));
         if !self.per_alias && details.iter().any(|(_, _, n)| refused(n)) {
             let e = json!({"type": "RESOURCE_LIMITS_EXCEEDED", "message": "Resource limits for this query exceeded."});
-            return Ok(json!({"data": null, "errors": [e]}).to_string().into_bytes());
+            let body = json!({"data": null, "errors": [e]}).to_string().into_bytes();
+            return Output {
+                stdout: body,
+                stderr: "gh: Resource limits for this query exceeded.".into(),
+                success: false,
+            };
         }
         for (alias, repo, n) in &details {
             if refused(n) {
@@ -143,7 +163,12 @@ impl Fake {
         }
         self.remaining = self.remaining.saturating_sub(1);
         data.insert("rateLimit".into(), json!({"cost": 1, "remaining": self.remaining, "resetAt": T0}));
-        Ok(json!({"data": data, "errors": errors}).to_string().into_bytes())
+        let success = errors.is_empty();
+        Output {
+            stdout: json!({"data": data, "errors": errors}).to_string().into_bytes(),
+            stderr: String::new(),
+            success,
+        }
     }
 
     fn read(&mut self, ask: &Ask) -> Got {
@@ -183,6 +208,7 @@ fn ask_for(fake: &Fake, stored: &[(&str, i64)]) -> Ask {
                 updated_at: Some(p.updated),
                 base: Some(p.base.into()),
                 settling: false,
+                read_at: Some(at(-120)),
             };
             ask.known.insert(url(repo, p.number), known);
         }
@@ -220,10 +246,10 @@ fn a_changed_pr_is_read_in_full_and_the_rest_stand() {
     prs[1].updated = at(0);
     prs[2].head = "moved".into();
     let got = f.read(&ask);
-    assert_eq!(f.detail_calls(), vec![vec![2, 3, 5]]);
+    assert_eq!(f.detail_calls(), vec![vec![5, 2, 3]], "the PR never read in full comes first");
     assert_eq!(got.stats.detailed, 3);
     let read: Vec<i64> = got.resp.data.as_ref().unwrap().prs().iter().map(|(_, p)| p.number).collect();
-    assert_eq!(read, vec![2, 3, 5]);
+    assert_eq!(read, vec![5, 2, 3]);
     assert_eq!(got.unchanged, vec![url("acme/app", 1), url("acme/app", 4)]);
 }
 
@@ -287,7 +313,8 @@ fn an_answer_with_data_and_refused_aliases_keeps_the_rest_and_reads_those_alone(
     assert!(got.stats.notes.iter().any(|n| n.contains("each is read again alone")), "{:?}", got.stats.notes);
 }
 
-/// A PR GitHub refuses even alone fails by itself: the others are read, its repo is not counted as read in full.
+/// A PR GitHub refuses even alone fails by itself, to be tried again by number: the others are read, and its repo
+/// still counts as read in full.
 #[test]
 fn a_pr_refused_even_alone_fails_by_itself() {
     let mut f = fake().repo("acme/app", (1..=3).map(open_pr).collect()).repo("acme/other", vec![open_pr(1)]);
@@ -297,7 +324,8 @@ fn a_pr_refused_even_alone_fails_by_itself() {
     assert_eq!(got.stats.detailed, 3, "acme/app #1 and #3, acme/other #1");
     assert_eq!(got.errors.len(), 1);
     assert!(got.errors[0].starts_with("acme/app#2: GitHub refuses to read it in full even alone"), "{:?}", got.errors);
-    assert!(got.repos["acme/app"].missed.is_some());
+    assert_eq!(got.unread.iter().map(|u| (u.repo.as_str(), u.number)).collect::<Vec<_>>(), vec![("acme/app", 2)]);
+    assert!(got.repos["acme/app"].missed.is_none());
     assert!(got.repos["acme/other"].missed.is_none());
 }
 
@@ -323,11 +351,10 @@ fn a_failed_call_or_spent_rate_limit_stops_the_read() {
     let ask = ask_for(&f, &[]);
     let got = f.read(&ask);
     assert_eq!(f.calls.len(), 2);
-    assert_eq!(got.stats.stopped.as_deref(), Some("gh: Bad credentials (HTTP 401)"));
+    assert!(got.stats.stopped.as_deref().unwrap().contains("gh: Bad credentials (HTTP 401)"), "{:?}", got.stats);
     assert!(got.repos["acme/app"].missed.is_some());
 
-    let spent =
-        r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for user ID 1."}]}"#;
+    let spent = r#"{"data":null,"errors":[{"type":"RATE_LIMIT","message":"API rate limit exceeded for user ID 1."}]}"#;
     let mut calls = 0;
     let got = read(&ask, &mut |_| {
         calls += 1;
@@ -364,27 +391,61 @@ fn a_moved_base_or_settling_ci_reads_an_unchanged_pr_again() {
     assert!(got.unchanged.is_empty());
 }
 
-/// A detail call GitHub times out on is read again in halves; one PR it times out on alone stops the read.
+/// A detail call GitHub times out on, as `gh` returns it (GraphQL's timeout message, or an HTML 502 page, with a
+/// non-zero exit), is read again in halves.
 #[test]
 fn a_detail_call_github_times_out_on_is_read_in_halves() {
-    let mut f = fake().repo("acme/app", (1..=4).map(open_pr).collect());
-    f.slow_over = Some(2);
-    let ask = ask_for(&f, &[]);
-    let got = f.read(&ask);
-    assert_eq!(f.detail_calls().len(), 3, "four, then two and two");
-    assert_eq!(got.stats.detailed, 4);
-    assert!(got.stats.stopped.is_none());
-    assert!(
-        got.stats.notes.iter().any(|n| n.contains("HTTP 502") && n.contains("read again in halves")),
-        "{:?}",
-        got.stats.notes
-    );
+    for html in [false, true] {
+        let mut f = fake().repo("acme/app", (1..=4).map(open_pr).collect());
+        (f.slow_over, f.slow_html) = (Some(2), html);
+        let ask = ask_for(&f, &[]);
+        let got = f.read(&ask);
+        assert_eq!(f.detail_calls().len(), 3, "four, then two and two");
+        assert_eq!(got.stats.detailed, 4, "{:?}", got.stats);
+        assert!(got.stats.stopped.is_none());
+        assert!(got.stats.notes.iter().any(|n| n.contains("read again in halves")), "{:?}", got.stats.notes);
+    }
+}
 
+/// A PR GitHub times out on even alone fails by itself; a second in a row stops the read as GitHub failing.
+#[test]
+fn a_pr_timing_out_alone_fails_by_itself_and_two_in_a_row_stop_the_read() {
     let mut f = fake().repo("acme/app", (1..=4).map(open_pr).collect());
     f.slow_over = Some(0);
+    let ask = ask_for(&f, &[]);
     let got = f.read(&ask);
-    assert_eq!(f.detail_calls().len(), 3, "four, two, then one that stops the read");
-    assert!(got.stats.stopped.as_deref().unwrap().contains("HTTP 502"));
+    assert_eq!(f.detail_calls(), vec![vec![1, 2, 3, 4], vec![1, 2], vec![1], vec![2]]);
+    assert_eq!(got.unread.len(), 2);
+    assert!(got.stats.stopped.as_deref().unwrap().contains("keeps timing out"), "{:?}", got.stats);
+
+    let mut f = fake().repo("acme/app", (1..=4).map(open_pr).collect());
+    f.slow_over = Some(1);
+    f.never = vec![1];
+    let got = f.read(&ask);
+    assert!(got.stats.stopped.is_none(), "one timeout and one refusal: {:?}", got.stats);
+    assert_eq!(got.stats.detailed, 3);
+}
+
+/// A full refresh too big for one sync goes on at the next, the longest unread first, so every open PR is read in
+/// full within ceil(250 / 160) syncs.
+#[test]
+fn a_full_refresh_reaches_every_open_pr_across_syncs() {
+    let mut f = fake().repo("acme/app", (1..=250).map(open_pr).collect());
+    let mut ask = ask_for(&f, &all_stored(&f));
+    ask.refresh_before = Some(at(-60));
+    let first = f.read(&ask);
+    assert!(!first.refreshed && first.stats.detailed > 100, "{:?}", first.stats);
+    let mut read: BTreeMap<String, ()> = BTreeMap::new();
+    for (_, p) in first.resp.data.as_ref().unwrap().prs() {
+        read.insert(p.url.clone(), ());
+        ask.known.get_mut(&p.url).unwrap().read_at = Some(at(0));
+    }
+    let second = f.read(&ask);
+    assert!(second.refreshed, "{:?}", second.stats);
+    for (_, p) in second.resp.data.as_ref().unwrap().prs() {
+        assert!(read.insert(p.url.clone(), ()).is_none(), "a PR refreshed twice before every PR was: {}", p.url);
+    }
+    assert_eq!(read.len(), 250);
 }
 
 /// A full sync's refresh that a low rate limit cuts short leaves no change unread: the repo still counts as read.
@@ -393,9 +454,26 @@ fn a_full_refresh_cut_short_does_not_hold_the_watermark() {
     let mut f = fake().repo("acme/app", (1..=3).map(open_pr).collect());
     f.remaining = RATE_RESERVE;
     let mut ask = ask_for(&f, &all_stored(&f));
-    ask.full = true;
+    ask.refresh_before = Some(at(0));
     let got = f.read(&ask);
     assert_eq!(f.calls.len(), 1);
     assert!(got.stats.notes.iter().any(|n| n.contains("3 PRs wait")), "{:?}", got.stats.notes);
     assert!(got.repos["acme/app"].missed.is_none());
+}
+
+/// A PR a wait watches is read in full though the list shows it unchanged; a PR backing off is left alone, and one
+/// due again is read by number though the list does not name it.
+#[test]
+fn watched_prs_and_due_retries_are_read_and_backing_off_ones_are_not() {
+    let mut f = fake().repo("acme/app", (1..=3).map(open_pr).collect());
+    f.repos.get_mut("acme/app").unwrap().push(FakePr { state: "MERGED", ..open_pr(9) });
+    let mut ask = ask_for(&f, &all_stored(&f));
+    ask.repos[0].done_since = at(0);
+    ask.watched.insert(url("acme/app", 1));
+    ask.backoff.insert(url("acme/app", 2));
+    ask.retry.push(Retry { url: url("acme/app", 9), repo: "acme/app".into(), number: 9 });
+    let got = f.read(&ask);
+    assert_eq!(f.detail_calls(), vec![vec![9, 1]]);
+    assert_eq!(got.unchanged, vec![url("acme/app", 3)]);
+    assert!(got.stats.notes.iter().any(|n| n.contains("1 PRs GitHub could not read wait")), "{:?}", got.stats.notes);
 }
