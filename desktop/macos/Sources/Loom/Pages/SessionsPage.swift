@@ -5,6 +5,7 @@ import SwiftUI
 struct SessionsPage: View {
     let model: TodayModel
     @State private var data = PageData("sessions.list")
+    @State private var paste: PasteLines?
 
     var body: some View {
         PageFrame(title: "Sessions", subtitle: "The last 7 days") {
@@ -22,6 +23,7 @@ struct SessionsPage: View {
         InsightsColumn {
             PageHeadline(title: headline(running: running.count, cutOff: restore.count),
                          lead: "Resume opens a terminal tab on the same conversation, in its folder and account.")
+            if let paste { PastePanel(paste: paste) { self.paste = nil }.padding(.horizontal, 10) }
             if !restore.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Label("Cut off: \(restore.map(name).joined(separator: ", "))", systemImage: "arrow.clockwise.circle")
@@ -29,8 +31,10 @@ struct SessionsPage: View {
                     Spacer(minLength: 8)
                     ActionButton {
                         let ids = JSON.array(restore.map { $0["session_id"] })
+                        paste = nil
                         guard let done = await data.fetch(model, "sessions.restore", ["ids": ids]) else { return }
                         model.notice = restoreNotice(done)
+                        paste = PasteLines(failed: done["failed"].array)
                         await data.load(model)
                     } title: {
                         Text("Restore \(restore.count)")
@@ -43,7 +47,7 @@ struct SessionsPage: View {
             SectionLabel("Recent sessions", count: sessions.count)
             if sessions.isEmpty { EmptyState.line("No session seen in the last 7 days.").padding(.horizontal, 10) }
             ForEach(sessions, id: \.["session_id"]) { session in
-                SessionRow(session: session, data: data, model: model)
+                SessionRow(session: session, data: data, model: model, paste: $paste)
             }
         }
     }
@@ -67,10 +71,62 @@ private func name(_ session: JSON) -> String {
     session["name"].string ?? String(session["session_id"].text.prefix(8))
 }
 
+/// Commands loom couldn't open a tab for, for the person to paste, and why.
+private struct PasteLines {
+    let why: String
+    let lines: [String]
+
+    init?(why: String, lines: [String]) {
+        guard !lines.isEmpty else { return nil }
+        self.why = why
+        self.lines = lines
+    }
+
+    init?(failed: [JSON]) {
+        let pastable = failed.filter { $0["paste"].string != nil }
+        self.init(why: pastable.map { $0["why"].text }.first ?? "", lines: pastable.compactMap { $0["paste"].string })
+    }
+}
+
+/// "Paste this in your terminal", with the commands and a Copy button.
+private struct PastePanel: View {
+    let paste: PasteLines
+    let dismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Paste this in your terminal", systemImage: "doc.on.clipboard").font(.headline)
+            Text(paste.why).font(.caption).foregroundStyle(.secondary)
+            Text(paste.lines.joined(separator: "\n")).font(.caption.monospaced()).textSelection(.enabled)
+            HStack {
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(paste.lines.joined(separator: "\n"), forType: .string)
+                }
+                Button("Dismiss", action: dismiss)
+            }
+        }
+        .pagePanel()
+    }
+}
+
+/// What a restore opened, and each tab that didn't open with why.
+private func restoreNotice(_ done: JSON) -> String {
+    let opened = done["opened"].array.count
+    let failed = done["failed"].array.map { "\($0["name"].text) (\($0["why"].text))" }
+    if failed.isEmpty { return "Opened \(opened)" }
+    return "Opened \(opened); not opened: \(failed.joined(separator: ", "))"
+}
+
+private func name(_ session: JSON) -> String {
+    session["name"].string ?? String(session["session_id"].text.prefix(8))
+}
+
 private struct SessionRow: View {
     let session: JSON
     let data: PageData
     let model: TodayModel
+    @Binding var paste: PasteLines?
     @State private var editing = false
     @State private var draft = ""
 
@@ -101,7 +157,11 @@ private struct SessionRow: View {
             }
             Spacer(minLength: 8)
             ActionButton {
-                await data.act(model, "session.resume", ["id": session["session_id"]], done: "Opened \(name(session))")
+                paste = nil
+                guard let done = await data.fetch(model, "session.resume", ["id": session["session_id"]]) else { return }
+                paste = PasteLines(why: done["not_opened"].text, lines: done["paste"].string.map { [$0] } ?? [])
+                if paste == nil { model.notice = "Opened \(name(session))" }
+                await data.load(model)
             } title: {
                 Text("Resume")
             }
