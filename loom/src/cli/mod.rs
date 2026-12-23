@@ -238,6 +238,17 @@ pub enum Command {
     /// Exit 5 while a gate is open.
     #[command(subcommand)]
     Gate(core::gate::GateCmd),
+    /// The owner's unlock window: `loom owner` (status and prompts per day), `loom owner lock`.
+    Owner {
+        #[command(subcommand)]
+        cmd: Option<core::owner::OwnerCmd>,
+    },
+    /// Full throttle: `loom throttle full [--for 12h]` lets agents merge and deploy to QA without asking you;
+    /// `loom throttle off`; `loom throttle` says whether it is on.
+    Throttle {
+        #[command(subcommand)]
+        cmd: Option<core::throttle::ThrottleCmd>,
+    },
     /// Full access for agents: the owner grants, revokes, anyone reads it.
     #[command(subcommand)]
     Grant(core::grant::GrantCmd),
@@ -433,6 +444,8 @@ pub fn dispatch(app: &mut App, cmd: Command) -> Result<Out> {
     match cmd {
         C::Work(c) => core::work::run(app, c),
         C::Comment(a) => core::work::comment(app, a),
+        C::Owner { cmd } => core::owner::run(app, cmd),
+        C::Throttle { cmd } => core::throttle::run(app, cmd),
         C::Run(c) => core::run::run(app, c),
         C::Roadmap(a) => core::work::roadmap(app, a),
         C::Next(a) => core::run::next(app, a),

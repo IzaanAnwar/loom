@@ -1455,29 +1455,8 @@ pub async fn room_threads(
     Ok(Json(s.db.read(move |r, ctx| ops::room::threads(r, ctx.now.minus(Duration::from_secs(hours * 3600)))).await?))
 }
 
-#[derive(Serialize)]
-pub struct RoomThread {
-    pub work: String,
-    pub title: String,
-    pub messages: Vec<ops::msg::Message>,
-    pub pins: Vec<ops::pin::Pin>,
-    pub artefacts: Vec<ops::artefact::Artefact>,
-}
-
-pub async fn room_thread(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<RoomThread>> {
-    Ok(Json(
-        s.db.read(move |r, ctx| {
-            let w = ops::need_work(r, &id)?;
-            Ok(RoomThread {
-                messages: ops::room::thread(r, ctx, &w.id)?,
-                pins: ops::pin::list(r, Some(&w.id), false)?,
-                artefacts: ops::artefact::list(r, Some(&w.id))?,
-                work: w.id,
-                title: w.title,
-            })
-        })
-        .await?,
-    ))
+pub async fn room_thread(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<ops::room::ItemThread>> {
+    Ok(Json(s.db.read(move |r, ctx| ops::room::item_thread(r, ctx, &id)).await?))
 }
 
 pub async fn room_digest(State(s): State<Shared>, Query(q): Query<Since>) -> ApiResult<Json<ops::room::Digest>> {

@@ -1289,7 +1289,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
     match cmd {
         LinkCmd::Join { url } => {
             app.write(Source::Cli, |_, ctx| {
-                ctx.as_owner("only the owner links this laptop to a team hub").map(|_| ())
+                let words = format!("link this laptop to the team hub at {url}");
+                ctx.as_owner_for(crate::owner::Act::Grant, &words, "only the owner links this laptop to a team hub")
+                    .map(|_| ())
             })?;
             let token = crate::sys::read_secret("The laptop token")?.trim().to_string();
             if !token.starts_with(crate::hub::TOKEN_PREFIX) {
@@ -1401,7 +1403,9 @@ pub fn run(app: &mut App, cmd: LinkCmd) -> Result<Out> {
             Out::new(&v, format!("{card} split into {}{story}", ids.join(", ")))
         }
         LinkCmd::Leave => {
-            app.write(Source::Cli, |_, ctx| ctx.as_owner("only the owner unlinks this laptop").map(|_| ()))?;
+            let words = "unlink this laptop from the team hub and forget its token";
+            let refusal = "only the owner unlinks this laptop";
+            app.write(Source::Cli, |_, ctx| ctx.as_owner_for(crate::owner::Act::Delete, words, refusal).map(|_| ()))?;
             let token = token_secret(app.db.path());
             let cleared = system_store::delete(app.secret_store()?, &token)?;
             remove_unfinished_tokens(&token.file);

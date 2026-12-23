@@ -39,8 +39,8 @@ pub enum RoomCmd {
     },
     /// Tell a member something (fyi).
     Say {
-        /// A session name, id or 6+ character id prefix; session/subagent; parent; repo:NAME; all. A subagent
-        /// without it reaches its parent session.
+        /// A session name, id or 6+ character id prefix; session/subagent; parent; repo:NAME; work:ID (the sessions
+        /// on that item); all. A subagent without it reaches its parent session.
         #[arg(long)]
         to: Option<String>,
         text: String,
@@ -591,7 +591,7 @@ fn confirm_public(app: &mut App, confirm: bool) -> Result<()> {
         if !ctx.is_human() || !ctx.actor.is_self || !crate::owner::at_terminal() {
             return Err(Error::refused("confirm a false positive from the owner's terminal"));
         }
-        ctx.prove_owner()
+        ctx.prove_owner_for(crate::owner::Act::Secret, "send a message that looked like it carried a credential")
     })
 }
 

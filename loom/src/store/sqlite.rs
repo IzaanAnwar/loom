@@ -1669,6 +1669,20 @@ impl SqliteTx<'_> {
     }
 }
 
+/// Whether mail is held under a name range, read through `mailbox_name`.
+const MAIL_HELD_UNDER: &str = "SELECT EXISTS (SELECT 1 FROM mailbox WHERE name >= ?1 AND name < ?2)";
+/// Drops a name range's mail held before a time, found through `mailbox_name`.
+const DROP_MAIL_BEFORE: &str = "DELETE FROM mailbox WHERE name >= ?1 AND name < ?2 AND held_at < ?3";
+
+/// The names starting with `prefix`, as a range an index can search: [prefix, prefix with its last character + 1).
+fn name_range(prefix: &str) -> (String, String) {
+    let mut end: Vec<char> = prefix.chars().collect();
+    if let Some(last) = end.pop() {
+        end.push(char::from_u32(last as u32 + 1).unwrap_or(char::MAX));
+    }
+    (prefix.to_string(), end.into_iter().collect())
+}
+
 impl Reader for SqliteTx<'_> {
     fn meta(&self, key: &str) -> Result<Option<String>> {
         self.one("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0))
@@ -2349,6 +2363,11 @@ impl Reader for SqliteTx<'_> {
 
     fn mailbox_names(&self) -> Result<Vec<(String, i64)>> {
         self.many("SELECT name, count(*) FROM mailbox GROUP BY name ORDER BY name", [], |r| Ok((r.get(0)?, r.get(1)?)))
+    }
+
+    fn mail_held_under(&self, prefix: &str) -> Result<bool> {
+        let (from, to) = name_range(prefix);
+        Ok(self.c.query_row(MAIL_HELD_UNDER, params![from, to], |r| r.get(0))?)
     }
 
     fn lock_waits(&self, domain: &str) -> Result<Vec<LockWait>> {
@@ -3451,6 +3470,11 @@ impl Tx for SqliteTx<'_> {
         Ok(seqs)
     }
 
+    fn drop_mail_before(&mut self, prefix: &str, before: Ts) -> Result<usize> {
+        let (from, to) = name_range(prefix);
+        Ok(self.c.execute(DROP_MAIL_BEFORE, params![from, to, before])?)
+    }
+
     fn put_lock_wait(&mut self, w: &LockWait) -> Result<()> {
         self.c.execute(
             &format!(
@@ -3651,6 +3675,61 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_dir_all(dir);
         plan
+    }
+
+    /// The plan of a mailbox statement over the `work:` name range.
+    fn mail_plan(name: &str, sql: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("loom-{name}-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("plan.db")).unwrap();
+        let (from, to) = name_range("work:");
+        let args: Vec<String> = vec![from, to, "2026-01-01T00:00:00.000Z".into()];
+        let n = sql.matches('?').count();
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params_from_iter(&args[..n]), |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        plan.join(" | ")
+    }
+
+    /// Item mail is found and expired through the mailbox's name index, never a scan of every held message.
+    #[test]
+    fn item_mail_is_read_and_dropped_by_the_name_index() {
+        for (name, sql) in [("mail-held", MAIL_HELD_UNDER), ("mail-drop", DROP_MAIL_BEFORE)] {
+            let plan = mail_plan(name, sql);
+            assert!(
+                plan.contains("SEARCH mailbox USING") && plan.contains("mailbox_name (name>? AND name<?)"),
+                "{plan}"
+            );
+        }
+    }
+
+    /// A name range holds exactly the names under its prefix, in any case.
+    #[test]
+    fn a_name_range_holds_its_prefix_only() {
+        let dir = std::env::temp_dir().join(format!("loom-mail-range-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("range.db")).unwrap();
+        let held = |name: &str, seq: i64| {
+            store
+                .conn
+                .execute("INSERT INTO mailbox (seq, name, held_at) VALUES (?, ?, 'x')", params![seq, name])
+                .unwrap();
+        };
+        held("worker", 1);
+        held("WORK:ITEM-1", 2);
+        let (from, to) = name_range("work:");
+        let under: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM mailbox WHERE name >= ?1 AND name < ?2", params![from, to], |r| r.get(0))
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(under, 1);
     }
 
     /// Replies to one message are found by their target (`event_reply_to`), not by walking every message since it:

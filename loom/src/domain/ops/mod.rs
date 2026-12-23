@@ -43,6 +43,7 @@ pub mod improve;
 pub mod inbox;
 pub mod issue;
 pub mod item_facts;
+pub mod item_reach;
 pub mod lanes;
 pub mod learning;
 pub mod lineage;
@@ -59,6 +60,7 @@ pub mod overlap;
 pub mod owner_room;
 pub mod people;
 pub mod pin;
+pub mod owner_proof;
 pub mod plan;
 pub mod plan_facts;
 pub mod process;
@@ -78,6 +80,7 @@ pub mod report;
 pub mod request;
 pub mod reserve;
 pub mod review;
+pub mod review_report;
 pub mod reviewer;
 pub mod roadmap;
 pub mod room;
@@ -90,6 +93,7 @@ pub mod standing;
 pub mod status;
 pub mod supervise;
 pub mod team;
+pub mod throttle;
 pub mod team_chat;
 pub mod team_deps;
 pub mod team_handoff;
@@ -162,11 +166,35 @@ impl<'a> Ctx<'a> {
         )))
     }
 
-    /// A human caller at the terminal proves they are the owner (Touch ID or the password, once per process);
-    /// the board's requests are proven by its sign-in, and loom's own background work needs no proof.
+    /// The context for an owner act (`owner::Act`): a human at the terminal asked with `words`, loom's words for the
+    /// act. A critical act is never an agent's, even under full access.
+    pub fn as_owner_for(&self, act: crate::owner::Act, words: &str, refusal: &str) -> Result<Ctx<'a>> {
+        if self.is_human() {
+            self.prove_owner_for(act, words)?;
+            return Ok(self.clone());
+        }
+        if act.critical() {
+            return Err(Error::refused(format!(
+                "{refusal}: it is a critical act, never an agent's, even with full access"
+            )));
+        }
+        self.as_owner(refusal)
+    }
+
+    /// A human caller at the terminal proves they are the owner for an ordinary act (Touch ID or the password, once
+    /// per unlock window); the board's requests are proven by its sign-in, and loom's own background work needs no
+    /// proof.
     pub fn prove_owner(&self) -> Result<()> {
         if self.is_human() && matches!(self.source, Source::Cli | Source::Import) {
             crate::owner::prove()?;
+        }
+        Ok(())
+    }
+
+    /// As `prove_owner`, for `act` shown as `words`: a critical act asks every time.
+    pub fn prove_owner_for(&self, act: crate::owner::Act, words: &str) -> Result<()> {
+        if self.is_human() && matches!(self.source, Source::Cli | Source::Import) {
+            crate::owner::prove_act(act, words)?;
         }
         Ok(())
     }
@@ -296,6 +324,7 @@ fn after_apply(tx: &mut dyn Tx, ctx: &Ctx, cause: &Event, applied: project::Appl
         }
         merge::retire(tx, ctx, url, cause.kind == ty::PR_MERGED)?;
     }
+    item_reach::on_event(tx, ctx, cause)?;
     for id in &refresh {
         project::refresh_work(tx, id)?;
     }
