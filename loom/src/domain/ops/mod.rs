@@ -63,6 +63,7 @@ pub mod pin;
 pub mod owner_proof;
 pub mod plan;
 pub mod plan_facts;
+pub mod principles;
 pub mod process;
 pub mod progress;
 pub mod prompt_answer;

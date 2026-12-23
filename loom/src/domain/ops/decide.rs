@@ -144,6 +144,10 @@ pub struct AskContext {
     pub routine: Option<String>,
     /// The text of the ask's body file, scanned with the rest.
     pub body: Option<String>,
+    /// What else the asker weighed, and why not (`principles.first_principles`).
+    pub alternatives: Option<String>,
+    /// What stops an agent doing it itself (`principles.no_self_limits`).
+    pub why_not_agent: Option<String>,
 }
 
 const FIELDS_MAX: usize = 12;
@@ -357,6 +361,38 @@ pub fn digest(r: &dyn Reader, since: Ts) -> Result<Vec<AutoDecided>> {
 /// and scope) hands back that decision; the asker's own open one is handed back; any other match is
 /// `Refused` naming it, and the asker waits on it (the caller reports exit 3 once that is committed). Tasks and notes
 /// are messages, not questions.
+/// With a principle switch on, an agent's ask names what else it weighed (a question), and why an agent can't do
+/// it (a task, or an ask that claims a limit); refused with what is missing otherwise.
+fn principle_gaps(r: &dyn Reader, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<()> {
+    use super::principles::{self as p, MIN_WORDS};
+    let repo = match input.work_id.as_deref() {
+        Some(id) => r.work(id)?.and_then(|w| w.repo),
+        None => None,
+    };
+    let thin = |v: &Option<String>| p::is_token(v.as_deref().unwrap_or_default(), MIN_WORDS);
+    let mut gaps = Vec::new();
+    let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
+    if question && thin(&extra.alternatives) && p::on(r, ctx.cfg, p::FIRST_PRINCIPLES, repo.as_deref())? {
+        gaps.push(format!(
+            "--alternatives \"<what else you weighed, and why not>\": {} Name the options you set aside",
+            p::QUESTION
+        ));
+    }
+    let claims = !p::limit_claims(&format!("{}\n{}", input.what, input.ask)).is_empty();
+    let task = input.kind == DecisionKind::Task;
+    if (task || claims) && thin(&extra.why_not_agent) && p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo.as_deref())? {
+        gaps.push(
+            "--why-not-agent \"<what stops an agent doing it>\": the command you ran and its error, or the rule that \
+             makes it the owner's (prod, money, secrets); otherwise do it yourself"
+                .to_string(),
+        );
+    }
+    match gaps.is_empty() {
+        true => Ok(()),
+        false => Err(Error::usage(format!("loom principles: this ask needs {}", gaps.join("; and ")))),
+    }
+}
+
 pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskContext) -> Result<Asked> {
     let question = !matches!(input.kind, DecisionKind::Task | DecisionKind::Note);
     let agent = ctx.actor.kind == ActorKind::Agent;
@@ -382,6 +418,9 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
         if !gaps.is_empty() {
             return Err(Error::usage(super::question::missing_text(&gaps)));
         }
+    }
+    if agent {
+        principle_gaps(&*tx, ctx, input, extra)?;
     }
     let follows = existing(&*tx, &extra.follows)?;
     if follows.len() < extra.follows.len() {
@@ -423,6 +462,11 @@ pub fn ask_owner(tx: &mut dyn Tx, ctx: &Ctx, input: &DecisionAsk, extra: &AskCon
     }
     check_shown(extra)?;
     let mut data = json!({});
+    for (key, value) in [("alternatives", &extra.alternatives), ("why_not_agent", &extra.why_not_agent)] {
+        if let Some(v) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            data[key] = v.into();
+        }
+    }
     if let Some(s) = extra.situation.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         data["situation"] = s.into();
     }

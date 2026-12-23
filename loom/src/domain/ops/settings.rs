@@ -330,6 +330,24 @@ pub const SPECS: &[Spec] = &[
         fallback: "on",
         about: "Teammates see when their messages to you were delivered and read, and you see the same for yours; off: your laptop reports none and shows none",
     },
+    Spec {
+        key: super::principles::FIRST_PRINCIPLES,
+        kind: Kind::Flag,
+        fallback: "off",
+        about: "First principles: plans, reviews and agents' owner asks must say what they inherited and why it is right, or loom refuses them; off: no check and no reminder",
+    },
+    Spec {
+        key: super::principles::NO_SELF_LIMITS,
+        kind: Kind::Flag,
+        fallback: "off",
+        about: "No self-limits: an agent's stop that claims it can't, or settles for less, is pushed back until it does the work or proves the limit (`loom limit prove`), and an agent's owner ask says why an agent can't do it; off: no check and no reminder",
+    },
+    Spec {
+        key: super::principles::SKIP_REPOS,
+        kind: Kind::Text,
+        fallback: "",
+        about: "Repos (keys or names, comma separated) where both principle checks stay off even when switched on",
+    },
 ];
 
 pub fn spec(key: &str) -> Result<&'static Spec> {

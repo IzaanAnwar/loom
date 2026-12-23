@@ -47,6 +47,8 @@ pub struct Facts {
     pub cycle_days: BTreeMap<String, f64>,
     /// Plan keys already done (a live plan): no duration, no part in the checks.
     pub done: Vec<String>,
+    /// `principles.first_principles` is on: the plan says what it inherited and why that is right.
+    pub first_principles: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -128,7 +130,7 @@ pub struct Report {
     pub blocking: usize,
 }
 
-const CHECKS_NEVER_ACCEPTED: &[&str] = &["cycle", "owner", "unknown_person"];
+const CHECKS_NEVER_ACCEPTED: &[&str] = &["cycle", "owner", "unknown_person", "first_principles"];
 const TRIALS: usize = 1000;
 /// Effort an item without an estimate is assumed to take, working days.
 const DEFAULT_ESTIMATE: Range3 = Range3 { low: 1.0, likely: 2.0, high: 4.0 };
@@ -786,6 +788,18 @@ fn loom_id(d: &str) -> bool {
 pub fn check(plan: &PlanFile, facts: &Facts, fc: &Forecast) -> Vec<Finding> {
     use Severity::{Block, Warn};
     let mut out = Vec::new();
+    if facts.first_principles && crate::domain::ops::principles::is_token(&plan.plan.inherited, 15) {
+        out.push(finding(
+            "first_principles",
+            Block,
+            None,
+            format!(
+                "[plan] inherited is missing or too thin: {} For each practice the plan keeps as it is, say why it \
+                 is right here, and what the design would be from scratch",
+                crate::domain::ops::principles::QUESTION
+            ),
+        ));
+    }
     let keys: BTreeSet<&str> = plan.items.iter().map(|i| i.key.as_str()).collect();
     let open = |i: &&PlanFileItem| !facts.done.contains(&i.key);
     let reach = reach(plan);

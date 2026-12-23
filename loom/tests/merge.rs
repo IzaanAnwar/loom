@@ -2187,4 +2187,27 @@ fn a_change_that_changes_nothing_asks_nobody_and_writes_nothing() {
     let board = env.try_as(&human(), Source::Ui, |tx, ctx| ops::settings::set(tx, ctx, key, Some("app"), None));
     assert_eq!(board.unwrap().value, format!("acme/acme-app@{APP_ID}"), "saved unchanged");
     assert_eq!(env.db_read(|r| r.events(&q)).len(), written, "nothing written");
+/// With `principles.first_principles` on, a review on the head counts only with its first-principles answer.
+#[test]
+fn a_review_counts_only_with_a_first_principles_answer_when_the_switch_is_on() {
+    let mut env = Env::new("merge-first-principles");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    ready_pr(&mut env, &w);
+    assert!(check_as(&mut env, &human(), PR).ok, "off: any passing review counts");
+
+    let key = ops::principles::FIRST_PRINCIPLES;
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some("on"), None));
+    let c = check_as(&mut env, &human(), PR);
+    let missing = c.ready.as_ref().unwrap().missing.join("\n");
+    assert!(!c.ok && missing.contains("First principles"), "{missing}");
+
+    let answered = EvidenceAdd {
+        body_md: "No findings.\n## First principles\nThe retry wrapper is habit but right here: GitHub drops calls \
+                  under load. The change settled for polling where a webhook exists; noted as a follow-up."
+            .into(),
+        ..review(&w)
+    };
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &answered));
+    assert!(check_as(&mut env, &human(), PR).ok, "a review with its answer counts");
 }

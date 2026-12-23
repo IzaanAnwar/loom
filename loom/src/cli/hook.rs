@@ -377,6 +377,8 @@ fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> 
         parts.push(text::resumable(&runs, more));
         parts.push(named(b.rest)?);
         parts.push(format!("loom: {}", ops::capacity::compute(r, ctx)?.line));
+        let repo = input.cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
+        parts.extend(ops::principles::reminder(r, ctx.cfg, ctx.now, repo.as_deref())?);
         parts.push(text::room_join(&ops::room::who(r, ctx, false)?, reopened));
         parts.extend(crate::cli::core::plugin::stale_note());
         let full = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
@@ -1675,6 +1677,18 @@ fn clip(s: &str, max: usize) -> &str {
 
 fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.as_deref() else { return Ok(silent()) };
+    // A subagent that claims a limit without proof goes on until it does the work or proves it.
+    if let Some(sid) = input.session_id.as_deref() {
+        let transcript = input
+            .agent_transcript_path
+            .clone()
+            .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
+        let report =
+            transcript.as_deref().and_then(system::last_handback).or_else(|| input.last_assistant_message.clone());
+        if let Some(reason) = limit_check(app, input, sid, report.as_deref())? {
+            return Ok(reply(json!({"decision": "block", "reason": reason})));
+        }
+    }
     // The subagent's foreground calls ended with it (its background jobs run on, P11); what they made is judged, and
     // a report for it goes to its session.
     if let Some(me) = commit_watch::member(input) {
@@ -1812,6 +1826,7 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
     // The reply after a block: a corrected "Needs you" block is recorded, and nothing blocks a second time.
     if input.stop_hook_active {
         needs_you(app, input, sid)?;
+        limit_check(app, input, sid, None)?;
         return Ok(silent());
     }
     let reason = match needs_you(app, input, sid)? {
@@ -1819,7 +1834,36 @@ fn stop_verdict(app: &mut App, input: &Input) -> Result<Out> {
         None if input.agent_id.is_none() => handoff_nudge(app, sid)?,
         None => None,
     };
-    Ok(reason.map_or_else(silent, |r| reply(json!({"decision": "block", "reason": r}))))
+    let reasons: Vec<String> = reason.into_iter().chain(limit_check(app, input, sid, None)?).collect();
+    Ok(match reasons.is_empty() {
+        true => silent(),
+        false => reply(json!({"decision": "block", "reason": reasons.join("\n\n")})),
+    })
+}
+
+/// With `principles.no_self_limits` on: a final message that claims a limit without proof blocks the stop once;
+/// the reply after a block settles each claim. `message` is the text to read, else the stop's own.
+fn limit_check(app: &mut App, input: &Input, sid: &str, message: Option<&str>) -> Result<Option<String>> {
+    let message = match message {
+        Some(m) => Some(m.to_string()),
+        None => input
+            .last_assistant_message
+            .clone()
+            .or_else(|| input.transcript_path.as_deref().and_then(system::last_assistant_text)),
+    };
+    let Some(message) = message.filter(|m| !m.trim().is_empty()) else { return Ok(None) };
+    let agent = input.agent_id.as_deref();
+    app.write(Source::Hook, |tx, ctx| {
+        let repo = input.cwd.as_deref().and_then(|c| ctx.cfg.gh.repo_for_path(c));
+        if !ops::principles::on(&*tx, ctx.cfg, ops::principles::NO_SELF_LIMITS, repo.as_deref())? {
+            return Ok(None);
+        }
+        if input.stop_hook_active {
+            ops::principles::after_block(tx, ctx, sid, agent, &message)?;
+            return Ok(None);
+        }
+        ops::principles::stop_check(tx, ctx, sid, agent, &message)
+    })
 }
 
 /// A reply must carry the "Needs you" block when the owner items this session presents changed since its
