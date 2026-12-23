@@ -1852,7 +1852,12 @@ fn limit_check(app: &mut App, input: &Input, sid: &str) -> Result<Option<String>
             .or_else(|| path.as_deref().and_then(system::last_assistant_text))
             .unwrap_or_default()
     };
-    let check = if input.stop_hook_active { Check::Settle } else { Check::Stop };
+    // A subagent's challenge may have come at its hand-back, so its next stop is no block reply.
+    let check = match (input.stop_hook_active, agent) {
+        (true, _) => Check::Settle,
+        (false, Some(_)) => Check::Either,
+        (false, None) => Check::Stop,
+    };
     let main_message = (agent.is_none()).then(|| message(None));
     limit_gate(app, input, sid, check, main_message.as_deref(), |turn| message(turn))
 }
@@ -1863,18 +1868,17 @@ fn pre_handback(app: &mut App, input: &Input) -> Result<Out> {
     let (Some(sid), Some(report)) = (input.session_id.as_deref(), input.tool_input["message"].as_str()) else {
         return Ok(silent());
     };
-    let waiting =
-        |app: &mut App| app.read(|r, _| Ok(ops::principles::pending(r, sid, input.agent_id.as_deref())?.is_some()));
-    let check = if waiting(app)? { Check::Settle } else { Check::Stop };
-    let reason = limit_gate(app, input, sid, check, Some(report), |_| report.to_string())?;
+    let reason = limit_gate(app, input, sid, Check::Either, Some(report), |_| report.to_string())?;
     Ok(reason.map_or_else(silent, refuse_tool))
 }
 
-/// What a limit check does: challenge a new claim, or settle the challenge waiting.
+/// What a limit check does: challenge a new claim, settle the challenge waiting, or settle one if one waits and
+/// else challenge.
 #[derive(Clone, Copy, PartialEq)]
 enum Check {
     Stop,
     Settle,
+    Either,
 }
 
 /// Whether a limit check reads the turn: not for a stop whose message, known without it, claims nothing.
@@ -1909,8 +1913,13 @@ fn limit_gate(
     let repo = |cfg: &crate::config::Config| input.cwd.as_deref().and_then(|c| cfg.gh.repo_for_path(c));
     let (on, waiting) = app.read(|r, ctx| {
         let on = p::on(r, ctx.cfg, p::NO_SELF_LIMITS, repo(ctx.cfg).as_deref())?;
-        Ok((on, on && check == Check::Settle && p::pending(r, sid, agent)?.is_some()))
+        Ok((on, on && check != Check::Stop && p::pending(r, sid, agent)?.is_some()))
     })?;
+    let check = match check {
+        Check::Either if waiting => Check::Settle,
+        Check::Either => Check::Stop,
+        _ => check,
+    };
     if !on || (check == Check::Settle && !waiting) {
         return Ok(None);
     }
@@ -1928,7 +1937,7 @@ fn limit_gate(
             Check::Settle => {
                 p::after_block(tx, ctx, sid, agent, repo.as_deref(), &message, turn.as_ref()).map(|_| None)
             }
-            Check::Stop => p::stop_check(tx, ctx, sid, agent, repo.as_deref(), &message, turn.as_ref()),
+            Check::Stop | Check::Either => p::stop_check(tx, ctx, sid, agent, repo.as_deref(), &message, turn.as_ref()),
         }
     })
 }

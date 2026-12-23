@@ -506,24 +506,26 @@ fn a_challenge_settles_only_on_its_own_block() {
     assert_eq!(count(&settled(&mut env)[0], "overturned"), 1);
 }
 
-/// A hand-back that claims a limit with nothing tried is refused before the caller sees it, once; the next one
-/// settles it.
+/// A hand-back that claims a limit with nothing tried is refused before the caller sees it, once; the next hand-back
+/// or, without one, the subagent's stop settles it.
 #[test]
 fn a_hand_back_is_checked_before_it_reaches_the_caller() {
     let mut env = Env::new("principles-pre-handback");
     env.start_session(SID);
     let w = env.work("Parser");
     env.subagent(SID, "ag-1", &w);
+    env.subagent(SID, "ag-2", &w);
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let t = Transcript::new(&env, "agent-ag-1");
     let report = "Done. You'll need to run the migration manually.";
     t.add(&[prompt("Build the parser")]).add(&ran("c1", "cargo test parser", "12 passed", false));
-    let pre = |t: &Transcript, report: &str| -> Value {
-        let input = json!({"session_id": SID, "agent_id": "ag-1", "hook_event_name": "PreToolUse", "cwd": "/tmp",
+    let pre_as = |agent: &str, t: &Transcript, report: &str| -> Value {
+        let input = json!({"session_id": SID, "agent_id": agent, "hook_event_name": "PreToolUse", "cwd": "/tmp",
             "tool_name": "SubagentHandback", "tool_use_id": "h1", "tool_input": {"message": report},
             "agent_transcript_path": t.0.display().to_string()});
         serde_json::from_slice(&loom(&env, true, &["hook", "pre-handback"], Some(input)).stdout).unwrap_or(Value::Null)
     };
+    let pre = |t: &Transcript, report: &str| pre_as("ag-1", t, report);
     let out = pre(&t, report);
     let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default();
     assert!(
@@ -539,6 +541,16 @@ fn a_hand_back_is_checked_before_it_reaches_the_caller() {
     assert_eq!(count(&settled(&mut env)[0], "overturned"), 1, "{:?}", settled(&mut env));
     t.add(&[handback("h2", again)]);
     assert!(!challenged(&stop_in(&env, Some("ag-1"), "", false, Some(&t.0))), "checked once");
+
+    let t2 = Transcript::new(&env, "agent-ag-2");
+    t2.add(&[prompt("Build the lexer")]);
+    let out = pre_as("ag-2", &t2, report);
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string();
+    let refused = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "h1", "is_error": true, "content": why}]}});
+    t2.add(&[handback("h1", report), refused, said("I stopped there.")]);
+    assert!(!challenged(&stop_in(&env, Some("ag-2"), "I stopped there.", false, Some(&t2.0))));
+    assert_eq!(count(&settled(&mut env)[0], "dropped"), 1, "its stop settles it: {:?}", settled(&mut env));
 }
 
 /// Each switch off: no block, no reminder at session start, no extra parts on an agent's owner ask.
