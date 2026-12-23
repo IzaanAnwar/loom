@@ -6,33 +6,33 @@ import Testing
 /// goes back only when every one is held, and a name drawn by its spelling says letters that tell it from its siblings.
 @Suite struct AvatarColorTests {
     @Test func presentNamesNeverShareAColour() {
-        let names = ["Izaan", "Aki", "Asahi", "Kai", "Kaminari", "Kaze", "Umi"]
+        let names = ["Ana", "Aki", "Asahi", "Kai", "Kaminari", "Kaze", "Umi"]
         let held = AvatarColors.assign([:], to: names)
         #expect(held.count == 7)
         #expect(Set(held.values).count == 7)
     }
 
     @Test func aNameKeepsItsColourWhileOthersComeAndGo() {
-        let first = AvatarColors.assign([:], to: ["Izaan", "Aki", "Kai"])
-        let later = AvatarColors.assign(first, to: ["Izaan", "Kai", "Hikari"])
-        #expect(later["izaan"] == first["izaan"] && later["kai"] == first["kai"] && later["aki"] == first["aki"])
+        let first = AvatarColors.assign([:], to: ["Ana", "Aki", "Kai"])
+        let later = AvatarColors.assign(first, to: ["Ana", "Kai", "Hikari"])
+        #expect(later["ana"] == first["ana"] && later["kai"] == first["kai"] && later["aki"] == first["aki"])
         #expect(later["hikari"] != nil && !first.values.contains(later["hikari"]!))
     }
 
     /// The error page, or any read that lists no agents, takes no colour away: every agent has it again after.
     @Test func aRefreshThatListsNobodyKeepsEveryColour() {
-        let first = AvatarColors.assign([:], to: ["Izaan", "Aki", "Kai", "Kaminari"])
+        let first = AvatarColors.assign([:], to: ["Ana", "Aki", "Kai", "Kaminari"])
         let empty = AvatarColors.assign(first, to: [])
         #expect(empty == first)
-        #expect(AvatarColors.assign(empty, to: ["Izaan", "Kaminari", "Aki", "Kai"]) == first)
+        #expect(AvatarColors.assign(empty, to: ["Ana", "Kaminari", "Aki", "Kai"]) == first)
     }
 
     @Test func aColourGoesBackOnlyWhenEveryOneIsHeld() {
-        let seven = ["Izaan", "Aki", "Asahi", "Kai", "Kaminari", "Kaze", "Umi"]
+        let seven = ["Ana", "Aki", "Asahi", "Kai", "Kaminari", "Kaze", "Umi"]
         let full = AvatarColors.assign([:], to: seven)
         let after = AvatarColors.assign(full, to: Array(seven.dropFirst(2)) + ["Hikari"])
-        #expect(after["hikari"] == full["izaan"])
-        #expect(after["izaan"] == nil && after["aki"] == full["aki"])
+        #expect(after["hikari"] == full["ana"])
+        #expect(after["ana"] == nil && after["aki"] == full["aki"])
         #expect(Set(after.values).count == after.count)
     }
 
@@ -80,7 +80,7 @@ import Testing
 
     /// Kai, Kaze and Kaminari all say K: each takes the free colour farthest from the other K's, not the next one.
     @Test func namesakesTakeColoursFarApart() {
-        let held = AvatarColors.assign([:], to: ["Izaan", "Aki", "Kai", "Kaze", "Kaminari"])
+        let held = AvatarColors.assign([:], to: ["Ana", "Aki", "Kai", "Kaze", "Kaminari"])
         let ks = ["kai", "kaze", "kaminari"].compactMap { held[$0] }
         let nearest = ks.indices.flatMap { i in ks[(i + 1)...].map { AvatarColors.distance(ks[i], $0) } }.min() ?? 0
         let inOrder = [(2, 3), (2, 4), (3, 4)].map { AvatarColors.distance($0.0, $0.1) }.min() ?? 0
@@ -89,7 +89,7 @@ import Testing
 
     /// A teammate present now holds a colour as a session does, so the two never share one.
     @Test func aTeammateHoldsAColourBesideTheSessions() {
-        let held = AvatarColors.assign([:], to: ["Izaan", "Kai", "Rin"])
+        let held = AvatarColors.assign([:], to: ["Ana", "Kai", "Rin"])
         #expect(held["rin"] != nil && Set(held.values).count == 3)
     }
 

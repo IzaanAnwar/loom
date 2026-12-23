@@ -16,7 +16,7 @@ public static class Ui
 {
     public static bool IsDark { get; set; }
 
-    // CER-850: the mockup's roles, one value per theme (the Mac app's Tokens.swift). Orange means "needs you" only;
+    // ITEM-850: the mockup's roles, one value per theme (the Mac app's Tokens.swift). Orange means "needs you" only;
     // red means failed only.
     public static Brush TextPrimary => Pick(0x1D1D1F, 0xF2F2F5);
     public static Brush TextSecondary => Pick(0x4F4F55, 0xC9C9CF);

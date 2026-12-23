@@ -22,7 +22,7 @@ import Testing
             .deletingLastPathComponent().deletingLastPathComponent().appending(path: "loom/fixtures/contract/\(name)")
     }
 
-    private func item(_ fields: String, id: String = "CER-1") throws -> BoardItem {
+    private func item(_ fields: String, id: String = "ITEM-1") throws -> BoardItem {
         let json = "{\"id\": \"\(id)\", \"title\": \"A long title\", \"short\": \"Short\", \(fields)}"
         return BoardItem(try JSONDecoder().decode(AgentCard.self, from: Data(json.utf8)))
     }
@@ -65,41 +65,41 @@ import Testing
 
     // MARK: Since you looked
 
-    /// loom's answer: CER-12 merged, CER-14's CI failed and is red, CER-15 is quiet, CER-16 waits on CER-15. CER-12 also
+    /// loom's answer: ITEM-12 merged, ITEM-14's CI failed and is red, ITEM-15 is quiet, ITEM-16 waits on ITEM-15. ITEM-12 also
     /// asks the owner: the ask is its chip, so it sits with what moved.
     @Test func eachOpenItemGoesToTheFirstGroupThatHolds() throws {
         let report = try JSONDecoder().decode(WorkSince.self, from: Data(contentsOf: Self.fixture("work-since.json")))
         let open = #""stage": "building", "place": "worked_on", "stage_since": "2026-12-18T05:00:00Z""#
         let items = try [
-            item(#""stage": "in_pr", "place": "in_review", "ask": "decision", "stage_since": "2026-12-18T05:00:00Z""#, id: "CER-12"),
-            item(open, id: "CER-14"), item(open, id: "CER-15"), item(open, id: "CER-16"), item(open, id: "CER-17"),
-            item(#""stage": "in_prod", "state": "done", "finished_at": "2026-12-19T09:00:00Z""#, id: "CER-18"),
+            item(#""stage": "in_pr", "place": "in_review", "ask": "decision", "stage_since": "2026-12-18T05:00:00Z""#, id: "ITEM-12"),
+            item(open, id: "ITEM-14"), item(open, id: "ITEM-15"), item(open, id: "ITEM-16"), item(open, id: "ITEM-17"),
+            item(#""stage": "in_prod", "state": "done", "finished_at": "2026-12-19T09:00:00Z""#, id: "ITEM-18"),
         ]
         let split = SinceYouLooked(items, report: report)
-        #expect(split.moved.map(\.id) == ["CER-12", "CER-14"])
-        #expect(split.stuck[.silent]?.map(\.id) == ["CER-15"])
-        #expect(split.stuck[.waitingOn]?.map(\.id) == ["CER-16"])
-        #expect(split.rest.map(\.id) == ["CER-17"])
+        #expect(split.moved.map(\.id) == ["ITEM-12", "ITEM-14"])
+        #expect(split.stuck[.silent]?.map(\.id) == ["ITEM-15"])
+        #expect(split.stuck[.waitingOn]?.map(\.id) == ["ITEM-16"])
+        #expect(split.rest.map(\.id) == ["ITEM-17"])
         let notes = report.notes
-        #expect(notes["CER-14"] == WorkSince.Note(line: "CI failed · 2h", isBad: true))
-        #expect(notes["CER-16"] == WorkSince.Note(line: "Waiting on CER-15, stuck for 26h", isBad: false))
+        #expect(notes["ITEM-14"] == WorkSince.Note(line: "CI failed · 2h", isBad: true))
+        #expect(notes["ITEM-16"] == WorkSince.Note(line: "Waiting on ITEM-15, stuck for 26h", isBad: false))
     }
 
     /// Moves keep loom's order, newest first; an item both moved and stuck says its move.
     @Test func movesKeepLoomsOrder() throws {
         let report = try JSONDecoder().decode(WorkSince.self, from: Data(#"""
             {"since": "2026-12-19T07:00:00.000Z",
-             "moved": [{"id": "CER-3", "at": "2026-12-19T08:00:00.000Z", "tone": "merged", "line": "a"},
-                       {"id": "CER-2", "at": "2026-12-19T09:00:00.000Z", "tone": "bad", "line": "b"}],
-             "stuck": [{"id": "CER-2", "reason": "checks_failing", "since": "2026-12-15T09:00:00.000Z", "tone": "bad", "line": "CI red on #9 for 4d"},
-                       {"id": "CER-4", "reason": "a_new_reason", "since": "2026-12-15T09:00:00.000Z", "tone": "bad", "line": "d"}]}
+             "moved": [{"id": "ITEM-3", "at": "2026-12-19T08:00:00.000Z", "tone": "merged", "line": "a"},
+                       {"id": "ITEM-2", "at": "2026-12-19T09:00:00.000Z", "tone": "bad", "line": "b"}],
+             "stuck": [{"id": "ITEM-2", "reason": "checks_failing", "since": "2026-12-15T09:00:00.000Z", "tone": "bad", "line": "CI red on #9 for 4d"},
+                       {"id": "ITEM-4", "reason": "a_new_reason", "since": "2026-12-15T09:00:00.000Z", "tone": "bad", "line": "d"}]}
             """#.utf8))
-        let split = SinceYouLooked(try ["CER-2", "CER-3", "CER-4"].map { try item(#""stage": "building""#, id: $0) }, report: report)
-        #expect(split.moved.map(\.id) == ["CER-3", "CER-2"])
-        #expect(split.stuck[.other]?.map(\.id) == ["CER-4"])
+        let split = SinceYouLooked(try ["ITEM-2", "ITEM-3", "ITEM-4"].map { try item(#""stage": "building""#, id: $0) }, report: report)
+        #expect(split.moved.map(\.id) == ["ITEM-3", "ITEM-2"])
+        #expect(split.stuck[.other]?.map(\.id) == ["ITEM-4"])
         let notes = report.notes
-        #expect(notes["CER-2"] == WorkSince.Note(line: "b", isBad: true))
-        #expect(notes["CER-4"] == WorkSince.Note(line: "d", isBad: true), "loom says when stuck turns red")
+        #expect(notes["ITEM-2"] == WorkSince.Note(line: "b", isBad: true))
+        #expect(notes["ITEM-4"] == WorkSince.Note(line: "d", isBad: true), "loom says when stuck turns red")
     }
 
     /// An answer read from an older look is not applied: the owner has looked again since it was asked.
@@ -177,7 +177,7 @@ import Testing
 
     /// A handoff note's byline names its writer as a person reads them, and leaves out a time it cannot read.
     @Test func aHandoffBylineSaysWhoWroteIt() {
-        #expect(HandoffNote(body: "", updatedAt: "not a time", updatedBy: "izaan").byline == "Izaan")
+        #expect(HandoffNote(body: "", updatedAt: "not a time", updatedBy: "ana").byline == "Ana")
         #expect(HandoffNote(body: "", updatedAt: "", updatedBy: "agent:main").byline == "A session")
     }
 
@@ -216,7 +216,7 @@ import Testing
 
     private static func session(_ state: String, _ minutes: Int, name: String = "Kaze", work: String? = nil,
                                 line: String = "Working, no item linked", ended: Bool = false) throws -> AgentBoard.LiveSession {
-        let on = work.map { #", "work": {"id": "CER-868", "title": "loom vcs", "short": "\#($0)", "stage": "building"}"# } ?? ""
+        let on = work.map { #", "work": {"id": "ITEM-868", "title": "loom vcs", "short": "\#($0)", "stage": "building"}"# } ?? ""
         let end = ended ? #", "ended_at": "2026-12-18T10:00:00Z""# : ""
         let json = #"{"id": "\#(name)", "name": "\#(name)", "state": "\#(state)", "minutes": \#(minutes), "line": "\#(line)"\#(on)\#(end)}"#
         return try JSONDecoder().decode(AgentBoard.LiveSession.self, from: Data(json.utf8))
@@ -259,11 +259,11 @@ import Testing
             if let at { card["opened_at"] = .string(at) }
             return Need(kind: .ask(Ask(card: .object(card))))
         }
-        let needs = [ask("D-1", "Kai", "CER-1", "2026-12-18T10:00:00Z"), ask("D-2", "kai", "CER-2", "2026-12-16T10:00:00Z"),
-                     ask("D-3", "Aki", "CER-1", nil)]
+        let needs = [ask("D-1", "Kai", "ITEM-1", "2026-12-18T10:00:00Z"), ask("D-2", "kai", "ITEM-2", "2026-12-16T10:00:00Z"),
+                     ask("D-3", "Aki", "ITEM-1", nil)]
         #expect(Need.oldest(needs) { $0.from.map(Need.asker) } == ["kai": Need.Open(title: needs[1].short, at: Self.date("2026-12-16T10:00:00Z"))])
         #expect(needs[1].isFrom("Kai") && !needs[1].isFrom("Aki") && !needs[1].isFrom(nil), "an asker is matched in any case")
-        #expect(Need.oldest(needs, by: \.work).mapValues(\.at) == ["CER-1": Self.date("2026-12-18T10:00:00Z"), "CER-2": Self.date("2026-12-16T10:00:00Z")])
+        #expect(Need.oldest(needs, by: \.work).mapValues(\.at) == ["ITEM-1": Self.date("2026-12-18T10:00:00Z"), "ITEM-2": Self.date("2026-12-16T10:00:00Z")])
     }
 
     /// An ask names its session as it was written: a stopped "Kai" is found by an ask from "kai".
@@ -303,9 +303,9 @@ import Testing
         #expect(shell.filterWords.isEmpty)
         shell.labelFilter = ["vcs"]
         shell.assigneeFilter = ["kai"]
-        shell.moduleFilter = "CER-868"
+        shell.moduleFilter = "ITEM-868"
         shell.stageFilter = ["in_pr"]
-        #expect(shell.filterWords == ["label “vcs”", "assigned to kai", "module CER-868", "in In review"])
+        #expect(shell.filterWords == ["label “vcs”", "assigned to kai", "module ITEM-868", "in In review"])
         shell.labelFilter = ["vcs", "app"]
         #expect(shell.filterWords.first == "labels “app”, “vcs”")
         shell.assigneeFilter = []; shell.moduleFilter = nil; shell.stageFilter = []
@@ -315,7 +315,7 @@ import Testing
         shell.asksOnly = true
         #expect(shell.hasFilters && shell.filterSummary.hasSuffix(" · 3 filters"))
         let asking = try item(#""stage": "in_pr", "place": "in_review", "areas": ["app"], "ask": "decision""#)
-        let quiet = try item(#""stage": "in_pr", "place": "in_review", "areas": ["app"]"#, id: "CER-2")
+        let quiet = try item(#""stage": "in_pr", "place": "in_review", "areas": ["app"]"#, id: "ITEM-2")
         shell.showsArchived = false
         #expect(shell.matches(asking) && !shell.matches(quiet), "Asks You keeps only items that ask")
         shell.showsArchived = true

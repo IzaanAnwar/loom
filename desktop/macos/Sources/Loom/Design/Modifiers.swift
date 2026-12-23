@@ -30,7 +30,7 @@ extension String {
 
     /// The text without a first line that repeats one of `titles` shown above it: a leading copy of a title, up to and
     /// including the ":" or "," after it, is dropped and the rest starts with a capital; with fewer than three words
-    /// left the line goes. A copy may name a repo in full where the title shortens it ("certping-pki-cert-manager#703"
+    /// left the line goes. A copy may name a repo in full where the title shortens it ("acme-pki-manager#703"
     /// for "cert-manager#703"). Nil when nothing is left.
     func withoutLeading(_ titles: String...) -> String? {
         var paragraphs = trimmed.components(separatedBy: "\n\n")

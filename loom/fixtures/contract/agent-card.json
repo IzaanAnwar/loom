@@ -10,7 +10,7 @@
       "kind": "dep",
       "stage": "planned",
       "state": "in_review",
-      "work_id": "CER-129"
+      "work_id": "ITEM-129"
     },
     {
       "decision_id": "D-7",
@@ -36,9 +36,9 @@
   "ext_source": null,
   "finished_at": "2026-12-10T09:00:00.000Z",
   "horizon": "now",
-  "id": "CER-131",
+  "id": "ITEM-131",
   "overridden": false,
-  "parent_id": "CER-130",
+  "parent_id": "ITEM-130",
   "priority": "high",
   "released_in": null,
   "repo": "acme-app",

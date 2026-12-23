@@ -211,7 +211,7 @@ final class Shell {
         !assigneeFilter.isEmpty || !labelFilter.isEmpty || moduleFilter != nil || !stageFilter.isEmpty || showsArchived || asksOnly
     }
 
-    /// The filters that narrow the page, in words: "label vcs", "assigned to kai", "module CER-868", "in In review".
+    /// The filters that narrow the page, in words: "label vcs", "assigned to kai", "module ITEM-868", "in In review".
     var filterWords: [String] {
         var words: [String] = []
         if !labelFilter.isEmpty { words.append((labelFilter.count == 1 ? "label " : "labels ") + labelFilter.sorted().map { "“\($0)”" }.joined(separator: ", ")) }

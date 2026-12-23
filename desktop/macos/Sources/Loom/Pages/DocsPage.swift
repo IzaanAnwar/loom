@@ -71,7 +71,7 @@ struct DocsPage: View {
 /// A document an agent opened, as its row shows it: made once per answer, not on every draw.
 struct OpenedDoc: Identifiable, Hashable {
     let path: String
-    /// The file's name, with its folder when that says more ("cer-870 / proof.md") or when another document has the
+    /// The file's name, with its folder when that says more ("item-870 / proof.md") or when another document has the
     /// same name.
     let name: String
     let by: String

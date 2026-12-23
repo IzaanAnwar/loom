@@ -53,10 +53,10 @@ import Testing
 
     /// A pool and an account go by their person's name from loom's people list, as the PR report names him.
     @Test @MainActor func aPoolAndAnAccountTakeTheirPersonsName() {
-        let people = ["owais": "Owais"]
-        #expect(PlainWords.limit("pool:owais-a", people: people) == "Owais’s builders")
-        #expect(PlainWords.account(".claude-owais-a", people: people) == "Owais’s account")
-        #expect(PlainWords.account(".claude-owais-a") == "Owais A’s account", "before the list is read: its words, no hyphen")
+        let people = ["omar": "Omar"]
+        #expect(PlainWords.limit("pool:omar-a", people: people) == "Omar’s builders")
+        #expect(PlainWords.account(".claude-omar-a", people: people) == "Omar’s account")
+        #expect(PlainWords.account(".claude-omar-a") == "Omar A’s account", "before the list is read: its words, no hyphen")
         #expect(PlainWords.account(".claude") == "Main account")
     }
 }

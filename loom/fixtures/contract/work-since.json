@@ -2,13 +2,13 @@
   "since": "2026-12-19T08:00:00.000Z",
   "moved": [
     {
-      "id": "CER-12",
+      "id": "ITEM-12",
       "at": "2026-12-19T10:00:00.000Z",
       "tone": "merged",
       "line": "Merged \u00b7 2h"
     },
     {
-      "id": "CER-14",
+      "id": "ITEM-14",
       "at": "2026-12-19T09:20:00.000Z",
       "tone": "bad",
       "line": "CI failed \u00b7 2h"
@@ -16,26 +16,26 @@
   ],
   "stuck": [
     {
-      "id": "CER-14",
+      "id": "ITEM-14",
       "reason": "checks_failing",
       "since": "2026-12-19T08:00:00.000Z",
       "tone": "plain",
       "line": "CI red on #728 for 2h"
     },
     {
-      "id": "CER-15",
+      "id": "ITEM-15",
       "reason": "silent",
       "since": "2026-12-18T08:00:00.000Z",
       "tone": "plain",
       "line": "No commit or message for 26h"
     },
     {
-      "id": "CER-16",
+      "id": "ITEM-16",
       "reason": "waiting_on",
-      "on": "CER-15",
+      "on": "ITEM-15",
       "since": "2026-12-18T08:00:00.000Z",
       "tone": "plain",
-      "line": "Waiting on CER-15, stuck for 26h"
+      "line": "Waiting on ITEM-15, stuck for 26h"
     }
   ]
 }

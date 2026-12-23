@@ -16,7 +16,7 @@ import Testing
     @Test func aHelperTakesTheMarkOfTheSessionItWorksFor() {
         #expect(SpeakerMark.family("Kaze/builder-50") == "Kaze")
         #expect(SpeakerMark.family("Kaze builder") == "Kaze")
-        #expect(SpeakerMark.family("Codex CertPing Security") == "Codex CertPing Security")
+        #expect(SpeakerMark.family("Codex Acme Security") == "Codex Acme Security")
         let unnamed = RoomMember(["handle": "6b11181a", "session_id": "s3"])
         let other = RoomMember(["handle": "01a22e84", "session_id": "s4"])
         #expect(unnamed.markName == other.markName)

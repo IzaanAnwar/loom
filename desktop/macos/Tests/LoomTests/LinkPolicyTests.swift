@@ -38,10 +38,10 @@ import Testing
 
     @Test func webMailAndLoomLeaveTheApp() throws {
         let folder = try Folder()
-        #expect(folder.route("https://github.com/certping-labs/loom/pull/6") == .system)
+        #expect(folder.route("https://github.com/acme-labs/loom/pull/6") == .system)
         #expect(folder.route("http://localhost:3000/board") == .system)
         #expect(folder.route("mailto:owner@example.org") == .system)
-        #expect(folder.route("loom://work/CER-850") == .loom)
+        #expect(folder.route("loom://work/ITEM-850") == .loom)
     }
 
     @Test(arguments: ["smb://server/share", "javascript:alert(1)", "ssh://host", "vnc://host", "x-apple.systempreferences:", "run.command", "notes.md"])

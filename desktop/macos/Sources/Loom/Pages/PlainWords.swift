@@ -43,13 +43,13 @@ enum PlainWords {
         switch folder {
         case "": return "Default account"
         case ".claude": return "Main account"
-        case ".claude-alt": return "Second account"
+        case ".claude-second": return "Second account"
         default: return "\(owner(folder.replacingOccurrences(of: ".claude-", with: ""), people: people))’s account"
         }
     }
 
-    /// Whose a pool or account is, by loom's people list (id to display name): "owais-a" is "Owais" when loom knows
-    /// an "owais", so a person has one name on every page; else its words, "Owais A".
+    /// Whose a pool or account is, by loom's people list (id to display name): "omar-a" is "Omar" when loom knows
+    /// an "omar", so a person has one name on every page; else its words, "Omar A".
     static func owner(_ handle: String, people: [String: String]) -> String {
         let parts = handle.split(separator: "-").map(String.init)
         if let first = parts.first, let name = people[first.lowercased()] { return name }

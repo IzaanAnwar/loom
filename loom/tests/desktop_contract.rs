@@ -91,7 +91,7 @@ fn a_stopped_asker_stays_listed_with_when_it_ended() {
         line: "Pick the plan page's look".into(),
         ask: Some(Ask { ask_id: "D-1".into(), kind: "decision", ask_name: "Pick the plan page's look".into() }),
         work: Some(SessionWork {
-            id: "CER-868".into(),
+            id: "ITEM-868".into(),
             title: "loom vcs: a better git for agents".into(),
             short: "loom vcs".into(),
             stage: Stage::Building,

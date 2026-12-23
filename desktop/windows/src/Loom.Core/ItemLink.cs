@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace Loom.Core;
 
 /// <summary>
-/// The <c>loom://</c> links the apps copy and open (CER-850): <c>loom://work/&lt;id&gt;</c> for a local item or a
+/// The <c>loom://</c> links the apps copy and open (ITEM-850): <c>loom://work/&lt;id&gt;</c> for a local item or a
 /// shared one (<c>shared:&lt;ULID&gt;</c>), the older <c>loom://item/shared:&lt;id&gt;</c>, <c>loom://decision/D-n</c>,
 /// <c>loom://session/&lt;name&gt;</c>, a place (<c>loom://today</c>, board, agents, room, insights) and
 /// <c>loom://settings</c>. Only a well-formed value is taken from one; anything else in a link opens nothing.

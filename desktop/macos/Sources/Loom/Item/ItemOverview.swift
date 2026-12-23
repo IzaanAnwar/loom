@@ -200,7 +200,7 @@ struct ItemOverview: View {
 }
 
 extension HandoffNote {
-    /// Who wrote it and when, short: "Izaan · 17 Dec, 14:32".
+    /// Who wrote it and when, short: "Ana · 17 Dec, 14:32".
     var byline: String {
         let who = PlainWords.actor(updatedBy)
         let when = updatedAt.loomDate.map { Clock.dayAndTime($0) }

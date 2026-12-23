@@ -24,7 +24,7 @@ nonisolated enum TextStyle {
     static let footnote = Font.system(size: 11)
     /// The kind of a card above its words: "Question", "Merge".
     static let eyebrow = Font.system(size: 11, weight: .semibold)
-    /// An item's or a pull request's name, "CER-868" or "#728": a name, not code, so in the text face with even digits.
+    /// An item's or a pull request's name, "ITEM-868" or "#728": a name, not code, so in the text face with even digits.
     static let itemID = Font.system(size: 11, weight: .medium).monospacedDigit()
     /// A branch, a tag or a file: code, in the code face.
     static let mono = Font.system(size: 11, weight: .medium, design: .monospaced)
