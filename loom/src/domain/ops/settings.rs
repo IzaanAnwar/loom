@@ -205,6 +205,12 @@ pub const SPECS: &[Spec] = &[
         about: "`loom session restore` reopens sessions cut off within this long of the latest one cut off",
     },
     Spec {
+        key: "session.describe_account",
+        kind: Kind::Text,
+        fallback: "",
+        about: "Claude account folder that pays for description refreshes (e.g. .claude-two); empty: the session's own",
+    },
+    Spec {
         key: "scheduler.cache_ttl",
         kind: Kind::Duration,
         fallback: "24h",

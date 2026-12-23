@@ -199,9 +199,12 @@ impl Processes {
         Processes(out.map(|o| parse_processes(&String::from_utf8_lossy(&o.stdout))))
     }
 
-    /// Whether `pid` runs `comm`; true when `ps` couldn't answer, so nothing is reopened on a guess.
+    /// Whether `pid` runs `comm`; without a `ps` listing (Windows), whether `pid` is alive at all.
     pub fn runs(&self, pid: i64, comm: &str) -> bool {
-        self.0.as_ref().is_none_or(|all| all.get(&pid).is_some_and(|c| c == comm))
+        match &self.0 {
+            Some(all) => all.get(&pid).is_some_and(|c| c == comm),
+            None => u32::try_from(pid).is_ok_and(alive),
+        }
     }
 }
 
@@ -283,5 +286,17 @@ mod tests {
         assert_eq!(parse_boottime("nonsense"), None);
         let procs = parse_processes("  1 /sbin/launchd\n6297 claude\n");
         assert_eq!((procs.get(&6297).map(String::as_str), procs.len()), (Some("claude"), 2));
+    }
+
+    /// Without a `ps` listing a pid that ended reads as not running, and this process as running.
+    #[cfg(unix)]
+    #[test]
+    fn without_a_listing_only_live_pids_run() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let ended = i64::from(child.id());
+        child.wait().unwrap();
+        let unlisted = Processes(None);
+        assert!(!unlisted.runs(ended, "claude"));
+        assert!(unlisted.runs(i64::from(std::process::id()), "anything"));
     }
 }

@@ -698,6 +698,9 @@ fn member_line(m: &room::RoomMember, words: Option<&str>) -> String {
     if !m.work.is_empty() {
         parts.push(m.work.join(", "));
     }
+    if let Some(d) = &m.described {
+        parts.push(format!("on: {}", d.replace('\n', " ")));
+    }
     match (words, &m.running, &m.doing) {
         (Some(w), _, _) if !w.is_empty() => parts.push(w.to_string()),
         (_, Some(r), _) => parts.push(format!("running since {}: {}", r.since, r.command)),

@@ -139,6 +139,7 @@ operations! {
     SessionsList => "sessions.list",
     SessionResume => "session.resume",
     SessionsRestore => "sessions.restore",
+    SessionDescribe => "session.describe",
 }
 
 /// The agent board: work still going, or with `done` the newest finished items.
@@ -167,6 +168,17 @@ pub struct ItemArgs {
 #[serde(deny_unknown_fields)]
 pub struct SessionsRestoreArgs {
     pub ids: Vec<String>,
+}
+
+/// `session.describe`: a session's description; `refresh` asks a small model, `text` writes it by hand.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDescribeArgs {
+    pub id: String,
+    #[serde(default)]
+    pub refresh: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// `agent.order`: moves a local item to a plan lane (`now`, `next`, `later`), before `before` or at the lane's end.
