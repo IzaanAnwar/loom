@@ -208,7 +208,7 @@ pub fn may_write(r: &dyn Reader, ctx: &Ctx, sid: &str) -> Result<()> {
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, sid: &str, text: &str, by: &str) -> Result<Description> {
     let s = tx.session(sid)?.ok_or_else(|| Error::not_found("session", sid))?;
     may_write(&*tx, ctx, sid)?;
-    let text = clean(text);
+    let text = crate::domain::mask::withhold_lines(&clean(text));
     if text.is_empty() {
         return Err(Error::usage("a description needs some words"));
     }
@@ -246,6 +246,13 @@ const INJECTED: &[&str] = &[
     "bash-stdout",
     "bash-stderr",
     "user-prompt-submit-hook",
+    "user_shell_command",
+    "turn_aborted",
+    "subagent_notification",
+    "skill",
+    "collaboration_mode",
+    "model_switch",
+    "INSTRUCTIONS",
 ];
 
 /// `text` with every injected block taken out; a block left open runs to the end.
@@ -358,8 +365,7 @@ pub struct Request {
 }
 
 /// Builds the refresh request for `session` from its items, their handoffs and its transcript tail, secrets
-/// withheld. A Codex session asks Codex under its own home; a Claude session asks Claude under the
-/// `session.describe_account` setting's account, else its own.
+/// withheld, asked of Claude under the `session.describe_account` setting's account, else the session's own.
 pub fn request(r: &dyn Reader, cfg: &crate::config::Config, session: &Resume, home: &Path) -> Result<Request> {
     let mut on = Vec::new();
     for w in items(r, &session.session_id)? {
