@@ -214,18 +214,23 @@ pub const CRITICAL_ONLY: &str = "decide.critical_only";
 
 /// Whole words that make an ask critical.
 const CRITICAL_WORDS: &str = "prod drop drops dropping users database databases wipe rebase grant grants everyone \
-     ship email emails slack tweet post money pay payout funds funding secret secrets legal vendor vendors";
+     ship email emails slack tweet post money pay payout funds funding secret secrets legal vendor vendors \
+     admin admins administrator revoke revoked token tokens public publicly subscription subscriptions org orgs \
+     organization organisation 2fa mfa sso env firewall cancel seat seats license licence licensing budget buy \
+     collaborator collaborators maintainer maintainers ownership nuke bypass archive live open-source gdpr privacy";
 
 /// Stems that make an ask critical at the start of a word.
 const CRITICAL_STEMS: &str = "production migrat delet truncat purg destroy irreversib eras backup credential \
      password rotat billing invoice stripe refund pric payment spend charg publish announc permission deploy releas \
-     customer contract upload invit force-push";
+     customer contract upload invit force-push purchas offboard";
 
 /// Phrases that make an ask critical.
 const CRITICAL_PHRASES: &str = "force push|git log|git history|rewrite history|rewritten history|api key|api keys|\
      api token|access token|private key|ssh key|to main|into main|to master|into master|main branch|go live|to live|\
      on live|live database|live site|admin on|admin access|admin rights|access to|release tag|git tag|public repo|\
-     repo public|make it public";
+     repo public|make it public|write access|read access|push access|from the org|from the team|off the team|\
+     to the team|upgrade the plan|downgrade the plan|paid plan|team plan|repo private|make it private|open source|\
+     branch protection|dns record|dns records|point dns";
 
 /// The critical word, stem or phrase `text` holds, or a `$` in it, if any.
 pub fn critical_stem(text: &str) -> Option<&'static str> {

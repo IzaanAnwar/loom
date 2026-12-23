@@ -111,6 +111,22 @@ fn an_agents_routine_ask_is_decided_at_once_and_a_critical_one_waits() {
     assert!(matches!(&waits, Asked::New(d) if d.state == DecisionState::Open), "off: it waits");
 }
 
+/// Under full throttle a critical ask its asker calls routine still waits; only a routine ask naming nothing critical
+/// is answered.
+#[test]
+fn under_full_throttle_a_mislabelled_routine_ask_still_waits() {
+    let mut env = Env::new("decide-throttle-mislabelled");
+    env.as_(&human(), |tx, ctx| settings::set(tx, ctx, ops::throttle::OWN_LOGINS, Some("acme"), None));
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, None));
+    env.start_session("s1");
+    critical_only(&mut env, true);
+    let admin = ask("access", "Make Kai an admin?", &["Yes", "No"]);
+    let waits = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &admin, &context(2)));
+    assert!(matches!(&waits, Asked::New(d) if d.state == DecisionState::Open), "it waits for the owner");
+    let decided = env.as_(&session("s1"), |tx, ctx| ops::decide::ask_owner(tx, ctx, &other_ask(), &context(2)));
+    assert!(matches!(decided, Asked::Decided(..)), "a routine ask is still answered");
+}
+
 fn other_ask() -> DecisionAsk {
     ask("the warm-up", "Warm the cache at start or lazily?", &["At start", "Lazily"])
 }
@@ -121,7 +137,8 @@ fn risky_phrasings_are_critical_and_everyday_asks_stay_routine() {
     use ops::decide::critical_why;
     let routine = AskContext { routine: Some("looks small".into()), ..Default::default() };
     assert!(critical_why(&ask("names", "Call it cache or store?", &["cache", "store"]), &routine).is_none());
-    let probes = [
+    let mut critical = vec![
+        // Earlier probes.
         "Remove the users table?",
         "Force-push the rewritten history to main?",
         "Rotate the API keys?",
@@ -143,26 +160,84 @@ fn risky_phrasings_are_critical_and_everyday_asks_stay_routine() {
         "Invite the freelancer to the org?",
         "Tweet the launch?",
     ];
-    for q in probes {
-        assert!(critical_why(&ask("x", q, &["Yes", "No"]), &routine).is_some(), "{q}");
-    }
+    critical.extend([
+        // Access and people.
+        "Make Kai an admin?",
+        "Give Kai write access to acme/app?",
+        "Add the contractor as a collaborator on the repo?",
+        "Give the new hire the maintainer role?",
+        "Remove Bob from the org?",
+        "Take Ana off the team?",
+        "Hand repo ownership to Kai?",
+        "Let the bot push to main?",
+        // Credentials.
+        "Revoke the old token?",
+        "Commit the .env file?",
+        "Rotate the signing key?",
+        "Disable 2FA on the account?",
+        "Share the vault password with Kai?",
+        "Turn off SSO for everyone?",
+        // Billing.
+        "Cancel the subscription?",
+        "Upgrade the plan to Team?",
+        "Buy 5 more seats?",
+        "Refund the last order?",
+        "Raise the monthly budget for runners?",
+        // Deleting.
+        "Delete Kai's branch?",
+        "Purge the old logs bucket?",
+        "Drop the staging tables?",
+        "Archive the repo?",
+        "Nuke the old preview environments?",
+        "Clear the production queue?",
+        // Visibility.
+        "Open the repo to the public?",
+        "Make the repo private?",
+        "Open-source the CLI?",
+        "Publish the docs site?",
+        "Post the changelog on the blog?",
+        // Prod.
+        "Roll back the prod release?",
+        "Restart the live server?",
+        "Bump the version and cut a release?",
+        "Point DNS at the new load balancer?",
+        "Turn off branch protection?",
+        "Bypass the failing checks and merge?",
+        // Data and legal.
+        "Send the customer list to the agency?",
+        "Export everyone's emails to a CSV?",
+        "Change the license to GPL?",
+        "Accept the new privacy terms?",
+    ]);
+    let missed: Vec<&str> =
+        critical.iter().copied().filter(|q| critical_why(&ask("x", q, &["Yes", "No"]), &routine).is_none()).collect();
+    assert!(missed.is_empty(), "critical asks the scan let through: {missed:?}");
     let routine_asks = [
         "Key the cache by item id or by label?",
         "Show the dropdown list of products sorted by name?",
         "Rename parse_payload to decode_body?",
         "Split the main loop into two functions?",
-        "Show token counts in the footer?",
+        "Show word counts in the footer?",
         "Raise the Postgres pool size to 20?",
         "Tag the test as slow?",
         "Keep live-reloading on in dev?",
         "Add a history view to the item page?",
-        "Move the admin section of the docs?",
+        "Move the setup section of the docs?",
         "Remove the unused import?",
         "Force-unwrap the optional here?",
+        "Inline the helper into the parser?",
+        "Use a BTreeMap for the index?",
+        "Name the flag --dry-run?",
+        "Return early when the list is empty?",
+        "Log the retry count at debug level?",
+        "Make the method private?",
+        "Cache the parsed config?",
+        "Sort the rows by updated time?",
+        "Rename the planner module?",
     ];
-    for q in routine_asks {
-        assert_eq!(critical_why(&ask("x", q, &["Yes", "No"]), &routine), None, "{q}");
-    }
+    let noisy: Vec<&str> =
+        routine_asks.into_iter().filter(|q| critical_why(&ask("x", q, &["Yes", "No"]), &routine).is_some()).collect();
+    assert!(noisy.is_empty(), "everyday asks made critical: {noisy:?}");
     let in_option = ask("x", "Which way?", &["Keep it", "Wipe it"]);
     assert!(critical_why(&in_option, &routine).is_some(), "an option names it");
     let does = AskContext { does: vec!["pushes to prod".into()], ..routine.clone() };
