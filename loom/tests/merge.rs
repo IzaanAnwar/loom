@@ -2208,6 +2208,7 @@ fn a_review_counts_only_with_a_first_principles_answer_when_the_switch_is_on() {
             .into(),
         ..review(&w)
     };
+    env.advance(1);
     env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &answered));
     assert!(check_as(&mut env, &human(), PR).ok, "a review with its answer counts");
 }
