@@ -39,7 +39,7 @@ struct SessionsPage: View {
                     }
                     PageHeading(title: "Recent sessions", count: list.count, detail: "the last 7 days")
                     if list.array.isEmpty { EmptyLine("No session seen in the last 7 days.") }
-                    ForEach(Array(list.array.enumerated()), id: \.offset) { _, session in
+                    ForEach(list.array, id: \.["session_id"].text) { session in
                         SessionRow(session: session, data: data, model: model, paste: $paste)
                     }
                 }

@@ -184,13 +184,18 @@ pub fn open_with(
 
 /// Why `t` opened no tab, from its script's error; macOS answers -1743 when loom may not send it Apple Events.
 fn not_opened(t: Terminal, err: &str) -> String {
-    match err.contains("-1743") {
-        true => format!(
-            "loom may not control {}: allow it in System Settings > Privacy & Security > Automation, or paste this",
-            t.app().trim_end_matches(".app")
-        ),
-        false => format!("{} didn't open a tab: {err}", t.name()),
+    if error_number(err) == Some(-1743) {
+        let app = t.app().trim_end_matches(".app");
+        format!("loom may not control {app}: allow it in System Settings > Privacy & Security > Automation.")
+    } else {
+        format!("{} didn't open a tab: {err}", t.name())
     }
+}
+
+/// The error number osascript ends its error with: `… execution error: Not authorized … (-1743)`.
+fn error_number(err: &str) -> Option<i32> {
+    let (_, tail) = err.trim_end().rsplit_once('(')?;
+    tail.strip_suffix(')')?.parse().ok()
 }
 
 #[cfg(test)]
@@ -271,6 +276,18 @@ mod tests {
         let why = refused.unwrap_err();
         assert!(why.starts_with("loom may not control Ghostty: allow it in System Settings > Privacy"), "{why}");
         let _ = std::fs::remove_dir_all(scriptable.parent().unwrap());
+    }
+
+    /// Only osascript's own -1743 error number asks for the Automation permission.
+    #[test]
+    fn only_the_error_number_minus_1743_asks_for_automation() {
+        let asks = |err: &str| not_opened(Terminal::Ghostty, err).starts_with("loom may not control Ghostty");
+        assert!(asks("0:12: execution error: Not authorized to send Apple events to Ghostty. (-1743)\n"));
+        assert!(!asks("execution error: Ghostty got an error. (-17430)"));
+        assert!(!asks("can't open /tmp/x-1743/run (-1728)"));
+        assert!(!asks("no such file: /w/(-1743)/a"));
+        let why = not_opened(Terminal::Ghostty, "Not authorized. (-1743)");
+        assert_eq!(why, "loom may not control Ghostty: allow it in System Settings > Privacy & Security > Automation.");
     }
 
     /// A terminal whose plist names no dictionary, or names one it doesn't ship, runs nothing at all.
