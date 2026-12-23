@@ -5,25 +5,21 @@ use loom::clock::SystemClock;
 use loom::config::Config;
 use loom::contract::{
     AgentEdit, AgentListArgs, AgentOrder, ChangesArgs, ChangesPage, DecisionAnswerArgs, GithubPoll, GithubSignIn,
-    ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit,
-    SharedId, SharedItem, Space,
+    ItemArgs, Operation, RepoPickArgs, SettingArgs, SharedArchive, SharedCommentArgs, SharedEdit, SharedId, SharedItem,
+    Space,
 };
 use loom::domain::event::refreshes_pages;
 use loom::domain::input::WorkEdit;
 use loom::domain::item_key::Labels;
-use loom::domain::model::{Event, Source};
+use loom::domain::model::Source;
+use loom::domain::ops::today_board::AgentFilter;
 use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
-use loom::domain::ops::{today, today_board, work};
+use loom::domain::ops::{timeline, today_board, work};
 use loom::error::{Error, Result};
 use loom::gh::api::{self as github_api, DeviceCode, Endpoints, Poll};
 use loom::gh::host as github;
 use loom::link::desktop;
-use loom::domain::model::Source;
-use loom::domain::ops::{Ctx, decide, need_decision, proven, settings};
 use loom::store::Reader;
-use loom::domain::ops::today_board::AgentFilter;
-use loom::domain::ops::{timeline, today_board, work};
-use loom::error::{Error, Result};
 use loom::store::{Db, EventQuery, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -469,15 +465,23 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
+    let edit = || settings::Edit::To(Some(&args.value));
     let repo_ids = |app: &mut App| {
-        app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, Some(&args.value)))?.complete(loom::gh::repo_id)
+        app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit()))?.complete(loom::gh::repo_id)
     };
     let native = app.read(|r, ctx| {
         require_owner(ctx)?;
         ask_native(r)
     })?;
     let ids = repo_ids(app)?;
-    let confirmation = settings::confirmation(&app.cfg, &args.key, Some(&args.value), &ids)?;
+    let confirmation = app.read(|r, ctx| settings::confirmation(r, ctx.cfg, &args.key, edit(), &ids))?;
+    let Some(confirmation) = confirmation else {
+        // A setting that needs no confirmation, or a value that changes nothing.
+        return app.write(Source::Ui, |tx, ctx| {
+            require_owner(ctx)?;
+            settings::set(tx, ctx, &args.key, Some(&args.value), None)
+        });
+    };
     if native {
         loom::owner::confirm_action(loom::owner::Act::of_key(&args.key), &confirmation.words)?;
     }
@@ -485,13 +489,11 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     // A critical key, who merges included, takes the owner's system check; any other takes his click.
     app.write(Source::Ui, |tx, ctx| {
         require_owner(ctx)?;
-        match native {
-            true => {
-                let confirmed =
-                    settings::Confirmed { confirmation: &confirmation, proven: None, ids_after: &ids_after };
-                settings::set_confirmed(tx, ctx, &args.key, Some(&args.value), None, &confirmed)
-            }
-            false => settings::set(tx, ctx, &args.key, Some(&args.value), None),
+        if native {
+            let confirmed = settings::Confirmed { confirmation: &confirmation, proven: None, ids_after: &ids_after };
+            settings::set_confirmed(tx, ctx, &args.key, edit(), None, &confirmed)
+        } else {
+            settings::set(tx, ctx, &args.key, Some(&args.value), None)
         }
     })
 }
