@@ -65,6 +65,12 @@ pub const SPECS: &[Spec] = &[
         about: "Each gh call loom makes is stopped after this long and recorded as a failed sync",
     },
     Spec {
+        key: crate::gh::snapshot::CI_SETTLE_KEY,
+        kind: Kind::Duration,
+        fallback: "60s",
+        about: "A PR head's CI counts as green only this long after GitHub first showed it, so checks an app registers late are waited for",
+    },
+    Spec {
         key: "sync.stale_after",
         kind: Kind::Duration,
         fallback: "15m",

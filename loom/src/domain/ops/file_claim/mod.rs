@@ -470,10 +470,11 @@ pub fn judge_made(
     Ok(v)
 }
 
-/// A rival's version as it stands now, from the caller's repo: `None` when the caller already has a reservation's
-/// version of its file (the same blob at the path, or the commit it landed in: a stack, however its base was
-/// rebased since), else the reservation judged at its branch's current tip when that tip still holds it, not at the
-/// base it was made on. A PR's head is judged as synced.
+/// A rival's version as it stands now, from the caller's repo.
+///
+/// `None` when the caller already has it: the same blob at the path, or the commit it landed in (a stack, however its
+/// base was rebased). Otherwise the branch's current tip when [`git::since`] finds one, else the reservation as it
+/// was made. A PR's head is judged as synced.
 fn current(ours: &git::Tree, rival: &Rival, b: &Budget) -> std::result::Result<Option<git::Theirs>, NoAnswer> {
     let Some(res) = &rival.res else { return Ok(Some(rival.theirs.clone())) };
     let (blob, mode) = (res.blob.as_deref(), res.mode.as_deref());

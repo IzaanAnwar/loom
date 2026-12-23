@@ -71,6 +71,8 @@ struct Pull<'a> {
     refused: &'a [&'a str],
     /// Workflow jobs that failed with no step run but no word from GitHub why, by name.
     stepless: &'a [&'a str],
+    /// Workflow jobs GitHub cancelled, by name.
+    cancelled: &'a [&'a str],
     /// The head commit's tree.
     tree: &'a str,
     /// GitHub's node id for the PR; empty: `PR_<number>`.
@@ -94,6 +96,7 @@ impl Pull<'static> {
         running: &[],
         refused: &[],
         stepless: &[],
+        cancelled: &[],
         tree: TREE,
         pr_id: "",
         opened_at: "2026-11-03T09:00:00Z",
@@ -129,7 +132,8 @@ fn sync(env: &mut Env, work: &str, p: Pull) -> loom::gh::SyncReport {
             let running = p.running.iter().enumerate().map(ran("live", "IN_PROGRESS", None, 1, ""));
             let refused = p.refused.iter().enumerate().map(ran("job", "COMPLETED", Some("FAILURE"), 0, BILLING));
             let stepless = p.stepless.iter().enumerate().map(ran("none", "COMPLETED", Some("FAILURE"), 0, ""));
-            let nodes: Vec<_> = failed.chain(running).chain(refused).chain(stepless).collect();
+            let cancelled = p.cancelled.iter().enumerate().map(ran("stop", "COMPLETED", Some("CANCELLED"), 1, ""));
+            let nodes: Vec<_> = failed.chain(running).chain(refused).chain(stepless).chain(cancelled).collect();
             json!({"state": state, "contexts": {"nodes": nodes, "pageInfo": {"hasNextPage": false}}})
         }
     };
@@ -735,7 +739,10 @@ fn no_ci_never_makes_a_pr_ready_for_an_agent() {
     sync(&mut env, &w, Pull { rollup: "", ..Pull::default() });
     evidence(&mut env, &w, HEAD, &[]);
     let c = check_as(&mut env, &session("s1"), PR);
-    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("no checks ran on 1234567")));
+    let missing = c.ready.unwrap().missing;
+    assert!(!c.ok && missing.iter().any(|m| m.contains("no checks ran on 1234567")));
+    let how = "this repo runs no checks on pull requests: add one, or merge with the owner's approval";
+    assert!(missing.iter().any(|m| m.contains(how)), "says how to clear it: {missing:?}");
     let waived = Pin { no_ci: true, ..Pin::default() };
     let agent = check_pinned(&mut env, &session("s1"), PR, &waived);
     assert!(!agent.ok && agent.refused.as_deref().is_some_and(|r| r.contains("never merges")), "{agent:?}");
@@ -1928,4 +1935,40 @@ fn the_subagent_stop_hook_records_a_reviewers_verdict() {
     env.emit(&pusher, Source::Hook, |ctx| ctx.event("git.push").subject(branch).work(Some(&wid)));
     let c = check_as(&mut env, &human(), PR);
     assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("recorded by its builder")), "it pushed");
+}
+
+/// The gate says CI was cancelled, not failed, when every failed check was cancelled.
+#[test]
+fn a_cancelled_run_reads_as_cancelled_at_the_gate() {
+    let mut env = Env::new("merge-cancelled");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, Pull { rollup: "FAILURE", cancelled: &["deploy"], ..Pull::default() });
+    evidence(&mut env, &w, HEAD, &[]);
+    let missing = check_as(&mut env, &human(), PR).ready.unwrap().missing.join("\n");
+    assert!(missing.contains("CI was cancelled on 1234567: deploy; re-run it"), "{missing}");
+    sync(&mut env, &w, Pull { rollup: "FAILURE", cancelled: &["deploy"], failed: &["test"], ..Pull::default() });
+    let missing = check_as(&mut env, &human(), PR).ready.unwrap().missing.join("\n");
+    assert!(missing.contains("checks failed on 1234567: test, deploy"), "{missing}");
+}
+
+/// A pushed head with no checks yet is dated at the sync that saw it, and the gate says its checks haven't started.
+#[test]
+fn a_pushed_head_with_no_checks_yet_waits_for_them_to_start() {
+    let mut env = Env::new("merge-head-seen");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    let seen = |env: &mut Env| env.db_read(|r| r.pr(PR)).unwrap().detail.head_seen_at;
+    sync(&mut env, &w, Pull::default());
+    assert_eq!(seen(&mut env), None, "the first sight of a PR dates nothing");
+    sync(&mut env, &w, Pull { head: "89abcdef0123", rollup: "", ..Pull::default() });
+    let first = env.now();
+    assert_eq!(seen(&mut env), Some(first));
+    let missing = check_as(&mut env, &human(), PR).ready.unwrap().missing.join("\n");
+    assert!(missing.contains("checks haven't started on this head yet"), "{missing}");
+    env.advance(1);
+    sync(&mut env, &w, Pull { head: "89abcdef0123", rollup: "", ..Pull::default() });
+    assert_eq!(seen(&mut env), Some(first), "kept while the head stays");
+    let missing = check_as(&mut env, &human(), PR).ready.unwrap().missing.join("\n");
+    assert!(missing.contains("no checks ran on 89abcde"), "past the settle: {missing}");
 }
