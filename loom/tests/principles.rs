@@ -373,7 +373,7 @@ fn a_secret_never_reaches_the_limit_list() {
     assert!(loom(&env, true, &["hook", "session-start"], Some(start)).status.success());
     assert!(!challenged(&stop_in(&env, None, claim, false, Some(&t.0))), "the failed call is its proof");
 
-    let tried = format!("{call} -H 'Authorization: Bearer letmeinplease' with the vault token");
+    let tried = format!("RELEASE_PIN=Qw3rTy9Zx81 {call} -H 'Authorization: Bearer letmeinplease' with the vault");
     let prove = ["limit", "prove", "I can't reach the deploy API with this token", "--tried", &tried, "--evidence"];
     let proved = loom(&env, true, &[&prove[..], &[&*format!("Authorization: Bearer {token}")]].concat(), None);
     assert!(proved.status.success(), "{}", String::from_utf8_lossy(&proved.stderr));
@@ -389,7 +389,10 @@ fn a_secret_never_reaches_the_limit_list() {
     let events = env.db_read(|r| r.events(&EventQuery::default()));
     let stored: String = events.iter().map(|e| e.data.to_string()).collect();
     for (what, seen) in [("list", &text), ("json", &json), ("events", &stored)] {
-        assert!(!seen.contains(&token[4..]) && !seen.contains("letmeinplease"), "{what} shows a secret: {seen}");
+        assert!(
+            !seen.contains(&token[4..]) && !seen.contains("letmeinplease") && !seen.contains("Qw3rTy9Zx81"),
+            "{what} shows a secret: {seen}"
+        );
     }
 }
 
