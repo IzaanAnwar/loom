@@ -137,7 +137,8 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                         shared = super::shared_target::given_is_shared(g, Path::new(top));
                     }
                     None => {
-                        if let Some(dir) = app.read(|r, ctx| shared_dir(r, ctx, &here))? {
+                        let kinds = super::heavy::kinds(&command);
+                        if let Some(dir) = app.read(|r, ctx| shared_dir(r, ctx, &here, &kinds))? {
                             crate::errln!("loom: this repo's worktrees share the Cargo folder {}", dir.display());
                             cmd.env("CARGO_TARGET_DIR", &dir);
                             (target, shared) = (Some(dir), true);
@@ -255,23 +256,34 @@ pub(crate) fn hold(
     let started = Instant::now();
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
     let build = if domain == HEAVY { build } else { None };
+    if let Some(b) = build.as_ref().filter(|b| b.nested()) {
+        crate::errln!(
+            "loom: {text} runs inside the heavy run that holds {}, in its slot",
+            b.turn_folder().unwrap_or_default().display()
+        );
+        return Ok(match cmd.status() {
+            Ok(s) => exit_code(s),
+            Err(e) => {
+                crate::errln!("loom: cannot run {text}: {e}");
+                127
+            }
+        });
+    }
     if let Some(note) = build.as_ref().and_then(|b| b.folder_note()) {
         crate::errln!("{note}");
     }
     let repo = build.as_ref().map(super::heavy::repo_of).unwrap_or_default();
-    // Read before the run: a shared folder with no build yet makes this a fresh build, priced and recorded as one.
+    // Read before the run: a shared folder with no build of this kind yet makes this a fresh build, priced and
+    // recorded as one.
     let shared = build.as_ref().and_then(|b| b.shared_key());
-    let cost = match &build {
-        Some(_) => app.read(|r, ctx| crate::domain::ops::heavy::cost(r, &repo, shared.as_deref(), ctx.now))?,
-        None => crate::domain::build_cost::BuildCost::unknown(""),
-    };
+    let price = super::heavy::Price { repo: repo.clone(), shared: shared.clone() };
     let mut said = None;
     let mut target_hold;
     'admitted: loop {
         target_hold = None;
         if let Some(b) = &build {
             let left = wait.map(|w| w.saturating_sub(started.elapsed()));
-            let waited = wait_for_machine(app, left, pid, &host, &cost, text, b);
+            let waited = wait_for_machine(app, left, pid, &host, &price, text, b);
             let _ = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::stop_waiting(tx, pid, &host));
             target_hold = waited?;
         }
@@ -342,7 +354,7 @@ pub(crate) fn hold(
         if build.is_none() {
             break 'admitted;
         }
-        let v = super::heavy::admit_and_reserve(app, &cost, pid, &host)?;
+        let v = super::heavy::admit_and_reserve(app, &price, pid, &host)?;
         if v.ok {
             break 'admitted;
         }
@@ -351,6 +363,14 @@ pub(crate) fn hold(
             v.why
         );
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
+    }
+    if let (Some(hold), Some(b)) = (target_hold.as_ref().filter(|h| h.owned()), build.as_ref().filter(|b| b.shared)) {
+        b.hand_over(hold.folder());
+    }
+    // The command inherits the folder's lock, so the next run waits for the command's processes, not only for loom.
+    if let Some((marker, fd)) = target_hold.as_ref().and_then(|h| h.inherit()) {
+        cmd.env(super::heavy::HELD_ENV, marker);
+        crate::sys::inherit_fd(&mut cmd, fd);
     }
     forward_signals();
     crate::sys::own_group(&mut cmd);
@@ -434,7 +454,8 @@ fn start_measuring(
 
 /// Whether another heavy run's command is going now.
 fn others_running(r: &dyn crate::store::Reader, now: crate::clock::Ts, pid: i64, host: &str) -> Result<bool> {
-    Ok(lock::held(r, HEAVY, now)?.iter().any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some()))
+    let running = |l: &crate::domain::model::Lock| l.host == host && holder_alive(l);
+    Ok(lock::held_live(r, HEAVY, now, &running)?.iter().any(|l| !(l.pid == pid && l.host == host) && l.child_pid.is_some()))
 }
 
 /// What the run cost, for `lock.released`: its repo, the warm shared folder it built into, its peaks and growth, and
@@ -515,8 +536,8 @@ pub(in crate::cli::core) fn give_up_on_cleanup(
 }
 
 /// How often a run that waits for disk asks for provably unused builds again: one finishing elsewhere may have
-/// left some, and a scan lists every open file on the machine.
-const RECLAIM_EVERY: Duration = Duration::from_secs(60);
+/// left some, and a scan lists every open file on the machine and walks every target folder.
+const RECLAIM_EVERY: Duration = Duration::from_secs(300);
 /// How often a waiter refreshes its record, so `loom coord` shows it while it waits.
 const WAITING_EVERY: Duration = Duration::from_secs(20);
 
@@ -533,7 +554,7 @@ fn wait_for_machine(
     wait: Option<Duration>,
     pid: i64,
     host: &str,
-    cost: &crate::domain::build_cost::BuildCost,
+    price: &super::heavy::Price,
     command: &str,
     build: &super::heavy::Build,
 ) -> Result<Option<super::heavy::TargetHold>> {
@@ -544,15 +565,20 @@ fn wait_for_machine(
     let mut reclaimed: Option<Instant> = None;
     let mut recorded: Option<Instant> = None;
     loop {
+        let cost = app.read(|r, ctx| price.cost(r, ctx.now))?;
+        let cost = &cost;
         let (_, mut v) = super::heavy::verdict(app, cost, pid)?;
         let short = |v: &crate::domain::health::Verdict| v.checks.iter().find(|c| c.name == "disk" && !c.ok).cloned();
         if let Some(disk) = short(&v).filter(|_| reclaimed.is_none_or(|at| at.elapsed() >= RECLAIM_EVERY)) {
-            reclaimed = Some(Instant::now());
             let floor = disk.limit * (1u64 << 30) as f64;
             let left = disk.value.unwrap_or(0.0) * (1u64 << 30) as f64;
             let enough = (floor - left).max(0.0) as u64;
-            if super::clean::before_heavy(app, enough.max(1), Some(build)) > 0 {
-                v = super::heavy::verdict(app, cost, pid)?.1;
+            // Only a walk that ran waits its turn again; beside a heavy run nothing is scanned, so it asks again soon.
+            if let Some(freed) = super::clean::before_heavy(app, enough.max(1)) {
+                reclaimed = Some(Instant::now());
+                if freed > 0 {
+                    v = super::heavy::verdict(app, cost, pid)?.1;
+                }
             }
         }
         if v.ok {
@@ -812,9 +838,11 @@ fn shared_dir(
     r: &dyn crate::store::Reader,
     ctx: &crate::domain::ops::Ctx,
     dir: &Path,
+    kinds: &super::heavy::Kinds,
 ) -> Result<Option<std::path::PathBuf>> {
     let root = crate::domain::ops::settings::get(r, ctx.cfg, "scheduler.target_root")?;
-    Ok(super::shared_target::root(&root).and_then(|root| super::shared_target::folder(&root, dir)))
+    let root = super::shared_target::root(&root).map_err(Error::usage)?;
+    Ok(root.and_then(|root| super::shared_target::folder(&root, dir, kinds)))
 }
 
 fn git(args: &[&str], index: Option<&std::path::Path>) -> Option<String> {

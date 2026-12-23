@@ -189,7 +189,7 @@ fn checks(f: &Facts, g: &GuardConfig, joining: bool, need: Need) -> Verdict {
 }
 
 /// The owner's disk floor is what must stay free once the builds took their measured peak, not what is free now: the
-/// floor is there so the volume never fills, and it fills at the build's peak (19 Dec: the swap file grew into it too).
+/// floor is there so the volume never fills, and it fills at the build's peak (a growing swap file takes it too).
 fn disk_after_builds(free: Option<u64>, need: u64, floor_gb: f64) -> Check {
     let left = free.map(|f| (f as f64 - need as f64) / GB);
     let ok = left.is_none_or(|l| l >= floor_gb);
@@ -207,7 +207,7 @@ fn disk_after_builds(free: Option<u64>, need: u64, floor_gb: f64) -> Check {
 }
 
 /// Free memory must cover the measured peaks of the builds about to run: rustc alone peaked at 3.3 GB, and two
-/// builds that fit the percentage each pushed the laptop into swap together (19 Dec).
+/// builds that fit the percentage each pushed the laptop into swap together.
 fn memory_for_builds(free: Option<u64>, need: u64) -> Check {
     let need_gb = need as f64 / GB;
     let ok = free.is_none_or(|f| f >= need);

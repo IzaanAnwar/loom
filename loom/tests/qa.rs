@@ -79,6 +79,27 @@ fn a_running_qa_deploy_is_not_returned_and_a_borrow_is_kept_while_its_process_is
     assert!(matches!(got, Acquire::Held(_)), "a borrow holds by its lease, not a process");
 }
 
+/// A lease whose loom was killed is never renewed, but while its command still runs here it is in use: it is not
+/// taken when it runs out, and counts as held. Once the command is gone it is free.
+#[test]
+fn an_expired_lease_whose_command_still_runs_is_kept() {
+    let mut env = Env::new("qa-expired-alive");
+    env.start_session("s1");
+    let s1 = session("s1");
+    let first = lock::Claim { domain: "qa", ttl: Duration::from_secs(60), pid: 7, host: "host-a", command: "deploy" };
+    env.as_(&s1, |tx, ctx| lock::try_acquire(tx, ctx, &first, &|_| true));
+    env.as_(&s1, |tx, _| lock::set_child(tx, "qa", 7, "host-a", 70));
+    env.advance(2);
+    let second = lock::Claim { domain: "qa", ttl: Duration::from_secs(60), pid: 8, host: "host-a", command: "deploy" };
+    let running = |l: &loom::domain::model::Lock| l.child_pid == Some(70);
+    let got = env.as_(&s1, |tx, ctx| lock::try_acquire(tx, ctx, &second, &running));
+    assert!(matches!(got, Acquire::Held(_)), "its command still runs, so the lease is in use");
+    let live = env.as_(&s1, |tx, ctx| lock::held_live(&*tx, "qa", ctx.now, &running));
+    assert_eq!(live.len(), 1, "and counts as held");
+    let got = env.as_(&s1, |tx, ctx| lock::try_acquire(tx, ctx, &second, &|_| false));
+    assert!(matches!(got, Acquire::Got(_)), "free once the command is gone");
+}
+
 #[test]
 fn pre_merge_e2e_evidence_needs_the_template() {
     let mut env = Env::new("qa-evidence");

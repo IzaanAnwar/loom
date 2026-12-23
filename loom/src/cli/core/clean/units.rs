@@ -19,6 +19,10 @@ use std::time::SystemTime;
 const LEDGER: &str = ".loom-units";
 /// Inside a target folder: the workspace crates of the worktrees that built into it, one a line.
 const CRATES: &str = ".loom-crates";
+/// The kinds of build (`heavy::Kinds`) runs that held the folder built there.
+const BUILDS: &str = ".loom-builds";
+/// The worktree the folder's last held run built from; empty when loom couldn't tell.
+const LAST_SOURCE: &str = ".loom-last-source";
 /// Cargo's locks on a profile; held, a build is going.
 const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-artifact-lock", ".cargo-build-lock"];
 /// Where Cargo writes a unit's files in a profile.
@@ -100,11 +104,6 @@ fn children(dir: &Path) -> Vec<(PathBuf, String)> {
 /// The profiles of a target folder: its subfolders with a `.fingerprint`.
 fn profiles(target: &Path) -> Vec<String> {
     children(target).into_iter().filter(|(p, _)| is_dir(&p.join(".fingerprint"))).map(|(_, n)| n).collect()
-}
-
-/// Whether a Cargo build went into `target` before: a profile with a fingerprint in it.
-pub fn has_build(target: &Path) -> bool {
-    profiles(target).iter().any(|p| !children(&target.join(p).join(".fingerprint")).is_empty())
 }
 
 /// Every unit in a target folder.
@@ -215,6 +214,23 @@ pub fn noted_crates(target: &Path) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = listed.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
     out.extend(ledger(target).keys().filter_map(|(_, u)| split_id(u).map(|(n, _)| crate_key(n))));
     out
+}
+
+/// Notes the kinds of build a run that held `target` built there.
+pub fn note_builds(target: &Path, kinds: &[String]) -> std::io::Result<()> {
+    let known = noted_builds(target);
+    let new: String = kinds.iter().filter(|k| !known.contains(*k) && !k.contains('\n')).map(|k| format!("{k}\n")).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(target)?;
+    fs::OpenOptions::new().create(true).append(true).open(target.join(BUILDS))?.write_all(new.as_bytes())
+}
+
+/// The kinds of build noted in `target`.
+pub fn noted_builds(target: &Path) -> BTreeSet<String> {
+    let listed = fs::read_to_string(target.join(BUILDS)).unwrap_or_default();
+    listed.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
 }
 
 /// The crates of every Cargo workspace in `worktree`: only their units are a worktree's own. A workspace need not sit
@@ -542,54 +558,114 @@ pub fn held(target: &Path, open: &BTreeSet<PathBuf>, run_holds: bool) -> Option<
     }
 }
 
-/// A shared folder's workspace-crate units past `cap`: the folder's list and ledger name the crates, a third-party
-/// unit never counts, and they are kept newest use first up to `cap` bytes; every older one is returned, newest first,
-/// with its files and bytes.
-pub fn over_cap(target: &Path, cap: u64) -> Vec<(Unit, Vec<PathBuf>, u64)> {
-    let crates = noted_crates(target);
-    let mut ours: Vec<(SystemTime, Unit, Vec<PathBuf>, u64)> = units(target)
-        .into_iter()
-        .filter(|u| crates.contains(&crate_key(&u.name)) && !third_party(target, u))
-        .map(|u| {
+/// One workspace-crate unit past the shared folders' cap, in folder `target`.
+#[derive(Clone, Debug)]
+pub struct Over {
+    pub target: PathBuf,
+    pub unit: Unit,
+    pub paths: Vec<PathBuf>,
+    pub bytes: u64,
+}
+
+/// The shared folders' workspace-crate units past `cap` bytes in all: each folder's list and ledger name its crates, a
+/// third-party unit never counts, and units are kept newest use first across every folder up to `cap`; every older one
+/// is returned, newest first. One cap for all, so a new toolchain or repo never multiplies what loom keeps.
+pub fn over_cap(targets: &[PathBuf], cap: u64) -> Vec<Over> {
+    let mut ours: Vec<(SystemTime, Over)> = Vec::new();
+    for target in targets {
+        let crates = noted_crates(target);
+        for u in units(target).into_iter().filter(|u| crates.contains(&crate_key(&u.name)) && !third_party(target, u)) {
             let paths = unit_paths(target, &u);
             let size = paths.iter().map(|p| bytes(p)).sum();
-            (last_used(&paths), u, paths, size)
-        })
-        .collect();
-    ours.sort_by_key(|(used, ..)| std::cmp::Reverse(*used));
+            ours.push((last_used(&paths), Over { target: target.clone(), unit: u, paths, bytes: size }));
+        }
+    }
+    ours.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
     let mut kept = 0u64;
     let mut over = false;
     let mut out = Vec::new();
-    for (_, unit, paths, size) in ours {
-        over = over || kept + size > cap;
+    for (_, o) in ours {
+        over = over || kept + o.bytes > cap;
         if over {
-            out.push((unit, paths, size));
+            out.push(o);
         } else {
-            kept += size;
+            kept += o.bytes;
         }
     }
     out
 }
 
-/// Trims a shared folder to `cap` (`over_cap`), at most until `enough` bytes are freed, each profile only while its
-/// Cargo locks are free. The caller checks `held` first.
-pub fn trim(target: &Path, cap: u64, enough: u64) -> (Vec<String>, u64) {
-    let mut locks: BTreeMap<String, Option<Vec<File>>> = BTreeMap::new();
-    let (mut removed, mut freed) = (Vec::new(), 0u64);
-    for (unit, paths, _) in over_cap(target, cap) {
+/// Removes `over`'s units, at most until `enough` bytes are freed, each profile only while its Cargo locks are free;
+/// per folder, the units removed and the bytes. The caller leaves out the folders `held` names.
+pub fn trim(over: &[Over], enough: u64) -> Vec<(PathBuf, Vec<String>, u64)> {
+    let mut locks: BTreeMap<PathBuf, Option<Vec<File>>> = BTreeMap::new();
+    let mut done: BTreeMap<PathBuf, (Vec<String>, u64)> = BTreeMap::new();
+    let mut freed = 0u64;
+    for o in over {
         if freed >= enough {
             break;
         }
-        if locks.entry(unit.profile.clone()).or_insert_with(|| lock_profile(&target.join(&unit.profile))).is_none() {
+        let profile = o.target.join(&o.unit.profile);
+        if locks.entry(profile.clone()).or_insert_with(|| lock_profile(&profile)).is_none() {
             continue;
         }
-        freed += remove_all(&paths);
-        removed.push(format!("{}/{}", unit.profile, unit.id));
+        let bytes = remove_all(&o.paths);
+        freed += bytes;
+        let entry = done.entry(o.target.clone()).or_default();
+        entry.0.push(format!("{}/{}", o.unit.profile, o.unit.id));
+        entry.1 += bytes;
     }
-    if !removed.is_empty() {
-        let _ = forget(target, &removed);
+    unlock(locks.values());
+    for (target, (removed, _)) in &done {
+        let _ = forget(target, removed);
     }
-    (removed, freed)
+    done.into_iter().map(|(t, (r, b))| (t, r, b)).collect()
+}
+
+/// Hands `target` to a run that builds from `source` (None: loom can't tell): unless the folder's last run built from
+/// the same worktree, the workspace crates' fingerprints go, each profile under Cargo's lock, so Cargo builds them again
+/// from this run's sources. The worktree the folder last built from, and how many fingerprints went.
+pub fn hand_over(target: &Path, source: Option<&str>) -> std::io::Result<(Option<String>, usize)> {
+    let last = fs::read_to_string(target.join(LAST_SOURCE)).ok().map(|l| l.trim().to_string());
+    let mut gone = 0;
+    if source.is_none() || last.as_deref() != source {
+        let crates = noted_crates(target);
+        let mut locks: BTreeMap<PathBuf, Option<Vec<File>>> = BTreeMap::new();
+        let mut drop_fingerprints = || -> std::io::Result<()> {
+            for u in units(target).into_iter().filter(|u| crates.contains(&crate_key(&u.name)) && !third_party(target, u)) {
+                let profile = target.join(&u.profile);
+                if locks.entry(profile.clone()).or_insert_with(|| lock_profile(&profile)).is_none() {
+                    return Err(std::io::Error::other(format!("a Cargo build outside loom holds {}", profile.display())));
+                }
+                fs::remove_dir_all(profile.join(".fingerprint").join(&u.id))?;
+                gone += 1;
+            }
+            Ok(())
+        };
+        let dropped = drop_fingerprints();
+        unlock(locks.values());
+        dropped?;
+    }
+    fs::create_dir_all(target)?;
+    fs::write(target.join(LAST_SOURCE), source.unwrap_or_default())?;
+    Ok((last, gone))
+}
+
+/// When a shared folder was last used: the newest of its heavy-run lock (written at each hold), its ledger and the
+/// folder itself.
+pub fn last_held(target: &Path) -> Option<SystemTime> {
+    [target.join(".loom-heavy.lock"), target.join(LEDGER), target.to_path_buf()]
+        .iter()
+        .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+        .max()
+}
+
+/// Lets go of Cargo's profile locks at once: a child process forked meanwhile holds the files until it execs, and
+/// dropping them would leave the locks with it.
+fn unlock<'a>(locks: impl Iterator<Item = &'a Option<Vec<File>>>) {
+    for f in locks.flatten().flatten() {
+        let _ = f.unlock();
+    }
 }
 
 /// Drops the ledger lines of removed units (a line appended meanwhile can be lost: that unit then counts as owner

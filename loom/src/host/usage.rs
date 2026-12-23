@@ -67,18 +67,42 @@ fn sum_rss_by_group(ps: &str) -> BTreeMap<u32, u64> {
 /// loom checking a folder it was started in is not a holder of it. An error when `lsof` gives nothing: without the
 /// list nothing can be proven unused.
 pub fn open_files() -> Result<OpenFiles, String> {
-    let out = std::process::Command::new("lsof")
-        .args(["-nP", "-Fpfn"])
+    // `-b` and `-w` keep it off calls that can hang on a stale network mount; past the deadline it can't list.
+    let mut child = std::process::Command::new("lsof")
+        .args(["-b", "-w", "-nP", "-Fpfn"])
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
+        .spawn()
         .map_err(|e| format!("cannot run lsof: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
+    let mut stdout = child.stdout.take().ok_or("cannot read lsof")?;
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut text);
+        text
+    });
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < LSOF_DEADLINE => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("lsof gave no answer within {} s", LSOF_DEADLINE.as_secs()));
+            }
+        }
+    }
+    let text = reader.join().unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
     if text.trim().is_empty() {
         return Err("lsof listed no open files".into());
     }
     Ok(OpenFiles(parse_lsof(&text, std::process::id())))
 }
+
+/// How long one listing of open files may take.
+const LSOF_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The paths of `lsof -Fpfn` output, but `me`'s own working folder.
 fn parse_lsof(text: &str, me: u32) -> BTreeSet<PathBuf> {
@@ -119,7 +143,7 @@ pub fn open_under(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
 }
 
 /// On macOS the swap files (`/System/Volumes/VM/swapfile*`) live in the same APFS container as the data volume, so a
-/// new swap file takes free disk (19 Dec: 2 GB of it). That is memory pressure, not the run's files, and it is taken
+/// new swap file takes free disk (2 GB at a time). That is memory pressure, not the run's files, and it is taken
 /// out of a run's disk numbers when they come from free disk. What takes disk is the files' total size (`vm.swapusage`
 /// total), not the swap in use inside them. Elsewhere swap is usually its own partition.
 const SWAP_TAKES_DISK: bool = cfg!(target_os = "macos");

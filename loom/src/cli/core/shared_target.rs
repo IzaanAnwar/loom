@@ -1,49 +1,74 @@
-//! The Cargo folder a repo's worktrees share. Heavy runs of one folder already take turns, so a folder per worktree
-//! bought no isolation: only copies of the same compiled dependencies (5 to 7 GB each) and the time to build them
-//! again. One folder per repo and toolchain keeps one copy; builds into it run with `CARGO_INCREMENTAL=0`, since a
-//! compiler cache per worktree and configuration only piles up there.
+//! The Cargo folder a repo's worktrees share, once the owner sets `scheduler.target_root`. Heavy runs of one folder
+//! take turns, so a folder per worktree buys no isolation: only copies of the same compiled dependencies and the time
+//! to build them again. One folder per repo and toolchain keeps one copy; builds into it run with
+//! `CARGO_INCREMENTAL=0`, since a compiler cache per worktree and configuration only piles up there.
 
 use std::path::{Path, PathBuf};
 
-/// `scheduler.target_root` as a folder: `~/` expanded; empty is off.
-pub fn root(setting: &str) -> Option<PathBuf> {
+/// `scheduler.target_root` as a folder; None when it is empty (off). `cache` is the user's cache folder
+/// (`~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows, else `$XDG_CACHE_HOME` or `~/.cache`) plus
+/// `loom/cargo`; `~/` needs a home. A relative root would put a folder in every worktree, so it is refused.
+pub fn root(setting: &str) -> std::result::Result<Option<PathBuf>, String> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let setting = setting.trim();
-    if setting.is_empty() {
-        return None;
+    let no_home = || format!("scheduler.target_root `{setting}` needs a home folder, and HOME is not set");
+    let path = match setting {
+        "" => return Ok(None),
+        "cache" => {
+            let cache = if cfg!(target_os = "macos") {
+                var("HOME").map(|h| h.join("Library/Caches"))
+            } else if cfg!(windows) {
+                var("LOCALAPPDATA")
+            } else {
+                var("XDG_CACHE_HOME").filter(|p| p.is_absolute()).or_else(|| var("HOME").map(|h| h.join(".cache")))
+            };
+            cache.ok_or_else(no_home)?.join("loom").join("cargo")
+        }
+        s => match s.strip_prefix("~/") {
+            Some(rest) => var("HOME").ok_or_else(no_home)?.join(rest),
+            None => PathBuf::from(s),
+        },
+    };
+    if !path.is_absolute() {
+        return Err(format!("scheduler.target_root `{setting}` is a relative path; give an absolute one, `~/…` or `cache`"));
     }
-    Some(match setting.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
-        None => PathBuf::from(setting),
-    })
+    Ok(Some(path))
 }
 
 /// `<root>/<repo>-<id>-<toolchain>` for the repo `dir` is in: the main clone's name, a short id of its git folder (two
 /// clones named alike never share), and the toolchain Cargo runs there (artifacts of another rustc are never reused,
 /// so each toolchain's folder can go whole once it is no longer used).
-pub fn folder(root: &Path, dir: &Path) -> Option<PathBuf> {
+pub fn folder(root: &Path, dir: &Path, kinds: &super::heavy::Kinds) -> Option<PathBuf> {
     let common = super::heavy::git_common_dir(dir)?;
     let name = super::heavy::repo_name(dir)?;
     let id = format!("{:08x}", fnv(common.to_string_lossy().as_bytes()) as u32);
-    Some(root.join(format!("{name}-{id}-{}", toolchain(dir))))
+    Some(root.join(format!("{name}-{id}-{}", toolchain(dir, kinds))))
 }
 
-/// The toolchain Cargo would build with in `dir`: the release and commit of the `rustc` beside the first `cargo` on
-/// PATH (rustup's proxy reads the folder's toolchain file), else of `rustc` on PATH; `rust` when neither answers.
-pub fn toolchain(dir: &Path) -> String {
+/// The toolchain the command's Cargo would build with in `dir`: the release and commit of the `rustc` beside the first
+/// `cargo` on PATH (rustup's proxy reads the folder's toolchain file), else of `rustc` on PATH, asked with the
+/// toolchain the command picks (`cargo +X`, `RUSTUP_TOOLCHAIN=X`); that name when rustc can't answer for it, else
+/// `rust`.
+pub fn toolchain(dir: &Path, kinds: &super::heavy::Kinds) -> String {
     let beside = std::env::var_os("PATH")
         .and_then(|p| std::env::split_paths(&p).map(|d| d.join("cargo")).find(|c| c.is_file()))
         .and_then(|c| c.parent().map(|d| d.join("rustc")))
         .filter(|r| r.is_file());
-    let rustc = beside.unwrap_or_else(|| PathBuf::from("rustc"));
-    let out = std::process::Command::new(rustc)
-        .arg("-vV")
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
+    let mut rustc = std::process::Command::new(beside.unwrap_or_else(|| PathBuf::from("rustc")));
+    if let Some(plus) = &kinds.plus {
+        rustc.arg(format!("+{plus}"));
+    }
+    if let Some(t) = &kinds.rustup_toolchain {
+        rustc.env("RUSTUP_TOOLCHAIN", t);
+    }
+    let out = rustc.arg("-vV").current_dir(dir).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+    let picked = kinds.plus.as_deref().or(kinds.rustup_toolchain.as_deref());
     match out {
         Ok(o) if o.status.success() => toolchain_of(&String::from_utf8_lossy(&o.stdout)),
-        _ => "rust".into(),
+        _ => match picked {
+            Some(p) if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) => p.into(),
+            _ => "rust".into(),
+        },
     }
 }
 
@@ -57,6 +82,48 @@ fn toolchain_of(version: &str) -> String {
         (r, _) if !r.is_empty() && safe(r) => r.to_string(),
         _ => "rust".into(),
     }
+}
+
+/// The toolchains installed here, as folder names carry them: each of rustup's and the `rustc` on PATH. Empty when
+/// none answers.
+pub fn installed() -> std::collections::BTreeSet<String> {
+    let home = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rustup")));
+    let mut rustcs: Vec<PathBuf> = home
+        .and_then(|h| std::fs::read_dir(h.join("toolchains")).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("bin").join("rustc"))
+        .collect();
+    rustcs.push(PathBuf::from("rustc"));
+    let version = |rustc: &PathBuf| {
+        let out = std::process::Command::new(rustc)
+            .arg("-vV")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(toolchain_of(&String::from_utf8_lossy(&out.stdout))).filter(|t| t != "rust")
+    };
+    rustcs.iter().filter_map(version).collect()
+}
+
+/// The release-and-commit toolchain a shared folder's name ends with (`…-1.97.1-a1b2c3d4`), if it names one.
+pub fn toolchain_in(name: &str) -> Option<&str> {
+    let parts: Vec<&str> = name.split('-').collect();
+    let hex = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let release = |s: &str| s.starts_with(|c: char| c.is_ascii_digit()) && s.contains('.');
+    let n = parts.len();
+    if n < 4 || !hex(parts[n - 1]) {
+        return None;
+    }
+    // `1.99.0-nightly-…` and `1.99.0-beta.3-…` carry a channel between the release and the commit.
+    let from = if release(parts[n - 2]) { n - 2 } else if n >= 5 && release(parts[n - 3]) { n - 3 } else { return None };
+    let at = parts[..from].iter().map(|p| p.len() + 1).sum::<usize>();
+    Some(&name[at..])
 }
 
 /// Whether a folder the caller gave is shared by worktrees: it is outside `worktree`, or another worktree's run built
@@ -103,12 +170,36 @@ mod tests {
         }
         git(&a, &["worktree", "add", "-q", "-b", "feature", base.join("wt").to_str().unwrap()]);
         let root = Path::new("/r");
-        let main = folder(root, &a).unwrap();
-        assert_eq!(folder(root, &base.join("wt")), Some(main.clone()), "a worktree shares its repo's folder");
-        assert_ne!(folder(root, &b), Some(main.clone()), "another clone named alike gets its own");
+        let k = Default::default();
+        let main = folder(root, &a, &k).unwrap();
+        assert_eq!(folder(root, &base.join("wt"), &k), Some(main.clone()), "a worktree shares its repo's folder");
+        assert_ne!(folder(root, &b, &k), Some(main.clone()), "another clone named alike gets its own");
         assert!(main.file_name().unwrap().to_string_lossy().starts_with("repo-"), "{main:?}");
         assert_eq!(main.parent(), Some(root));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A folder name's toolchain is read back only when it is a release and commit; a repo or id never passes for one.
+    #[test]
+    fn a_folders_toolchain_is_read_from_its_name() {
+        assert_eq!(toolchain_in("loom-0a1b2c3d-1.97.1-a1b2c3d4"), Some("1.97.1-a1b2c3d4"));
+        assert_eq!(toolchain_in("my-app-0a1b2c3d-1.99.0-nightly-a1b2c3d4"), Some("1.99.0-nightly-a1b2c3d4"));
+        assert_eq!(toolchain_in("loom-0a1b2c3d-rust"), None);
+        assert_eq!(toolchain_in("loom-0a1b2c3d-1.97.1"), None, "no commit to check");
+        assert_eq!(toolchain_in("0a1b2c3d-a1b2c3d4"), None);
+    }
+
+    /// `cache` is the user's cache folder; with no home a root is refused, never made relative.
+    #[test]
+    fn a_root_is_absolute_or_refused() {
+        let setting = crate::domain::ops::settings::spec("scheduler.target_root").unwrap();
+        assert_eq!(setting.fallback, "", "shared folders are opt-in: unset, nothing changes");
+        assert_eq!(root(""), Ok(None));
+        assert_eq!(root("/abs/x"), Ok(Some(PathBuf::from("/abs/x"))));
+        assert!(root("rel/x").is_err_and(|e| e.contains("relative")), "a relative root");
+        if let Ok(Some(c)) = root("cache") {
+            assert!(c.is_absolute() && c.ends_with("loom/cargo"), "{c:?}");
+        }
     }
 
     #[test]

@@ -101,13 +101,22 @@ pub fn held(r: &dyn Reader, domain: &str, now: crate::clock::Ts) -> Result<Vec<L
     Ok(r.locks()?.into_iter().filter(|l| is_slot(&l.domain, domain) && l.lease_until > now).collect())
 }
 
+/// The domain's leases still in use: unexpired, or run out while `running` says the command still runs (its loom was
+/// killed and nothing renews the lease, but the command goes on).
+pub fn held_live(r: &dyn Reader, domain: &str, now: crate::clock::Ts, running: &dyn Fn(&Lock) -> bool) -> Result<Vec<Lock>> {
+    Ok(r.locks()?
+        .into_iter()
+        .filter(|l| is_slot(&l.domain, domain) && (l.lease_until > now || (l.child_pid.is_some() && running(l))))
+        .collect())
+}
+
 /// The lease `pid` on `host` holds in the domain.
 fn mine(r: &dyn Reader, domain: &str, pid: i64, host: &str) -> Result<Option<Lock>> {
     Ok(r.locks()?.into_iter().find(|l| is_slot(&l.domain, domain) && l.pid == pid && l.host == host))
 }
 
-/// Takes a lease when one of the domain's `holders` is free, expired, or on this host with neither its holder nor
-/// its command's process group alive (`lock.reclaimed`).
+/// Takes a lease when one of the domain's `holders` is free, expired with no command of it running here, or on this
+/// host with neither its holder nor its command's process group alive (`lock.reclaimed`).
 pub fn try_acquire(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, alive: &dyn Fn(&Lock) -> bool) -> Result<Acquire> {
     if !claim.domain.starts_with(RELEASE)
         && ctx.cfg.domain.get(claim.domain).map(|d| d.mode) != Some(DomainMode::Exclusive)
@@ -130,7 +139,10 @@ pub fn try_acquire(tx: &mut dyn Tx, ctx: &Ctx, claim: &Claim, alive: &dyn Fn(&Lo
         let reclaimed = match tx.lock(&slot)? {
             None => None,
             Some(held) if held.pid == claim.pid && held.host == claim.host => Some((held, "same holder")),
-            Some(held) if held.lease_until < ctx.now => Some((held, "lease expired")),
+            // A lease whose command still runs here is in use, whatever happened to its loom.
+            Some(held) if held.lease_until < ctx.now && !(held.host == claim.host && held.child_pid.is_some() && alive(&held)) => {
+                Some((held, "lease expired"))
+            }
             Some(held) if held.pr.is_none() && held.host == claim.host && !alive(&held) => {
                 Some((held, "holder and its command are gone"))
             }

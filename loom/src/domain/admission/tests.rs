@@ -20,7 +20,7 @@ fn machine(free_memory_pct: f64, swap_gb: f64, disk_gb: f64) -> Facts {
     }
 }
 
-/// The owner's limits on 19 Dec: an 8 GB disk floor, 6 GB of swap.
+/// An 8 GB disk floor and 6 GB of swap.
 fn guard() -> GuardConfig {
     GuardConfig { min_disk_gb: 8.0, ..GuardConfig::default() }
 }
@@ -72,7 +72,7 @@ fn admission_table() {
     }
 }
 
-/// A refusal names the measurements behind it, so the owner sees why a build waits (R-136).
+/// A refusal names the measurements behind it, so the owner sees why a build waits.
 #[test]
 fn a_refusal_says_the_numbers() {
     let other = [running(0.0, 0.0, 0.0)];
@@ -133,4 +133,16 @@ fn two_unmeasured_runs_never_both_start() {
     assert!(!v.ok, "a second unmeasured build beside a first is admitted: {v:?}");
     assert!(v.why.contains("one at a time until one is"), "{}", v.why);
     assert!(admit(&machine(50.0, 1.0, 9.0), &guard(), &[], &BuildCost::unknown("loom")).ok, "alone it goes");
+}
+
+/// A run admitted before anything was measured reserves nothing, so a measured run waits for it too: two cold builds
+/// never go at once with one of them reserved.
+#[test]
+fn a_measured_run_waits_for_an_unmeasured_one() {
+    let first = Running { cost: BuildCost::unknown("loom"), memory_used: 0 };
+    let v = admit(&machine(50.0, 1.0, 40.0), &guard(), &[first], &cost(3.0, 1.0));
+    assert!(!v.ok, "a measured run starts beside one that reserves nothing: {v:?}");
+    assert!(v.why.contains("with no measured cost"), "{}", v.why);
+    let measured = Running { cost: cost(3.0, 1.0), memory_used: 0 };
+    assert!(admit(&machine(50.0, 1.0, 40.0), &guard(), &[measured], &cost(3.0, 1.0)).ok, "beside a measured one it goes");
 }

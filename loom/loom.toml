@@ -72,7 +72,7 @@ lost_after = "15m"
 # of the size loom measured, and an account with none live always starts one. Until a heavy run was measured (or where
 # loom can't read the machine), one builder per heavy slot (`[domain.heavy] holders`). `builders = N` here (or `loom capacity set builders N`, dropped with `loom
 # capacity unset builders`) is a ceiling on top, never a default. Each Claude account runs up to 4 builders, every pool
-# together (D-1849, in code): a ceiling or a pool lowers that, never raises it.
+# together (in code): a ceiling or a pool lowers that, never raises it.
 [capacity]
 review.owner = 6
 review.team = 8
@@ -432,8 +432,8 @@ roots = []
 "rules.reinject_every" = "150"
 "rules.reinject_chars" = "1500"
 # Paths and repos that are yours to set: "scheduler.target_root" (where a repo's worktrees share one cargo folder per
-# toolchain; empty is off; by default the user's cache folder), "clean.shared_keep_gb" (how much of the workspace's own
-# outputs a shared folder keeps), "clean.worktrees" (where builders' worktrees live), "rules.loom_repo" (the repo key
+# toolchain: an absolute path, `~/…`, or `cache` for the user's cache folder; empty, the default, is off),
+# "clean.shared_keep_gb" (how much of the workspace's own outputs all shared folders keep together), "clean.worktrees" (where builders' worktrees live), "rules.loom_repo" (the repo key
 # loom-scoped rules apply to).
 
 # Older `name@marketplace` ids of this plugin: `loom plugin update` moves a config dir that has one to `loom@loom`.

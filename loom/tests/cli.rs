@@ -72,7 +72,8 @@ impl Cli {
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
             .env_remove("CARGO_TARGET_DIR")
-            .env_remove("CARGO_INCREMENTAL");
+            .env_remove("CARGO_INCREMENTAL")
+            .env_remove("LOOM_TARGET_HELD");
         c
     }
 
@@ -398,6 +399,18 @@ fn pr_prove_runs_the_checks_on_exactly_the_head_commit() {
     assert!(e.data["program"].as_str().is_some_and(|p| p.ends_with("sh")), "{}", e.data);
     assert!(e.data["program_sha256"].as_str().is_some_and(|h| h.len() == 64), "{}", e.data);
     assert!(e.data["checks"].as_str().is_some_and(|d| !d.is_empty()), "bound to the checks the owner allowed");
+}
+
+/// A `CARGO_TARGET_DIR` a check names is handed to it as an absolute path, resolved from the check's folder, so Cargo
+/// and loom's turns name one folder.
+#[cfg(unix)] // sh scripts
+#[test]
+fn pr_prove_hands_a_check_its_target_folder_as_an_absolute_path() {
+    let p = Proving::new("cli-prove-target");
+    let check = "case \"$CARGO_TARGET_DIR\" in /*/app/t) exit 0;; *) echo \"got $CARGO_TARGET_DIR\" >&2; exit 1;; esac";
+    p.grant(&[format!("{{ dir = \"app\", argv = [\"/bin/sh\", \"-c\", {check:?}], env = {{ CARGO_TARGET_DIR = \"t\" }} }}")]);
+    let out = p.prove().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// `pr prove`: whether a check changed the commit is judged on what loom wrote, kept outside anything the check can

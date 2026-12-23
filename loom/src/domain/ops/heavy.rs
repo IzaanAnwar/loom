@@ -1,6 +1,6 @@
 //! The measured side of heavy runs, kept in events and meta so every session and the board read the same
 //! numbers: what each repo's runs cost (`lock.released` data), the runs going now with their expected peaks, the runs
-//! waiting on the machine (they hold no slot, so the lock queue alone hid them on 19 Dec), the last measured room for
+//! waiting on the machine (they hold no slot, so the lock queue alone hides them), the last measured room for
 //! builders, and the last reclaim scan.
 
 use std::collections::BTreeMap;
@@ -109,16 +109,16 @@ pub fn stop_running(tx: &mut dyn Tx, pid: i64, host: &str) -> Result<()> {
     tx.delete_meta(&key(RUNNING, pid, host))
 }
 
-/// The heavy runs admitted and not ended, earliest first: only those whose lease is still held and whose loom or
-/// command `alive` says is alive (a killed loom's reservation stops counting at once, not when its
-/// lease runs out).
-pub fn running(r: &dyn Reader, now: Ts, alive: &dyn Fn(&RunningRun) -> bool) -> Result<Vec<RunningRun>> {
-    let held = super::lock::held(r, "heavy", now)?;
+/// The heavy runs admitted and not ended, earliest first: those whose loom or command `alive` says is alive and whose
+/// lease is held, or ran out on this host (`here`) while the command still runs. A run whose loom and command are both
+/// gone stops counting at once, not when its lease runs out.
+pub fn running(r: &dyn Reader, now: Ts, here: &str, alive: &dyn Fn(&RunningRun) -> bool) -> Result<Vec<RunningRun>> {
+    let leases: Vec<_> = super::lock::held_live(r, "heavy", now, &|l| l.host == here)?;
     let mut out: Vec<RunningRun> = r
         .meta_prefix(RUNNING)?
         .into_iter()
         .filter_map(|(_, v)| serde_json::from_str::<RunningRun>(&v).ok())
-        .filter(|run| held.iter().any(|l| l.pid == run.pid && l.host == run.host) && alive(run))
+        .filter(|run| leases.iter().any(|l| l.pid == run.pid && l.host == run.host) && alive(run))
         .collect();
     out.sort_by_key(|run| run.since);
     Ok(out)
@@ -126,8 +126,8 @@ pub fn running(r: &dyn Reader, now: Ts, alive: &dyn Fn(&RunningRun) -> bool) -> 
 
 /// Deletes the records a killed loom left: admitted runs whose lease is no longer held or whose processes are gone,
 /// and machine waiters quiet for longer than `WAIT_STALE`. Reads skip them already; this keeps them from piling up.
-pub fn sweep(tx: &mut dyn Tx, now: Ts, alive: &dyn Fn(&RunningRun) -> bool) -> Result<usize> {
-    let live: Vec<(i64, String)> = running(&*tx, now, alive)?.into_iter().map(|r| (r.pid, r.host)).collect();
+pub fn sweep(tx: &mut dyn Tx, now: Ts, here: &str, alive: &dyn Fn(&RunningRun) -> bool) -> Result<usize> {
+    let live: Vec<(i64, String)> = running(&*tx, now, here, alive)?.into_iter().map(|r| (r.pid, r.host)).collect();
     let mut gone = Vec::new();
     for (k, v) in tx.meta_prefix(RUNNING)? {
         let kept = serde_json::from_str::<RunningRun>(&v).is_ok_and(|run| live.contains(&(run.pid, run.host)));
@@ -325,10 +325,10 @@ mod tests {
                 };
                 super::super::lock::acquire_in_turn(tx, &ctx, &claim, 0, &|_| true)?.expect("a slot");
                 start_running(tx, &run(1, cost.clone(), now))?;
-                let alive_all = running(&*tx, now, &|_| true)?.len();
+                let alive_all = running(&*tx, now, "h", &|_| true)?.len();
                 let dead = |r: &RunningRun| r.pid != 1;
-                let counted = (alive_all, running(&*tx, now, &dead)?.len());
-                let swept = sweep(tx, now, &dead)?;
+                let counted = (alive_all, running(&*tx, now, "h", &dead)?.len());
+                let swept = sweep(tx, now, "h", &dead)?;
                 Ok((counted, swept, tx.meta_prefix(RUNNING)?.len()))
             })
             .unwrap();
@@ -361,7 +361,7 @@ mod tests {
                 start_running(tx, &run)?;
                 wait_on_machine(tx, &wait(1, now.minus(Duration::from_secs(600))))?;
                 wait_on_machine(tx, &wait(2, now))?;
-                sweep(tx, now, &|_| true)
+                sweep(tx, now, "h", &|_| true)
             })
             .unwrap();
         assert_eq!(swept, 2, "the run with no lease and the quiet waiter");

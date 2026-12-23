@@ -1,6 +1,6 @@
 //! Whether a heavy run, or one more builder, may start, from what the machine measures and what builds measurably
-//! cost. A fixed "4 builders, 2 heavy runs" was a copied number: on 19 Dec slots were never the limit, disk
-//! and memory were. A run is admitted when free disk, less its measured peak and the running builds' peaks, stays
+//! cost. A fixed "4 builders, 2 heavy runs" was a copied number: slots were never the limit, disk and memory
+//! were. A run is admitted when free disk, less its measured peak and the running builds' peaks, stays
 //! above the owner's floor (`guard.min_disk_gb`), and free memory covers the same peaks, with the owner's
 //! swap, memory and load limits as before. The builder count is what fits after that, not a setting.
 
@@ -29,17 +29,20 @@ fn still_needed(running: &[Running]) -> Need {
 }
 
 /// Whether a heavy run of `cost` may start while `running` go: free disk after its peak and the running builds' peaks
-/// stays above the owner's floor, alone or not (the floor is his; loom frees disk first). A cost nothing measured yet
-/// goes only while no other heavy run does, and is measured.
+/// stays above the owner's floor, alone or not (the floor is his; loom frees disk first). While nothing prices a run,
+/// it goes alone: an unmeasured run starts only while no other heavy run goes, and nothing starts beside one that is
+/// still unmeasured, since it reserves nothing.
 pub fn admit(f: &Facts, g: &GuardConfig, running: &[Running], cost: &BuildCost) -> Verdict {
     let left = still_needed(running);
     let need = Need { disk: left.disk + cost.disk_peak, memory: left.memory + cost.memory_peak };
     let mut v = admit_needing(f, g, running.len() as u32, need);
-    if !cost.is_known() && !running.is_empty() {
-        let text = format!(
-            "no heavy run measured yet: one at a time until one is, and {} already going",
-            running.len()
-        );
+    let unmeasured_running = running.iter().filter(|r| !r.cost.is_known()).count();
+    if !running.is_empty() && (!cost.is_known() || unmeasured_running > 0) {
+        let text = if cost.is_known() {
+            format!("{unmeasured_running} heavy run(s) going with no measured cost: nothing starts beside one")
+        } else {
+            format!("no heavy run measured yet: one at a time until one is, and {} already going", running.len())
+        };
         v.checks.push(crate::domain::health::Check { name: "unmeasured".into(), value: None, limit: 0.0, ok: false, text: text.clone() });
         v.ok = false;
         v.why = if v.why.is_empty() { text } else { format!("{}, {text}", v.why) };

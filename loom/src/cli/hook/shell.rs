@@ -145,6 +145,9 @@ const WRAPPERS: &[Wrapper] = &[
     },
     Wrapper { name: "caffeinate", value_flags: &["-t", "-w"], leading_words: 0 },
     Wrapper { name: "stdbuf", value_flags: &["-i", "-o", "-e"], leading_words: 0 },
+    // `lockf [-kns] [-t secs] file command` and `flock [opts] file command`: the file is no program.
+    Wrapper { name: "lockf", value_flags: &["-t"], leading_words: 1 },
+    Wrapper { name: "flock", value_flags: &["-w", "--timeout", "-E", "--conflict-exit-code"], leading_words: 1 },
 ];
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
 const CLEAR_ENV: &[&str] = &["-i", "-", "--ignore-environment"];
@@ -673,7 +676,8 @@ mod tests {
     #[test]
     fn wrappers_with_their_options() {
         for line in
-            ["timeout 900 cargo test", "timeout -k 5 1h cargo test", "xargs -n 1 cargo test", "stdbuf -o L cargo test"]
+            ["timeout 900 cargo test", "timeout -k 5 1h cargo test", "xargs -n 1 cargo test", "stdbuf -o L cargo test",
+             "lockf -k /t/.lock cargo test", "lockf -t 30 /t/.lock cargo test", "flock -w 5 /t/.lock cargo test"]
         {
             assert_eq!(split_program(&words(line)[0]).unwrap().0, "cargo", "{line}");
         }

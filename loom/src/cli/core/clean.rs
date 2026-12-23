@@ -46,6 +46,12 @@ pub struct Report {
     pub freed_bytes: u64,
 }
 
+/// `scheduler.target_root` as a folder; an empty path when it is off or can't be resolved.
+fn target_root(r: &dyn Reader, cfg: &crate::config::Config) -> Result<PathBuf> {
+    let setting = settings::get(r, cfg, "scheduler.target_root")?;
+    Ok(super::shared_target::root(&setting).ok().flatten().unwrap_or_default())
+}
+
 fn expand(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
@@ -118,7 +124,7 @@ pub(super) fn branch_done(r: &dyn Reader, branch: &str) -> Result<bool> {
 fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     let worktrees = expand(&settings::get(r, ctx.cfg, "clean.worktrees")?);
-    let builds = expand(&settings::get(r, ctx.cfg, "scheduler.target_root")?);
+    let builds = target_root(r, ctx.cfg)?;
     let claims = r.claims(None)?;
     let mut names = std::collections::BTreeSet::new();
     if worktrees.is_dir() {
@@ -276,26 +282,37 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report>
 
 const UNITS: &str = "units";
 
-/// Each shared folder's workspace build outputs past the `cap_gb` it keeps, least recently used first.
+/// The shared folders that go whole, then the workspace build outputs past the `cap_gb` all of them keep together,
+/// least recently used first, one line per folder.
 fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
-    scans
+    let mut items: Vec<Item> = scans
         .iter()
-        .filter(|t| t.shared)
         .filter_map(|t| {
-            let over = units::over_cap(&t.target, cap_gb.saturating_mul(1 << 30));
-            let bytes: u64 = over.iter().map(|(_, _, b)| b).sum();
-            (bytes > 0).then(|| Item {
+            let why = t.stale.clone()?;
+            Some(Item {
                 kind: UNITS,
                 what: format!("shared {}", t.target.display()),
-                bytes,
-                why: format!(
-                    "{} of the workspace's own build outputs past the {cap_gb} GB it keeps, least recently used",
-                    over.len()
-                ),
+                bytes: crate::host::usage::dir_bytes(&t.target),
+                why: format!("the whole folder: {why}"),
                 error: None,
             })
         })
-        .collect()
+        .collect();
+    let kept: Vec<PathBuf> = scans.iter().filter(|t| t.shared && t.stale.is_none()).map(|t| t.target.clone()).collect();
+    let mut per: std::collections::BTreeMap<PathBuf, (u64, usize)> = Default::default();
+    for o in units::over_cap(&kept, cap_gb.saturating_mul(1 << 30)) {
+        let e = per.entry(o.target).or_default();
+        e.0 += o.bytes;
+        e.1 += 1;
+    }
+    items.extend(per.into_iter().map(|(target, (bytes, n))| Item {
+        kind: UNITS,
+        what: format!("shared {}", target.display()),
+        bytes,
+        why: format!("{n} of the workspace's own build outputs past the {cap_gb} GB all shared folders keep, least recently used"),
+        error: None,
+    }));
+    items
 }
 
 /// loom's provably unused build units, one line per worktree and reason.
@@ -433,16 +450,19 @@ pub fn tell_room(app: &mut App, r: &Report) {
     }
 }
 
-/// Before a heavy run that does not fit, while no heavy run goes: orphaned build folders, provably unused build
-/// units and shared folders' least recently used outputs past `clean.shared_keep_gb` go, at most until `enough` bytes
-/// are free, and the room hears it. Worktrees and shared caches never go here. `build` notes its workspace's crates in
-/// its shared folder first, so the trim knows them. The bytes freed, so the caller measures again.
-pub fn before_heavy(app: &mut App, enough: u64, build: Option<&super::heavy::Build>) -> u64 {
-    if let Some(b) = build.filter(|b| b.shared)
-        && let (Some(worktree), Some(target)) = (&b.worktree, &b.target)
-        && let Err(e) = units::note_crates(target, &units::workspace_crates(Path::new(worktree), &b.dir))
-    {
-        crate::errln!("loom: could not note the workspace's crates in {}: {e}", target.display());
+/// Before a heavy run that does not fit, while no heavy run goes and nobody else cleans: orphaned build folders,
+/// provably unused build units and shared folders' least recently used outputs past `clean.shared_keep_gb` go, at
+/// most until `enough` bytes are free, and the room hears it. Worktrees and shared caches never go here. With a heavy
+/// run going nothing could be freed, so nothing is scanned either (None). The bytes freed, so the caller measures
+/// again.
+pub fn before_heavy(app: &mut App, enough: u64) -> Option<u64> {
+    match cargo::quiet(app) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(e) => {
+            crate::errln!("loom: could not tell whether a heavy run goes: {e}");
+            return None;
+        }
     }
     let orphans = match app.read(|r, ctx| plan_with(r, ctx, false)) {
         Ok(items) => items,
@@ -469,7 +489,7 @@ pub fn before_heavy(app: &mut App, enough: u64, build: Option<&super::heavy::Bui
         crate::errln!("loom: the build did not fit; {}", text(&r).lines().last().unwrap_or_default());
         tell_room(app, &r);
     }
-    freed
+    Some(freed)
 }
 
 #[cfg(test)]

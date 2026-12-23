@@ -342,12 +342,14 @@ fn a_shared_folder_keeps_its_newest_workspace_outputs_up_to_the_cap() {
     used_at(&t, named_like_ours, &fake, 1);
     note_crates(&t.0, &["loom".into()]).unwrap();
     let one: u64 = new.iter().map(|f| bytes(f)).sum::<u64>() + bytes(&t.0.join("debug/.fingerprint").join(NEW));
-    assert_eq!(over_cap(&t.0, one).iter().map(|(u, ..)| u.id.as_str()).collect::<Vec<_>>(), vec![OLD]);
-    let (removed, freed) = trim(&t.0, one, u64::MAX);
-    assert_eq!(removed, vec![format!("debug/{OLD}")]);
+    let folders = [t.0.clone()];
+    assert_eq!(over_cap(&folders, one).iter().map(|o| o.unit.id.as_str()).collect::<Vec<_>>(), vec![OLD]);
+    let trimmed = trim(&over_cap(&folders, one), u64::MAX);
+    let (removed, freed) = (&trimmed[0].1, trimmed[0].2);
+    assert_eq!(removed, &vec![format!("debug/{OLD}")]);
     assert!(freed >= 3000 && !old[0].exists(), "the older output goes");
     assert!(new.iter().chain(&dep).chain(&fake).all(|f| f.exists()), "the newest one and every dependency stay");
-    assert!(over_cap(&t.0, one).is_empty());
+    assert!(over_cap(&folders, one).is_empty());
 }
 
 /// A folder no worktree noted its crates in trims nothing: without them nothing can be told the workspace's own.
@@ -355,8 +357,7 @@ fn a_shared_folder_keeps_its_newest_workspace_outputs_up_to_the_cap() {
 fn a_folder_with_no_crates_noted_trims_nothing() {
     let t = Target::new("trim-unknown");
     t.unit(OLD, "test-lib-loom", 10);
-    assert!(over_cap(&t.0, 0).is_empty());
-    assert_eq!(trim(&t.0, 0, u64::MAX).0.len(), 0);
+    assert!(over_cap(&[t.0.clone()], 0).is_empty());
 }
 
 /// A trim waits while anything holds the folder: a Cargo build, a heavy run, or another process's open file.
@@ -372,5 +373,49 @@ fn a_held_folder_is_not_trimmed() {
     cargo.lock().unwrap();
     assert!(held(&t.0, &BTreeSet::new(), false).is_some_and(|w| w.contains("Cargo build")));
     note_crates(&t.0, &["loom".into()]).unwrap();
-    assert!(trim(&t.0, 0, u64::MAX).0.is_empty(), "and the trim itself takes Cargo's lock");
+    assert!(trim(&over_cap(&[t.0.clone()], 0), u64::MAX).is_empty(), "and the trim itself takes Cargo's lock");
+}
+
+/// The cap is one total across every shared folder: a second folder's newer outputs push the first folder's older
+/// ones out, so a new toolchain or repo never doubles what loom keeps.
+#[test]
+fn the_cap_holds_across_every_shared_folder() {
+    let (a, b) = (Target::new("cap-a"), Target::new("cap-b"));
+    let old = a.unit(OLD, "test-lib-loom", 10);
+    let new = b.unit(NEW, "test-lib-loom", 20);
+    used_at(&a, OLD, &old, 10);
+    used_at(&b, NEW, &new, 20);
+    note_crates(&a.0, &["loom".into()]).unwrap();
+    note_crates(&b.0, &["loom".into()]).unwrap();
+    let one: u64 = new.iter().map(|f| bytes(f)).sum::<u64>() + bytes(&b.0.join("debug/.fingerprint").join(NEW));
+    let over = over_cap(&[a.0.clone(), b.0.clone()], one);
+    assert_eq!(over.iter().map(|o| (o.target.clone(), o.unit.id.as_str())).collect::<Vec<_>>(), vec![(a.0.clone(), OLD)]);
+    assert!(over_cap(&[a.0.clone()], one).is_empty(), "alone, either folder fits the cap");
+}
+
+/// A run from another worktree, or one whose sources loom can't name, gets the folder with the workspace crates'
+/// fingerprints gone, so Cargo builds them from its own sources; a run from the same worktree keeps them, and
+/// third-party builds always stay.
+#[test]
+fn a_folder_handed_to_another_worktree_builds_the_workspace_again() {
+    let t = Target::new("hand-over");
+    t.unit(OLD, "test-lib-loom", 10);
+    t.unit(DEP, "lib-ahash", 5);
+    registry_dep(&t, DEP);
+    note_crates(&t.0, &["loom".into()]).unwrap();
+    let fp = |id: &str| t.0.join("debug/.fingerprint").join(id);
+    assert_eq!(hand_over(&t.0, Some("/w/a")).unwrap(), (None, 1), "nothing names the last worktree: rebuilt");
+    t.unit(OLD, "test-lib-loom", 10);
+    assert_eq!(hand_over(&t.0, Some("/w/a")).unwrap(), (Some("/w/a".into()), 0), "the same worktree keeps its builds");
+    assert!(fp(OLD).exists());
+    assert_eq!(hand_over(&t.0, Some("/w/b")).unwrap().1, 1, "another worktree");
+    assert!(!fp(OLD).exists() && fp(DEP).exists(), "only the workspace's fingerprint goes");
+    t.unit(OLD, "test-lib-loom", 10);
+    assert_eq!(hand_over(&t.0, None).unwrap().1, 1, "sources loom can't name");
+    t.unit(OLD, "test-lib-loom", 10);
+    assert_eq!(hand_over(&t.0, None).unwrap().1, 1, "and again: unknown never matches");
+    let fresh = Target::new("hand-over-unnamed");
+    fresh.unit(OLD, "test-lib-loom", 10);
+    note_crates(&fresh.0, &["loom".into()]).unwrap();
+    assert_eq!(hand_over(&fresh.0, None).unwrap(), (None, 1), "no last worktree and none named is no match either");
 }

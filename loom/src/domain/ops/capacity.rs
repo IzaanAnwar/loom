@@ -65,9 +65,8 @@ pub fn machine_limit(r: &dyn Reader, now: crate::clock::Ts) -> Result<Option<(u3
 }
 
 /// The builders every pool together takes while nothing measured the machine (a fresh install, no heavy run measured
-/// yet, stats loom can't read, Windows where it reads none) and the owner set no ceiling: never none. R-135: "no limit" there was only what `Option::None` gave. It is the heavy slots (`[domain.heavy] holders`, 2
-/// unless the owner set it), the builds the machine already lets run at once, so before loom knows what a build costs
-/// no builder waits behind another's build. 19 Dec, five builders on two slots waited for hours and the disk filled.
+/// yet, stats loom can't read, Windows where it reads none) and the owner set no ceiling: never none. It is the heavy
+/// slots (`[domain.heavy] holders`, 2 unless the owner set it), the builds the machine already lets run at once.
 pub fn unmeasured_limit(r: &dyn Reader, cfg: &crate::config::Config) -> Result<u32> {
     Ok(super::lock::holders(r, cfg, "heavy")?.max(1))
 }
@@ -179,9 +178,8 @@ pub enum Pool {
     Exempt,
 }
 
-/// D-1849: each Claude account runs up to 4 builders; loom's disk, swap and heavy lock keep the laptop safe. Enforced
-/// for every account, in a pool of its own or not: a pool or the owner's ceiling can lower it, never
-/// raise it. R-135: the laptop-wide `builders = 4` it replaces counted every account together.
+/// Each Claude account runs up to 4 builders; loom's disk, swap and heavy lock keep the laptop safe. Enforced for
+/// every account, in a pool of its own or not: a pool or the owner's ceiling can lower it, never raise it.
 pub const ACCOUNT_BUILDERS: u32 = 4;
 
 impl Pool {
@@ -335,7 +333,7 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
         let msg = format!("builders on this laptop {live}/{max}, every pool together: finish a run first, or pass --queue");
         return Ok(full("laptop", live as f64, max as f64, msg));
     }
-    // D-1849: an account's builders in every pool together; sessions with no account recorded count as one, the
+    // An account's builders in every pool together; sessions with no account recorded count as one, the
     // conservative read.
     let (account, on_account) = if pool == Pool::Exempt { (None, 0) } else { live_on_account(r, ctx)? };
     if let Some((max, by_accounts)) = pool.limits(r, ctx)? {
@@ -351,7 +349,7 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
                 (None, None) if pool == Pool::Shared => Some(unmeasured_why(max)),
                 _ => None,
             };
-            let accounts = by_accounts.map(|n| format!(" (D-1849: up to {ACCOUNT_BUILDERS} builders per account, {n} account(s) here)"));
+            let accounts = by_accounts.map(|n| format!(" (up to {ACCOUNT_BUILDERS} builders per account, {n} account(s) here)"));
             let why = machine.map(|w| format!(" (the machine's room: {w})")).or(accounts).unwrap_or_default();
             let msg = format!("builders {live}/{max}{why}: finish a run first, or pass --queue");
             return Ok(full("builders", live as f64, max as f64, msg));
@@ -360,7 +358,7 @@ pub fn refusal(r: &dyn Reader, ctx: &Ctx, work_state: Option<WorkState>, domains
     if on_account >= ACCOUNT_BUILDERS {
         let name = account.unwrap_or_else(|| "with no account recorded".into());
         let msg = format!(
-            "builders on account {name} {on_account}/{ACCOUNT_BUILDERS} (D-1849: each account runs up to \
+            "builders on account {name} {on_account}/{ACCOUNT_BUILDERS} (each account runs up to \
              {ACCOUNT_BUILDERS}): finish a run first, or pass --queue"
         );
         return Ok(full("account", on_account as f64, ACCOUNT_BUILDERS as f64, msg));
@@ -581,8 +579,7 @@ mod pool_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// D-1849: "each Claude account may run up to 4 builders; loom's disk, swap and heavy lock keep
-    /// the laptop safe". With no `builders` ceiling (D-1841), an account with no pool of its own (the shared pool:
+    /// Each Claude account may run up to 4 builders. With no `builders` ceiling, an account with no pool of its own (the shared pool:
     /// `.claude`, `.claude-b`) takes as many builders as the machine's room, and all such accounts share that one pool.
     #[test]
     fn an_account_without_a_pool_still_stops_at_four_builders() {
@@ -604,7 +601,7 @@ mod pool_tests {
                 Pool::Shared.limit(r, &ctx)
             })
             .unwrap();
-        assert!(limit.is_some_and(|l| l <= 4), "an account may run up to 4 builders (D-1849); the shared pool allows {limit:?}");
+        assert!(limit.is_some_and(|l| l <= 4), "an account may run up to 4 builders; the shared pool allows {limit:?}");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

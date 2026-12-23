@@ -1097,6 +1097,14 @@ fn topic_text(work: Option<&str>, headline: &str) -> String {
     }
 }
 
+/// Where heavy runs in `cwd` build loom when `scheduler.target_root` is set: the repo's shared folder's `debug/loom`.
+fn built_loom(app: &mut App, cwd: &std::path::Path) -> Option<String> {
+    let setting = app.read(|r, ctx| crate::domain::ops::settings::get(r, ctx.cfg, "scheduler.target_root")).ok()?;
+    let root = crate::cli::core::shared_target::root(&setting).ok()??;
+    let folder = crate::cli::core::shared_target::folder(&root, cwd, &Default::default())?;
+    Some(folder.join("debug").join("loom").display().to_string())
+}
+
 fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let Some(written) = input.tool_input.get("command").and_then(Value::as_str) else { return Ok(silent()) };
     let command = match input.session_id.as_deref() {
@@ -1107,7 +1115,13 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
     let paths = data_paths(app);
     let cwd = input.cwd.clone().unwrap_or_else(|| "/".to_string());
     let authors = std::cell::RefCell::new(PrAuthors { app, cwd: input.cwd.as_deref() });
-    if let Some(reason) = policy::deny(&cfg, command, &authors, &paths, &cwd) {
+    if let Some(mut reason) = policy::deny(&cfg, command, &authors, &paths, &cwd) {
+        // With a shared Cargo folder set, a loom built from source is there, not in `./target`.
+        if reason.contains("./target/debug/loom")
+            && let Some(bin) = built_loom(app, std::path::Path::new(&cwd))
+        {
+            reason = reason.replace("./target/debug/loom", &bin);
+        }
         return Ok(guard_block(app, input, reason));
     }
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };

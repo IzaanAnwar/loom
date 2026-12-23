@@ -3,7 +3,7 @@
 //! process tree's largest resident memory. A run into a shared Cargo folder that already held a build also records
 //! the folder: there a run takes only the folder's growth (the workspace's own crates), not a fresh build's peak.
 //!
-//! R-135, one cost per repo and the largest peak: admission keeps room for a run's whole peak, and the run that fills
+//! One cost per repo and the largest peak: admission keeps room for a run's whole peak, and the run that fills
 //! the disk is the one at its peak, whatever its command. Pricing by command lumped a targeted `--lib` run and a full
 //! `--release` one together, and five cheap runs priced an expensive one. What keeps one bad sample from holding a repo
 //! out for good is that samples older than `FRESH` give way to newer ones, and that a run that does not fit has loom

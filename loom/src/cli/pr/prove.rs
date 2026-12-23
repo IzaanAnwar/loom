@@ -96,8 +96,15 @@ fn run_one(
     crate::errln!("loom: {}", check.argv.join(" "));
     let started = Instant::now();
     // The check builds in a fresh export with its own target folder, so it is priced as a fresh build of the repo,
-    // never by a shared folder's growth; only a CARGO_TARGET_DIR the check is given is a target it takes turns in.
-    let target = env.get("CARGO_TARGET_DIR").filter(|t| !t.is_empty()).map(std::path::PathBuf::from);
+    // never by a shared folder's growth. A CARGO_TARGET_DIR the check is given is a target it takes turns in, handed
+    // on as the absolute path it resolves to from the check's folder, with no compiler cache when worktrees share it.
+    let target = env.get("CARGO_TARGET_DIR").filter(|t| !t.is_empty()).map(|t| dir.join(t));
+    if let Some(t) = &target {
+        cmd.env("CARGO_TARGET_DIR", t);
+        if crate::cli::core::shared_target::given_is_shared(t, &export.dir) {
+            cmd.env("CARGO_INCREMENTAL", "0");
+        }
+    }
     let repo = pr.repo.rsplit('/').next().map(str::to_string);
     let build = crate::cli::core::heavy::Build::new(check.argv.clone(), dir.clone(), Some(export.dir.display().to_string()), target, repo);
     let exit = hold(app, HEAVY, LEASE, wait, false, &text, cmd, Some(build))?;
