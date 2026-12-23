@@ -47,8 +47,7 @@ pub fn on(r: &dyn Reader, cfg: &Config, key: &str, repo: Option<&str>) -> Result
         return Ok(false);
     }
     let skipped = settings::get(r, cfg, SKIP_REPOS)?;
-    let mut listed = skipped.split(',').map(str::trim).filter(|s| !s.is_empty());
-    Ok(!repo.is_some_and(|repo| listed.any(|s| same_repo(cfg, s, repo))))
+    Ok(!repo.is_some_and(|repo| settings::list::entries(&skipped).into_iter().any(|s| same_repo(cfg, s, repo))))
 }
 
 /// Whether two names are one repo: a `[gh.repos]` key, its name or short name, or `owner/name`.
@@ -480,8 +479,8 @@ pub fn reminder(r: &dyn Reader, cfg: &Config, now: Ts, repo: Option<&str>) -> Re
     if limits {
         let w = report(r, now, Duration::from_secs(7 * 24 * 3600))?.total;
         lines.push(format!(
-            "loom principle: try before you claim a limit; a stop that claims one with nothing tried is pushed back. \
-             This week: {} claims challenged, {} proved, {} overturned.",
+            "loom principle: try before you claim a limit; a stop that claims one with nothing tried is pushed back \
+             (a real one: `loom limit prove`). This week: {} claims challenged, {} proved, {} overturned.",
             w.challenged, w.proved, w.overturned
         ));
     }

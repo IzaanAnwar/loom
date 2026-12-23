@@ -344,9 +344,9 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         key: super::principles::SKIP_REPOS,
-        kind: Kind::Text,
+        kind: Kind::List,
         fallback: "",
-        about: "Repos where both principle checks stay off even when switched on, comma separated: a [gh.repos] key, a repo name or owner/name, each meaning the same repo at every check",
+        about: "Repos where both principle checks stay off even when switched on (`loom setting add` and `rm`): a [gh.repos] key, a repo name or owner/name, each meaning the same repo at every check",
     },
 ];
 

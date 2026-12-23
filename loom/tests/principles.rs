@@ -304,6 +304,11 @@ fn only_the_owner_flips_a_principle_switch() {
         let err = tried.expect_err(key);
         assert!(err.exit == 3 && err.message.contains("owner's own"), "{key}: {}", err.message);
     }
+    fn add(tx: &mut dyn loom::store::Tx, ctx: &ops::Ctx) -> loom::error::Result<ops::settings::Setting> {
+        ops::settings::change(tx, ctx, principles::SKIP_REPOS, ops::settings::Edit::Add("app"), None)
+    }
+    assert!(env.try_as(&session(SID), Source::Cli, add).unwrap_err().message.contains("owner's own"), "nor by add");
+    assert!(env.try_as(&human(), Source::Cli, add).is_ok(), "the owner adds a repo to skip");
     switch(&mut env, principles::NO_SELF_LIMITS, true);
     let set = env.try_as(&human(), Source::Cli, |tx, ctx| {
         ops::settings::set(tx, ctx, principles::SKIP_REPOS, Some("app"), None)

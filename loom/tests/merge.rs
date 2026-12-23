@@ -2187,6 +2187,8 @@ fn a_change_that_changes_nothing_asks_nobody_and_writes_nothing() {
     let board = env.try_as(&human(), Source::Ui, |tx, ctx| ops::settings::set(tx, ctx, key, Some("app"), None));
     assert_eq!(board.unwrap().value, format!("acme/acme-app@{APP_ID}"), "saved unchanged");
     assert_eq!(env.db_read(|r| r.events(&q)).len(), written, "nothing written");
+}
+
 /// With `principles.first_principles` on, a review on the head counts only with its first-principles answer.
 #[test]
 fn a_review_counts_only_with_a_first_principles_answer_when_the_switch_is_on() {
