@@ -309,6 +309,8 @@ pub trait Reader {
     /// The `msg.received` seqs held for a name or role no live session has.
     fn mailbox(&self, name: &str) -> Result<Vec<i64>>;
     fn mailbox_names(&self) -> Result<Vec<(String, i64)>>;
+    /// Whether any mail is held under a name starting with `prefix`.
+    fn mail_held_under(&self, prefix: &str) -> Result<bool>;
     /// The scheduler's queue for a domain, in turn order: priority, then first come.
     fn lock_waits(&self, domain: &str) -> Result<Vec<LockWait>>;
     fn run_cache(&self, key: &str) -> Result<Option<CachedRun>>;
@@ -464,6 +466,8 @@ pub trait Tx: Reader {
     fn hold_mail(&mut self, seq: i64, name: &str, at: Ts) -> Result<()>;
     /// Removes and returns the mail held for a name.
     fn take_mail(&mut self, name: &str) -> Result<Vec<i64>>;
+    /// Drops the mail held under names starting with `prefix` before `before`.
+    fn drop_mail_before(&mut self, prefix: &str, before: Ts) -> Result<usize>;
     /// Joins the queue, or refreshes a waiter's place (its first `queued_at` stays).
     fn put_lock_wait(&mut self, w: &LockWait) -> Result<()>;
     fn delete_lock_wait(&mut self, domain: &str, pid: i64, host: &str) -> Result<()>;

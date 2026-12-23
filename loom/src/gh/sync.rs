@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::ci::CiTiming;
 use super::node::{PrNode, Response};
 use super::renames::Renames;
 use super::snapshot::{Snapshot, Who, snapshot};
@@ -32,7 +33,8 @@ pub fn prefetch(gh: &super::GhConfig, self_logins: &[String], resp: &Response, a
     let Some(data) = resp.data.as_ref() else { return renames };
     for (repo, node) in data.prs() {
         let who = Who { self_logins, author_id: None, work_id: None, stale_before: None };
-        let snap = snapshot(repo, node, who, at);
+        // Only the PR's state and head are read here, never its CI.
+        let snap = snapshot(repo, node, who, at, CiTiming::default());
         if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
             continue;
         }
@@ -137,8 +139,12 @@ pub fn apply(
         pages: resp.pages.clone(),
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
-    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, repo_ids: data.repo_ids(), renames };
+    let ci_settle = ops::settings::duration(&*tx, ctx.cfg, super::snapshot::CI_SETTLE_KEY)?;
+    let (blocked, manual, repo_ids) = (unlinked(tx)?, manual_links(tx)?, data.repo_ids());
+    let known = Known { blocked, manual, repo_ids, renames, ci_settle };
+    let mut read = Vec::new();
     for (repo, node) in data.prs() {
+        read.push(node.url.clone());
         if !report.repos.iter().any(|r| r == repo) {
             report.repos.push(repo.to_string());
         }
@@ -161,6 +167,7 @@ pub fn apply(
     {
         return Err(Error::not_found("PR", url));
     }
+    ops::wait::settle_synced(tx, &ctx, &read)?;
     if let Some(synced) = report.pr.as_ref().filter(|p| p.pr.state == PrState::Merged) {
         report.merged_on_local_proof = ops::local_proof::authorized(&*tx, &synced.pr)?;
     }
@@ -241,7 +248,8 @@ fn sync_one(
     let work_id = works.first().cloned();
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
     let who = Who { self_logins: &self_logins, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
-    let mut snap = snapshot(repo, node, who, fetched_at);
+    let timing = CiTiming { settle: known.ci_settle, head_seen: head_seen(old.as_ref(), node, fetched_at) };
+    let mut snap = snapshot(repo, node, who, fetched_at, timing);
     snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));
     let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
     if let (true, (Some(head), Some(base))) = (snap.pr.detail.renamed, revisions)
@@ -276,6 +284,16 @@ fn sync_one(
     }
     ops::merge::settle(tx, ctx, &snap.pr.url)?;
     Ok(Some(snap))
+}
+
+/// When loom first saw `node`'s head replace another, where GitHub's own times can't date it: kept while the
+/// head stays.
+fn head_seen(old: Option<&Pr>, node: &PrNode, now: Ts) -> Option<Ts> {
+    let old = old?;
+    if old.head_sha == node.head_ref_oid {
+        return old.detail.head_seen_at;
+    }
+    super::ci::needs_sighting(node, old.synced_at).then_some(now)
 }
 
 /// A PR is linked when it is first synced, and a closed or merged one is never fetched again, so a PR stored
@@ -403,6 +421,8 @@ pub struct Known<'a> {
     pub manual: Manual,
     pub repo_ids: BTreeMap<String, i64>,
     pub renames: &'a Renames,
+    /// How long after GitHub first showed a head its CI may count as green.
+    pub ci_settle: Duration,
 }
 
 pub fn manual_links(r: &dyn Reader) -> Result<Manual> {
@@ -848,7 +868,7 @@ mod tests {
             let work = ItemKeys::new(["ITEM"]).from_branch(&n.head_ref_name);
             let stale_before = Some("2026-10-20T12:00:00Z".parse().unwrap());
             let who = Who { self_logins: &logins, author_id: None, work_id: work, stale_before };
-            out.push(snapshot(repo, n, who, now));
+            out.push(snapshot(repo, n, who, now, CiTiming { settle: Duration::from_secs(60), head_seen: None }));
         }
         out
     }
