@@ -366,7 +366,7 @@ fn old_git(b: &Bench) {
     *b.path_front.borrow_mut() = Some(wrap);
 }
 
-/// T25 (Q12): a git that can't take `merge-tree --write-tree`: an edit with a rival refuses as unjudgeable, naming
+/// A git that can't take `merge-tree --write-tree`: an edit with a rival refuses as unjudgeable, naming
 /// the version it needs; a commit is reported once per session and worktree, and its paths are still reserved.
 #[test]
 fn an_old_git_is_named_not_guessed() {

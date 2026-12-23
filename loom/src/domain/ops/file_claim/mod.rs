@@ -459,7 +459,7 @@ pub struct MadeVerdict {
     pub unjudged: Vec<(String, NoAnswer)>,
 }
 
-/// What a judgement after the fact passes over: a PR's own head branch and the PR itself (the gate, Q9), and the
+/// What a judgement after the fact passes over: a PR's own head branch and the PR itself (the gate), and the
 /// other branches of `owner`, the session that holds the PR. With `onto`, the commit the PR lands on, each rival is
 /// judged as it would stand once it took that commit, so its own conflicts with it stay its own.
 #[derive(Clone, Copy, Debug, Default)]
