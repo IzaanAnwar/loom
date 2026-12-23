@@ -451,7 +451,7 @@ fn approve_plan(app: &mut App, a: PlanApproveArgs) -> Result<Value> {
         return Err(Error::usage(format!("{} is not the plan approval of {}", decision.id, parent.id)));
     }
     let words = format!("Approve plan {} and create its items under {}: {}", decision.id, parent.id, line(&parent.title));
-    confirm(app, loom::owner::Act::Ordinary, &words)?;
+    confirm(app, loom::owner::Act::of_plan(), &words)?;
     owner_write(app, |tx, ctx| {
         if need_decision(&*tx, &a.decision)? != decision {
             return Err(Error::refused("this plan changed. Review the current proposal first"));

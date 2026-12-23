@@ -91,6 +91,11 @@ impl Act {
         }
     }
 
+    /// Approving a proposed plan, which creates its items: ordinary.
+    pub fn of_plan() -> Act {
+        Act::Ordinary
+    }
+
     /// A setting or a dotted config key: who the owner is or how he is proven, money, who merges, else ordinary.
     pub fn of_key(key: &str) -> Act {
         let key = key.to_ascii_lowercase();
@@ -146,6 +151,7 @@ mod tests {
         assert_eq!(Act::of_key("merger.x"), Act::Ordinary);
         assert_eq!(Act::of_key("capacity.builders"), Act::Ordinary);
         assert_eq!(Act::of_keys(["capacity.builders", "self.name"]), Act::OwnerIdentity);
+        assert!(!Act::of_plan().critical());
         assert!(!Act::Ordinary.critical() && Act::Grant.critical());
     }
 }

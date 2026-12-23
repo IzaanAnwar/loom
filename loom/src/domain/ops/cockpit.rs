@@ -13,6 +13,7 @@ use crate::domain::input::DecisionAsk;
 use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::error::Result;
+use crate::owner::Act;
 use crate::store::{EventQuery, Reader, RunQuery, Tx};
 
 use super::reask::{self, Match, NewAsk};
@@ -791,6 +792,9 @@ pub struct Card {
     /// Whether its asker is still there: "Its asker ended 30 Nov; the answer still reaches ITEM-525".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liveness: Option<String>,
+    /// Approving it asks for the owner's system check (Touch ID): a release or prod gate, never a plan or an ordinary
+    /// ask (`owner::Act`). The apps mark the approve button by it and never judge it themselves.
+    pub needs_proof: bool,
     /// Open past `ask_card::STILL_NEEDED_AFTER_SECS`: the card asks whether it is still needed (never a gate:
     /// only the owner's answer clears one).
     pub still_needed: bool,
@@ -860,6 +864,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         (ac::without_commands(&given), true)
     };
     let plan = super::proposal::plan_card(r, ctx, &d)?;
+    let approving = if plan.is_some() { Act::of_plan() } else { Act::of_gate(d.gate_for) };
     let (headline, origin) = match (&merge, &plan, &row.work) {
         (Some(m), ..) => (super::ask_card::merge_headline(m), Some(d.what.clone())),
         (None, Some(_), Some(w)) => (format!("Plan for \u{201c}{}\u{201d}", w.title), None),
@@ -923,6 +928,7 @@ pub fn card(r: &dyn Reader, ctx: &Ctx, row: &super::home::DecisionRow) -> Result
         explain_asked,
         earlier: ac::earlier(r, &d)?,
         liveness: ac::liveness(r, ctx.now, &d)?,
+        needs_proof: approving.critical(),
         still_needed: d.state == DecisionState::Open
             && d.gate_for.is_none()
             && ctx.now.secs_since(d.opened_at) >= ac::STILL_NEEDED_AFTER_SECS,

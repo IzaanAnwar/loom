@@ -2296,6 +2296,8 @@ export interface NowCard extends DecisionRow {
   liveness?: string;
   /** Open three days or more: still needed? Never a gate. */
   still_needed: boolean;
+  /** Approving it asks for the owner's system check: a release or prod gate. */
+  needs_proof: boolean;
 }
 
 /** What the PR on a merge line gives the owner to judge. */
@@ -2379,6 +2381,8 @@ export interface RuntimeSetting {
   set_by?: string;
   set_at?: string;
   why?: string;
+  /** A change asks for the owner's system check: who the owner is, money, who merges. */
+  needs_proof: boolean;
 }
 
 /** LOOM-351: the doc reader. */
