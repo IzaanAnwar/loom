@@ -12,7 +12,7 @@ use crate::clock::Ts;
 use crate::domain::event::ty;
 use crate::domain::model::*;
 use crate::error::{Error, Result};
-use crate::store::{Reader, Tx};
+use crate::store::{EventQuery, Reader, Tx};
 
 /// A session silent for longer than this no longer holds its claims (it crashed, or was closed without a
 /// SessionEnd). Longer than `runs.lost_after`: a session waits on its owner for hours.
@@ -95,6 +95,17 @@ pub fn claim(
             .with_details(json!({ "claimed_by": held.session_id })));
         }
     }
+    // A claim taken again after a release or a loss is a new fact; a repeat of the same claim is not.
+    let last = tx
+        .events(&EventQuery {
+            kinds: vec![ty::CLAIM_SET.to_string(), ty::CLAIM_RELEASED.to_string()],
+            subject: Some(target.to_string()),
+            newest_first: true,
+            limit: Some(1),
+            ..Default::default()
+        })?
+        .first()
+        .map_or(0, |e| e.seq);
     let c = Claim { kind, target: target.to_string(), session_id: session.to_string(), how, claimed_at: ctx.now };
     tx.put_claim(&c)?;
     let ev = ctx
@@ -102,7 +113,7 @@ pub fn claim(
         .session(Some(session))
         .subject(target)
         .data(json!({"kind": kind, "how": how}))
-        .dedupe(format!("{}:{}:{target}:{session}", ty::CLAIM_SET, kind.as_str()));
+        .dedupe(format!("{}:{}:{target}:{session}:{last}", ty::CLAIM_SET, kind.as_str()));
     emit(tx, ctx, ev)?;
     Ok(Some(c))
 }

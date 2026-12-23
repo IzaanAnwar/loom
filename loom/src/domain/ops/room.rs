@@ -776,6 +776,30 @@ pub fn thread(r: &dyn Reader, ctx: &Ctx, work: &str) -> Result<Vec<Message>> {
     Ok(out)
 }
 
+/// An item's thread as the apps show it, with who a new message would reach.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ItemThread {
+    pub work: String,
+    pub title: String,
+    pub messages: Vec<Message>,
+    pub pins: Vec<pin::Pin>,
+    pub artefacts: Vec<artefact::Artefact>,
+    /// Who a message posted to the thread reaches now.
+    pub reaches: super::item_reach::Reach,
+}
+
+pub fn item_thread(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemThread> {
+    let w = super::need_work(r, id)?;
+    Ok(ItemThread {
+        messages: thread(r, ctx, &w.id)?,
+        pins: pin::list(r, Some(&w.id), false)?,
+        artefacts: artefact::list(r, Some(&w.id))?,
+        reaches: super::item_reach::preview(r, ctx, &w.id)?,
+        work: w.id,
+        title: w.title,
+    })
+}
+
 /// `loom room secret`: the owner is asked (a command decision) to paste `what` into a session themselves, and
 /// that session hears it is coming. The secret itself never passes through loom.
 pub fn secret(
@@ -1288,7 +1312,7 @@ fn stuck_decisions(tx: &mut dyn Tx, loom: &Ctx) -> Result<u32> {
 }
 
 /// Whether a reminder about `o` would go back to its own asker: the recipient is the asker (its finished
-/// subagent's mail is the session's), or the asker's session got a subagent's question to everyone or a repo.
+/// subagent's mail is the session's), or the asker's session got a subagent's question to everyone, a repo or an item.
 /// Nobody is told "still waiting for your reply" about a question they asked.
 fn own_request(r: &dyn Reader, o: &Open, session: &str, agent: Option<&str>) -> bool {
     let Some(asker) = &o.from else { return false };
@@ -1296,7 +1320,8 @@ fn own_request(r: &dyn Reader, o: &Open, session: &str, agent: Option<&str>) -> 
         Some(a) if live_agent(r, a) => Member { session: session.to_string(), agent: Some(a.to_string()) },
         _ => Member::main(session),
     };
-    let broadcast = o.to_label == "all" || o.to_label.starts_with("repo:");
+    let broadcast =
+        o.to_label == "all" || o.to_label.starts_with("repo:") || super::item_reach::item_of(&o.to_label).is_some();
     reader == *asker || (asker.session == session && reader.agent.is_none() && broadcast)
 }
 

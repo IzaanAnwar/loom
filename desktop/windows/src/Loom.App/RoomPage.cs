@@ -256,7 +256,7 @@ public sealed class RoomPage : Page
         var teammate = teammates.Contains(target) || teammates.Contains(target.Split('/')[0]);
         object args = target.Length > 0
             ? teammate ? new { to = target, teammate = true, text } : new { to = target, text }
-            : kind == "item" ? new { to = "all", text, work = channel }
+            : kind == "item" ? new { to = channel.StartsWith("shared:", StringComparison.Ordinal) ? "all" : $"work:{channel}", text, work = channel }
             : kind == "repo" ? new { to = channel.StartsWith("repo:", StringComparison.Ordinal) ? channel : $"repo:{channel}", text }
             : new { to = "all", text };
         try
