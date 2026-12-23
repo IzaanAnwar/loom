@@ -34,6 +34,8 @@ fn open_pr(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &s
 fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollup: &str, files: &[&str], base: &str) {
     env.advance(1);
     let files: Vec<_> = files.iter().map(|f| json!({"path": f})).collect();
+    // The head's own check, which GitHub's rollup always shows.
+    let checks = json!([{"name": "build", "status": "COMPLETED", "conclusion": rollup}]);
     let node = json!({
         "repository": {"nameWithOwner": repo},
         "number": n, "title": format!("{work}: change"), "url": url(repo, n), "state": "OPEN", "isDraft": false,
@@ -41,7 +43,7 @@ fn open_pr_into(env: &mut Env, repo: &str, n: i64, work: &str, head: &str, rollu
         "headRefName": format!("{}-change-{n}", work.to_lowercase()), "headRefOid": head, "baseRefName": base,
         "author": {"login": "owner-login", "__typename": "User"}, "mergeCommit": null, "reviewDecision": null,
         "reviews": {"nodes": []},
-        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": rollup, "contexts": {"nodes": []}}}}]},
+        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": rollup, "contexts": {"nodes": checks}}}}]},
         "reviewRequests": {"nodes": []}, "closingIssuesReferences": {"nodes": []},
         "files": {"nodes": files},
         "updatedAt": env.now().to_string(), "changedFiles": files.len()
@@ -1062,7 +1064,7 @@ fn a_failed_rubric_is_the_owners_to_merge() {
     assert!(needs_me(&mut env).decisions.iter().any(|d| d.decision.id == line.id));
     let agent = ops::merge::Merger::Agent;
     let cfg = env.cfg.clone();
-    let r = env.db.read(|r| ops::merge::readiness(r, &cfg, &r.pr(&pr)?.unwrap(), agent, false)).unwrap();
+    let r = env.db.read(|r| ops::merge::readiness(r, &cfg, &r.pr(&pr)?.unwrap(), agent, false, false)).unwrap();
     assert!(!r.ready && r.missing.iter().any(|m| m.contains("the owner decides")), "{:?}", r.missing);
 }
 

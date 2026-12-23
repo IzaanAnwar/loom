@@ -975,6 +975,9 @@ pub struct PrDetail {
     /// The hold waits on something no running check will deliver: a person, or a check that may never report.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ci_blocked: bool,
+    /// The blocked hold may end when a slow check reports (a required check not reported yet), not on a person.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ci_slow_check: bool,
     /// When loom first saw the head as this PR's head, after seeing another; the settle window runs from it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_seen_at: Option<Ts>,
@@ -1660,7 +1663,23 @@ pub struct Status {
     /// The GitHub sync's stall warning (`SyncHealth::stalled`), when PR data may be stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_stalled: Option<String>,
+    /// Full throttle, while it is on (`loom throttle`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<Throttle>,
     pub line: String,
+}
+
+/// Full throttle (`loom throttle full`): while on, agents carry the owner's ask through review, merge and QA with
+/// no owner waits; only quality checks and critical acts hold. `id` is the `throttle.on` event's id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Throttle {
+    pub id: String,
+    pub by: String,
+    pub since: Ts,
+    pub until: Option<Ts>,
+    /// The GitHub logins whose repos it covers, as the owner confirmed them.
+    #[serde(default)]
+    pub owners: Vec<String>,
 }
 
 /// Full access for agents (`loom grant`): while it is active, agent callers pass the owner-only checks,

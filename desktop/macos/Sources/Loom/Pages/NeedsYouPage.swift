@@ -478,6 +478,11 @@ private struct NeedsYouHome: View {
                             }
                         }
                     }
+                    if let line = home["throttle"]["line"].string {
+                        PageHeading(title: "Full throttle")
+                        Text(line).font(.callout)
+                        Text("`loom throttle off` gives you your waits back.").font(.caption).foregroundStyle(.secondary)
+                    }
                     PageHeading(title: "This Mac")
                     Text(home["machine"].entries.filter { $0.value.string != nil }.map { "\($0.key.words): \($0.value.text)" }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)

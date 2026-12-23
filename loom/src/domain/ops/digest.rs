@@ -34,6 +34,8 @@ pub struct Digest {
     pub blocked: Vec<Line>,
     pub aging_decisions: Vec<Line>,
     pub stale_owned: Vec<Line>,
+    /// Agents' non-critical asks loom answered with their recommended option (`decide::digest`).
+    pub decided_for_you: Vec<Line>,
 }
 
 pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
@@ -101,7 +103,16 @@ pub fn digest(r: &dyn Reader, ctx: &Ctx) -> Result<Digest> {
         })
         .collect();
     stale_owned.sort_by_key(|l| l.at);
-    Ok(Digest { at: now, reached_prod, verified_waiting, blocked, aging_decisions, stale_owned })
+    let decided_for_you = super::decide::digest(r, since)?
+        .into_iter()
+        .map(|a| Line {
+            id: a.id,
+            title: a.what,
+            at: Some(a.at),
+            note: format!("loom chose \"{}\" (routine: {}; asked by {})", a.option, a.kind, a.asked_by),
+        })
+        .collect();
+    Ok(Digest { at: now, reached_prod, verified_waiting, blocked, aging_decisions, stale_owned, decided_for_you })
 }
 
 /// A plan's burn-up, one point per day from its first child: how many children it had (its scope) and how many had

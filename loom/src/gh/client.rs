@@ -10,6 +10,9 @@ const PR_FIELDS: &str =
     baseRef { branchProtectionRule { requiresStrictStatusChecks requiredStatusCheckContexts }
       rules(first: 20) { pageInfo { hasNextPage }
         nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } }
+    restarts: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT]) {
+      nodes { ... on HeadRefForcePushedEvent { createdAt afterCommit { oid } } ... on ReopenedEvent { createdAt }
+        ... on ReadyForReviewEvent { createdAt } } }
     author { login __typename } mergeCommit { oid } reviewDecision mergeable mergeStateStatus
     closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
     reviews(first: 50) { nodes { id state submittedAt author { login } } }
@@ -243,6 +246,8 @@ mod tests {
         assert!(q.contains("files(first: 100) { nodes { path changeType } }"));
         assert!(q.contains("requiredStatusChecks { context }"), "{q}");
         assert!(q.contains("checkSuites(first: 50) { pageInfo { hasNextPage }"), "{q}");
+        assert!(q.contains("nodes { status conclusion createdAt app { slug }"), "{q}");
+        assert!(q.contains("restarts: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT"), "{q}");
         assert!(q.contains("rateLimit { cost remaining resetAt }"));
     }
 

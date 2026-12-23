@@ -17,6 +17,7 @@ use serde_json::json;
 
 const PR: &str = "https://github.com/acme/acme-app/pull/560";
 const OTHER: &str = "https://github.com/acme/acme-app/pull/561";
+const THIRD: &str = "https://github.com/acme/acme-app/pull/562";
 const HEAD: &str = "1234567abcd";
 /// The tree of `HEAD`.
 const TREE: &str = "7ree0000aaaa";
@@ -81,6 +82,8 @@ struct Pull<'a> {
     author: &'a str,
     /// `main` requires branches to be up to date (None: GitHub didn't say).
     strict: Option<bool>,
+    /// When the PR was last reopened or marked ready; empty: never.
+    restarted: &'a str,
 }
 
 impl Pull<'static> {
@@ -102,6 +105,7 @@ impl Pull<'static> {
         state: "OPEN",
         author: "owner-login",
         strict: None,
+        restarted: "",
     };
 }
 
@@ -132,7 +136,11 @@ fn sync(env: &mut Env, work: &str, p: Pull) -> loom::gh::SyncReport {
             let refused = p.refused.iter().enumerate().map(ran("job", "COMPLETED", Some("FAILURE"), 0, BILLING));
             let stepless = p.stepless.iter().enumerate().map(ran("none", "COMPLETED", Some("FAILURE"), 0, ""));
             let cancelled = p.cancelled.iter().enumerate().map(ran("stop", "COMPLETED", Some("CANCELLED"), 1, ""));
-            let nodes: Vec<_> = failed.chain(running).chain(refused).chain(stepless).chain(cancelled).collect();
+            // A green head shows a check of its own, as GitHub's rollup always does.
+            let passed =
+                (state == "SUCCESS").then(|| job("build", "COMPLETED", Some("SUCCESS"), 4, check_link("ok", 0), ""));
+            let checks = failed.chain(running).chain(refused).chain(stepless).chain(cancelled);
+            let nodes: Vec<_> = passed.into_iter().chain(checks).collect();
             json!({"state": state, "contexts": {"nodes": nodes, "pageInfo": {"hasNextPage": false}}})
         }
     };
@@ -163,6 +171,7 @@ fn sync(env: &mut Env, work: &str, p: Pull) -> loom::gh::SyncReport {
         "reviewRequests": {"nodes": []}, "closingIssuesReferences": {"nodes": []},
         "files": {"nodes": files},
         "baseRef": {"branchProtectionRule": p.strict.map(|s| json!({"requiresStrictStatusChecks": s}))},
+        "restarts": {"nodes": if p.restarted.is_empty() { json!([]) } else { json!([{"createdAt": p.restarted}]) }},
         "updatedAt": at, "changedFiles": p.files.len()
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
@@ -679,7 +688,8 @@ fn an_alias_changed_later_grants_nothing() {
     let mut cfg = env.cfg.clone();
     cfg.gh.repos.insert("app".into(), "acme-domains".into());
     let pr = |repo: &str, id: i64| Pr { state: PrState::Open, ..pr_row(PR, repo, id) };
-    let mut by = |repo: &str, id: i64| env.db_read(|r| ops::merge::merger(r, &cfg, &pr(repo, id)));
+    let now = env.now();
+    let mut by = |repo: &str, id: i64| env.db_read(|r| ops::merge::merger(r, &cfg, &pr(repo, id), now));
     assert_eq!(by("acme/acme-app", APP_ID), ops::merge::Merger::Agent);
     assert_eq!(by("acme/acme-domains", DOMAINS_ID), ops::merge::Merger::Owner, "the alias now names another repo");
     assert_eq!(by("other-org/acme-app", APP_ID), ops::merge::Merger::Owner, "the same name elsewhere");
@@ -851,7 +861,7 @@ fn the_look_follows_the_files_and_renames() {
         env.db
             .read(|r| {
                 let ctx = session("s1").resolve(r, &cfg, now, Source::Cli)?;
-                ops::merge::readiness(r, ctx.cfg, &r.pr(url)?.unwrap(), ops::merge::Merger::Agent, false)
+                ops::merge::readiness(r, ctx.cfg, &r.pr(url)?.unwrap(), ops::merge::Merger::Agent, false, false)
             })
             .unwrap()
             .owner_look
@@ -1065,8 +1075,8 @@ fn a_repo_with_no_synced_pr_gets_its_id_from_github() {
     let moved = set_grant(&mut env, &human(), "app", &c, None, |_| Ok(556));
     assert_eq!(moved.unwrap_err().code, ErrorCode::Refused, "the write reads GitHub's id again, not the one confirmed");
     let pr = Pr { state: PrState::Open, ..pr_row(PR, "acme/acme-app", 555) };
-    let cfg = env.cfg.clone();
-    assert_eq!(env.db_read(|r| ops::merge::merger(r, &cfg, &pr)), ops::merge::Merger::Agent);
+    let (cfg, now) = (env.cfg.clone(), env.now());
+    assert_eq!(env.db_read(|r| ops::merge::merger(r, &cfg, &pr, now)), ops::merge::Merger::Agent);
 }
 
 /// S4: the owner's handover binds the whole session id he confirmed, not the eight characters and the name he was
@@ -1694,6 +1704,247 @@ fn a_merge_is_recorded_on_the_proof_that_authorized_it() {
     );
 }
 
+/// Evidence on `work` for the PR at `url` at `HEAD`: a review with no `flags`, else a manual check with them.
+fn add_evidence(env: &mut Env, work: &str, url: &str, flags: &[&str], ok: bool) {
+    let kind = if flags.is_empty() { EvidenceKind::Review } else { EvidenceKind::Manual };
+    let flags = flags.iter().map(|f| f.to_string()).collect();
+    let input = EvidenceAdd { kind, flags, ok, reference: Some(url.into()), ..review(work) };
+    env.as_(&session("s1"), |tx, ctx| ops::evidence::add(tx, ctx, &input));
+}
+
+/// The owner's own GitHub logins, set as he would (a critical setting).
+fn own_logins(env: &mut Env, logins: &str) {
+    env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, ops::throttle::OWN_LOGINS, Some(logins), None));
+}
+
+/// Full throttle lets an agent merge in the owner's own repo with no owner wait, while CI and review still hold.
+#[test]
+fn full_throttle_drops_the_owners_waits_and_keeps_the_quality_checks() {
+    let mut env = Env::new("merge-throttle");
+    own_logins(&mut env, "acme");
+    env.start_session("s1");
+    let w = env.work_with(WorkCreate { title: "Pricing page".into(), areas: vec!["ui".into()], ..Default::default() });
+    let ui = || Pull { files: &["web/src/Pricing.svelte"], ..Pull::default() };
+    sync(&mut env, &w, ui());
+    evidence(&mut env, &w, HEAD, &[]);
+    evidence(&mut env, &w, HEAD, &["ui_rubric"]);
+    sync(&mut env, &w, ui());
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "off: the owner merges");
+    assert_eq!(lines(&mut env, READY, DecisionState::Open).len(), 1);
+
+    let agent_on = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::throttle::on(tx, ctx, None));
+    assert_eq!(agent_on.unwrap_err().code, ErrorCode::Refused, "an agent never turns it on");
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, None));
+    sync(&mut env, &w, ui());
+    assert!(lines(&mut env, READY, DecisionState::Open).is_empty(), "no Ready line for the owner");
+    assert!(lines(&mut env, LOOK, DecisionState::Open).is_empty(), "no look asked");
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(c.ok, "its agent merges it: {c:?}");
+
+    sync(&mut env, &w, Pull { rollup: "FAILURE", ..ui() });
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "a red CI still holds it");
+
+    own_logins(&mut env, "someone-else");
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, None));
+    sync(&mut env, &w, ui());
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "an organisation's repo keeps who merges as set");
+
+    env.as_(&session("s1"), |tx, ctx| ops::throttle::off(tx, ctx)).unwrap();
+    sync(&mut env, &w, ui());
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "off again: the owner's waits are back");
+}
+
+/// Full throttle never drops money UI, a check that ran and failed, or an organisation repo's look.
+#[test]
+fn full_throttle_keeps_money_ui_failed_checks_and_org_looks() {
+    let mut env = Env::new("merge-throttle-holds");
+    own_logins(&mut env, "acme");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, None));
+    let w = env.work_with(WorkCreate { title: "Plans".into(), areas: vec!["ui".into()], ..Default::default() });
+
+    let pricing = || Pull { files: &["web/src/pricing/Plan.svelte"], ..Pull::default() };
+    sync(&mut env, &w, pricing());
+    evidence(&mut env, &w, HEAD, &[]);
+    evidence(&mut env, &w, HEAD, &["ui_rubric"]);
+    sync(&mut env, &w, pricing());
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("Money")), "money UI waits for the owner");
+    assert_eq!(lines(&mut env, LOOK, DecisionState::Open).len(), 1, "the owner is asked to look at it");
+
+    let w2 = env.work_with(WorkCreate { title: "Form".into(), areas: vec!["ui".into()], ..Default::default() });
+    let form = || Pull { url: OTHER, files: &["web/src/Form.svelte"], ..Pull::default() };
+    sync(&mut env, &w2, form());
+    add_evidence(&mut env, &w2, OTHER, &[], true);
+    add_evidence(&mut env, &w2, OTHER, &["ui_rubric"], false);
+    sync(&mut env, &w2, form());
+    let c = check_as(&mut env, &session("s1"), OTHER);
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("UI rubric")), "a failed check still holds");
+
+    own_logins(&mut env, "someone-else");
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, None));
+    agents_merge(&mut env, "app");
+    let w3 = env.work_with(WorkCreate { title: "Banner".into(), areas: vec!["ui".into()], ..Default::default() });
+    let banner = || Pull { url: THIRD, files: &["web/src/Banner.svelte"], ..Pull::default() };
+    sync(&mut env, &w3, banner());
+    add_evidence(&mut env, &w3, THIRD, &[], true);
+    add_evidence(&mut env, &w3, THIRD, &["ui_rubric"], true);
+    sync(&mut env, &w3, banner());
+    let c = check_as(&mut env, &session("s1"), THIRD);
+    assert!(
+        !c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("UI customers see")),
+        "an org repo keeps its look"
+    );
+}
+
+/// Full throttle drops only the plain look: any other owner check, a custom one included, still holds.
+#[test]
+fn full_throttle_keeps_every_owner_check_but_the_plain_look() {
+    let mut env = Env::new("merge-throttle-owner-checks");
+    let auth =
+        json!({"id": "auth-look", "kind": "owner", "name": "Auth changes the owner reads", "paths": ["**/auth/**"]});
+    env.cfg.council.check.push(serde_json::from_value(auth).unwrap());
+    own_logins(&mut env, "acme");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, None));
+    let w = env.work("Login");
+    let pull = || Pull { files: &["src/auth/login.ts"], ..Pull::default() };
+    sync(&mut env, &w, pull());
+    evidence(&mut env, &w, HEAD, &[]);
+    sync(&mut env, &w, pull());
+    let c = check_as(&mut env, &session("s1"), PR);
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("Auth changes")), "an owner check holds");
+}
+
+/// Full throttle ends when its time runs out: the owner's waits come back.
+#[test]
+fn full_throttle_ends_when_its_time_runs_out() {
+    let mut env = Env::new("merge-throttle-ends");
+    own_logins(&mut env, "acme");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    ready_pr(&mut env, &w);
+    let in_an_hour = env.now().plus(std::time::Duration::from_secs(3600));
+    env.as_(&human(), |tx, ctx| ops::throttle::on(tx, ctx, Some(in_an_hour)));
+    sync(&mut env, &w, Pull::default());
+    assert!(check_as(&mut env, &session("s1"), PR).ok, "on: its agent merges it");
+    env.advance(120);
+    sync(&mut env, &w, Pull::default());
+    assert!(!check_as(&mut env, &session("s1"), PR).ok, "after its end the owner merges again");
+    let too_long = env.now().plus(std::time::Duration::from_secs(8 * 24 * 3600));
+    let refused = env.try_as(&human(), Source::Cli, |tx, ctx| ops::throttle::on(tx, ctx, Some(too_long)));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Usage, "at most 7 days");
+}
+
+/// A full 40-character head, for review reports.
+const FULL: &str = "1234567abcdef0123456789abcdef0123456789a";
+
+/// A subagent run of `kind` in session s1 on `work`.
+fn subagent_run(env: &mut Env, work: &str, kind: RunKind, agent: &str) -> Run {
+    let mut input = common::start(work);
+    (input.kind, input.agent_id, input.enforce) = (kind, Some(agent.into()), false);
+    let who = Caller { actor_id: Some(format!("agent:{agent}")), ..session("s1") };
+    env.as_(&who, |tx, ctx| ops::run::start(tx, ctx, &input)).unwrap()
+}
+
+/// The review evidence on `work`, oldest first.
+fn reviews(env: &mut Env, work: &str) -> Vec<Evidence> {
+    let all = env.db_read(|r| r.evidence(work));
+    all.into_iter().filter(|e| e.kind == EvidenceKind::Review).collect()
+}
+
+/// Each verdict in a reviewer's report is recorded for its own PR at its head; a builder's report records nothing.
+#[test]
+fn a_reviewers_final_report_is_its_review_evidence() {
+    let mut env = Env::new("merge-review-report");
+    env.start_session("s1");
+    let (w, w2) = (env.work("Invoices"), env.work("Receipts"));
+    sync(&mut env, &w, Pull { head: FULL, ..Pull::default() });
+    sync(&mut env, &w2, Pull { url: OTHER, head: FULL, ..Pull::default() });
+    assert!(!check_as(&mut env, &human(), PR).ok, "no review yet");
+    let report = format!(
+        "Round 1.\n\n> Review verdict: pass\n> Reviewed: app#561@{FULL}\n\nReview verdict: fail\nReviewed: \
+         app#561@{FULL}\n\nReview verdict: pass\nReviewed: app#560@{FULL}\n"
+    );
+    let record = |env: &mut Env, run: &Run, report: &str| {
+        env.as_(&session("s1"), |tx, ctx| ops::review_report::record(tx, ctx, run, report)).len()
+    };
+    let builder = subagent_run(&mut env, &w, RunKind::Builder, "builder-1");
+    assert_eq!(record(&mut env, &builder, &report), 0, "a builder's report is never a review");
+
+    let reviewer = subagent_run(&mut env, &w, RunKind::Reviewer, "reviewer-1");
+    assert_eq!(record(&mut env, &reviewer, &report), 2, "one evidence per PR");
+    let (on560, on561) = (reviews(&mut env, &w), reviews(&mut env, &w2));
+    assert_eq!(
+        on560.iter().map(|e| (e.ok, e.run_id.as_deref())).collect::<Vec<_>>(),
+        [(true, Some(reviewer.id.as_str()))]
+    );
+    assert_eq!(on561.iter().map(|e| e.ok).collect::<Vec<_>>(), [false], "the quoted pass never counts");
+    assert_eq!(record(&mut env, &reviewer, &report), 0, "the same report is recorded once");
+    assert!(check_as(&mut env, &human(), PR).ok, "the pass on #560 passes its review");
+    assert!(!check_as(&mut env, &human(), OTHER).ok, "the fail on #561 holds it");
+
+    let stale = format!("Review verdict: pass\nReviewed: app#561@{}\n", "f".repeat(40));
+    assert_eq!(record(&mut env, &reviewer, &stale), 0, "a sha that is not the head records nothing");
+}
+
+/// Ends subagent `agent` of session s1 through the real SubagentStop hook, its transcript ending in a hand-back.
+fn subagent_stop(env: &Env, agent: &str, report: &str) {
+    let transcript = env.dir.join(format!("{agent}.jsonl"));
+    let call = json!({"type": "tool_use", "name": "SubagentHandback", "input": {"message": report}});
+    let line = json!({"type": "assistant", "message": {"role": "assistant", "content": [call]}});
+    std::fs::write(&transcript, format!("{line}\n")).unwrap();
+    let config = env.dir.join("loom.toml");
+    std::fs::write(&config, include_str!("../fixtures/test-loom.toml")).unwrap();
+    let input = json!({"session_id": "s1", "agent_id": agent, "hook_event_name": "SubagentStop",
+                       "agent_transcript_path": transcript});
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_loom"))
+        .args(["hook", "subagent-stop"])
+        .env("LOOM_DB", env.dir.join("loom.db"))
+        .env("LOOM_CONFIG", &config)
+        .env("LOOM_NOW", env.now().to_string())
+        .env_remove("LOOM_SESSION")
+        .env_remove("LOOM_AGENT")
+        .env_remove("LOOM_RUN")
+        .env_remove("LOOM_ACTOR")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDECODE")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success(), "the hook ran");
+}
+
+/// The SubagentStop hook records a reviewer's verdict; a builder's records nothing, and a reviewer that pushed the
+/// branch is no independent review.
+#[test]
+fn the_subagent_stop_hook_records_a_reviewers_verdict() {
+    let mut env = Env::new("merge-review-hook");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    sync(&mut env, &w, Pull { head: FULL, ..Pull::default() });
+    let report = format!("No blockers.\n\nReview verdict: pass\nReviewed: app#560@{FULL}\n");
+
+    subagent_run(&mut env, &w, RunKind::Builder, "builder-1");
+    subagent_stop(&env, "builder-1", &report);
+    assert!(reviews(&mut env, &w).is_empty(), "a builder's report is never a review");
+
+    let reviewer = subagent_run(&mut env, &w, RunKind::Reviewer, "reviewer-1");
+    subagent_stop(&env, "reviewer-1", &report);
+    let found = reviews(&mut env, &w);
+    assert_eq!(found.iter().map(|e| e.run_id.as_deref()).collect::<Vec<_>>(), [Some(reviewer.id.as_str())]);
+    assert!(check_as(&mut env, &human(), PR).ok, "the reviewer's verdict passes the review");
+
+    let branch = format!("{}-invoices-560", w.to_lowercase());
+    let pusher = Caller { run_id: Some(reviewer.id.clone()), ..session("s1") };
+    let wid = w.clone();
+    env.emit(&pusher, Source::Hook, |ctx| ctx.event("git.push").subject(branch).work(Some(&wid)));
+    let c = check_as(&mut env, &human(), PR);
+    assert!(!c.ok && c.ready.unwrap().missing.iter().any(|m| m.contains("recorded by its builder")), "it pushed");
+}
+
 /// The gate says CI was cancelled, not failed, when every failed check was cancelled.
 #[test]
 fn a_cancelled_run_reads_as_cancelled_at_the_gate() {
@@ -1707,6 +1958,27 @@ fn a_cancelled_run_reads_as_cancelled_at_the_gate() {
     sync(&mut env, &w, Pull { rollup: "FAILURE", cancelled: &["deploy"], failed: &["test"], ..Pull::default() });
     let missing = check_as(&mut env, &human(), PR).ready.unwrap().missing.join("\n");
     assert!(missing.contains("checks failed on 1234567: test, deploy"), "{missing}");
+}
+
+/// A reopen, or a draft marked ready, starts the PR's workflows again on the same head: its green CI waits out the
+/// settle window from then, as for a new head.
+#[test]
+fn a_reopened_pr_waits_out_the_settle_again() {
+    let mut env = Env::new("merge-reopened");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    let held = |env: &mut Env| env.db_read(|r| r.pr(PR)).unwrap().detail.ci_hold;
+    sync(&mut env, &w, Pull::default());
+    assert_eq!(held(&mut env), None, "opened long ago");
+    // Each sync runs a minute on: reopened ten seconds before it.
+    let reopened = env.now().plus(std::time::Duration::from_secs(50)).to_string();
+    sync(&mut env, &w, Pull { restarted: &reopened, ..Pull::default() });
+    let hold = held(&mut env).unwrap_or_default();
+    assert!(hold.contains("restarted moments ago"), "{hold}");
+    let missing = check_as(&mut env, &human(), PR).ready.unwrap().missing.join("\n");
+    assert!(missing.contains("restarted moments ago"), "{missing}");
+    sync(&mut env, &w, Pull { restarted: &reopened, ..Pull::default() });
+    assert_eq!(held(&mut env), None, "past the settle");
 }
 
 /// A pushed head with no checks yet is dated at the sync that saw it, and the gate says its checks haven't started.

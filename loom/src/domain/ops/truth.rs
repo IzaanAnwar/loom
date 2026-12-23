@@ -115,7 +115,7 @@ pub const FACT_KINDS: &[&str] = &[
     ty::PR_LINKED, ty::PR_OPENED, ty::PR_UPDATED, ty::PR_MERGED, ty::PR_CLOSED, ty::PR_UNLINKED, ty::PR_LINK_PROPOSED,
     ty::PR_LINK_DISMISSED, ty::PR_HANDED_OVER, ty::PR_CI, ty::PR_JIRA_NOTED, ty::PR_JIRA_NOTE_FAILED,
     ty::DEPLOY_FINISHED, ty::RELEASE_RECORDED, ty::RELEASE_VERIFIED, ty::RELEASE_AMENDED, ty::RELEASE_UNLINKED,
-    ty::RELEASE_MERGED, ty::INSTALL_RECORDED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED,
+    ty::RELEASE_MERGED, ty::INSTALL_RECORDED, ty::GIT_COMMIT, ty::GIT_PUSH, ty::WORKTREE_ADDED, ty::DECISION_AUTO,
 ];
 
 /// The newest fact or act on an item, leaving out the kinds in `skip`.

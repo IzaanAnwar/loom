@@ -19,6 +19,7 @@ pub mod prs;
 pub mod pushed;
 pub mod release;
 pub mod renames;
+pub mod required;
 pub mod snapshot;
 pub mod sync;
 pub mod thread;

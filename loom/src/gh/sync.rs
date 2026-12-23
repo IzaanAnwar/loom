@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::ci::CiTiming;
+use super::ci::CiFacts;
 use super::node::{PrNode, Response};
 use super::renames::Renames;
+use super::required::{self, Required};
 use super::snapshot::{Snapshot, Who, snapshot};
 use super::{SyncReport, SyncedPr, link};
 use crate::clock::Ts;
@@ -34,7 +35,7 @@ pub fn prefetch(gh: &super::GhConfig, self_logins: &[String], resp: &Response, a
     for (repo, node) in data.prs() {
         let who = Who { self_logins, author_id: None, work_id: None, stale_before: None };
         // Only the PR's state and head are read here, never its CI.
-        let snap = snapshot(repo, node, who, at, CiTiming::default());
+        let snap = snapshot(repo, node, who, at, CiFacts::default());
         if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
             continue;
         }
@@ -76,6 +77,7 @@ pub struct PrFetch {
     pub url: String,
     resp: Response,
     renames: Renames,
+    required: Vec<(required::Branch, required::Read)>,
     at: Ts,
 }
 
@@ -94,6 +96,11 @@ impl PrFetch {
         self.at
     }
 
+    /// The base branch's required checks it read over REST, if any.
+    pub fn required(&self) -> &[(required::Branch, required::Read)] {
+        &self.required
+    }
+
     /// The fetched PR's head; `None` when GitHub named no head commit. A head repository GitHub no longer has is
     /// taken as the PR's own.
     pub fn head(&self) -> Option<FetchedHead> {
@@ -104,16 +111,19 @@ impl PrFetch {
     }
 }
 
-/// Fetches the one PR at `url` (a full PR URL), waiting at most `timeout` for GitHub.
-pub fn fetch_pr(cfg: &crate::config::Config, url: &str, timeout: Duration, at: Ts) -> Result<PrFetch> {
+/// Fetches the one PR at `url` (a full PR URL), waiting at most `timeout` for GitHub, and its base branch's
+/// required checks over REST when GraphQL hides them and `have` holds no fresh read.
+pub fn fetch_pr(cfg: &crate::config::Config, url: &str, have: &Required, timeout: Duration, at: Ts) -> Result<PrFetch> {
     let (owner, name, number) = cfg.gh.own_pr(url)?;
     let resp = super::client::run(&super::client::pr_query(&owner, &name, number), timeout)?;
     let renames = prefetch(&cfg.gh, &cfg.me.logins(), &resp, at);
-    Ok(PrFetch { url: url.to_string(), resp, renames, at })
+    let required = required::read(&required::wanted(&resp, have, at), at, timeout);
+    Ok(PrFetch { url: url.to_string(), resp, renames, required, at })
 }
 
 /// Writes a fetched PR, as the sync writes it; its row's `synced_at` is the fetch's time.
 pub fn apply_pr(tx: &mut dyn Tx, caller: &Ctx, f: &PrFetch) -> Result<SyncReport> {
+    Required::load(&*tx)?.store(tx, &f.required, f.at)?;
     apply(tx, caller, &f.resp, &f.renames, f.at, Some(&f.url))
 }
 
@@ -158,7 +168,7 @@ pub fn apply(
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
     let ci_settle = ops::settings::duration(&*tx, ctx.cfg, super::snapshot::CI_SETTLE_KEY)?;
     let (blocked, manual, repo_ids) = (unlinked(tx)?, manual_links(tx)?, data.repo_ids());
-    let known = Known { blocked, manual, repo_ids, renames, ci_settle };
+    let known = Known { blocked, manual, repo_ids, renames, ci_settle, required: Required::load(&*tx)? };
     let mut read = Vec::new();
     for (repo, node) in data.prs() {
         read.push(node.url.clone());
@@ -265,8 +275,9 @@ fn sync_one(
     let work_id = works.first().cloned();
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
     let who = Who { self_logins: &self_logins, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
-    let timing = CiTiming { settle: known.ci_settle, head_seen: head_seen(old.as_ref(), node, fetched_at) };
-    let mut snap = snapshot(repo, node, who, fetched_at, timing);
+    let required = node.base_ref_name.as_deref().and_then(|b| known.required.checks(repo, b, fetched_at));
+    let facts = CiFacts { settle: known.ci_settle, head_seen: head_seen(old.as_ref(), node, fetched_at), required };
+    let mut snap = snapshot(repo, node, who, fetched_at, facts);
     snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));
     let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
     if let (true, (Some(head), Some(base))) = (snap.pr.detail.renamed, revisions)
@@ -440,6 +451,8 @@ pub struct Known<'a> {
     pub renames: &'a Renames,
     /// How long after GitHub first showed a head its CI may count as green.
     pub ci_settle: Duration,
+    /// The base branches' required checks read over REST.
+    pub required: Required,
 }
 
 pub fn manual_links(r: &dyn Reader) -> Result<Manual> {
@@ -591,7 +604,7 @@ pub fn activity_events(cfg: &crate::config::Config, old: Option<&Pr>, s: &Snapsh
                 .outcome(if run.ok { "ok" } else { "fail" })
                 .data(json!({"repo": p.repo, "number": p.number, "head_sha": run.head, "branch": p.branch,
                              "state": state, "total": run.total, "passed": run.passed, "failed": failed,
-                             "e2e": e2e, "at": run.at}))
+                             "reason": run.reason, "e2e": e2e, "at": run.at}))
                 .dedupe(format!("{}:{}:{}:{state}", ty::PR_CI, p.url, run.head)),
         );
     }
@@ -866,7 +879,7 @@ mod tests {
             let resp = serde_json::from_value(json!({"data": {"r0": r0}})).unwrap();
             let at = "2026-11-03T12:00:00Z".parse().unwrap();
             let url = "https://github.com/acme/acme-domains/pull/120".to_string();
-            PrFetch { url, resp, renames: Renames::default(), at }.head().unwrap()
+            PrFetch { url, resp, renames: Renames::default(), required: Vec::new(), at }.head().unwrap()
         };
         let fork = head(json!({"nameWithOwner": "someone/acme-domains"}));
         assert_eq!(
@@ -885,7 +898,7 @@ mod tests {
             let work = ItemKeys::new(["ITEM"]).from_branch(&n.head_ref_name);
             let stale_before = Some("2026-10-20T12:00:00Z".parse().unwrap());
             let who = Who { self_logins: &logins, author_id: None, work_id: work, stale_before };
-            out.push(snapshot(repo, n, who, now, CiTiming { settle: Duration::from_secs(60), head_seen: None }));
+            out.push(snapshot(repo, n, who, now, CiFacts { settle: Duration::from_secs(60), ..CiFacts::default() }));
         }
         out
     }
