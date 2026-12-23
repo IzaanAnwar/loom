@@ -208,7 +208,9 @@ fn related(app: &mut App, id: &str, limit: usize, floor: Option<f32>) -> Result<
 }
 
 fn forget(app: &mut App, target: &str) -> Result<Out> {
-    app.write(Source::Cli, |_, ctx| ctx.as_owner("`loom search forget` is the owner's").map(|_| ()))?;
+    let words = format!("forget {target} from loom's search index");
+    let refusal = "`loom search forget` is the owner's";
+    app.write(Source::Cli, |_, ctx| ctx.as_owner_for(crate::owner::Act::Delete, &words, refusal).map(|_| ()))?;
     let mut db = SearchDb::open(app.db.path(), false)?;
     let keys = db.keys_for(target)?;
     let removed = db.remove(&keys)?;

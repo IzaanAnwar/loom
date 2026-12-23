@@ -591,7 +591,7 @@ fn confirm_public(app: &mut App, confirm: bool) -> Result<()> {
         if !ctx.is_human() || !ctx.actor.is_self || !crate::owner::at_terminal() {
             return Err(Error::refused("confirm a false positive from the owner's terminal"));
         }
-        ctx.prove_owner()
+        ctx.prove_owner_for(crate::owner::Act::Secret, "send a message that looked like it carried a credential")
     })
 }
 

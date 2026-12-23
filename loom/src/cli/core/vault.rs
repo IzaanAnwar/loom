@@ -51,7 +51,7 @@ pub fn run(app: &mut App, cmd: SecretCmd) -> Result<Out> {
                         "only the owner puts a secret in the vault (`loom secret put` from a terminal)",
                     ));
                 }
-                ctx.prove_owner()
+                ctx.prove_owner_for(crate::owner::Act::Secret, &vault::put_words(&name))
             })?;
             let value = vault::read_value(std::io::stdin().lock())?;
             store.put(&name, &value)?;
