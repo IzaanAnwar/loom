@@ -256,8 +256,40 @@ pub(crate) fn dispatch(app: &mut App, operation: Operation, args: Value) -> Opti
         SettingsList => empty(args).and_then(|()| read(app, &|r, ctx| value(ops::settings::list(r, ctx.cfg)?))),
         CapacitySet => arguments::<CapacityArgs>(args).and_then(|a| capacity_set(app, a)),
 
+        // Sessions.
+        SessionsList => empty(args).and_then(|()| sessions_list(app)),
+        SessionResume => arguments::<ItemArgs>(args).and_then(|a| session_resume(app, &a.id)),
+        SessionsRestore => arguments::<SessionsRestoreArgs>(args).and_then(|a| sessions_restore(app, &a.ids)),
+
         _ => return None,
     })
+}
+
+/// Recent sessions with their resume command, restore mark and description.
+fn sessions_list(app: &mut App) -> Result<Value> {
+    let facts = loom::host::ResumeFacts::read();
+    app.read(|r, ctx| {
+        let within = ops::settings::duration(r, ctx.cfg, "session.restore_within")?;
+        value(ops::resume::list(r, ctx.now, within, &facts.probe())?)
+    })
+}
+
+/// The `session.terminal` setting, else Ghostty or iTerm when installed, else Terminal.
+fn session_terminal(app: &mut App) -> Result<loom::terminal::Terminal> {
+    let setting = app.read(|r, ctx| ops::settings::get(r, ctx.cfg, "session.terminal"))?;
+    loom::terminal::choose(&setting, None, &loom::terminal::installed)
+}
+
+/// Opens one session in a new terminal tab; refused while it runs or opens.
+fn session_resume(app: &mut App, id: &str) -> Result<Value> {
+    let terminal = session_terminal(app)?;
+    value(loom::cli::core::session::resume_session(app, Source::Ui, id, terminal)?)
+}
+
+/// Opens the restore set the page showed (`ids`), one tab each; returns those opened and those that failed.
+fn sessions_restore(app: &mut App, ids: &[String]) -> Result<Value> {
+    let terminal = session_terminal(app)?;
+    value(loom::cli::core::session::restore_sessions(app, Source::Ui, None, Some(ids), terminal)?)
 }
 
 fn read(app: &mut App, f: &dyn Fn(&dyn Reader, &Ctx) -> Result<Value>) -> Result<Value> {

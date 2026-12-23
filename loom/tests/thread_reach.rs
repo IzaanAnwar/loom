@@ -519,6 +519,8 @@ fn every_event_people_reads_is_a_join() {
         ("session.woke", "rest doesn't change liveness"),
         ("session.works_as", "a role, not liveness"),
         ("session.unreachable", "a delivery note"),
+        ("session.reopened", "a mark; the session.started that follows revives it"),
+        ("session.prompted", "a mark; liveness is unchanged"),
         ("guest.added", "makes a guest, never on an item"),
         ("guest.revoked", "ends a guest"),
     ];

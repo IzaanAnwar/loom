@@ -101,5 +101,8 @@
   "digest.get",
   "settings.get",
   "settings.list",
-  "capacity.set"
+  "capacity.set",
+  "sessions.list",
+  "session.resume",
+  "sessions.restore"
 ]

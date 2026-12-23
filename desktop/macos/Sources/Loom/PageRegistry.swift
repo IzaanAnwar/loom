@@ -21,6 +21,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
     case needsYou
     case room
     case agents
+    case sessions
     case roadmap
     case insights
     case releases
@@ -54,6 +55,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .needsYou: "Needs you"
         case .room: "Room"
         case .agents: "Agents"
+        case .sessions: "Sessions"
         case .roadmap: "Roadmap"
         case .insights: "Insights"
         case .releases: "Releases"
@@ -78,6 +80,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .needsYou: "checkmark.bubble"
         case .room: "bubble.left.and.bubble.right"
         case .agents: "cpu"
+        case .sessions: "terminal"
         case .roadmap: "map"
         case .insights: "chart.xyaxis.line"
         case .releases: "shippingbox.and.arrow.backward"
@@ -94,7 +97,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         switch self {
         case .today, .shared, .agent: .boards
         case .overview, .modules, .labels, .archive: .workspace
-        case .needsYou, .room, .agents, .roadmap, .insights, .releases, .reviews, .learning, .docs, .searchPage, .feed,
+        case .needsYou, .room, .agents, .sessions, .roadmap, .insights, .releases, .reviews, .learning, .docs, .searchPage, .feed,
              .loomSettings: .pages
         }
     }
@@ -111,7 +114,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .agents: "7"
         case .roadmap: "8"
         case .insights: "9"
-        case .modules, .labels, .archive, .releases, .reviews, .learning, .docs, .searchPage, .feed, .loomSettings: nil
+        case .modules, .labels, .archive, .sessions, .releases, .reviews, .learning, .docs, .searchPage, .feed, .loomSettings: nil
         }
     }
 
@@ -128,6 +131,7 @@ enum Destination: String, CaseIterable, Hashable, Identifiable {
         case .needsYou: NeedsYouPage(model: model)
         case .room: RoomPage(model: model)
         case .agents: AgentsPage(model: model)
+        case .sessions: SessionsPage(model: model)
         case .roadmap: RoadmapPage(model: model)
         case .insights: InsightsPage(model: model)
         case .releases: ReleasesPage(model: model)

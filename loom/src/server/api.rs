@@ -1183,7 +1183,12 @@ pub async fn search_chat(State(s): State<Shared>, Query(q): Query<ChatQuery>) ->
     let config = account.as_ref().filter(|a| home.as_ref().is_none_or(|h| *a != &h.join(".claude")));
     // Every word quoted for the shell it is pasted into.
     let dir = config.map(|a| ops::reach::home_word(a, home.as_deref()));
-    let resume = ops::reach::resume_line(cwd.as_deref(), dir.as_deref(), "claude --resume ".into(), &sid);
+    let resume = ops::reach::resume_line(
+        cwd.as_deref(),
+        dir.as_deref().map(|d| ("CLAUDE_CONFIG_DIR", d)),
+        "claude --resume ".into(),
+        &sid,
+    );
     Ok(Json(ChatView {
         session_id: sid,
         session,

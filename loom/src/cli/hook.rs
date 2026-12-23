@@ -119,7 +119,7 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
     app.read_as_caller();
     note_ran(app, &cmd, &input, runtime);
     let done = match cmd {
-        HookCmd::SessionStart => session_start(app, &input),
+        HookCmd::SessionStart => session_start(app, &input, runtime),
         HookCmd::Context => context(app, &input),
         HookCmd::PreBash => pre_bash(app, &input),
         HookCmd::PreRead => pre_read(app, &input),
@@ -288,7 +288,7 @@ impl Shown {
     }
 }
 
-fn session_start(app: &mut App, input: &Input) -> Result<Out> {
+fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let me = system::agent_process();
     let host = system::hostname();
@@ -300,20 +300,38 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
                 ops::session::end(tx, ctx, other, "process gone", Some(&format!("session.gone:{other}:{pid}")))?;
             }
         }
-        if !session_is_live(&*tx, sid)? {
+        let was_live = session_is_live(&*tx, sid)?;
+        if !was_live {
             ops::session::start(tx, ctx, sid, input.cwd.as_deref(), how, None)?;
+        }
+        if how == "resume" {
+            ops::resume::reopened(tx, ctx, sid, "resume")?;
         }
         keep_transcript(tx, sid, input.transcript_path.as_deref())?;
         name_if_unnamed(tx, ctx, sid)?;
         ops::room::set_presence(tx, sid, "idle", ctx.now)?;
-        if let Some((pid, comm)) = &me {
-            let ev = ctx
-                .event(ty::SESSION_PROCESS)
-                .session(Some(sid))
-                .data(json!({"pid": pid, "comm": comm, "host": host}))
-                .dedupe(format!("{}:{sid}:{pid}", ty::SESSION_PROCESS));
-            ops::emit(tx, ctx, ev)?;
+        // The runtime and account a resume needs, with the process when found.
+        let account = account_folder(runtime, input.transcript_path.as_deref());
+        // A live session keeps the account it started under; only a fresh start or a resume records one.
+        if !was_live || how == "resume" {
+            tx.set_session_account(sid, &account)?;
         }
+        let (data, key) = match &me {
+            Some((pid, comm)) => (
+                json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account}),
+                pid.to_string(),
+            ),
+            None => (
+                json!({"host": host, "runtime": runtime.process, "account": account}),
+                format!("{}:{account}", runtime.process),
+            ),
+        };
+        let ev = ctx
+            .event(ty::SESSION_PROCESS)
+            .session(Some(sid))
+            .data(data)
+            .dedupe(format!("{}:{sid}:{key}", ty::SESSION_PROCESS));
+        ops::emit(tx, ctx, ev)?;
         let adopted = ops::inbox::adopt(tx, ctx, sid)?;
         let brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
         let mine = shown(&*tx, ctx.now, Some(sid))?.mine;
@@ -339,6 +357,10 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
             rows.extend(id.clone().map(|id| (id, start..messages.len())));
         }
         let mut parts = vec![named(b.head)?];
+        let reopened = ops::resume::awaits_person(r, sid)?;
+        if reopened {
+            parts.push(text::RESUMED.to_string());
+        }
         parts.extend(warning);
         parts.extend(packet);
         parts.push(shown(r, ctx.now, Some(sid))?.text());
@@ -355,7 +377,7 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         parts.push(text::resumable(&runs, more));
         parts.push(named(b.rest)?);
         parts.push(format!("loom: {}", ops::capacity::compute(r, ctx)?.line));
-        parts.push(text::room_join(&ops::room::who(r, ctx, false)?));
+        parts.push(text::room_join(&ops::room::who(r, ctx, false)?, reopened));
         parts.extend(crate::cli::core::plugin::stale_note());
         let full = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
         Ok((text::capped(&full, BRIEF_CAP), text::rows_kept(&full, BRIEF_CAP, &rows)))
@@ -364,6 +386,24 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
     // Only the messages whose row survived the cap whole are read; the rest wait for `loom room read`.
     app.write(Source::Hook, |tx, ctx| ops::briefing::ack_shown(tx, ctx, &brief, |m| kept.contains(&m.id)))?;
     Ok(added_context(input, "SessionStart", text))
+}
+
+/// The session's account folder: the runtime's config variable, else its transcript's folder, else the default.
+/// A folder in the home folder is kept by name, any other by full path.
+fn account_folder(runtime: Runtime, transcript: Option<&str>) -> String {
+    let env = std::env::var(runtime.config_dir_var).ok().filter(|d| !d.trim().is_empty());
+    let Some(dir) = env else {
+        return match runtime == runtime::CLAUDE_CODE {
+            true => crate::cli::core::setup::folder_name(None, transcript),
+            false => runtime.home_dir().to_string(),
+        };
+    };
+    let path = std::path::Path::new(dir.trim().trim_end_matches('/'));
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home.is_some_and(|h| path.parent() == Some(h.as_path())) {
+        true => crate::cli::core::setup::folder_name(Some(&dir), None),
+        false => path.display().to_string(),
+    }
 }
 
 /// The session run keeps its transcript's path, so `loom mistake add --tool-use` finds the call without being told.
@@ -488,8 +528,9 @@ fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Resu
 /// live, so one loom never saw start (it began before the plugin's hooks were installed) or wrongly ended is started
 /// here.
 fn context(app: &mut App, input: &Input) -> Result<Out> {
+    let main = input.session_id.as_deref().filter(|_| input.agent_id.is_none());
     let answered = owner_prompt_answers(app, input);
-    let (decisions, messages, repeated, named) = app.write(Source::Hook, |tx, ctx| {
+    let (decisions, messages, repeated, named, waited) = app.write(Source::Hook, |tx, ctx| {
         if let Some(sid) = input.session_id.as_deref()
             && input.agent_id.is_none()
             && !session_is_live(&*tx, sid)?
@@ -502,6 +543,12 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         if input.agent_id.is_none() && input.prompt.as_deref().is_some_and(|p| !ops::cockpit::is_loom_prompt(p)) {
             ops::cockpit::saw_owner_prompt(tx, ctx.now)?;
         }
+        // loom sends no prompt of its own while a reopened session waits (its inbox is empty), so this one is
+        // its person's.
+        let waited = match main {
+            Some(sid) => ops::resume::prompted(tx, ctx, sid)?,
+            None => false,
+        };
         let messages = match input.session_id.as_deref() {
             Some(sid) => {
                 if input.agent_id.is_none() {
@@ -556,7 +603,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
                 .collect::<Vec<_>>()
                 .join("\n\n");
         }
-        Ok((decisions, messages, repeated, named))
+        Ok((decisions, messages, repeated, named, waited))
     })?;
     // A wake-up prompt for messages a tool call already showed (the module queued it while the turn ran): no new
     // turn for nothing.
@@ -578,8 +625,12 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         }
         None => String::new(),
     };
+    let messages = match waited {
+        true => text::waiting_messages(&messages),
+        false => text::messages(&messages),
+    };
     let parts: Vec<String> =
-        [answered, named, text::messages(&messages), reminder, claims].into_iter().filter(|p| !p.is_empty()).collect();
+        [answered, named, messages, reminder, claims].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
 }
 
