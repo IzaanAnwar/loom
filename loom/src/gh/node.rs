@@ -244,6 +244,9 @@ pub struct FileNode {
 #[serde(rename_all = "camelCase")]
 pub struct BaseRef {
     pub branch_protection_rule: Option<ProtectionRule>,
+    /// The repository rules (rulesets) on the branch that GitHub shows to anyone who may read the repo.
+    #[serde(default)]
+    pub rules: Option<Paged<BranchRule>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -252,6 +255,29 @@ pub struct ProtectionRule {
     /// GitHub's "Require branches to be up to date before merging".
     #[serde(default)]
     pub requires_strict_status_checks: bool,
+    /// The checks the rule requires to pass, by name.
+    #[serde(default)]
+    pub required_status_check_contexts: Option<Vec<Option<String>>>,
+}
+
+/// One ruleset rule on the base branch; only a required-checks rule has `required_status_checks`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchRule {
+    #[serde(default)]
+    pub parameters: Option<RuleParameters>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleParameters {
+    #[serde(default)]
+    pub required_status_checks: Option<Vec<RequiredCheck>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RequiredCheck {
+    pub context: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,6 +292,43 @@ pub struct Commit {
     /// The commit's tree: the code itself, whatever commit or branch carries it.
     pub tree: Option<Oid>,
     pub status_check_rollup: Option<Rollup>,
+    /// The head's check suites, which GitHub makes at the push before their checks exist.
+    #[serde(default)]
+    pub check_suites: Option<Paged<HeadSuite>>,
+}
+
+/// One page of a connection, and whether GitHub has more.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Paged<T> {
+    #[serde(default = "Vec::new")]
+    pub nodes: Vec<Option<T>>,
+    pub page_info: Option<CheckPage>,
+}
+
+impl<T> Paged<T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.nodes.iter().flatten()
+    }
+
+    /// GitHub has more than this page.
+    pub fn truncated(&self) -> bool {
+        self.page_info.as_ref().is_some_and(|p| p.has_next_page)
+    }
+}
+
+/// A check suite on the head commit.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadSuite {
+    /// REQUESTED, QUEUED, IN_PROGRESS, WAITING, PENDING or COMPLETED.
+    pub status: String,
+    /// How a completed suite ended: SUCCESS, FAILURE, STARTUP_FAILURE, ACTION_REQUIRED, CANCELLED and so on.
+    pub conclusion: Option<String>,
+    pub created_at: Option<Ts>,
+    pub app: Option<CheckApp>,
+    pub branch: Option<CheckBranch>,
+    pub workflow_run: Option<CheckWorkflowRun>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -274,6 +337,13 @@ pub struct Rollup {
     pub state: String,
     #[serde(default)]
     pub contexts: CheckContexts,
+}
+
+impl Rollup {
+    /// The head has more checks than the first page loom reads.
+    pub fn truncated(&self) -> bool {
+        self.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -969,6 +969,15 @@ pub struct PrDetail {
     /// The head has more checks than the sync reads (`checks` holds the first page).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more_checks: bool,
+    /// Why the head's CI is held pending, or red, beyond its checks (`gh::ci::verdict`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_hold: Option<String>,
+    /// The hold waits on something no running check will deliver: a person, or a check that may never report.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ci_blocked: bool,
+    /// When loom first saw the head as this PR's head, after seeing another; the settle window runs from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_seen_at: Option<Ts>,
 }
 
 impl PrDetail {
