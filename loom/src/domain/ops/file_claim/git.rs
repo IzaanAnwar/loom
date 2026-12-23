@@ -206,9 +206,9 @@ pub fn conflicted(ours: &Tree, theirs: &Theirs, b: &Budget) -> Result<BTreeSet<S
 
 /// The paths of `ours`'s changes that conflict with `theirs`, as `git merge` would merge the two: each tree is
 /// committed on its head in a scratch store, so git finds the merge base itself (for a criss-cross history, the
-/// virtual one). With `onto`, `theirs` is first taken as it would stand once it merged that commit, keeping its own
-/// side where the two conflict, so only what `ours` adds is charged; a git that can't take `-X` judges `theirs` as it
-/// is.
+/// virtual one). With `onto`, `theirs` is first taken as it would stand once it merged that commit, with `onto`'s side
+/// where the two conflict: that conflict is the rival's own to settle, so only what `ours` adds is charged. A git that
+/// can't take `-X` judges `theirs` as it is.
 ///
 /// A store that reads further stores, before or after git ran, or an object git lacks, is unreadable: the judgement
 /// would rest on objects nobody named. A git that can't take `merge-tree --write-tree` (exit 129) is too old to judge.
@@ -238,7 +238,7 @@ pub fn conflicted_onto(
     let mine_c = scratch_commit(dir, &ours.tree, &[&ours.head], &env, b)?;
     let mut theirs_c = scratch_commit(dir, &theirs.tree, &[&theirs.head], &env, b)?;
     if let Some(onto) = onto {
-        let o = run(dir, &["merge-tree", "--write-tree", "-X", "theirs", onto, &theirs_c], &env, None, b)?;
+        let o = run(dir, &["merge-tree", "--write-tree", "-X", "ours", onto, &theirs_c], &env, None, b)?;
         let tree = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or_default().trim().to_string();
         match o.status.code() {
             Some(0 | 1) if is_oid(&tree) => theirs_c = scratch_commit(dir, &tree, &[onto, &theirs_c], &env, b)?,

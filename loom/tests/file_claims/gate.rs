@@ -252,6 +252,21 @@ fn a_rivals_own_conflict_with_the_base_is_not_charged() {
     assert!(claims.is_null(), "exit {code}: {claims}");
 }
 
+/// A PR that edits the base's new lines, where a rival far behind the base conflicts with them, isn't charged: that
+/// conflict is the rival's with the base, whichever PR lands first.
+#[test]
+fn a_pr_editing_lines_a_rival_already_conflicts_on_is_not_charged() {
+    let b = Bench::new("gate-rival-base-same-lines");
+    let two = b.repo.branch("item-2-b", "main");
+    commit_line(&b, S2, &two, 3, "theirs");
+    plain_commit(&b.repo.root, 3, "main moved on");
+    let one = b.repo.branch("item-1-a", "main");
+    let mine = commit_line(&b, S1, &one, 3, "mine");
+    seed(&b, &[pr(10, "item-1-a", &mine, PrState::Open)]);
+    let (code, claims) = gate(&b, 10, &mine);
+    assert!(claims.is_null(), "exit {code}: {claims}");
+}
+
 /// A conflict the PR adds is charged, though the rival already conflicts with the base elsewhere in the same file.
 #[test]
 fn a_new_conflict_beside_the_rivals_own_is_still_charged() {
