@@ -125,7 +125,7 @@ fn page_operation_args_round_trip() {
         use Operation::*;
         match op {
             NowGet | HomeGet | CardsList | BoardGet | RoomWho | RoomNow | RoomChannels | RoomOwner | SecretWaiting | AgentsList
-            | CoordGet | TeamGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
+            | CoordGet | CapacityGet | EpicsList | PlannedGet | OverviewGet | ReleasesGet | ReviewList
             | RulesList | LearningGet | DocsRecent | DigestGet | SettingsGet | SettingsList | SessionsList => {
                 empty(name, value)
             }
