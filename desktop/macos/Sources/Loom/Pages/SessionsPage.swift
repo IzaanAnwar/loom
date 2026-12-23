@@ -113,18 +113,6 @@ private struct PastePanel: View {
     }
 }
 
-/// What a restore opened, and each tab that didn't open with why.
-private func restoreNotice(_ done: JSON) -> String {
-    let opened = done["opened"].array.count
-    let failed = done["failed"].array.map { "\($0["name"].text) (\($0["why"].text))" }
-    if failed.isEmpty { return "Opened \(opened)" }
-    return "Opened \(opened); not opened: \(failed.joined(separator: ", "))"
-}
-
-private func name(_ session: JSON) -> String {
-    session["name"].string ?? String(session["session_id"].text.prefix(8))
-}
-
 private struct SessionRow: View {
     let session: JSON
     let data: PageData
