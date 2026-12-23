@@ -93,8 +93,13 @@ pub fn restore_sessions(
     Ok(done)
 }
 
-/// Shows, refreshes or writes session `spec`'s description. A refresh asks the session's own runtime, and its
-/// answer is masked like the question was.
+/// Why a Codex session's refresh is refused: no Codex call is proven to run with no tools, and the transcript it
+/// reads may carry text written to steer a model.
+pub const CODEX_REFUSED: &str = "Codex sessions aren't described by a model yet: loom can't prove a Codex call runs \
+                                 with no tools. Write one with `loom session describe <session> --set \"...\"`";
+
+/// Shows, refreshes or writes session `spec`'s description. A refresh asks Claude, and its answer is masked like the
+/// question was; a Codex session's refresh is refused (`CODEX_REFUSED`).
 pub fn describe_session(
     app: &mut App,
     source: Source,
@@ -114,12 +119,11 @@ pub fn describe_session(
                 describe::may_write(r, ctx, &sid)?;
                 describe::request(r, ctx.cfg, &x, &home)
             })?;
-            let model = match req.runtime == crate::domain::runtime::CODEX {
-                true => Model::Codex { home: req.account },
-                false => Model::Claude { config_dir: req.account },
-            };
-            let answer = model_call::ask(&model, &req.prompt)?;
-            Some((crate::domain::mask::withhold_lines(&answer), "model"))
+            if req.runtime == crate::domain::runtime::CODEX {
+                return Err(Error::refused(CODEX_REFUSED));
+            }
+            let answer = model_call::ask(&Model::Claude { config_dir: req.account }, &req.prompt)?;
+            Some((answer, "model"))
         }
         (None, false) => None,
     };

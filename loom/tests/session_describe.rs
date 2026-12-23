@@ -86,26 +86,26 @@ fn the_transcript_tail_is_the_conversation_only() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What a stand-in runtime saw when a refresh called it.
+/// What a refresh printed, and what a stand-in runtime saw when it called one.
 struct Called {
+    ok: bool,
+    stderr: String,
     answer: Value,
     args: Vec<String>,
     env: String,
     stdin: String,
+    codex_ran: bool,
 }
 
-/// What a stand-in Codex answers.
-const CODEX_ANSWER: &str = "Porting the API.";
-
 /// Starts a `runtime` session under account folder `acct` whose person said `said`, then refreshes its description
-/// through the real binary as a person, with a stand-in `claude` and `codex` (answering `codex_answer`) on PATH.
+/// through the real binary as a person, with a stand-in `claude` (answering `answer`) and `codex` on PATH.
 fn refresh_with_stand_ins(
     name: &str,
     runtime: &str,
     acct: &str,
     said: &[&str],
     paying: Option<&str>,
-    codex_answer: &str,
+    answer: &str,
 ) -> Called {
     let mut env = Env::new(name);
     if let Some(p) = paying {
@@ -128,16 +128,14 @@ fn refresh_with_stand_ins(
     }
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    // Each stand-in records how it was called; codex writes its answer where `-o` says.
+    // Each stand-in records how it was called; codex also leaves a mark that it ran.
     let record = format!(
         "printf '%s\\n' \"$@\" > {d}/args\nprintf '%s|%s|%s' \"$CLAUDE_CONFIG_DIR\" \"$CODEX_HOME\" \"$LOOM_HOOKS\" \
          > {d}/env\ncat > {d}/stdin\n",
         d = dir.display()
     );
-    let claude = format!("#!/bin/sh\n{record}echo 'Shipping the session list.'\n");
-    let codex = format!(
-        "#!/bin/sh\n{record}while [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo '{codex_answer}' > \"$2\"; shift; done\n"
-    );
+    let claude = format!("#!/bin/sh\n{record}echo '{answer}'\n");
+    let codex = format!("#!/bin/sh\ntouch {}/codex-ran\n{record}echo 'Porting the API.'\n", dir.display());
     for (prog, script) in [("claude", claude), ("codex", codex)] {
         std::fs::write(bin.join(prog), script).unwrap();
         Command::new("chmod").args(["755", bin.join(prog).to_str().unwrap()]).status().unwrap();
@@ -171,13 +169,15 @@ fn refresh_with_stand_ins(
     assert!(hook.wait().unwrap().success());
 
     let out = cmd(&["--json", "session", "describe", SID, "--refresh"]).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
     Called {
-        answer: serde_json::from_slice(&out.stdout).unwrap(),
+        ok: out.status.success(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+        answer: serde_json::from_slice(&out.stdout).unwrap_or(Value::Null),
         args: read("args").lines().map(str::to_string).collect(),
         env: read("env"),
         stdin: read("stdin"),
+        codex_ran: dir.join("codex-ran").exists(),
     }
 }
 
@@ -186,7 +186,9 @@ fn refresh_with_stand_ins(
 #[test]
 fn a_claude_refresh_asks_haiku_under_the_paying_account() {
     let said = "Ship the session list\nexport GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789";
-    let c = refresh_with_stand_ins("describe-claude", "claude", ".claude-two", &[said], Some(".claude-pay"), "");
+    let answer = "Shipping the session list.";
+    let c = refresh_with_stand_ins("describe-claude", "claude", ".claude-two", &[said], Some(".claude-pay"), answer);
+    assert!(c.ok, "{}", c.stderr);
     assert_eq!(
         (c.answer["text"].as_str(), c.answer["by"].as_str()),
         (Some("Shipping the session list."), Some("model"))
@@ -200,27 +202,12 @@ fn a_claude_refresh_asks_haiku_under_the_paying_account() {
     assert!(!c.stdin.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"), "a secret never reaches the model");
 }
 
-/// A Codex session's refresh asks Codex under its own home, never Claude.
+/// A Codex session's refresh is refused and Codex is never run: no Codex call is proven to have no tools.
 #[test]
-fn a_codex_refresh_asks_codex_under_its_own_home() {
-    let c = refresh_with_stand_ins(
-        "describe-codex",
-        "codex",
-        ".codex-b",
-        &["Port the API"],
-        Some(".claude-pay"),
-        CODEX_ANSWER,
-    );
-    assert_eq!(c.answer["text"], CODEX_ANSWER);
-    assert_eq!(c.args[0], "exec");
-    let model = c.args.iter().position(|a| a == "-m").map(|i| c.args[i + 1].as_str());
-    assert_eq!(model, Some(loom::model_call::CODEX_MODEL));
-    for off in ["shell_tool", "unified_exec", "hooks"] {
-        assert!(c.args.windows(2).any(|w| w[0] == "--disable" && w[1] == off), "{off} stays on: {:?}", c.args);
-    }
-    assert!(c.args.contains(&"--ephemeral".to_string()) && c.args.contains(&"--ignore-user-config".to_string()));
-    assert!(c.env.starts_with("|") && c.env.ends_with("/home/.codex-b|off"), "{}", c.env);
-    assert!(c.stdin.contains("Person: Port the API"), "{}", c.stdin);
+fn a_codex_refresh_is_refused_and_codex_never_runs() {
+    let c = refresh_with_stand_ins("describe-codex", "codex", ".codex-b", &["Port the API"], Some(".claude-pay"), "");
+    assert!(!c.ok && c.stderr.contains(loom::sessions::CODEX_REFUSED), "{}", c.stderr);
+    assert!(!c.codex_ran && c.args.is_empty(), "no runtime was called: {:?}", c.args);
 }
 
 /// `!` shell input and output, and the caveat around them, never reach the model; the person's words do.
@@ -230,23 +217,39 @@ fn shell_blocks_never_reach_the_model() {
         "<bash-input>cat ~/.netrc</bash-input>",
         "<bash-stdout>machine api password hunter2-output</bash-stdout><bash-stderr></bash-stderr>",
         "<local-command-caveat>Caveat: the messages below were generated by the user</local-command-caveat>",
+        "<user_shell_command>cat ~/.aws/credentials\naws_secret_access_key=codex-shell-output</user_shell_command>",
         "Build the list",
     ];
-    let c = refresh_with_stand_ins("describe-shell", "claude", ".claude-two", &said, None, "");
+    let c = refresh_with_stand_ins("describe-shell", "claude", ".claude-two", &said, None, "Building the list.");
     assert!(c.stdin.contains("Person: Build the list"), "{}", c.stdin);
-    for leaked in ["hunter2-output", ".netrc", "Caveat"] {
+    for leaked in ["hunter2-output", ".netrc", "Caveat", "codex-shell-output", ".aws"] {
         assert!(!c.stdin.contains(leaked), "{leaked} reached the model: {}", c.stdin);
     }
 }
 
-/// A secret in Codex's answer is withheld before the description is kept.
+/// A secret in the model's answer is withheld before the description is kept.
 #[test]
-fn a_secret_in_a_codex_answer_is_withheld() {
+fn a_secret_in_the_models_answer_is_withheld() {
     let answer = "Reading GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789";
-    let c = refresh_with_stand_ins("describe-codex-secret", "codex", ".codex-b", &["Port the API"], None, answer);
+    let c = refresh_with_stand_ins("describe-secret", "claude", ".claude-two", &["Port the API"], None, answer);
+    assert!(c.ok, "{}", c.stderr);
     let kept = c.answer["text"].as_str().unwrap_or_default();
     assert!(!kept.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"), "{kept}");
     assert!(kept.contains("withheld"), "{kept}");
+}
+
+/// A token is withheld when a control character splits it, and when the description's length cut falls inside it.
+#[test]
+fn a_token_split_or_cut_is_still_withheld() {
+    let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let split = format!("Using g\u{7}{}", &token[1..]);
+    let crossing = format!("{} {token}", "x".repeat(270));
+    for (name, text) in [("split", split), ("crossing", crossing)] {
+        let mut env = Env::new(&format!("describe-mask-{name}"));
+        env.as_(&session(SID), |tx, ctx| ops::session::start(tx, ctx, SID, Some("/w"), "startup", None).map(|_| ()));
+        let d = env.as_(&session(SID), |tx, ctx| ops::describe::set(tx, ctx, SID, &text, "agent"));
+        assert!(!d.text.contains("hp_abcde"), "{name}: {}", d.text);
+    }
 }
 
 /// Only the owner or the session itself writes a description; an agent never overwrites the owner's, and terminal
