@@ -1064,7 +1064,7 @@ fn a_failed_rubric_is_the_owners_to_merge() {
     assert!(needs_me(&mut env).decisions.iter().any(|d| d.decision.id == line.id));
     let agent = ops::merge::Merger::Agent;
     let cfg = env.cfg.clone();
-    let r = env.db.read(|r| ops::merge::readiness(r, &cfg, &r.pr(&pr)?.unwrap(), agent, false)).unwrap();
+    let r = env.db.read(|r| ops::merge::readiness(r, &cfg, &r.pr(&pr)?.unwrap(), agent, false, false)).unwrap();
     assert!(!r.ready && r.missing.iter().any(|m| m.contains("the owner decides")), "{:?}", r.missing);
 }
 

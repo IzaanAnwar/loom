@@ -47,6 +47,12 @@ pub const SPECS: &[Spec] = &[
         about: "One Touch ID (or password) unlocks your everyday owner acts on this Mac for this long, in every terminal; critical acts (grants, full throttle, prod, secrets, money, who merges, deletes, who you are) still ask each time. At most 24h; 0 asks once per command",
     },
     Spec {
+        key: super::throttle::OWN_LOGINS,
+        kind: Kind::Text,
+        fallback: "",
+        about: "Your own GitHub logins, comma-separated: full throttle lets agents merge only in repos under these, never an organisation's",
+    },
+    Spec {
         key: "cards.fresh_for",
         kind: Kind::Duration,
         fallback: "30m",
@@ -111,6 +117,12 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Duration,
         fallback: "30m",
         about: "While you are away, a session's question waits this long for your answer on the Now page",
+    },
+    Spec {
+        key: super::decide::CRITICAL_ONLY,
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Agents' code-only asks (--routine naming, structure, style, tests, refactor, perf, docs, design or order) are answered at once with their recommended option and listed by kind in `loom decide digest`, unless their words name prod, money, secrets, deletes, access or outside messages; every other ask waits for you. The kind is the agent's claim, shown in the digest. Off: every ask waits for you",
     },
     Spec {
         key: merge::AGENT_REPOS,
