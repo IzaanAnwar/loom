@@ -14,7 +14,12 @@ struct TodayView: View {
     private static let wideFrom = sideBySideWidth + Metrics.pageColumnMargins
 
     var body: some View {
-        PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) { page }
+        PageFrame(title: "Today", subtitle: Date().formatted(.dateTime.weekday(.wide).day().month(.wide))) {
+            VStack(alignment: .leading, spacing: 0) {
+                ThrottleNote(model: model)
+                page
+            }
+        }
     }
 
     @ViewBuilder
@@ -104,5 +109,25 @@ struct TodayView: View {
     private func held(_ needs: [Need]) -> String? {
         let gates = needs.filter { if case .ask(let ask) = $0.kind { ask.gate != nil } else { false } }.count
         return gates > 0 ? "\(gates) hold\(gates == 1 ? "s" : "") work back" : nil
+    }
+}
+
+/// Full throttle's line while it is on: agents settle what they can and the owner reads their choices later.
+private struct ThrottleNote: View {
+    let model: TodayModel
+    @State private var home = PageData("home.get")
+
+    var body: some View {
+        Group {
+            if let line = home.value?["throttle"]["line"].string {
+                Label(line, systemImage: "bolt.fill")
+                    .font(TextStyle.caption)
+                    .foregroundStyle(Ink.secondary)
+                    .help("`loom throttle off` gives you your waits back.")
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+            }
+        }
+        .keepsFresh(home, model, every: 30)
     }
 }

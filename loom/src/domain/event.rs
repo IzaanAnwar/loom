@@ -216,6 +216,8 @@ pub mod ty {
         SESSION_REOPENED = "session.reopened";
         /// A reopened session's first prompt from its person: loom may wake it again.
         SESSION_PROMPTED = "session.prompted";
+        /// loom's tab for a session didn't open: its opening mark and its wait for its person end.
+        SESSION_OPEN_FAILED = "session.open_failed";
         /// A session's description, by hand or by a model refresh.
         SESSION_DESCRIBED = "session.described";
         /// The owner set a session to work as a teammate's login (data: login; empty clears it).
