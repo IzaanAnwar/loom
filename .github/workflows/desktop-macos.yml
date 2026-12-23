@@ -4,7 +4,7 @@ name: desktop-macos
 
 on:
   pull_request:
-    paths: ["desktop/macos/**", "loom/**", ".github/workflows/desktop-macos.yml"]
+    paths: ["desktop/macos/**", "desktop/office/**", "loom/**", ".github/workflows/desktop-macos.yml"]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,12 @@ jobs:
             ~/.cargo/git
             desktop/macos/.build
           key: desktop-macos-${{ hashFiles('loom/Cargo.lock', 'desktop/macos/Package.swift') }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: Build Loom.app
         run: make -C desktop/macos app
       - name: Zip the app

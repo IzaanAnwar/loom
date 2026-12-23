@@ -1,4 +1,4 @@
-// The Room page's office is the board's 3D office (a web bundle in the app's resources) in a web view. It asks
+// The Room page's office is a 3D office (desktop/office, a web bundle in the app's resources) in a web view. It asks
 // loom for the room through a message handler named `room`; these are the rules for what it may ask and how the
 // answer goes back. Pure, so the tests read them without a web view.
 import Foundation
@@ -145,7 +145,7 @@ nonisolated enum OfficeFiles {
         var parts = URLComponents()
         parts.scheme = scheme
         parts.host = host
-        parts.path = "/room.html"
+        parts.path = "/index.html"
         parts.queryItems = [URLQueryItem(name: "theme", value: night ? "dark" : "light"), URLQueryItem(name: "rm", value: reduced ? "1" : "0")]
         return parts.url!
     }

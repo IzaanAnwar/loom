@@ -1,4 +1,4 @@
-// The Room page's office: the board's 3D office in a web view, so WebGL draws through Metal. Its files come from
+// The Room page's office: the 3D office from desktop/office in a web view, so WebGL draws through Metal. Its files come from
 // the app's resources, never a server; its calls go to loom's core through the window's client, as the owner,
 // like every other page's actions.
 import SwiftUI
@@ -12,7 +12,7 @@ struct RoomOffice: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if OfficeFiles.root.map({ FileManager.default.fileExists(atPath: $0.appending(path: "room.html").path) }) == true {
+        if OfficeFiles.root.map({ FileManager.default.fileExists(atPath: $0.appending(path: "index.html").path) }) == true {
             OfficeWeb(model: model, night: scheme == .dark, reduced: reduceMotion, wakes: model.refreshCount, open: open)
         } else {
             ContentUnavailableView("The office isn't in this build", systemImage: "cube.transparent",

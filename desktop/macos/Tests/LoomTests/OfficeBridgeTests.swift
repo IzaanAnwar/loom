@@ -91,7 +91,7 @@ import Testing
             outside = base.appending(path: "secret.js")
             let files = FileManager.default
             try files.createDirectory(at: root.appending(path: "assets"), withIntermediateDirectories: true)
-            try Data("<!doctype html>".utf8).write(to: root.appending(path: "room.html"))
+            try Data("<!doctype html>".utf8).write(to: root.appending(path: "index.html"))
             try Data("export {}".utf8).write(to: root.appending(path: "assets/room-1.js"))
             try Data("no".utf8).write(to: outside)
             try Data("no".utf8).write(to: root.appending(path: "notes.txt"))
@@ -101,7 +101,7 @@ import Testing
 
     @Test func servesTheBundlesFiles() throws {
         let b = try Folder()
-        #expect(OfficeFiles.file(for: URL(string: "loom-room://office/room.html?theme=dark")!, root: b.root)?.lastPathComponent == "room.html")
+        #expect(OfficeFiles.file(for: URL(string: "loom-room://office/index.html?theme=dark")!, root: b.root)?.lastPathComponent == "index.html")
         #expect(OfficeFiles.file(for: URL(string: "loom-room://office/assets/room-1.js")!, root: b.root) != nil)
         #expect(OfficeFiles.type(of: b.root.appending(path: "assets/room-1.js")) == "text/javascript; charset=utf-8")
     }
@@ -115,7 +115,7 @@ import Testing
             "loom-room://office/notes.txt",
             "loom-room://office/.hidden.js",
             "loom-room://office/",
-            "loom-room://elsewhere/room.html",
+            "loom-room://elsewhere/index.html",
             "file:///etc/hosts",
         ] {
             #expect(OfficeFiles.file(for: URL(string: url)!, root: b.root) == nil, "served \(url)")
@@ -123,8 +123,8 @@ import Testing
     }
 
     @Test func thePageStartsInTheWindowsLook() {
-        #expect(OfficeFiles.page(night: true, reduced: false).absoluteString == "loom-room://office/room.html?theme=dark&rm=0")
-        #expect(OfficeFiles.page(night: false, reduced: true).absoluteString == "loom-room://office/room.html?theme=light&rm=1")
+        #expect(OfficeFiles.page(night: true, reduced: false).absoluteString == "loom-room://office/index.html?theme=dark&rm=0")
+        #expect(OfficeFiles.page(night: false, reduced: true).absoluteString == "loom-room://office/index.html?theme=light&rm=1")
     }
 
     @Test func thePolicyAllowsNoNetwork() {

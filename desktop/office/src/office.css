@@ -1,0 +1,221 @@
+/* The office's own look: glass panels over the 3D room, and the labels the stage pins over each head.
+   It carries its own colours, so it reads the same in the board and in the Mac app. */
+.office {
+  --o-glass: rgba(255, 255, 255, 0.8);
+  --o-line: rgba(0, 0, 0, 0.08);
+  --o-label: #1b1b1d;
+  --o-secondary: #55555c;
+  --o-tertiary: #66666d;
+  --o-accent: #0062cc;
+  --o-ask: #a34a06;
+  --o-ask-bg: #f08a2e;
+  --o-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  background: #e8e1d6;
+  color: var(--o-label);
+  font: 13px/1.35 var(--o-font);
+}
+.office.night {
+  --o-glass: rgba(30, 30, 34, 0.78);
+  --o-line: rgba(255, 255, 255, 0.1);
+  --o-label: #ededf0;
+  --o-secondary: #b4b4bc;
+  --o-tertiary: #9a9aa3;
+  --o-accent: #4da3ff;
+  --o-ask: #f0a35e;
+  background: #0c0e14;
+}
+.office-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  touch-action: none;
+}
+.office-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.office .tag {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transform: translateY(-6px);
+  background: rgba(255, 255, 255, 0.94);
+  color: #1b1b1d;
+  border-radius: 999px;
+  padding: 3px 9px 3px 7px;
+  font: 650 12.5px var(--o-font);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.05);
+}
+.office.night .tag {
+  background: rgba(36, 36, 40, 0.94);
+  color: #ededf0;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.office .tag .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9a9aa2;
+  display: inline-block;
+}
+.office .tag .dot.busy {
+  background: #2bb3c4;
+  box-shadow: 0 0 0 3px rgba(43, 179, 196, 0.2);
+}
+.office .tag .v,
+.office .tag .item {
+  font: 500 10.5px var(--o-font);
+  color: #5c5c63;
+  font-variant-numeric: tabular-nums;
+}
+.office.night .tag .v,
+.office.night .tag .item {
+  color: #a8a8b0;
+}
+.office .tag .need {
+  background: var(--o-ask-bg);
+  color: #2a1400;
+  font: 700 10.5px var(--o-font);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.office .tag .act {
+  display: none;
+  font: 500 11.5px var(--o-font);
+  color: #5c5c63;
+  margin-left: 3px;
+}
+.office.night .tag .act {
+  color: #b4b4bc;
+}
+.office .tag.hover .act {
+  display: inline;
+}
+.office .tag.sub {
+  display: none;
+  font: 600 11px var(--o-font);
+  padding: 2px 8px;
+}
+.office .tag.sub.near {
+  display: flex;
+}
+/* the outer element is placed by CSS2DRenderer (an inline transform); only the inner elements animate */
+.office .bubble,
+.office .bang {
+  display: none;
+  width: 0;
+  height: 0;
+  overflow: visible;
+}
+.office .bubble.on,
+.office .bang.on {
+  display: block;
+}
+.office .bubble .b {
+  position: absolute;
+  left: 0;
+  bottom: 24px;
+  transform-origin: 50% 100%;
+  translate: -50% 0;
+  max-width: 230px;
+  width: max-content;
+  background: #fff;
+  color: #1b1b1d;
+  border-radius: 14px;
+  padding: 7px 12px;
+  font: 500 12.5px/1.3 var(--o-font);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  animation: office-pop 0.22s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+.office .bubble .b::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -7px;
+  margin-left: -7px;
+  border: 7px solid transparent;
+  border-bottom: 0;
+  border-top-color: #fff;
+}
+.office .bubble.hi .b {
+  bottom: 56px;
+}
+.office .bang span {
+  position: absolute;
+  left: -14px;
+  bottom: 20px;
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--o-ask-bg);
+  color: #2a1400;
+  font: 800 17px/28px var(--o-font);
+  text-align: center;
+  box-shadow: 0 4px 12px rgba(240, 138, 46, 0.55), 0 0 0 3px rgba(255, 255, 255, 0.95);
+  animation: office-bob 1.2s ease-in-out infinite;
+}
+.office .zzz {
+  display: none;
+  font: 700 13px var(--o-font);
+  color: #8fa6e6;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.3);
+}
+.office .zzz.on {
+  display: block;
+}
+.office .zzz span {
+  display: inline-block;
+  animation: office-zz 2.4s ease-in-out infinite;
+}
+.office .zzz span:nth-child(2) {
+  animation-delay: 0.4s;
+  font-size: 15px;
+}
+.office .zzz span:nth-child(3) {
+  animation-delay: 0.8s;
+  font-size: 18px;
+}
+.office.still .bang span,
+.office.still .zzz span,
+.office.still .bubble .b,
+.office .zzz.still span {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .office .bang span,
+  .office .zzz span,
+  .office .bubble .b {
+    animation: none;
+  }
+}
+@keyframes office-pop {
+  from {
+    transform: translateY(6px) scale(0.7);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes office-bob {
+  50% {
+    transform: translateY(-5px);
+  }
+}
+@keyframes office-zz {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(6px, -14px);
+    opacity: 0;
+  }
+}

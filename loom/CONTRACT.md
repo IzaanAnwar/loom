@@ -38,7 +38,7 @@ shows it as after `work rekey` (left out when never moved, or not an item id of 
 The desktop bridge takes `call(name, args)` and returns a JSON value or a
 structured error. These are the named operations for the first desktop app.
 
-The Room page's office is the board's office (`web/src/lib/office`, built by `pnpm build:room` into
+The Room page's office is `desktop/office` (three.js; `pnpm build` makes `dist`, which the app copies into
 `Contents/Resources/Room`) in a `WKWebView`, served under `loom-room://office/` with no network
 (`connect-src 'none'`). It calls loom through the message handler `room` with `{id, op, args}`, where `op` is
 `room.snapshot`, `room.events`, `room.desk.pin`, `room.desk.unpin` or `room.desk.hold` with those operations'
