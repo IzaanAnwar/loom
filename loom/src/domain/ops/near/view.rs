@@ -1,6 +1,6 @@
 //! What the room map reads: the room with its desks, the ties, the floor's lots, and a feed of what happened.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +114,14 @@ fn map_with(r: &dyn Reader, ctx: &Ctx, lay: &Layout) -> Result<room::Room> {
             m.near = lay.hearing_order(&seat.handle).into_iter().map(|s| s.handle.clone()).collect();
         }
     }
+    // A session carries its subagents' questions for the owner too: only the lead walks to the owner's door.
+    let mut asks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for m in &room.members {
+        asks.entry(m.session_id.clone()).or_default().extend(m.owner_asks.iter().cloned());
+    }
+    for m in room.members.iter_mut().filter(|m| m.parent.is_none()) {
+        m.needs_you = asks.get(&m.session_id).map(|ids| ids.len()).filter(|n| *n > 0);
+    }
     Ok(room)
 }
 
@@ -146,13 +154,15 @@ pub struct Snapshot {
     pub pairs: Vec<Pair>,
     /// The newest event seq: the feed's first `since_seq`.
     pub seq: i64,
+    /// The owner's id, as a message to the owner names it in the feed's `to`.
+    pub owner: String,
 }
 
 pub fn snapshot(r: &dyn Reader, ctx: &Ctx) -> Result<Snapshot> {
     let seq = r.last_seq()?;
     let lay = layout(r, ctx)?;
     let room = map_with(r, ctx, &lay)?;
-    Ok(Snapshot { room, spots: spots_of(&lay), away: lay.away.clone(), pairs: lay.pairs(), seq })
+    Ok(Snapshot { room, spots: spots_of(&lay), away: lay.away.clone(), pairs: lay.pairs(), seq, owner: ctx.cfg.me.id.clone() })
 }
 
 /// What happened in the room after a seq, for the map to act out, and each session's turn state now.
