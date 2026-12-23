@@ -286,7 +286,7 @@ fn attribute_agent(db: &mut Db, caller: &mut Caller) -> Result<()> {
     }
     let Some(session) = caller.agent_session.clone() else { return Ok(()) };
     let calls = db.read(|r| ops::call::in_flight(r, Some(&session)))?;
-    if calls.iter().any(|c| c.calls_loom && c.agent.is_some()) {
+    if calls.iter().any(|c| c.agent.is_some()) {
         let stop = std::env::var("CLAUDE_PID").ok().and_then(|p| p.parse().ok());
         let mut lines = vec![std::env::args().collect::<Vec<_>>().join(" ")];
         lines.extend(ancestry::ancestor_commands(stop));

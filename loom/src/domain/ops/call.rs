@@ -97,22 +97,20 @@ fn held_in(call: &str, line: &str) -> Option<usize> {
     (held > 0).then_some(held)
 }
 
-/// Which member ran a `loom` process, from the session's loom calls in flight and the command lines of the
-/// process's ancestors (the Bash tool's shell holds the command, quoted). The longest command an ancestor holds
-/// wins; `Some(None)` is the main agent. With no match, a single subagent call in flight is taken (one loom call
-/// at a time is the common case); otherwise `None`, and the caller stays the main agent.
+/// Which member ran a `loom` process, from the session's calls in flight and the command lines of the process's
+/// ancestors (the Bash tool's shell holds the command, quoted). Every call counts, not only those loom reads as
+/// calling `loom`: a loop body, a heredoc fed to a shell or a script file runs it too. The longest command an
+/// ancestor holds wins; `Some(None)` is the main agent. With no match, a single subagent loom call in flight is
+/// taken (one loom call at a time is the common case); otherwise `None`, and the caller stays the main agent.
 pub fn attribute(calls: &[Call], ancestors: &[String]) -> Option<Option<String>> {
-    let loom: Vec<&Call> = calls.iter().filter(|c| c.calls_loom).collect();
-    if loom.is_empty() {
-        return None;
-    }
-    let best = loom
+    let best = calls
         .iter()
         .filter_map(|c| Some((c, ancestors.iter().filter_map(|a| held_in(&c.command, a)).max()?)))
         .max_by_key(|(c, held)| (*held, c.agent.is_none()));
     if let Some((c, _)) = best {
         return Some(c.agent.clone());
     }
+    let loom: Vec<&Call> = calls.iter().filter(|c| c.calls_loom).collect();
     match loom.as_slice() {
         [one] if one.agent.is_some() => Some(one.agent.clone()),
         _ => None,
@@ -219,6 +217,18 @@ mod tests {
         let mac = shell(raw).replace('\n', "\\012");
         let own = "loom evidence add --work A-2 --file /x/r.md".to_string();
         assert_eq!(attribute(&calls, &[own, mac]), Some(Some("a1".into())));
+    }
+
+    /// A call loom doesn't read as calling `loom`, such as a heredoc fed to a shell, still names its agent.
+    #[test]
+    fn a_call_not_read_as_calling_loom_still_names_its_agent() {
+        let raw = "bash <<'EOF'\ncd /w\nloom evidence add --work A-1 --note ok\nEOF";
+        let mut theirs = call("t2", Some("a1"), &mask_command(raw));
+        theirs.calls_loom = false;
+        let calls = [call("t1", None, "loom wait pid 42"), theirs];
+        let mac = shell(raw).replace('\n', "\\012");
+        let ancestors = ["loom evidence add --work A-1 --note ok".into(), "bash".into(), mac];
+        assert_eq!(attribute(&calls, &ancestors), Some(Some("a1".into())));
     }
 
     #[test]

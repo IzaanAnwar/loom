@@ -2088,3 +2088,48 @@ fn a_prompt_after_many_attachment_lines_still_pairs() {
     assert_eq!(runs.of("ag-review"), ("reviewer".to_string(), c.review.clone()));
     assert_eq!(runs.of("ag-build"), ("builder".to_string(), c.build.clone()));
 }
+
+/// A reviewer's `loom evidence add`, run by its own Bash call in a loop or in a heredoc fed to a shell, is filed
+/// under the reviewer's run, though the parent has a loom call of its own in flight and the process knows only
+/// the session.
+#[test]
+fn a_subagents_loom_call_is_filed_under_its_own_run() {
+    let c = Crossed::new("orch-attribute");
+    let review = format!("Work: {}\nKind: reviewer\n\nReview the receipts page PR.", c.review);
+    let spawns = c.spawns(review);
+    let runs = c.run(&spawns, &|agent, prompt| vec![said(agent, json!(prompt))], true);
+    assert_eq!(runs.of("ag-review").0, "reviewer");
+    let (b, app) = (&c.b, &c.app);
+    let pre = |tool_use: &str, agent: Option<&str>, command: &str| {
+        let mut input = json!({"session_id": "s1", "cwd": app, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                               "tool_use_id": tool_use, "tool_input": {"command": command}});
+        if let Some(a) = agent {
+            input["agent_id"] = json!(a);
+            input["agent_type"] = json!("general-purpose");
+        }
+        b.hook("pre-bash", input);
+    };
+    pre("tu-parent-wait", None, "loom wait pid 42");
+    let bin = Path::new(env!("CARGO_BIN_EXE_loom")).parent().unwrap().display().to_string();
+    let shapes = [
+        format!("cd /tmp && for n in one; do loom evidence add --work {} --kind manual --pass --note loop; done", c.review),
+        format!("bash <<'EOF'\ncd /tmp\nloom evidence add --work {} --kind manual --pass --note heredoc\nEOF", c.review),
+    ];
+    for (i, command) in shapes.iter().enumerate() {
+        pre(&format!("tu-review-{i}"), Some("ag-review"), command);
+        let mut sh = Command::new("/bin/sh");
+        sh.args(["-c", command]);
+        for (k, v) in [("LOOM_DB", b.dir.join("data/loom.db")), ("LOOM_CONFIG", b.dir.join("loom.toml"))] {
+            sh.env(k, v);
+        }
+        sh.env("LOOM_NOW", T0).env("CLAUDE_CODE_SESSION_ID", "s1").env("PATH", format!("{bin}:/usr/bin:/bin"));
+        for v in ["LOOM_SESSION", "LOOM_AGENT", "LOOM_RUN", "LOOM_ACTOR", "CLAUDE_PID", "CLAUDECODE", "CODEX_THREAD_ID"] {
+            sh.env_remove(v);
+        }
+        let out = sh.output().unwrap();
+        assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let rows = b.json(&["db", "query", "select r.kind from evidence e join run r on r.id = e.run_id"], &[]);
+    let kinds: Vec<&str> = rows["rows"].as_array().unwrap().iter().filter_map(|r| r["kind"].as_str()).collect();
+    assert_eq!(kinds, ["reviewer", "reviewer"], "each filed under the reviewer's run, not the session's");
+}
