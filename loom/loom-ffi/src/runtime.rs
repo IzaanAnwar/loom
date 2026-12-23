@@ -454,12 +454,6 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
     let edit = settings::Edit::To(Some(&args.value));
-    if !settings::needs_confirmation(&args.key) {
-        return app.write(Source::Ui, |tx, ctx| {
-            require_owner(ctx)?;
-            settings::change(tx, ctx, &args.key, edit, None)
-        });
-    }
     let repo_ids =
         |app: &mut App| app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit))?.complete(loom::gh::repo_id);
     let native = app.read(|r, ctx| {
