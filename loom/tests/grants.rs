@@ -191,3 +191,20 @@ fn r5_a_s4_a_scoped_answer_carries_only_to_the_same_request() {
     let got = ask(&mut env, "s1", pop("Restart qa once; restart qa", "Restart qa once; restart qa?"), "r");
     assert!(!answered(&got), "{got:?}");
 }
+
+/// Full access never lets an agent take a critical act: a guest, a decision's scope, a delete.
+#[test]
+fn full_access_leaves_critical_acts_to_the_owner() {
+    let mut env = Env::new("grants-critical-acts");
+    env.start_session("s1");
+    env.as_(&human(), |tx, ctx| ops::grant::give(tx, ctx, None));
+    let decision = ask(&mut env, "s1", DecisionKind::Decision, "QA access", "May Nami read QA pods?");
+    let guest = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::guest::add(tx, ctx, "vendor", None, "ab"));
+    assert!(guest.unwrap_err().message.contains("critical act"), "a guest is the owner's");
+    let scope = env.try_as(&session("s1"), Source::Cli, |tx, ctx| {
+        grant_scope::set(tx, ctx, &decision, &["Nami".into()], "read-only kubectl on QA")
+    });
+    assert!(scope.unwrap_err().message.contains("critical act"), "a decision's scope is the owner's");
+    let dropped = env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::team::drop_held(tx, ctx, "E-1", None));
+    assert!(dropped.unwrap_err().message.contains("critical act"), "deleting a teammate's message is the owner's");
+}

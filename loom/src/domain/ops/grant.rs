@@ -44,9 +44,13 @@ pub fn active(r: &dyn Reader, now: Ts) -> Result<Option<Grant>> {
 }
 
 /// Only a human caller grants or revokes: an agent must never widen its own access.
-fn human_only(ctx: &Ctx, what: &str) -> Result<()> {
+fn human_only(ctx: &Ctx, what: &str, words: Option<&str>) -> Result<()> {
     if ctx.is_human() {
-        return ctx.prove_owner();
+        // Widening agents' access is critical (`owner::Act::Grant`), asked every time; taking it back is ordinary.
+        return match words {
+            Some(w) => ctx.prove_owner_for(crate::owner::Act::Grant, w),
+            None => ctx.prove_owner(),
+        };
     }
     Err(Error::refused(format!(
         "only the owner can {what} agents' full access, from a terminal outside Claude Code (this caller is {})",
@@ -56,7 +60,11 @@ fn human_only(ctx: &Ctx, what: &str) -> Result<()> {
 
 /// A new grant; it replaces an active one (to change its expiry).
 pub fn give(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Grant> {
-    human_only(ctx, "grant")?;
+    let words = match until {
+        Some(u) => format!("give agents full access until {u}"),
+        None => "give agents full access with no end".to_string(),
+    };
+    human_only(ctx, "grant", Some(&words))?;
     if until.is_some_and(|u| u <= ctx.now) {
         return Err(Error::usage("--until is in the past"));
     }
@@ -67,7 +75,7 @@ pub fn give(tx: &mut dyn Tx, ctx: &Ctx, until: Option<Ts>) -> Result<Grant> {
 
 /// Ends the active grant; with none active it changes nothing.
 pub fn revoke(tx: &mut dyn Tx, ctx: &Ctx) -> Result<Option<Grant>> {
-    human_only(ctx, "revoke")?;
+    human_only(ctx, "revoke", None)?;
     if let Some(g) = active(tx, ctx.now)? {
         emit(tx, ctx, ctx.event(ty::GRANT_REVOKED).subject(g.id).notify(None))?;
     }

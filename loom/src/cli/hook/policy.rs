@@ -50,8 +50,9 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     }
     if simples.iter().any(|s| reads_the_keychain_item(&s.words)) {
         return Some(
-            "That reads the Keychain or the Secret Service, where loom keeps its secrets (the board's token acts as \
-             the owner). Agents act through `loom` commands; the owner answers on the board."
+            "That reads or changes the Keychain or the Secret Service, where loom keeps its secrets (the board's token \
+             acts as the owner, and the owner's unlock window lives there). Agents act through `loom` commands; the \
+             owner answers on the board."
                 .to_string(),
         );
     }
@@ -341,8 +342,8 @@ fn names_the_data_dir(simples: &[Simple], paths: &Paths, cwd: &str) -> bool {
 }
 
 /// `security dump-keychain`, `security -i` (commands from stdin, which can't be read here), or
-/// `security find-generic-password` / `find-internet-password` naming loom's item: service or label `loom` (`-s`,
-/// `-l`), an account that is loom's database path (`-a`), or any of those given as a variable or `$(…)`.
+/// `security find-|add-|delete-generic-password` or `-internet-password` naming loom's item: service or label
+/// `loom` (`-s`, `-l`), an account that is loom's database path (`-a`), or any of those given as a variable or `$(…)`.
 fn reads_the_keychain_item(cmd: &[String]) -> bool {
     let Some((prog, args)) = shell::split_program(cmd) else { return false };
     if prog == "secret-tool" || prog.ends_with("/secret-tool") {
@@ -361,7 +362,14 @@ fn reads_the_keychain_item(cmd: &[String]) -> bool {
     let args = &args[i..];
     match args.first().map(String::as_str) {
         Some("dump-keychain") => true,
-        Some("find-generic-password" | "find-internet-password") => {
+        Some(
+            "find-generic-password"
+            | "find-internet-password"
+            | "add-generic-password"
+            | "add-internet-password"
+            | "delete-generic-password"
+            | "delete-internet-password",
+        ) => {
             let value_of = |flag: &str| {
                 args.iter().enumerate().find_map(|(i, a)| {
                     if a == flag {
@@ -1412,6 +1420,9 @@ mod tests {
             "S=loom; security find-generic-password -s $S -w",
             "security find-generic-password -a \"$LOOM_DB\" -w",
             "security find-generic-password -s `echo loom` -w",
+            "security add-generic-password -U -s loom -a x#owner-unlock -w v1",
+            "security delete-generic-password -s loom -a x#owner-unlock",
+            "security delete-generic-password -a \"$LOOM_DB#owner-unlock\"",
             "echo 'find-generic-password -s loom -w' | security -i",
             "security -q -i",
             "security -q find-generic-password -s loom",

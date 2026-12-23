@@ -165,6 +165,12 @@ impl App {
         app.reconcile_release_keys()?;
         let off = !app.db.proves_owner()?;
         crate::owner::set_mode(if off { crate::owner::Mode::Off } else { crate::owner::Mode::Required });
+        if !off {
+            // The unlock window this database's owner proofs share (`owner::window`).
+            let unlock_for = app.read(|r, ctx| ops::settings::duration(r, ctx.cfg, crate::owner::UNLOCK_FOR))?;
+            let account = crate::system_store::item_account(app.db.path(), crate::owner::window::ITEM);
+            crate::owner::window::configure(account, unlock_for);
+        }
         crate::gh::host::configure(&app.cfg.gh, !off);
         app.read_as_caller();
         Ok(app)

@@ -141,10 +141,13 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
             let agent = app.read(|_, ctx| Ok(ctx.actor.kind == ActorKind::Agent))?;
             let ids = repo_ids(app, &key, value.as_deref())?;
             let confirmation = settings::confirmation(&app.cfg, &key, value.as_deref(), &ids)?;
+            let act = crate::owner::Act::of_key(&key);
             let proven = match agent {
-                true => Some(proven::Proven::by(confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
+                true => {
+                    Some(proven::Proven::by(confirmation.words.clone(), None, &|w| crate::owner::prove_fresh(act, w))?)
+                }
                 false => {
-                    crate::owner::prove_act(&confirmation.words)?;
+                    crate::owner::prove_act(act, &confirmation.words)?;
                     None
                 }
             };
