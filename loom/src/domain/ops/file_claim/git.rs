@@ -625,6 +625,22 @@ fn is_oid(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+/// The paths `head` can't merge with `base_tip` as they stand (empty when git merges them).
+pub fn base_conflicts(dir: &Path, base_tip: &str, head: &str, b: &Budget) -> Result<BTreeSet<String>, NoAnswer> {
+    let o = run(dir, &["merge-tree", "--write-tree", "--name-only", "-z", base_tip, head], &[], None, b)?;
+    match o.status.code() {
+        Some(0) => Ok(BTreeSet::new()),
+        Some(1) => Ok(String::from_utf8_lossy(&o.stdout)
+            .split('\0')
+            .skip(1)
+            .take_while(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect()),
+        Some(129) => Err(NoAnswer::OldGit),
+        _ => Err(NoAnswer::Unreadable),
+    }
+}
+
 /// The merge base of two commits, when git finds one.
 pub fn merge_base(dir: &Path, a: &str, b2: &str, b: &Budget) -> Result<Option<String>, NoAnswer> {
     Ok(out(dir, &["merge-base", a, b2], &[], None, b)?.map(|s| s.trim().to_string()))
