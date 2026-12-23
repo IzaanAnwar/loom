@@ -2187,6 +2187,7 @@ fn a_change_that_changes_nothing_asks_nobody_and_writes_nothing() {
     let board = env.try_as(&human(), Source::Ui, |tx, ctx| ops::settings::set(tx, ctx, key, Some("app"), None));
     assert_eq!(board.unwrap().value, format!("acme/acme-app@{APP_ID}"), "saved unchanged");
     assert_eq!(env.db_read(|r| r.events(&q)).len(), written, "nothing written");
+}
 
 /// Runs the real hook `name` on `env`'s database with `input` on stdin.
 fn hook(env: &Env, name: &str, input: serde_json::Value) {
