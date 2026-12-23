@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::super::proven::{self, Confirmation, Proven};
+use super::super::settings::list;
 use super::super::{Ctx, emit};
 use super::Merger;
+use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::model::*;
@@ -118,24 +120,68 @@ pub fn canonical_repos(cfg: &Config, value: &str, ids: &RepoIds) -> Result<Strin
     Ok(out.join(","))
 }
 
-/// loom's words for the grant `stored` (`canonical_repos`) as the owner confirms it: what it does, naming each repo.
-pub fn grant_words(stored: &str) -> String {
-    let names = stored.split(',').map(|r| r.trim().split('@').next().unwrap_or_default());
-    let repos: Vec<String> = names.filter(|r| !r.is_empty()).map(proven::shown).collect();
-    match repos.as_slice() {
-        [] => "Merge every ready PR yourself (agents merge none)".to_string(),
-        [all] if all == "*" => "Let agents merge ready PRs in every repo".to_string(),
-        r => format!("Let agents merge ready PRs in {} (you merge the rest)", r.join(", ")),
+/// The canonical `owner/name` of the one repo `name` names (a key, a name or `owner/name`).
+pub fn repo_name(cfg: &Config, name: &str) -> Result<String> {
+    match granted_repos(cfg, name)?.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(Error::usage(format!("{name} names no one repo: name it as owner/name or its [gh.repos] key"))),
+    }
+}
+
+/// How the owner's words mark a repo whose name now belongs to another GitHub repo.
+pub const ANOTHER_REPO: &str = "now another GitHub repo by that name";
+
+/// "1 repo", "3 repos".
+pub fn repo_count(n: usize) -> String {
+    match n {
+        1 => "1 repo".into(),
+        n => format!("{n} repos"),
+    }
+}
+
+/// loom's words for the grant changing from `before` to `after` (both as stored, `canonical_repos`): what it does,
+/// naming each repo it adds or takes away, and how many it grants then.
+pub fn change_words(before: &str, after: &str) -> String {
+    let (before, after) = (before.trim(), after.trim());
+    if after == "*" {
+        return "Let agents merge ready PRs in every repo".to_string();
+    }
+    let d = list::diff(before, after, list::By::Name);
+    let shown = |entries: &[&str]| entries.iter().map(|e| proven::shown(list::name(e))).collect::<Vec<_>>().join(", ");
+    if d.count == 0 {
+        return "Merge every ready PR yourself (agents merge none)".to_string();
+    }
+    match before {
+        "" => return format!("Let agents merge ready PRs in {} (you merge the rest)", shown(&d.added)),
+        "*" => {
+            return format!(
+                "Let agents merge ready PRs only in {} (no longer every repo; you merge the rest)",
+                shown(&d.added)
+            );
+        }
+        _ => {}
+    }
+    let mut gained: Vec<String> = d.added.iter().map(|e| proven::shown(list::name(e))).collect();
+    gained.extend(d.replaced.iter().map(|(_, e)| format!("{} ({ANOTHER_REPO})", proven::shown(list::name(e)))));
+    let (gained, removed, n) = (gained.join(", "), shown(&d.removed), repo_count(d.count));
+    match (gained.is_empty(), removed.is_empty()) {
+        (false, false) => format!(
+            "Let agents also merge ready PRs in {gained}, and stop them in {removed} ({n} in all; you merge the rest)"
+        ),
+        (false, true) => format!("Let agents also merge ready PRs in {gained} ({n} in all; you merge the rest)"),
+        (true, false) => format!("Stop agents merging ready PRs in {removed} ({n} left; you merge the rest)"),
+        (true, true) => format!("Keep agents merging ready PRs in the same {n} (nothing changes)"),
     }
 }
 
 /// Who presses merge on `pr` by the owner's setting: its agent in a repo he gave agents (the same GitHub repo, by
-/// id), else the owner.
-pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
+/// id), else the owner. Under full throttle its agent also merges in the owner's own repos (`throttle::covers`).
+pub fn merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
     let grant = super::super::settings::get(r, cfg, AGENT_REPOS)?;
     let all = grant.trim() == "*";
     let given = pr.detail.repo_id.is_some_and(|id| ids_in(&grant).get(&pr.repo.to_ascii_lowercase()) == Some(&id));
-    Ok(if all || given { Merger::Agent } else { Merger::Owner })
+    let throttled = super::super::throttle::covers(r, pr, now)?;
+    Ok(if all || given || throttled { Merger::Agent } else { Merger::Owner })
 }
 
 /// GitHub's node id for `pr`, which binds the owner's word to it: another PR that later takes its URL never has it.
@@ -163,8 +209,8 @@ pub fn handed_to(r: &dyn Reader, pr: &Pr) -> Result<Option<String>> {
 }
 
 /// Who merges `pr` as its owner line sees it: its agent when the setting or a handover gives it one.
-pub(super) fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr) -> Result<Merger> {
-    match merger(r, cfg, pr)? {
+pub(super) fn line_merger(r: &dyn Reader, cfg: &Config, pr: &Pr, now: Ts) -> Result<Merger> {
+    match merger(r, cfg, pr, now)? {
         Merger::Owner if handed_to(r, pr)?.is_none() => Ok(Merger::Owner),
         _ => Ok(Merger::Agent),
     }

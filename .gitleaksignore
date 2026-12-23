@@ -1,5 +1,5 @@
 # Fake AWS-shaped keys in a test that checks card titles refuse credentials (not secrets).
 e308368b229e493f7507ff825edd9429d769e5b2:loom/tests/hub_commitments.rs:aws-access-token:786
 e308368b229e493f7507ff825edd9429d769e5b2:loom/tests/hub_commitments.rs:aws-access-token:790
-# Fake GitHub token in the API client tests (CER-783), not a secret; the value was shortened in a later commit.
+# Fake GitHub token in the API client tests (LOOM-783), not a secret; the value was shortened in a later commit.
 e7248c304a72b4961b83278dd098a361c39b8a6c:loom/src/gh/api.rs:github-oauth:476

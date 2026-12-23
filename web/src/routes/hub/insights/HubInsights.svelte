@@ -7,7 +7,7 @@
   import { SERIES, compact, shortDay } from '../../../lib/charts/scale';
   import { duration } from '../../kpi/format';
 
-  /** CER-640: the team's progress to prod, what waits on people, stability next to throughput, rework and cost, by
+  /** LOOM-640: the team's progress to prod, what waits on people, stability next to throughput, rework and cost, by
    *  week, from the facts laptops send. People are always alphabetical and never ranked; no story points, velocity
    *  or lines of code. Fetches `/hub/api/charts` itself. */
   const WINDOWS = [8, 12, 26];

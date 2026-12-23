@@ -1,7 +1,7 @@
-//! What the apps' Room, Today ask card and Brief read and send (CER-901). The Room shows state worked out from
+//! What the apps' Room, Today ask card and Brief read and send (LOOM-901). The Room shows state worked out from
 //! facts (`room.now`), the four kinds of message that need someone (`room.talk`) and what ran out (`room.ended`);
 //! nothing an agent wrote about itself. A brief keeps the owner's words exactly as said beside loom's reading of
-//! them. Names follow Weft (`cer-859`): asks, waits, claims, handoffs with readback.
+//! them. Names follow Weft (`item-859`): asks, waits, claims, handoffs with readback.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,23 @@ pub struct RoomNow {
     /// "No two agents hold the same files. 3 waits armed, 0 model calls spent on them."
     pub summary: String,
     pub outcomes: Vec<Outcome>,
+    /// Repos with commits loom has yet to judge (made outside any agent's command, or a branch moved with no
+    /// entry): judged late against the reserved files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub late: Vec<String>,
+    /// Facts that name no item, from members on several items (or none): shown once, for the member, never copied
+    /// into each of its lanes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<MemberFacts>,
+}
+
+/// A member's waits and files that name no item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemberFacts {
+    pub holder: String,
+    pub waits: Vec<WaitLine>,
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

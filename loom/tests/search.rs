@@ -1,4 +1,4 @@
-//! CER-158 search on a synthetic fixture: the index built from loom rows, transcripts and docs; the eval harness
+//! LOOM-158 search on a synthetic fixture: the index built from loom rows, transcripts and docs; the eval harness
 //! and its targets; masking; transcripts read incrementally; forget; agents' defaults.
 
 mod common;
@@ -150,7 +150,7 @@ fn seed(fx: &mut Fixture) {
     t += &tool_call("2026-11-05T09:08:01.000Z");
     t += &tool_result(&"x".repeat(3 * 1024 * 1024));
     t += &answer("Thinking out loud first.", "2026-11-05T09:08:02.000Z");
-    t += &answer("Done: CER-2 now has the email security split and the phishing scan.", "2026-11-05T09:09:00.000Z");
+    t += &answer("Done: ITEM-2 now has the email security split and the phishing scan.", "2026-11-05T09:09:00.000Z");
     t += &prompt("the QA login\nqa-admin@example.test -> Fake9!pass", "2026-11-05T09:10:00.000Z");
     t += &prompt("laptop crashed go build or rust build", "2026-11-05T09:11:00.000Z");
     std::fs::write(&fx.main, t).unwrap();
@@ -186,18 +186,18 @@ const EVAL: &str = r#"
 [[case]]
 n = "registry"
 q = "registry asks an extra question"
-top = "CER-1"
+top = "ITEM-1"
 
 [[case]]
 n = "quoted"
 q = "\"PerSubscriptionPerHourLimitExceeded\""
-top = "CER-2"
+top = "ITEM-2"
 
 [[case]]
 n = "words"
 q = "rate limit email"
-top = "CER-2"
-expect = [{ group = "items", keys = ["CER-2", "CER-3"], k = 2 }, { group = "messages", keys = ["M-any"], k = 3 }]
+top = "ITEM-2"
+expect = [{ group = "items", keys = ["ITEM-2", "ITEM-3"], k = 2 }, { group = "messages", keys = ["M-any"], k = 3 }]
 
 [[case]]
 n = "typos as typed"
@@ -217,8 +217,8 @@ top = "report:a1b2c3d4e5f6a7b8c"
 
 [[case]]
 n = "jump"
-q = "cer 2"
-top = "jump:CER-2"
+q = "item 2"
+top = "jump:ITEM-2"
 
 [[nonsense]]
 q = "purple elephant invoice"
@@ -240,8 +240,8 @@ fn the_eval_harness_meets_its_targets_on_the_fixture() {
 
     let r = ask(&fx, "rate limit email");
     let pos = |id: &str| ids(&r).iter().position(|x| x == id).unwrap();
-    assert!(pos("work:CER-2") < pos("work:CER-3"), "the cancelled first try ranks under the live item");
-    let cancelled = r.results.iter().find(|x| x.id == "work:CER-3").unwrap();
+    assert!(pos("work:ITEM-2") < pos("work:ITEM-3"), "the cancelled first try ranks under the live item");
+    let cancelled = r.results.iter().find(|x| x.id == "work:ITEM-3").unwrap();
     assert!(cancelled.state.as_deref().unwrap().starts_with("cancelled"));
     let agent = engine::search(
         &reader(&fx),
@@ -259,7 +259,7 @@ fn the_eval_harness_meets_its_targets_on_the_fixture() {
     let damped = |r: &engine::Results| {
         r.results
             .iter()
-            .find(|x| x.id == "work:CER-3")
+            .find(|x| x.id == "work:ITEM-3")
             .and_then(|x| x.explain.clone())
             .map(|e| e.boosts)
             .unwrap_or_default()
@@ -280,13 +280,13 @@ fn rows_say_where_they_matched_and_answer_inline() {
     let top = r.top.unwrap();
     assert_eq!(
         (top.id.as_str(), top.title.as_str()),
-        ("work:CER-1", "CER-1 Orders for TLDs whose registry asks an extra question")
+        ("work:ITEM-1", "ITEM-1 Orders for TLDs whose registry asks an extra question")
     );
     assert!(top.place.starts_with("comment by"), "{}", top.place);
     let marked: Vec<String> = top.marks.iter().map(|[f, l]| top.snippet.chars().skip(*f).take(*l).collect()).collect();
     assert_eq!(marked, ["registry", "local", "contact"]);
     let r = ask(&fx, "\"PerSubscriptionPerHourLimitExceeded\"");
-    assert!(r.results.iter().all(|x| x.work_id.as_deref() == Some("CER-2")), "{:?}", ids(&r));
+    assert!(r.results.iter().all(|x| x.work_id.as_deref() == Some("ITEM-2")), "{:?}", ids(&r));
     let r = ask(&fx, "seprate email secuity");
     let p = r.results.iter().find(|x| x.kind.as_str() == "prompt").unwrap();
     assert_eq!(p.source, Some("owner_words"));
@@ -477,13 +477,13 @@ fn the_meaning_leg_finds_what_shares_no_word_and_nonsense_finds_nothing() {
 
     let r = ask_meaning(&fx, "tld scope", 2.0);
     let top = r.results.first().expect("a meaning hit");
-    assert_eq!(top.id, "work:CER-1", "{:?}", ids(&r));
+    assert_eq!(top.id, "work:ITEM-1", "{:?}", ids(&r));
     assert_eq!(top.why, "similar");
     assert!(top.marks.is_empty(), "a meaning-only row has nothing in bold");
     assert_eq!(r.index.semantic, loom::search::embed::Semantic::On);
 
     let both = ask_meaning(&fx, "registry extra question", 2.0);
-    let row = both.results.iter().find(|x| x.id == "work:CER-1").unwrap();
+    let row = both.results.iter().find(|x| x.id == "work:ITEM-1").unwrap();
     assert_eq!(row.why, "both", "found by the words and the meaning");
     let e = row.explain.as_ref().unwrap();
     assert!(e.lexical_rank.is_some() && e.semantic_rank.is_some() && e.rrf.is_some());
@@ -520,25 +520,25 @@ fn related_and_the_duplicate_check_read_the_stored_vectors() {
     embed_all(&fx);
     let db = reader(&fx);
     let rows =
-        related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(1.0), &engine::reader_scope(false, None)).unwrap();
+        related::related(&db, &fx.env.cfg, "work:ITEM-1", 5, Some(1.0), &engine::reader_scope(false, None)).unwrap();
     assert_eq!(rows.first().map(|r| r.id.as_str()), Some(format!("work:{again}").as_str()), "{rows:?}");
-    assert!(rows.iter().all(|r| r.id != "work:CER-1"), "never the item itself");
+    assert!(rows.iter().all(|r| r.id != "work:ITEM-1"), "never the item itself");
     assert!(
-        related::related(&db, &fx.env.cfg, "work:CER-1", 5, Some(50.0), &engine::reader_scope(false, None))
+        related::related(&db, &fx.env.cfg, "work:ITEM-1", 5, Some(50.0), &engine::reader_scope(false, None))
             .unwrap()
             .is_empty(),
         "hidden when weak"
     );
 
-    let v = concept_vector(&related::item_text("CER-99", "TLD registry extra question", ""));
+    let v = concept_vector(&related::item_text("ITEM-99", "TLD registry extra question", ""));
     let dups: Vec<String> =
-        related::duplicates(&db, &v, "CER-99", Some(0.5)).unwrap().into_iter().map(|d| d.id).collect();
-    assert!(dups.contains(&"CER-1".to_string()) && dups.contains(&again), "{dups:?}");
+        related::duplicates(&db, &v, "ITEM-99", Some(0.5)).unwrap().into_iter().map(|d| d.id).collect();
+    assert!(dups.contains(&"ITEM-1".to_string()) && dups.contains(&again), "{dups:?}");
     assert!(
         related::duplicates(&db, &concept_vector("email notifier"), &again, Some(0.9))
             .unwrap()
             .iter()
-            .all(|d| d.id != "CER-1")
+            .all(|d| d.id != "ITEM-1")
     );
 }
 
@@ -611,7 +611,7 @@ fn related_rows_follow_the_readers_scope() {
     embed_all(&fx);
     let db = reader(&fx);
     let kinds = |scope: &loom::store::search::Scope| {
-        related::related(&db, &fx.env.cfg, "work:CER-1", 10, Some(-100.0), scope)
+        related::related(&db, &fx.env.cfg, "work:ITEM-1", 10, Some(-100.0), scope)
             .unwrap()
             .into_iter()
             .map(|r| r.kind)
@@ -635,8 +635,8 @@ fn ids_are_found_however_they_are_typed() {
         assert_eq!(r.top.as_ref().map(|t| t.id.as_str()), Some("decision:D-1"), "{q}");
     }
     let r = ask(&fx, "3");
-    assert_eq!(r.top.as_ref().map(|t| t.id.as_str()), Some("work:CER-3"), "no D-3: the item");
-    assert_eq!(ask(&fx, "cer3").top.map(|t| t.id), Some("work:CER-3".to_string()));
+    assert_eq!(r.top.as_ref().map(|t| t.id.as_str()), Some("work:ITEM-3"), "no D-3: the item");
+    assert_eq!(ask(&fx, "item3").top.map(|t| t.id), Some("work:ITEM-3".to_string()));
 }
 
 /// A bare number is also a word. With no decision or item of that number, `404` finds the text holding it;
@@ -653,14 +653,14 @@ fn a_bare_number_also_finds_the_text_holding_it() {
     // A mention of an id that doesn't exist here (another tracker's) doesn't jump ahead of the text.
     fx.env.work_with(WorkCreate {
         title: "Old tracker import".into(),
-        body_md: "Came over from the old tracker as CER-404.".into(),
+        body_md: "Came over from the old tracker as ITEM-404.".into(),
         ..Default::default()
     });
     let _ix = index(&fx, quiet_all(&fx));
     let r = ask(&fx, "404");
     assert_eq!(r.top.as_ref().map(|t| t.id.clone()), Some(format!("work:{renew}")), "{:?}", ids(&r));
     let r = ask(&fx, "3");
-    assert_eq!(r.top.as_ref().map(|t| t.id.as_str()), Some("work:CER-3"), "{:?}", ids(&r));
+    assert_eq!(r.top.as_ref().map(|t| t.id.as_str()), Some("work:ITEM-3"), "{:?}", ids(&r));
     let at = ids(&r).iter().position(|k| *k == format!("work:{tries}"));
     assert!(at.is_some_and(|i| i > 0), "the text holding 3 follows the item: {:?}", ids(&r));
 }
@@ -701,9 +701,9 @@ fn the_owners_own_messages_come_first_newest_first_with_the_reply() {
     seed(&mut fx);
     let mut t = std::fs::read_to_string(&fx.main).unwrap();
     t += &prompt("what is status of the notifier", "2026-11-05T12:00:00.000Z");
-    t += &answer("CER-2 is in review; QA proof is next.", "2026-11-05T12:00:30.000Z");
+    t += &answer("ITEM-2 is in review; QA proof is next.", "2026-11-05T12:00:30.000Z");
     t += &prompt("ok and what is status now", "2026-11-05T13:00:00.000Z");
-    t += &answer("CER-2 passed QA.", "2026-11-05T13:00:20.000Z");
+    t += &answer("ITEM-2 passed QA.", "2026-11-05T13:00:20.000Z");
     t += &prompt("status page colours", "2026-11-05T14:00:00.000Z");
     t += &prompt("so what is the status now?", "2026-11-05T15:00:00.000Z");
     std::fs::write(&fx.main, t).unwrap();
@@ -714,7 +714,7 @@ fn the_owners_own_messages_come_first_newest_first_with_the_reply() {
     assert!(said[0].at > said[1].at && said[1].at > said[2].at, "newest first");
     assert!(said[0].title.contains("what is the status now"), "near-identical wording: {}", said[0].title);
     assert!(said[1].snippet.contains("what is status now"), "{}", said[1].snippet);
-    assert_eq!(said[1].reply.as_deref(), Some("CER-2 passed QA."));
+    assert_eq!(said[1].reply.as_deref(), Some("ITEM-2 passed QA."));
     assert!(said[1].target.starts_with("/sessions/") && said[1].target.contains("?at="), "{}", said[1].target);
     assert_eq!(r.top.as_ref().map(|t| t.id.clone()), Some(said[0].id.clone()));
     assert!(!said.iter().any(|x| x.snippet.contains("colours")), "only the words as typed");

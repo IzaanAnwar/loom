@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::domain::event::ty;
+use crate::domain::item_key::{self, ItemKeys};
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{DecisionQuery, EventQuery, Reader};
@@ -52,21 +53,23 @@ pub fn words(t: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// What tells two asks apart, by kind: item ids (a `CER-1/2/3` list is three), PRs (`app#526`), versions
+/// What tells two asks apart, by kind: item ids (a `ITEM-1/2/3` list is three), PRs (`app#526`), versions
 /// (`v1.2.3`), environment words (`cockpit.distinct_words`, as whole words: `team-dev` is no environment), and plain
 /// numbers and amounts (`$5`).
-fn identity(prefix: &str, distinct: &[String], t: &str, work: Option<&str>) -> [BTreeSet<String>; 5] {
+fn identity(keys: &ItemKeys, distinct: &[String], t: &str, work: Option<&str>) -> [BTreeSet<String>; 5] {
     let mut out: [BTreeSet<String>; 5] = Default::default();
-    let item = format!("{}-", prefix.to_lowercase());
     let lower = t.to_lowercase();
     for raw in lower.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '?' | ':' | ';' | '!' | '"')) {
         let w = raw.trim_matches(|c: char| c == '.' || c == '\'' || c == '`');
-        if let Some(list) = w.strip_prefix(&item) {
+        if let Some((id, len)) = keys.id_at(w) {
+            let key = item_key::key_of(&id).to_string();
             out[0].extend(
-                list.split('/')
+                w[len..]
+                    .split('/')
                     .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-                    .map(|n| format!("{item}{n}")),
+                    .map(|n| format!("{key}-{n}")),
             );
+            out[0].insert(id);
         } else if w
             .split_once('#')
             .is_some_and(|(r, n)| !r.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
@@ -92,7 +95,7 @@ fn identity(prefix: &str, distinct: &[String], t: &str, work: Option<&str>) -> [
             out[4].insert(w.to_string());
         }
     }
-    out[0].extend(work.map(str::to_lowercase));
+    out[0].extend(work.map(str::to_string));
     out
 }
 
@@ -144,11 +147,11 @@ pub fn names_decision(text: &str, id: &str) -> bool {
 /// `SAME_PLACE` when they name the same item (twice when one session asks both) or `a` names `b`'s asker, plus a
 /// fifth of how alike their options are.
 /// Two asks naming different items, PRs, versions or environments are two questions (0); so are two short ones where
-/// only one names any (`Approve the merge?`, `Approve merge of CER-14?`), and two that differ in a number.
-pub fn likeness(prefix: &str, distinct: &[String], a: Side, b: Side) -> u64 {
+/// only one names any (`Approve the merge?`, `Approve merge of ITEM-14?`), and two that differ in a number.
+pub fn likeness(keys: &ItemKeys, distinct: &[String], a: Side, b: Side) -> u64 {
     let (wa, wb) = (words(a.question), words(b.question));
     let shared = wa.intersection(&wb).count();
-    let (ia, ib) = (identity(prefix, distinct, a.text, a.work), identity(prefix, distinct, b.text, b.work));
+    let (ia, ib) = (identity(keys, distinct, a.text, a.work), identity(keys, distinct, b.text, b.work));
     for (k, (x, y)) in ia.iter().zip(&ib).enumerate() {
         let differ = match (x.is_empty(), y.is_empty()) {
             (false, false) => x != y && (k != 4 || shared < STRONG),
@@ -188,9 +191,9 @@ pub fn likeness(prefix: &str, distinct: &[String], a: Side, b: Side) -> u64 {
 
 /// What an ask is about: the items its text names (else its session's item), and the PRs, versions and environments
 /// it names. A session's item counts only when the text names none: a copy often comes from another item's session.
-fn scope(prefix: &str, distinct: &[String], s: Side) -> [BTreeSet<String>; 4] {
-    let [items, prs, versions, envs, _] = identity(prefix, distinct, s.text, None);
-    let items = if items.is_empty() { s.work.map(str::to_lowercase).into_iter().collect() } else { items };
+fn scope(keys: &ItemKeys, distinct: &[String], s: Side) -> [BTreeSet<String>; 4] {
+    let [items, prs, versions, envs, _] = identity(keys, distinct, s.text, None);
+    let items = if items.is_empty() { s.work.map(str::to_string).into_iter().collect() } else { items };
     [items, prs, versions, envs]
 }
 
@@ -353,7 +356,7 @@ fn distinct_words(r: &dyn Reader, ctx: &Ctx) -> Result<Vec<String>> {
 pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
     let min = settings::count(r, ctx.cfg, SIMILAR_KEY)?;
     let distinct = distinct_words(r, ctx)?;
-    let prefix = &ctx.cfg.work.prefix;
+    let keys = &ItemKeys::load(ctx.cfg, r)?;
     let mine = handle_of(r, ctx.session_id.as_deref())?;
     let me = Side {
         text: &ask.text,
@@ -388,7 +391,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
             work: d.work_id.as_deref(),
             handle: asker.as_deref(),
         };
-        let (sa, sb) = (scope(prefix, &distinct, me), scope(prefix, &distinct, other));
+        let (sa, sb) = (scope(keys, &distinct, me), scope(keys, &distinct, other));
         // Scopes that conflict always win, checked before anything is picked, even when the ask names the decision
         // (a prod question citing the QA decision is not the QA decision).
         // Naming the decision with its own options is a reference to it, even when the two texts name
@@ -415,7 +418,7 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
         } else if names_decision(&ask.text, &d.id) {
             Some((How::Named, 100))
         } else {
-            let score = likeness(prefix, &distinct, me, other);
+            let score = likeness(keys, &distinct, me, other);
             (score >= min && options_agree(&ask.options, &d.options)).then_some((How::Alike, score))
         };
         let Some((how, score)) = found else { continue };
@@ -452,11 +455,11 @@ pub fn find(r: &dyn Reader, ctx: &Ctx, ask: &NewAsk) -> Result<Option<Match>> {
 /// or a merely alike decision is not enough.
 pub fn twins(r: &dyn Reader, ctx: &Ctx, a: &Decision, b: &Decision) -> Result<bool> {
     let distinct = distinct_words(r, ctx)?;
-    let prefix = &ctx.cfg.work.prefix;
+    let keys = &ItemKeys::load(ctx.cfg, r)?;
     let (ta, tb) = (format!("{}\n{}", a.what, a.ask), format!("{}\n{}", b.what, b.ask));
     let x = Side { text: &ta, question: &a.ask, options: &a.options, work: a.work_id.as_deref(), handle: None };
     let y = Side { text: &tb, question: &b.ask, options: &b.options, work: b.work_id.as_deref(), handle: None };
-    let (sx, sy) = (scope(prefix, &distinct, x), scope(prefix, &distinct, y));
+    let (sx, sy) = (scope(keys, &distinct, x), scope(keys, &distinct, y));
     Ok(sx == sy && same_question(&a.ask, &a.options, &b.ask, &b.options))
 }
 
@@ -612,7 +615,7 @@ mod tests {
         assert!(names_decision("D-220/221/222: loom v2", "D-221"));
         assert!(names_decision("(Raijin/Sora, D-234/D-237)", "D-237"));
         assert!(!names_decision("D-2345 is another", "D-234"));
-        assert!(!names_decision("CER-234 is an item", "D-234"));
+        assert!(!names_decision("ITEM-234 is an item", "D-234"));
     }
 
     #[test]

@@ -22,7 +22,7 @@ fn open_pr(work: &str, at: Ts) -> Pr {
         repo: "acme/acme-app".into(),
         number: 412,
         author_id: Some("owner".into()),
-        branch: Some("cer-1-alerts".into()),
+        branch: Some("item-1-alerts".into()),
         base: Some("release".into()),
         work_id: Some(work.into()),
         title: Some("Alerts".into()),
@@ -63,6 +63,7 @@ fn synced(name: &str) -> (Env, String) {
         threads: vec![(ask, Ok(serde_json::from_str::<thread::Response>(THREAD).unwrap()))],
         contained: vec![],
         releases: vec![],
+        required: vec![],
     };
     let all = env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &plan, f)).unwrap();
     assert_eq!(all.thread, 11);

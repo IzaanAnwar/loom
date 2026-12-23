@@ -60,14 +60,15 @@ pub fn run(app: &mut App, cmd: DbCmd) -> Result<Out> {
             let truncated = t.more || t.total > t.rows.len();
             if truncated {
                 let of = if t.more { "more than " } else { "" };
-                eprintln!("loom: first {} of {of}{} rows; use --limit", t.rows.len(), t.total);
+                crate::errln!("loom: first {} of {of}{} rows; use --limit", t.rows.len(), t.total);
             }
             let text = std::iter::once(t.columns.join("\t"))
                 .chain(t.rows.iter().map(|r| t.columns.iter().map(|c| cell(&r[c])).collect::<Vec<_>>().join("\t")))
                 .collect::<Vec<_>>()
                 .join("\n");
             let v = serde_json::json!({"rows": t.rows, "truncated": truncated, "total": t.total, "more": t.more});
-            Out::new(&v, text)
+            // Rows as stored: an item's id is its first id here, the one a next query matches.
+            Ok(Out::new(&v, text)?.as_written())
         }
         DbCmd::Schema { table } => {
             let name = table.unwrap_or_default();

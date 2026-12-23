@@ -234,8 +234,8 @@
         <label class="field">Repo <input bind:value={form.repo} placeholder="repo name" /></label>
         <label class="field">Areas <input bind:value={form.areas} placeholder="ui, billing" /></label>
         <label class="field">Accountable <input bind:value={form.accountable_id} placeholder="person id" /></label>
-        <label class="field">Parent <input bind:value={form.parent_id} placeholder="CER-130" /></label>
-        <label class="field">Blocked by <input bind:value={form.blocked_by} placeholder="CER-129" /></label>
+        <label class="field">Parent <input bind:value={form.parent_id} placeholder="ITEM-130" /></label>
+        <label class="field">Blocked by <input bind:value={form.blocked_by} placeholder="ITEM-129" /></label>
         <label class="field">Domains <input bind:value={form.domains} placeholder="billing" /></label>
       </div>
       <MarkdownField id="body-md" label="Body (markdown)" bind:value={form.body_md} rows={10} />

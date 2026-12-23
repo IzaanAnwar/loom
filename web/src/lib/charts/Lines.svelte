@@ -2,7 +2,7 @@
   import ChartFrame from './ChartFrame.svelte';
   import { SERIES, compact, linear, ticks } from './scale';
 
-  /** CER-574: change over time as 2px lines (a burn-up: scope dashed, done solid), with a crosshair that reads every
+  /** LOOM-574: change over time as 2px lines (a burn-up: scope dashed, done solid), with a crosshair that reads every
    *  series at the hovered point; clicking a point asks for the list behind it (`onpick`). */
   type Series = { key: string; label: string; values: (number | null)[]; dashed?: boolean };
   let {

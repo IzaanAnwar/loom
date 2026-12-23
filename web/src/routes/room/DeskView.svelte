@@ -9,7 +9,7 @@
   import Post from './Post.svelte';
   import { continues, isOwner, sameDay, seqOf, type Draft } from './room';
 
-  /** A desk thread (CER-316): the owner and one session in private, or the owner's words to everyone. It reads as
+  /** A desk thread (LOOM-316): the owner and one session in private, or the owner's words to everyone. It reads as
    *  one conversation, replies inline. What the owner sends here reaches the session as the owner's, through the
    *  room's inbox and the wake path; files go as paths the session reads. */
   let {
@@ -107,7 +107,7 @@
 
   async function send(d: Draft, files: Uploaded[]): Promise<string | null> {
     const refs = files.map((f) => ({ name: f.name, sha256: f.sha256, ext: f.ext }));
-    const work = /\b([A-Z]{1,4}-\d+)\b/.exec(d.text)?.[1];
+    const work = /\b([A-Z][A-Z0-9]{0,9}-\d+)\b/.exec(d.text)?.[1];
     const known = work && items.some((i) => i.id === work) ? work : undefined;
     const sent = replyTo
       ? await api.roomPost({ text: d.text, reply_to: replyTo, files: refs, work: known })

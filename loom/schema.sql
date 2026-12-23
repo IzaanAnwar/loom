@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS actor (
 );
 
 CREATE TABLE IF NOT EXISTS work (
-  id             TEXT PRIMARY KEY,          -- CER-n
+  id             TEXT PRIMARY KEY,          -- ITEM-n
   num            INTEGER NOT NULL UNIQUE,
   title          TEXT NOT NULL,
   body_md        TEXT NOT NULL DEFAULT '',
@@ -53,6 +53,22 @@ CREATE TABLE IF NOT EXISTS work (
   UNIQUE (ext_source, ext_ref)
 );
 CREATE INDEX IF NOT EXISTS work_parent ON work (parent_id);
+
+-- v26 (LOOM-917): the ids people see. An item keeps the id it was created with in every record and event; `loom work
+-- rekey` gives it a label under another key, and the label is what loom shows. Only moved items have rows: one
+-- per label other than that first id, `current` on the one shown (none: the first id is shown). A label is never
+-- given to another item, so every old label keeps naming its item.
+CREATE TABLE IF NOT EXISTS work_label (
+  label    TEXT PRIMARY KEY COLLATE NOCASE,
+  work_id  TEXT NOT NULL REFERENCES work (id),
+  key      TEXT NOT NULL COLLATE NOCASE,
+  n        INTEGER NOT NULL,
+  at       TEXT NOT NULL,
+  current  INTEGER NOT NULL DEFAULT 0 CHECK (current IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS work_label_work ON work_label (work_id);
+CREATE UNIQUE INDEX IF NOT EXISTS work_label_current ON work_label (work_id) WHERE current = 1;
+CREATE INDEX IF NOT EXISTS work_label_key ON work_label (key, n);
 
 CREATE TABLE IF NOT EXISTS work_dep (
   work_id    TEXT NOT NULL REFERENCES work (id),
@@ -221,7 +237,7 @@ CREATE TABLE IF NOT EXISTS pr (
 CREATE INDEX IF NOT EXISTS pr_work ON pr (work_id);
 
 -- Snapshot (v10): every item a PR delivers. `pr.work_id` is the first; a title, body or branch naming several
--- items ("CER-146/140/147") links each.
+-- items ("ITEM-146/140/147") links each.
 CREATE TABLE IF NOT EXISTS pr_link (
   pr_url  TEXT NOT NULL REFERENCES pr (url),
   work_id TEXT NOT NULL REFERENCES work (id),
@@ -316,7 +332,7 @@ CREATE TABLE IF NOT EXISTS area_claim (
 );
 CREATE INDEX IF NOT EXISTS area_claim_session ON area_claim (session_id);
 
--- What a session holds besides its PRs, items and branches (v15, CER-200): a topic it is on, a migration number or
+-- What a session holds besides its PRs, items and branches (v15, LOOM-200): a topic it is on, a migration number or
 -- port it reserved, a long-lived process it runs. Operational state like claims; `hold.set` and `hold.released` record
 -- each change. A live migration number, port or process is held once.
 CREATE TABLE IF NOT EXISTS hold (
@@ -393,7 +409,7 @@ CREATE INDEX IF NOT EXISTS usage_sample_window ON usage_sample (window, ts);
 -- v8: what went wrong, for fixing repos, instructions, skills and tooling. A row is facts and pointers: what a hook
 -- saw (provenance observed), or what a person or an agent wrote (human, agent_claim). Never a transcript copy or
 -- model text: transcript_path and transcript_ref point into the local transcript.
--- v16 (CER-201): code_defect and flaky_test kinds, the outcome derived from the facts, the class, the PR that caused
+-- v16 (LOOM-201): code_defect and flaky_test kinds, the outcome derived from the facts, the class, the PR that caused
 -- it, its files, and whether it leaked through an enforced class.
 CREATE TABLE IF NOT EXISTS mistake (
   id              TEXT PRIMARY KEY,         -- MK-n
@@ -447,7 +463,7 @@ CREATE TABLE IF NOT EXISTS mistake_note (
   text       TEXT NOT NULL,
   PRIMARY KEY (mistake_id, n)
 );
--- v16 (CER-201): mistakes that are the same failure, and how that failure is made impossible. `level` is the
+-- v16 (LOOM-201): mistakes that are the same failure, and how that failure is made impossible. `level` is the
 -- enforcement in place, `min_level` the lowest a new one may take once one leaked. The repeat rule opens `work_id`
 -- once per class.
 CREATE TABLE IF NOT EXISTS mistake_class (
@@ -487,7 +503,7 @@ CREATE TABLE IF NOT EXISTS finding (
   asked       TEXT NOT NULL CHECK (asked IN ('blocker', 'should', 'nit', 'pre_existing')),
   title       TEXT NOT NULL,
   bug_class   TEXT,                         -- MC-n or a short name
-  link        TEXT,                         -- a pre-existing finding's item (CER-n) or class (MC-n)
+  link        TEXT,                         -- a pre-existing finding's item (ITEM-n) or class (MC-n)
   repro       TEXT,
   files       TEXT NOT NULL DEFAULT '[]',
   reviewer    TEXT,
@@ -589,28 +605,34 @@ CREATE INDEX IF NOT EXISTS event_work_type ON event (work_id, type, seq);
 CREATE INDEX IF NOT EXISTS event_run ON event (run_id, seq);
 CREATE INDEX IF NOT EXISTS event_type ON event (type, ts);
 CREATE INDEX IF NOT EXISTS event_inbox ON event (to_session, seq) WHERE notify = 1 AND delivered_at IS NULL;
--- v20 (CER-561, `loom bench board`): the board's per-session reads (session cards, room members, a session's
+-- v20 (LOOM-561, `loom bench board`): the board's per-session reads (session cards, room members, a session's
 -- inbox), a decision's trail and "the latest event of a kind" each scanned the log.
 CREATE INDEX IF NOT EXISTS event_session ON event (session_id, seq) WHERE session_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS event_to_session ON event (to_session, seq) WHERE notify = 1;
 CREATE INDEX IF NOT EXISTS event_decision ON event (decision_id, seq) WHERE decision_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS event_type_seq ON event (type, seq);
--- v21 (CER-566): a session's events in a time window (its card's signs, the room's view of it) read only that
+-- v21 (LOOM-566): a session's events in a time window (its card's signs, the room's view of it) read only that
 -- window; by (session_id, seq) the read walked the session's whole history to the first event.
 CREATE INDEX IF NOT EXISTS event_session_ts ON event (session_id, ts) WHERE session_id IS NOT NULL;
--- v23 (CER-572): "a session's newest event of a kind" (how to resume it, on Now, Home and the room) walked the
+-- v23 (LOOM-572): "a session's newest event of a kind" (how to resume it, on Now, Home and the room) walked the
 -- session's whole history row by row when it had none; by (session, type) it is one index seek.
 CREATE INDEX IF NOT EXISTS event_session_type ON event (session_id, type, seq) WHERE session_id IS NOT NULL;
--- v25 (CER-901): replies to one message (`room wait`, `loom wait reply`, a request's status) by their target; by type
+-- v25 (LOOM-901): replies to one message (`room wait`, `loom wait reply`, a request's status) by their target; by type
 -- the read walked every message since the one asked about.
 CREATE INDEX IF NOT EXISTS event_reply_to ON event (json_extract(data, '$.reply_to'), seq)
   WHERE json_extract(data, '$.reply_to') IS NOT NULL;
--- v12 search (CER-158): a derived cache, rebuilt by `loom search reindex`; `loom rebuild` leaves it alone.
+-- v27 (claims before edits; v26 is the project keys'): one file's claim events (its reservations and their
+-- generation, read on every edit the claims judge) by their subject; by type the read walked every claim event of the
+-- kind and sorted it. Claim events only: on a real store most subjects are commands (`tool.bash`), and an index of
+-- every subject was 155 MB of a 777 MB database. A read uses it when it carries the same `type GLOB 'claim.*'` term
+-- (`event_sql`).
+CREATE INDEX IF NOT EXISTS event_claim_subject ON event (subject, seq) WHERE type GLOB 'claim.*';
+-- v12 search (LOOM-158): a derived cache, rebuilt by `loom search reindex`; `loom rebuild` leaves it alone.
 -- One doc per thing a click opens; its chunks are the FTS rows. Owner prompts, final answers and subagent
 -- reports keep their (masked) text; doc sections keep only where they are in the file.
 CREATE TABLE IF NOT EXISTS search_doc (
   id         INTEGER PRIMARY KEY,
-  key        TEXT NOT NULL UNIQUE,  -- 'work:CER-158', 'msg:M-46735', 'prompt:<session>:<line>', 'doc:<path>#<anchor>'
+  key        TEXT NOT NULL UNIQUE,  -- 'work:ITEM-12', 'msg:M-46735', 'prompt:<session>:<line>', 'doc:<path>#<anchor>'
   kind       TEXT NOT NULL,         -- item|handoff|comment|evidence|decision|mistake|pr|commit|message|session|prompt|answer|report|doc
   target     TEXT NOT NULL,         -- what a click opens
   title      TEXT NOT NULL,
@@ -639,7 +661,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5 (
   title, body, content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2');
 CREATE VIRTUAL TABLE IF NOT EXISTS search_vocab USING fts5vocab (search_fts, 'row');
 CREATE TABLE IF NOT EXISTS search_ref (
-  ref    TEXT NOT NULL,             -- CER-n, D-n, M-n, MK-n, REL-n, repo#n, a commit sha, a session id
+  ref    TEXT NOT NULL,             -- ITEM-n, D-n, M-n, MK-n, REL-n, repo#n, a commit sha, a session id
   doc_id INTEGER NOT NULL REFERENCES search_doc (id) ON DELETE CASCADE,
   PRIMARY KEY (ref, doc_id)
 ) WITHOUT ROWID;
@@ -712,7 +734,7 @@ CREATE TABLE IF NOT EXISTS run_cache (
   at       TEXT NOT NULL
 );
 
--- v22 (CER-574): rollups, kept in the same write as each event (`store::insert_event`, rules in `domain::rollup`), so
+-- v22 (LOOM-574): rollups, kept in the same write as each event (`store::insert_event`, rules in `domain::rollup`), so
 -- the board reads a few rows instead of walking the log. `loom rollup rebuild` recomputes them from the log and
 -- `loom rollup check` says whether that gives the same rows. None of them is a source of truth.
 -- Each item's newest event, and its newest act by an agent or a person (no sync, import, usage or derived state).
@@ -722,7 +744,7 @@ CREATE TABLE IF NOT EXISTS work_activity (
   touched_at  TEXT NOT NULL,
   acted_seq   INTEGER,
   acted_at    TEXT,
-  -- v23 (CER-572): its newest fact (`truth::FACT_KINDS` less echoes), the board's "last fact" on every card.
+  -- v23 (LOOM-572): its newest fact (`truth::FACT_KINDS` less echoes), the board's "last fact" on every card.
   fact_seq    INTEGER
 ) WITHOUT ROWID;
 -- Each run's newest event, newest action (a command, an edit, a commit, a push, a worktree) and newest event about

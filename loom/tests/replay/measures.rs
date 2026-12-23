@@ -39,7 +39,7 @@ fn status_messages_are_fyis_agents_wrote() {
     log.sent(1.0, "agent:main", json!({"kind": "fyi"}));
     log.sent(2.0, "agent:builder", json!({"kind": "fyi", "subagent": true}));
     log.sent(3.0, "service:loom", json!({"kind": "fyi"}));
-    log.sent(4.0, "izaan", json!({"kind": "fyi"}));
+    log.sent(4.0, "owner", json!({"kind": "fyi"}));
     log.sent(5.0, "agent:main", json!({"kind": "request"}));
     let r = log.measured(&mut Env::new("replay-fyi"), 60.0);
     assert_eq!(row(&r, "M2").seen, 2);

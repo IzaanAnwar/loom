@@ -107,7 +107,7 @@ pub fn capacity(app: &mut App, a: CapacityArgs) -> Result<Out> {
         app.write(Source::Cli, |tx, ctx| capacity::set(tx, ctx, change, why.as_deref()))?;
     }
     if let Err(e) = super::heavy::measure_room(app) {
-        eprintln!("loom: could not measure the machine for builders: {e}");
+        crate::errln!("loom: could not measure the machine for builders: {e}");
     }
     let c = app.write(Source::Cli, |tx, ctx| {
         run::sweep(tx, ctx)?;

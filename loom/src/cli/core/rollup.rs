@@ -28,7 +28,7 @@ pub fn run(app: &mut App, cmd: RollupCmd) -> Result<Out> {
             // Cheap counts that drifted from the log are rebuilt first, and said.
             let rebuilt = app.write(Source::Cli, |tx, _| tx.reconcile_rollups())?;
             if rebuilt {
-                eprintln!("loom: the rollups had drifted from the log (an older binary?); rebuilt them");
+                crate::errln!("loom: the rollups had drifted from the log (an older binary?); rebuilt them");
             }
             let diff = app.write(Source::Cli, |tx, _| check(tx))?;
             let report =

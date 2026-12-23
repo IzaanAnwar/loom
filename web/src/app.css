@@ -423,7 +423,7 @@ select:not([multiple]):not([size]) {
   transition: outline-color var(--slow) var(--ease);
 }
 
-/* Touch targets (CER-481 review S9): 44px on a touch screen for folded sections and small buttons. */
+/* Touch targets (LOOM-481 review S9): 44px on a touch screen for folded sections and small buttons. */
 @media (pointer: coarse) {
   summary,
   .btn.small,

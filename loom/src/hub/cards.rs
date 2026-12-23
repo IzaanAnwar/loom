@@ -129,6 +129,9 @@ pub struct CardPr {
 pub struct Part {
     pub person: String,
     pub work_id: String,
+    /// What the person's laptop shows the item as, once `loom work rekey` moved it (`ItemLabels`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub repo: Option<String>,
     pub stage: Stage,
     pub since: Ts,
@@ -217,6 +220,8 @@ pub const META_JIRA_SITE: &str = "jira.site";
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct OtherWork {
     pub work_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub title: String,
     pub stage: Stage,
     pub since: Ts,
@@ -282,6 +287,8 @@ pub struct VerifiedPart {
     pub card: String,
     pub person: String,
     pub work_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub since: Ts,
     pub age_secs: i64,
 }
@@ -389,9 +396,68 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str)
 }
 
+/// What each person's laptops show their moved items as, from the `labels` their snapshots carry: a card snapshot
+/// for the card's parts, a person snapshot for their other work. The hub matches an item by its work id (the first
+/// id it had); only what people read takes the label.
+#[derive(Default)]
+pub struct ItemLabels {
+    /// (person, card, work id): from the person's snapshot of that card.
+    under: BTreeMap<(String, String, String), String>,
+    /// (person, work id): from the person's laptops' snapshots of themselves, the newest last.
+    other: BTreeMap<(String, String), String>,
+}
+
+impl ItemLabels {
+    /// The labels at `now`: a card snapshot older than two weeks is set aside, as the board sets it aside (a laptop
+    /// unlinked since names nothing), and each kind is read oldest first, so the newest snapshot's label stands.
+    pub fn read(db: &dyn HubStore, now: Ts) -> Result<ItemLabels> {
+        let mut out = ItemLabels::default();
+        let fresh = now.minus(std::time::Duration::from_secs(SNAP_FRESH_DAYS * 86_400));
+        let mut cards: Vec<Snapshot> = db.snapshots(SNAP_CARD)?.into_iter().filter(|x| x.at >= fresh).collect();
+        cards.sort_by_key(|x| x.at);
+        for sn in cards {
+            for (work, label) in labels_in(&sn.data) {
+                out.under.insert((sn.person_id.clone(), sn.key.clone(), work), label);
+            }
+        }
+        let mut people = db.snapshots(SNAP_PERSON)?;
+        people.sort_by_key(|x| x.at);
+        for sn in people {
+            for (work, label) in labels_in(&sn.data) {
+                out.other.insert((sn.person_id.clone(), work), label);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The label `person` shows `work` with: under `card` when it is a card's part, else as their other work.
+    pub fn of(&self, card: Option<&str>, person: &str, work: &str) -> Option<String> {
+        let under = card.and_then(|c| self.under.get(&(person.to_string(), c.to_string(), work.to_string())));
+        under.or_else(|| self.other.get(&(person.to_string(), work.to_string()))).cloned()
+    }
+
+    /// `work` as people read it: its label, else its id.
+    pub fn name(&self, card: Option<&str>, person: &str, work: &str) -> String {
+        self.of(card, person, work).unwrap_or_else(|| work.to_string())
+    }
+}
+
+/// A snapshot's `labels` ({work id: label}) whose id and label both have an item id's shape (`item_key::id_shaped`,
+/// as an envelope's `work` must): anything else never reaches a page or the daily report.
+fn labels_in(data: &Value) -> impl Iterator<Item = (String, String)> + '_ {
+    use crate::domain::item_key::id_shaped;
+    data.get("labels")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(work, _)| id_shaped(work))
+        .filter_map(|(work, label)| Some((work.clone(), label.as_str().filter(|l| id_shaped(l))?.to_string())))
+}
+
 /// Everything the board reads, once per request.
 struct World {
     now: Ts,
+    labels: ItemLabels,
     outcomes: Vec<Outcome>,
     rows: BTreeMap<String, CardRow>,
     items: BTreeMap<String, Vec<ItemState>>,
@@ -434,6 +500,7 @@ impl World {
         Ok(World {
             story,
             now,
+            labels: ItemLabels::read(db, now)?,
             decisions: db.person_decisions(since)?,
             snaps,
             releases,
@@ -634,7 +701,7 @@ fn history(db: &dyn HubStore, w: &World, id: &str, facts: &[&Fact], closed: Opti
         .into_iter()
         .map(|e| HistoryEntry { at: e.at, kind: e.kind, by: e.by, text: e.text, link: None })
         .collect();
-    let mut from_facts = super::story::fact_history(id, facts, &w.releases, closed);
+    let mut from_facts = super::story::fact_history(id, facts, &w.releases, closed, &w.labels);
     from_facts.truncate(max);
     out.extend(from_facts);
     // Stable: entries at one time keep the order they were made in.
@@ -732,6 +799,7 @@ fn cards_of(db: &dyn HubStore, now: Ts, only: Option<&str>) -> Result<Vec<Card>>
             .filter_map(|(_, i)| {
                 Some(Part {
                     stage: i.stage.parse().ok()?,
+                    label: w.labels.of(Some(&i.outcome_id), &i.person_id, &i.work_id),
                     person: i.person_id,
                     work_id: i.work_id,
                     repo: i.repo,
@@ -948,6 +1016,7 @@ pub fn overview(db: &dyn HubStore, now: Ts) -> Result<Overview> {
                 card: c.id.clone(),
                 person: p.person.clone(),
                 work_id: p.work_id.clone(),
+                label: p.label.clone(),
                 since: p.since,
                 age_secs: now.secs_since(p.since).max(0),
             });
@@ -1009,6 +1078,7 @@ pub fn people(db: &dyn HubStore, now: Ts) -> Result<Vec<PersonView>> {
     let seen = db.last_seen()?;
     let sessions = db.snapshots(SNAP_PERSON)?;
     let items = db.person_items()?;
+    let labels = ItemLabels::read(db, now)?;
     let fresh = now.minus(SESSIONS_FRESH);
     let shipped_since = now.minus(std::time::Duration::from_secs(SHIPPED_DAYS * 86_400));
     let mut out = Vec::new();
@@ -1040,6 +1110,7 @@ pub fn people(db: &dyn HubStore, now: Ts) -> Result<Vec<PersonView>> {
                 let gone = stage == Stage::Cancelled || (stage == Stage::InProd && i.since < shipped_since);
                 (!gone).then(|| OtherWork {
                     work_id: i.work_id.clone(),
+                    label: labels.of(None, &p.id, &i.work_id),
                     title: i.title.clone().unwrap_or_default(),
                     stage,
                     since: i.since,
@@ -1698,6 +1769,23 @@ mod tests {
         assert_eq!(column(&[(InProd, false), (InProd, true)], false), Column::Verified, "prod checks not passing");
         assert_eq!(column(&[(InProd, true), (InProd, true)], true), Column::Shipped);
         assert_eq!(column(&[(InProd, true), (Building, true)], false), Column::Building);
+    }
+
+    /// S28: a snapshot's label is an item id of the envelope's shape (an ASCII letter-or-digit key, `-`, digits) and
+    /// at most 64 characters; anything else is left out, so it never reaches a page or the daily report.
+    #[test]
+    fn only_a_label_of_an_item_ids_shape_is_read() {
+        let long = format!("{}-1", "K".repeat(63));
+        let data = serde_json::json!({"labels": {
+            "ITEM-1": "OPS-1",
+            "ITEM-2": "<img src=x>-2",
+            "ITEM-3": "ÖPS-3",
+            "ITEM-4": long,
+            "ITEM-5": "OPS-5x",
+            "<b>-6": "OPS-6",
+        }});
+        let read: Vec<(String, String)> = labels_in(&data).collect();
+        assert_eq!(read, vec![("ITEM-1".to_string(), "OPS-1".to_string())]);
     }
 
     #[test]

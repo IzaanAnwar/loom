@@ -53,7 +53,7 @@
         "files": [],
         "head": null,
         "id": "F-3",
-        "link": "CER-230",
+        "link": "ITEM-230",
         "mistake_id": null,
         "outcome": "open",
         "pr_url": "https://github.com/acme/acme-app/pull/512",

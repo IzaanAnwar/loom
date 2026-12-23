@@ -149,7 +149,8 @@ fn a_foreign_prs_copied_work_id_does_not_attach_its_release_to_local_work() {
         text: format!("Work: {id}"),
         ..Default::default()
     };
-    let shipped = env.db_read(|r| release::shipped_work(r, "CER", &[foreign.url.clone()], &range));
+    let keys = loom::domain::item_key::ItemKeys::new(["ITEM"]);
+    let shipped = env.db_read(|r| release::shipped_work(r, &keys, &[foreign.url.clone()], &range));
     assert!(shipped.is_empty());
 }
 

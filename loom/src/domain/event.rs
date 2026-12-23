@@ -55,6 +55,8 @@ pub mod ty {
     pub const WORK_HANDOFF_DRAFT: &str = "work.handoff_draft";
     /// `work order --after` (data `after`, null when cleared).
     pub const WORK_ORDERED: &str = "work.ordered";
+    /// `loom work rekey` (data `from`, `to`): the item's id changed; `from` stays its alias.
+    pub const WORK_REKEYED: &str = "work.rekeyed";
 
     pub const MSG_SENT: &str = "msg.sent";
     pub const MSG_RECEIVED: &str = "msg.received";
@@ -105,6 +107,15 @@ pub mod ty {
     pub const DECISION_EXPLAIN: &str = "decision.explain_asked";
     /// The owner said they are away (questions wait for the Now page first) or back.
     pub const OWNER_PRESENCE: &str = "owner.presence";
+    /// An owner proof loom took (`ops::owner_proof`): a dialog it showed, or an ordinary act the unlock window let
+    /// through; subject the act.
+    pub const OWNER_PROOF: &str = "owner.proof";
+    /// The owner turned full throttle on (`{until}`) or off (subject the `throttle.on` id).
+    pub const THROTTLE_ON: &str = "throttle.on";
+    pub const THROTTLE_OFF: &str = "throttle.off";
+    /// loom answered an agent's non-critical ask with its recommended option (`{option, why}`), for the owner's
+    /// digest (`loom decide digest`).
+    pub const DECISION_AUTO: &str = "decision.auto_decided";
     pub const RULE_ADDED: &str = "rule.added";
     pub const RULE_CONFIRMED: &str = "rule.confirmed";
     pub const RULE_RETIRED: &str = "rule.retired";
@@ -188,7 +199,16 @@ pub mod ty {
     /// The owner put a session to rest, and it woke (data: why).
     pub const SESSION_RESTED: &str = "session.rested";
     pub const SESSION_WOKE: &str = "session.woke";
-    /// The owner set a session to work as a teammate's login (data: login; empty clears it; CER-481 review B3).
+    /// A session reopened (`by`: `loom` when loom opened its tab, `resume` from its runtime): loom waits for its
+    /// person's first prompt before waking it.
+    pub const SESSION_REOPENED: &str = "session.reopened";
+    /// A reopened session's first prompt from its person: loom may wake it again.
+    pub const SESSION_PROMPTED: &str = "session.prompted";
+    /// loom's tab for a session didn't open: its opening mark and its wait for its person end.
+    pub const SESSION_OPEN_FAILED: &str = "session.open_failed";
+    /// A session's description, by hand or by a model refresh.
+    pub const SESSION_DESCRIBED: &str = "session.described";
+    /// The owner set a session to work as a teammate's login (data: login; empty clears it; LOOM-481 review B3).
     pub const SESSION_WORKS_AS: &str = "session.works_as";
     /// An unanswered request escalated (subject: its M-n; data: to whom).
     pub const MSG_ESCALATED: &str = "msg.escalated";
@@ -200,6 +220,34 @@ pub mod ty {
     pub const SESSION_UNREACHABLE: &str = "session.unreachable";
     pub const CLAIM_SET: &str = "claim.set";
     pub const CLAIM_RELEASED: &str = "claim.released";
+    /// A file reserved before it changes (subject `file:<repo>:<path>`): the holder's proposed version as git objects
+    /// in its own repo (`{repo, path, renamed_to, by, branch, dir, objects, head, tree, blob, mode, work, tool_use}`),
+    /// judged against every live rival in one write transaction. Pending until its tool or commit settles it
+    /// (`claim.held` or `claim.cleared`).
+    pub const CLAIM_TAKE: &str = "claim.take";
+    /// The reserved version landed (`{take, commit}`: the `claim.take` id, and the commit git recorded it in for a
+    /// commit): it holds until the holder ends or its checkout drops it.
+    pub const CLAIM_HELD: &str = "claim.held";
+    /// The reserved version never landed, or the holder's checkout dropped it (`{take, why}`).
+    pub const CLAIM_CLEARED: &str = "claim.cleared";
+    /// A change refused before it was made (subject `file:<repo>:<path>`; data `{repo, branch, path, by, reason,
+    /// theirs, tool_use}`): `reason` is `conflict` (git could not merge it with a live rival's version; counted for
+    /// M9), `unreadable` (git can't read a rival's version) or `busy` (loom could not judge it in time).
+    pub const CLAIM_REFUSED: &str = "claim.refused";
+    /// A commit an agent's command made conflicts with a live rival's reserved version (subject `file:<repo>:<path>`;
+    /// data `{repo, path, commit, branch, gitdir, holder, theirs, how}`), found after the command from its worktree's
+    /// HEAD reflog; the rival is told in the room. A report, never a block: the gate judges at merge.
+    pub const CLAIM_CONFLICT: &str = "claim.conflict";
+    /// The same, for commits no agent's open call made (the owner's terminal, a branch moved with no entry, a PR
+    /// merged with no gate pass), judged late (subject `file:<repo>:<path>`; data `{repo, path, commit, branch, kind,
+    /// theirs, pr}`).
+    pub const CLAIM_LATE: &str = "claim.late";
+    /// Commits loom reserved but could not judge here (subject `gitdir:<dir>`; data `{why, gitdir, dir, fix}`:
+    /// `old_git`, `no_reflog`), once per session and worktree.
+    pub const CLAIM_UNJUDGED: &str = "claim.unjudged";
+    /// The claims part of the merge gate passed for a PR's head, or a merged PR's head was judged afterwards
+    /// (subject: the PR; data `{pr, head, after_merge}`).
+    pub const CLAIM_GATE: &str = "claim.gate";
     pub const HOLD_SET: &str = "hold.set";
     pub const HOLD_RELEASED: &str = "hold.released";
     pub const OVERLAP_FOUND: &str = "overlap.found";

@@ -62,7 +62,7 @@
       "to_session": null,
       "ts": "2026-11-03T10:00:00.000Z",
       "type": "decision.asked",
-      "work_id": "CER-4"
+      "work_id": "ITEM-4"
     },
     {
       "actor_id": "agent:main",
@@ -85,7 +85,7 @@
       "to_session": null,
       "ts": "2026-11-03T10:00:00.000Z",
       "type": "work.created",
-      "work_id": "CER-4"
+      "work_id": "ITEM-4"
     },
     {
       "actor_id": "agent:main",
@@ -108,7 +108,7 @@
       "to_session": null,
       "ts": "2026-11-03T10:00:00.000Z",
       "type": "work.created",
-      "work_id": "CER-3"
+      "work_id": "ITEM-3"
     }
   ],
   "epics": [
@@ -132,7 +132,7 @@
         "gates_open": 0,
         "gates_waiting": 0,
         "horizon": "now",
-        "id": "CER-1",
+        "id": "ITEM-1",
         "overridden": false,
         "parent_id": null,
         "priority": "high",
@@ -172,9 +172,9 @@
           "gates_open": 0,
           "gates_waiting": 0,
           "horizon": "now",
-          "id": "CER-2",
+          "id": "ITEM-2",
           "overridden": false,
-          "parent_id": "CER-1",
+          "parent_id": "ITEM-1",
           "priority": "none",
           "proofs_done": 0,
           "proofs_total": 0,
@@ -218,9 +218,9 @@
           "gates_open": 0,
           "gates_waiting": 0,
           "horizon": "next",
-          "id": "CER-3",
+          "id": "ITEM-3",
           "overridden": false,
-          "parent_id": "CER-1",
+          "parent_id": "ITEM-1",
           "priority": "none",
           "proofs_done": 0,
           "proofs_total": 0,
@@ -288,7 +288,7 @@
         "gates_open": 0,
         "gates_waiting": 0,
         "horizon": "next",
-        "id": "CER-4",
+        "id": "ITEM-4",
         "overridden": false,
         "parent_id": null,
         "priority": "none",
@@ -340,7 +340,7 @@
             "domains": [
               "schema"
             ],
-            "id": "CER-5",
+            "id": "ITEM-5",
             "key": "core",
             "priority": "high",
             "proofs": [
@@ -354,10 +354,10 @@
           {
             "accountable_id": "owner",
             "blocked_by": [
-              "CER-5"
+              "ITEM-5"
             ],
             "domains": [],
-            "id": "CER-6",
+            "id": "ITEM-6",
             "key": "mail",
             "priority": "medium",
             "proofs": [

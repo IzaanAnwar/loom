@@ -130,7 +130,7 @@ fn syncing_second_owner_pr_into_non_default_base_moves_item_to_merged() {
             "defaultBranchRef": {"name": "main", "target": {"oid": "1111111111"}}
         },
         "number": 7, "title": "Desktop app", "url": pr_url, "state": "OPEN", "isDraft": false,
-        "createdAt": env.now().to_string(), "body": format!("Work: {work}"),
+        "createdAt": "2026-11-03T09:00:00Z", "body": format!("Work: {work}"),
         "headRefName": format!("{}-desktop", work.to_lowercase()), "headRefOid": "aaaaaaa0001",
         "baseRefName": "desktop-app", "author": {"login": "owner-login", "__typename": "User"},
         "reviewDecision": "APPROVED",
@@ -321,15 +321,15 @@ fn a_checked_release_without_a_pr_list_takes_no_merge_past_qa() {
 fn stages_move_back_when_reality_does() {
     let mut env = Env::new("stages-back");
     let w = env.work("Alerts");
-    pr(&mut env, APP, 1, &[&w], PrState::Merged, "CER-1: alerts");
+    pr(&mut env, APP, 1, &[&w], PrState::Merged, "ITEM-1: alerts");
     evidence(&mut env, &w, EvidenceKind::QaDeploy, &sha(1), true);
     evidence(&mut env, &w, EvidenceKind::QaVerified, &sha(1), true);
     assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
 
     // A new fix PR after the merge: back in PR; closing it unmerged returns to where the merge was.
-    pr(&mut env, APP, 2, &[&w], PrState::Open, "CER-1: fix");
+    pr(&mut env, APP, 2, &[&w], PrState::Open, "ITEM-1: fix");
     assert_eq!(stage(&mut env, &w), (Stage::InPr, WorkState::InReview));
-    pr(&mut env, APP, 2, &[&w], PrState::Closed, "CER-1: fix");
+    pr(&mut env, APP, 2, &[&w], PrState::Closed, "ITEM-1: fix");
     assert_eq!(stage(&mut env, &w), (Stage::QaVerified, WorkState::Done));
 
     // QA fails on what is deployed: building again.
@@ -338,9 +338,9 @@ fn stages_move_back_when_reality_does() {
 
     // A revert of the only merge undoes it.
     let r = env.work("Reverted");
-    pr(&mut env, APP, 3, &[&r], PrState::Merged, "CER-2: thing");
+    pr(&mut env, APP, 3, &[&r], PrState::Merged, "ITEM-2: thing");
     assert_eq!(stage(&mut env, &r).0, Stage::Merged);
-    pr(&mut env, APP, 4, &[&r], PrState::Merged, "Revert \"CER-2: thing\"");
+    pr(&mut env, APP, 4, &[&r], PrState::Merged, "Revert \"ITEM-2: thing\"");
     assert_eq!(stage(&mut env, &r), (Stage::Building, WorkState::InProgress));
 }
 
@@ -553,7 +553,7 @@ fn a_pr_naming_several_items_moves_each() {
     let a = env.work("A");
     let b = env.work("B");
     let c = env.work("C");
-    pr(&mut env, APP, 1, &[&a, &b], PrState::Merged, "CER-1/2: both");
+    pr(&mut env, APP, 1, &[&a, &b], PrState::Merged, "ITEM-1/2: both");
     assert_eq!(stage(&mut env, &a).0, Stage::Merged);
     assert_eq!(stage(&mut env, &b).0, Stage::Merged);
     let on_b = env.db.read(|r| r.prs(&PrQuery { work_id: Some(b.clone()), ..Default::default() })).unwrap();
@@ -695,7 +695,7 @@ fn rebuild_lands_on_the_live_stages() {
     assert_eq!(after[0].0, Stage::OnQa);
 }
 
-/// CER-506 (the CER-399 shape): a PR merged on GitHub before a prod release that carries it, which the sync only saw
+/// LOOM-506 (the ITEM-399 shape): a PR merged on GitHub before a prod release that carries it, which the sync only saw
 /// after the release was recorded, is in prod: by the PR list of the release's git range, and for a release recorded
 /// before ranges listed PRs, by GitHub's merge time. A replay lands on the same stage.
 #[test]
@@ -752,7 +752,7 @@ fn an_amendment_s_pr_list_does_not_override_an_old_release() {
     let report = env.as_(&human(), |tx, ctx| ops::rebuild::rebuild(tx, ctx));
     assert_eq!(report.changed, 0);
 }
-/// CER-506 (the CER-497 shape): a merge after the newest release that names the item, which no release carries,
+/// LOOM-506 (the ITEM-497 shape): a merge after the newest release that names the item, which no release carries,
 /// stays merged; so does a merge the release's range does not list, though loom saw it before the release.
 #[test]
 fn a_merge_no_release_carries_stays_merged() {
@@ -817,7 +817,7 @@ fn staleness_counts_acts_not_sync() {
     let _ = env.db.read(|r| r.works(&WorkQuery::default())).unwrap();
 }
 
-/// CER-179 stayed blocked by CER-174 after CER-174 reached prod, because the
+/// ITEM-179 stayed blocked by ITEM-174 after ITEM-174 reached prod, because the
 /// blocker's coarse state (in review until QA verification) was read instead of its stage.
 #[test]
 fn a_blocker_in_prod_frees_what_waits_on_it() {
@@ -839,7 +839,7 @@ fn a_blocker_in_prod_frees_what_waits_on_it() {
     assert!(!line.contains("in_review"), "{line}");
 }
 
-/// CER-150 shipped, yet showed building because its child CER-156 was still planned.
+/// ITEM-150 shipped, yet showed building because its child ITEM-156 was still planned.
 #[test]
 fn a_shipped_parent_is_not_held_back_by_a_child_nobody_started() {
     let mut env = Env::new("stages-parent-shipped");
@@ -877,7 +877,7 @@ fn a_shipped_parent_is_not_held_back_by_a_child_nobody_started() {
     assert_eq!((progress.parts, progress.children), (parts, 1));
 }
 
-/// CER-201 showed building while its handoff said it was paused.
+/// LOOM-201 showed building while its handoff said it was paused.
 #[test]
 fn a_paused_item_says_paused_until_a_run_picks_it_up() {
     let mut env = Env::new("stages-paused");
@@ -1275,7 +1275,7 @@ fn an_epics_row_says_how_much_is_live_when_and_whether_it_is_at_risk() {
     assert_eq!(
         (row(&going).status_words().as_str(), row(&going).when.as_str()),
         ("on track", "no date yet: Owner owes the plan"),
-        "CER-507: who owes the plan, never a bare \"no plan\""
+        "ITEM-507: who owes the plan, never a bare \"no plan\""
     );
     let stuck_part = &stuck_kids[1];
     assert_eq!(
@@ -1421,7 +1421,7 @@ fn an_items_page_says_who_committed_what_set_its_stage_and_how_it_shipped() {
     assert!(f.no_qa_proof);
 }
 
-/// One epic, one progress number. CER-426 showed "6 of 8 done", "8 of 21 shipped", "43 of 100" and "86% of the
+/// One epic, one progress number. ITEM-426 showed "6 of 8 done", "8 of 21 shipped", "43 of 100" and "86% of the
 /// way up" at once. Its parts (each child, and its own work once it has a PR) live in prod are the one measure: the
 /// item page, the roadmap, the progress rows, Home, `today`, the plan report and the Jira card all say the same,
 /// and a note about the plan's own records never makes the status Red.
@@ -1518,7 +1518,7 @@ fn an_epics_progress_is_one_number_everywhere() {
     );
 }
 
-/// CER-503 (CER-469 on 2026-11-24): a verified item whose CI went red on its head after the merge read "nothing:
+/// LOOM-503 (ITEM-469 on 2026-11-24): a verified item whose CI went red on its head after the merge read "nothing:
 /// verified; it ships with the next prod tag" above a matrix saying not ready. Red wins the top line, and the QA
 /// verified cell names who verified it, at which revision, the check and its run or output.
 #[test]
@@ -1662,11 +1662,11 @@ fn a_single_item_in_a_pr_has_a_card_a_person_can_read() {
             "## Links",
             "- https://github.com/acme/acme-app/pull/7",
         ],
-        "CER-507: the item's own words whole, item ids and commands kept, evidence notes left out"
+        "ITEM-507: the item's own words whole, item ids and commands kept, evidence notes left out"
     );
 }
 
-// ---- review CER-503 repros ----
+// ---- review LOOM-503 repros ----
 
 /// An epic whose own work went live last week with a follow-up nobody started reads the same
 /// everywhere: live, Done on the Jira card, and finished in the progress rows (the follow-up is later work, as in
@@ -1751,7 +1751,7 @@ fn a_shipped_epic_does_not_count_a_follow_up_nobody_started() {
     };
     for id in [&shipped, &building, &verified] {
         env.as_(&human(), |tx, ctx| {
-            loom::jira::map::link(tx, ctx, id, &format!("ENG-{}", id.trim_start_matches("CER-")))
+            loom::jira::map::link(tx, ctx, id, &format!("ENG-{}", id.trim_start_matches("ITEM-")))
         });
     }
     let (stage, parts, status) = look(&mut env, &shipped);
@@ -1890,7 +1890,7 @@ fn review_question_back_false_positives() {
     assert!(wrong.is_empty(), "answers refused as questions: {wrong:?}");
 }
 
-/// CER-503 review (R2, UI B1): one status rule. A plan whose likely date misses its deadline is at risk with that
+/// LOOM-503 review (R2, UI B1): one status rule. A plan whose likely date misses its deadline is at risk with that
 /// reason on the row, and the report's Red, its Progress line, Home, `today` and the Jira card all say so.
 #[test]
 fn a_missed_deadline_reads_the_same_on_the_report_home_today_and_jira() {

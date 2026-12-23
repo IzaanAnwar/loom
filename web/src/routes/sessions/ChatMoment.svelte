@@ -4,7 +4,7 @@
   import Markdown from '../../lib/Markdown.svelte';
   import type { ChatView } from '../../lib/types';
 
-  /** CER-655: a search hit lands in its conversation: the messages around it, the hit marked and in view, and how to
+  /** LOOM-655: a search hit lands in its conversation: the messages around it, the hit marked and in view, and how to
    *  pick the chat up again in a terminal. */
   let { session, at }: { session: string; at: number } = $props();
 

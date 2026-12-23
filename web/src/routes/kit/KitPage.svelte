@@ -12,7 +12,7 @@
   import { density, setDensity } from '../../lib/density.svelte';
   import { live } from '../../lib/live.svelte';
 
-  /** CER-574: every UI primitive on one page with sample numbers (labelled as such), for review in light and dark
+  /** LOOM-574: every UI primitive on one page with sample numbers (labelled as such), for review in light and dark
    *  and both densities. The items come from the board when it has some, so hover previews show real ones. */
   const weeks = ['6 Oct', '13 Oct', '20 Oct', '27 Oct', '3 Nov', '10 Nov', '17 Nov', '24 Nov'];
   const ids = $derived(live.cards().slice(0, 12).map((c) => ({ id: c.id, title: c.title })));

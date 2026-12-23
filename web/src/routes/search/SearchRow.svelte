@@ -7,7 +7,7 @@
   let { row, top = false }: { row: SearchRow; top?: boolean } = $props();
 
   const led = $derived(ledTo(row));
-  /** CER-655: the owner's messages show when, to the minute, so newest first can be seen. */
+  /** LOOM-655: the owner's messages show when, to the minute, so newest first can be seen. */
   const right = $derived(
     row.kind === 'prompt' && row.at
       ? `${row.session ?? ''} · ${new Date(row.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`

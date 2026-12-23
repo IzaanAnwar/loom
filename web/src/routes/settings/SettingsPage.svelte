@@ -8,7 +8,7 @@
   import PageHeader from '../../shell/PageHeader.svelte';
   import PerfPanel from './PerfPanel.svelte';
 
-  /** CER-202: the theme, and what loom runs with: its config file and the heavy-run limits, read-only (the owner
+  /** LOOM-202: the theme, and what loom runs with: its config file and the heavy-run limits, read-only (the owner
    *  changes them in the config). */
   let data = $state<Settings | null>(null);
   let error = $state<string | null>(null);
@@ -32,7 +32,7 @@
       delete edits[key];
     });
   }
-  /** CER-632: the team room's switches, each on unless the owner turns it off. */
+  /** LOOM-632: the team room's switches, each on unless the owner turns it off. */
   const teamFlags = $derived((runtime ?? []).filter((r) => r.kind === 'flag' && r.key.startsWith('team.')));
   const policies = $derived((runtime ?? []).filter((r) => !(r.kind === 'flag' && r.key.startsWith('team.'))));
   const TEAM_NAMES: Record<string, string> = {

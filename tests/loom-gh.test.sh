@@ -29,9 +29,9 @@ w_digest="$(loom --json work new "Alert digest" --repo acme-app --type feature -
 w_settings="$(loom --json work new "Alert settings page" --repo acme-app --type feature | jq -r .work.id)"
 w_big="$(loom --json work new "Split the alert module" --repo acme-app --type chore | jq -r .work.id)"
 lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
-sed -e "s/cer-131/$(lower "$w_alerts")/g; s/CER-131/$w_alerts/g; s/cer-132/$(lower "$w_digest")/g" \
-    -e "s/cer-130/$(lower "$w_settings")/g; s/CER-130/$w_settings/g" \
-    -e "s/cer-133/$(lower "$w_big")/g; s/CER-133/$w_big/g" -e "s/CyOtherLogin/cy-gh/g" \
+sed -e "s/item-131/$(lower "$w_alerts")/g; s/ITEM-131/$w_alerts/g; s/item-132/$(lower "$w_digest")/g" \
+    -e "s/item-130/$(lower "$w_settings")/g; s/ITEM-130/$w_settings/g" \
+    -e "s/item-133/$(lower "$w_big")/g; s/ITEM-133/$w_big/g" -e "s/CyOtherLogin/cy-gh/g" \
     "$r/loom/fixtures/gh/graphql-repos.json" >"$t/search.json"
 
 cat >"$t/bin/gh" <<'GH'
@@ -68,7 +68,7 @@ case "$*" in
   "api repos/"*"/compare/"*) echo 0;;
   "pr checks"*) echo '[{"name":"build","bucket":"pass"}]';;
   "pr merge"*) touch "$FAKE_DIR/merged-560"; echo merged;;
-  "pr view"*"baseRefName,mergeCommit"*) echo "release m3rg3d560 false 3f9a2c1d0e cer-x";;
+  "pr view"*"baseRefName,mergeCommit"*) echo "release m3rg3d560 false 3f9a2c1d0e item-x";;
   "repo view"*) echo main;;
   "api repos/"*"/branches/"*) echo true;;
   *) echo "unexpected gh $*" >&2; exit 1;;
@@ -93,7 +93,7 @@ chk "the PR moves its work to in_review" "$(loom --json work show "$w_alerts" | 
 chk "billing paths and a cut-short file list ask the owner nothing" "$(q "select count(*) from decision")" 0
 code=0; loom gate check --pr "$app/562" --before merge >/dev/null 2>&1 || code=$?
 chk "a PR with no review is not ready: its merge check exits 5" "$code" 5
-chk "review.owner doesn't count the owner's own PRs (CER-242)" "$(loom --json capacity | jq -r '.limits[] | select(.name == "review.owner") | .load')" 0
+chk "review.owner doesn't count the owner's own PRs (ITEM-242)" "$(loom --json capacity | jq -r '.limits[] | select(.name == "review.owner") | .load')" 0
 chk "the stale PR is its own number, not owner load" "$(loom --json capacity | jq -r '.limits[] | select(.name == "review.stale") | .load')" 1
 loom capacity | grep -q 'stale 1' && ok "the capacity line shows stale 1" || bad "capacity line: $(loom capacity)"
 chk "review.team counts the team PR" "$(loom --json capacity | jq -r '.limits[] | select(.name == "review.team") | .load')" 1
@@ -149,12 +149,12 @@ LOOM_NOW="2026-11-03T12:05:00Z" loom sync gh >/dev/null
 chk "a sync fetched before the newest one does not regress the row" "$(q "select state from pr where number = 560")" merged
 chk "and adds no events" "$(q 'select count(*) from event')" "$events"
 mv "$FAKE_DIR/held" "$FAKE_DIR/merged-560"
-# CER-216: with loom serve stuck, `loom sync gh` alone refreshes every open PR's head through the same sync.
+# LOOM-216: with loom serve stuck, `loom sync gh` alone refreshes every open PR's head through the same sync.
 touch "$FAKE_DIR/pushed-540"
 LOOM_NOW="2026-11-03T12:11:00Z" loom sync gh >/dev/null
 chk "sync gh with no arguments refreshes open PR heads" "$(q 'select head_sha from pr where number = 540')" 4e3a4ead540
 
-# CER-308 (Yoru 3, Sora 5): work link and evidence add sync the one PR whose head loom doesn't know yet.
+# LOOM-308 (Yoru 3, Sora 5): work link and evidence add sync the one PR whose head loom doesn't know yet.
 q "delete from pr where number = 561"
 LOOM_NOW="2026-11-03T12:12:00Z" loom work link "$w_settings" acme-app#561 >/dev/null && ok "work link syncs a PR loom hasn't seen" || bad "work link of an unsynced PR"
 chk "and links it" "$(q "select count(*) from pr_link where work_id = '$w_settings' and pr_url = '$app/561'")" 1

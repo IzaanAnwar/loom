@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, ToSql, params, params_from_iter};
@@ -39,6 +39,8 @@ pub struct SqliteStore {
     path: PathBuf,
     /// Set for an agent's process: what it reads leaves out the desk messages it may not read (`Viewer`).
     viewer: Option<Viewer>,
+    /// When set, no wait for the writer lock goes past it (`set_deadline`).
+    deadline: Option<Instant>,
 }
 
 /// An agent's session reading the store: every event and feed read in its process leaves out the room
@@ -67,7 +69,7 @@ impl SqliteStore {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         plan_once(&conn)?;
-        let mut store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let mut store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
         let born = store.schema_version()? == 0;
         if store.schema_version()? != SCHEMA_VERSION {
             // v15 rebuilds the run table, which other tables reference: SQLite's table rebuild needs foreign keys
@@ -245,9 +247,11 @@ impl SqliteStore {
                             table_as("decision", "decision_v17")
                         ))?;
                     }
-                    // v22: the rollups are recomputed from the whole log in this migration, also when an older binary
-                    // ran in between (it sets its own version and leaves the rollups behind the log).
-                    let rollups_new = v >= 1 && v < SCHEMA_VERSION;
+                    // v22: the rollups are recomputed from the whole log in this migration, also when a binary from
+                    // before v23 (which filled `fact_seq`) ran in between and left the rollups behind the log. Later
+                    // binaries keep the rollups, and their watermark catches a gap (`reconcile_rollups`), so a
+                    // version that only adds a table (v24, v25, v26) rewrites nothing.
+                    let rollups_new = (1..23).contains(&v);
                     // v23: `work_activity.fact_seq`; the rollups are rebuilt below, which fills it.
                     let has_fact_seq = store
                         .conn
@@ -333,8 +337,8 @@ impl SqliteStore {
         // `user_version` alone: an older writer that ran across the migration left events they don't hold.
         if super::rollup::behind(&store.conn)? {
             store.conn.execute_batch("BEGIN IMMEDIATE")?;
-            let done = super::rollup::behind(&store.conn)
-                .and_then(|b| if b { rebuild_rollups(&store.conn) } else { Ok(0) });
+            let done =
+                super::rollup::behind(&store.conn).and_then(|b| if b { rebuild_rollups(&store.conn) } else { Ok(0) });
             match done {
                 Ok(_) => store.conn.execute_batch("COMMIT")?,
                 Err(e) => {
@@ -367,7 +371,7 @@ impl SqliteStore {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "query_only", true)?;
         plan_once(&conn)?;
-        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
         let v = store.schema_version()?;
         if v != SCHEMA_VERSION {
             return Err(Error::internal(format!("a read connection found schema v{v}, not v{SCHEMA_VERSION}")));
@@ -394,7 +398,7 @@ impl SqliteStore {
         conn.pragma_update(None, "query_only", true)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         plan_once(&conn)?;
-        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None };
+        let store = SqliteStore { conn, path: path.to_path_buf(), viewer: None, deadline: None };
         let v = store.schema_version()?;
         if v != SCHEMA_VERSION {
             return Err(Error::usage(format!("{} has schema v{v}; this loom reads v{SCHEMA_VERSION}", path.display())));
@@ -447,7 +451,28 @@ impl SqliteStore {
     }
 
     fn begin_immediate(&mut self) -> Result<()> {
-        retry_busy(|| self.conn.execute_batch("BEGIN IMMEDIATE"))
+        if let Some(at) = self.deadline {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(busy_past_deadline());
+            }
+            // SQLite's own wait for the lock ends with what is left, not with what was left when the deadline was set.
+            self.conn.busy_timeout(left)?;
+        }
+        retry_busy_until(self.deadline, || self.conn.execute_batch("BEGIN IMMEDIATE"))
+    }
+
+    /// No wait for the writer lock goes past `at`: a write that can't start by then fails with `Timeout`. A hook has
+    /// its runtime's timeout, after which the runtime goes on without it; a claim must answer before that, refused as
+    /// busy, rather than be cut off and let the edit through unreserved.
+    pub fn set_deadline(&mut self, at: Instant) -> Result<()> {
+        self.deadline = Some(at);
+        self.conn.busy_timeout(at.saturating_duration_since(Instant::now()).min(BUSY_TIMEOUT))?;
+        Ok(())
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
     }
 }
 
@@ -495,18 +520,30 @@ fn plan_once(conn: &Connection) -> Result<()> {
 
 /// The busy handler already waits `BUSY_TIMEOUT`; retrying covers longer contention and the startup
 /// steps (switching to WAL, reading the schema version) that can return busy without waiting.
-fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
+fn retry_busy<T>(f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
+    retry_busy_until(None, f)
+}
+
+/// `retry_busy`, giving up at `deadline`.
+fn retry_busy_until<T>(deadline: Option<Instant>, mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
     let mut attempt = 0;
     loop {
         match f() {
             Ok(v) => return Ok(v),
+            Err(e) if is_busy(&e) && deadline.is_some_and(|d| Instant::now() >= d) => return Err(busy_past_deadline()),
             Err(e) if is_busy(&e) && attempt < BEGIN_ATTEMPTS => {
                 attempt += 1;
-                std::thread::sleep(Duration::from_millis(20 * attempt as u64));
+                let pause = Duration::from_millis(20 * attempt as u64);
+                let left = deadline.map_or(pause, |d| d.saturating_duration_since(Instant::now()));
+                std::thread::sleep(pause.min(left));
             }
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+fn busy_past_deadline() -> Error {
+    Error::new(crate::error::ErrorCode::Timeout, "loom's database stayed busy past this command's deadline")
 }
 
 /// The database holds commands, summaries and decisions: new directories are 0700 and a new file 0600
@@ -840,6 +877,9 @@ fn from_json<T: DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Result<T> {
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into()))
 }
 
+/// The `event_claim_subject` index's own term (schema.sql).
+const CLAIM_EVENTS: &str = "type GLOB 'claim.*'";
+
 /// The SQL and its values that read `q`'s events: what the reads run, and what a plan test explains.
 fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
     let mut f = Filter::default();
@@ -850,7 +890,13 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
         f.raw("seq < ?", [SqlValue::Integer(s)]);
     }
     let kinds: Vec<&str> = q.kinds.iter().map(String::as_str).collect();
-    // With a session, run, decision or recipient named, its own index is the narrow one; SQLite (no
+    // A file's claim events by their subject: the partial index of claim events (schema v27) is used only by a read
+    // whose terms include its own, word for word.
+    let claim_subject = q.subject.is_some() && !kinds.is_empty() && kinds.iter().all(|k| k.starts_with("claim."));
+    if claim_subject {
+        f.raw(CLAIM_EVENTS, []);
+    }
+    // With a session, run, decision, claim subject or recipient named, its own index is the narrow one; SQLite (no
     // ANALYZE) took the type index and scanned every event of the kind. `+type` keeps the type off the index.
     // A session's events of some kinds use the (session, type, seq) index, so the type stays on it, a run named
     // too: walking the run's index would pass every other event of the run.
@@ -861,6 +907,7 @@ fn event_sql(q: &EventQuery) -> (String, Vec<SqlValue>) {
         || q.decision_id.is_some()
         || q.inbox_for.is_some()
         || q.to_session.is_some()
+        || claim_subject
         || !q.reply_to.is_empty();
     // An item's newest event of some kinds (its last fact, on every board card) is the max over the
     // (work_id, type, seq) index, read from the index alone; walking the item's events back read row after row.
@@ -1583,6 +1630,20 @@ impl SqliteTx<'_> {
         Ok(rows.collect::<rusqlite::Result<Vec<T>>>()?)
     }
 
+    /// `id` as the item it names (`label::resolve`): every read and every write keyed by an item uses the id it was
+    /// created with, whichever id or label the caller had. Anything that names no item stays as given.
+    fn item(&self, id: &str) -> Result<String> {
+        Ok(super::label::resolve(self.c, id)?.unwrap_or_else(|| id.to_string()))
+    }
+
+    fn item_of(&self, id: Option<&str>) -> Result<Option<String>> {
+        id.map(|id| self.item(id)).transpose()
+    }
+
+    fn items(&self, ids: &[String]) -> Result<Vec<String>> {
+        ids.iter().map(|id| self.item(id)).collect()
+    }
+
     fn strings(&self, sql: &str, arg: &str) -> Result<Vec<String>> {
         self.many(sql, [arg], |r| r.get(0))
     }
@@ -1606,6 +1667,20 @@ impl SqliteTx<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether mail is held under a name range, read through `mailbox_name`.
+const MAIL_HELD_UNDER: &str = "SELECT EXISTS (SELECT 1 FROM mailbox WHERE name >= ?1 AND name < ?2)";
+/// Drops a name range's mail held before a time, found through `mailbox_name`.
+const DROP_MAIL_BEFORE: &str = "DELETE FROM mailbox WHERE name >= ?1 AND name < ?2 AND held_at < ?3";
+
+/// The names starting with `prefix`, as a range an index can search: [prefix, prefix with its last character + 1).
+fn name_range(prefix: &str) -> (String, String) {
+    let mut end: Vec<char> = prefix.chars().collect();
+    if let Some(last) = end.pop() {
+        end.push(char::from_u32(last as u32 + 1).unwrap_or(char::MAX));
+    }
+    (prefix.to_string(), end.into_iter().collect())
 }
 
 impl Reader for SqliteTx<'_> {
@@ -1638,8 +1713,36 @@ impl Reader for SqliteTx<'_> {
     fn work(&self, id: &str) -> Result<Option<Work>> {
         self.memo(
             || format!("work {id}"),
-            || self.one(&format!("SELECT {WORK_COLS} FROM work WHERE id = ?"), [id], work_row),
+            || {
+                let Some(id) = super::label::resolve(self.c, id)? else { return Ok(None) };
+                self.one(&format!("SELECT {WORK_COLS} FROM work WHERE id = ?"), [id], work_row)
+            },
         )
+    }
+
+    fn resolve_work_id(&self, id: &str) -> Result<Option<String>> {
+        super::label::resolve(self.c, id)
+    }
+
+    fn work_labels(&self) -> Result<Vec<WorkLabel>> {
+        super::label::all(self.c)
+    }
+
+    fn earlier_labels(&self, work_id: &str) -> Result<Vec<String>> {
+        let work_id = &self.item(work_id)?;
+        super::label::earlier(self.c, work_id)
+    }
+
+    fn item_keys(&self) -> Result<Vec<String>> {
+        self.many(super::label::ITEM_KEYS, [], |r| r.get(0))
+    }
+
+    fn max_item_number(&self, key: &str) -> Result<u64> {
+        super::label::max_number(self.c, key)
+    }
+
+    fn number_holder(&self, key: &str, n: i64) -> Result<Option<String>> {
+        super::label::number_holder(self.c, key, n)
     }
 
     fn work_by_ext(&self, source: ExtSource, ext_ref: &str) -> Result<Option<Work>> {
@@ -1660,7 +1763,8 @@ impl Reader for SqliteTx<'_> {
                 let horizons: Vec<&str> = q.horizons.iter().map(|h| h.as_str()).collect();
                 f.any_of("horizon", &horizons);
                 f.eq("repo", q.repo.as_deref());
-                f.eq("parent_id", q.parent_id.as_deref());
+                let parent = self.item_of(q.parent_id.as_deref())?;
+                f.eq("parent_id", parent.as_deref());
                 f.eq("accountable_id", q.accountable_id.as_deref());
                 if let Some(area) = &q.area {
                     f.raw(
@@ -1688,18 +1792,22 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn deps(&self, work_id: &str) -> Result<Vec<String>> {
+        let work_id = &self.item(work_id)?;
         self.strings("SELECT blocked_by FROM work_dep WHERE work_id = ? ORDER BY blocked_by", work_id)
     }
 
     fn dependents(&self, work_id: &str) -> Result<Vec<String>> {
+        let work_id = &self.item(work_id)?;
         self.strings("SELECT work_id FROM work_dep WHERE blocked_by = ? ORDER BY work_id", work_id)
     }
 
     fn work_domains(&self, work_id: &str) -> Result<Vec<String>> {
+        let work_id = &self.item(work_id)?;
         self.strings("SELECT domain FROM work_domain WHERE work_id = ? ORDER BY domain", work_id)
     }
 
     fn proofs(&self, work_id: &str) -> Result<Vec<Proof>> {
+        let work_id = &self.item(work_id)?;
         self.memo(
             || format!("proofs {work_id}"),
             || {
@@ -1711,6 +1819,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn comments(&self, work_id: &str) -> Result<Vec<Comment>> {
+        let work_id = &self.item(work_id)?;
         self.many(
             &format!(
                 "SELECT {COMMENT_COLS} FROM comment WHERE work_id = ? AND deleted_at IS NULL ORDER BY created_at, id"
@@ -1740,6 +1849,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn thread(&self, work_id: &str) -> Result<Vec<GhThread>> {
+        let work_id = &self.item(work_id)?;
         self.many(
             &format!("SELECT {THREAD_COLS} FROM gh_thread WHERE work_id = ? ORDER BY created_at, id"),
             [work_id],
@@ -1785,6 +1895,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn runs(&self, q: &RunQuery) -> Result<Vec<Run>> {
+        let q = &RunQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("runs {q:?}"),
             || {
@@ -1819,6 +1930,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn decisions(&self, q: &DecisionQuery) -> Result<Vec<Decision>> {
+        let q = &DecisionQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("decisions {q:?}"),
             || {
@@ -1850,6 +1962,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn evidence(&self, work_id: &str) -> Result<Vec<Evidence>> {
+        let work_id = &self.item(work_id)?;
         self.memo(|| format!("evidence {work_id}"), || {
             self.many(
                 &format!("SELECT {EVIDENCE_COLS} FROM evidence WHERE work_id = ? AND superseded_by IS NULL ORDER BY created_at, id"),
@@ -1878,6 +1991,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn prs(&self, q: &PrQuery) -> Result<Vec<Pr>> {
+        let q = &PrQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("prs {q:?}"),
             || {
@@ -1897,6 +2011,34 @@ impl Reader for SqliteTx<'_> {
                 self.many(&sql, params_from_iter(f.args), pr_row)
             },
         )
+    }
+
+    fn pr_marks(&self) -> Result<Vec<PrMark>> {
+        let mut stmt = self.c.prepare_cached(
+            "SELECT url, repo, state, head_sha, base, ci, opened_at, synced_at, \
+             json_extract(detail, '$.updated_at'), json_extract(detail, '$.mergeable'), json_extract(detail, '$.read_at'), \
+             (SELECT NULLIF(MAX(MAX(COALESCE(json_extract(c.value, '$.started_at'), ''), \
+                                    COALESCE(json_extract(c.value, '$.completed_at'), ''))), '') \
+              FROM json_each(pr.checks) c) \
+             FROM pr",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PrMark {
+                url: r.get(0)?,
+                repo: r.get(1)?,
+                state: r.get(2)?,
+                head_sha: r.get(3)?,
+                base: r.get(4)?,
+                ci: r.get(5)?,
+                opened_at: r.get(6)?,
+                synced_at: r.get(7)?,
+                updated_at: r.get(8)?,
+                mergeable: r.get(9)?,
+                read_at: r.get(10)?,
+                checks_at: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     fn prs_synced_at(&self) -> Result<Option<Ts>> {
@@ -2096,6 +2238,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn events(&self, q: &EventQuery) -> Result<Vec<Event>> {
+        let q = &EventQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("events {q:?} {}", self.view().is_some()),
             || {
@@ -2134,6 +2277,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn issues(&self, q: &IssueQuery) -> Result<Vec<GhIssue>> {
+        let q = &IssueQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         let mut f = Filter::default();
         f.eq("work_id", q.work_id.as_deref());
         f.eq("state", q.state.map(|s| s.as_str()));
@@ -2194,6 +2338,8 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn issue_links(&self, work_id: Option<&str>) -> Result<Vec<IssueLink>> {
+        let work_id = self.item_of(work_id)?;
+        let work_id = work_id.as_deref();
         let mut f = Filter::default();
         f.eq("work_id", work_id);
         let sql =
@@ -2247,6 +2393,11 @@ impl Reader for SqliteTx<'_> {
         self.many("SELECT name, count(*) FROM mailbox GROUP BY name ORDER BY name", [], |r| Ok((r.get(0)?, r.get(1)?)))
     }
 
+    fn mail_held_under(&self, prefix: &str) -> Result<bool> {
+        let (from, to) = name_range(prefix);
+        Ok(self.c.query_row(MAIL_HELD_UNDER, params![from, to], |r| r.get(0))?)
+    }
+
     fn lock_waits(&self, domain: &str) -> Result<Vec<LockWait>> {
         self.many(
             &format!("SELECT {WAIT_COLS} FROM lock_wait WHERE domain = ? ORDER BY priority DESC, queued_at, pid"),
@@ -2279,11 +2430,9 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn work_fact_seqs(&self) -> Result<std::collections::BTreeMap<String, i64>> {
-        let rows = self.many(
-            "SELECT work_id, fact_seq FROM work_activity WHERE fact_seq IS NOT NULL",
-            [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-        )?;
+        let rows = self.many("SELECT work_id, fact_seq FROM work_activity WHERE fact_seq IS NOT NULL", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
         Ok(rows.into_iter().collect())
     }
 
@@ -2303,6 +2452,7 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn feed(&self, q: &FeedQuery) -> Result<Vec<FeedRow>> {
+        let q = &FeedQuery { work_id: self.item_of(q.work_id.as_deref())?, ..q.clone() };
         self.memo(
             || format!("feed {q:?} {}", self.view().is_some()),
             || {
@@ -2419,6 +2569,8 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn search_events(&self, words: &str, kinds: &[String], work: Option<&str>, limit: usize) -> Result<Vec<i64>> {
+        let work = self.item_of(work)?;
+        let work = work.as_deref();
         let Some(q) = crate::domain::rollup::match_query(words) else { return Ok(Vec::new()) };
         let kinds_json = serde_json::to_string(kinds).unwrap_or_else(|_| "[]".into());
         self.many(
@@ -2440,6 +2592,8 @@ impl Reader for SqliteTx<'_> {
     }
 
     fn stage_changes(&self, work_id: Option<&str>) -> Result<Vec<(String, Ts, String, String)>> {
+        let work_id = self.item_of(work_id)?;
+        let work_id = work_id.as_deref();
         let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
         match work_id {
             Some(w) => self.many(
@@ -2450,7 +2604,6 @@ impl Reader for SqliteTx<'_> {
             None => self.many("SELECT work_id, at, from_stage, to_stage FROM stage_change ORDER BY seq", [], row),
         }
     }
-
 }
 
 /// A savepoint's name goes into SQL as is: letters, digits and `_` only.
@@ -2495,6 +2648,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_event(&mut self, ev: &NewEvent, id: &str, ts: Ts) -> Result<Option<Event>> {
+        let ev = &NewEvent { work_id: self.item_of(ev.work_id.as_deref())?, ..ev.clone() };
         let n = self.c.execute(
             "INSERT INTO event (id, ts, type, actor_id, session_id, run_id, work_id, decision_id, subject, outcome, \
              data, source, notify, to_session, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -2620,6 +2774,10 @@ impl Tx for SqliteTx<'_> {
         Ok(())
     }
 
+    fn relabel_work(&mut self, work_id: &str, label: &str, n: i64, at: Ts) -> Result<()> {
+        super::label::relabel(self.c, work_id, label, n, at)
+    }
+
     fn update_work(&mut self, w: &Work) -> Result<()> {
         self.c.execute(
             "UPDATE work SET title = ?, body_md = ?, type = ?, repo = ?, areas = ?, priority = ?, risk = ?, \
@@ -2658,6 +2816,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn set_deps(&mut self, work_id: &str, blocked_by: &[String]) -> Result<()> {
+        let (work_id, blocked_by) = (&self.item(work_id)?, &self.items(blocked_by)?);
         self.c.execute("DELETE FROM work_dep WHERE work_id = ?", [work_id])?;
         for b in blocked_by {
             self.c.execute("INSERT OR IGNORE INTO work_dep (work_id, blocked_by) VALUES (?, ?)", [work_id, b])?;
@@ -2666,6 +2825,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn set_work_domains(&mut self, work_id: &str, domains: &[String]) -> Result<()> {
+        let work_id = &self.item(work_id)?;
         self.c.execute("DELETE FROM work_domain WHERE work_id = ?", [work_id])?;
         for d in domains {
             self.c.execute("INSERT OR IGNORE INTO work_domain (work_id, domain) VALUES (?, ?)", [work_id, d])?;
@@ -2674,6 +2834,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn add_proof(&mut self, work_id: &str, text: &str) -> Result<u32> {
+        let work_id = &self.item(work_id)?;
         let n: u32 =
             self.c.query_row("SELECT COALESCE(MAX(n), 0) + 1 FROM proof WHERE work_id = ?", [work_id], |r| r.get(0))?;
         self.c.execute("INSERT INTO proof (work_id, n, text) VALUES (?, ?, ?)", params![work_id, n, text])?;
@@ -2681,6 +2842,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn set_proof_evidence(&mut self, work_id: &str, n: u32, evidence_id: Option<&str>) -> Result<()> {
+        let work_id = &self.item(work_id)?;
         self.c.execute(
             "UPDATE proof SET evidence_id = ? WHERE work_id = ? AND n = ?",
             params![evidence_id, work_id, n],
@@ -2689,16 +2851,19 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_comment(&mut self, c: &Comment) -> Result<()> {
+        let c = &Comment { work_id: self.item(&c.work_id)?, ..c.clone() };
         write_comment(self.c, "INSERT", c)?;
         Ok(())
     }
 
     fn update_comment(&mut self, c: &Comment) -> Result<()> {
+        let c = &Comment { work_id: self.item(&c.work_id)?, ..c.clone() };
         write_comment(self.c, "INSERT OR REPLACE", c)?;
         Ok(())
     }
 
     fn upsert_thread(&mut self, t: &GhThread) -> Result<()> {
+        let t = &GhThread { work_id: self.item_of(t.work_id.as_deref())?, ..t.clone() };
         self.c.execute(
             &format!(
                 "INSERT INTO gh_thread ({THREAD_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -2749,6 +2914,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_run(&mut self, r: &Run) -> Result<()> {
+        let r = &Run { work_id: self.item_of(r.work_id.as_deref())?, ..r.clone() };
         self.c.execute(
             "INSERT INTO run (id, work_id, parent_run_id, resumes_run_id, session_id, agent_id, actor_id, kind, model, \
              cc_version, cwd, branch, transcript_path, started_at, last_seen_at, exec_state, ended_at, end_reason, \
@@ -2786,6 +2952,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn update_run(&mut self, r: &Run) -> Result<()> {
+        let r = &Run { work_id: self.item_of(r.work_id.as_deref())?, ..r.clone() };
         self.c.execute(
             "UPDATE run SET work_id = ?, parent_run_id = ?, session_id = ?, agent_id = ?, actor_id = ?, kind = ?, model = ?, \
              cc_version = ?, cwd = ?, branch = ?, transcript_path = ?, exec_state = ?, ended_at = ?, end_reason = ?, \
@@ -2825,6 +2992,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_decision(&mut self, d: &Decision, num: i64) -> Result<()> {
+        let d = &Decision { work_id: self.item_of(d.work_id.as_deref())?, ..d.clone() };
         self.c.execute(
             "INSERT INTO decision (id, num, kind, what, ask, unblocks, options, gate_for, work_id, run_id, \
              asked_by_session, asked_by, opened_at, state, answer, answered_by, answered_at, closed_at, stage, \
@@ -2880,6 +3048,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_evidence(&mut self, e: &Evidence) -> Result<()> {
+        let e = &Evidence { work_id: self.item(&e.work_id)?, ..e.clone() };
         self.c.execute(
             &format!("INSERT INTO evidence ({EVIDENCE_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
@@ -2900,7 +3069,21 @@ impl Tx for SqliteTx<'_> {
         Ok(())
     }
 
+    fn touch_prs(&mut self, urls: &[String], at: Ts) -> Result<()> {
+        // A row from before `read_at` keeps its full read's time there, so a later full read still compares with it.
+        let mut stmt = self.c.prepare_cached(
+            "UPDATE pr SET detail = CASE WHEN json_extract(detail, '$.read_at') IS NULL \
+             THEN json_set(detail, '$.read_at', synced_at) ELSE detail END, synced_at = ?1 \
+             WHERE url = ?2 AND synced_at < ?1",
+        )?;
+        for url in urls {
+            stmt.execute(params![at, url])?;
+        }
+        Ok(())
+    }
+
     fn upsert_pr(&mut self, p: &Pr) -> Result<()> {
+        let p = &Pr { work_id: self.item_of(p.work_id.as_deref())?, also_work: self.items(&p.also_work)?, ..p.clone() };
         self.c.execute(
             &format!(
                 "INSERT INTO pr ({PR_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -2942,6 +3125,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_release(&mut self, r: &Release, num: i64) -> Result<()> {
+        let r = &Release { work_ids: self.items(&r.work_ids)?, ..r.clone() };
         self.c.execute(
             "INSERT INTO release (id, num, tags, recorded_at, verified_at, rollback) VALUES (?, ?, ?, ?, ?, ?)",
             params![r.id, num, json_text(&r.tags), r.recorded_at, r.verified_at, json_text(&r.rollback)],
@@ -2953,6 +3137,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn update_release(&mut self, r: &Release) -> Result<()> {
+        let r = &Release { work_ids: self.items(&r.work_ids)?, ..r.clone() };
         self.c.execute(
             "UPDATE release SET tags = ?, verified_at = ?, merged_into = ?, rollback = ? WHERE id = ?",
             params![json_text(&r.tags), r.verified_at, r.merged_into, json_text(&r.rollback), r.id],
@@ -2969,6 +3154,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_mistake(&mut self, m: &Mistake, num: i64, dedupe: Option<&str>) -> Result<()> {
+        let m = &Mistake { work_id: self.item_of(m.work_id.as_deref())?, ..m.clone() };
         self.c.execute(
             &format!(
                 "INSERT INTO mistake ({MISTAKE_COLS}, num, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
@@ -3109,6 +3295,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn put_flake(&mut self, f: &Flake) -> Result<Flake> {
+        let f = &Flake { work_id: self.item_of(f.work_id.as_deref())?, ..f.clone() };
         match flake_num(&f.id) {
             Some(num) => {
                 self.c.execute(
@@ -3175,6 +3362,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn upsert_issue(&mut self, i: &GhIssue) -> Result<()> {
+        let i = &GhIssue { work_id: self.item_of(i.work_id.as_deref())?, ..i.clone() };
         self.c.execute(
             &format!(
                 "INSERT INTO gh_issue ({ISSUE_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (ref) DO UPDATE \
@@ -3255,6 +3443,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn insert_hold(&mut self, h: &Hold) -> Result<Hold> {
+        let h = &Hold { work_id: self.item_of(h.work_id.as_deref())?, ..h.clone() };
         self.c.execute(
             "INSERT INTO hold (kind, repo, value, label, session_id, run_id, work_id, branch, host, held_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -3277,6 +3466,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn put_issue_link(&mut self, l: &IssueLink) -> Result<()> {
+        let l = &IssueLink { work_id: self.item(&l.work_id)?, ..l.clone() };
         self.c.execute(
             "INSERT INTO issue_link (work_id, ref, linked_by, linked_at, written) VALUES (?, ?, ?, ?, ?) \
              ON CONFLICT (work_id, ref) DO UPDATE SET written = excluded.written",
@@ -3286,6 +3476,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn delete_issue_link(&mut self, work_id: &str, reference: &str) -> Result<bool> {
+        let work_id = &self.item(work_id)?;
         Ok(self.c.execute("DELETE FROM issue_link WHERE work_id = ? AND ref = ?", params![work_id, reference])? > 0)
     }
 
@@ -3318,6 +3509,11 @@ impl Tx for SqliteTx<'_> {
         let seqs = self.many("SELECT seq FROM mailbox WHERE name = ? ORDER BY seq", [name], |r| r.get(0))?;
         self.c.execute("DELETE FROM mailbox WHERE name = ?", [name])?;
         Ok(seqs)
+    }
+
+    fn drop_mail_before(&mut self, prefix: &str, before: Ts) -> Result<usize> {
+        let (from, to) = name_range(prefix);
+        Ok(self.c.execute(DROP_MAIL_BEFORE, params![from, to, before])?)
     }
 
     fn put_lock_wait(&mut self, w: &LockWait) -> Result<()> {
@@ -3371,6 +3567,7 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn put_feed(&mut self, row: &FeedRow) -> Result<()> {
+        let row = &FeedRow { works: self.items(&row.works)?, ..row.clone() };
         self.c.execute(
             "INSERT INTO feed (id, at, seq, upd_seq, kind, verb, repo, branch, pr_url, person, actor_id, session_id, \
              run_id, outcome, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \
@@ -3419,7 +3616,8 @@ impl Tx for SqliteTx<'_> {
              UPDATE run SET work_id = NULL, kind = 'other', exec_state = 'running', ended_at = NULL, end_reason = NULL, summary = NULL, \
                  resumed_by = NULL, tokens_in = 0, tokens_out = 0, cache_read = 0, cache_write = 0, tokens_exact = 0;
              UPDATE decision SET state = 'open', answer = NULL, answered_by = NULL, answered_grant = NULL, answered_at = NULL, \
-                 closed_at = NULL, stage = NULL, reviewed_head = NULL, answer_from = NULL;",
+                 closed_at = NULL, stage = NULL, reviewed_head = NULL, answer_from = NULL;
+             DELETE FROM work_label;",
         )?;
         Ok(())
     }
@@ -3439,6 +3637,7 @@ impl Tx for SqliteTx<'_> {
         for q in queries {
             out.extend(self.many(q, [], |r| r.get::<_, String>(0))?);
         }
+        out.extend(super::label::dump(self.c)?);
         Ok(out)
     }
 
@@ -3519,6 +3718,61 @@ mod tests {
         plan
     }
 
+    /// The plan of a mailbox statement over the `work:` name range.
+    fn mail_plan(name: &str, sql: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("loom-{name}-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("plan.db")).unwrap();
+        let (from, to) = name_range("work:");
+        let args: Vec<String> = vec![from, to, "2026-01-01T00:00:00.000Z".into()];
+        let n = sql.matches('?').count();
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params_from_iter(&args[..n]), |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        plan.join(" | ")
+    }
+
+    /// Item mail is found and expired through the mailbox's name index, never a scan of every held message.
+    #[test]
+    fn item_mail_is_read_and_dropped_by_the_name_index() {
+        for (name, sql) in [("mail-held", MAIL_HELD_UNDER), ("mail-drop", DROP_MAIL_BEFORE)] {
+            let plan = mail_plan(name, sql);
+            assert!(
+                plan.contains("SEARCH mailbox USING") && plan.contains("mailbox_name (name>? AND name<?)"),
+                "{plan}"
+            );
+        }
+    }
+
+    /// A name range holds exactly the names under its prefix, in any case.
+    #[test]
+    fn a_name_range_holds_its_prefix_only() {
+        let dir = std::env::temp_dir().join(format!("loom-mail-range-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("range.db")).unwrap();
+        let held = |name: &str, seq: i64| {
+            store
+                .conn
+                .execute("INSERT INTO mailbox (seq, name, held_at) VALUES (?, ?, 'x')", params![seq, name])
+                .unwrap();
+        };
+        held("worker", 1);
+        held("WORK:ITEM-1", 2);
+        let (from, to) = name_range("work:");
+        let under: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM mailbox WHERE name >= ?1 AND name < ?2", params![from, to], |r| r.get(0))
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(under, 1);
+    }
+
     /// Replies to one message are found by their target (`event_reply_to`), not by walking every message since it:
     /// the read `room wait` and `loom wait reply` repeat for as long as they wait.
     #[test]
@@ -3545,6 +3799,20 @@ mod tests {
         };
         let read = plan_of("dedupe", &q).join(" | ");
         assert!(read.contains("USING INDEX sqlite_autoindex_event"), "{read}");
+    }
+
+    /// PR #17 review S11: the claim guard reads one file's reservations, and their generation, on every edit: by
+    /// their subject's index, in log order, never by walking every claim event of the kind and sorting.
+    #[test]
+    fn a_files_claim_events_are_read_by_their_subject() {
+        let q = EventQuery {
+            kinds: vec!["claim.take".into(), "claim.held".into(), "claim.cleared".into()],
+            subject: Some("file:acme-app:src/app.rs".into()),
+            ..Default::default()
+        };
+        let read = plan_of("subject", &q).join(" | ");
+        assert!(read.contains("USING INDEX event_claim_subject (subject=?)"), "{read}");
+        assert!(!read.contains("TEMP B-TREE"), "in log order by the index, no sort: {read}");
     }
 
     /// Review S68: the pre-bash guard's read of a run's last CI or head wait walks only its session's wait fires,
@@ -3766,7 +4034,7 @@ mod tests {
             "PRAGMA foreign_keys = OFF; DROP TABLE decision; {old}; \
              DROP TABLE mistake; DROP TABLE mistake_class; {MISTAKE_V15_TABLE}; \
              INSERT INTO decision (id, num, kind, what, ask, unblocks, asked_by, opened_at, state, answer, \
-               answer_from) VALUES ('D-1', 1, 'command', 'Send it', 'Hello,\nthe text', 'CER-1', 'agent:main', \
+               answer_from) VALUES ('D-1', 1, 'command', 'Send it', 'Hello,\nthe text', 'ITEM-1', 'agent:main', \
                '2026-11-07T00:00:00.000Z', 'answered', 'Sent', '{{\"via\":\"board\",\"actor\":\"owner\"}}');"
         ))
         .unwrap();
@@ -3787,7 +4055,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO decision (id, num, kind, what, ask, unblocks, asked_by, opened_at) VALUES \
-                 ('D-2', 2, 'task', 'Send it', 'body', 'CER-1', 'agent:main', '2026-11-07T00:00:00.000Z')",
+                 ('D-2', 2, 'task', 'Send it', 'body', 'ITEM-1', 'agent:main', '2026-11-07T00:00:00.000Z')",
                 [],
             )
             .unwrap();
@@ -3799,6 +4067,36 @@ mod tests {
             .unwrap();
         assert_eq!(idx, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v27 (plan r7 §9): a database stamped v25 or v26 (the project keys' build, now on desktop-app) opens as v27
+    /// with the claims' subject index, re-running SCHEMA on the version step. The v26 one is #18's schema exactly:
+    /// v27 adds only this index.
+    #[test]
+    fn v25_and_v26_open_as_v27_with_the_claim_subject_index() {
+        for from in [25, 26] {
+            let dir = std::env::temp_dir().join(format!("loom-migrate-v27-{from}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("loom.db");
+            drop(SqliteStore::open(&path).unwrap());
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP INDEX event_claim_subject;").unwrap();
+            conn.pragma_update(None, "user_version", from).unwrap();
+            drop(conn);
+            let store = SqliteStore::open(&path).unwrap();
+            assert_eq!(store.schema_version().unwrap(), 27);
+            let idx: i64 = store
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'event_claim_subject'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(idx, 1, "from v{from}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     fn migrated_from(version: i64) -> SqliteStore {
@@ -3864,9 +4162,9 @@ mod tests {
                created_at TEXT NOT NULL, flags TEXT NOT NULL DEFAULT '[]');
              INSERT INTO actor (id, kind) VALUES ('owner', 'human');
              INSERT INTO work (id, num, title, type, created_by, created_at)
-               VALUES ('CER-1', 1, 't', 'feature', 'owner', '2026-11-03T10:00:00.000Z');
+               VALUES ('ITEM-1', 1, 't', 'feature', 'owner', '2026-11-03T10:00:00.000Z');
              INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at, flags)
-               VALUES ('E1', 'CER-1', 'manual', 1, 'owner', '2026-11-03T10:00:00.000Z', '[\"ui_rubric\"]');
+               VALUES ('E1', 'ITEM-1', 'manual', 1, 'owner', '2026-11-03T10:00:00.000Z', '[\"ui_rubric\"]');
              INSERT INTO release (id, num, tags, recorded_at) VALUES ('REL-1', 1, '{}', '2026-11-03T10:00:00.000Z');",
         )
         .unwrap();
@@ -3881,8 +4179,8 @@ mod tests {
             .conn
             .execute_batch(
                 "INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at) VALUES \
-                 ('E2', 'CER-1', 'pre_merge_e2e', 1, 'owner', '2026-11-03T10:00:00.000Z'), \
-                 ('E3', 'CER-1', 'review_eval', 1, 'owner', '2026-11-03T10:00:00.000Z')",
+                 ('E2', 'ITEM-1', 'pre_merge_e2e', 1, 'owner', '2026-11-03T10:00:00.000Z'), \
+                 ('E3', 'ITEM-1', 'review_eval', 1, 'owner', '2026-11-03T10:00:00.000Z')",
             )
             .unwrap();
         assert!(cols(&store, "lock").iter().any(|c| c == "pr"));
@@ -3996,9 +4294,9 @@ mod tests {
                ok INTEGER NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL);
              CREATE INDEX evidence_work ON evidence (work_id, created_at);
              INSERT INTO actor (id, kind) VALUES ('owner', 'human');
-             INSERT INTO work (id, num, title, type, created_by, created_at) VALUES ('CER-1', 1, 't', 'feature', 'owner',
+             INSERT INTO work (id, num, title, type, created_by, created_at) VALUES ('ITEM-1', 1, 't', 'feature', 'owner',
                '2026-11-03T10:00:00.000Z');
-             INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at) VALUES ('E1', 'CER-1', 'review', 1,
+             INSERT INTO evidence (id, work_id, kind, ok, created_by, created_at) VALUES ('E1', 'ITEM-1', 'review', 1,
                'agent:main', '2026-11-03T10:00:00.000Z');
              INSERT INTO event (id, ts, type, actor_id, decision_id, data, source) VALUES ('V1',
                '2026-11-03T10:00:00.000Z', 'decision.reviewed', 'agent:main', 'D-1',
@@ -4070,7 +4368,7 @@ mod tests {
                     ..Default::default()
                 };
                 let id = ops::work::create(tx, &ctx, &input)?.work.id;
-                ops::emit(tx, &ctx, ctx.event(ty::GIT_PUSH).work(Some(&id)).subject("cer-1-a"))?;
+                ops::emit(tx, &ctx, ctx.event(ty::GIT_PUSH).work(Some(&id)).subject("item-1-a"))?;
                 Ok(())
             })
             .unwrap();
@@ -4121,7 +4419,7 @@ mod tests {
 
     /// A fresh database in a folder of its own, removed by the caller.
     fn scratch(name: &str) -> SqliteStore {
-        let dir = std::env::temp_dir().join(format!("loom-cer566-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("loom-item566-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         SqliteStore::open(&dir.join("loom.db")).unwrap()

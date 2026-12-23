@@ -5,10 +5,11 @@ use serde_json::json;
 
 use crate::cli::app::{App, Out};
 use crate::clock::{Ts, parse_duration};
+use crate::contract::RoomNow;
 use crate::domain::model::Source;
 use crate::domain::ops::msg::{self, HandoffDetail, Kind, Message, Post, Sent};
 use crate::domain::ops::pin::PinKind;
-use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, team, team_chat};
+use crate::domain::ops::{artefact, cards, channel, desk, guest, pin, request, room, room_now, team, team_chat};
 use crate::error::{Error, ErrorCode, Result};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -24,6 +25,9 @@ pub enum RoomCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Every outcome in flight and its lanes, worked out from facts (live runs, armed waits, open asks, blocks, CI,
+    /// file claims): what an agent's status message would say, without one.
+    Now,
     /// The board's channels (all, owner, repo:NAME, items with talk) with the owner's unread and open counts.
     Channels,
     /// One channel's top-level messages, a page at a time, with reply counts; `--before` pages back.
@@ -35,8 +39,8 @@ pub enum RoomCmd {
     },
     /// Tell a member something (fyi).
     Say {
-        /// A session name, id or 6+ character id prefix; session/subagent; parent; repo:NAME; all. A subagent
-        /// without it reaches its parent session.
+        /// A session name, id or 6+ character id prefix; session/subagent; parent; repo:NAME; work:ID (the sessions
+        /// on that item); all. A subagent without it reaches its parent session.
         #[arg(long)]
         to: Option<String>,
         text: String,
@@ -52,15 +56,15 @@ pub enum RoomCmd {
     },
     /// Ask a member something that needs a reply; --wait blocks until it arrives.
     #[command(after_help = "Examples:
-  loom room ask --to Kaze \"Is CER-12 still yours? I would take its PR review.\"
-  loom room ask --to Kaze --work CER-12 --wait 10m \"Which branch has the fix?\"
+  loom room ask --to Kaze \"Is ITEM-12 still yours? I would take its PR review.\"
+  loom room ask --to Kaze --work ITEM-12 --wait 10m \"Which branch has the fix?\"
   loom room ask \"Done with the tests; shall I push?\"   (a subagent: reaches its parent)
   loom room reply --to M-41 \"yes, push\"   (the answer side)")]
     Ask {
         /// As for `say`; a subagent without it asks its parent session.
         #[arg(long, conflicts_with = "about")]
         to: Option<String>,
-        /// Ask whoever knows about this item or decision (CER-n, D-n): the live session that holds it, else the last
+        /// Ask whoever knows about this item or decision (ITEM-n, D-n): the live session that holds it, else the last
         /// session that wrote its handoff, else the owner.
         #[arg(long)]
         about: Option<String>,
@@ -587,7 +591,7 @@ fn confirm_public(app: &mut App, confirm: bool) -> Result<()> {
         if !ctx.is_human() || !ctx.actor.is_self || !crate::owner::at_terminal() {
             return Err(Error::refused("confirm a false positive from the owner's terminal"));
         }
-        ctx.prove_owner()
+        ctx.prove_owner_for(crate::owner::Act::Secret, "send a message that looked like it carried a credential")
     })
 }
 
@@ -694,6 +698,9 @@ fn member_line(m: &room::RoomMember, words: Option<&str>) -> String {
     if !m.work.is_empty() {
         parts.push(m.work.join(", "));
     }
+    if let Some(d) = &m.described {
+        parts.push(format!("on: {}", d.replace('\n', " ")));
+    }
     match (words, &m.running, &m.doing) {
         (Some(w), _, _) if !w.is_empty() => parts.push(w.to_string()),
         (_, Some(r), _) => parts.push(format!("running since {}: {}", r.since, r.command)),
@@ -797,6 +804,11 @@ fn supervisor_line(s: &room::Supervisor) -> String {
 
 pub fn run(app: &mut App, cmd: RoomCmd) -> Result<Out> {
     match cmd {
+        RoomCmd::Now => {
+            let now = app.read(room_now::now)?;
+            let text = now_text(&now);
+            Out::new(&now, text)
+        }
         RoomCmd::Who { all } => {
             let (room, cards) = app.read(|r, ctx| Ok((room::who(r, ctx, false)?, cards::cards(r, ctx)?)))?;
             let now = app.clock.now();
@@ -1219,6 +1231,24 @@ fn quiet_lines(owner: &str, quiet: &[(String, String, usize)]) -> Vec<String> {
     out
 }
 
+/// `room now` in plain text: the summary, then each outcome with a line per lane.
+fn now_text(now: &RoomNow) -> String {
+    let mut out = vec![now.summary.clone()];
+    for o in &now.outcomes {
+        out.push(format!("{} {}", o.work, o.title));
+        for l in &o.lanes {
+            let files = match l.files.len() {
+                0 => String::new(),
+                n => format!(" · {n} file{}", if n == 1 { "" } else { "s" }),
+            };
+            let waits: Vec<&str> = l.waits.iter().map(|w| w.id.as_str()).collect();
+            let waits = if waits.is_empty() { String::new() } else { format!(" · {}", waits.join(", ")) };
+            out.push(format!("  {}: {}{files}{waits}", l.holder, l.line));
+        }
+    }
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ask_wait, quiet_lines};
@@ -1253,3 +1283,4 @@ mod tests {
         assert_eq!(ask_wait(None, None, "5m").unwrap_err().exit, 2);
     }
 }
+

@@ -3,7 +3,7 @@ import type { Message, MessageKind, RoomRef, StreamPost } from '../../lib/types'
 /** Messages from one sender within this long of each other read as one block. */
 const GROUP_MS = 5 * 60_000;
 
-/** What the room shows (CER-316): the owner's overview at `/room`, Needs you at `/room/owner`, a desk thread at
+/** What the room shows (LOOM-316): the owner's overview at `/room`, Needs you at `/room/owner`, a desk thread at
  *  `/room/desk/<session|all>`, and a channel (agents' All, a repo, an item) at `/room/<id>`. */
 export type View = { kind: 'overview' } | { kind: 'needs' } | { kind: 'desk'; id: string } | { kind: 'channel'; id: string };
 
@@ -96,7 +96,7 @@ export const clockTime = (at: string) => new Date(at).toLocaleTimeString([], { h
 
 export type Piece = { text: string } | { ref: string };
 
-const REF = /(https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+|\b[A-Z]{1,4}-\d+\b)/g;
+const REF = /(https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+|\b[A-Z][A-Z0-9]{0,9}-\d+\b)/g;
 
 /** A message's text with the ids it mentions split out, so they render as links. */
 export function pieces(text: string, refs: Record<string, RoomRef>): Piece[] {

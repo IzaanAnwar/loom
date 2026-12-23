@@ -1,4 +1,4 @@
-//! A made-up machine for the skill audit (CER-851): a home folder with Claude Code and Codex skills, a plugin,
+//! A made-up machine for the skill audit (LOOM-851): a home folder with Claude Code and Codex skills, a plugin,
 //! transcripts and Codex sessions, whose answers are known. Every name, prompt and id here is invented.
 
 use std::path::{Path, PathBuf};

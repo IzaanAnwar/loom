@@ -32,7 +32,7 @@
   const page = $derived(hub.page);
   let menu = $state(false);
 
-  // Insights is its own module (CER-638); the hub runs without it until it lands.
+  // Insights is its own module (LOOM-638); the hub runs without it until it lands.
   const insightsModule: (() => Promise<{ default: Component }>) | undefined = Object.values(
     import.meta.glob<{ default: Component }>('./insights/HubInsights.svelte'),
   )[0];

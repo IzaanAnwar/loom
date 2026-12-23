@@ -293,7 +293,7 @@
                       <span class="text">{r.repo}</span>
                       <span class="meta">
                         {#each r.waiting as w (`${w.person}:${w.work_id}`)}
-                          <button class="id link" onclick={() => hub.open(w.card)} title="{w.person}/{w.work_id}">{w.card}</button>
+                          <button class="id link" onclick={() => hub.open(w.card)} title="{w.person}/{w.label ?? w.work_id}">{w.card}</button>
                         {/each}
                       </span>
                     </span>

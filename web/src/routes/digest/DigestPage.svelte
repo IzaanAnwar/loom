@@ -10,7 +10,7 @@
   import PageHeader from '../../shell/PageHeader.svelte';
   import type { Digest, DigestLine } from '../../lib/types';
 
-  /** CER-589: the owner's day on one page, from facts: what reached prod, what waits for a release, what is blocked
+  /** LOOM-589: the owner's day on one page, from facts: what reached prod, what waits for a release, what is blocked
    *  and for how long, the decisions that are aging, and what the owner holds that nobody touched for a week. */
   let digest = $state<Digest | null>(null);
   let failed = $state(false);

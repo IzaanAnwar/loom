@@ -15,7 +15,7 @@
   import { STAGE_LABEL } from './stages';
   import { ui } from './ui.svelte';
 
-  /** CER-574: an item id as a link that previews the item on hover or focus (title, stage, repo, since when), and
+  /** LOOM-574: an item id as a link that previews the item on hover or focus (title, stage, repo, since when), and
    *  opens it in the side panel on click; ⌘-click opens the full page. */
   let { id, title }: { id: string; title?: string } = $props();
   let open = $state(false);

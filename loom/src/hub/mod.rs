@@ -159,7 +159,8 @@ pub fn create_outcome(
     assignee: Option<String>,
     now: Ts,
 ) -> Result<Outcome> {
-    let mut made = new_outcomes(db, prefix, by, vec![NewOutcome { title: title.into(), repo, assignee, jira_key: None }], now)?;
+    let mut made =
+        new_outcomes(db, prefix, by, vec![NewOutcome { title: title.into(), repo, assignee, jira_key: None }], now)?;
     Ok(made.remove(0))
 }
 
@@ -174,14 +175,26 @@ pub(crate) struct NewOutcome {
 
 /// New outcomes, numbered in order and written in one transaction: all of them, or none when one's Jira story is
 /// another outcome's.
-pub(crate) fn new_outcomes(db: &dyn HubStore, prefix: &str, by: &str, new: Vec<NewOutcome>, now: Ts) -> Result<Vec<Outcome>> {
+pub(crate) fn new_outcomes(
+    db: &dyn HubStore,
+    prefix: &str,
+    by: &str,
+    new: Vec<NewOutcome>,
+    now: Ts,
+) -> Result<Vec<Outcome>> {
     let outcomes = draft_outcomes(db, prefix, by, new, now)?;
     db.insert_outcomes(&outcomes)?;
     Ok(outcomes)
 }
 
 /// New outcomes, checked and numbered in order, not written yet.
-pub(crate) fn draft_outcomes(db: &dyn HubStore, prefix: &str, by: &str, new: Vec<NewOutcome>, now: Ts) -> Result<Vec<Outcome>> {
+pub(crate) fn draft_outcomes(
+    db: &dyn HubStore,
+    prefix: &str,
+    by: &str,
+    new: Vec<NewOutcome>,
+    now: Ts,
+) -> Result<Vec<Outcome>> {
     let first = db.max_outcome_num()? + 1;
     let mut outcomes = Vec::with_capacity(new.len());
     for (num, n) in (first..).zip(new) {
@@ -430,7 +443,8 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             jira_project,
             jira_projects,
         } => {
-            let jira_projects: Vec<String> = jira_projects.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+            let jira_projects: Vec<String> =
+                jira_projects.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
             if let Some(bad) = jira_project
                 .iter()
                 .chain(&jira_projects)
@@ -442,8 +456,10 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                 return Err(Error::usage("--prefix is letters and digits, such as TEAM"));
             }
             if oidc_issuer.is_some() || oidc_client_id.is_some() || !allow_domains.is_empty() || oidc_trust_email {
-                eprintln!("loom hub: browser sign-in was removed; the --oidc-* and --allow-domain flags are ignored. \
-                           Laptops link with tokens from `loom hub token new`");
+                crate::errln!(
+                    "loom hub: browser sign-in was removed; the --oidc-* and --allow-domain flags are ignored. \
+                           Laptops link with tokens from `loom hub token new`"
+                );
             }
             let store: Arc<dyn HubStore> = Arc::new(SqliteHub::open(&db)?);
             // The board offers Jira stories only with a project, and a story links back to the hub.
@@ -454,7 +470,7 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
             std::thread::Builder::new().name("loom-hub-feed".into()).spawn(move || {
                 loop {
                     if let Err(e) = feed.desktop_compact(desktop::FEED_KEEP) {
-                        eprintln!("loom hub: live feed: {}", e.message);
+                        crate::errln!("loom hub: live feed: {}", e.message);
                     }
                     std::thread::sleep(std::time::Duration::from_secs(600));
                 }
@@ -468,11 +484,11 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                         match jira::sync(&*jira_db, &project, "Story", &crate::clock::SystemClock) {
                             Ok(s) => {
                                 if !s.failed.is_empty() {
-                                    eprintln!("loom hub: jira: {}", s.failed.join("; "));
+                                    crate::errln!("loom hub: jira: {}", s.failed.join("; "));
                                 }
                                 if s.skipped != skipped {
                                     if !s.skipped.is_empty() {
-                                        eprintln!(
+                                        crate::errln!(
                                             "loom hub: jira: left alone (a project this hub doesn't write to): {}",
                                             s.skipped.join("; ")
                                         );
@@ -480,21 +496,25 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                                     skipped = s.skipped;
                                 }
                             }
-                            Err(e) => eprintln!("loom hub: jira: {}", e.message),
+                            Err(e) => crate::errln!("loom hub: jira: {}", e.message),
                         }
                         jira::sleep(std::time::Duration::from_secs(900));
                     }
                 })?;
             }
-            let state = Arc::new(HubState { db: store, cfg: HubConfig { prefix }, clock: Box::new(crate::clock::SystemClock) });
+            let state =
+                Arc::new(HubState { db: store, cfg: HubConfig { prefix }, clock: Box::new(crate::clock::SystemClock) });
             drop(clock);
-            let listener = std::net::TcpListener::bind(bind).map_err(|e| Error::refused(format!("cannot listen on {bind}: {e}")))?;
+            let listener = std::net::TcpListener::bind(bind)
+                .map_err(|e| Error::refused(format!("cannot listen on {bind}: {e}")))?;
             listener.set_nonblocking(true)?;
-            eprintln!("loom hub: http://{}", listener.local_addr()?);
+            crate::errln!("loom hub: http://{}", listener.local_addr()?);
             serve_on(listener, state)?;
             Out::new(&json!({"stopped": true}), "loom hub: stopped")
         }
-        HubCmd::Cards { .. } => Err(Error::internal("`loom hub cards` reads the laptop's database: it runs after it opens")),
+        HubCmd::Cards { .. } => {
+            Err(Error::internal("`loom hub cards` reads the laptop's database: it runs after it opens"))
+        }
         HubCmd::Backup { db, file } => {
             crate::store::readonly::backup(&db, &file)?;
             let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
@@ -515,7 +535,10 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                 created_at: clock.now(),
             };
             h.upsert_person(&p)?;
-            Out::new(&p, format!("{id} can sign in{}", p.email.as_deref().map(|e| format!(" as {e}")).unwrap_or_default()))
+            Out::new(
+                &p,
+                format!("{id} can sign in{}", p.email.as_deref().map(|e| format!(" as {e}")).unwrap_or_default()),
+            )
         }
         HubCmd::Person(PersonCmd::List { db }) => {
             let people = SqliteHub::open(&db)?.people()?;
@@ -525,7 +548,10 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
         HubCmd::Token(TokenCmd::New { db, person, name }) => {
             let h = SqliteHub::open(&db)?;
             let (row, raw) = issue_token(&h, &person, &name, clock.now())?;
-            Out::new(&json!({"id": row.id, "token": raw}), format!("{raw}\n(shown once; `loom link join <hub url>` asks for it)"))
+            Out::new(
+                &json!({"id": row.id, "token": raw}),
+                format!("{raw}\n(shown once; `loom link join <hub url>` asks for it)"),
+            )
         }
         HubCmd::Token(TokenCmd::List { db, person }) => {
             let rows = SqliteHub::open(&db)?.tokens_of(&person)?;
@@ -538,7 +564,10 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
         }
         HubCmd::Token(TokenCmd::Revoke { db, person, id }) => {
             let done = SqliteHub::open(&db)?.revoke_token(&person, &id, clock.now())?;
-            Out::new(&json!({"revoked": done}), if done { format!("{id} revoked") } else { format!("{id}: no live token of {person}") })
+            Out::new(
+                &json!({"revoked": done}),
+                if done { format!("{id} revoked") } else { format!("{id}: no live token of {person}") },
+            )
         }
         HubCmd::Jira { db, project, issue_type } => {
             // One pass only: the board's Jira project stays what the server set (none without --jira-project).
@@ -565,7 +594,10 @@ pub fn run(cmd: HubCmd) -> Result<Out> {
                         (None, Some(t), None) => format!("expired {t}"),
                         _ => "waiting".into(),
                     };
-                    format!("{} {} {:?} {} -> {} ({} bytes) sent {} · {state}", r.send_id, r.kind, r.label, r.from_person, r.to_person, r.size, r.sent_at)
+                    format!(
+                        "{} {} {:?} {} -> {} ({} bytes) sent {} · {state}",
+                        r.send_id, r.kind, r.label, r.from_person, r.to_person, r.size, r.sent_at
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join("\n");

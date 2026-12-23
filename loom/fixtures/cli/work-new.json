@@ -1,6 +1,6 @@
 {
   "work": {
-    "id": "CER-132",
+    "id": "ITEM-132",
     "title": "Renewal reminder emails",
     "type": "feature",
     "repo": "acme-app",
@@ -30,7 +30,7 @@
   },
   "similar": [
     {
-      "id": "CER-131",
+      "id": "ITEM-131",
       "title": "Expiring-certificate alerts",
       "state": "in_progress",
       "score": 0.5

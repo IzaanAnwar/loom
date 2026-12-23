@@ -210,7 +210,7 @@ fn claims_qa_verified(text: &str) -> bool {
     })
 }
 
-/// What blocks an item that hasn't shipped, the words every surface prints: `waits on "<title>" (CER-n), held by
+/// What blocks an item that hasn't shipped, the words every surface prints: `waits on "<title>" (ITEM-n), held by
 /// <who>`, "waits on the owner's merge sign-off", "blocked: <note>".
 pub fn blocked_why(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Option<String>> {
     if !w.blocked || w.stage.is_shipped() || w.stage == Stage::Cancelled {
@@ -309,7 +309,7 @@ pub fn plain_words(stage: Stage, since: Option<Ts>) -> String {
     }
 }
 
-/// The text says paused within its first few words ("PAUSED 2026-11-07", "CER-9 paused: …").
+/// The text says paused within its first few words ("PAUSED 2026-11-07", "ITEM-9 paused: …").
 fn says_paused(text: &str) -> bool {
     text.split_whitespace()
         .take(3)
@@ -402,7 +402,7 @@ pub fn of(r: &dyn Reader, cfg: &Config, now: Ts, w: &Work) -> Result<Standing> {
 /// No fake "Building". An item building with no live run and no fact for this long reads as paused.
 pub const QUIET_BUILDING_SECS: i64 = 48 * 3600;
 
-/// Building, nothing running on it, and no fact on it for `QUIET_BUILDING_SECS` (CER-361 read "building" for 246h).
+/// Building, nothing running on it, and no fact on it for `QUIET_BUILDING_SECS` (ITEM-361 read "building" for 246h).
 pub fn quiet_building(r: &dyn Reader, now: Ts, w: &Work) -> Result<bool> {
     if !building_idle(w) {
         return Ok(false);
@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn paused_is_read_from_the_first_words() {
         assert!(says_paused("PAUSED 2026-11-07 on owner instruction"));
-        assert!(says_paused("CER-201 paused 2026-11-07 (coordinator)"));
+        assert!(says_paused("ITEM-201 paused 2026-11-07 (coordinator)"));
         assert!(says_paused("paused: owner prioritises prod-blocking work"));
         assert!(!says_paused("Built the page; the rollout is not paused anywhere"));
     }

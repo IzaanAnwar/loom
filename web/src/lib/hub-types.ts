@@ -91,7 +91,10 @@ export interface CardPr {
 /** One laptop item under a card: never its title (agents' small items stay on the laptop). */
 export interface Part {
   person: string;
+  /** The item's first id, which links and matches use. */
   work_id: string;
+  /** What its owner's laptop shows it as after `loom work rekey`; show this when present. */
+  label?: string;
   repo: string | null;
   stage: Stage;
   since: string;
@@ -226,6 +229,7 @@ export interface HubBoard {
 /** An item under no card, as its owner's laptop names it. */
 export interface OtherWork {
   work_id: string;
+  label?: string;
   title: string;
   stage: Stage;
   since: string;
@@ -280,7 +284,7 @@ export interface CardRef {
 export interface RepoRelease {
   repo: string;
   /** Items QA verified and not in prod, oldest first. */
-  waiting: { card: string; person: string; work_id: string; since: string; age_secs: number }[];
+  waiting: { card: string; person: string; work_id: string; label?: string; since: string; age_secs: number }[];
   oldest_secs: number;
 }
 

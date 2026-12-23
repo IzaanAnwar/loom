@@ -1,4 +1,4 @@
-//! CER-561 proofs through the real binary: `loom doctor` names the session's settings folder, the plugin version
+//! LOOM-561 proofs through the real binary: `loom doctor` names the session's settings folder, the plugin version
 //! there, each hook's last run and how the binary was found, with a fix for each problem; and the commands agents
 //! guessed at on 26 Nov (`loom release show`, `work link --reason`).
 

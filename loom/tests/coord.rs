@@ -228,24 +228,24 @@ fn migration_numbers_are_handed_out_once_and_released_by_the_merge() {
     env.start_session("s1");
     env.start_session("s2");
     let mig = "src/main/resources/db/migration";
-    env.as_(&human(), |tx, _| tx.upsert_pr(&pr(504, "cer-9-x", "release", &[&format!("{mig}/V141__a.sql")])));
+    env.as_(&human(), |tx, _| tx.upsert_pr(&pr(504, "item-9-x", "release", &[&format!("{mig}/V141__a.sql")])));
     let repo = "acme-app";
     let git = vec![taken(140, &format!("{mig}/V140__b.sql"), "origin/release")];
     let r1 = env.as_(&session("s1"), |tx, ctx| {
-        ops::reserve::migration(tx, ctx, repo, Some("cer-10-y"), git.clone(), vec!["origin/release".into()], false)
+        ops::reserve::migration(tx, ctx, repo, Some("item-10-y"), git.clone(), vec!["origin/release".into()], false)
     });
     assert_eq!((r1.number, r1.file_prefix.as_str()), (142, "V142"));
     assert_eq!(r1.above.as_ref().map(|t| t.source.as_str()), Some("app#504"));
     let r2 = env.as_(&session("s2"), |tx, ctx| {
-        ops::reserve::migration(tx, ctx, repo, Some("cer-11-z"), git.clone(), vec![], false)
+        ops::reserve::migration(tx, ctx, repo, Some("item-11-z"), git.clone(), vec![], false)
     });
     assert_eq!(r2.number, 143, "above the other session's reservation");
     let again = env.as_(&session("s1"), |tx, ctx| {
-        ops::reserve::migration(tx, ctx, repo, Some("cer-10-y"), git.clone(), vec![], false)
+        ops::reserve::migration(tx, ctx, repo, Some("item-10-y"), git.clone(), vec![], false)
     });
     assert!(again.again && again.number == 142, "the branch's own number again");
 
-    let mut merged = pr(510, "cer-10-y", "release", &[&format!("{mig}/V142__c.sql")]);
+    let mut merged = pr(510, "item-10-y", "release", &[&format!("{mig}/V142__c.sql")]);
     merged.state = PrState::Merged;
     env.as_(&human(), |tx, _| tx.upsert_pr(&merged));
     let gh = loom::cli::app::Caller { actor_id: Some("service:gh".into()), ..Default::default() };
@@ -336,14 +336,14 @@ fn overlapping_branches_warn_both_sessions_once() {
     env.as_(&session("s2"), |tx, ctx| ops::claim::name_session(tx, ctx, Some("s2"), "Hikari"));
     let c = GitClone::new(&env);
     let tabs = "web/src/lib/result-tabs.tsx";
-    let mut a = pr(168, "cer-168-tabs", "release", &[tabs, "pnpm-lock.yaml", "web/a.ts"]);
-    a.head_sha = Some(c.branch("cer-168-tabs", tabs, "ONE\ntwo\nthree\nfour\nfive\n"));
-    let mut b = pr(159, "cer-159-tabs", "release", &[tabs, "pnpm-lock.yaml"]);
-    b.head_sha = Some(c.branch("cer-159-tabs", tabs, "uno\ntwo\nthree\nfour\nfive\n"));
-    let stacked = pr(170, "cer-170-on-168", "cer-168-tabs", &[tabs]);
+    let mut a = pr(168, "item-168-tabs", "release", &[tabs, "pnpm-lock.yaml", "web/a.ts"]);
+    a.head_sha = Some(c.branch("item-168-tabs", tabs, "ONE\ntwo\nthree\nfour\nfive\n"));
+    let mut b = pr(159, "item-159-tabs", "release", &[tabs, "pnpm-lock.yaml"]);
+    b.head_sha = Some(c.branch("item-159-tabs", tabs, "uno\ntwo\nthree\nfour\nfive\n"));
+    let stacked = pr(170, "item-170-on-168", "item-168-tabs", &[tabs]);
     // Same file, other lines: git merges it cleanly.
-    let mut clean = pr(171, "cer-171-tabs-end", "release", &[tabs]);
-    clean.head_sha = Some(c.branch("cer-171-tabs-end", tabs, "one\ntwo\nthree\nfour\nFIVE\n"));
+    let mut clean = pr(171, "item-171-tabs-end", "release", &[tabs]);
+    clean.head_sha = Some(c.branch("item-171-tabs-end", tabs, "one\ntwo\nthree\nfour\nFIVE\n"));
     clean.author_id = Some("teammate".into());
     env.as_(&human(), |tx, _| {
         for p in [&a, &b, &stacked, &clean] {
@@ -358,24 +358,27 @@ fn overlapping_branches_warn_both_sessions_once() {
     let pairs: Vec<(String, String, ops::overlap::Conflict)> =
         found.iter().map(|o| (o.a.branch.clone(), o.b.branch.clone(), o.conflict)).collect();
     assert!(
-        !pairs.iter().any(|(x, y, _)| [x.as_str(), y.as_str()].contains(&"cer-170-on-168")
-            && [x.as_str(), y.as_str()].contains(&"cer-168-tabs")),
+        !pairs.iter().any(|(x, y, _)| [x.as_str(), y.as_str()].contains(&"item-170-on-168")
+            && [x.as_str(), y.as_str()].contains(&"item-168-tabs")),
         "a stack is no overlap: {pairs:?}"
     );
     assert!(found.iter().all(|o| o.files == vec![tabs.to_string()]), "the lockfile is ignored");
     let between = |x: &str, y: &str| {
-        found.iter().find(|o| (o.a.branch == x && o.b.branch == y) || (o.a.branch == y && o.b.branch == x)).map(|o| o.conflict)
+        found
+            .iter()
+            .find(|o| (o.a.branch == x && o.b.branch == y) || (o.a.branch == y && o.b.branch == x))
+            .map(|o| o.conflict)
     };
-    assert_eq!(between("cer-168-tabs", "cer-159-tabs"), Some(ops::overlap::Conflict::Merge), "{pairs:?}");
-    assert_eq!(between("cer-168-tabs", "cer-171-tabs-end"), Some(ops::overlap::Conflict::Clean), "{pairs:?}");
+    assert_eq!(between("item-168-tabs", "item-159-tabs"), Some(ops::overlap::Conflict::Merge), "{pairs:?}");
+    assert_eq!(between("item-168-tabs", "item-171-tabs-end"), Some(ops::overlap::Conflict::Clean), "{pairs:?}");
 
     let fresh = env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx));
     assert_eq!(fresh.len(), 1, "only the real conflict is told: {fresh:?}");
-    for (sid, other) in [("s1", "Hikari's cer-159-tabs"), ("s2", "Kaze's cer-168-tabs")] {
+    for (sid, other) in [("s1", "Hikari's item-159-tabs"), ("s2", "Kaze's item-168-tabs")] {
         let inbox = env.as_(&session(sid), |tx, ctx| ops::inbox::list(tx, ctx, sid));
         let msg = inbox.iter().find(|i| i.text.contains(other)).unwrap_or_else(|| panic!("{sid}: {inbox:?}"));
         assert!(msg.text.contains("overlap in acme-app") && msg.text.contains(tabs), "{}", msg.text);
-        assert!(!inbox.iter().any(|i| i.text.contains("cer-171-tabs-end")), "a clean merge is no notice");
+        assert!(!inbox.iter().any(|i| i.text.contains("item-171-tabs-end")), "a clean merge is no notice");
         assert!(msg.text.contains("loom coord ack acme-app"), "the notice says how to settle it: {}", msg.text);
     }
     assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "once per pair");
@@ -398,39 +401,41 @@ fn overlapping_branches_warn_both_sessions_once() {
         at: T0.parse().unwrap(),
     };
     // The branch is in the clone (a branch the clone lacks is gone), but its record names no head.
-    c.branch("cer-172-local", "web/a.ts", "local\n");
-    c.branch("cer-173-mig", "db/migrations/000042_add_tabs.up.sql", "select 1;\n");
-    env.as_(&human(), |tx, _| ops::overlap::record_local(tx, &local("cer-172-local", &["web/a.ts"], None)));
+    c.branch("item-172-local", "web/a.ts", "local\n");
+    c.branch("item-173-mig", "db/migrations/000042_add_tabs.up.sql", "select 1;\n");
+    env.as_(&human(), |tx, _| ops::overlap::record_local(tx, &local("item-172-local", &["web/a.ts"], None)));
     let found = read(&mut env, ops::overlap::find);
-    let o = found.iter().find(|o| o.b.branch == "cer-172-local" || o.a.branch == "cer-172-local").expect("shown");
+    let o = found.iter().find(|o| o.b.branch == "item-172-local" || o.a.branch == "item-172-local").expect("shown");
     assert_eq!(o.conflict, ops::overlap::Conflict::Unchecked);
-    assert_eq!(o.b.work_id.as_deref().or(o.a.work_id.as_deref()), Some("CER-172"));
+    assert_eq!(o.b.work_id.as_deref().or(o.a.work_id.as_deref()), Some("ITEM-172"));
     assert!(env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx)).is_empty(), "unchecked is the board's only");
 
     // Two branches adding migration 42 under different names clash, whatever git says about the files.
     let mig = |n: &str| format!("db/migrations/000042_{n}.up.sql");
     env.as_(&human(), |tx, _| {
-        ops::overlap::record_local(tx, &local("cer-173-mig", &[mig("add_tabs").as_str()], None))?;
-        tx.upsert_pr(&pr(174, "cer-174-mig", "release", &[mig("add_cols").as_str()]))
+        ops::overlap::record_local(tx, &local("item-173-mig", &[mig("add_tabs").as_str()], None))?;
+        tx.upsert_pr(&pr(174, "item-174-mig", "release", &[mig("add_cols").as_str()]))
     });
-    env.as_(&session("s1"), |tx, ctx| {
-        ops::claim::claim(tx, ctx, ClaimKind::Pr, &url_of(174), ClaimHow::Auto, None)
-    });
+    env.as_(&session("s1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Pr, &url_of(174), ClaimHow::Auto, None));
     // A pair acknowledged before its notice is shown as settled and never told.
     let exists = read(&mut env, ops::overlap::find).iter().any(|o| {
-        [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"cer-174-mig")
-            && [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"cer-168-tabs")
+        [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"item-174-mig")
+            && [o.a.branch.as_str(), o.b.branch.as_str()].contains(&"item-168-tabs")
     });
     let acked = env.try_as(&human(), Source::Cli, |tx, ctx| {
-        ops::overlap::ack(tx, ctx, "acme-app", "cer-174-mig", "cer-168-tabs", "174 lands first")
+        ops::overlap::ack(tx, ctx, "acme-app", "item-174-mig", "item-168-tabs", "174 lands first")
     });
     assert_eq!(acked.is_ok(), exists, "only an overlap that exists is settled: {acked:?}");
     let found = read(&mut env, ops::overlap::find);
     let pair = |x: &str, y: &str| found.iter().find(|o| (o.a.branch == x && o.b.branch == y) || (o.a.branch == y && o.b.branch == x)).cloned();
-    if let Some(o) = pair("cer-174-mig", "cer-168-tabs") {
+    if let Some(o) = pair("item-174-mig", "item-168-tabs") {
         assert!(o.acked, "{o:?}");
     }
-    assert!(env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", "a", "b", " ")).is_err(), "a reason is needed");
+    assert!(
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", "a", "b", " "))
+            .is_err(),
+        "a reason is needed"
+    );
     let fresh = env.as_(&human(), |tx, ctx| ops::overlap::warn(tx, ctx));
     assert_eq!(fresh.len(), 1, "{fresh:?}");
     assert_eq!((fresh[0].conflict, fresh[0].migrations.clone()), (ops::overlap::Conflict::Migration, vec![42]));
@@ -442,7 +447,7 @@ fn overlapping_branches_warn_both_sessions_once() {
         env.try_as(&session("s9"), Source::Cli, |tx, ctx| ops::overlap::ack(tx, ctx, "acme-app", &x, &y, "not mine"));
     assert_eq!(outsider.map_err(|e| e.exit), Err(3), "a session outside the pair can't settle it");
     let none = env.try_as(&human(), Source::Cli, |tx, ctx| {
-        ops::overlap::ack(tx, ctx, "acme-app", "cer-1-none", "cer-2-none", "no such overlap")
+        ops::overlap::ack(tx, ctx, "acme-app", "item-1-none", "item-2-none", "no such overlap")
     });
     assert!(none.is_err(), "no overlap between those branches");
     let party = fresh[0].a.session_id.clone().expect("a session holds the branch");
@@ -464,7 +469,7 @@ fn a_merged_branch_takes_no_part_in_overlaps() {
     let file = "internal/email/security.go";
     let open = pr(862, "ana-dmarc", "release", &[file]);
     // Raijin's branch merged at 1e0ab576; its worktree record from before the merge is still there.
-    let mut merged = pr(853, "cer-208-email-security-truth", "release", &[file]);
+    let mut merged = pr(853, "item-208-email-security-truth", "release", &[file]);
     merged.state = PrState::Merged;
     merged.head_sha = Some("h853".into());
     let at: loom::clock::Ts = T0.parse().unwrap();
@@ -475,7 +480,7 @@ fn a_merged_branch_takes_no_part_in_overlaps() {
     });
     let local = |head: &str, at: loom::clock::Ts| ops::overlap::LocalBranch {
         repo: "acme-app".into(),
-        branch: "cer-208-email-security-truth".into(),
+        branch: "item-208-email-security-truth".into(),
         base: Some("release".into()),
         files: vec![file.into()],
         session_id: Some("s1".into()),
@@ -661,7 +666,10 @@ impl Bin {
 #[test]
 fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
     let b = Bin::new("coord-resumed-process", 3);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let mut exited = Command::new("true").spawn().unwrap();
     let old = exited.id();
     exited.wait().unwrap();
@@ -704,7 +712,10 @@ fn the_hooks_track_a_resumed_subagent_under_its_new_process() {
 #[test]
 fn session_name_routes_to_the_calling_subagent_or_its_session() {
     let b = Bin::new("session-name-routing", 2);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     b.subagent("ag-1", "general-purpose");
     assert_eq!(b.json(&["session", "name", "Parent"], &[("LOOM_SESSION", "s1")]).0, 0);
     let agent = [("LOOM_SESSION", "s1"), ("LOOM_AGENT", "ag-1")];
@@ -804,12 +815,15 @@ fn review_scope_allows_only_review_writes_on_the_named_target_and_session() {
 #[test]
 fn a_reviewer_run_without_a_grant_is_refused() {
     let b = Bin::new("coord-reviewer-run", 3);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let (code, w, err) = b.json(&["work", "new", "Reminders", "--repo", "acme-app", "--type", "feature"], &[]);
     assert_eq!(code, 0, "{err}");
     let w = w["work"]["id"].as_str().unwrap().to_string();
     let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
-    let mut theirs = pr(41, "cer-9-x", "release", &[]);
+    let mut theirs = pr(41, "item-9-x", "release", &[]);
     theirs.work_id = Some(w.clone());
     theirs.author_id = Some("ana".into());
     let url = theirs.url.clone();
@@ -819,9 +833,12 @@ fn a_reviewer_run_without_a_grant_is_refused() {
     let runs = b.json(&["run", "list"], &[]).1;
     let run = runs.as_array().unwrap().iter().find(|r| r["agent_id"] == "ag-1").unwrap().clone();
     assert_eq!((run["kind"].as_str(), run["work_id"].as_str()), (Some("reviewer"), Some(w.as_str())), "{run}");
-    let out = b.hook("pre-bash", json!({"session_id": "s1", "agent_id": "ag-1", "cwd": "/w",
+    let out = b.hook(
+        "pre-bash",
+        json!({"session_id": "s1", "agent_id": "ag-1", "cwd": "/w",
         "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t2",
-        "tool_input": {"command": format!("gh pr review --approve {url}")}}));
+        "tool_input": {"command": format!("gh pr review --approve {url}")}}),
+    );
     let out = &out["hookSpecificOutput"];
     assert_eq!(out["permissionDecision"], "deny", "{out}");
     let why = out["permissionDecisionReason"].as_str().unwrap();
@@ -976,12 +993,12 @@ fn reserve_migration_reads_the_clone_and_claim_topic_warns_through_the_binary() 
         "session-start",
         json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
     );
-    let (code, r, err) = b.json(&["reserve", "migration", "domains", "--branch", "cer-12-ds"], &s1);
+    let (code, r, err) = b.json(&["reserve", "migration", "domains", "--branch", "item-12-ds"], &s1);
     assert_eq!(code, 0, "{err}");
     assert_eq!((r["number"].as_u64(), r["file_prefix"].as_str()), (Some(180), Some("000180")));
     assert_eq!(r["above"]["source"], "origin/release");
     let (_, list, _) = b.json(&["reserve", "list"], &[]);
-    assert_eq!(list[0]["branch"], "cer-12-ds");
+    assert_eq!(list[0]["branch"], "item-12-ds");
 
     b.hook(
         "session-start",
@@ -1277,17 +1294,17 @@ fn a_branch_that_contains_the_other_is_no_overlap() {
     };
     git(&["init", "-q", "-b", "release"]);
     git(&["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"]);
-    git(&["checkout", "-q", "-b", "cer-1-part"]);
+    git(&["checkout", "-q", "-b", "item-1-part"]);
     std::fs::write(dir.join("tabs.tsx"), "a\n").unwrap();
     git(&["add", "tabs.tsx"]);
     git(&["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "part"]);
     let part = git(&["rev-parse", "HEAD"]);
-    git(&["checkout", "-q", "-b", "cer-2-combined"]);
+    git(&["checkout", "-q", "-b", "item-2-combined"]);
     git(&["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "more"]);
     let combined = git(&["rev-parse", "HEAD"]);
-    let mut a = pr(94, "cer-1-part", "release", &["tabs.tsx"]);
+    let mut a = pr(94, "item-1-part", "release", &["tabs.tsx"]);
     a.head_sha = Some(part);
-    let mut b = pr(95, "cer-2-combined", "release", &["tabs.tsx"]);
+    let mut b = pr(95, "item-2-combined", "release", &["tabs.tsx"]);
     b.head_sha = Some(combined);
     b.author_id = Some("teammate".into());
     env.as_(&human(), |tx, _| {
@@ -1355,7 +1372,10 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     let age = |dir: &std::path::Path| {
         let _ = Command::new("find").arg(dir).args(["-exec", "touch", "-t", "202001010000", "{}", "+"]).status();
     };
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "SessionStart", "source": "startup"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "SessionStart", "source": "startup"}),
+    );
     for name in ["gone-worktree", "busy-worktree"] {
         let worktree = b.dir.join("worktrees").join(name);
         b.hook(
@@ -1491,7 +1511,9 @@ fn a_resumed_subagent_works_again_and_follows_its_new_item() {
     assert!(moved.is_some());
     env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat(tx, ctx, &run.id));
     assert_eq!(env.run(&run.id).exec_state, ExecState::Completed, "a lease renewer's heartbeat reopens nothing");
-    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa"), None, || None));
+    env.as_(&agent("s1", "ag-5150aa"), |tx, ctx| {
+        ops::run::heartbeat_from_agent(tx, ctx, &run.id, Some("ag-5150aa"), None, || None)
+    });
     let r = env.run(&run.id);
     assert_eq!((r.exec_state, r.work_id.as_deref()), (ExecState::Running, Some(second.as_str())));
     let same = env.as_(&session("s1"), |tx, ctx| ops::run::rebind_on_message(tx, ctx, "ag-5150aa", "keep going"));
@@ -1629,7 +1651,9 @@ fn resume_all_uses_the_runs_worktree_and_one_run_per_item() {
         ids.push(r.id);
         env.advance(1);
     }
-    env.emit(&human(), Source::Cli, |ctx| ctx.event(ty::WORK_MOVED).work(Some(&merged)).data(json!({"to": "in_review"})));
+    env.emit(&human(), Source::Cli, |ctx| {
+        ctx.event(ty::WORK_MOVED).work(Some(&merged)).data(json!({"to": "in_review"}))
+    });
     env.as_(&human(), |tx, _| {
         let mut m = tx.work(&merged)?.unwrap();
         m.stage = Stage::Merged;
@@ -1678,17 +1702,28 @@ fn review_two_waiting_heavy_runs_do_not_block_each_other() {
     write(30.0);
     let f = facts.display().to_string();
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
-    let one = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
-        .stderr(Stdio::piped()).spawn().unwrap();
-    let two = b.cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
-        .stderr(Stdio::piped()).spawn().unwrap();
+    let one = b
+        .cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let two = b
+        .cmd(&["lock", "run", "heavy", "--wait", "12s", "--", "true"], &[("LOOM_HOST_FACTS", &f)])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(800));
     assert_eq!(held(&b), 0, "runs waiting on the machine hold no slot, so neither can block the other");
     write(2.0);
     let a = one.wait_with_output().unwrap();
     let c = two.wait_with_output().unwrap();
-    assert_eq!((a.status.code(), c.status.code()), (Some(0), Some(0)), "both start once the machine recovers: {}\n{}",
-        String::from_utf8_lossy(&a.stderr), String::from_utf8_lossy(&c.stderr));
+    assert_eq!(
+        (a.status.code(), c.status.code()),
+        (Some(0), Some(0)),
+        "both start once the machine recovers: {}\n{}",
+        String::from_utf8_lossy(&a.stderr),
+        String::from_utf8_lossy(&c.stderr)
+    );
 }
 
 /// 19 Dec: in a `CARGO_TARGET_DIR` shared by worktrees, one worktree's build replaced `target/debug/loom` while
@@ -1865,7 +1900,10 @@ fn one_accounts_usage_stops_only_its_own_builders() {
 #[test]
 fn r3_s1_quiet_commits_are_seen_by_head_moving() {
     let b = Bin::new("weaken-quiet", 1);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let (_, w, _) =
         b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
     let id = w["work"]["id"].as_str().unwrap().to_string();
@@ -1896,8 +1934,21 @@ fn r3_s1_quiet_commits_are_seen_by_head_moving() {
         b.hook("post-tool", input("PostToolUse"));
     };
     let weakened = || {
-        let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened' ORDER BY seq"], &[]);
-        v["rows"].as_array().cloned().unwrap_or_default().iter().map(|r| r["c"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()
+        let (_, v, _) = b.json(
+            &[
+                "db",
+                "query",
+                "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened' ORDER BY seq",
+            ],
+            &[],
+        );
+        v["rows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|r| r["c"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
     };
     let drop_assert = |f: &str| {
         std::fs::write(repo.join(format!("tests/{f}.rs")), "#[test]\nfn t() {\n}\n").unwrap();
@@ -1909,10 +1960,13 @@ fn r3_s1_quiet_commits_are_seen_by_head_moving() {
     });
     assert!(weakened().is_empty(), "a dry run moves no HEAD");
     let mut shas = Vec::new();
-    for (n, (f, command, flag)) in
-        [("a", "git commit -q -m drop", "-q"), ("b", "git commit --quiet -m drop", "--quiet"), ("c", "git commit -m drop > /dev/null", "-q")]
-            .into_iter()
-            .enumerate()
+    for (n, (f, command, flag)) in [
+        ("a", "git commit -q -m drop", "-q"),
+        ("b", "git commit --quiet -m drop", "--quiet"),
+        ("c", "git commit -m drop > /dev/null", "-q"),
+    ]
+    .into_iter()
+    .enumerate()
     {
         if f != "a" {
             drop_assert(f);
@@ -1929,8 +1983,10 @@ fn r3_s1_quiet_commits_are_seen_by_head_moving() {
     }
 }
 
+/// A background job's commit is judged, and scanned, at the session's first check after it exists, with nothing
+/// waiting for the job's end (plan r7 §2.2); each commit is flagged once however many checks follow.
 #[test]
-fn a_background_commit_is_scanned_when_its_job_ends() {
+fn a_background_commit_is_scanned_once_while_its_job_runs() {
     let b = Bin::new("weaken-background", 1);
     let repo = b.dir.join("repo");
     std::fs::create_dir_all(repo.join("tests")).unwrap();
@@ -1984,7 +2040,7 @@ fn a_background_commit_is_scanned_when_its_job_ends() {
     let background = git(&["rev-parse", "HEAD"]);
     poll("unrelated-job", "completed");
     poll("commit-job", "running");
-    assert_eq!(weakened(), json!([]));
+    assert_eq!(weakened(), json!([{"sha": background}]));
 
     std::fs::write(&other, "#[test]\nfn other() {\n}\n").unwrap();
     git(&["add", "."]);
@@ -2001,7 +2057,7 @@ fn a_background_commit_is_scanned_when_its_job_ends() {
     poll("commit-job", "completed");
     let rows = weakened();
     let shas: Vec<&str> = rows.as_array().unwrap().iter().map(|r| r["sha"].as_str().unwrap()).collect();
-    assert_eq!(shas, vec![git(&["rev-parse", "HEAD"]), background], "one flag per commit, not one per scan");
+    assert_eq!(shas, vec![background, git(&["rev-parse", "HEAD"])], "one flag per commit, not one per scan");
 }
 
 #[test]
@@ -2044,7 +2100,11 @@ fn an_unpolled_background_commit_is_scanned_at_session_end_on_its_own_branch() {
         &["db", "query", "SELECT json_extract(data, '$.commit') AS sha FROM event WHERE type = 'tests.weakened'"],
         &[],
     );
-    assert_eq!(rows["rows"], json!([{"sha": background}]), "the job's commit is flagged though its end was never polled");
+    assert_eq!(
+        rows["rows"],
+        json!([{"sha": background}]),
+        "the job's commit is flagged though its end was never polled"
+    );
     let (_, left, _) = b.json(&["db", "query", "SELECT key FROM meta WHERE key LIKE 'hook.background_head.%'"], &[]);
     assert_eq!(left["rows"], json!([]));
 }
@@ -2054,7 +2114,10 @@ fn an_unpolled_background_commit_is_scanned_at_session_end_on_its_own_branch() {
 #[test]
 fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
     let b = Bin::new("weaken-push", 1);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let (_, w, _) =
         b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
     let id = w["work"]["id"].as_str().unwrap().to_string();
@@ -2087,7 +2150,10 @@ fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
     git(&repo, &["push", "-q", "origin", "HEAD"]);
     b.hook("post-tool", input("PostToolUse"));
     let sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
-    let (_, v, _) = b.json(&["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened'"], &[]);
+    let (_, v, _) = b.json(
+        &["db", "query", "SELECT json_extract(data, '$.commit') AS c FROM event WHERE type = 'tests.weakened'"],
+        &[],
+    );
     let rows = v["rows"].as_array().cloned().unwrap_or_default();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(sha.starts_with(rows[0]["c"].as_str().unwrap_or("-")), "{rows:?} names {sha}");
@@ -2098,7 +2164,10 @@ fn r4_s1_commit_and_push_in_one_call_is_still_scanned() {
 #[test]
 fn r5_fetched_upstream_commits_are_not_attributed() {
     let b = Bin::new("weaken-fetch", 1);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let (_, w, _) =
         b.json(&["work", "new", "Totals", "--repo", "acme-engineering", "--type", "feature", "--horizon", "now"], &[]);
     let id = w["work"]["id"].as_str().unwrap().to_string();
@@ -2156,15 +2225,21 @@ fn r5_fetched_upstream_commits_are_not_attributed() {
 #[test]
 fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
     let b = Bin::new("coord-ask-batch", 1);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let opts = json!([{"label": "Clean", "description": "frees 9 GB; the next build takes 4 minutes longer"},
                       {"label": "Leave", "description": "nothing changes; the disk stays at 9 GB free"}]);
     let long = "The build cache on this laptop holds 9 GB and the disk has 9 GB free, so the next large build may \
                 fail before it ends. Should the cache be cleaned now, before the release build starts this afternoon?";
     let ask = |id: &str, questions: Value| {
-        b.hook("pre-ask", json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "PreToolUse",
-            "tool_name": "AskUserQuestion", "tool_use_id": id, "tool_input": {"questions": questions}}))
-            ["hookSpecificOutput"].clone()
+        b.hook(
+            "pre-ask",
+            json!({"session_id": "s1", "cwd": "/w", "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion", "tool_use_id": id, "tool_input": {"questions": questions}}),
+        )["hookSpecificOutput"]
+            .clone()
     };
     let decisions = || b.json(&["db", "query", "SELECT count(*) AS n FROM decision"], &[]).1["rows"][0]["n"].as_i64();
     let refused = |h: &Value, want: &[&str]| {
@@ -2192,14 +2267,20 @@ fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
     assert_eq!(decisions(), Some(1), "nothing recorded for a call that was not shown");
 
     // One question repeats another session's open decision, alone or beside a short one.
-    b.hook("session-start", json!({"session_id": "s2", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s2", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let drill = "The staging backup from last night failed twice with a disk quota error, so tonight's restore drill \
                  has no fresh copy to use. Should the drill move to tomorrow morning instead?";
     let drill = json!({"question": drill, "header": "Drill", "options": [
         {"label": "Move", "description": "the drill runs tomorrow at nine on a fresh backup"},
         {"label": "Keep", "description": "the drill runs tonight on the copy from two days ago"}]});
-    let asked = b.hook("pre-ask", json!({"session_id": "s2", "cwd": "/w", "hook_event_name": "PreToolUse",
-        "tool_name": "AskUserQuestion", "tool_use_id": "o1", "tool_input": {"questions": [drill]}}));
+    let asked = b.hook(
+        "pre-ask",
+        json!({"session_id": "s2", "cwd": "/w", "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion", "tool_use_id": "o1", "tool_input": {"questions": [drill]}}),
+    );
     assert!(asked["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("D-2"), "{asked}");
     let h = ask("t3", json!([drill, notes]));
     refused(&h, &["\"The staging backup", "D-2", "other 1 question(s) were fine"]);
@@ -2211,14 +2292,22 @@ fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
     assert_eq!(decisions(), Some(2));
     // The refusal says the answer will reach the session, so it waits on that decision.
     let waits = |who: &str| {
-        let q = format!("SELECT count(*) AS n FROM event WHERE type='decision.waiting' AND decision_id='D-2' AND session_id='{who}'");
+        let q = format!(
+            "SELECT count(*) AS n FROM event WHERE type='decision.waiting' AND decision_id='D-2' AND session_id='{who}'"
+        );
         b.json(&["db", "query", &q], &[]).1["rows"][0]["n"].as_i64()
     };
     assert_eq!(waits("s1"), Some(1));
-    b.hook("session-start", json!({"session_id": "s3", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s3", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let short = json!({"question": "Clean it?", "header": "Disk", "options": opts});
-    let h = b.hook("pre-ask", json!({"session_id": "s3", "cwd": "/w", "hook_event_name": "PreToolUse",
-        "tool_name": "AskUserQuestion", "tool_use_id": "o2", "tool_input": {"questions": [drill, short]}}));
+    let h = b.hook(
+        "pre-ask",
+        json!({"session_id": "s3", "cwd": "/w", "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion", "tool_use_id": "o2", "tool_input": {"questions": [drill, short]}}),
+    );
     refused(&h["hookSpecificOutput"], &["\"Clean it?\": context", "\"The staging backup"]);
     assert_eq!((waits("s3"), decisions()), (Some(1), Some(2)), "it waits for D-2's answer, and asks nothing itself");
 
@@ -2242,10 +2331,16 @@ fn a_question_box_batch_with_a_bad_question_is_refused_whole() {
 #[test]
 fn polling_is_refused_and_names_the_wait_to_arm() {
     let b = Bin::new("poll-guard", 2);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let bash = |hook: &str, event: &str, tool: &str, command: &str| {
-        b.hook(hook, json!({"session_id": "s1", "cwd": "/w", "hook_event_name": event, "tool_name": "Bash",
-            "tool_use_id": tool, "tool_input": {"command": command}, "tool_response": {"stdout": ""}}))
+        b.hook(
+            hook,
+            json!({"session_id": "s1", "cwd": "/w", "hook_event_name": event, "tool_name": "Bash",
+            "tool_use_id": tool, "tool_input": {"command": command}, "tool_response": {"stdout": ""}}),
+        )
     };
     let refused = |out: &Value| {
         let out = &out["hookSpecificOutput"];
@@ -2282,10 +2377,16 @@ fn polling_is_refused_and_names_the_wait_to_arm() {
 #[test]
 fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_state_wait() {
     let b = Bin::new("poll-facets", 2);
-    b.hook("session-start", json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
+    b.hook(
+        "session-start",
+        json!({"session_id": "s1", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}),
+    );
     let call = |hook: &str, event: &str, tool: &str, cwd: &str, command: &str, stdout: &str| {
-        b.hook(hook, json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
-            "tool_use_id": tool, "tool_input": {"command": command}, "tool_response": {"stdout": stdout}}))
+        b.hook(
+            hook,
+            json!({"session_id": "s1", "cwd": cwd, "hook_event_name": event, "tool_name": "Bash",
+            "tool_use_id": tool, "tool_input": {"command": command}, "tool_response": {"stdout": stdout}}),
+        )
     };
     let refused = |tool: &str, cwd: &str, command: &str| {
         let out = call("pre-bash", "PreToolUse", tool, cwd, command, "");
@@ -2303,9 +2404,9 @@ fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_state_wa
     ran("t6", "/w/app", "gh run list --json status,conclusion", "");
     assert!(refused("t7", "/w/app", "gh run list --json status,conclusion"), "workflow state read again");
 
-    ran("t8", "/w/app", "git push --dry-run origin cer-1-x", "   1a2b3c4..5d6e7f8  cer-1-x -> cer-1-x\n");
+    ran("t8", "/w/app", "git push --dry-run origin item-1-x", "   1a2b3c4..5d6e7f8  item-1-x -> item-1-x\n");
     assert!(refused("t9", "/w/app", "gh pr checks 12"), "a dry run moved nothing");
-    ran("t10", "/w/app", "git push origin cer-1-x", "   1a2b3c4..5d6e7f8  cer-1-x -> cer-1-x\n");
+    ran("t10", "/w/app", "git push origin item-1-x", "   1a2b3c4..5d6e7f8  item-1-x -> item-1-x\n");
     ran("t11", "/w/app", "gh pr checks 12", "");
 
     let s1 = [("LOOM_SESSION", "s1")];
@@ -2323,8 +2424,8 @@ fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_state_wa
     // Review S33: another session's push moves the head under s1's reads.
     b.hook("session-start", json!({"session_id": "s2", "cwd": "/w", "source": "startup", "hook_event_name": "SessionStart"}));
     b.hook("post-tool", json!({"session_id": "s2", "cwd": "/w/app", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-        "tool_use_id": "u1", "tool_input": {"command": "git push origin cer-1-x"},
-        "tool_response": {"stdout": "   5d6e7f8..9a8b7c6  cer-1-x -> cer-1-x\n"}}));
+        "tool_use_id": "u1", "tool_input": {"command": "git push origin item-1-x"},
+        "tool_response": {"stdout": "   5d6e7f8..9a8b7c6  item-1-x -> item-1-x\n"}}));
     ran("t15", "/w/app", "gh pr checks 12", "");
 }
 

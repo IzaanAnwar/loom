@@ -1,4 +1,4 @@
-# CER-747: builds the macOS desktop app (Swift UI over loom's Rust core) on a runner with Xcode, and uploads
+# LOOM-747: builds the macOS desktop app (Swift UI over loom's Rust core) on a runner with Xcode, and uploads
 # Loom.app so it can be downloaded and run. SwiftUI's macros ship only with Xcode, not the Command Line Tools.
 name: desktop-macos
 

@@ -359,7 +359,7 @@ mod tests {
                 "exec_summary": {"worst": null, "counts": {}}, "released_in": null})
         };
         let run = |id: &str, kind: &str, model: &str, t: [i64; 4]| {
-            serde_json::json!({"id": id, "work_id": "CER-1", "parent_run_id": null, "resumes_run_id": null,
+            serde_json::json!({"id": id, "work_id": "ITEM-1", "parent_run_id": null, "resumes_run_id": null,
                 "session_id": "s1", "agent_id": null, "actor_id": "agent:builder", "kind": kind, "model": model,
                 "cc_version": null, "cwd": null, "branch": null, "transcript_path": null,
                 "started_at": "2026-11-04T10:00:00.000Z", "last_seen_at": "2026-11-04T11:00:00.000Z",
@@ -391,28 +391,28 @@ mod tests {
                 "work_ids": works})
         };
         serde_json::from_value(serde_json::json!({
-            "works": [work("CER-1"), work("CER-2"), work("CER-3")],
+            "works": [work("ITEM-1"), work("ITEM-2"), work("ITEM-3")],
             "runs": [
                 run("R1", "builder", "claude-sonnet-5-5", [10, 200, 40_000, 1_000]),
                 run("R2", "session", "claude-opus-5-5", [5, 100, 90_000, 2_000]),
             ],
-            "prs": [pr(1, "cer-1-x"), pr(2, "release"), pr(3, "cer-2-y")],
+            "prs": [pr(1, "item-1-x"), pr(2, "release"), pr(3, "item-2-y")],
             "decisions": [],
             "releases": [
-                release("REL-6", "2026-11-04T12:00:00.000Z", &["CER-1", "CER-2"]),
-                release("REL-8", "2026-11-05T12:00:00.000Z", &["CER-2", "CER-3"]),
+                release("REL-6", "2026-11-04T12:00:00.000Z", &["ITEM-1", "ITEM-2"]),
+                release("REL-8", "2026-11-05T12:00:00.000Z", &["ITEM-2", "ITEM-3"]),
             ],
             "events": [
-                moved(1, "CER-1", "in_review", "2026-11-03T12:00:00.000Z"),
-                moved(2, "CER-2", "backlog", "2026-11-03T12:00:00.000Z"),
-                moved(3, "CER-1", "in_progress", "2026-11-04T12:00:00.000Z"),
-                staged(4, "CER-1", "on_qa", "qa_verified", "2026-11-03T12:00:00.000Z"),
-                staged(5, "CER-2", "planned", "qa_verified", "2026-11-03T12:00:00.000Z"),
-                staged(6, "CER-1", "on_qa", "qa_verified", "2026-11-04T12:00:00.000Z"),
-                staged(7, "CER-1", "qa_verified", "in_prod", "2026-11-04T12:00:00.000Z"),
-                staged(8, "CER-2", "qa_verified", "in_prod", "2026-11-04T12:00:00.000Z"),
-                staged(9, "CER-3", "merged", "in_prod", "2026-11-05T12:00:00.000Z"),
-                staged(10, "CER-2", "merged", "in_prod", "2026-11-05T12:00:00.000Z"),
+                moved(1, "ITEM-1", "in_review", "2026-11-03T12:00:00.000Z"),
+                moved(2, "ITEM-2", "backlog", "2026-11-03T12:00:00.000Z"),
+                moved(3, "ITEM-1", "in_progress", "2026-11-04T12:00:00.000Z"),
+                staged(4, "ITEM-1", "on_qa", "qa_verified", "2026-11-03T12:00:00.000Z"),
+                staged(5, "ITEM-2", "planned", "qa_verified", "2026-11-03T12:00:00.000Z"),
+                staged(6, "ITEM-1", "on_qa", "qa_verified", "2026-11-04T12:00:00.000Z"),
+                staged(7, "ITEM-1", "qa_verified", "in_prod", "2026-11-04T12:00:00.000Z"),
+                staged(8, "ITEM-2", "qa_verified", "in_prod", "2026-11-04T12:00:00.000Z"),
+                staged(9, "ITEM-3", "merged", "in_prod", "2026-11-05T12:00:00.000Z"),
+                staged(10, "ITEM-2", "merged", "in_prod", "2026-11-05T12:00:00.000Z"),
             ],
         }))
         .unwrap()
@@ -426,10 +426,10 @@ mod tests {
         let kpi = super::super::compute::compute(&d, &cfg, now, "30d", span, None);
         let ins = build(&d, &kpi, &[], now, "30d", span);
         let week = ins.weeks.last().unwrap();
-        assert_eq!(week.released, 3, "CER-2 shipped in two releases counts once");
+        assert_eq!(week.released, 3, "ITEM-2 shipped in two releases counts once");
         assert_eq!(
             week.done, 2,
-            "CER-1 twice verified is one item, CER-3 shipped; CER-2 left planned straight for done: a clean-up"
+            "ITEM-1 twice verified is one item, ITEM-3 shipped; ITEM-2 left planned straight for done: a clean-up"
         );
         assert_eq!(week.merged_prs, 2, "the release promotion is left out");
         assert_eq!(week.runs, 1, "agent runs only");

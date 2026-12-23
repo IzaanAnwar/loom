@@ -53,7 +53,7 @@
     <form class="filters" aria-label="Filter the feed" onsubmit={(e) => (e.preventDefault(), set('work', work.trim().toUpperCase()))}>
       <label>
         <span>Item</span>
-        <input type="search" placeholder="CER-198" bind:value={work} onchange={() => set('work', work.trim().toUpperCase())} />
+        <input type="search" placeholder="ITEM-198" bind:value={work} onchange={() => set('work', work.trim().toUpperCase())} />
       </label>
       <label>
         <span>Repo</span>

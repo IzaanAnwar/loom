@@ -66,23 +66,67 @@ pub fn commits(command: &str, cwd: &str) -> Vec<String> {
         .collect()
 }
 
-/// The repos a command may add commits to (commit, merge, cherry-pick, revert, am, rebase,
-/// pull), each once, so their HEADs can be compared after it ran.
-pub fn commit_dirs(command: &str, cwd: &str) -> Vec<String> {
+/// The worktrees a Bash call may write, for its watches (`file_claim::made`): the hook's cwd always (a script or a
+/// tool may run git there), every folder a command in it runs in (`cd`, `git -C`), and the folders `git worktree add`
+/// is about to make (planned: not a worktree yet).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Heads {
+    pub dirs: Vec<String>,
+    pub planned: Vec<String>,
+    /// A git command in it moves HEAD or a branch: of the calls open in a worktree, its report goes to this one.
+    pub writes_git: bool,
+}
+
+/// git subcommands that move HEAD or a branch.
+const WRITES_GIT: &[&str] = &[
+    "commit",
+    "merge",
+    "rebase",
+    "pull",
+    "cherry-pick",
+    "revert",
+    "am",
+    "reset",
+    "checkout",
+    "switch",
+    "stash",
+    "update-ref",
+    "symbolic-ref",
+    "worktree",
+    "commit-tree",
+];
+
+/// `git worktree add`'s options that take a value.
+const WORKTREE_ADD_VALUED: &[&str] = &["-b", "-B", "--reason"];
+
+pub fn heads(command: &str, cwd: &str) -> Heads {
     let simples = shell::expand(command);
-    let mut out: Vec<String> = Vec::new();
+    let mut h = Heads { dirs: vec![cwd.to_string()], ..Default::default() };
+    let add = |list: &mut Vec<String>, d: String| {
+        if !list.contains(&d) {
+            list.push(d);
+        }
+    };
     for (s, dir) in walk(&simples, cwd) {
-        if matches!(
-            shell::git_sub(&s.words),
-            Some(("commit" | "merge" | "cherry-pick" | "revert" | "am" | "rebase" | "pull", _))
-        ) {
-            let d = git_dir(&s.words, Some(&dir)).unwrap_or(dir);
-            if !out.contains(&d) {
-                out.push(d);
+        let here = git_dir(&s.words, Some(&dir)).unwrap_or(dir);
+        add(&mut h.dirs, here.clone());
+        let Some((sub, args)) = shell::git_sub(&s.words) else { continue };
+        let moves_branch = sub == "branch"
+            && args.iter().any(|a| matches!(a.as_str(), "-m" | "-M" | "-f" | "--force" | "--move" | "-c" | "-C"));
+        h.writes_git |= WRITES_GIT.contains(&sub) || moves_branch;
+        if sub == "worktree" && args.first().map(String::as_str) == Some("add") {
+            let mut rest = args[1..].iter();
+            while let Some(a) = rest.next() {
+                if WORKTREE_ADD_VALUED.contains(&a.as_str()) {
+                    rest.next();
+                } else if !a.starts_with('-') {
+                    add(&mut h.planned, join(Some(&here), a));
+                    break;
+                }
             }
         }
     }
-    out
+    h
 }
 
 pub fn touches(command: &str, cwd: &str) -> Vec<Touch> {
@@ -165,7 +209,7 @@ mod tests {
 
     #[test]
     fn pushes_prs_and_merges_are_touches() {
-        let t = touches("cd ../app && git push -u origin cer-1-x", "/w/landing");
+        let t = touches("cd ../app && git push -u origin item-1-x", "/w/landing");
         assert_eq!(t, vec![Touch { what: "push", repo: None, dir: Some("/w/landing/../app".into()), pr: None }]);
         let t = touches("gh pr create -R acme/acme-landing --fill", "/w");
         assert_eq!(t[0].repo.as_deref(), Some("acme/acme-landing"));

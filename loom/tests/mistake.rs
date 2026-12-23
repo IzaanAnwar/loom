@@ -1,4 +1,4 @@
-//! CER-152 proofs through the real binary: hooks record observed mistakes on their own, `mistake add` records one
+//! LOOM-152 proofs through the real binary: hooks record observed mistakes on their own, `mistake add` records one
 //! tool call from its transcript or a person's or agent's note, and the reads count observed and human records only.
 
 mod common;

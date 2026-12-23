@@ -2,7 +2,7 @@
   import ChartFrame from './ChartFrame.svelte';
   import { duration, durationTicks, linear } from './scale';
 
-  /** CER-574: aging work in progress: one row per stage, one dot per open item at its age, against the 50th and
+  /** LOOM-574: aging work in progress: one row per stage, one dot per open item at its age, against the 50th and
    *  85th percentile of how long finished items took. A dot past the 85% line is old for its kind of work; a dot
    *  opens its item (`onpick`). */
   type Item = { id: string; label: string; hours: number };

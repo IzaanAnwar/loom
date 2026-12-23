@@ -10,7 +10,7 @@
   import Markdown from '../../lib/Markdown.svelte';
   import { diffLines } from '../room/diff';
 
-  /** CER-645: the one ask card every page shows (Needs you, the room, the decision and item pages). It stands alone:
+  /** LOOM-645: the one ask card every page shows (Needs you, the room, the decision and item pages). It stands alone:
    *  the question as a headline, what it is about and who asks, why it matters (always), the situation, what a merge
    *  gate's PR gives you to judge, a task's values to copy, before and after, your earlier answers, whether its asker
    *  is still there, the answers with what each does, Explain more, and the commands that are for agents folded.
@@ -60,7 +60,7 @@
   let explained = $state(false);
   let dropping = $state(false);
 
-  /** CER-637: the owner's own Approve and create on a plan an agent approved for them; their answer is the one that counts. */
+  /** LOOM-637: the owner's own Approve and create on a plan an agent approved for them; their answer is the one that counts. */
   async function approve() {
     if (off || !card.work_id) return;
     onsending?.(card.id);

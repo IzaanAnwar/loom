@@ -48,7 +48,7 @@ Before asking, record the decision in loom so it waits on the board too, with on
 ```
 loom decide ask "Skill audit <date>, from <your session>: which changes to apply" \
   "Which of these skill changes should I apply?" "Each applies only what you pick; nothing is deleted" \
-  --situation "<numbers behind the proposals>" --work <the item this audit runs under, CER-n> \
+  --situation "<numbers behind the proposals>" --work <the item this audit runs under, ITEM-n> \
   --option "Archive quiet-tool" --does "moves <folders the dry run listed> (plan 3f2a9c01d4e5b6a7)" \
   --option "Update alpha-review's description" --does "<before -> after, then loom skills record ...>"
 ```

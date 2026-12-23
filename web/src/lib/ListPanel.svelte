@@ -1,7 +1,7 @@
 <script lang="ts">
   import IdRef from './IdRef.svelte';
 
-  /** CER-574: the list behind a number or a chart mark: what a column, a dot or a count is made of, each item a
+  /** LOOM-574: the list behind a number or a chart mark: what a column, a dot or a count is made of, each item a
    *  link with its preview. Esc or Close puts the page back. */
   type Row = { id: string; title: string; meta?: string };
   let { title, rows, onclose }: { title: string; rows: Row[]; onclose: () => void } = $props();

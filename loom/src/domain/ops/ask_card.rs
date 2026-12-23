@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::clock::Ts;
 use crate::config::Config;
+use crate::domain::item_key::{self, ItemKeys};
 use crate::domain::model::*;
 use crate::error::Result;
 use crate::store::{DecisionQuery, Reader};
@@ -40,14 +41,14 @@ fn sentences(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A sentence that only says where the ask comes from: "From Nami, CER-607 landing planning, round 1 of 2." or one
+/// A sentence that only says where the ask comes from: "From Nami, ITEM-607 landing planning, round 1 of 2." or one
 /// naming an earlier decision it differs from ("distinct from D-999 ...").
 fn is_context(s: &str) -> bool {
     let lower = s.to_lowercase();
     (lower.starts_with("from ") && !s.trim_end().ends_with('?')) || lower.contains("distinct from d-")
 }
 
-/// Splits "From Nami, CER-607 (landing): which sections?" into its context and its topic, when it leads with one.
+/// Splits "From Nami, ITEM-607 (landing): which sections?" into its context and its topic, when it leads with one.
 fn split_from(text: &str) -> (Option<String>, String) {
     let t = text.trim();
     if t.to_lowercase().starts_with("from ")
@@ -81,11 +82,11 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// The ask as a headline (its topic and the sentence that asks, ending in "?") and where it comes from as a
-/// context line ("From Nami, CER-607 landing planning, round 1 of 2 · distinct from D-999 …"), from the decision's
+/// context line ("From Nami, ITEM-607 landing planning, round 1 of 2 · distinct from D-999 …"), from the decision's
 /// `what` and `ask`. A pop-up's `what` is "<header>: <the question, clipped>".
 pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     let mut context: Vec<String> = Vec::new();
-    // The topic: a pop-up's header, or a `decide ask` what without its "From X, CER-n:" lead.
+    // The topic: a pop-up's header, or a `decide ask` what without its "From X, ITEM-n:" lead.
     let topic = match super::question::pop_up_header(what, ask) {
         Some(h) => h,
         None if ask.starts_with(what.trim_end_matches('…').trim_end()) => String::new(),
@@ -94,7 +95,7 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     let (lead, topic) = split_from(&topic);
     context.extend(lead);
     let (mut topic, distinct) = split_distinct(&topic);
-    // A topic that only says where the ask comes from ("From Nami, CER-607 landing planning") is context too.
+    // A topic that only says where the ask comes from ("From Nami, ITEM-607 landing planning") is context too.
     if topic.to_lowercase().starts_with("from ") {
         context.push(std::mem::take(&mut topic));
     }
@@ -116,7 +117,7 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     }
     context.extend(distinct);
     let topic = topic.trim().trim_end_matches(':').to_string();
-    // The sentence that asks; with none, the topic alone names it ("Plan for CER-28: 3 items"), else the first line.
+    // The sentence that asks; with none, the topic alone names it ("Plan for ITEM-28: 3 items"), else the first line.
     // The first question is the one the ask leads with; later ones are follow-ups.
     let question = match asking.iter().find(|s| s.ends_with('?')) {
         Some(q) => q.clone(),
@@ -142,7 +143,7 @@ pub fn headline(what: &str, ask: &str) -> (String, Option<String>) {
     (clip(&head, 220), (!seen.is_empty()).then(|| clip(&seen.join(" · "), 240)))
 }
 
-/// A "why it matters" loom wrote, not the asker: the pop-up's old "Nami's next step (on CER-n)", its "CER-n “…”
+/// A "why it matters" loom wrote, not the asker: the pop-up's old "Nami's next step (on ITEM-n)", its "ITEM-n “…”
 /// waits on this answer", or none. The card says it afresh from the item (where it stands now), as no chip.
 pub fn placeholder_why(why: &str) -> bool {
     let w = why.trim().trim_end_matches('.').to_lowercase();
@@ -162,35 +163,22 @@ pub fn why_from_item(work: Option<&WorkRef>, pop_up: bool) -> String {
     }
 }
 
-/// The item ids (`CER-12`) a text names, each once, in order.
-fn item_ids(prefix: &str, text: &str) -> Vec<String> {
-    let want = format!("{}-", prefix.to_uppercase());
-    let mut out: Vec<String> = Vec::new();
-    for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
-        let up = w.to_uppercase();
-        let Some(n) = up.strip_prefix(&want) else { continue };
-        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && !out.contains(&up) {
-            out.push(up);
-        }
-    }
-    out
-}
-
-/// The first item id in `text` (`CER-12`) that exists: what an ask with no item is shown about (display only).
-pub fn linked_item(r: &dyn Reader, prefix: &str, text: &str) -> Result<Option<String>> {
-    for id in item_ids(prefix, text) {
-        if let Some(work) = r.work(&id)? {
-            return Ok(Some(work.id));
+/// The first item id in `text` that names an item, as its id now: what an ask with no item is shown about (display
+/// only).
+pub fn linked_item(r: &dyn Reader, keys: &ItemKeys, text: &str) -> Result<Option<String>> {
+    for id in keys.find(text) {
+        if let Some(now) = item_key::resolve(r, &id)? {
+            return Ok(Some(now));
         }
     }
     Ok(None)
 }
 
 /// The item an ask with none bound is recorded on, only when its words name exactly one item and it
-/// exists; a text naming two ("unlike CER-3, CER-4 …") is not guessed at.
-pub fn sole_item(r: &dyn Reader, prefix: &str, text: &str) -> Result<Option<String>> {
-    match item_ids(prefix, text).as_slice() {
-        [one] => Ok(r.work(one)?.map(|w| w.id)),
+/// exists; a text naming two ("unlike ITEM-3, ITEM-4 …") is not guessed at.
+pub fn sole_item(r: &dyn Reader, keys: &ItemKeys, text: &str) -> Result<Option<String>> {
+    match keys.find(text).as_slice() {
+        [one] => item_key::resolve(r, one),
         _ => Ok(None),
     }
 }
@@ -223,7 +211,7 @@ pub fn without_commands(text: &str) -> String {
     out
 }
 
-/// An ask's body without the "From X, CER-n …." sentence it opens with: the card shows that once, as its origin.
+/// An ask's body without the "From X, ITEM-n …." sentence it opens with: the card shows that once, as its origin.
 pub fn without_origin(ask: &str) -> String {
     let t = ask.trim_start();
     if t.to_lowercase().starts_with("from ")
@@ -283,13 +271,14 @@ pub const LOOM_SUBCOMMANDS: &[(&str, &[&str])] = &[
         &[
             "new", "find", "why", "show", "list", "edit", "snooze", "link-shared", "block", "unblock", "order", "cancel",
             "move", "link", "unlink", "link-issue", "unlink-issue", "plan", "jira", "after", "handoff", "decompose",
+            "rekey",
         ],
     ),
     (
         "decide",
         &[
-            "ask", "check", "present", "reword", "wait", "answer", "scope", "suggest", "supersede", "conflicts", "done",
-            "drop", "list", "show",
+            "ask", "check", "present", "reword", "wait", "answer", "scope", "suggest", "supersede", "conflicts", "digest",
+            "done", "drop", "list", "show",
         ],
     ),
 ];
@@ -530,34 +519,34 @@ pub fn merge_facts(r: &dyn Reader, cfg: &Config, d: &Decision) -> Result<Option<
 mod tests {
     use super::*;
 
-    /// D-1014's words: the headline is its header and the sentence that asks; "From Nami, CER-607 …" is context.
+    /// D-1014's words: the headline is its header and the sentence that asks; "From Nami, ITEM-607 …" is context.
     #[test]
     fn a_headline_is_the_question_and_its_origin_goes_to_the_context_line() {
-        let ask = "From Nami, CER-607 landing planning, round 1 of 2. All sections are back on localhost:3001. Before \
+        let ask = "From Nami, ITEM-607 landing planning, round 1 of 2. All sections are back on localhost:3001. Before \
                    any redesign starts, I need to know exactly what makes the sections below the hero feel generic to \
                    you. Which of these bother you?";
         let what = format!("Generic why: {}", clip(ask, 160));
         let (head, context) = headline(&what, ask);
         assert_eq!(head, "Generic why: Which of these bother you?");
-        assert_eq!(context.as_deref(), Some("From Nami, CER-607 landing planning, round 1 of 2"));
+        assert_eq!(context.as_deref(), Some("From Nami, ITEM-607 landing planning, round 1 of 2"));
     }
 
     #[test]
     fn a_decide_ask_loses_its_from_lead_and_distinct_clause() {
         let (head, context) = headline(
-            "From Mori, CER-645 (board trust audit): which merge gates only you pass, distinct from D-999 (copy)",
+            "From Mori, ITEM-645 (board trust audit): which merge gates only you pass, distinct from D-999 (copy)",
             "Which merge gates must you pass yourself?",
         );
         assert_eq!(head, "which merge gates only you pass: Which merge gates must you pass yourself?");
         let c = context.unwrap();
-        assert!(c.starts_with("From Mori, CER-645 (board trust audit)"), "{c}");
+        assert!(c.starts_with("From Mori, ITEM-645 (board trust audit)"), "{c}");
         assert!(c.contains("distinct from D-999"), "{c}");
         let (head, context) = headline("Approve the reminder email copy", "Approve it, or say what to change");
         assert_eq!(head, "Approve the reminder email copy");
         assert!(context.is_none());
-        let (head, _) = headline("Plan for CER-28: 3 items", "| Key | Title |\n|---|---|\n| a | b |");
-        assert_eq!(head, "Plan for CER-28: 3 items");
-        let (_, context) = headline("From Sora, CER-6 navbar, distinct from D-2 (which layout ships first)", "Which one?");
+        let (head, _) = headline("Plan for ITEM-28: 3 items", "| Key | Title |\n|---|---|\n| a | b |");
+        assert_eq!(head, "Plan for ITEM-28: 3 items");
+        let (_, context) = headline("From Sora, ITEM-6 navbar, distinct from D-2 (which layout ships first)", "Which one?");
         assert!(context.unwrap().ends_with("distinct from D-2 (which layout ships first)"));
     }
 
@@ -571,17 +560,17 @@ mod tests {
     #[test]
     fn a_placeholder_why_is_found_and_replaced_by_the_item() {
         assert!(placeholder_why("Nami's next step"));
-        assert!(placeholder_why("Nami's next step on CER-607."));
-        assert!(!placeholder_why("CER-644 merge (https://github.com/o/r/pull/1)"));
-        assert!(placeholder_why("CER-607 \u{201c}Landing plan\u{201d} waits on this answer"));
+        assert!(placeholder_why("Nami's next step on ITEM-607."));
+        assert!(!placeholder_why("ITEM-644 merge (https://github.com/o/r/pull/1)"));
+        assert!(placeholder_why("ITEM-607 \u{201c}Landing plan\u{201d} waits on this answer"));
         assert!(placeholder_why("Nami's turn waits on this answer"));
-        let w = WorkRef { id: "CER-607".into(), title: "Landing plan".into(), state: WorkState::InProgress, stage: Stage::Building };
-        assert_eq!(why_from_item(Some(&w), true), "CER-607 \u{201c}Landing plan\u{201d} (building) waits on your answer");
+        let w = WorkRef { id: "ITEM-607".into(), title: "Landing plan".into(), state: WorkState::InProgress, stage: Stage::Building };
+        assert_eq!(why_from_item(Some(&w), true), "ITEM-607 \u{201c}Landing plan\u{201d} (building) waits on your answer");
     }
 
     #[test]
     fn the_origin_sentence_is_shown_once() {
-        assert_eq!(without_origin("From Nami, CER-1 plan, round 1. All back. Which?"), "All back. Which?");
+        assert_eq!(without_origin("From Nami, ITEM-1 plan, round 1. All back. Which?"), "All back. Which?");
         assert_eq!(without_origin("Which one?"), "Which one?");
         assert_eq!(without_origin("From Nami: is it ok? Yes."), "From Nami: is it ok? Yes.");
     }
@@ -591,10 +580,10 @@ mod tests {
         let t = "Approve it; agents then run `loom decide wait D-882` and `ls -la`.";
         assert_eq!(agent_commands(t), vec!["loom decide wait D-882"]);
         assert_eq!(without_commands(t), "Approve it; agents then run (a step for agents, below) and `ls -la`.");
-        assert_eq!(without_commands("creating the 3 children (`loom work decompose CER-1`)"), "creating the 3 children");
-        assert!(lint("CER-507 is waiting for you to promote it")[0].contains("promote it"));
+        assert_eq!(without_commands("creating the 3 children (`loom work decompose ITEM-1`)"), "creating the 3 children");
+        assert!(lint("ITEM-507 is waiting for you to promote it")[0].contains("promote it"));
         assert!(lint("The landing page ships tomorrow").is_empty());
-        assert!(lint("then run loom work show CER-1 to see it")[0].contains("loom work show"));
+        assert!(lint("then run loom work show ITEM-1 to see it")[0].contains("loom work show"));
         assert!(lint("Loom decide wait D-4 after this").len() == 1);
     }
 
@@ -614,13 +603,14 @@ mod tests {
 
     #[test]
     fn only_one_named_item_is_recorded() {
-        assert_eq!(item_ids("CER", "About cer-12, see CER-12 and CER-9x"), vec!["CER-12"]);
-        assert_eq!(item_ids("CER", "unlike CER-3, CER-4 needs it"), vec!["CER-3", "CER-4"]);
+        let keys = ItemKeys::new(["ITEM"]);
+        assert_eq!(keys.find("About item-12, see ITEM-12 and ITEM-9x"), vec!["ITEM-12"]);
+        assert_eq!(keys.find("unlike ITEM-3, ITEM-4 needs it"), vec!["ITEM-3", "ITEM-4"]);
     }
 
     #[test]
     fn a_pr_body_gives_three_plain_lines() {
-        let body = "Work: CER-1\n\n## Summary\n<!-- hidden -->\n- Adds the **cart** table\n- Moves prices\n\nThird \
+        let body = "Work: ITEM-1\n\n## Summary\n<!-- hidden -->\n- Adds the **cart** table\n- Moves prices\n\nThird \
                     line here.\nFourth.\n\n🤖 Generated with tools";
         assert_eq!(summary_of(body), vec!["Adds the cart table", "Moves prices", "Third line here."]);
         assert_eq!(images_in("see /tmp/a.png and https://x.io/b.jpg, not c.png"), vec!["/tmp/a.png", "https://x.io/b.jpg"]);

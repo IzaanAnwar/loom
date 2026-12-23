@@ -2,10 +2,14 @@
 
 use serde_json::{Value, json};
 
-use super::node::{CheckContext, PrNode};
+use super::ci::{self, CiFacts};
+use super::node::{CheckBranch, CheckContext, CheckWorkflowRun, PrNode};
 use crate::clock::Ts;
 use crate::domain::model::*;
 use crate::domain::ops::local_proof::NOT_STARTED;
+
+/// The setting for how long after GitHub first showed a head its CI may count as green.
+pub const CI_SETTLE_KEY: &str = "sync.ci_settle";
 
 /// What one PR looks like now, before it is compared with the stored row.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +50,8 @@ pub struct CiRun {
     pub checks: Vec<(String, bool)>,
     /// When the last check finished.
     pub at: Option<Ts>,
+    /// Why the head is red when no check names it (a workflow that failed before running a job).
+    pub reason: Option<String>,
 }
 
 /// A submitted GitHub review by someone other than the author.
@@ -65,7 +71,7 @@ pub struct Who<'a> {
     pub stale_before: Option<Ts>,
 }
 
-pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
+pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, facts: CiFacts) -> Snapshot {
     let login = n.author.as_ref().map(|a| a.login.clone());
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let own = login.as_deref().is_some_and(|a| who.self_logins.iter().any(|s| same(a, s)));
@@ -98,7 +104,8 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
     };
     let commit = n.commits.iter().next().map(|c| &c.commit);
     let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
-    let (ci, contexts) = pr_checks(rollup, &n.head_ref_name);
+    let ci::Verdict { state: ci, contexts, hold: ci_hold, blocked: ci_blocked, slow_check: ci_slow_check } =
+        ci::verdict(n, commit, now, facts);
     let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
     let failed_checks = contexts
         .iter()
@@ -133,6 +140,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         mergeable: lower(&n.mergeable),
         merge_state: lower(&n.merge_state_status),
         updated_at: n.updated_at,
+        closed_at: n.closed_at,
         issues: n
             .closing_issues_references
             .iter()
@@ -152,8 +160,15 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
         commits: n.recent.as_ref().map(|h| h.total_count),
         named: Vec::new(),
         head_tree: commit.and_then(|c| c.tree.as_ref()).map(|t| t.oid.clone()),
-        more_checks: rollup.is_some_and(|r| r.contexts.page_info.as_ref().is_some_and(|p| p.has_next_page)),
-        unrelated_check_urls: rollup.into_iter().flat_map(|r| r.contexts.checks.iter())
+        more_checks: rollup.is_some_and(|r| r.truncated()),
+        ci_hold,
+        ci_slow_check,
+        ci_blocked,
+        head_seen_at: facts.head_seen,
+        read_at: Some(now),
+        unrelated_check_urls: rollup
+            .into_iter()
+            .flat_map(|r| r.contexts.checks.iter())
             .filter(|check| unrelated_push(check, &n.head_ref_name))
             .filter_map(|check| check.details_url.clone())
             .collect(),
@@ -212,6 +227,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
                 failed: checks.iter().filter(|(_, ok)| !*ok).map(|(n, _)| n.clone()).collect(),
                 checks,
                 at: contexts.iter().filter_map(|c| c.completed_at.or(c.created_at)).max(),
+                reason: pr.detail.ci_hold.clone().filter(|_| ci == CiState::Failure),
             })
         }
         _ => None,
@@ -220,18 +236,18 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts) -> Snapshot {
 }
 
 /// GitHub's commit rollup can include deployment runs on a tag or branch other than the PR's head ref.
-fn pr_checks<'a>(rollup: Option<&'a super::node::Rollup>, head_ref: &str) -> (CiState, Vec<&'a CheckContext>) {
+pub(super) fn pr_checks<'a>(
+    rollup: Option<&'a super::node::Rollup>,
+    head_ref: &str,
+) -> (CiState, Vec<&'a CheckContext>) {
     let Some(rollup) = rollup else { return (CiState::None, Vec::new()) };
-    let contexts: Vec<_> =
-        rollup.contexts.checks.iter().filter(|check| !unrelated_push(check, head_ref)).collect();
+    let contexts: Vec<_> = rollup.contexts.checks.iter().filter(|check| !unrelated_push(check, head_ref)).collect();
     let state = match rollup.state.as_str() {
         "SUCCESS" => CiState::Success,
         "FAILURE" | "ERROR" => CiState::Failure,
         _ => CiState::Pending,
     };
-    if contexts.len() == rollup.contexts.checks.iter().count()
-        || rollup.contexts.page_info.as_ref().is_some_and(|page| page.has_next_page)
-    {
+    if contexts.len() == rollup.contexts.checks.iter().count() || rollup.truncated() {
         return (state, contexts);
     }
     let filtered_state = if contexts.is_empty() {
@@ -247,10 +263,13 @@ fn pr_checks<'a>(rollup: Option<&'a super::node::Rollup>, head_ref: &str) -> (Ci
 }
 
 fn unrelated_push(check: &CheckContext, head_ref: &str) -> bool {
-    check.check_suite.as_ref().is_some_and(|suite| {
-        suite.workflow_run.as_ref().and_then(|run| run.event.as_deref()) == Some("push")
-            && suite.branch.as_ref().is_some_and(|branch| branch.name != head_ref)
-    })
+    let suite = check.check_suite.as_ref();
+    suite.is_some_and(|s| pushed_elsewhere(s.branch.as_ref(), s.workflow_run.as_ref(), head_ref))
+}
+
+/// A suite run by a push to a ref other than the PR's head branch (a tag's deploy).
+pub(super) fn pushed_elsewhere(branch: Option<&CheckBranch>, run: Option<&CheckWorkflowRun>, head_ref: &str) -> bool {
+    run.and_then(|r| r.event.as_deref()) == Some("push") && branch.is_some_and(|b| b.name != head_ref)
 }
 
 /// The one verdict on a check: green (success, neutral, skipped), failed (any other conclusion, a failed or errored
@@ -306,6 +325,17 @@ pub fn review_rounds_in(body: &str) -> u32 {
         }
     }
     count.max(highest)
+}
+
+/// A failed check that was cancelled or superseded rather than failing.
+fn cancelled(check: &Value) -> bool {
+    matches!(check.get("conclusion").and_then(Value::as_str), Some("cancelled" | "stale"))
+}
+
+/// Some stored check failed, and every failed one was cancelled or superseded.
+pub fn only_cancelled(checks: &[Value]) -> bool {
+    let mut failed = checks.iter().filter(|c| stored_state(c) == CiState::Failure).peekable();
+    failed.peek().is_some() && failed.all(cancelled)
 }
 
 /// The verdict `check_json` stored on a check (`check_state`); a check stored without one is still running.
@@ -388,16 +418,35 @@ mod tests {
         assert_eq!(job(json!([]))["not_started"], Value::Null);
     }
 
+    /// A head red from a workflow that never ran a job says why in its `pr.ci` run, as no check names it.
+    #[test]
+    fn a_run_red_without_a_failed_check_says_why() {
+        let lint = json!({"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
+            "completedAt": "2026-11-04T11:30:00Z"});
+        let broken = json!({"status": "COMPLETED", "conclusion": "STARTUP_FAILURE", "app": {"slug": "github-actions"}});
+        let commit = json!({"oid": "6e0167e", "checkSuites": {"nodes": [broken]},
+            "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": [lint]}}});
+        let node = json!({"number": 1, "title": "t", "url": "https://github.com/o/r/pull/1", "state": "OPEN",
+            "isDraft": false, "createdAt": "2026-11-04T11:00:00Z", "headRefName": "b", "headRefOid": "6e0167e",
+            "commits": {"nodes": [{"commit": commit}]}});
+        let node: PrNode = serde_json::from_value(node).unwrap();
+        let who = Who { self_logins: &[], author_id: None, work_id: None, stale_before: None };
+        let at = "2026-11-04T12:00:00Z".parse().unwrap();
+        let run = snapshot("o/r", &node, who, at, CiFacts::default()).ci_run.unwrap();
+        assert!(!run.ok && run.failed.is_empty(), "{run:?}");
+        assert!(run.reason.as_deref().is_some_and(|r| r.contains("failed before running a job")), "{run:?}");
+    }
+
     #[test]
     fn open_and_merged_prs_keep_their_changed_files() {
         let repos: Value = serde_json::from_str(include_str!("../../fixtures/gh/graphql-repos.json")).unwrap();
         let mut node = repos.pointer("/data/open/nodes/0").unwrap().clone();
         let now: Ts = "2026-11-04T12:00:00Z".parse().unwrap();
         let who = || Who { self_logins: &[], author_id: None, work_id: None, stale_before: None };
-        let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now);
+        let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now, CiFacts::default());
         assert_eq!(open.pr.detail.files.len(), 2, "the council reads an open PR's paths (migration numbers)");
         node["state"] = "MERGED".into();
-        let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now);
+        let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now, CiFacts::default());
         assert_eq!(merged.pr.detail.files, vec!["internal/dnssec/rollover.go", "migrations/0042_ds.sql"]);
         assert_eq!(merged.pr.detail.changed_files, Some(2));
     }
@@ -416,7 +465,8 @@ mod tests {
         node["author"]["login"] = "OwnerPersonal".into();
         let logins = vec!["owner-work".to_string(), "ownerpersonal".to_string()];
         let who = Who { self_logins: &logins, author_id: None, work_id: None, stale_before: None };
-        let snap = snapshot("r", &serde_json::from_value(node).unwrap(), who, "2026-11-04T12:00:00Z".parse().unwrap());
+        let at = "2026-11-04T12:00:00Z".parse().unwrap();
+        let snap = snapshot("r", &serde_json::from_value(node).unwrap(), who, at, CiFacts::default());
         assert!(snap.own, "a PR written under an alias is the owner's own");
     }
 
@@ -455,7 +505,8 @@ fn a_tag_deploy_failure_does_not_count_as_pr_ci() {
             "name": "Deploy", "status": "COMPLETED", "conclusion": "FAILURE",
             "checkSuite": {"branch": {"name": "v1.2.3"}, "workflowRun": {"event": "push"}}
         }]}
-    })).unwrap();
+    }))
+    .unwrap();
     let (state, checks) = pr_checks(Some(&rollup), "feature");
     assert_eq!(state, CiState::None);
     assert!(checks.is_empty());

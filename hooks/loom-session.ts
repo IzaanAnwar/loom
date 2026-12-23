@@ -36,11 +36,11 @@ export type InboxItem = {
   stoppedAgent: string | null
   // The message (`M-n`) a room item is about.
   msgId: string | null
-  // The work item (`CER-n`) it is about.
+  // The work item (`ITEM-n`) it is about.
   workId: string | null
   // The wait (`W-n`) that fired or timed out.
   waitId: string | null
-  // A room message the owner wrote on the board (CER-316): its id goes in the prompt, its text through the hook.
+  // A room message the owner wrote on the board (LOOM-316): its id goes in the prompt, its text through the hook.
   fromOwner: boolean
 }
 export type RunRow = { id: string; kind: string; state: string; agentId: string | null }
@@ -238,7 +238,7 @@ export function runFor(runs: RunRow[], agentId: string | undefined): string | un
   return runs.find(run => run.kind === 'session' && !ENDED.has(run.state))?.id
 }
 
-// The work item an Agent prompt names on its `Work: CER-n` line.
+// The work item an Agent prompt names on its `Work: ITEM-n` line.
 export const workRef = (prompt: string): string | undefined => WORK_LINE.exec(prompt)?.[1]
 
 // `loom usage add` for a turn: the four counts as the API reported them, kept apart, and the model.
@@ -375,7 +375,10 @@ export const register: Register = on => {
       if (stopped !== undefined) stopped.nextAt = Math.max(stopped.nextAt, until)
       for (const [, a] of stoppedAgents) if (!a.running && !a.told) a.nextAt = Math.max(a.nextAt, until)
     }
+    // A session the process moved to since (a /resume) gets no resume prompt: its error was another session's,
+    // and loom holds a resumed session until its person prompts it.
     const tryResume = async () => {
+      await followSession()
       const sid = sessionId
       if (!isDue(await $.clock.now())) return
       const usage = await soft(() => $.session.usage())

@@ -19,7 +19,7 @@
   const open = () => ui.openPeek(card.id);
   const moved = $derived(provenance(card.stage_cause));
   // The newest PR by number, whatever order the server sent them in.
-  // CER-645: a parent with no PR of its own shows its children's (kept apart, so no PR counts twice).
+  // LOOM-645: a parent with no PR of its own shows its children's (kept apart, so no PR counts twice).
   const shownPrs = $derived(card.prs.length ? card.prs : (card.child_prs ?? []));
   const newest = $derived(shownPrs.length ? [shownPrs.reduce((a, b) => (b.number > a.number ? b : a))] : []);
 </script>

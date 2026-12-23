@@ -1,13 +1,16 @@
 //! Claude Code hooks. Each reads the hook's stdin JSON and fails open: any error lets the call through,
 //! and only PreToolUse's deny on a positive match stops anything.
 
+mod claims;
 mod commit_watch;
 mod compact;
 mod coord;
 mod mistake;
+mod patch;
 mod paths;
 mod policy;
 pub mod poll;
+mod push;
 mod rules;
 mod shell;
 mod system;
@@ -26,12 +29,14 @@ use crate::cli::app::{App, Caller, Out};
 use crate::config::Config;
 use crate::domain::event::ty;
 use crate::domain::input::RunStart;
+use crate::domain::item_key::ItemKeys;
 use crate::domain::mask::mask_command;
 use crate::domain::model::*;
+use crate::domain::ops::file_claim::made::{self, How};
 use crate::domain::ops::{self, Ctx};
 use crate::domain::runtime::{self, Runtime};
 use crate::error::Result;
-use crate::store::{DecisionQuery, EventQuery, Reader, RunQuery, Tx};
+use crate::store::{DecisionQuery, EventQuery, PrQuery, Reader, RunQuery, Tx};
 
 const RESUMABLE: &[ExecState] = &[ExecState::Interrupted, ExecState::Lost, ExecState::Stalled];
 const RESUMABLE_WINDOW: Duration = Duration::from_secs(7 * 86_400);
@@ -67,6 +72,9 @@ pub enum HookCmd {
     PermissionDenied,
 }
 
+/// What a hook may spend in all, under its runtime's 10 s timeout.
+pub const HOOK_TIME: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// The fields of a runtime's hook input that loom reads; every event sends a subset.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -97,6 +105,12 @@ struct Input {
 
 pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
     let cmd = args.cmd;
+    // A hook's runtime goes on without it after its timeout (10 s): no wait for the database outlasts that, so a
+    // claim answers busy instead of being cut off and letting its edit through unreserved. Asking the owner waits
+    // for him.
+    if !matches!(cmd, HookCmd::PreAsk) {
+        app.db.set_deadline(std::time::Instant::now() + HOOK_TIME)?;
+    }
     let runtime = args.runtime.as_deref().and_then(Runtime::by_process).unwrap_or(runtime::CLAUDE_CODE);
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
@@ -105,7 +119,7 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
     app.read_as_caller();
     note_ran(app, &cmd, &input, runtime);
     let done = match cmd {
-        HookCmd::SessionStart => session_start(app, &input),
+        HookCmd::SessionStart => session_start(app, &input, runtime),
         HookCmd::Context => context(app, &input),
         HookCmd::PreBash => pre_bash(app, &input),
         HookCmd::PreRead => pre_read(app, &input),
@@ -128,7 +142,7 @@ pub fn run(app: &mut App, args: HookArgs) -> Result<Out> {
         }
     };
     Ok(done.unwrap_or_else(|e| {
-        eprintln!("loom hook: {}", e.message);
+        crate::errln!("loom hook: {}", e.message);
         silent()
     }))
 }
@@ -177,13 +191,15 @@ fn note_ran(app: &mut App, cmd: &HookCmd, input: &Input, runtime: Runtime) {
     let via = std::env::var("LOOM_FOUND_VIA").ok();
     let name = hook_name(cmd);
     // A read first: the write transaction is taken only when the mark is due (once a minute per hook).
-    let due = app.read(|r, ctx| crate::cli::core::setup::due(r, &folder, name, via.as_deref(), ctx.now)).unwrap_or(true);
+    let due =
+        app.read(|r, ctx| crate::cli::core::setup::due(r, &folder, name, via.as_deref(), ctx.now)).unwrap_or(true);
     if !due {
         return;
     }
-    let r = app.write(Source::Hook, |tx, ctx| crate::cli::core::setup::mark(tx, &folder, name, via.as_deref(), ctx.now));
+    let r =
+        app.write(Source::Hook, |tx, ctx| crate::cli::core::setup::mark(tx, &folder, name, via.as_deref(), ctx.now));
     if let Err(e) = r {
-        eprintln!("loom hook: mark: {}", e.message);
+        crate::errln!("loom hook: mark: {}", e.message);
     }
 }
 
@@ -257,11 +273,11 @@ pub fn ran(command: &[String]) -> Vec<Ran> {
 }
 
 fn silent() -> Out {
-    Out { json: Value::Null, text: String::new(), exit: 0, raw: false }
+    Out { json: Value::Null, text: String::new(), exit: 0, raw: false, as_written: false }
 }
 
 fn reply(v: Value) -> Out {
-    Out { text: v.to_string(), json: v, exit: 0, raw: false }
+    Out { text: v.to_string(), json: v, exit: 0, raw: false, as_written: false }
 }
 
 fn added_context(input: &Input, default_event: &str, text: String) -> Out {
@@ -315,7 +331,7 @@ impl Shown {
     }
 }
 
-fn session_start(app: &mut App, input: &Input) -> Result<Out> {
+fn session_start(app: &mut App, input: &Input, runtime: Runtime) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let me = system::agent_process();
     let host = system::hostname();
@@ -327,20 +343,38 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
                 ops::session::end(tx, ctx, other, "process gone", Some(&format!("session.gone:{other}:{pid}")))?;
             }
         }
-        if !session_is_live(&*tx, sid)? {
+        let was_live = session_is_live(&*tx, sid)?;
+        if !was_live {
             ops::session::start(tx, ctx, sid, input.cwd.as_deref(), how, None)?;
+        }
+        if how == "resume" {
+            ops::resume::reopened(tx, ctx, sid, "resume")?;
         }
         keep_transcript(tx, sid, input.transcript_path.as_deref())?;
         name_if_unnamed(tx, ctx, sid)?;
         ops::room::set_presence(tx, sid, "idle", ctx.now)?;
-        if let Some((pid, comm)) = &me {
-            let ev = ctx
-                .event(ty::SESSION_PROCESS)
-                .session(Some(sid))
-                .data(json!({"pid": pid, "comm": comm, "host": host}))
-                .dedupe(format!("{}:{sid}:{pid}", ty::SESSION_PROCESS));
-            ops::emit(tx, ctx, ev)?;
+        // The runtime and account a resume needs, with the process when found.
+        let account = account_folder(runtime, input.transcript_path.as_deref());
+        // A live session keeps the account it started under; only a fresh start or a resume records one.
+        if !was_live || how == "resume" {
+            tx.set_session_account(sid, &account)?;
         }
+        let (data, key) = match &me {
+            Some((pid, comm)) => (
+                json!({"pid": pid, "comm": comm, "host": host, "runtime": runtime.process, "account": account}),
+                pid.to_string(),
+            ),
+            None => (
+                json!({"host": host, "runtime": runtime.process, "account": account}),
+                format!("{}:{account}", runtime.process),
+            ),
+        };
+        let ev = ctx
+            .event(ty::SESSION_PROCESS)
+            .session(Some(sid))
+            .data(data)
+            .dedupe(format!("{}:{sid}:{key}", ty::SESSION_PROCESS));
+        ops::emit(tx, ctx, ev)?;
         let adopted = ops::inbox::adopt(tx, ctx, sid)?;
         let brief = ops::briefing::brief(tx, ctx, Some(sid), true)?;
         let mine = shown(&*tx, ctx.now, Some(sid))?.mine;
@@ -366,6 +400,10 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
             rows.extend(id.clone().map(|id| (id, start..messages.len())));
         }
         let mut parts = vec![named(b.head)?];
+        let reopened = ops::resume::awaits_person(r, sid)?;
+        if reopened {
+            parts.push(text::RESUMED.to_string());
+        }
         parts.extend(warning);
         parts.extend(packet);
         parts.push(shown(r, ctx.now, Some(sid))?.text());
@@ -382,7 +420,7 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
         parts.push(text::resumable(&runs, more));
         parts.push(named(b.rest)?);
         parts.push(format!("loom: {}", ops::capacity::compute(r, ctx)?.line));
-        parts.push(text::room_join(&ops::room::who(r, ctx, false)?));
+        parts.push(text::room_join(&ops::room::who(r, ctx, false)?, reopened));
         parts.extend(crate::cli::core::plugin::stale_note());
         let full = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
         Ok((text::capped(&full, BRIEF_CAP), text::rows_kept(&full, BRIEF_CAP, &rows)))
@@ -391,6 +429,24 @@ fn session_start(app: &mut App, input: &Input) -> Result<Out> {
     // Only the messages whose row survived the cap whole are read; the rest wait for `loom room read`.
     app.write(Source::Hook, |tx, ctx| ops::briefing::ack_shown(tx, ctx, &brief, |m| kept.contains(&m.id)))?;
     Ok(added_context(input, "SessionStart", text))
+}
+
+/// The session's account folder: the runtime's config variable, else its transcript's folder, else the default.
+/// A folder in the home folder is kept by name, any other by full path.
+fn account_folder(runtime: Runtime, transcript: Option<&str>) -> String {
+    let env = std::env::var(runtime.config_dir_var).ok().filter(|d| !d.trim().is_empty());
+    let Some(dir) = env else {
+        return match runtime == runtime::CLAUDE_CODE {
+            true => crate::cli::core::setup::folder_name(None, transcript),
+            false => runtime.home_dir().to_string(),
+        };
+    };
+    let path = std::path::Path::new(dir.trim().trim_end_matches('/'));
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home.is_some_and(|h| path.parent() == Some(h.as_path())) {
+        true => crate::cli::core::setup::folder_name(Some(&dir), None),
+        false => path.display().to_string(),
+    }
 }
 
 /// The session run keeps its transcript's path, so `loom mistake add --tool-use` finds the call without being told.
@@ -515,8 +571,9 @@ fn remember_reminder(tx: &mut dyn Tx, sid: &str, decisions: &[Decision]) -> Resu
 /// live, so one loom never saw start (it began before the plugin's hooks were installed) or wrongly ended is started
 /// here.
 fn context(app: &mut App, input: &Input) -> Result<Out> {
+    let main = input.session_id.as_deref().filter(|_| input.agent_id.is_none());
     let answered = owner_prompt_answers(app, input);
-    let (decisions, messages, repeated, named) = app.write(Source::Hook, |tx, ctx| {
+    let (decisions, messages, repeated, named, waited) = app.write(Source::Hook, |tx, ctx| {
         if let Some(sid) = input.session_id.as_deref()
             && input.agent_id.is_none()
             && !session_is_live(&*tx, sid)?
@@ -529,6 +586,12 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         if input.agent_id.is_none() && input.prompt.as_deref().is_some_and(|p| !ops::cockpit::is_loom_prompt(p)) {
             ops::cockpit::saw_owner_prompt(tx, ctx.now)?;
         }
+        // loom sends no prompt of its own while a reopened session waits (its inbox is empty), so this one is
+        // its person's.
+        let waited = match main {
+            Some(sid) => ops::resume::prompted(tx, ctx, sid)?,
+            None => false,
+        };
         let messages = match input.session_id.as_deref() {
             Some(sid) => {
                 if input.agent_id.is_none() {
@@ -552,7 +615,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         };
         if let (None, Some(p)) = (&input.agent_id, input.prompt.as_deref())
             && !ops::cockpit::is_loom_prompt(p)
-            && crate::domain::planning::states_outcome(p, &ctx.cfg.work.prefix)
+            && crate::domain::planning::states_outcome(p, &ItemKeys::load(ctx.cfg, &*tx)?)
         {
             let note = "loom: this reads like a new outcome to plan. Plan it with the plan-work skill: a plan file, \
                         `loom work decompose <parent> --plan <file> --check` until no BLOCK remains, then --propose.";
@@ -583,7 +646,7 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
                 .collect::<Vec<_>>()
                 .join("\n\n");
         }
-        Ok((decisions, messages, repeated, named))
+        Ok((decisions, messages, repeated, named, waited))
     })?;
     // A wake-up prompt for messages a tool call already showed (the module queued it while the turn ran): no new
     // turn for nothing.
@@ -594,8 +657,23 @@ fn context(app: &mut App, input: &Input) -> Result<Out> {
         })));
     }
     let reminder = if repeated { String::new() } else { decisions.own_text() };
+    // A prompt mid-turn closes no running call (P3): it only judges what the session's worktrees made so far.
+    let claims = match commit_watch::member(input) {
+        Some(me) => {
+            let checker = made::Checker { me: Some(me), gone: None };
+            let (reports, judged) = commit_watch::check_now(app, &How::Look, &checker);
+            let mut notes = reports;
+            notes.extend(commit_watch::scan(app, judged));
+            notes.join("\n")
+        }
+        None => String::new(),
+    };
+    let messages = match waited {
+        true => text::waiting_messages(&messages),
+        false => text::messages(&messages),
+    };
     let parts: Vec<String> =
-        [answered, named, text::messages(&messages), reminder].into_iter().filter(|p| !p.is_empty()).collect();
+        [answered, named, messages, reminder, claims].into_iter().filter(|p| !p.is_empty()).collect();
     Ok(added_context(input, "UserPromptSubmit", parts.join("\n\n")))
 }
 
@@ -651,7 +729,8 @@ fn named_items(r: &dyn Reader, prompt: &str) -> Result<String> {
                 lines.push(format!("- {id} ({}): {}{answer}", d.state.as_str(), flat(&d.what)));
             }
         } else if let Some(w) = r.work(&id)? {
-            lines.push(format!("- {id} ({}): {}", w.stage.as_str(), flat(&w.title)));
+            let moved = if w.id == id { String::new() } else { format!(", now {}", w.id) };
+            lines.push(format!("- {id} ({}{moved}): {}", w.stage.as_str(), flat(&w.title)));
         }
     }
     if lines.is_empty() {
@@ -679,6 +758,9 @@ fn only_mail_prompt(prompt: &str) -> bool {
         })
 }
 
+/// How far back a PR's base counts as a protected base (§5).
+const BASES_WITHIN: i64 = 90 * 24 * 3600;
+
 /// PR authorship from loom's `pr` table (filled by the gh sync), else from `gh pr view`.
 struct PrAuthors<'a> {
     app: &'a mut App,
@@ -686,6 +768,29 @@ struct PrAuthors<'a> {
 }
 
 impl policy::Authors for std::cell::RefCell<PrAuthors<'_>> {
+    fn bases(&self, slug: &str) -> push::Bases {
+        let mut this = self.borrow_mut();
+        let read = this.app.read(|r, ctx| {
+            let q = PrQuery { states: vec![PrState::Open, PrState::Draft, PrState::Merged], ..Default::default() };
+            let repo = ops::file_claim::repo_of_slug(ctx, slug);
+            let mut b = push::Bases::default();
+            for pr in r.prs(&q)?.into_iter().filter(|p| ops::file_claim::repo_of_slug(ctx, &p.repo) == repo) {
+                match pr.state {
+                    PrState::Merged if pr.merged_at.is_some_and(|t| ctx.now.secs_since(t) <= BASES_WITHIN) => {
+                        b.merged_into.extend(pr.base.clone());
+                    }
+                    PrState::Open | PrState::Draft => {
+                        b.open_into.extend(pr.base.clone());
+                        b.open_heads.extend(pr.branch.clone());
+                    }
+                    _ => {}
+                }
+            }
+            Ok(b)
+        });
+        read.unwrap_or_default()
+    }
+
     fn has_review_grant(&self, pr: &shell::PrRef) -> bool {
         let (Some(repo), Some(number)) = (pr.repo.as_deref(), pr.number) else { return false };
         self.borrow_mut()
@@ -792,18 +897,30 @@ fn pre_read(app: &mut App, input: &Input) -> Result<Out> {
     if let Some(reason) = policy::file_tool_denied(tool, &input.tool_input, &data_paths(app), &cwd) {
         return Ok(guard_block(app, input, reason.to_string()));
     }
-    if !EDIT_TOOLS.contains(&tool) {
+    if !EDIT_TOOLS.contains(&tool) && tool != PATCH_TOOL {
         return Ok(silent());
+    }
+    if input.session_id.is_some() {
+        let tool_use = input.tool_use_id.as_deref();
+        let claimed = match tool {
+            PATCH_TOOL => claims::on_patch(app, &input.tool_input, &cwd, tool_use),
+            _ => claims::on_edit(app, tool, &input.tool_input, &cwd, tool_use),
+        };
+        if let Some(refusal) = claimed {
+            return Ok(refuse_tool(refusal));
+        }
     }
     let advice = rules::on_edit(app, input).unwrap_or_else(log_rules).unwrap_or_default();
     Ok(added_context(input, "PreToolUse", advice))
 }
 
 const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+/// Codex's patch tool: judged like an edit tool, on the files its patch would leave.
+const PATCH_TOOL: &str = "apply_patch";
 
 /// A rules hook that failed adds nothing; the call goes on.
 fn log_rules(e: crate::error::Error) -> Option<String> {
-    eprintln!("loom hook: rules: {}", e.message);
+    crate::errln!("loom hook: rules: {}", e.message);
     None
 }
 
@@ -816,9 +933,9 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
     let (Some(sid), Some(tool_use)) = (input.session_id.clone(), input.tool_use_id.clone()) else {
         return Ok(silent());
     };
-    let prefix = app.cfg.work.prefix.clone();
-    let kind = crate::domain::kind::classify_with(prompt, agent_type.as_deref(), &prefix, &brief_start);
-    let work = crate::domain::kind::work_ref(prompt, &prefix);
+    let keys = app.item_keys()?;
+    let kind = crate::domain::kind::classify_with(prompt, agent_type.as_deref(), &keys, &brief_start);
+    let work = crate::domain::kind::work_ref(prompt, &keys);
     let headline = crate::domain::kind::headline(prompt);
     let topic = headline.as_deref().map(|h| topic_text(work.as_deref(), h));
     let spawn = ops::queue::Spawn {
@@ -835,14 +952,15 @@ fn pre_agent(app: &mut App, input: &Input) -> Result<Out> {
     if spawn.kind == RunKind::Builder
         && let Err(e) = crate::cli::core::heavy::measure_room(app)
     {
-        eprintln!("loom: could not measure the machine for builders: {e}");
+        crate::errln!("loom: could not measure the machine for builders: {e}");
     }
     let admitted = app.write(Source::Hook, |tx, ctx| {
-        let known = match &spawn.work_id {
-            Some(w) => tx.work(w)?.is_some(),
-            None => true,
+        // The item its `Work:` line names, as its id now (an id `loom work rekey` moved names its item).
+        let work_id = match &spawn.work_id {
+            Some(w) => crate::domain::item_key::resolve(&*tx, w)?,
+            None => None,
         };
-        let spawn = ops::queue::Spawn { work_id: spawn.work_id.clone().filter(|_| known), ..spawn.clone() };
+        let spawn = ops::queue::Spawn { work_id, ..spawn.clone() };
         ops::queue::admit(tx, ctx, &tool_use, &spawn)
     })?;
     if let ops::queue::Admit::Queued(place) = admitted {
@@ -924,8 +1042,10 @@ fn pre_ask(app: &mut App, input: &Input) -> Result<Out> {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let mut notes =
-        vec![format!("loom recorded this as {}; the owner can also answer it on the board's Now page.", ids.join(", "))];
+    let mut notes = vec![format!(
+        "loom recorded this as {}; the owner can also answer it on the board's Now page.",
+        ids.join(", ")
+    )];
     notes.extend(questions.iter().filter_map(|q| ops::question::pop_up_warning(min, q)));
     notes.extend(asked.iter().filter_map(|a| match a {
         ops::cockpit::Asked::Opened { note: Some(n), decision } => Some(format!("{decision}: {n}")),
@@ -997,14 +1117,14 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             ops::emit(tx, ctx, ctx.event(ty::POLL_REFUSED).subject(mask_command(command)).data(data)).map(drop)
         };
         if let Err(e) = app.write(Source::Hook, refused) {
-            eprintln!("loom hook: poll record: {}", e.message);
+            crate::errln!("loom hook: poll record: {}", e.message);
         }
         return Ok(guard_block(app, input, poll::refusal(poll)));
     }
-    let prefix = cfg.work.prefix.clone();
     // The branches the line creates, read as the shell reads it; a claim run and
-    // succeeded first in an `&&` chain covers its branch, anything else is checked.
-    for (branch, id) in policy::branches_to_check(command, &prefix) {
+    // succeeded first in an `&&` chain covers its branch, anything else is checked. Only git makes branches.
+    let branches = if command.contains("git") { policy::branches_to_check(command, &app.item_keys()?) } else { vec![] };
+    for (branch, id) in branches {
         if let Some(reason) = app.read(|r, ctx| branch_refusal(r, ctx, &branch, &id))? {
             return Ok(guard_block(app, input, reason));
         }
@@ -1023,14 +1143,14 @@ fn pre_bash(app: &mut App, input: &Input) -> Result<Out> {
             calls_loom: policy::calls_loom(command),
             at: app.clock.now(),
         };
-        if let Err(e) = app.write(Source::Hook, |tx, _| ops::call::start(tx, &call)) {
-            eprintln!("loom hook: call record: {}", e.message);
-        }
-        match commit_watch::start(app, id, command, &cwd) {
-            Ok(stale) => {
-                commit_watch::scan(app, stale);
-            }
-            Err(e) => eprintln!("loom hook: commit watch: {}", e.message),
+        // The call and its watches on the worktrees it may write, in one write (no process: file reads only).
+        let watches = commit_watch::open(input, id, command, &cwd);
+        let started = app.write(Source::Hook, |tx, _| {
+            ops::call::start(tx, &call)?;
+            commit_watch::write_open(tx, &watches)
+        });
+        if let Err(e) = started {
+            crate::errln!("loom hook: call record: {}", e.message);
         }
     }
     let warnings = app.read(|r, ctx| coordination(r, ctx, command, &cwd, sid)).unwrap_or_default();
@@ -1157,7 +1277,7 @@ fn branch_refusal(r: &dyn Reader, ctx: &Ctx, branch: &str, id: &str) -> Result<O
 }
 
 /// The files a merged PR changes as the last sync read them (GitHub's diff against the merge base, so a branch
-/// update that merged the base in adds none: CER-308), when the list is whole.
+/// update that merged the base in adds none: LOOM-308), when the list is whole.
 fn merged_files(r: &dyn Reader, url: &str) -> Result<Option<Vec<String>>> {
     let whole = |p: &Pr| {
         !p.detail.files.is_empty() && p.detail.changed_files.is_none_or(|n| n as usize <= p.detail.files.len())
@@ -1283,11 +1403,24 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             (field(&["to", "agent_id", "recipient"]), field(&["message", "content", "text"]))
             && let Err(e) = app.write(Source::Hook, |tx, ctx| ops::run::rebind_on_message(tx, ctx, &to, &text))
         {
-            eprintln!("loom hook: moving a resumed run to its new item: {}", e.message);
+            crate::errln!("loom hook: moving a resumed run to its new item: {}", e.message);
         }
     }
     let failure = (input.hook_event_name.as_deref() == Some("PostToolUseFailure"))
         .then(|| input.error.as_deref().unwrap_or("failed"));
+    if let (Some(tool_use), Some(tool)) = (input.tool_use_id.as_deref(), input.tool_name.as_deref())
+        && (EDIT_TOOLS.contains(&tool) || tool == PATCH_TOOL)
+        && let Err(e) = claims::after_tool(
+            app,
+            tool,
+            &input.tool_input,
+            input.cwd.as_deref().unwrap_or("/"),
+            tool_use,
+            failure.is_some(),
+        )
+    {
+        crate::errln!("loom hook: file claim: {}", e.message);
+    }
     let call = tools::Call {
         id: input.tool_use_id.as_deref(),
         tool: input.tool_name.as_deref().unwrap_or(""),
@@ -1321,7 +1454,6 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
     let denied = failure.and_then(mistake::denial);
     let job = |kind| facts.iter().find(|f| f.kind == kind).map(|f| f.subject.clone());
     let (started_job, ended_job) = (job(ty::JOB_STARTED), job(ty::JOB_ENDED));
-    let mut watch = None;
     let mut due = None;
     let mut sync_due = false;
     let repeated = app.write(Source::Hook, |tx, ctx| {
@@ -1329,7 +1461,10 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(id) = input.tool_use_id.as_deref().filter(|_| started_job.is_none()) {
             ops::call::finish(tx, id)?;
         }
-        watch = commit_watch::finish(tx, input, started_job.as_deref(), ended_job.as_deref())?;
+        // A call that started a background job hands its watches to the job, closed when the job ends.
+        if let (Some(id), Some(job)) = (input.tool_use_id.as_deref(), started_job.as_deref()) {
+            made::to_job(tx, id, job)?;
+        }
         if let (None, Some(sid), Some(id)) =
             (&input.agent_id, input.session_id.as_deref(), input.tool_use_id.as_deref())
         {
@@ -1399,16 +1534,35 @@ fn post_tool(app: &mut App, input: &Input) -> Result<Out> {
             ops::overlap::warn(tx, ctx)
         });
         if let Err(e) = warned {
-            eprintln!("loom hook: overlaps: {}", e.message);
+            crate::errln!("loom hook: overlaps: {}", e.message);
         }
     }
-    let weakened_notes = commit_watch::scan(app, watch);
+    let how = match (input.session_id.clone(), ended_job.clone(), input.tool_use_id.clone()) {
+        (Some(session), Some(job), _) => Some(How::Job { session, job }),
+        (_, None, Some(id)) => Some(How::Call(id)),
+        _ => None,
+    };
+    let checker = made::Checker { me: commit_watch::member(input), gone: None };
+    let checked = match &how {
+        Some(how) => commit_watch::check(app, how, &checker),
+        None => commit_watch::Checked { text: Vec::new(), commits: Vec::new(), after: made::After::default() },
+    };
+    let mut weakened_notes = checked.text;
+    weakened_notes.extend(commit_watch::scan(app, checked.commits));
     // Its own transaction: a failure here loses only this delivery (the next tool call or prompt retries), never
-    // the facts above, and it never blocks the call.
-    let delivered = app.write(Source::Hook, |tx, ctx| mid_turn(tx, ctx, input)).unwrap_or_else(|e| {
-        eprintln!("loom hook: room delivery: {}", e.message);
-        String::new()
-    });
+    // the facts above, and it never blocks the call. The commit checks' closes and notices ride in it (K10).
+    let after = checked.after;
+    let delivered = app
+        .write(Source::Hook, |tx, ctx| {
+            let notices = after.apply(tx)?;
+            Ok((notices, mid_turn(tx, ctx, input)?))
+        })
+        .unwrap_or_else(|e| {
+            crate::errln!("loom hook: room delivery: {}", e.message);
+            (Vec::new(), String::new())
+        });
+    weakened_notes.extend(delivered.0);
+    let delivered = delivered.1;
     let packet = due.map(|root| rules::reinject(app, input, &root)).unwrap_or_default();
     let text: Vec<String> =
         [weakened_notes.join("\n"), delivered, packet].into_iter().filter(|t| !t.is_empty()).collect();
@@ -1430,7 +1584,7 @@ fn start_sync(app: &mut App) {
     if let Err(e) = started {
         let error = format!("could not start the GitHub sync: {e}");
         if let Err(e) = app.write(Source::Hook, |tx, ctx| crate::gh::pipeline::record_failure(tx, ctx, &error)) {
-            eprintln!("loom hook: {error}; recording it failed too: {}", e.message);
+            crate::errln!("loom hook: {error}; recording it failed too: {}", e.message);
         }
     }
 }
@@ -1471,6 +1625,12 @@ fn emit_facts(tx: &mut dyn Tx, ctx: &Ctx, work: Option<&str>, facts: Vec<tools::
             ev = ev.outcome(o);
         }
         if let Some(id) = &input.tool_use_id {
+            // A change names the call that made it, so M9 ties it to that call's verdict (`claim.take`).
+            if f.kind == ty::FILE_CHANGED
+                && let Some(data) = ev.data.as_object_mut()
+            {
+                data.insert("tool_use".into(), json!(id));
+            }
             ev = ev.dedupe(format!("hook:{id}:{n}"));
         }
         ops::emit(tx, ctx, ev)?;
@@ -1488,7 +1648,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
     app.caller.agent_id = None;
     app.caller.actor_id = Some(format!("agent:{}", input.agent_type.as_deref().unwrap_or("subagent")));
     let transcript = input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, &agent));
-    let prefix = app.cfg.work.prefix.clone();
+    let keys = app.item_keys()?;
     app.write(Source::Hook, |tx, ctx| {
         if let Some(known) = tx.run_by_agent(&agent)? {
             return ops::run::resumed(tx, ctx, &known, input.agent_pid, host_pid);
@@ -1499,7 +1659,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         };
         let kind = match &spawn {
             Some(s) if s.kind != RunKind::Other => s.kind,
-            _ => crate::domain::kind::classify("", input.agent_type.as_deref(), &prefix),
+            _ => crate::domain::kind::classify("", input.agent_type.as_deref(), &keys),
         };
         let start = RunStart {
             kind,
@@ -1527,7 +1687,7 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         if let Some(topic) = spawn.and_then(|s| s.headline) {
             let ctx = Ctx { session_id: input.session_id.clone(), run_id: Some(run.id.clone()), ..ctx.clone() };
             if let Err(e) = ops::topic::claim(tx, &ctx, &topic, run.work_id.as_deref(), Some(&run.id), &|_, _| None) {
-                eprintln!("loom hook: topic: {}", e.message);
+                crate::errln!("loom hook: topic: {}", e.message);
             }
         }
         Ok(())
@@ -1542,6 +1702,9 @@ fn subagent_start(app: &mut App, input: &Input) -> Result<Out> {
         ops::learning::subagent_lessons(r, ctx.cfg, &repos, ctx.now)
     })?;
     let mut join = text::subagent_join(&handle, &parent);
+    if let Some(t) = app.read(|r, ctx| ops::throttle::active(r, ctx.now))? {
+        join.push_str(&format!("\nloom: {}", ops::throttle::line(&t)));
+    }
     if !lessons.is_empty() {
         join.push_str(&format!(
             "\nloom: this repo's top mistake classes (`loom mistake classes`):\n- {}",
@@ -1561,6 +1724,13 @@ fn clip(s: &str, max: usize) -> &str {
 
 fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     let Some(agent) = input.agent_id.as_deref() else { return Ok(silent()) };
+    // The subagent's foreground calls ended with it (its background jobs run on, P11); what they made is judged, and
+    // a report for it goes to its session.
+    if let Some(me) = commit_watch::member(input) {
+        let checker = made::Checker { me: None, gone: Some(me.clone()) };
+        let (_, judged) = commit_watch::check_now(app, &How::Turn(me), &checker);
+        commit_watch::scan(app, judged);
+    }
     let summary = input.last_assistant_message.as_deref().map(|m| mask_command(clip(m, MAX_SUMMARY)));
     let run_id = app.write(Source::Hook, |tx, ctx| {
         let run = tx.run_by_agent(agent)?;
@@ -1571,9 +1741,31 @@ fn subagent_stop(app: &mut App, input: &Input) -> Result<Out> {
     })?;
     if let (Some(sid), Some(id)) = (input.session_id.as_deref(), run_id) {
         report_check(app, input, sid, agent, &id);
+        review_evidence(app, input, agent, &id);
         count_usage(app, sid, Some(&id));
     }
     Ok(silent())
+}
+
+/// Records a reviewer run's final report as its review evidence (`ops::review_report`).
+fn review_evidence(app: &mut App, input: &Input, agent: &str, run: &str) {
+    let transcript = input
+        .agent_transcript_path
+        .clone()
+        .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
+    let handback = transcript.as_deref().and_then(system::last_handback);
+    let Some(report) = handback.or_else(|| input.last_assistant_message.clone()) else { return };
+    let done = app.write(Source::Hook, |tx, ctx| {
+        let Some(run) = tx.run(run)? else { return Ok(Vec::new()) };
+        ops::review_report::record(tx, ctx, &run, &report)
+    });
+    match done {
+        Ok(ids) if !ids.is_empty() => {
+            crate::errln!("loom: recorded the reviewer's verdicts as review evidence {}", ids.join(", "))
+        }
+        Ok(_) => {}
+        Err(e) => crate::errln!("loom hook: review evidence from the report: {}", e.message),
+    }
 }
 
 /// A builder's final report names the rules its change touched in a "Rules followed" section; when it
@@ -1585,7 +1777,8 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
         .clone()
         .or_else(|| input.transcript_path.as_deref().map(|t| system::subagent_transcript(t, agent)));
     let handback = transcript.as_deref().and_then(system::last_handback);
-    let final_report = rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
+    let final_report =
+        rules::is_final_report(handback.is_some(), input.last_assistant_message.as_deref().unwrap_or(""));
     let report = handback.or_else(|| input.last_assistant_message.clone()).unwrap_or_default();
     // A builder that ends a turn with a progress note isn't done: its window and its check wait for the hand-back.
     if !final_report {
@@ -1614,7 +1807,7 @@ fn report_check(app: &mut App, input: &Input, sid: &str, agent: &str, run: &str)
         ops::msg::send(tx, ctx, sid, &text).map(|_| ())
     });
     if let Err(e) = done {
-        eprintln!("loom hook: report check: {}", e.message);
+        crate::errln!("loom hook: report check: {}", e.message);
     }
 }
 
@@ -1640,12 +1833,19 @@ fn count_usage(app: &mut App, session: &str, only: Option<&str>) {
     let picked: Vec<&Run> =
         all.iter().filter(|r| r.exec_state.is_ended() && only.map_or(!r.tokens_exact, |id| r.id == id)).collect();
     if let Err(e) = crate::cli::core::usage::count(app, &picked, &all, Source::Hook) {
-        eprintln!("loom hook: usage count: {}", e.message);
+        crate::errln!("loom hook: usage count: {}", e.message);
     }
 }
 
 /// The turn ends unless the Needs-you check blocks it; an ended turn leaves the session idle in the room.
 fn stop(app: &mut App, input: &Input) -> Result<Out> {
+    // The main agent's turn ended: its foreground calls did too. Their commits are judged and the reports wait for
+    // the session's next prompt or call.
+    if let (None, Some(sid)) = (&input.agent_id, input.session_id.as_deref()) {
+        let how = How::Turn(ops::msg::Member::main(sid));
+        let (_, judged) = commit_watch::check_now(app, &how, &made::Checker::default());
+        commit_watch::scan(app, judged);
+    }
     let out = stop_verdict(app, input)?;
     if out.json.is_null()
         && input.agent_id.is_none()
@@ -1788,17 +1988,17 @@ fn session_end(app: &mut App, input: &Input) -> Result<Out> {
     let Some(sid) = input.session_id.as_deref() else { return Ok(silent()) };
     let reason = input.reason.as_deref().unwrap_or("other");
     if let Err(e) = draft_handoffs(app, input, "the session's end") {
-        eprintln!("loom hook: handoff drafts: {}", e.message);
+        crate::errln!("loom hook: handoff drafts: {}", e.message);
     }
-    let mut unpolled = Vec::new();
+    // Every call and job of the session ended with it: what they made is judged, and their watches close.
+    let (_, judged) = commit_watch::check_now(app, &How::Session(sid.to_string()), &made::Checker::default());
+    commit_watch::scan(app, judged);
     app.write(Source::Hook, |tx, ctx| {
         if tx.session(sid)?.is_some_and(|s| s.ended_at.is_none()) {
             ops::session::end(tx, ctx, sid, reason, None)?;
         }
-        unpolled = commit_watch::forget(tx, sid)?;
         rules::forget(tx, sid, None)
     })?;
-    commit_watch::scan(app, unpolled);
     count_usage(app, sid, None);
     Ok(silent())
 }
@@ -1837,8 +2037,8 @@ mod tests {
 
     #[test]
     fn a_topic_leads_with_its_item() {
-        assert_eq!(topic_text(Some("CER-88"), "Audit email security"), "CER-88: Audit email security");
-        assert_eq!(topic_text(Some("CER-88"), "Audit CER-88 in prod"), "Audit CER-88 in prod");
+        assert_eq!(topic_text(Some("ITEM-88"), "Audit email security"), "ITEM-88: Audit email security");
+        assert_eq!(topic_text(Some("ITEM-88"), "Audit ITEM-88 in prod"), "Audit ITEM-88 in prod");
         assert_eq!(topic_text(None, "Find the gate"), "Find the gate");
     }
 

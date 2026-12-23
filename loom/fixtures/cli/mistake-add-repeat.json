@@ -19,7 +19,7 @@
     "joined": {
         "class_id": "MC-1",
         "leak": false,
-        "opened": "CER-2"
+        "opened": "ITEM-2"
     },
     "kind": "code_defect",
     "leak": false,

@@ -1,4 +1,4 @@
-//! CER-158 chunk 2: meaning search's embeddings. bge-small-en-v1.5 (BAAI, MIT, 384 dims) as int8 ONNX, run by the
+//! LOOM-158 chunk 2: meaning search's embeddings. bge-small-en-v1.5 (BAAI, MIT, 384 dims) as int8 ONNX, run by the
 //! official ONNX Runtime loaded from the models directory (`loom search setup` puts both there, pinned and checked by
 //! SHA-256; nothing is downloaded at build or run time). Only `loom serve` holds the model; the CLI asks it for query
 //! vectors over `search.sock`.
@@ -270,7 +270,7 @@ impl Embedder {
                     self.state.store(ST_READY, Ordering::Relaxed);
                 }
                 Err(e) => {
-                    eprintln!("loom serve: meaning search: {}", e.message);
+                    crate::errln!("loom serve: meaning search: {}", e.message);
                     if let Ok(mut f) = self.failure.lock() {
                         *f = Some(e.message.clone());
                     }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** CER-574: a limit and how much of it is in use (builders, heavy runs, memory): a bar, the numbers, and a word for
+  /** LOOM-574: a limit and how much of it is in use (builders, heavy runs, memory): a bar, the numbers, and a word for
    *  its state, so the state never rests on colour alone. */
   let {
     label,

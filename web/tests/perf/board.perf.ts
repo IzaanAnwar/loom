@@ -12,7 +12,7 @@ async function bigBoard(page: Page) {
     for (const col of board.columns) col.cards = [];
     for (let i = 0; i < CARDS; i++) {
       const state = STATES[i % STATES.length];
-      board.columns[i % STATES.length].cards.push({ ...template, id: `CER-${1000 + i}`, title: `Generated item ${i} for the load check`, state });
+      board.columns[i % STATES.length].cards.push({ ...template, id: `ITEM-${1000 + i}`, title: `Generated item ${i} for the load check`, state });
     }
     await route.fulfill({ json: board });
   });

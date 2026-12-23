@@ -65,7 +65,7 @@
       bind:value={query}
       oninput={() => run(query)}
       class="input q"
-      placeholder="A word you said, CER-n, #PR, a person"
+      placeholder="A word you said, ITEM-n, #PR, a person"
       aria-label="Search"
       autocomplete="off"
       spellcheck="false"

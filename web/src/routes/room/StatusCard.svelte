@@ -6,7 +6,7 @@
   import { STAGE_LABEL } from '../../lib/stages';
   import { channelPath } from './room';
 
-  /** One item in ten seconds (CER-316): its stage, PRs with CI, the proofs, prod, who works on it, and what changed
+  /** One item in ten seconds (LOOM-316): its stage, PRs with CI, the proofs, prod, who works on it, and what changed
    *  since the owner looked. All of it is read from loom's facts; no session posts it. */
   let { status, onseen, inChannel = false }: { status: ItemStatus; onseen?: (id: string) => void; inChannel?: boolean } = $props();
 

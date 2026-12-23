@@ -3,7 +3,7 @@
 # ~/.config/loom/loom.toml) when it exists, replaces it.
 
 [work]
-prefix = "CER"
+prefix = "ITEM"
 
 # The human loom acts as when no agent or session is calling.
 [self]
@@ -40,7 +40,7 @@ dns-infra = ["Terraform Deploy"]
 docs = ["Build and deploy documentation"]
 domains = ["CI"]
 infra = ["Terraform Deploy"]
-# `workflow/job` names one job of a run (CER-170): landing deploys QA in the `qa` job of its CI run on main;
+# `workflow/job` names one job of a run (LOOM-170): landing deploys QA in the `qa` job of its CI run on main;
 # `Deploy` runs on its v* prod tags, which the feed shows as prod deploys.
 landing = ["CI/qa", "Deploy"]
 notifier = ["Build and Deploy"]
@@ -60,7 +60,7 @@ on_merge = []
 
 [deploy.no_qa]
 # Every repo ("*"): review guides, the PR template, agent instructions and tests are never deployed, so a merge of
-# only these needs no QA deploy and keeps an item's QA verification (CER-272).
+# only these needs no QA deploy and keeps an item's QA verification (LOOM-272).
 "*" = [
   "REVIEW.md", "AGENTS.md", "CLAUDE.md", ".github/pull_request_template.md", ".github/workflows/**",
   "**/*_test.go", "**/testdata/**", "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx",
@@ -96,7 +96,7 @@ model.stale_after = "1h"
 retry.max_failures = 3
 retry.window = "24h"
 
-# CER-200: `loom lock run heavy` waits (up to `wait`, then exit 3) while the machine is past one of these, instead of
+# LOOM-200: `loom lock run heavy` waits (up to `wait`, then exit 3) while the machine is past one of these, instead of
 # piling a build on a laptop that is already swapping; `loom health` and the board's machine strip show the same.
 [guard]
 min_free_memory_pct = 15
@@ -108,7 +108,7 @@ wait = "20m"
 # The lock directory builders take with `mkdir` around heavy test runs (see the briefs).
 shared_heavy_lock = "~/Work/acme/.worktrees/.heavy-test.lock"
 
-# CER-200: what sessions share besides items and PRs. Two open branches changing one file warn both sessions, except
+# LOOM-200: what sessions share besides items and PRs. Two open branches changing one file warn both sessions, except
 # for these files; `loom reserve port` hands out ports from `ports`; a registered process whose session has been idle
 # or gone for `process_idle` gets a stop hint; a queued builder start with no session leaves the queue after
 # `queue_ttl` (one with a session waits while the session is live).
@@ -138,7 +138,7 @@ commands = [
   "playwright test", "pnpm exec playwright", "pnpm playwright", "pnpm build", "make e2e", "make test",
 ]
 
-# CER-484: dev servers share the laptop too; `loom lock run devserver -- pnpm dev` holds one of `holders` slots for
+# LOOM-484: dev servers share the laptop too; `loom lock run devserver -- pnpm dev` holds one of `holders` slots for
 # as long as the server runs, and these commands are refused outside it.
 [domain.devserver]
 mode = "exclusive"
@@ -148,7 +148,7 @@ commands = ["pnpm dev", "pnpm run dev", "npm run dev", "yarn dev", "next dev"]
 [domain.qa]
 mode = "exclusive"
 
-# CER-232: a PR borrows the QA slot (`loom qa borrow <pr> --for 45m`) to deploy its image and run its area's E2E before
+# LOOM-232: a PR borrows the QA slot (`loom qa borrow <pr> --for 45m`) to deploy its image and run its area's E2E before
 # merge. `loom qa e2e <pr>` dispatches the repo's own E2E workflow on the PR's branch; only repos that have one.
 [qa.e2e.app]
 workflow = "e2e.yml"
@@ -168,7 +168,7 @@ paths = ["**/auth/**", "**/security/**"]
 mode = "advisory"
 paths = ["**/db/migration/**", "**/migrations/**", "**/*.sql"]
 
-# The council (CER-199): checks loom computes from its own facts for each PR at its current head. Nobody approves a
+# The council (LOOM-199): checks loom computes from its own facts for each PR at its current head. Nobody approves a
 # merge: a PR is ready once every merge check that applies to it passes on its head (an independent review and CI
 # always do, listed or not), and its agent or the owner merges it (`merge.agent_repos`); release checks feed the proof
 # matrix and `loom train`. An `owner` check passes once the owner looked at the PR, once per PR. A check applies when every selector it gives matches (repos: keys
@@ -220,7 +220,7 @@ areas = ["ui"]
 # n/a unless the PR changes UI files (v3: 21 noise fails were items tagged ui whose PR changed no UI).
 paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
 
-# CER-224: a change a plain revert can't undo (a migration, a backfill, a registrar, CA or Stripe side effect) needs a
+# LOOM-224: a change a plain revert can't undo (a migration, a backfill, a registrar, CA or Stripe side effect) needs a
 # rollback note before merge: evidence flagged rollback_note saying how it is undone (expand/contract, a flag, a
 # compensating step). The train shows these per pending release.
 [[council.check]]
@@ -236,6 +236,7 @@ paths = ["**/backfill*", "**/stripe/**", "**/registrar/**", "**/epp/**", "**/ope
 id = "customer-ui"
 name = "UI customers see"
 kind = "owner"
+# The owner's plain look (`merge::PLAIN_LOOK`): the one check full throttle drops.
 paths = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css", "**/*.scss", "**/*.html"]
 why = "UI customers see: the owner looks at its screenshots once before it merges"
 
@@ -253,7 +254,7 @@ paths = [
 ]
 why = "money and pricing UI is the owner's call (owner rule, 2026-11-06)"
 
-# Review tiers (CER-233): `loom review brief <pr>` sets a PR's tier from its changed files, never from its author.
+# Review tiers (LOOM-233): `loom review brief <pr>` sets a PR's tier from its changed files, never from its author.
 # The highest file wins; a file no tier names is medium; low needs every file to be low. Globs as in [domain.*] paths.
 # low: docs and pure wording. medium: ordinary code, UI state logic, and copy that states a price, term, legal duty or
 # capability. high: money, auth, schema, concurrency and CI.
@@ -275,10 +276,10 @@ command = ""
 model = ""
 timeout = "30m"
 
-# CER-224: how each service goes back to its previous prod tag, in order. `release record` stores these per service
+# LOOM-224: how each service goes back to its previous prod tag, in order. `release record` stores these per service
 # with {prev} (the tag the release replaced) and {tag} (its own) filled in; `loom train` and the board show the count,
 # `loom release rollback <service|REL-n>` the steps. loom never runs them: prod steps are the owner's call.
-# From briefs/reports/cer-224-rollback-research.md.
+# From briefs/reports/item-224-rollback-research.md.
 [rollback]
 cm = [
   "If the canary is still rolling out, `kubectl argo rollouts abort` the cm rollout",
@@ -352,7 +353,7 @@ rdap = "acme-rdap"
 acme-deploy = "acme-deploy-clone"
 
 
-# Jira (CER-480): off while project is empty; the Jira tests fill it in.
+# Jira (LOOM-480): off while project is empty; the Jira tests fill it in.
 [jira]
 site = ""
 project = ""
@@ -381,12 +382,12 @@ cancelled = ""
 # Check names (case-insensitive substrings) counted as E2E failures.
 e2e_checks = ["e2e"]
 
-# The mistake history (CER-152): hooks record guard blocks, permission and hook denials, and a tool failing three
+# The mistake history (LOOM-152): hooks record guard blocks, permission and hook denials, and a tool failing three
 # times in a row. false switches that off; `loom mistake add` still records.
 [mistakes]
 auto = true
 
-# The layers a change passes through, earliest first (CER-201). A mistake was caught at the first layer whose given
+# The layers a change passes through, earliest first (LOOM-201). A mistake was caught at the first layer whose given
 # selectors all match its facts: detected_by, signals, merged (after the PR merged, or on a run after a merge) and refs
 # (globs over the branch or tag its run was on). `should_catch_at` names the earliest layer that could have caught it;
 # a mistake caught later than that is the layer's leak.
@@ -435,19 +436,24 @@ id = "prod"
 name = "prod"
 signals = ["prod_incident"]
 
-# Search (CER-158): `loom serve` indexes loom's rows, the owner's prompts and the agents' final answers and reports
+# Search (ITEM-158): `loom serve` indexes loom's rows, the owner's prompts and the agents' final answers and reports
 # from these transcript directories, and these Markdown docs (by section, text read from the file when shown).
 [search]
 transcripts = ["~/.claude-work/projects/*"]
-# CER-655: empty, so the suites never read the account folders of the machine they run on.
+# LOOM-655: empty, so the suites never read the account folders of the machine they run on.
 accounts = ""
 docs = ["~/Work/acme/briefs/**/*.md", "~/.claude-work/projects/*/memory/*.md"]
 # The search design and its eval set would match their own test queries.
-exclude = ["**/briefs/reports/cer-158-*", "**/loom/tests/search-eval.toml"]
+exclude = ["**/briefs/reports/item-158-*", "**/loom/tests/search-eval.toml"]
 # The board's "this was the one" key (⌥M on a result) appends the query and that row to this eval file.
 eval_file = "~/Work/acme/acme-engineering/loom/tests/search-eval.toml"
 
-# CER-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
+# Whose history `loom skills audit` reads (loom.toml says how); none in tests.
+[skills]
+claude = []
+projects = []
+
+# LOOM-351: `loom doc open <path>` shows a file rendered in the board. It serves files under the [gh] clones directory,
 # the agents' scratch folder (/tmp/claude-<uid>) and these roots; never loom's data or config folders, dotfiles or .git.
 [skills]
 claude = []
@@ -461,6 +467,7 @@ roots = []
 [settings]
 "cards.fresh_for" = "30m"
 "sync.gh_timeout" = "60s"
+"sync.ci_settle" = "60s"
 "sync.stale_after" = "15m"
 "room.window" = "7d"
 "room.page" = "50"
@@ -468,6 +475,8 @@ roots = []
 "cockpit.min_question_words" = "30"
 "cockpit.similar_pct" = "45"
 "cockpit.hold" = "30m"
+# Asks wait for the owner here; tests/decide_critical.rs turns auto-decide on.
+"decide.critical_only" = "off"
 "cockpit.away_after" = "20m"
 "delivery.reply_by" = "10m"
 "delivery.escalate_after" = "10m"

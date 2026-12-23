@@ -17,7 +17,7 @@
   import PageHeader from '../../shell/PageHeader.svelte';
   import { bytes, repoName } from '../home/words';
 
-  /** What sessions share (CER-200): the machine, the builder queue, file overlaps across open branches, topics,
+  /** What sessions share (LOOM-200): the machine, the builder queue, file overlaps across open branches, topics,
    *  reservations and long-lived processes. Everything here retires on its own. */
   let data = $state<Coord | null>(null);
   let error = $state<string | null>(null);
@@ -79,9 +79,9 @@
       ? `builders ${limited(data.builders, data.builders_limit)} · ${data.queue.length} queued · ${data.overlaps.length} overlaps · ${data.topics.length} topics`
       : undefined,
   );
-  /** CER-919: builders against their limit, or alone while nothing limits them. */
+  /** Builders against their limit, or alone while nothing limits them. */
   const limited = (n: number, limit: number | null) => (limit === null ? `${n}` : `${n}/${limit}`);
-  /** CER-582: live runs for the table, and processes grouped by the session that holds them. */
+  /** LOOM-582: live runs for the table, and processes grouped by the session that holds them. */
   const runs = $derived(live.agents.filter((r) => ['running', 'awaiting_owner', 'queued', 'validating', 'stalled'].includes(r.exec_state)));
   const groups = $derived.by(() => {
     const by: Record<string, NonNullable<typeof data>['processes']> = {};
@@ -257,7 +257,7 @@
       <section aria-labelledby="topics">
         <h2 id="topics">Topics <span class="count">{data.topics.length}</span></h2>
         {#if data.topics.length === 0}
-          <p class="muted empty">No one has claimed a topic. <code>loom claim topic "CER-88 audit"</code> warns the next session starting the same work.</p>
+          <p class="muted empty">No one has claimed a topic. <code>loom claim topic "ITEM-88 audit"</code> warns the next session starting the same work.</p>
         {:else}
           <ul class="rows">
             {#each data.topics as t (t.id)}
@@ -315,7 +315,7 @@
 </main>
 
 <style>
-  /* CER-582: two columns: the machine and its limits on the left, what runs and who holds what on the right. */
+  /* LOOM-582: two columns: the machine and its limits on the left, what runs and who holds what on the right. */
   .page {
     max-width: 1320px;
     padding: 16px 24px 48px;

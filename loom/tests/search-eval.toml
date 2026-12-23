@@ -1,46 +1,46 @@
-# CER-158 search eval: 20 real queries from the week of 2026-11-02 plus the UX review's extended set, keyed to loom
+# ITEM-158 search eval: 20 real queries from the week of 2026-11-02 plus the UX review's extended set, keyed to loom
 # ids and transcript lines (no transcript text is copied here). Run against a copy of the live DB:
 #   loom search eval loom/tests/search-eval.toml
-# Keys: CER-n, D-n, M-n, MK-n, repo#n, a sha, session:<id8>:L<line>, doc:<path suffix>, jump:<id>; a|b is either.
-# `top` must be the Top hit; each `expect` key must be within the top k of its group (CER-158 is not scored, nor
+# Keys: ITEM-n, D-n, M-n, MK-n, repo#n, a sha, session:<id8>:L<line>, doc:<path suffix>, jump:<id>; a|b is either.
+# `top` must be the Top hit; each `expect` key must be within the top k of its group (ITEM-158 is not scored, nor
 # the moments, answers and reports that name it: the conversation that designed search quotes these queries).
-# This file and briefs/reports/cer-158-* are excluded from the index ([search] exclude) so they can't match themselves.
-ignore = ["CER-158"]
+# This file and briefs/reports/item-158-* are excluded from the index ([search] exclude) so they can't match themselves.
+ignore = ["ITEM-158"]
 # Items whose text the duplicate check must flag nothing for (10 drawn at random on 2026-11-07).
-distinct = ["CER-134", "CER-119", "CER-156", "CER-123", "CER-212", "CER-80", "CER-145", "CER-139", "CER-200", "CER-214"]
+distinct = ["ITEM-134", "ITEM-119", "ITEM-156", "ITEM-123", "ITEM-212", "ITEM-80", "ITEM-145", "ITEM-139", "ITEM-200", "ITEM-214"]
 
 [[case]]
 n = "1"
 q = "tld scope"
-top = "CER-192"
-not_top = ["CER-158"]
+top = "ITEM-192"
+not_top = ["ITEM-158"]
 expect = [
-  { group = "items", keys = ["CER-192", "CER-173", "CER-186"], k = 3 },
+  { group = "items", keys = ["ITEM-192", "ITEM-173", "ITEM-186"], k = 3 },
   { group = "sessions", keys = ["session:522a6d20:L494"], k = 3 },
 ]
 
 [[case]]
 n = "2"
 q = "rate limit email"
-top = "CER-206"
+top = "ITEM-206"
 expect = [
-  { group = "items", keys = ["CER-206", "CER-205"], k = 2 },
+  { group = "items", keys = ["ITEM-206", "ITEM-205"], k = 2 },
   { group = "messages", keys = ["M-79630", "M-79522"], k = 3 },
 ]
 
 [[case]]
 n = "3"
 q = "registration agreement placeholders"
-top = "CER-150"
+top = "ITEM-150"
 expect = [
-  { group = "items", keys = ["CER-150", "D-60"], k = 2 },
+  { group = "items", keys = ["ITEM-150", "D-60"], k = 2 },
   { group = "prs", keys = ["acme-landing#113", "acme-domains#814"], k = 2 },
 ]
 
 [[case]]
 n = "4"
 q = "show on landing"
-top = "CER-148"
+top = "ITEM-148"
 expect = [
   { group = "messages", keys = ["M-46735"], k = 3 },
   { group = "sessions", keys = ["session:42e9a6f4:L37568"], k = 3 },
@@ -49,13 +49,13 @@ expect = [
 [[case]]
 n = "5"
 q = "managed renewal sale"
-top = "CER-147"
-expect = [{ group = "items", keys = ["CER-147", "D-76", "D-77"], k = 3 }]
+top = "ITEM-147"
+expect = [{ group = "items", keys = ["ITEM-147", "D-76", "D-77"], k = 3 }]
 
 [[case]]
 n = "6"
-q = "CER-35"
-top = "jump:CER-35"
+q = "ITEM-35"
+top = "jump:ITEM-35"
 
 [[case]]
 n = "7"
@@ -65,7 +65,7 @@ top = "jump:acme-domains#832"
 [[case]]
 n = "8"
 q = "sectigo on the free plan"
-top = "CER-125"
+top = "ITEM-125"
 expect = [
   { group = "sessions", keys = ["session:42e9a6f4:L21470"], k = 3 },
   { group = "prs", keys = ["acme-cert-manager#560"], k = 3 },
@@ -74,7 +74,7 @@ expect = [
 [[case]]
 n = "9"
 q = "seprate email secuity and phsing scan"
-top = "CER-138"
+top = "ITEM-138"
 expect = [{ group = "sessions", keys = ["session:42e9a6f4:L28813"], k = 3 }]
 
 [[case]]
@@ -85,24 +85,24 @@ top = "session:42e9a6f4:L20153"
 [[case]]
 n = "11"
 q = "insights token numbers wrong model"
-top = "CER-172"
+top = "ITEM-172"
 expect = [{ group = "sessions", keys = ["session:42e9a6f4:L37128"], k = 3 }]
 
 [[case]]
 n = "12"
 q = "\"PerSubscriptionPerHourLimitExceeded\""
-top = "CER-206"
+top = "ITEM-206"
 expect = [
-  { group = "items", keys = ["CER-206", "CER-205"], k = 2 },
+  { group = "items", keys = ["ITEM-206", "ITEM-205"], k = 2 },
   { group = "messages", keys = ["M-79630"], k = 3 },
 ]
 
 [[case]]
 n = "13"
 q = "auto approve small price rises"
-top = "CER-180"
+top = "ITEM-180"
 expect = [
-  { group = "items", keys = ["CER-180", "CER-181", "CER-177"], k = 3 },
+  { group = "items", keys = ["ITEM-180", "ITEM-181", "ITEM-177"], k = 3 },
   { group = "sessions", keys = ["session:522a6d20:L2347"], k = 3 },
   { group = "docs", keys = ["doc:memory/price-rise-auto-approve.md"], k = 3 },
 ]
@@ -110,24 +110,24 @@ expect = [
 [[case]]
 n = "14"
 q = "klauspost compress vuln"
-top = "CER-165"
+top = "ITEM-165"
 expect = [{ group = "prs", keys = ["acme-domains#817"], k = 3 }]
 
 [[case]]
 n = "15"
 q = "registry asks an extra question"
-top = "CER-174"
+top = "ITEM-174"
 expect = [
-  { group = "items", keys = ["CER-174", "CER-179", "CER-188", "CER-194"], k = 5 },
+  { group = "items", keys = ["ITEM-174", "ITEM-179", "ITEM-188", "ITEM-194"], k = 5 },
   { group = "prs", keys = ["acme-infra#188"], k = 3 },
 ]
 
 [[case]]
 n = "16"
 q = "idle session never woke"
-top = "CER-143"
+top = "ITEM-143"
 expect = [
-  { group = "items", keys = ["CER-143", "CER-141"], k = 3 },
+  { group = "items", keys = ["ITEM-143", "ITEM-141"], k = 3 },
   { group = "sessions", keys = ["MK-9"], k = 3 },
 ]
 
@@ -139,8 +139,8 @@ top = "MK-35"
 [[case]]
 n = "18"
 q = "LadybugDB"
-top = "doc:reports/cer-153-loom-storage.md"
-expect = [{ group = "items", keys = ["CER-153"], k = 3 }]
+top = "doc:reports/item-153-loom-storage.md"
+expect = [{ group = "items", keys = ["ITEM-153"], k = 3 }]
 
 [[case]]
 n = "19"
@@ -156,7 +156,7 @@ expect = [{ group = "docs", keys = ["doc:memory/landing-prod-hold.md"], k = 3 }]
 [[case]]
 n = "21"
 q = "sectigo"
-top = "CER-125|CER-128"
+top = "ITEM-125|ITEM-128"
 
 [[case]]
 n = "22"
@@ -172,7 +172,7 @@ expect = [{ group = "docs", keys = ["doc:memory/no-adult-tlds.md"], k = 3 }]
 n = "24"
 q = "did we decide on the $9 bundle"
 expect = [
-  { group = "items", keys = ["CER-139"], k = 5 },
+  { group = "items", keys = ["ITEM-139"], k = 5 },
   { group = "docs", keys = ["doc:memory/payg-pricing-build-2026-10-30.md"], k = 3 },
 ]
 
@@ -193,37 +193,37 @@ q = "glacier trombone checkout"
 
 # The duplicate check on `work new` (calibrated, a warning) must flag the known pair.
 [[duplicate]]
-new = "CER-151"
-of = "CER-150"
+new = "ITEM-151"
+of = "ITEM-150"
 
-# CER-655 (1 Dec): the owner types ids loosely and searches for what they asked agents before.
+# LOOM-655 (1 Dec): the owner types ids loosely and searches for what they asked agents before.
 [[case]]
-n = "cer655-d535"
+n = "item655-d535"
 q = "d535"
 top = "D-535"
 
 [[case]]
-n = "cer655-D535"
+n = "item655-D535"
 q = "D535"
 top = "D-535"
 
 [[case]]
-n = "cer655-D-space-535"
+n = "item655-D-space-535"
 q = "D 535"
 top = "D-535"
 
 [[case]]
-n = "cer655-d-dash-535"
+n = "item655-d-dash-535"
 q = "d-535"
 top = "D-535"
 
 [[case]]
-n = "cer655-bare-535"
+n = "item655-bare-535"
 q = "535"
 top = "D-535"
 
 [[case]]
-n = "cer655-what-is-status"
+n = "item655-what-is-status"
 q = "what is status"
 top = "session:ac309f66:L10360|session:22b47192:L10069|session:e095a824:L37275|session:e78bd703:L16607|session:e78bd703:L29532|session:e78bd703:L9636"
 expect = [

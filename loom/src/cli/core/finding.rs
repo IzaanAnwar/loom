@@ -49,7 +49,7 @@ pub struct AddArgs {
     /// change broke: once resolved fixed or intentional, it is also a mistake in that rule's class.
     #[arg(long)]
     pub bug_class: Option<String>,
-    /// For --severity pre_existing: the item (CER-n) or mistake class (MC-n) it goes to.
+    /// For --severity pre_existing: the item (ITEM-n) or mistake class (MC-n) it goes to.
     #[arg(long)]
     pub link: Option<String>,
     /// The review's tokens, when the reviewer reported them.

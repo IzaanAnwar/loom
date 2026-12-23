@@ -1,4 +1,4 @@
 {"title": "Alert settings page", "body_md": "## Outcome\nOwners choose the alert lead time.\n", "type": "feature",
- "repo": "acme-app", "areas": ["ui"], "priority": "medium", "risk": "low", "parent_id": "CER-130",
- "accountable_id": "owner", "state": "todo", "blocked_by": ["CER-131"], "domains": [],
+ "repo": "acme-app", "areas": ["ui"], "priority": "medium", "risk": "low", "parent_id": "ITEM-130",
+ "accountable_id": "owner", "state": "todo", "blocked_by": ["ITEM-131"], "domains": [],
  "proofs": ["Screenshot approved"], "ext_source": null, "ext_ref": null}

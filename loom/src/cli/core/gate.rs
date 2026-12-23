@@ -3,8 +3,9 @@ use clap::{ArgGroup, Subcommand};
 use super::text;
 use crate::cli::app::{App, Out};
 use crate::domain::model::*;
-use crate::domain::ops::{self, gate};
+use crate::domain::ops::{self, Ctx, file_claim, gate};
 use crate::error::Result;
+use crate::store::{Reader, Tx};
 
 #[derive(Debug, Subcommand)]
 pub enum GateCmd {
@@ -40,10 +41,20 @@ pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
             (work, pr, before, ops::merge::Pin { head, base, no_ci, early })
         }
     };
-    let g = app.read(|r, ctx| match (before, pr.as_deref()) {
+    let mut g = app.read(|r, ctx| match (before, pr.as_deref()) {
         (GateFor::Merge, Some(url)) => gate::check_merge(r, ctx, url, &pin),
         _ => gate::check(r, ctx, work.as_deref(), pr.as_deref(), before),
     })?;
+    // The claims part: the PR's net change at the pinned head, judged against the other live reservations and open
+    // PRs on its files (a conflict won't clear by waiting, so `merge-when-green.sh` stops at once on it).
+    if let (GateFor::Merge, Some(url)) = (before, pr.as_deref()) {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let b = file_claim::Budget::new(CLAIMS_TIME, file_claim::BUDGET_BYTES * 4);
+        let head = pin.head.clone();
+        let base = pin.base.clone();
+        g.claims = file_claim::late::gate(&mut Cli(app), url, head.as_deref(), base.as_deref(), &cwd, &b)?;
+        g.ok &= g.claims.is_none();
+    }
     // A merge about to go ahead on local proof: kept, so the merge is recorded on the proof that authorized it.
     if let (true, Some(ready)) = (g.ok, &g.ready)
         && let Some(proof) = &ready.local_proof
@@ -62,9 +73,28 @@ pub fn run(app: &mut App, cmd: GateCmd) -> Result<Out> {
     Ok(Out::new(&g, text)?.exit(exit))
 }
 
+/// What the claims part of the gate may spend judging a PR.
+const CLAIMS_TIME: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The store as the gate's claims part reads and writes it.
+struct Cli<'a>(&'a mut App);
+
+impl file_claim::Ledger for Cli<'_> {
+    fn read<T>(&mut self, f: impl FnOnce(&dyn Reader, &Ctx) -> Result<T>) -> Result<T> {
+        self.0.read(f)
+    }
+
+    fn write<T>(&mut self, f: impl FnOnce(&mut dyn Tx, &Ctx) -> Result<T>) -> Result<T> {
+        self.0.write(Source::Cli, f)
+    }
+}
+
 /// Why the transition is refused, with what clears each part.
 pub fn closed_by(g: &GateCheck) -> String {
     let mut t = Vec::new();
+    if let Some(c) = &g.claims {
+        t.push(c.text.clone());
+    }
     if let Some(why) = &g.refused {
         t.push(format!("Not yours to merge: {why}"));
     }

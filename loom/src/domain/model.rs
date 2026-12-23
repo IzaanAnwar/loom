@@ -413,7 +413,7 @@ pub enum BlockReason {
 }
 
 impl BlockReason {
-    /// One line a person or an agent reads: "waits on CER-4 (in pr)", "release gate D-9", the note.
+    /// One line a person or an agent reads: "waits on ITEM-4 (in pr)", "release gate D-9", the note.
     pub fn text(&self) -> String {
         match self {
             BlockReason::Dep { work_id, stage, .. } => format!("waits on {work_id} ({})", stage.words()),
@@ -428,6 +428,14 @@ impl BlockReason {
 pub struct ExecSummary {
     pub worst: Option<ExecState>,
     pub counts: BTreeMap<ExecState, u32>,
+}
+
+/// A label `loom work rekey` gave an item (`store::label`): what loom shows in place of the id it was created with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkLabel {
+    pub label: String,
+    pub work_id: String,
+    pub current: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -603,7 +611,7 @@ pub struct WorkCard {
     /// How a finished item ended ("Done · in prod (REL-3)", "In prod · awaiting verification").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<String>,
-    /// What carried a finished item ("by app#12", "no PR of its own: done under CER-9").
+    /// What carried a finished item ("by app#12", "no PR of its own: done under ITEM-9").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried_by: Option<String>,
     /// Its newest fact in words, and when (board only).
@@ -656,6 +664,9 @@ pub struct WorkDetail {
     /// PRs naming the item whose author may not link it: shown, not applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposed_prs: Vec<crate::gh::sync::ProposedLink>,
+    /// The ids it was shown with before `loom work rekey` moved it, newest first; each still names it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_known_as: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -802,7 +813,7 @@ str_enum!(AnswerVia {
     Prompt = "prompt",
 });
 
-/// An answer's provenance (`prompt`: the owner typing in an interactive session, CER-728; never a gate's pass):
+/// An answer's provenance (`prompt`: the owner typing in an interactive session, LOOM-728; never a gate's pass):
 /// the owner on the board or in a terminal, an agent in a session (maybe relaying the
 /// owner's words), or the council passing a gate on its checks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -913,6 +924,9 @@ pub struct PrDetail {
     /// GitHub's `mergeStateStatus`, lowercased: clean, behind, blocked, dirty, unstable, has_hooks, draft, unknown.
     pub merge_state: Option<String>,
     pub updated_at: Option<Ts>,
+    /// GitHub's `closedAt`: when a merged or closed PR finished (a file reservation taken after it outlives it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<Ts>,
     /// Issues this PR closes, as `owner/name#N`.
     pub issues: Vec<String>,
     /// The author's GitHub login.
@@ -955,6 +969,22 @@ pub struct PrDetail {
     /// The head has more checks than the sync reads (`checks` holds the first page).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more_checks: bool,
+    /// Why the head's CI is held pending, or red, beyond its checks (`gh::ci::verdict`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_hold: Option<String>,
+    /// The hold waits on something no running check will deliver: a person, or a check that may never report.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ci_blocked: bool,
+    /// The blocked hold may end when a slow check reports (a required check not reported yet), not on a person.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ci_slow_check: bool,
+    /// When loom first saw the head as this PR's head, after seeing another; the settle window runs from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_seen_at: Option<Ts>,
+    /// When GitHub was last asked for every field of the PR. The row's `synced_at` also moves when the sync's list
+    /// shows the PR unchanged; which of two full reads is newer is decided by this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<Ts>,
 }
 
 impl PrDetail {
@@ -1313,7 +1343,7 @@ pub struct Finding {
     pub title: String,
     /// The bug class it is an instance of: MC-n or a short name. The fix covers every instance in the diff.
     pub bug_class: Option<String>,
-    /// A pre-existing finding's item (CER-n) or mistake class (MC-n).
+    /// A pre-existing finding's item (ITEM-n) or mistake class (MC-n).
     pub link: Option<String>,
     /// The exact command, the output it printed and the output the intent requires.
     pub repro: Option<String>,
@@ -1593,6 +1623,22 @@ pub struct GateCheck {
     /// Before a merge: why this caller never merges the PR (someone else's PR, or the owner merges it); no wait clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// Before a merge: the PR's net change can't go in beside another live reservation or open PR on its files (not
+    /// ok while it can't; a conflict won't clear by waiting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claims: Option<ClaimsVerdict>,
+}
+
+/// The claims part of the merge gate: why the PR's net change is refused, on which path and against whom.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClaimsVerdict {
+    /// `conflict`, `unreadable`, `unjudgeable` or `busy`.
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theirs: Option<serde_json::Value>,
+    pub text: String,
 }
 
 /// `status --json`; `status --line` prints `line`.
@@ -1618,7 +1664,23 @@ pub struct Status {
     /// The GitHub sync's stall warning (`SyncHealth::stalled`), when PR data may be stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_stalled: Option<String>,
+    /// Full throttle, while it is on (`loom throttle`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<Throttle>,
     pub line: String,
+}
+
+/// Full throttle (`loom throttle full`): while on, agents carry the owner's ask through review, merge and QA with
+/// no owner waits; only quality checks and critical acts hold. `id` is the `throttle.on` event's id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Throttle {
+    pub id: String,
+    pub by: String,
+    pub since: Ts,
+    pub until: Option<Ts>,
+    /// The GitHub logins whose repos it covers, as the owner confirmed them.
+    #[serde(default)]
+    pub owners: Vec<String>,
 }
 
 /// Full access for agents (`loom grant`): while it is active, agent callers pass the owner-only checks,

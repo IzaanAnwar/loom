@@ -116,6 +116,22 @@ pub enum SettingCmd {
         #[arg(long)]
         why: Option<String>,
     },
+    /// Add entries to a list setting; the owner confirms only the entries added.
+    Add {
+        key: String,
+        #[arg(required = true)]
+        entries: Vec<String>,
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Remove entries from a list setting; the owner confirms only the entries removed.
+    Rm {
+        key: String,
+        #[arg(required = true)]
+        entries: Vec<String>,
+        #[arg(long)]
+        why: Option<String>,
+    },
 }
 
 pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
@@ -130,38 +146,48 @@ pub fn setting(app: &mut App, cmd: SettingCmd) -> Result<Out> {
                 return Err(crate::error::Error::usage("give a value, or --default to go back to loom.toml's"));
             }
             let value = if default { None } else { value };
-            if !settings::needs_confirmation(&key) {
-                let s =
-                    app.write(Source::Cli, |tx, ctx| settings::set(tx, ctx, &key, value.as_deref(), why.as_deref()))?;
-                return Out::new(&s, setting_line(&s));
-            }
-            // Who merges changes only once the owner saw its exact repos: his proof of an agent's command, or his own
-            // terminal's system check. GitHub gives the id of a repo loom synced no PR of, before he is asked and
-            // again for the write.
-            let agent = app.read(|_, ctx| Ok(ctx.actor.kind == ActorKind::Agent))?;
-            let ids = repo_ids(app, &key, value.as_deref())?;
-            let confirmation = settings::confirmation(&app.cfg, &key, value.as_deref(), &ids)?;
-            let proven = match agent {
-                true => Some(proven::Proven::by(confirmation.words.clone(), None, &crate::owner::prove_fresh)?),
-                false => {
-                    crate::owner::prove_act(&confirmation.words)?;
-                    None
-                }
-            };
-            let ids_after = repo_ids(app, &key, value.as_deref())?;
-            let confirmed =
-                settings::Confirmed { confirmation: &confirmation, proven: proven.as_ref(), ids_after: &ids_after };
-            let s = app.write(Source::Cli, |tx, ctx| {
-                settings::set_confirmed(tx, ctx, &key, value.as_deref(), why.as_deref(), &confirmed)
-            })?;
-            Out::new(&s, setting_line(&s))
+            change_setting(app, &key, settings::Edit::To(value.as_deref()), why.as_deref())
+        }
+        SettingCmd::Add { key, entries, why } => {
+            change_setting(app, &key, settings::Edit::Add(&entries.join(",")), why.as_deref())
+        }
+        SettingCmd::Rm { key, entries, why } => {
+            change_setting(app, &key, settings::Edit::Remove(&entries.join(",")), why.as_deref())
         }
     }
 }
 
-/// GitHub's ids for the repos `value` gives agents: the synced PRs', else GitHub's own, read outside any transaction.
-fn repo_ids(app: &mut App, key: &str, value: Option<&str>) -> Result<crate::domain::ops::merge::RepoIds> {
-    app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, key, value))?.complete(crate::gh::repo_id)
+/// Makes `edit` to `key`. A repo grant changes only once the owner saw the change, each repo added or taken away:
+/// his proof of an agent's command, or his own terminal's system check. GitHub gives the id of a repo loom synced no
+/// PR of, before he is asked and again for the write.
+fn change_setting(app: &mut App, key: &str, edit: settings::Edit, why: Option<&str>) -> Result<Out> {
+    if !settings::needs_confirmation(key) {
+        let s = app.write(Source::Cli, |tx, ctx| settings::change(tx, ctx, key, edit, why))?;
+        return Out::new(&s, setting_line(&s));
+    }
+    let agent = app.read(|_, ctx| Ok(ctx.actor.kind == ActorKind::Agent))?;
+    let ids = repo_ids(app, key, edit)?;
+    let Some(confirmation) = app.read(|r, ctx| settings::confirmation(r, ctx.cfg, key, edit, &ids))? else {
+        let s = app.read(|r, ctx| settings::unchanged(r, ctx.cfg, key, edit))?;
+        return Out::new(&s, setting_line(&s));
+    };
+    let act = crate::owner::Act::of_key(key);
+    let proven = match agent {
+        true => Some(proven::Proven::by(confirmation.words.clone(), None, &|w| crate::owner::prove_fresh(act, w))?),
+        false => {
+            crate::owner::prove_act(act, &confirmation.words)?;
+            None
+        }
+    };
+    let ids_after = repo_ids(app, key, edit)?;
+    let confirmed = settings::Confirmed { confirmation: &confirmation, proven: proven.as_ref(), ids_after: &ids_after };
+    let s = app.write(Source::Cli, |tx, ctx| settings::set_confirmed(tx, ctx, key, edit, why, &confirmed))?;
+    Out::new(&s, setting_line(&s))
+}
+
+/// GitHub's ids for the repos `edit` names: the synced PRs', else GitHub's own, read outside any transaction.
+fn repo_ids(app: &mut App, key: &str, edit: settings::Edit) -> Result<crate::domain::ops::merge::RepoIds> {
+    app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, key, edit))?.complete(crate::gh::repo_id)
 }
 
 fn setting_line(s: &settings::Setting) -> String {

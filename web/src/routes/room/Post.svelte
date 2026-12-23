@@ -39,7 +39,7 @@
     replyOf?: Message;
   } = $props();
 
-  /** A wall of agent text (CER-309) shows its first blocks with Show all. */
+  /** A wall of agent text (LOOM-309) shows its first blocks with Show all. */
   const CUT = 480;
   const name = $derived('who' in m && m.who ? (m.who as string) : sender(m));
   const owner = $derived(isOwner(m));

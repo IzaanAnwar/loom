@@ -111,3 +111,17 @@ mod tests {
         assert!(!decision_line(&d("terminal", None)).contains("no reason"));
     }
 }
+
+/// `work rekey`: one line per move, then what stayed.
+pub fn rekey(r: &crate::domain::ops::rekey::RekeyReport) -> String {
+    let verb = if r.dry_run { "would move" } else { "moved" };
+    let mut out: Vec<String> = r.moves.iter().map(|m| format!("{:<10} -> {:<10} {}", m.from, m.to, m.title)).collect();
+    out.push(match r.moves.len() {
+        0 => format!("nothing to move: no item named is outside {}", r.key),
+        n => format!("{verb} {n} item{} to {}; each old id still names its item", if n == 1 { "" } else { "s" }, r.key),
+    });
+    if !r.unchanged.is_empty() {
+        out.push(format!("already under {}: {}", r.key, r.unchanged.join(", ")));
+    }
+    out.join("\n")
+}

@@ -82,7 +82,7 @@ pub fn make_private(path: &Path) -> std::io::Result<()> {
 }
 
 /// Makes an existing folder 0700; on Windows, an access list naming only this user that what is made in it inherits
-/// (CER-661).
+/// (LOOM-661).
 pub fn make_private_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -412,7 +412,7 @@ fn ask_hidden(
     eprint!("{prompt} (not shown, Enter ends it): ");
     let mut value = String::new();
     let read = typed.read_line(&mut value);
-    eprintln!();
+    crate::errln!();
     read?;
     Ok(value)
 }
@@ -626,7 +626,9 @@ pub fn local_offset_minutes(unix_secs: i64) -> i16 {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-        use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+        use windows::Win32::System::Time::{
+            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+        };
         // FILETIME counts 100-nanosecond ticks since 1601-01-01.
         const TICKS_PER_SEC: i64 = 10_000_000;
         const UNIX_EPOCH_SECS: i64 = 11_644_473_600;

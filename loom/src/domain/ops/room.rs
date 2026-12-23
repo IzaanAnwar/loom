@@ -42,6 +42,14 @@ pub fn presence(r: &dyn Reader, session: &str) -> Result<Option<(String, Ts)>> {
     }))
 }
 
+/// What a member waits on, by kind and id: an owner decision (`D-n`), a reply to its message (`M-n`), a lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    Owner(String),
+    Reply(String),
+    Lock(String),
+}
+
 /// One member as `loom room who` and the board's Room page show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RoomMember {
@@ -74,6 +82,9 @@ pub struct RoomMember {
     pub running: Option<Running>,
     /// Its open owner decisions and its requests nobody answered yet.
     pub waiting_on: Vec<String>,
+    /// The same, typed and by id only, for views that must not repeat an ask's words (`room.now`).
+    #[serde(skip)]
+    pub waiting: Vec<Waiting>,
     /// The lease it is queued for ("the heavy lock"); its place in the queue is in `waiting_on`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<String>,
@@ -81,6 +92,9 @@ pub struct RoomMember {
     pub owes: Vec<String>,
     pub unread: usize,
     pub claims: usize,
+    /// What the session says it is on, when someone wrote or refreshed it (`session describe`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub described: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -267,7 +281,8 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
         let session_act = session_run.and_then(|run| activity.get(&run.id));
         let claimed: BTreeSet<String> =
             claims.iter().filter(|c| c.kind == ClaimKind::Work).map(|c| c.target.clone()).collect();
-        let work = on.of_session(claimed.into_iter().collect(), session_run.and_then(|run| run.work_id.clone()), &s.id)?;
+        let work =
+            on.of_session(claimed.into_iter().collect(), session_run.and_then(|run| run.work_id.clone()), &s.id)?;
         let (status, since) = match presence(r, &s.id)? {
             _ if ctx.now.secs_since(s.last_seen_at) > quiet_after => ("quiet".to_string(), Some(s.last_seen_at)),
             Some((state, since)) => (state, Some(since)),
@@ -288,10 +303,12 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             doing: session_act.and_then(doing),
             running: running(&calls, &main, ctx.now, session_act.and_then(|a| a.action_at)),
             waiting_on: Vec::new(),
+            waiting: Vec::new(),
             queued: None,
             owes: Vec::new(),
             unread: msg::unread_of(r, &main, &inbox),
             claims: claims.len(),
+            described: super::describe::written(r, &s.id)?,
         };
         waits.fill(&mut row, &main, session_run.map(|run| run.id.as_str()));
         members.push(row);
@@ -327,10 +344,12 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 doing: act.and_then(doing),
                 running: running(&calls, &m, ctx.now, act.and_then(|a| a.action_at)),
                 waiting_on: Vec::new(),
+                waiting: Vec::new(),
                 queued: None,
                 owes: Vec::new(),
                 unread: msg::unread_of(r, &m, &inbox),
                 claims: 0,
+                described: None,
             };
             waits.fill(&mut row, &m, Some(run.id.as_str()));
             members.push(row);
@@ -449,6 +468,7 @@ impl Waits {
                 || self.waited.iter().any(|(s, r, id)| *id == d.id && mine(Some(s), r.as_deref()));
             if waits {
                 row.waiting_on.push(format!("{} (owner): {}", d.id, d.what));
+                row.waiting.push(Waiting::Owner(d.id.clone()));
             }
         }
         let blocked = row.running.as_ref().is_some_and(|x| awaits_reply(&x.command));
@@ -460,6 +480,7 @@ impl Waits {
             };
             if o.from.as_ref() == Some(m) && current {
                 row.waiting_on.push(format!("reply to {} from {}{status}{}", o.id, o.to_label, due(o.by, self.now)));
+                row.waiting.push(Waiting::Reply(o.id.clone()));
             }
             if o.to.contains(&m.key()) {
                 row.owes.push(format!("{} from {}{status}{}", o.id, o.from_label, due(o.by, self.now)));
@@ -470,6 +491,7 @@ impl Waits {
         {
             let lock = format!("the {} lock", w.domain);
             row.waiting_on.push(format!("{lock} ({at} of {of} in the queue)"));
+            row.waiting.push(Waiting::Lock(lock.clone()));
             row.queued = Some(lock);
         }
     }
@@ -601,7 +623,8 @@ fn took_over(tx: &mut dyn Tx, ctx: &Ctx, orig: &Event) -> Result<String> {
         orig.data.get("detail").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     let theirs = detail.team_work.ok_or_else(|| Error::internal("a teammate's handoff without their item"))?;
     let note = orig.data.get("text").and_then(Value::as_str).unwrap_or_default();
-    super::team::take_over(tx, ctx, &theirs, &from.person, detail.title.as_deref(), note)
+    let label = detail.team_work_label.as_deref();
+    super::team::take_over(tx, ctx, &theirs, label, &from.person, detail.title.as_deref(), note)
 }
 
 fn accepted(m: &Message) -> bool {
@@ -756,6 +779,30 @@ pub fn thread(r: &dyn Reader, ctx: &Ctx, work: &str) -> Result<Vec<Message>> {
         }
     }
     Ok(out)
+}
+
+/// An item's thread as the apps show it, with who a new message would reach.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ItemThread {
+    pub work: String,
+    pub title: String,
+    pub messages: Vec<Message>,
+    pub pins: Vec<pin::Pin>,
+    pub artefacts: Vec<artefact::Artefact>,
+    /// Who a message posted to the thread reaches now.
+    pub reaches: super::item_reach::Reach,
+}
+
+pub fn item_thread(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<ItemThread> {
+    let w = super::need_work(r, id)?;
+    Ok(ItemThread {
+        messages: thread(r, ctx, &w.id)?,
+        pins: pin::list(r, Some(&w.id), false)?,
+        artefacts: artefact::list(r, Some(&w.id))?,
+        reaches: super::item_reach::preview(r, ctx, &w.id)?,
+        work: w.id,
+        title: w.title,
+    })
 }
 
 /// `loom room secret`: the owner is asked (a command decision) to paste `what` into a session themselves, and
@@ -971,7 +1018,7 @@ pub fn route_to_supervisor(tx: &mut dyn Tx, ctx: &Ctx, d: &Decision) -> Result<(
         ..Default::default()
     };
     if let Err(e) = msg::post(tx, ctx, &post) {
-        eprintln!("loom: {} not routed to the supervisor: {}", d.id, e.message);
+        crate::errln!("loom: {} not routed to the supervisor: {}", d.id, e.message);
     }
     Ok(())
 }
@@ -1270,7 +1317,7 @@ fn stuck_decisions(tx: &mut dyn Tx, loom: &Ctx) -> Result<u32> {
 }
 
 /// Whether a reminder about `o` would go back to its own asker: the recipient is the asker (its finished
-/// subagent's mail is the session's), or the asker's session got a subagent's question to everyone or a repo.
+/// subagent's mail is the session's), or the asker's session got a subagent's question to everyone, a repo or an item.
 /// Nobody is told "still waiting for your reply" about a question they asked.
 fn own_request(r: &dyn Reader, o: &Open, session: &str, agent: Option<&str>) -> bool {
     let Some(asker) = &o.from else { return false };
@@ -1278,7 +1325,8 @@ fn own_request(r: &dyn Reader, o: &Open, session: &str, agent: Option<&str>) -> 
         Some(a) if live_agent(r, a) => Member { session: session.to_string(), agent: Some(a.to_string()) },
         _ => Member::main(session),
     };
-    let broadcast = o.to_label == "all" || o.to_label.starts_with("repo:");
+    let broadcast =
+        o.to_label == "all" || o.to_label.starts_with("repo:") || super::item_reach::item_of(&o.to_label).is_some();
     reader == *asker || (asker.session == session && reader.agent.is_none() && broadcast)
 }
 

@@ -114,7 +114,7 @@ pub fn run(app: &mut App, cmd: ReviewCmd) -> Result<Out> {
         ReviewCmd::Eval => {
             let sets = app.read(|r, ctx| reviewer::eval_sets(r, ctx.cfg, ctx.now))?;
             let text = format!(
-                "{} escaped bugs (PR that caused it, its fix) and {} clean PRs (merged 30+ days, no defect). `--json` has                  them; run the reviewer on each PR's merged head, then `loom review score --work CER-n --reviewer R                  --escaped N/M --clean N/M [--tokens T]`.",
+                "{} escaped bugs (PR that caused it, its fix) and {} clean PRs (merged 30+ days, no defect). `--json` has                  them; run the reviewer on each PR's merged head, then `loom review score --work ITEM-n --reviewer R                  --escaped N/M --clean N/M [--tokens T]`.",
                 sets.escaped.len(),
                 sets.clean.len()
             );

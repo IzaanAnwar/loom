@@ -6,7 +6,7 @@
   import { STAGE_LABEL } from '../../lib/stages';
   import type { WhyView } from '../../lib/types';
 
-  /** CER-581: why the item is in its stage: the fact that put it there, each fact behind it marked as its own or
+  /** LOOM-581: why the item is in its stage: the fact that put it there, each fact behind it marked as its own or
    *  linked from another item, and what does not add up. `loom work why` prints the same. */
   let { id }: { id: string } = $props();
   let why = $state<WhyView | null>(null);

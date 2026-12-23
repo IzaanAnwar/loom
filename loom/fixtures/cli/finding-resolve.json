@@ -60,6 +60,6 @@
         "tool_input": "{\"command\":\"npx jest src/alerts.test.ts\"}",
         "transcript_path": "/Users/owner/.claude/projects/x/s.jsonl",
         "transcript_ref": "toolu_01Hx7Sx2 line 812",
-        "work_id": "CER-1"
+        "work_id": "ITEM-1"
     }
 }

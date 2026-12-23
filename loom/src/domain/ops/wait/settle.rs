@@ -136,6 +136,17 @@ pub fn sweep(tx: &mut dyn Tx, ctx: &Ctx, probes: &Probes) -> Result<()> {
     Ok(())
 }
 
+/// Settles the waits on `prs` from the rows a sync just wrote, and every wait past its deadline: a wait whose
+/// `loom wait` is gone still ends, with no GitHub call of its own.
+pub fn settle_synced(tx: &mut dyn Tx, ctx: &Ctx, prs: &[String]) -> Result<()> {
+    let probes = Probes::none(ctx.now);
+    let due = |w: &Wait| w.deadline <= ctx.now || w.trigger.pr().is_some_and(|p| prs.iter().any(|u| u == p));
+    for w in unsettled(&*tx, None)?.into_iter().filter(due) {
+        settle(tx, ctx, &w.id, &probes)?;
+    }
+    Ok(())
+}
+
 /// The PRs unsettled waits watch, each once: what `loom serve` fetches before its sweep.
 pub fn pr_targets(r: &dyn Reader) -> Result<Vec<String>> {
     let prs: BTreeSet<String> =

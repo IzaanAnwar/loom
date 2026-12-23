@@ -3,7 +3,7 @@
   import { api } from '../../lib/api';
   import type { PerfSnapshot } from '../../lib/types';
 
-  /** CER-574: how fast this server answers each route, as it measured itself (no request data is kept). */
+  /** LOOM-574: how fast this server answers each route, as it measured itself (no request data is kept). */
   const BUDGET_MS = 150;
   let snap = $state<PerfSnapshot | null>(null);
   let failed = $state(false);

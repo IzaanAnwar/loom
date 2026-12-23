@@ -20,7 +20,7 @@ fn pr(repo: &str, number: i64, base: Option<&str>, state: PrState, merged_at: Op
         repo: format!("acme/{repo}"),
         number,
         author_id: Some("owner".into()),
-        branch: Some(format!("cer-{number}-x")),
+        branch: Some(format!("item-{number}-x")),
         base: base.map(str::to_string),
         work_id: None,
         title: Some(format!("PR {number}")),
@@ -135,8 +135,8 @@ fn a_revert_counts_only_in_the_configured_owners_repo() {
     let data = loom::kpi::Dataset {
         releases: (1..=5).map(release).collect(),
         prs: vec![
-            pr_in("otherowner/loom", 10, "Revert \"CER-1: a change\"", "2026-11-01T15:00:00Z"),
-            pr_in("stranger/loom", 11, "Revert \"CER-2: a change\"", "2026-11-03T15:00:00Z"),
+            pr_in("otherowner/loom", 10, "Revert \"ITEM-1: a change\"", "2026-11-01T15:00:00Z"),
+            pr_in("stranger/loom", 11, "Revert \"ITEM-2: a change\"", "2026-11-03T15:00:00Z"),
         ],
         ..Default::default()
     };

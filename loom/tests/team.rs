@@ -60,7 +60,7 @@ fn two_laptops(test: &str) -> (Env, Env, MemoryHub) {
     (a, b, MemoryHub::new())
 }
 
-/// The owner's rule that holds every teammate's requests and hand-overs (CER-632 made delivering them the default).
+/// The owner's rule that holds every teammate's requests and hand-overs (LOOM-632 made delivering them the default).
 fn hold_asks(env: &mut Env) {
     env.cfg.team.inbound.insert("*".into(), [("request", "hold"), ("handoff", "hold")].map(|(k, a)| (k.to_string(), a.to_string())).into());
 }
@@ -198,7 +198,7 @@ fn a_status_question_is_answered_by_loom_with_only_the_allowed_fields() {
 }
 
 #[test]
-fn cer_724_a_question_to_a_person_reaches_a_live_session_on_a_laptop_with_no_orchestrator() {
+fn item_724_a_question_to_a_person_reaches_a_live_session_on_a_laptop_with_no_orchestrator() {
     let mut a = laptop("t1b-ana", "ana", &["bo"]);
     let mut b = laptop("t1b-bo", "bo", &["ana"]);
     named(&mut a, "a1", "Kaze");
@@ -253,7 +253,7 @@ fn a_hand_over_moves_claims_only_when_accepted() {
     assert_eq!(wa, wb, "each laptop numbers its own items: one id, two different items");
     a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
     let detail =
-        serde_json::to_value(HandoffDetail { branches: vec!["cer-1-shared".into()], ..Default::default() }).unwrap();
+        serde_json::to_value(HandoffDetail { branches: vec!["item-1-shared".into()], ..Default::default() }).unwrap();
     let p = Post {
         kind: Kind::Handoff,
         to: Some("bo/Umi".into()),
@@ -411,6 +411,8 @@ fn review_f51_secrets_never_leave_through_detail() {
         kind: TeamKind::Fyi,
         text: "x".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: None,
@@ -422,7 +424,7 @@ fn review_f51_secrets_never_leave_through_detail() {
     e.kind = TeamKind::Status;
     e.reply_to = Some("q1".into());
     e.detail = Some(
-        serde_json::json!({"items": [{"id": "CER-1", "title": "rotate ghp_abcdefghijklmnopqrstuvwxyz012345", "stage": "building"}]}),
+        serde_json::json!({"items": [{"id": "ITEM-1", "title": "rotate ghp_abcdefghijklmnopqrstuvwxyz012345", "stage": "building"}]}),
     );
     assert!(e.check().is_err(), "a credential in a status answer's title is refused");
 }
@@ -472,6 +474,8 @@ fn review_f45_a_forged_or_refusing_ack_moves_no_claims() {
         kind: TeamKind::Ack,
         text: "accepted".into(),
         work: Some(wa.clone()),
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: Some(handoff.id.clone()),
         detail: Some(serde_json::json!({"accepted": accepted})),
@@ -503,10 +507,10 @@ fn review_f46_a_remote_accept_keeps_another_live_sessions_claims() {
     b.work("Shared item");
     a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
     a.as_(&session("a2"), |tx, ctx| {
-        ops::claim::claim(tx, ctx, ClaimKind::Branch, "cer-1-shared", ClaimHow::Explicit, None)
+        ops::claim::claim(tx, ctx, ClaimKind::Branch, "item-1-shared", ClaimHow::Explicit, None)
     });
     let detail =
-        serde_json::to_value(HandoffDetail { branches: vec!["cer-1-shared".into()], ..Default::default() }).unwrap();
+        serde_json::to_value(HandoffDetail { branches: vec!["item-1-shared".into()], ..Default::default() }).unwrap();
     let p = Post {
         kind: Kind::Handoff,
         to: Some("bo/Umi".into()),
@@ -527,7 +531,7 @@ fn review_f46_a_remote_accept_keeps_another_live_sessions_claims() {
     let left = a.db.read(|r| r.claims(None)).unwrap();
     assert_eq!(
         left.iter().map(|c| (c.target.as_str(), c.session_id.as_str())).collect::<Vec<_>>(),
-        vec![("cer-1-shared", "a2")]
+        vec![("item-1-shared", "a2")]
     );
 }
 
@@ -627,6 +631,8 @@ fn review_r2_f51_headers_carry_no_credential() {
         kind: TeamKind::Fyi,
         text: "x".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: None,
@@ -653,6 +659,8 @@ fn review_r2_a_rejected_envelope_leaves_no_trace_of_its_content() {
         kind: TeamKind::Request,
         text: "please look".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: Some(serde_json::json!({"unexpected": "DROP_PRIVATE_MARKER"})),
@@ -769,6 +777,8 @@ fn final_an_undeliverable_envelope_never_blocks_the_inbox() {
         kind: TeamKind::Fyi,
         text: text.into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: None,
         detail: None,
@@ -808,6 +818,8 @@ fn env_from_ana(
         kind,
         text: text.into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: reply_to.map(str::to_string),
         detail: None,
@@ -900,10 +912,10 @@ fn set(env: &mut Env, key: &str, value: &str) {
     env.as_(&human(), |tx, ctx| ops::settings::set(tx, ctx, key, Some(value), None));
 }
 
-/// CER-632 use case 1: a teammate's ask reaches the session it names as data by default; with `team.asks` off it
+/// LOOM-632 use case 1: a teammate's ask reaches the session it names as data by default; with `team.asks` off it
 /// waits for the owner, and this laptop's sessions can't ask teammates.
 #[test]
-fn cer632_asks_are_delivered_by_default_and_held_or_refused_when_switched_off() {
+fn item632_asks_are_delivered_by_default_and_held_or_refused_when_switched_off() {
     let (mut a, mut b, hub) = two_laptops("c632a");
     send(&mut a, "a1", "bo/Umi", Kind::Request, "which fixture do you use for renewals?");
     sync(&mut a, &hub);
@@ -925,7 +937,7 @@ fn cer632_asks_are_delivered_by_default_and_held_or_refused_when_switched_off() 
 
 /// A teammate's words are data; nothing they send answers this laptop's decisions or gates.
 #[test]
-fn cer632_a_teammates_message_never_answers_a_decision() {
+fn item632_a_teammates_message_never_answers_a_decision() {
     let (mut a, mut b, hub) = two_laptops("c632d");
     let ask = loom::domain::input::DecisionAsk {
         kind: DecisionKind::Decision,
@@ -946,6 +958,8 @@ fn cer632_a_teammates_message_never_answers_a_decision() {
         kind: TeamKind::Reply,
         text: "Approve".into(),
         work: None,
+        work_label: None,
+        accepts: vec![],
         covered_by: None,
         reply_to: Some(d.id.clone()),
         detail: Some(serde_json::json!({"status": "done"})),
@@ -958,15 +972,15 @@ fn cer632_a_teammates_message_never_answers_a_decision() {
     assert!(after.answer.is_none(), "still open: {after:?}");
 }
 
-/// CER-632 use case 2: a hand-over of an item the teammate's board doesn't have reaches their session as a
+/// LOOM-632 use case 2: a hand-over of an item the teammate's board doesn't have reaches their session as a
 /// hand-over; accepting it makes the item there and moves the claims, and the item leaves the sender's board.
 #[test]
-fn cer632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
+fn item632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
     let (mut a, mut b, hub) = two_laptops("c632h");
     let wa = a.work("Renewal reminders");
     a.as_(&session("a1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, &wa, ClaimHow::Explicit, None));
     let detail =
-        serde_json::to_value(HandoffDetail { branches: vec!["cer-1-renewals".into()], ..Default::default() }).unwrap();
+        serde_json::to_value(HandoffDetail { branches: vec!["item-1-renewals".into()], ..Default::default() }).unwrap();
     let p = Post {
         kind: Kind::Handoff,
         to: Some("bo/Umi".into()),
@@ -987,7 +1001,7 @@ fn cer632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
     let body = b.state(&made[0].id).body_md;
     assert!(body.contains("Handed over by ana") && body.contains("half done"), "{body}");
     let moved = acked.transfer.expect("claims moved").moved;
-    assert!(moved.iter().any(|c| c.target == made[0].id) && moved.iter().any(|c| c.target == "cer-1-renewals"));
+    assert!(moved.iter().any(|c| c.target == made[0].id) && moved.iter().any(|c| c.target == "item-1-renewals"));
     sync(&mut b, &hub);
     let ack = hub.all().into_iter().find(|e| e.kind == TeamKind::Ack).unwrap();
     assert_eq!(ack.work.as_deref(), Some(wa.as_str()), "the answer names the sender's item by the sender's id");
@@ -998,7 +1012,7 @@ fn cer632_a_hand_over_moves_the_item_to_the_teammates_board_on_accept() {
 
 /// With `team.handoffs` off, a hand-over waits for the owner and none can be sent.
 #[test]
-fn cer632_hand_overs_are_held_and_refused_when_switched_off() {
+fn item632_hand_overs_are_held_and_refused_when_switched_off() {
     let (mut a, mut b, hub) = two_laptops("c632ho");
     set(&mut b, "team.handoffs", "off");
     let wa = a.work("Renewal reminders");
@@ -1204,4 +1218,117 @@ fn a_shared_items_thread_has_a_channel_on_both_laptops() {
     };
     assert!(in_channel(&mut a, &local), "the sender's item channel keeps it");
     assert!(in_channel(&mut b, &shared.to_string()), "the teammate reads it in the shared item's channel");
+}
+
+/// Bo's laptop with an item moved to OPS (`ITEM-1` shows as `OPS-1`), claimed by his session Sora.
+fn moved_on_bo(test: &str) -> (Env, Env, MemoryHub, String) {
+    let (a, mut b, hub) = two_laptops(test);
+    let ops_project = loom::config::ProjectConfig { key: "OPS".into(), repos: vec!["infra".into()] };
+    b.cfg.work.projects.insert("ops".into(), ops_project);
+    let id = b.work("Webhook retries");
+    let ids = [id.clone()];
+    b.as_(&human(), |tx, ctx| ops::rekey::rekey(tx, ctx, ops::rekey::Rekey::Items(&ids), "OPS", false));
+    b.as_(&session("b1"), |tx, ctx| ops::claim::claim(tx, ctx, ClaimKind::Work, "OPS-1", ClaimHow::Explicit, None));
+    (a, b, hub, id)
+}
+
+fn ask_status(a: &mut Env, to: &str) -> loom::domain::team::Envelope {
+    let out = team::Outgoing { kind: TeamKind::Status, ..Default::default() };
+    a.as_(&session("a1"), |tx, ctx| team::queue(tx, ctx, &Address::parse(to).unwrap(), &out))
+}
+
+/// S22: a teammate reads a moved item by the label its owner sees, in a status answer and in a hand-over it accepts.
+/// The status row and the envelope keep the item's first id, which every match on the way back uses.
+#[test]
+fn a_teammate_reads_a_moved_item_by_its_label() {
+    let (mut a, mut b, hub, first) = moved_on_bo("s22-label");
+    let q = ask_status(&mut a, "bo");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    let answer = inbox(&mut a, "a1").into_iter().find(|m| m.text.starts_with("bo's laptop:")).expect("answered");
+    assert!(answer.text.contains("OPS-1 Webhook retries"), "{}", answer.text);
+    assert!(!answer.text.contains(&first), "{}", answer.text);
+    let sent = hub.all().into_iter().find(|e| e.reply_to.as_deref() == Some(q.id.as_str())).expect("answered");
+    let row = &sent.detail.expect("rows")["items"][0];
+    assert_eq!((row["id"].as_str(), row["label"].as_str()), (Some(first.as_str()), Some("OPS-1")));
+
+    let p = Post {
+        kind: Kind::Handoff,
+        to: Some("ana/Kaze".into()),
+        text: "yours from here".into(),
+        work: Some("OPS-1".into()),
+        ..Default::default()
+    };
+    b.as_(&session("b1"), |tx, ctx| msg::post(tx, ctx, &p));
+    sync(&mut b, &hub);
+    sync(&mut a, &hub);
+    let h = inbox(&mut a, "a1").into_iter().find(|m| m.kind == Kind::Handoff).expect("Kaze has the hand-over");
+    a.as_(&session("a1"), |tx, ctx| room::ack(tx, ctx, &h.id, None));
+    let made = a.db.read(|r| r.works(&Default::default())).unwrap();
+    let body = a.state(&made[0].id).body_md;
+    assert!(body.contains("(their OPS-1)") && !body.contains(&first), "{body}");
+    sync(&mut a, &hub);
+    sync(&mut b, &hub);
+    let ack = hub.all().into_iter().find(|e| e.kind == TeamKind::Ack).expect("acked");
+    assert_eq!(ack.work.as_deref(), Some(first.as_str()), "the answer matches the item by its first id");
+    assert!(b.db.read(|r| r.claims(None)).unwrap().is_empty(), "bo's laptop let go of the moved item");
+}
+
+/// S22 never breaks an older teammate. A status question from a laptop that predates labels (no `accepts`) gets rows
+/// of the old shape, which that laptop's fixed-shape reader takes. S27: `accepts` is the one way an answer grows, so
+/// every reader keeps its fixed shape: an answer with a field nobody asked for is refused, never read past.
+#[test]
+fn an_older_teammate_still_reads_a_status_answer_about_a_moved_item() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct OldRow {
+        id: String,
+        title: String,
+        stage: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct OldAnswer {
+        presence: Option<serde_json::Value>,
+        items: Option<Vec<OldRow>>,
+        usage: Option<serde_json::Value>,
+    }
+    let (a, mut b, hub, first) = moved_on_bo("s22-old");
+    let mut link = hub.link();
+    let old_question = env_from_ana("old-q", TeamKind::Status, "", None, a.now());
+    loom::domain::team::TeamTransport::send(&mut link, &[old_question]).unwrap();
+    sync(&mut b, &hub);
+    let answer = hub.all().into_iter().find(|e| e.reply_to.as_deref() == Some("old-q")).expect("answered");
+    let old: OldAnswer = serde_json::from_value(answer.detail.expect("rows")).expect("the old shape");
+    assert_eq!(old.items.expect("items")[0].id, first, "rows of the old shape, by the first id");
+
+    let mut b_asks = ask_status_from_bo(&mut b);
+    for extra in [
+        serde_json::json!({"items": [{"id": "ITEM-9", "title": "Exports", "stage": "building", "later": "a field"}]}),
+        serde_json::json!({"presence": [{"session": "Kaze", "status": "busy", "mood": "fine"}]}),
+        serde_json::json!({"usage": [{"window": "5h", "pct": 12.0, "reset": "soon"}]}),
+        serde_json::json!({"items": [], "later": true}),
+    ] {
+        b_asks.detail = Some(extra.clone());
+        let refused = loom::domain::team::TeamTransport::send(&mut link, std::slice::from_ref(&b_asks));
+        assert!(refused.is_err(), "a field nobody asked for is refused: {extra}");
+    }
+    b_asks.detail =
+        Some(serde_json::json!({"items": [{"id": "ITEM-9", "title": "Exports", "stage": "building", "label": "WEB-9"}]}));
+    loom::domain::team::TeamTransport::send(&mut link, &[b_asks]).unwrap();
+    sync(&mut b, &hub);
+    let got = inbox(&mut b, "b1").into_iter().find(|m| m.text.starts_with("ana's laptop:")).expect("bo reads it");
+    assert!(got.text.contains("WEB-9 Exports [building]"), "{}", got.text);
+}
+
+/// Ana's answer to a status question Bo's laptop sent: its envelope with no rows yet.
+fn ask_status_from_bo(b: &mut Env) -> loom::domain::team::Envelope {
+    let out = team::Outgoing { kind: TeamKind::Status, ..Default::default() };
+    let q = b.as_(&session("b1"), |tx, ctx| team::queue(tx, ctx, &Address::parse("ana").unwrap(), &out));
+    let mut answer = env_from_ana("ana-answer", TeamKind::Status, "", Some(&q.id), b.now());
+    (answer.from, answer.to) = (Address::parse("ana").unwrap(), Address::parse("bo").unwrap());
+    answer
 }

@@ -1,6 +1,6 @@
 /**
  * Which events can change each of the shared live reads (`live.svelte.ts`), so that a busy stream refetches only
- * what it can change (CER-566). Every tool call, usage sample and lock of every session is an event; at a few per
+ * what it can change (LOOM-566). Every tool call, usage sample and lock of every session is an event; at a few per
  * second, refetching the board for each kept the server's readers busy with reads that came back the same.
  *
  * Kept free of imports: `scripts/refetch-rate.mjs` replays a busy stream through these rules.
@@ -58,7 +58,7 @@ export function changesHome(kind: string): boolean {
 
 /** The agents list shows each run's state and its newest action. */
 export function changesAgents(e: { type: string; run_id?: string | null }): boolean {
-  // A job's start and end change the run's row (its running job), though home never shows them (CER-566 review).
+  // A job's start and end change the run's row (its running job), though home never shows them (LOOM-566 review).
   if (e.type.startsWith('job.')) return true;
   if (BOOKKEEPING.has(e.type)) return false;
   return !!e.run_id || e.type.startsWith('run.') || e.type.startsWith('session.');

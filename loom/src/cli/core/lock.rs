@@ -100,13 +100,19 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
             if let Some(k) = &key
                 && let Some(hit) = app.read(|r, ctx| lock::cached(r, ctx, &k.key))?
             {
-                eprintln!(
+                crate::errln!(
                     "loom: passed on this exact tree ({}) at {} in {}s; not run again (`--fresh` runs it)",
                     &hit.tree[..hit.tree.len().min(10)],
                     hit.at,
                     hit.ms / 1000
                 );
-                return Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: 0, raw: false });
+                return Ok(Out {
+                    json: serde_json::Value::Null,
+                    text: String::new(),
+                    exit: 0,
+                    raw: false,
+                    as_written: false,
+                });
             }
             let started = Instant::now();
             let mut cmd = Command::new(&command[0]);
@@ -117,9 +123,9 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                 && given.is_none()
                 && let Some((dir, top)) = app.read(|r, ctx| build_dir(r, ctx))?
             {
-                eprintln!("loom: this worktree builds into {}", dir.display());
+                crate::errln!("loom: this worktree builds into {}", dir.display());
                 if let Err(e) = super::clean::note_builder(&dir, &top) {
-                    eprintln!("loom: could not note this worktree in {}: {e}", dir.display());
+                    crate::errln!("loom: could not note this worktree in {}: {e}", dir.display());
                 }
                 cmd.env("CARGO_TARGET_DIR", &dir);
                 loom_target = Some(dir);
@@ -142,10 +148,10 @@ pub fn run(app: &mut App, cmd: LockCmd) -> Result<Out> {
                     at: app.clock.now(),
                 };
                 if let Err(e) = app.write(Source::Cli, |tx, _| lock::remember_pass(tx, &c)) {
-                    eprintln!("loom: could not remember the pass: {e}");
+                    crate::errln!("loom: could not remember the pass: {e}");
                 }
             }
-            Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false })
+            Ok(Out { json: serde_json::Value::Null, text: String::new(), exit: code, raw: false, as_written: false })
         }
     }
 }
@@ -226,7 +232,7 @@ pub(crate) fn hold(
     let priority = i64::from(release || app.read(|r, ctx| release_blocking(r, ctx))?);
     let build = if domain == HEAVY { build } else { None };
     if let Some(note) = build.as_ref().and_then(|b| b.folder_note()) {
-        eprintln!("{note}");
+        crate::errln!("{note}");
     }
     let cost = match &build {
         Some(b) => {
@@ -250,7 +256,7 @@ pub(crate) fn hold(
             let turn = match app.write(Source::Cli, |tx, ctx| take_turn(tx, ctx, &claim, priority))? {
                 Turn::Cleanup(pruner) => {
                     if !said_cleanup {
-                        eprintln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
+                        crate::errln!("loom: waiting for pid {pruner} to finish pruning stale Cargo artifacts");
                         said_cleanup = true;
                     }
                     if wait.is_some_and(|w| started.elapsed() >= w) {
@@ -277,7 +283,7 @@ pub(crate) fn hold(
                         .collect();
                     if !others.is_empty() {
                         let n = app.read(|r, ctx| lock::holders(r, ctx.cfg, domain))?;
-                        eprintln!(
+                        crate::errln!(
                             "loom: {domain} runs {n} at once (the owner's `loom capacity set {domain} N`); also running: {}",
                             others.join(", ")
                         );
@@ -289,9 +295,12 @@ pub(crate) fn hold(
                     if said != Some(line) {
                         let eta = place.eta_secs.map(|s| format!(", about {} min", s.div_ceil(60))).unwrap_or_default();
                         let first = if place.priority > 0 { " (release-blocking: ahead of the rest)" } else { "" };
-                        eprintln!(
+                        crate::errln!(
                             "loom: waiting for {domain}: {} of {} in the queue{eta}{first}; pid {} holds a slot since {} (`loom coord` shows the queue)",
-                            place.position, place.of, l.pid, l.acquired_at
+                            place.position,
+                            place.of,
+                            l.pid,
+                            l.acquired_at
                         );
                         said = Some(line);
                     }
@@ -315,7 +324,7 @@ pub(crate) fn hold(
         if v.ok {
             break 'admitted;
         }
-        eprintln!("loom: the machine filled up while this run waited for a slot ({}); the slot goes back until it has room", v.why);
+        crate::errln!("loom: the machine filled up while this run waited for a slot ({}); the slot goes back until it has room", v.why);
         app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, domain, pid, &host, None, None))?;
     }
     forward_signals();
@@ -327,7 +336,7 @@ pub(crate) fn hold(
         let child_pid = c.id() as i64;
         // Without the child pid a kill -9 of loom frees the lease early; the command still runs and releases.
         if let Err(e) = app.write(Source::Cli, |tx, _| lock::set_child(tx, domain, pid, &host, child_pid)) {
-            eprintln!("loom: could not record the {domain} command's pid: {e}");
+            crate::errln!("loom: could not record the {domain} command's pid: {e}");
         }
         if let Some(b) = &build {
             let exact = target_hold.as_ref().and(b.exact_folder()).map(Path::to_path_buf);
@@ -343,7 +352,7 @@ pub(crate) fn hold(
     let code = match child {
         Ok(mut c) => exit_code(wait_forwarding(&mut c)?),
         Err(e) => {
-            eprintln!("loom: cannot run {text}: {e}");
+            crate::errln!("loom: cannot run {text}: {e}");
             127
         }
     };
@@ -414,7 +423,7 @@ fn start_measuring(
     match noted {
         Ok((overlapped, started)) => Some(Measuring { sampler, overlapped, started, folder }),
         Err(e) => {
-            eprintln!("loom: this heavy run is not measured: {e}");
+            crate::errln!("loom: this heavy run is not measured: {e}");
             None
         }
     }
@@ -486,7 +495,12 @@ pub(in crate::cli::core) enum Turn {
     Lock(std::result::Result<crate::domain::model::Lock, (crate::domain::model::Lock, lock::Place)>),
 }
 
-pub(in crate::cli::core) fn take_turn(tx: &mut dyn crate::store::Tx, ctx: &crate::domain::ops::Ctx, claim: &Claim, priority: i64) -> Result<Turn> {
+pub(in crate::cli::core) fn take_turn(
+    tx: &mut dyn crate::store::Tx,
+    ctx: &crate::domain::ops::Ctx,
+    claim: &Claim,
+    priority: i64,
+) -> Result<Turn> {
     if claim.domain == HEAVY
         && let Some(pruner) = super::clean::cargo::cleaning(&*tx, ctx.now, claim.pid, claim.host)?
     {
@@ -498,7 +512,13 @@ pub(in crate::cli::core) fn take_turn(tx: &mut dyn crate::store::Tx, ctx: &crate
 }
 
 /// A run held back by another process's Cargo cleanup whose wait ran out leaves the queue and times out.
-pub(in crate::cli::core) fn give_up_on_cleanup(app: &mut App, domain: &str, pid: i64, host: &str, pruner: i64) -> Error {
+pub(in crate::cli::core) fn give_up_on_cleanup(
+    app: &mut App,
+    domain: &str,
+    pid: i64,
+    host: &str,
+    pruner: i64,
+) -> Error {
     let _ = app.write(Source::Cli, |tx, _| lock::leave_queue(tx, domain, pid, host));
     Error::new(ErrorCode::Timeout, format!("{domain} waits for pid {pruner}'s Cargo cleanup"))
 }
@@ -548,7 +568,7 @@ fn wait_for_machine(
             match build.take_target() {
                 Ok(hold) => {
                     if !said.is_empty() {
-                        eprintln!("loom: the machine has room again; starting");
+                        crate::errln!("loom: the machine has room again; starting");
                     }
                     return Ok(hold);
                 }
@@ -558,11 +578,11 @@ fn wait_for_machine(
         let target_busy = v.checks.iter().any(|c| c.name == "target");
         let disk_short = v.checks.iter().any(|c| c.name == "disk" && !c.ok);
         if said != v.why {
-            eprintln!("{}", machine_wait_message(&v, limit));
+            crate::errln!("{}", machine_wait_message(&v, limit));
             // What holds the disk and what can be freed: a run the disk holds back never starts below the owner's
             // floor, alone or not (C16 of review r2), so it says what would let it in.
             if disk_short && let Ok(context) = super::heavy::disk_context(app, pid) {
-                eprintln!("loom: the disk: {context}");
+                crate::errln!("loom: the disk: {context}");
             }
             said = v.why.clone();
             recorded = None;
@@ -580,7 +600,7 @@ fn wait_for_machine(
                 target_busy,
             };
             if let Err(e) = app.write(Source::Cli, |tx, _| crate::domain::ops::heavy::wait_on_machine(tx, &w)) {
-                eprintln!("loom: could not record this run as waiting for the machine: {e}");
+                crate::errln!("loom: could not record this run as waiting for the machine: {e}");
             }
         }
         let left = limit.saturating_sub(started.elapsed());
@@ -611,7 +631,8 @@ fn machine_wait_message(verdict: &crate::domain::health::Verdict, limit: Duratio
     };
     format!(
         "loom: waiting for the machine before this heavy run: {} (`loom health` shows it; up to {}s{cleanup})",
-        verdict.why, limit.as_secs()
+        verdict.why,
+        limit.as_secs()
     )
 }
 
@@ -621,7 +642,10 @@ mod wait_tests {
 
     #[test]
     fn the_first_low_disk_message_has_the_reason_and_cleanup_commands() {
-        let facts = crate::domain::health::Facts { disk_free_bytes: Some(8 * (1 << 30) + 300 * (1 << 20)), ..Default::default() };
+        let facts = crate::domain::health::Facts {
+            disk_free_bytes: Some(8 * (1 << 30) + 300 * (1 << 20)),
+            ..Default::default()
+        };
         let mut guard = crate::domain::health::GuardConfig::default();
         guard.min_disk_gb = 10.0;
         let verdict = crate::domain::health::verdict(&facts, &guard);
@@ -649,7 +673,7 @@ fn renew_until_stopped(
     let (mut db, clock) = match (Db::open(path), clock::from_env()) {
         (Ok(db), Ok(clock)) => (db, clock),
         (Err(e), _) | (_, Err(e)) => {
-            eprintln!("loom: the {domain} lease will not be renewed: {e}");
+            crate::errln!("loom: the {domain} lease will not be renewed: {e}");
             return;
         }
     };
@@ -663,8 +687,8 @@ fn renew_until_stopped(
         });
         match renewed {
             Ok(true) => {}
-            Ok(false) => eprintln!("loom: the {domain} lease is no longer ours; another holder may start"),
-            Err(e) => eprintln!("loom: could not renew the {domain} lease: {e}"),
+            Ok(false) => crate::errln!("loom: the {domain} lease is no longer ours; another holder may start"),
+            Err(e) => crate::errln!("loom: could not renew the {domain} lease: {e}"),
         }
     }
 }

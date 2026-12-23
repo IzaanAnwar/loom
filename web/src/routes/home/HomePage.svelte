@@ -12,7 +12,7 @@
   import ProgressRow from '../shared/ProgressRow.svelte';
   import { link, workPath } from '../../lib/router.svelte';
 
-  // The quiet one screen (CER-493, the audit's section F): what needs you, what is at risk, what shipped since you
+  // The quiet one screen (LOOM-493, the audit's section F): what needs you, what is at risk, what shipped since you
   // last looked, and how each plan stands. Sessions, stopped agents and unreachable sessions live on Agents.
   let now = $state<Now | null>(null);
   const load = () => api.now().then((n) => (now = n), () => {});

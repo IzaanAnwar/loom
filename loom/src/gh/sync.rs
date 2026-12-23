@@ -7,12 +7,15 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::ci::CiFacts;
 use super::node::{PrNode, Response};
 use super::renames::Renames;
+use super::required::{self, Required};
 use super::snapshot::{Snapshot, Who, snapshot};
 use super::{SyncReport, SyncedPr, link};
 use crate::clock::Ts;
 use crate::domain::event::{NewEvent, ty};
+use crate::domain::item_key::ItemKeys;
 use crate::domain::model::*;
 use crate::domain::ops::{self, Ctx};
 use crate::error::{Error, Result};
@@ -31,7 +34,8 @@ pub fn prefetch(gh: &super::GhConfig, self_logins: &[String], resp: &Response, a
     let Some(data) = resp.data.as_ref() else { return renames };
     for (repo, node) in data.prs() {
         let who = Who { self_logins, author_id: None, work_id: None, stale_before: None };
-        let snap = snapshot(repo, node, who, at);
+        // Only the PR's state and head are read here, never its CI.
+        let snap = snapshot(repo, node, who, at, CiFacts::default());
         if !matches!(snap.pr.state, PrState::Open | PrState::Draft) {
             continue;
         }
@@ -49,6 +53,23 @@ pub fn last_synced(r: &dyn Reader) -> Result<Option<Ts>> {
     r.prs_synced_at()
 }
 
+/// Marks the PRs GitHub listed unchanged as synced at `fetched_at`, and settles the waits on them: their rows are
+/// what GitHub shows now.
+pub fn confirm(tx: &mut dyn Tx, caller: &Ctx, urls: &[String], fetched_at: Ts) -> Result<()> {
+    tx.touch_prs(urls, fetched_at)?;
+    let ctx = Ctx {
+        cfg: caller.cfg,
+        now: caller.now,
+        actor: service_actor(),
+        session_id: None,
+        run_id: None,
+        source: Source::Sync,
+        grant: None,
+        on_behalf_of: None,
+    };
+    ops::wait::settle_synced(tx, &ctx, urls)
+}
+
 /// `fetched_at` is when the response was asked for: a row a later fetch already wrote is never overwritten
 /// by this one (two syncs at once, the minute sync and merge-when-green's `--pr`, each write in turn).
 /// One PR as GitHub has it, fetched outside any transaction: what `apply_pr` writes.
@@ -56,6 +77,7 @@ pub struct PrFetch {
     pub url: String,
     resp: Response,
     renames: Renames,
+    required: Vec<(required::Branch, required::Read)>,
     at: Ts,
 }
 
@@ -74,6 +96,11 @@ impl PrFetch {
         self.at
     }
 
+    /// The base branch's required checks it read over REST, if any.
+    pub fn required(&self) -> &[(required::Branch, required::Read)] {
+        &self.required
+    }
+
     /// The fetched PR's head; `None` when GitHub named no head commit. A head repository GitHub no longer has is
     /// taken as the PR's own.
     pub fn head(&self) -> Option<FetchedHead> {
@@ -84,16 +111,19 @@ impl PrFetch {
     }
 }
 
-/// Fetches the one PR at `url` (a full PR URL), waiting at most `timeout` for GitHub.
-pub fn fetch_pr(cfg: &crate::config::Config, url: &str, timeout: Duration, at: Ts) -> Result<PrFetch> {
+/// Fetches the one PR at `url` (a full PR URL), waiting at most `timeout` for GitHub, and its base branch's
+/// required checks over REST when GraphQL hides them and `have` holds no fresh read.
+pub fn fetch_pr(cfg: &crate::config::Config, url: &str, have: &Required, timeout: Duration, at: Ts) -> Result<PrFetch> {
     let (owner, name, number) = cfg.gh.own_pr(url)?;
     let resp = super::client::run(&super::client::pr_query(&owner, &name, number), timeout)?;
     let renames = prefetch(&cfg.gh, &cfg.me.logins(), &resp, at);
-    Ok(PrFetch { url: url.to_string(), resp, renames, at })
+    let required = required::read(&required::wanted(&resp, have, at), at, timeout);
+    Ok(PrFetch { url: url.to_string(), resp, renames, required, at })
 }
 
 /// Writes a fetched PR, as the sync writes it; its row's `synced_at` is the fetch's time.
 pub fn apply_pr(tx: &mut dyn Tx, caller: &Ctx, f: &PrFetch) -> Result<SyncReport> {
+    Required::load(&*tx)?.store(tx, &f.required, f.at)?;
     apply(tx, caller, &f.resp, &f.renames, f.at, Some(&f.url))
 }
 
@@ -133,10 +163,15 @@ pub fn apply(
         pr: None,
         merged_on_local_proof: None,
         errors: resp.errors.iter().map(|e| e.message.clone()).collect(),
+        read: None,
     };
     let data = resp.data.as_ref().ok_or_else(|| Error::internal("gh graphql returned no data"))?;
-    let known = Known { blocked: unlinked(tx)?, manual: manual_links(tx)?, repo_ids: data.repo_ids(), renames };
+    let ci_settle = ops::settings::duration(&*tx, ctx.cfg, super::snapshot::CI_SETTLE_KEY)?;
+    let (blocked, manual, repo_ids) = (unlinked(tx)?, manual_links(tx)?, data.repo_ids());
+    let known = Known { blocked, manual, repo_ids, renames, ci_settle, required: Required::load(&*tx)? };
+    let mut read = Vec::new();
     for (repo, node) in data.prs() {
+        read.push(node.url.clone());
         if !report.repos.iter().any(|r| r == repo) {
             report.repos.push(repo.to_string());
         }
@@ -159,6 +194,7 @@ pub fn apply(
     {
         return Err(Error::not_found("PR", url));
     }
+    ops::wait::settle_synced(tx, &ctx, &read)?;
     if let Some(synced) = report.pr.as_ref().filter(|p| p.pr.state == PrState::Merged) {
         report.merged_on_local_proof = ops::local_proof::authorized(&*tx, &synced.pr)?;
     }
@@ -189,7 +225,7 @@ fn sync_one(
 ) -> Result<Option<Snapshot>> {
     let (blocked, manual) = (&known.blocked, &known.manual);
     let old = tx.pr(&node.url)?;
-    if old.as_ref().is_some_and(|o| o.synced_at > fetched_at) {
+    if old.as_ref().is_some_and(|o| o.detail.read_at.unwrap_or(o.synced_at) > fetched_at) {
         return Ok(None);
     }
     let self_logins = ctx.cfg.me.logins();
@@ -207,11 +243,11 @@ fn sync_one(
         .iter()
         .map(|i| super::issue_ref(&i.repository.name_with_owner, i.number))
         .collect();
-    let prefix = &ctx.cfg.work.prefix;
-    let body_named = link::work_from_text(node.body.as_deref().unwrap_or_default(), prefix, link::PR_KEYWORDS);
-    let mut named = link::work_from_title(&node.title, prefix);
+    let keys = &ItemKeys::load(ctx.cfg, &*tx)?;
+    let body_named = link::work_from_text(node.body.as_deref().unwrap_or_default(), keys, link::PR_KEYWORDS);
+    let mut named = link::work_from_title(&node.title, keys);
     link::push_new(&mut named, body_named.clone());
-    let mut works = link::existing_named(tx, prefix, &node.head_ref_name, named, &closing)?;
+    let mut works = link::existing_named(tx, keys, &node.head_ref_name, named, &closing)?;
     // A link made earlier (a late link, a title since edited) stays, if its author may link it.
     let before: Vec<String> = old.iter().flat_map(|o| o.work_id.iter().chain(&o.also_work)).cloned().collect();
     for w in &before {
@@ -221,7 +257,7 @@ fn sync_one(
     }
     works.retain(|w| !blocked.contains_key(&(node.url.clone(), w.clone())));
     let login = node.author.as_ref().map(|a| a.login.as_str());
-    let issued = link::existing_named(tx, prefix, "", Vec::new(), &closing)?;
+    let issued = link::existing_named(tx, keys, "", Vec::new(), &closing)?;
     let mut proposed = Vec::new();
     let mut kept = Vec::new();
     for w in works {
@@ -239,7 +275,9 @@ fn sync_one(
     let work_id = works.first().cloned();
     let stale_days = Duration::from_secs(u64::from(ctx.cfg.capacity.review.stale_days) * 86_400);
     let who = Who { self_logins: &self_logins, author_id, work_id, stale_before: Some(ctx.now.minus(stale_days)) };
-    let mut snap = snapshot(repo, node, who, fetched_at);
+    let required = node.base_ref_name.as_deref().and_then(|b| known.required.checks(repo, b, fetched_at));
+    let facts = CiFacts { settle: known.ci_settle, head_seen: head_seen(old.as_ref(), node, fetched_at), required };
+    let mut snap = snapshot(repo, node, who, fetched_at, facts);
     snap.pr.detail.repo_id = known.repo_ids.get(repo).copied().or(old.as_ref().and_then(|o| o.detail.repo_id));
     let revisions = (snap.pr.head_sha.as_deref(), node.base_ref_oid.as_deref());
     if let (true, (Some(head), Some(base))) = (snap.pr.detail.renamed, revisions)
@@ -276,16 +314,26 @@ fn sync_one(
     Ok(Some(snap))
 }
 
+/// When loom first saw `node`'s head replace another, where GitHub's own times can't date it: kept while the
+/// head stays.
+fn head_seen(old: Option<&Pr>, node: &PrNode, now: Ts) -> Option<Ts> {
+    let old = old?;
+    if old.head_sha == node.head_ref_oid {
+        return old.detail.head_seen_at;
+    }
+    super::ci::needs_sighting(node, old.synced_at).then_some(now)
+}
+
 /// A PR is linked when it is first synced, and a closed or merged one is never fetched again, so a PR stored
 /// before the item it names existed (an import after the first sync) is linked here once the item does.
 fn relink(tx: &mut dyn Tx, ctx: &Ctx, known: &Known, report: &mut SyncReport) -> Result<()> {
     let (blocked, manual) = (&known.blocked, &known.manual);
-    let prefix = &ctx.cfg.work.prefix;
+    let keys = &ItemKeys::load(ctx.cfg, &*tx)?;
     for mut p in tx.prs(&PrQuery::default())? {
         let branch = p.branch.clone().unwrap_or_default();
-        let mut named = link::work_from_title(p.title.as_deref().unwrap_or_default(), prefix);
+        let mut named = link::work_from_title(p.title.as_deref().unwrap_or_default(), keys);
         link::push_new(&mut named, p.detail.named.clone());
-        let found = link::existing_named(tx, prefix, &branch, named, &p.detail.issues)?;
+        let found = link::existing_named(tx, keys, &branch, named, &p.detail.issues)?;
         let linked: Vec<String> = p.work_id.iter().chain(&p.also_work).cloned().collect();
         let candidates: Vec<String> = found
             .into_iter()
@@ -298,7 +346,7 @@ fn relink(tx: &mut dyn Tx, ctx: &Ctx, known: &Known, report: &mut SyncReport) ->
             Some(a) => tx.actor(a)?.and_then(|a| a.gh_login),
             None => None,
         };
-        let issued = link::existing_named(tx, prefix, "", Vec::new(), &p.detail.issues)?;
+        let issued = link::existing_named(tx, keys, "", Vec::new(), &p.detail.issues)?;
         let (mut new, mut proposed) = (Vec::new(), Vec::new());
         for w in candidates {
             let pair = (p.url.clone(), w.clone());
@@ -344,7 +392,7 @@ fn relink(tx: &mut dyn Tx, ctx: &Ctx, known: &Known, report: &mut SyncReport) ->
 
 /// Whether a PR's own words may link it to `work_id`: the owner's sessions write as the owner, so the
 /// owner's logins may; anyone else only on an item they are accountable for or that names their login. Teammates
-/// use CER numbers from other trackers, and a number match alone once put six of their PRs on unrelated items.
+/// use ITEM numbers from other trackers, and a number match alone once put six of their PRs on unrelated items.
 fn may_link(
     r: &dyn Reader,
     cfg: &crate::config::Config,
@@ -401,6 +449,10 @@ pub struct Known<'a> {
     pub manual: Manual,
     pub repo_ids: BTreeMap<String, i64>,
     pub renames: &'a Renames,
+    /// How long after GitHub first showed a head its CI may count as green.
+    pub ci_settle: Duration,
+    /// The base branches' required checks read over REST.
+    pub required: Required,
 }
 
 pub fn manual_links(r: &dyn Reader) -> Result<Manual> {
@@ -430,7 +482,7 @@ fn propose(
     for w in proposed {
         if before.contains(w) {
             let reason =
-                format!("{} wrote it and is not on {w}: proposed instead (CER-275)", login.unwrap_or("its author"));
+                format!("{} wrote it and is not on {w}: proposed instead (ITEM-275)", login.unwrap_or("its author"));
             let data = json!({"reason": reason, "by": ACTOR, "primary": p.work_id.is_none(), "work_id": p.work_id});
             ops::emit(tx, ctx, ctx.event(ty::PR_UNLINKED).work(Some(w)).subject(&p.url).data(data))?;
         }
@@ -552,7 +604,7 @@ pub fn activity_events(cfg: &crate::config::Config, old: Option<&Pr>, s: &Snapsh
                 .outcome(if run.ok { "ok" } else { "fail" })
                 .data(json!({"repo": p.repo, "number": p.number, "head_sha": run.head, "branch": p.branch,
                              "state": state, "total": run.total, "passed": run.passed, "failed": failed,
-                             "e2e": e2e, "at": run.at}))
+                             "reason": run.reason, "e2e": e2e, "at": run.at}))
                 .dedupe(format!("{}:{}:{}:{state}", ty::PR_CI, p.url, run.head)),
         );
     }
@@ -627,7 +679,8 @@ pub fn link_pr_why(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason:
     if let Some(what) = reason.and_then(crate::domain::mask::credential_in) {
         return Err(Error::refused(format!("the reason looks like it carries a credential ({what})")));
     }
-    ops::need_work(tx, work_id)?;
+    let work = ops::need_work(tx, work_id)?;
+    let work_id = work.id.as_str();
     let mut p = tx.pr(url)?.ok_or_else(|| not_synced(url))?;
     if p.work_id.as_deref() == Some(work_id) || p.also_work.iter().any(|w| w == work_id) {
         return Ok(p);
@@ -669,7 +722,8 @@ pub fn link_pr_why(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason:
 /// `work unlink`: the synced PR at `url` no longer delivers `work_id`. The `pr.unlinked` event (who, why) takes the
 /// PR's facts off the item's stage, and sync and relink never link the pair again; only a later `work link` does.
 pub fn unlink_pr(tx: &mut dyn Tx, ctx: &Ctx, work_id: &str, url: &str, reason: &str) -> Result<Pr> {
-    ops::need_work(tx, work_id)?;
+    let work = ops::need_work(tx, work_id)?;
+    let work_id = work.id.as_str();
     let reason = reason.trim();
     if reason.is_empty() {
         return Err(Error::usage("work unlink needs --reason: why this PR doesn't deliver the item"));
@@ -825,7 +879,7 @@ mod tests {
             let resp = serde_json::from_value(json!({"data": {"r0": r0}})).unwrap();
             let at = "2026-11-03T12:00:00Z".parse().unwrap();
             let url = "https://github.com/acme/acme-domains/pull/120".to_string();
-            PrFetch { url, resp, renames: Renames::default(), at }.head().unwrap()
+            PrFetch { url, resp, renames: Renames::default(), required: Vec::new(), at }.head().unwrap()
         };
         let fork = head(json!({"nameWithOwner": "someone/acme-domains"}));
         assert_eq!(
@@ -841,10 +895,10 @@ mod tests {
         let mut out = Vec::new();
         let logins = vec!["owner-login".to_string()];
         for (repo, n) in resp.data.unwrap().prs() {
-            let work = link::work_from_branch(&n.head_ref_name, "CER");
+            let work = ItemKeys::new(["ITEM"]).from_branch(&n.head_ref_name);
             let stale_before = Some("2026-10-20T12:00:00Z".parse().unwrap());
             let who = Who { self_logins: &logins, author_id: None, work_id: work, stale_before };
-            out.push(snapshot(repo, n, who, now));
+            out.push(snapshot(repo, n, who, now, CiFacts { settle: Duration::from_secs(60), ..CiFacts::default() }));
         }
         out
     }

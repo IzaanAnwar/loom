@@ -13,7 +13,7 @@ const ask = (what: string, options: string[]) =>
     { LOOM_SESSION: SESSION },
   ).id;
 
-// CER-579: Needs you is a compact queue: ten asks fit on one laptop screen, j/k move, a number key answers.
+// LOOM-579: Needs you is a compact queue: ten asks fit on one laptop screen, j/k move, a number key answers.
 test('ten open asks fit on one laptop screen and the keys answer them', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const topics = [
@@ -59,7 +59,7 @@ test('ten open asks fit on one laptop screen and the keys answer them', async ({
   await expect(page.locator('[data-now]')).toHaveCount(1);
 });
 
-// CER-574 review: a key meant for one ask never lands on another.
+// LOOM-574 review: a key meant for one ask never lands on another.
 test('keys answer only the chosen ask, never one that moved under the owner', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const q1 = ask('Rename the nightly report', ['Rename it', 'Keep the name']);
@@ -111,7 +111,7 @@ test('Enter on a focused answer chip sends that answer', async ({ page }) => {
   expect(loom<{ answer: string }>(['decide', 'show', q]).answer).toBe(label);
 });
 
-// CER-574 review: two keyboard answers in a row keep the short read pause, not the "queue changed" one.
+// LOOM-574 review: two keyboard answers in a row keep the short read pause, not the "queue changed" one.
 test('answering with keys twice in a row needs only the read pause', async ({ page }) => {
   // Distinct words and options: the shared test database still holds earlier tests' answered asks.
   const a = ask('Shrink log retention to a week', ['Seven days', 'Thirty days']);
@@ -130,7 +130,7 @@ test('answering with keys twice in a row needs only the read pause', async ({ pa
   void b;
 });
 
-// CER-645: an ask stands alone: the question as its headline, what it is about, why it matters (always), the owner's
+// LOOM-645: an ask stands alone: the question as its headline, what it is about, why it matters (always), the owner's
 // earlier answer on the item, commands kept for agents, and Explain more instead of asking in chat.
 test('an ask stands alone, and Explain more keeps it open until the asker rewords it', async ({ page }) => {
   const s = seeded();

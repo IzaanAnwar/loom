@@ -1,4 +1,4 @@
-//! CER-851 proofs through the real binary: `loom skills audit` changes nothing on disk beside the database it reads,
+//! LOOM-851 proofs through the real binary: `loom skills audit` changes nothing on disk beside the database it reads,
 //! closed or live, reads only the accounts the owner chose, and `archive`, `restore` and `record` move skills without
 //! deleting any and record each change for the next audit.
 
@@ -26,11 +26,18 @@ impl Drop for Bin {
     }
 }
 
+/// The test config's `[skills]` section, and the one these tests choose: whose history the audit reads.
+const NO_SKILLS: &str = "[skills]\nclaude = []\nprojects = []\n";
+const CHOSEN_SKILLS: &str =
+    "[skills]\nclaude = [\"~/.claude*\"]\ncodex = \"~/.codex\"\nprojects = [\"~/work/acme-app\"]\n";
+
 impl Bin {
     fn new(name: &str) -> Bin {
         let dir = temp_dir(name);
-        let mut cfg = TEST_CONFIG.replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]");
-        cfg.push_str("\n[skills]\nclaude = [\"~/.claude*\"]\ncodex = \"~/.codex\"\nprojects = [\"~/work/acme-app\"]\n");
+        let cfg = TEST_CONFIG
+            .replace("ancestors = [\"claude\"]", "ancestors = [\"loom-test-claude\"]")
+            .replace(NO_SKILLS, CHOSEN_SKILLS);
+        assert!(cfg.contains(CHOSEN_SKILLS), "fixtures/test-loom.toml has its [skills] section");
         std::fs::write(dir.join("loom.toml"), cfg).unwrap();
         drop(loom::store::Db::open(&dir.join("data/loom.db")).unwrap());
         let world = World::new(&dir);
@@ -155,7 +162,7 @@ fn only_the_chosen_accounts_are_read() {
     // Chosen nowhere, nothing is read as the owner's: no account folder is assumed.
     let cfg = bin.dir.join("loom.toml");
     let text = std::fs::read_to_string(&cfg).unwrap();
-    std::fs::write(&cfg, &text[..text.find("\n[skills]").unwrap()]).unwrap();
+    std::fs::write(&cfg, text.replace(CHOSEN_SKILLS, NO_SKILLS)).unwrap();
     let report = bin.ok(&["skills", "audit", "--db", &db]);
     assert_eq!((report["read"]["from"].clone(), report["read"]["prompts"].clone()), (serde_json::json!([]), 0.into()));
 }

@@ -33,7 +33,7 @@ pub enum SyncCmd {
         /// With --dry-run: the issue type of new cards instead of `[jira] type`.
         #[arg(long = "type", requires = "dry_run")]
         issue_type: Option<String>,
-        /// With --dry-run: plan as if `work jira link ITEM KEY` were done (`CER-12=ABC-3`, repeatable).
+        /// With --dry-run: plan as if `work jira link ITEM KEY` were done (`ITEM-12=ABC-3`, repeatable).
         #[arg(long, requires = "dry_run")]
         link: Vec<String>,
         /// With --dry-run: plan as if `[jira] skip_repos` also named this repo (repeatable).
@@ -67,6 +67,7 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 pr: None,
                 merged_on_local_proof: None,
                 errors: Vec::new(),
+                read: None,
             };
             return Out::new(&report, "skipped: synced recently");
         }
@@ -89,7 +90,10 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 write_back(app)?;
             }
             match all.prs {
-                Some(r) => r,
+                Some(r) => match r.read.as_ref().and_then(|read| read.stopped.clone()) {
+                    Some(why) => return Err(Error::internal(format!("GitHub sync stopped part way: {why}"))),
+                    None => r,
+                },
                 None => return Err(Error::internal(all.health.error.unwrap_or_else(|| "GitHub sync failed".into()))),
             }
         }
@@ -105,6 +109,18 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
         report.awaiting_team,
         report.stale
     );
+    if let Some(read) = &report.read {
+        text.push_str(&format!(
+            "\nread: {} PRs listed, {} read in full, {} GitHub calls costing {} points",
+            read.listed, read.detailed, read.calls, read.cost
+        ));
+        if let Some(left) = read.remaining {
+            text.push_str(&format!(" ({left} left)"));
+        }
+        for n in &read.notes {
+            text.push_str(&format!("\nGitHub: {n}"));
+        }
+    }
     for e in &report.errors {
         text.push_str(&format!("\nGitHub: {e}"));
     }
@@ -113,8 +129,8 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
 
 /// Syncs the one PR at `url` (a full PR URL).
 pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
-    let timeout = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
-    let fetched = gh::sync::fetch_pr(&app.cfg, url, timeout, app.clock.now())?;
+    let (timeout, have) = app.read(|r, ctx| Ok((gh::cmd::timeout(r, ctx.cfg), gh::required::Required::load(r)?)))?;
+    let fetched = gh::sync::fetch_pr(&app.cfg, url, &have, timeout, app.clock.now())?;
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))
 }
 
@@ -143,7 +159,10 @@ struct Preview {
 
 /// The site `acli` is signed in to, for a dry run with a project and no site: asked with the Jira sync's deadline,
 /// so a slow answer is not cut off at `gh`'s minute and a timeout the user chose is kept.
-fn preview_site(app: &mut App, lookup: impl FnOnce(std::time::Duration) -> std::result::Result<String, String>) -> Result<String> {
+fn preview_site(
+    app: &mut App,
+    lookup: impl FnOnce(std::time::Duration) -> std::result::Result<String, String>,
+) -> Result<String> {
     let t = app.read(|r, ctx| crate::jira::sync::deadline(r, ctx.cfg))?;
     lookup(t).map_err(Error::internal)
 }
@@ -192,7 +211,8 @@ fn jira_locked(
             for spec in &preview.link {
                 let (w, key) =
                     spec.split_once('=').ok_or_else(|| Error::usage(format!("--link takes ITEM=KEY, not {spec}")))?;
-                p.preview_link(w.trim(), &key.trim().to_ascii_uppercase())?;
+                let w = app.read(|r, _| Ok(r.resolve_work_id(w.trim())?.unwrap_or_else(|| w.trim().to_string())))?;
+                p.preview_link(&w, &key.trim().to_ascii_uppercase())?;
             }
             p
         }

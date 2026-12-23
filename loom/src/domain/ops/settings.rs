@@ -17,7 +17,11 @@ use super::proven::{Confirmation, Proven};
 use super::{Ctx, emit, merge};
 use crate::config::Config;
 
+pub mod list;
+
 const STORED: &str = "settings";
+/// The longest entry of a list setting, and the longest value of a text one.
+const ENTRY_CHARS: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +30,28 @@ pub enum Kind {
     Count,
     Text,
     Flag,
+    /// Comma-separated entries, changed whole (`set`) or entry by entry (`add`, `rm`).
+    List,
+}
+
+/// A change to a setting: a whole new value (`None`: back to its default), or entries, comma separated, added to or
+/// removed from a list setting.
+#[derive(Clone, Copy, Debug)]
+pub enum Edit<'a> {
+    To(Option<&'a str>),
+    Add(&'a str),
+    Remove(&'a str),
+}
+
+impl<'a> Edit<'a> {
+    /// The text whose repos need GitHub's ids: none for a removal.
+    fn named(self) -> Option<&'a str> {
+        match self {
+            Edit::To(v) => v,
+            Edit::Add(v) => Some(v),
+            Edit::Remove(_) => None,
+        }
+    }
 }
 
 pub struct Spec {
@@ -36,7 +62,22 @@ pub struct Spec {
     pub about: &'static str,
 }
 
+/// The longest one proof may unlock ordinary owner acts for.
+const UNLOCK_FOR_MAX: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 pub const SPECS: &[Spec] = &[
+    Spec {
+        key: crate::owner::UNLOCK_FOR,
+        kind: Kind::Duration,
+        fallback: "8h",
+        about: "One Touch ID (or password) unlocks your everyday owner acts on this Mac for this long, in every terminal; critical acts (grants, full throttle, prod, secrets, money, who merges, deletes, who you are) still ask each time. At most 24h; 0 asks once per command",
+    },
+    Spec {
+        key: super::throttle::OWN_LOGINS,
+        kind: Kind::Text,
+        fallback: "",
+        about: "Your own GitHub logins, comma-separated: full throttle lets agents merge only in repos under these, never an organisation's",
+    },
     Spec {
         key: "cards.fresh_for",
         kind: Kind::Duration,
@@ -48,6 +89,12 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Duration,
         fallback: "60s",
         about: "Each gh call loom makes is stopped after this long and recorded as a failed sync",
+    },
+    Spec {
+        key: crate::gh::snapshot::CI_SETTLE_KEY,
+        kind: Kind::Duration,
+        fallback: "60s",
+        about: "A PR head's CI counts as green only this long after GitHub first showed it, so checks an app registers late are waited for",
     },
     Spec {
         key: "sync.stale_after",
@@ -81,7 +128,7 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         key: "cockpit.distinct_words",
-        kind: Kind::Text,
+        kind: Kind::List,
         fallback: "qa,prod,production,staging,preprod,dev",
         about: "Environment words: two asks naming different ones are two questions, however alike their wording",
     },
@@ -98,14 +145,20 @@ pub const SPECS: &[Spec] = &[
         about: "While you are away, a session's question waits this long for your answer on the Now page",
     },
     Spec {
+        key: super::decide::CRITICAL_ONLY,
+        kind: Kind::Flag,
+        fallback: "on",
+        about: "Agents' code-only asks (--routine naming, structure, style, tests, refactor, perf, docs, design or order) are answered at once with their recommended option and listed by kind in `loom decide digest`, unless their words name prod, money, secrets, deletes, access or outside messages; every other ask waits for you. The kind is the agent's claim, shown in the digest. Off: every ask waits for you",
+    },
+    Spec {
         key: merge::AGENT_REPOS,
-        kind: Kind::Text,
+        kind: Kind::List,
         fallback: "",
-        about: "Repos (keys or names, comma separated, * for all) whose ready PRs the agent that owns them merges; every other repo's ready PR waits on Needs you for you to merge",
+        about: "Repos (keys or names, comma separated, * for all) whose ready PRs the agent that owns them merges; every other repo's ready PR waits on Needs you for you to merge; `loom setting add` and `rm` change one repo at a time",
     },
     Spec {
         key: super::local_proof::LOCAL_PROOF_REPOS,
-        kind: Kind::Text,
+        kind: Kind::List,
         fallback: "",
         about: "Repos (keys or names, comma separated) whose PRs may merge when GitHub refuses to start their CI, on loom's own passing runs of the repo's [local_proof] checks in a fresh export of the head commit (`loom pr prove`); a red CI that ran still blocks",
     },
@@ -138,6 +191,24 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Duration,
         fallback: "5m",
         about: "A session whose wake module (the plugin's hooks module) is silent this long shows as unreachable on Home and Now, with the cause and the fix",
+    },
+    Spec {
+        key: "session.terminal",
+        kind: Kind::Text,
+        fallback: "",
+        about: "Terminal `loom session resume` and `restore` open tabs in: ghostty, terminal or iterm; empty picks one",
+    },
+    Spec {
+        key: "session.restore_within",
+        kind: Kind::Duration,
+        fallback: "24h",
+        about: "`loom session restore` reopens sessions cut off within this long of the latest one cut off",
+    },
+    Spec {
+        key: "session.describe_account",
+        kind: Kind::Text,
+        fallback: "",
+        about: "Claude account folder that pays for description refreshes (e.g. .claude-two); empty: the session's own",
     },
     Spec {
         key: "scheduler.cache_ttl",
@@ -215,7 +286,7 @@ pub const SPECS: &[Spec] = &[
         key: "team.by_work",
         kind: Kind::Flag,
         fallback: "on",
-        about: "Your sessions may address teammates by work (`--to CER-n`, a PR URL, `repo:NAME`): it reaches the teammate session that holds it; off: such a send to a teammate is refused",
+        about: "Your sessions may address teammates by work (`--to ITEM-n`, a PR URL, `repo:NAME`): it reaches the teammate session that holds it; off: such a send to a teammate is refused",
     },
     Spec {
         key: "team.claims",
@@ -281,7 +352,7 @@ fn stored(r: &dyn Reader) -> Result<BTreeMap<String, String>> {
 fn default_of(cfg: &crate::config::Config, s: &Spec) -> String {
     // Who merges is the owner's own call: a config file (loom.toml, `LOOM_CONFIG`) never sets it, since an agent can
     // write one.
-    if needs_confirmation(s.key) {
+    if needs_confirmation(s.key) || crate::owner::Act::of_key(s.key).critical() {
         return s.fallback.to_string();
     }
     cfg.settings.get(s.key).cloned().unwrap_or_else(|| s.fallback.to_string())
@@ -335,7 +406,10 @@ fn check(s: &Spec, value: &str) -> Result<String> {
     let v = value.trim();
     match s.kind {
         Kind::Duration => {
-            parse_duration(v)?;
+            let d = parse_duration(v)?;
+            if s.key == crate::owner::UNLOCK_FOR && d > UNLOCK_FOR_MAX {
+                return Err(Error::usage(format!("{} is at most 24h", s.key)));
+            }
         }
         Kind::Count => {
             v.parse::<u64>().map_err(|_| Error::usage(format!("{} is a whole number, not {v:?}", s.key)))?;
@@ -346,8 +420,16 @@ fn check(s: &Spec, value: &str) -> Result<String> {
             }
         }
         Kind::Text => {
-            if v.len() > 300 || v.contains('\n') {
-                return Err(Error::usage(format!("{} is one line of at most 300 characters", s.key)));
+            if v.chars().count() > ENTRY_CHARS || v.contains('\n') {
+                return Err(Error::usage(format!("{} is one line of at most {ENTRY_CHARS} characters", s.key)));
+            }
+        }
+        Kind::List => {
+            if v.contains('\n') || list::entries(v).iter().any(|e| e.chars().count() > ENTRY_CHARS) {
+                return Err(Error::usage(format!(
+                    "{} is one line of comma-separated entries, each at most {ENTRY_CHARS} characters",
+                    s.key
+                )));
             }
         }
     }
@@ -357,16 +439,57 @@ fn check(s: &Spec, value: &str) -> Result<String> {
 /// The owner changes a setting that needs no confirmation (`None` goes back to the default); in force at the next
 /// read.
 pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Option<&str>) -> Result<Setting> {
-    spec(key)?;
-    let ctx = owners_setting(ctx, key)?;
+    change(tx, ctx, key, Edit::To(value), why)
+}
+
+/// The owner makes `edit` to a setting that needs no confirmation; in force at the next read. A repo grant that
+/// would stay as it is (the board saving it unchanged) is left so quietly; any other change to it needs his
+/// confirmation (`set_confirmed`).
+pub fn change(tx: &mut dyn Tx, ctx: &Ctx, key: &str, edit: Edit, why: Option<&str>) -> Result<Setting> {
+    list_only(spec(key)?, edit)?;
+    let ctx = owners_setting(ctx, key, edit)?;
     if needs_confirmation(key) {
+        let mut ids = held_ids(&get(&*tx, ctx.cfg, key)?);
+        ids.extend(merge::synced_repo_ids(&*tx)?);
+        if let (Edit::To(_), Ok(None)) = (edit, pending(&*tx, ctx.cfg, key, edit, &ids)) {
+            return current(&*tx, ctx.cfg, key);
+        }
         return Err(Error::refused(format!(
             "{key} changes only once the owner confirmed the exact repos it names: in a terminal, on the board's \
-             Settings, or with his system check for an agent's `loom setting set`"
+             Settings, or with his system check for an agent's `loom setting set`, `add` or `rm`"
         )));
     }
-    let stored = value.map(|v| check(spec(key)?, v)).transpose()?;
-    write(tx, &ctx, key, stored, why)
+    match pending(&*tx, ctx.cfg, key, edit, &merge::RepoIds::new())? {
+        Some((_, stored)) => write(tx, &ctx, key, stored, why),
+        None => unchanged(&*tx, ctx.cfg, key, edit),
+    }
+}
+
+/// Entries are added to or removed from a list setting only.
+fn list_only(s: &Spec, edit: Edit) -> Result<()> {
+    match (edit, s.kind) {
+        (Edit::To(_), _) | (_, Kind::List) => Ok(()),
+        _ => Err(Error::usage(format!("{} holds one value, not a list: `loom setting set {} <value>`", s.key, s.key))),
+    }
+}
+
+/// An edit that changes nothing: a whole value leaves the setting as it is, with nothing written and nobody asked;
+/// an entry added or removed is refused.
+pub fn unchanged(r: &dyn Reader, cfg: &Config, key: &str, edit: Edit) -> Result<Setting> {
+    match edit {
+        Edit::To(_) => current(r, cfg, key),
+        Edit::Add(_) | Edit::Remove(_) => Err(Error::usage(format!("{key} already holds that: nothing to change"))),
+    }
+}
+
+fn current(r: &dyn Reader, cfg: &Config, key: &str) -> Result<Setting> {
+    Ok(list(r, cfg)?.into_iter().find(|x| x.key == key).expect("a known key"))
+}
+
+/// GitHub's ids for the repos a stored grant names.
+fn held_ids(stored: &str) -> merge::RepoIds {
+    let ids = list::entries(stored).into_iter().filter_map(|e| Some((list::name(e), list::id(e)?.parse().ok()?)));
+    ids.map(|(name, id)| (name.to_ascii_lowercase(), id)).collect()
 }
 
 /// Settings the owner confirms before they change: who merges and which repos merge on local proof, whose words name
@@ -375,25 +498,124 @@ pub fn needs_confirmation(key: &str) -> bool {
     key == merge::AGENT_REPOS || key == super::local_proof::LOCAL_PROOF_REPOS
 }
 
-/// What the owner confirms before `key` takes `value` (None: back to its default): loom's words for it
-/// (`proven::setting_prompt`), and as its identity the value as stored, with GitHub's ids (`ids`) for who merges.
-pub fn confirmation(cfg: &Config, key: &str, value: Option<&str>, ids: &merge::RepoIds) -> Result<Confirmation> {
-    let stored = match value {
-        Some(v) => stored_form(cfg, key, v, ids)?,
-        None => String::new(),
-    };
+/// What the owner confirms before `edit` changes `key`: loom's words for the change against the value in force (each
+/// repo added or taken away, whole), and as its identity the value as it will be stored, with GitHub's ids (`ids`).
+/// None when nothing changes, so the owner is never asked to confirm nothing.
+pub fn confirmation(
+    r: &dyn Reader,
+    cfg: &Config,
+    key: &str,
+    edit: Edit,
+    ids: &merge::RepoIds,
+) -> Result<Option<Confirmation>> {
+    Ok(confirmed_change(r, cfg, key, edit, ids)?.map(|(c, _)| c))
+}
+
+/// The confirmation for `edit` (`confirmation`) and the value it stores (None: back to the default).
+fn confirmed_change(
+    r: &dyn Reader,
+    cfg: &Config,
+    key: &str,
+    edit: Edit,
+    ids: &merge::RepoIds,
+) -> Result<Option<(Confirmation, Option<String>)>> {
+    let Some((before, after)) = pending(r, cfg, key, edit, ids)? else { return Ok(None) };
+    let stored = after.clone().unwrap_or_default();
     let words = match key {
-        super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::grant_words(cfg, &stored)?,
+        super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::change_words(cfg, &before, &stored),
+        merge::AGENT_REPOS => merge::change_words(&before, &stored),
         _ => super::proven::setting_prompt(key, &stored)
             .ok_or_else(|| Error::usage("this value is too long to show whole in one confirmation"))?,
     };
-    Ok(Confirmation { words, identity: stored })
+    let shown = words.chars().count();
+    if shown > super::proven::WORDS_MAX {
+        return Err(Error::usage(format!(
+            "this change is too long to show whole in one confirmation ({shown} characters, at most {}): change fewer \
+             entries at a time with `loom setting add {key}` or `loom setting rm {key}`",
+            super::proven::WORDS_MAX
+        )));
+    }
+    Ok(Some((Confirmation { words, identity: stored }, after)))
 }
 
-/// The ids loom has for the repos `value` grants, the rest to ask GitHub (`merge::GrantIds::complete`); none for
-/// another setting.
-pub fn grant_ids(r: &dyn Reader, cfg: &Config, key: &str, value: Option<&str>) -> Result<merge::GrantIds> {
-    match (needs_confirmation(key), value) {
+/// What `edit` makes of `key` against the value in force: that value, and what `key` stores then (None: back to the
+/// default). None when a list setting would hold the same entries.
+fn pending(
+    r: &dyn Reader,
+    cfg: &Config,
+    key: &str,
+    edit: Edit,
+    ids: &merge::RepoIds,
+) -> Result<Option<(String, Option<String>)>> {
+    let before = get(r, cfg, key)?;
+    let after = edited(cfg, key, &before, edit, ids)?;
+    let same = list::diff(&before, after.as_deref().unwrap_or_default(), entries_by(key)).is_empty();
+    Ok(match spec(key)?.kind == Kind::List && same {
+        true => None,
+        false => Some((before, after)),
+    })
+}
+
+/// How a list setting knows its entries: a repo grant by repo name, any other whole.
+fn entries_by(key: &str) -> list::By {
+    match needs_confirmation(key) {
+        true => list::By::Name,
+        false => list::By::Whole,
+    }
+}
+
+/// What `key` stores once `edit` changes `before`: a whole value as `stored_form` makes it, or `before` with the
+/// entries added (each in place of a different one under its key) or removed. None: back to the default.
+fn edited(cfg: &Config, key: &str, before: &str, edit: Edit, ids: &merge::RepoIds) -> Result<Option<String>> {
+    let s = spec(key)?;
+    list_only(s, edit)?;
+    let grant = needs_confirmation(key);
+    let all_repos = || {
+        Error::usage(format!(
+            "{key} gives agents every repo (*): `loom setting set {key} <repos>` names only the ones they merge"
+        ))
+    };
+    match edit {
+        Edit::To(None) => Ok(None),
+        Edit::To(Some(v)) => stored_form(cfg, key, v, ids).map(Some),
+        Edit::Add(v) => {
+            let added = stored_form(cfg, key, v, ids)?;
+            match (grant, before.trim(), added.as_str()) {
+                (true, _, "*") => Ok(Some(added)),
+                (true, "*", _) => Err(all_repos()),
+                _ => Ok(Some(list::with(before, &added, entries_by(key), grant))),
+            }
+        }
+        Edit::Remove(v) => {
+            let gone = taken_away(cfg, key, &check(s, v)?)?;
+            if grant && before.trim() == "*" && gone.iter().any(|g| g != "*") {
+                return Err(all_repos());
+            }
+            list::without(key, before, &gone, entries_by(key)).map(Some)
+        }
+    }
+}
+
+/// The entries `value` takes away from `key`: for a repo grant each repo's canonical `owner/name`, with the `@id` it
+/// was named with, or `*`; for any other list each entry.
+fn taken_away(cfg: &Config, key: &str, value: &str) -> Result<Vec<String>> {
+    let entries = list::entries(value).into_iter();
+    if !needs_confirmation(key) {
+        return Ok(entries.map(String::from).collect());
+    }
+    entries
+        .map(|e| match (e, list::id(e)) {
+            ("*", _) => Ok("*".to_string()),
+            (_, None) => merge::repo_name(cfg, e),
+            (_, Some(id)) => Ok(format!("{}@{id}", merge::repo_name(cfg, list::name(e))?)),
+        })
+        .collect()
+}
+
+/// The ids loom has for the repos `edit` names, the rest to ask GitHub (`merge::GrantIds::complete`); none for a
+/// removal or another setting.
+pub fn grant_ids(r: &dyn Reader, cfg: &Config, key: &str, edit: Edit) -> Result<merge::GrantIds> {
+    match (needs_confirmation(key), edit.named()) {
         (true, Some(v)) => merge::grant_ids(r, cfg, v),
         _ => Ok(merge::GrantIds { known: merge::RepoIds::new(), unknown: Vec::new() }),
     }
@@ -407,32 +629,52 @@ pub struct Confirmed<'a> {
     pub ids_after: &'a merge::RepoIds,
 }
 
-/// `key` takes `value` as the owner confirmed it, checked again here, in the write, against the ids synced PRs give
-/// now (GitHub's own read after he confirmed for a repo with none): his own act, or an agent's command with his
-/// proof of its words. A repo whose id changed while he confirmed grants nothing.
+/// `edit` changes `key` as the owner confirmed it, checked again here, in the write, against the value in force and
+/// the ids synced PRs give now (GitHub's own read after he confirmed for a repo with none): his own act, or an agent's
+/// command with his proof of its words. A change to the list or to a repo's id while he confirmed changes nothing.
 pub fn set_confirmed(
     tx: &mut dyn Tx,
     ctx: &Ctx,
     key: &str,
-    value: Option<&str>,
+    edit: Edit,
     why: Option<&str>,
     confirmed: &Confirmed,
 ) -> Result<Setting> {
     spec(key)?;
     let mut ids = confirmed.ids_after.clone();
     ids.extend(merge::synced_repo_ids(&*tx)?);
-    let now = confirmation(ctx.cfg, key, value, &ids)?;
+    let Some((now, stored)) = confirmed_change(&*tx, ctx.cfg, key, edit, &ids)? else {
+        return unchanged(&*tx, ctx.cfg, key, edit);
+    };
     let ctx = match ctx.is_human() {
-        true => owners_setting(ctx, key)?,
+        true => owners_setting(ctx, key, edit)?,
         false => ctx.clone(),
     };
     let owner = super::proven::owner_confirmed(&ctx, confirmed.confirmation, &now, confirmed.proven)?;
-    let stored = value.map(|_| now.identity);
     write(tx, &owner, key, stored, why)
 }
 
-/// The owner's own context to change `key`.
-fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str) -> Result<Ctx<'a>> {
+/// The owner's own context to make `edit` to `key`.
+fn owners_setting<'a>(ctx: &Ctx<'a>, key: &str, edit: Edit) -> Result<Ctx<'a>> {
+    let act = crate::owner::Act::of_key(key);
+    if act.critical() {
+        // Who the owner is, how he is proven, money: his own, asked every time, never an agent's, whatever access.
+        if !ctx.is_human() {
+            return Err(Error::refused(format!(
+                "{key} is the owner's own: he changes it in a terminal or on the board's Settings"
+            )));
+        }
+        // Who merges was already shown with its exact repos (`confirmation`) before this write.
+        if !needs_confirmation(key) {
+            let words = match edit {
+                Edit::To(v) => format!("change loom's setting {key} to {}", v.unwrap_or("its default")),
+                Edit::Add(v) => format!("add {v} to loom's setting {key}"),
+                Edit::Remove(v) => format!("remove {v} from loom's setting {key}"),
+            };
+            ctx.prove_owner_for(act, &words)?;
+        }
+        return Ok(ctx.clone());
+    }
     let ctx = ctx.as_owner("settings are the owner's: `loom setting set` from a terminal, or the board's Settings")?;
     if needs_confirmation(key) && !ctx.is_human() {
         return Err(Error::refused(format!(
@@ -468,7 +710,7 @@ fn write(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<String>, why: Opti
         data["why"] = json!(w);
     }
     emit(tx, ctx, ctx.event(ty::SETTING_SET).subject(key).data(data))?;
-    Ok(list(&*tx, ctx.cfg)?.into_iter().find(|x| x.key == key).expect("a known key"))
+    current(&*tx, ctx.cfg, key)
 }
 
 /// Every setting with its value and provenance.
@@ -495,4 +737,17 @@ pub fn list(r: &dyn Reader, cfg: &crate::config::Config) -> Result<Vec<Setting>>
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One proof unlocks ordinary acts for a day at most.
+    #[test]
+    fn the_unlock_window_is_at_most_a_day() {
+        assert_eq!(normalized(crate::owner::UNLOCK_FOR, "24h").unwrap(), "24h");
+        assert!(normalized(crate::owner::UNLOCK_FOR, "30h").is_err());
+        assert!(normalized(crate::owner::UNLOCK_FOR, "30d").is_err());
+    }
 }

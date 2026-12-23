@@ -4,11 +4,11 @@
     "tags": {"app": "rel-v0.3.19", "cm": "rel-v0.1.17"},
     "recorded_at": "2026-11-03T12:00:00.000Z",
     "verified_at": null,
-    "work_ids": ["CER-130", "CER-140"]
+    "work_ids": ["ITEM-130", "ITEM-140"]
   },
   "existing": false,
   "shipped": [
-    {"key": "app", "repo": "acme-app", "tag": "rel-v0.3.19", "prev": "rel-v0.3.18", "commits": 6, "prs": [555], "work_ids": ["CER-130"]},
-    {"key": "cm", "repo": "acme-cert-manager", "tag": "rel-v0.1.17", "prev": "rel-v0.1.16", "commits": 4, "prs": [77, 80], "work_ids": ["CER-140"]}
+    {"key": "app", "repo": "acme-app", "tag": "rel-v0.3.19", "prev": "rel-v0.3.18", "commits": 6, "prs": [555], "work_ids": ["ITEM-130"]},
+    {"key": "cm", "repo": "acme-cert-manager", "tag": "rel-v0.1.17", "prev": "rel-v0.1.16", "commits": 4, "prs": [77, 80], "work_ids": ["ITEM-140"]}
   ]
 }

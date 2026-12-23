@@ -5,7 +5,7 @@
   import { STAGE_LABEL } from '../../lib/stages';
   import type { SessionCard, Stage } from '../../lib/types';
 
-  /** Who is here, from the session cards: a dot, the name, "CER-254 building · 3m"; subagents fold under their
+  /** Who is here, from the session cards: a dot, the name, "ITEM-254 building · 3m"; subagents fold under their
    *  session with their own item, and a quiet session reads grey in the past tense. */
   /** `gone`: sessions the desk folds away by `room who`'s rule; they fold here too, so the two columns agree. */
   let { cards, gone = new Set() }: { cards: SessionCard[] | null; gone?: Set<string> } = $props();

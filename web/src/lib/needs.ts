@@ -1,6 +1,6 @@
 import type { NowCard } from './types';
 
-/** The owner's asks in the one order every Needs-you list shows (CER-579, CER-611): gates and approvals, then
+/** The owner's asks in the one order every Needs-you list shows (LOOM-579, LOOM-611): gates and approvals, then
  *  questions, then tasks, each oldest first as the server sends them. */
 export type AskGroup = { key: 'gates' | 'questions' | 'tasks'; label: string; one: string; cards: NowCard[] };
 

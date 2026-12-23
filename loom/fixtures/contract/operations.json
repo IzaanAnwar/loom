@@ -37,6 +37,7 @@
   "plan.approve",
   "presence.set",
   "room.who",
+  "room.now",
   "room.channels",
   "room.stream",
   "room.read",
@@ -100,5 +101,9 @@
   "digest.get",
   "settings.get",
   "settings.list",
-  "capacity.set"
+  "capacity.set",
+  "sessions.list",
+  "session.resume",
+  "sessions.restore",
+  "session.describe"
 ]

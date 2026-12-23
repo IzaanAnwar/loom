@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-# CER-651: the owner proof for Windows and Linux is its own small crate, so CI can build and test it on Windows.
+# LOOM-651: the owner proof for Windows and Linux is its own small crate, so CI can build and test it on Windows.
 members = ["owner-proof", "loom-ffi"]
 
 [features]
@@ -42,7 +42,7 @@ unicode-normalization = "0.1.26"
 # The contract fixtures are checked against the JSON Schemas generated from their types.
 jsonschema = { version = "0.30", default-features = false }
 
-# CER-652: what loom asks of Windows itself (processes, the console, the Credential Manager).
+# LOOM-652: what loom asks of Windows itself (processes, the console, the Credential Manager).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.177"
 

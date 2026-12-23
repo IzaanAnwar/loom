@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn a_view_counts_its_top_level_page_only() {
         let t: Ts = "2026-11-24T10:00:00Z".parse().unwrap();
-        assert_eq!(view_key(t, "/work/CER-12").as_deref(), Some("pageview.2026-11-24.work"));
+        assert_eq!(view_key(t, "/work/ITEM-12").as_deref(), Some("pageview.2026-11-24.work"));
         assert_eq!(view_key(t, "/").as_deref(), Some("pageview.2026-11-24.home"));
         assert_eq!(view_key(t, "/x'; drop"), None);
     }

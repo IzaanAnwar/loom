@@ -3,6 +3,7 @@
 use super::paths::{Paths, Reach};
 use super::shell::{self, PrRef, Simple};
 use crate::config::Config;
+use crate::domain::item_key::ItemKeys;
 
 const PR_WRITES: &[&str] = &["comment", "review", "close", "edit", "reopen", "ready", "update-branch"];
 const ISSUE_WRITES: &[&str] = &["comment", "close", "edit", "reopen"];
@@ -26,6 +27,12 @@ pub trait Authors {
     fn has_review_grant(&self, _pr: &PrRef) -> bool {
         false
     }
+
+    /// The branches synced PRs of `slug` merged into lately, target while open, and come from while open: the
+    /// protected set's PR part (`push`).
+    fn bases(&self, _slug: &str) -> super::push::Bases {
+        super::push::Bases::default()
+    }
 }
 
 /// The reason to deny `command`, or `None`. Only a positive match denies.
@@ -43,8 +50,9 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     }
     if simples.iter().any(|s| reads_the_keychain_item(&s.words)) {
         return Some(
-            "That reads the Keychain or the Secret Service, where loom keeps its secrets (the board's token acts as \
-             the owner). Agents act through `loom` commands; the owner answers on the board."
+            "That reads or changes the Keychain or the Secret Service, where loom keeps its secrets (the board's token \
+             acts as the owner, and the owner's unlock window lives there). Agents act through `loom` commands; the \
+             owner answers on the board."
                 .to_string(),
         );
     }
@@ -78,6 +86,11 @@ pub fn deny(cfg: &Config, command: &str, authors: &dyn Authors, paths: &Paths, c
     }
     for simple in &simples {
         if let Some(reason) = deny_simple(cfg, simple, command) {
+            return Some(reason);
+        }
+    }
+    for (simple, dir) in super::coord::walk(&simples, cwd) {
+        if let Some(reason) = super::push::deny(cfg, &simple.words, &dir, authors) {
             return Some(reason);
         }
     }
@@ -329,8 +342,8 @@ fn names_the_data_dir(simples: &[Simple], paths: &Paths, cwd: &str) -> bool {
 }
 
 /// `security dump-keychain`, `security -i` (commands from stdin, which can't be read here), or
-/// `security find-generic-password` / `find-internet-password` naming loom's item: service or label `loom` (`-s`,
-/// `-l`), an account that is loom's database path (`-a`), or any of those given as a variable or `$(…)`.
+/// `security find-|add-|delete-generic-password` or `-internet-password` naming loom's item: service or label
+/// `loom` (`-s`, `-l`), an account that is loom's database path (`-a`), or any of those given as a variable or `$(…)`.
 fn reads_the_keychain_item(cmd: &[String]) -> bool {
     let Some((prog, args)) = shell::split_program(cmd) else { return false };
     if prog == "secret-tool" || prog.ends_with("/secret-tool") {
@@ -349,7 +362,14 @@ fn reads_the_keychain_item(cmd: &[String]) -> bool {
     let args = &args[i..];
     match args.first().map(String::as_str) {
         Some("dump-keychain") => true,
-        Some("find-generic-password" | "find-internet-password") => {
+        Some(
+            "find-generic-password"
+            | "find-internet-password"
+            | "add-generic-password"
+            | "add-internet-password"
+            | "delete-generic-password"
+            | "delete-internet-password",
+        ) => {
             let value_of = |flag: &str| {
                 args.iter().enumerate().find_map(|(i, a)| {
                     if a == flag {
@@ -515,7 +535,8 @@ fn deny_simple(cfg: &Config, simple: &Simple, line: &str) -> Option<String> {
 }
 
 /// GraphQL mutations that merge a PR or its branch, or set it to merge on its own or through the merge queue.
-const GRAPHQL_MERGES: [&str; 4] = ["mergepullrequest", "enablepullrequestautomerge", "enqueuepullrequest", "mergebranch"];
+const GRAPHQL_MERGES: [&str; 4] =
+    ["mergepullrequest", "enablepullrequestautomerge", "enqueuepullrequest", "mergebranch"];
 
 /// A REST path that merges: a PR's merge endpoints (`pulls/<n>/merge` and any asynchronous form under it), or the
 /// branch merge API (`repos/<o>/<r>/merges`).
@@ -538,13 +559,9 @@ fn graphql_merge(cmd: &[String]) -> bool {
 /// claim when they run, `loom session claim work ID` and `loom run start --work ID [--kind K]` (flags in either
 /// order), with `loom` the first word: any other flag, `--help`, `--version`, `--dry-run`, a `help` word, an
 /// assignment or wrapper before it, or a path to loom is not counted, so the branch after it is checked.
-pub fn claims_item(words: &[String]) -> Option<String> {
+pub fn claims_item(words: &[String], keys: &ItemKeys) -> Option<String> {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
-    let id = |s: &str| {
-        let (p, n) = s.split_once('-')?;
-        let prefix = !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic());
-        (prefix && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| s.to_uppercase())
-    };
+    let id = |s: &str| keys.parse(s);
     let kind = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     match w.as_slice() {
         ["loom", "session", "claim", "work", x] => id(x),
@@ -607,33 +624,26 @@ fn and_chain(line: &str) -> Option<Vec<String>> {
 /// scripts included) and the guard must check. A claim covers a branch only when it
 /// really runs first and succeeds: the line is a plain `&&` chain and a link before the branch's runs loom itself to
 /// claim that item. Anything less is checked (fail closed).
-pub fn branches_to_check(command: &str, prefix: &str) -> Vec<(String, String)> {
-    let branches = item_branches(command, prefix);
+pub fn branches_to_check(command: &str, keys: &ItemKeys) -> Vec<(String, String)> {
+    let branches = item_branches(command, keys);
     let Some(links) = and_chain(command) else { return branches };
     branches
         .into_iter()
         .filter(|(branch, id)| {
-            let made = links.iter().position(|l| item_branches(l, prefix).iter().any(|(b, _)| b == branch));
-            let claimed = links
-                .iter()
-                .position(|l| shell::commands(l).first().and_then(|w| claims_item(w)).as_deref() == Some(id.as_str()));
+            let made = links.iter().position(|l| item_branches(l, keys).iter().any(|(b, _)| b == branch));
+            let claims = |l: &&String| shell::commands(l).first().and_then(|w| claims_item(w, keys));
+            let claimed = links.iter().position(|l| claims(&l).as_deref() == Some(id.as_str()));
             !matches!((claimed, made), (Some(c), Some(m)) if c < m)
         })
         .collect()
 }
 
-/// Branches a command creates whose name starts with an item id (`cer-12-…` for prefix CER): `git checkout -b`,
+/// Branches a command creates whose name starts with an item id (`item-12-…` for key ITEM): `git checkout -b`,
 /// `git switch -c`, `git branch <new>`, `git worktree add -b <new>`, and `git worktree add <path>` with no commit,
 /// which names the branch after the path. Returns (branch, item id).
-pub fn item_branches(command: &str, prefix: &str) -> Vec<(String, String)> {
+pub fn item_branches(command: &str, keys: &ItemKeys) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let item = |b: &str| -> Option<String> {
-        let lower = b.to_lowercase();
-        let rest = lower.strip_prefix(&format!("{}-", prefix.to_lowercase()))?;
-        let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        let after = &rest[n.len()..];
-        (!n.is_empty() && (after.is_empty() || after.starts_with(['-', '_']))).then(|| format!("{prefix}-{n}"))
-    };
+    let item = |b: &str| keys.from_branch(b);
     for simple in shell::expand(command) {
         let Some((prog, args)) = shell::split_program(&simple.words) else { continue };
         if prog != "git" {
@@ -664,7 +674,7 @@ pub fn item_branches(command: &str, prefix: &str) -> Vec<(String, String)> {
             },
             _ => None,
         };
-        // A local branch for an existing remote one (`git switch -c cer-24-x origin/cer-24-x`) checks out work that
+        // A local branch for an existing remote one (`git switch -c item-24-x origin/item-24-x`) checks out work that
         // is already named, often a teammate's from another tracker: it names nothing new.
         let tracks = |b: &str| {
             args.iter().any(|a| {
@@ -702,6 +712,10 @@ pub fn without_own_prefix<'a>(command: &'a str, session: &str, agent: Option<&st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keys() -> ItemKeys {
+        ItemKeys::new(["ITEM"])
+    }
     use crate::config::{Config, TEST_CONFIG};
 
     struct Fixed(Option<bool>);
@@ -1056,7 +1070,7 @@ mod tests {
             "env -u LOOM_AGENT loom decide answer D-1 yes",
             "declare -x LOOM_ACTOR",
             "bash -c \"LOOM_ACTOR=owner loom decide answer D-1 yes\"",
-            "LOOM_CONFIG=/tmp/me.toml loom gate check --work CER-1 --before merge",
+            "LOOM_CONFIG=/tmp/me.toml loom gate check --work ITEM-1 --before merge",
             "LOOM_DB+=x loom status",
             "CLAUDE_CODE_SESSION_ID= loom decide answer D-1 yes",
             "unset CLAUDE_CODE_SESSION_ID; loom decide answer D-1 yes",
@@ -1154,13 +1168,13 @@ mod tests {
     // A claim run first in an `&&` chain covers the branch after it; claims_item reads loom's own words.
     #[test]
     fn a_claim_earlier_in_the_line_counts_for_the_branch_after_it() {
-        let line = "loom session claim work CER-9 && git worktree add -b cer-9-fix ../w origin/main";
-        assert!(branches_to_check(line, "CER").is_empty());
+        let line = "loom session claim work ITEM-9 && git worktree add -b item-9-fix ../w origin/main";
+        assert!(branches_to_check(line, &keys()).is_empty());
         let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert_eq!(claims_item(&w("loom run start --kind builder --work cer-4")), Some("CER-4".into()));
-        assert_eq!(claims_item(&w("loom --json run start --kind builder --work cer-4")), None, "only the exact shape");
-        assert_eq!(claims_item(&w("loom work show CER-4")), None);
-        assert_eq!(claims_item(&w("echo loom session claim work CER-4")), None);
+        assert_eq!(claims_item(&w("loom run start --kind builder --work item-4"), &keys()), Some("ITEM-4".into()));
+        assert_eq!(claims_item(&w("loom --json run start --kind builder --work item-4"), &keys()), None, "only the exact shape");
+        assert_eq!(claims_item(&w("loom work show ITEM-4"), &keys()), None);
+        assert_eq!(claims_item(&w("echo loom session claim work ITEM-4"), &keys()), None);
     }
 
     /// The guard keeps the shell's word boundaries (a `bash -c` script is read as the
@@ -1168,84 +1182,84 @@ mod tests {
     /// the branch. Anything else is checked.
     #[test]
     fn r1_a_s1_s2_only_an_executed_successful_claim_covers_a_branch() {
-        let checked = |c: &str| branches_to_check(c, "CER").into_iter().map(|(_, id)| id).collect::<Vec<_>>();
-        let must = |c: &str| assert_eq!(checked(c), vec!["CER-999"], "{c}");
-        must("bash -c 'git switch -c cer-999-x'");
-        must("sh -c \"git checkout -b cer-999-x origin/main\"");
-        must("echo loom session claim work CER-999; git switch -c cer-999-x");
-        must("echo 'loom session claim work CER-999' && git switch -c cer-999-x");
-        must("false; loom session claim work CER-999; git switch -c cer-999-x");
-        must("loom session claim work CER-999; git switch -c cer-999-x");
-        must("loom session claim work CER-999 || git switch -c cer-999-x");
-        must("(loom session claim work CER-999) && git switch -c cer-999-x");
-        must("loom session claim work CER-999\ngit switch -c cer-999-x");
-        must("loom session claim work CER-999 | git switch -c cer-999-x");
-        must("x=$(loom session claim work CER-999) && git switch -c cer-999-x");
-        must("bash -c 'loom session claim work CER-999' && git switch -c cer-999-x");
-        must("git switch -c cer-999-x && loom session claim work CER-999");
-        must("loom session claim work CER-998 && git switch -c cer-999-x");
+        let checked = |c: &str| branches_to_check(c, &keys()).into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        let must = |c: &str| assert_eq!(checked(c), vec!["ITEM-999"], "{c}");
+        must("bash -c 'git switch -c item-999-x'");
+        must("sh -c \"git checkout -b item-999-x origin/main\"");
+        must("echo loom session claim work ITEM-999; git switch -c item-999-x");
+        must("echo 'loom session claim work ITEM-999' && git switch -c item-999-x");
+        must("false; loom session claim work ITEM-999; git switch -c item-999-x");
+        must("loom session claim work ITEM-999; git switch -c item-999-x");
+        must("loom session claim work ITEM-999 || git switch -c item-999-x");
+        must("(loom session claim work ITEM-999) && git switch -c item-999-x");
+        must("loom session claim work ITEM-999\ngit switch -c item-999-x");
+        must("loom session claim work ITEM-999 | git switch -c item-999-x");
+        must("x=$(loom session claim work ITEM-999) && git switch -c item-999-x");
+        must("bash -c 'loom session claim work ITEM-999' && git switch -c item-999-x");
+        must("git switch -c item-999-x && loom session claim work ITEM-999");
+        must("loom session claim work ITEM-998 && git switch -c item-999-x");
         // A claim that runs and succeeds first covers it.
-        assert!(checked("loom session claim work CER-999 && git switch -c cer-999-x").is_empty());
+        assert!(checked("loom session claim work ITEM-999 && git switch -c item-999-x").is_empty());
         assert!(
-            checked("loom session claim work cer-999 && cd r && git worktree add -b cer-999-x ../w origin/main")
+            checked("loom session claim work item-999 && cd r && git worktree add -b item-999-x ../w origin/main")
                 .is_empty()
         );
-        assert!(checked("loom run start --kind builder --work CER-999 && git switch -c cer-999-x").is_empty());
+        assert!(checked("loom run start --kind builder --work ITEM-999 && git switch -c item-999-x").is_empty());
     }
 
     /// Only the exact claim shapes count, so help, version, dry runs and any other flag
     /// (anything clap would answer without claiming) leave the branch checked.
     #[test]
     fn r2_a_s2_only_the_exact_claim_shapes_cover_a_branch() {
-        let checked = |c: &str| branches_to_check(c, "CER").into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        let checked = |c: &str| branches_to_check(c, &keys()).into_iter().map(|(_, id)| id).collect::<Vec<_>>();
         for claim in [
-            "loom run start --help --work CER-999",
-            "loom run start --work CER-999 --help",
-            "loom run start -h --work CER-999",
-            "loom run start --work CER-999 --dry-run",
-            "loom run start --work CER-999 --version",
-            "loom run start --work CER-999 --kind builder --label x",
-            "loom session claim work CER-999 --help",
-            "loom session claim work CER-999 --dry-run",
-            "loom --help session claim work CER-999",
-            "loom --json session claim work CER-999",
-            "loom help session claim work CER-999",
-            "FOO=1 loom session claim work CER-999",
-            "env loom session claim work CER-999",
-            "/usr/local/bin/loom session claim work CER-999",
+            "loom run start --help --work ITEM-999",
+            "loom run start --work ITEM-999 --help",
+            "loom run start -h --work ITEM-999",
+            "loom run start --work ITEM-999 --dry-run",
+            "loom run start --work ITEM-999 --version",
+            "loom run start --work ITEM-999 --kind builder --label x",
+            "loom session claim work ITEM-999 --help",
+            "loom session claim work ITEM-999 --dry-run",
+            "loom --help session claim work ITEM-999",
+            "loom --json session claim work ITEM-999",
+            "loom help session claim work ITEM-999",
+            "FOO=1 loom session claim work ITEM-999",
+            "env loom session claim work ITEM-999",
+            "/usr/local/bin/loom session claim work ITEM-999",
         ] {
-            let line = format!("{claim} && git switch -c cer-999-x");
-            assert_eq!(checked(&line), vec!["CER-999"], "{line}");
+            let line = format!("{claim} && git switch -c item-999-x");
+            assert_eq!(checked(&line), vec!["ITEM-999"], "{line}");
         }
         for claim in [
-            "loom session claim work CER-999",
-            "loom run start --work CER-999",
-            "loom run start --work CER-999 --kind builder",
-            "loom run start --kind builder --work CER-999",
+            "loom session claim work ITEM-999",
+            "loom run start --work ITEM-999",
+            "loom run start --work ITEM-999 --kind builder",
+            "loom run start --kind builder --work ITEM-999",
         ] {
-            let line = format!("{claim} && git switch -c cer-999-x");
+            let line = format!("{claim} && git switch -c item-999-x");
             assert!(checked(&line).is_empty(), "{line}");
         }
     }
 
     #[test]
     fn branches_named_for_an_item_are_found_where_they_are_created() {
-        let got = |c: &str| item_branches(c, "CER").into_iter().map(|(_, id)| id).collect::<Vec<_>>();
-        assert_eq!(got("git checkout -b cer-127-fix-x"), vec!["CER-127"]);
-        assert_eq!(got("git -C /r switch -c CER-9_x origin/main"), vec!["CER-9"]);
-        assert_eq!(got("git worktree add -b cer-250-loom-v3 ../w origin/main"), vec!["CER-250"]);
-        assert_eq!(got("git worktree add .worktrees/cer-251-x"), vec!["CER-251"]);
-        assert_eq!(got("cd r && git branch cer-12"), vec!["CER-12"]);
-        assert!(got("git worktree add ../w cer-12-x").is_empty(), "checks out an existing branch");
-        assert!(got("git checkout cer-12-x").is_empty());
-        assert!(got("git branch -d cer-12-x").is_empty());
-        assert!(got("git checkout -b feat/cer-12").is_empty());
+        let got = |c: &str| item_branches(c, &keys()).into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        assert_eq!(got("git checkout -b item-127-fix-x"), vec!["ITEM-127"]);
+        assert_eq!(got("git -C /r switch -c ITEM-9_x origin/main"), vec!["ITEM-9"]);
+        assert_eq!(got("git worktree add -b item-250-loom-v3 ../w origin/main"), vec!["ITEM-250"]);
+        assert_eq!(got("git worktree add .worktrees/item-251-x"), vec!["ITEM-251"]);
+        assert_eq!(got("cd r && git branch item-12"), vec!["ITEM-12"]);
+        assert!(got("git worktree add ../w item-12-x").is_empty(), "checks out an existing branch");
+        assert!(got("git checkout item-12-x").is_empty());
+        assert!(got("git branch -d item-12-x").is_empty());
+        assert!(got("git checkout -b feat/item-12").is_empty());
         assert!(got("git checkout -b cerberus-1").is_empty());
         // A local branch for a teammate's existing remote branch names nothing new.
-        assert!(got("git switch -c cer-24-dns origin/cer-24-dns").is_empty());
-        assert!(got("git worktree add -b cer-24-dns ../w refs/remotes/origin/cer-24-dns").is_empty());
-        assert_eq!(got("git worktree add ../wt/cer-24-dns"), vec!["CER-24"], "a path is not a remote branch");
-        assert_eq!(got("git switch -c cer-24-dns origin/main"), vec!["CER-24"]);
+        assert!(got("git switch -c item-24-dns origin/item-24-dns").is_empty());
+        assert!(got("git worktree add -b item-24-dns ../w refs/remotes/origin/item-24-dns").is_empty());
+        assert_eq!(got("git worktree add ../wt/item-24-dns"), vec!["ITEM-24"], "a path is not a remote branch");
+        assert_eq!(got("git switch -c item-24-dns origin/main"), vec!["ITEM-24"]);
     }
 
     #[test]
@@ -1279,7 +1293,7 @@ mod tests {
             "curl http://Localhost:7878/api/board",
             "curl http://127.0.0.2:7878/",
             "curl localhost:7878?x=1",
-            "curl http://localhost:7878/api/work/CER-1?at=10:00",
+            "curl http://localhost:7878/api/work/ITEM-1?at=10:00",
             "exec 3<>/dev/tcp/127.0.0.1/7878",
             "cat < /dev/tcp/localhost/7878",
         ] {
@@ -1406,6 +1420,9 @@ mod tests {
             "S=loom; security find-generic-password -s $S -w",
             "security find-generic-password -a \"$LOOM_DB\" -w",
             "security find-generic-password -s `echo loom` -w",
+            "security add-generic-password -U -s loom -a x#owner-unlock -w v1",
+            "security delete-generic-password -s loom -a x#owner-unlock",
+            "security delete-generic-password -a \"$LOOM_DB#owner-unlock\"",
             "echo 'find-generic-password -s loom -w' | security -i",
             "security -q -i",
             "security -q find-generic-password -s loom",

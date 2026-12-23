@@ -134,7 +134,9 @@ impl TodayBoard {
             return None;
         }
         match work.state {
-            WorkState::Done => work.state_since.is_some_and(|at| (day_start..=now).contains(&at)).then_some(Slot::DoneToday),
+            WorkState::Done => {
+                work.state_since.is_some_and(|at| (day_start..=now).contains(&at)).then_some(Slot::DoneToday)
+            }
             _ if work.blocked => Some(Slot::Blocked),
             WorkState::InProgress | WorkState::InReview => Some(Slot::InProgress),
             _ if touched || work.accountable_id.as_deref() == Some(person) => Some(Slot::Today),
@@ -229,7 +231,9 @@ pub fn agent_board(r: &dyn Reader, done: bool) -> Result<Vec<Row>> {
         vec![WorkState::Backlog, WorkState::Todo, WorkState::InProgress, WorkState::InReview]
     };
     let mut works = r.works(&WorkQuery { states, ..Default::default() })?;
-    works.sort_by(|a, b| (b.state_since.unwrap_or(b.created_at), &b.id).cmp(&(a.state_since.unwrap_or(a.created_at), &a.id)));
+    works.sort_by(|a, b| {
+        (b.state_since.unwrap_or(b.created_at), &b.id).cmp(&(a.state_since.unwrap_or(a.created_at), &a.id))
+    });
     if done {
         works.truncate(DONE_SHOWN);
     }
@@ -248,8 +252,9 @@ pub fn snooze(tx: &mut dyn Tx, ctx: &Ctx, id: &str, until: &str) -> Result<Date>
 pub fn link(tx: &mut dyn Tx, ctx: &Ctx, id: &str, shared: SharedId) -> Result<()> {
     ctx.as_owner("only the owner can link a local item to the shared board")?;
     let work = need_work(tx, id)?;
-    let hub = crate::link::linked(&*tx)?
-        .ok_or_else(|| Error::usage("a shared item is a hub's: link this laptop with `loom link join <hub url>` first"))?;
+    let hub = crate::link::linked(&*tx)?.ok_or_else(|| {
+        Error::usage("a shared item is a hub's: link this laptop with `loom link join <hub url>` first")
+    })?;
     tx.set_meta(&format!("{SHARED}{}", work.id), &shared.to_string())?;
     tx.set_meta(&format!("{SHARED_HUB}{}", work.id), &hub.url)
 }
@@ -283,6 +288,7 @@ pub fn linked_id(r: &dyn Reader, id: &str) -> Result<Option<SharedId>> {
 
 /// The local items linked to shared items on the hub this laptop is linked to now.
 pub fn linked_parts(r: &dyn Reader, ctx: &Ctx, laptop: &str) -> Result<Vec<AgentPart>> {
+    let labels = crate::domain::item_key::Labels::load(r)?;
     let mut parts = Vec::new();
     for (key, shared) in r.meta_prefix(SHARED)? {
         let local_id = key[SHARED.len()..].to_owned();
@@ -290,7 +296,15 @@ pub fn linked_parts(r: &dyn Reader, ctx: &Ctx, laptop: &str) -> Result<Vec<Agent
             continue;
         }
         let stage = project::own_stage(r, ctx.cfg, &local_id, ctx.now)?;
-        parts.push(AgentPart { link: AgentItemLink { laptop: laptop.to_owned(), local_id, shared_id: shared.parse()? }, stage });
+        parts.push(AgentPart {
+            link: AgentItemLink {
+                laptop: laptop.to_owned(),
+                label: Some(labels.show(&local_id).to_owned()).filter(|l| *l != local_id),
+                local_id,
+                shared_id: shared.parse()?,
+            },
+            stage,
+        });
     }
     Ok(parts)
 }
@@ -332,10 +346,12 @@ pub fn links(r: &dyn Reader, shared: SharedId) -> Result<Vec<LinkedWork>> {
 /// `agent.order`: puts a local item in a plan lane, before `before` or at the lane's end, by giving it a rank
 /// between its new neighbours'. Lanes whose items have no rank yet are numbered first. Never touches a stage.
 pub fn order(tx: &mut dyn Tx, ctx: &Ctx, id: &str, before: Option<&str>, horizon: Horizon) -> Result<Work> {
-    need_work(tx, id)?;
-    if before == Some(id) {
-        return need_work(tx, id);
+    let work = need_work(tx, id)?;
+    let before = before.map(|b| Ok::<_, Error>(tx.resolve_work_id(b)?.unwrap_or_else(|| b.to_string()))).transpose()?;
+    if before.as_deref() == Some(work.id.as_str()) {
+        return Ok(work);
     }
+    let (id, before) = (work.id.as_str(), before.as_deref());
     let mut lane: Vec<Work> = tx
         .works(&WorkQuery { horizons: vec![horizon], ..Default::default() })?
         .into_iter()
@@ -343,10 +359,16 @@ pub fn order(tx: &mut dyn Tx, ctx: &Ctx, id: &str, before: Option<&str>, horizon
         .collect();
     lane.sort_by(|a, b| {
         let rank = |w: &Work| w.plan_rank.unwrap_or(f64::INFINITY);
-        rank(a).total_cmp(&rank(b)).then(a.priority.cmp(&b.priority)).then(a.created_at.cmp(&b.created_at)).then(a.id.cmp(&b.id))
+        rank(a)
+            .total_cmp(&rank(b))
+            .then(a.priority.cmp(&b.priority))
+            .then(a.created_at.cmp(&b.created_at))
+            .then(a.id.cmp(&b.id))
     });
     let index = match before {
-        Some(before) => lane.iter().position(|work| work.id == before)
+        Some(before) => lane
+            .iter()
+            .position(|work| work.id == before)
             .ok_or_else(|| Error::usage("drop next to an item in the same plan lane"))?,
         None => lane.len(),
     };

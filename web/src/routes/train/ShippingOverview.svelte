@@ -9,7 +9,7 @@
   import ListPanel from '../../lib/ListPanel.svelte';
   import type { ReleaseRow, Train, TrainState } from '../../lib/types';
 
-  /** CER-582: Shipping at a glance: one line per service (shippable or blocked, and why), each blocking reason once
+  /** LOOM-582: Shipping at a glance: one line per service (shippable or blocked, and why), each blocking reason once
    *  with the items it holds, a filter for the service blocks below, and the release history (releases per week,
    *  merge to release time). */
   let { train, filter = $bindable('all') }: { train: Train; filter?: 'all' | 'blocked' | 'ready' } = $props();

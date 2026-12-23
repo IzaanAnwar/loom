@@ -1,10 +1,10 @@
 {
-  "brief": "# Resume CER-133: Retry DNS lookups\nRun 01JBXK3Q7Z0000000000000011 (builder) was lost at 2026-11-03T08:36:00.000Z.\n- Worktree: /Users/owner/Work/acme/.worktrees/cer-133-dns-retry (branch cer-133-dns-retry). Run `git status` there first.\n- Transcript: /Users/owner/.claude/projects/x/5f0c8a2e/subagents/e5f6a7b8.jsonl\n",
+  "brief": "# Resume ITEM-133: Retry DNS lookups\nRun 01JBXK3Q7Z0000000000000011 (builder) was lost at 2026-11-03T08:36:00.000Z.\n- Worktree: /Users/owner/Work/acme/.worktrees/item-133-dns-retry (branch item-133-dns-retry). Run `git status` there first.\n- Transcript: /Users/owner/.claude/projects/x/5f0c8a2e/subagents/e5f6a7b8.jsonl\n",
   "last_events": [
     {
       "actor_id": "agent:builder",
       "data": {
-        "branch": "cer-133-dns-retry"
+        "branch": "item-133-dns-retry"
       },
       "decision_id": null,
       "dedupe": null,
@@ -20,17 +20,17 @@
       "to_session": null,
       "ts": "2026-11-03T08:20:00.000Z",
       "type": "git.commit",
-      "work_id": "CER-133"
+      "work_id": "ITEM-133"
     }
   ],
   "resumes": {
     "actor_id": "agent:builder",
     "agent_id": "e5f6a7b8",
-    "branch": "cer-133-dns-retry",
+    "branch": "item-133-dns-retry",
     "cache_read": 451899,
     "cache_write": 12552,
     "cc_version": "2.4.1",
-    "cwd": "/Users/owner/Work/acme/.worktrees/cer-133-dns-retry",
+    "cwd": "/Users/owner/Work/acme/.worktrees/item-133-dns-retry",
     "domains": [],
     "end_reason": "no heartbeat for 15m",
     "ended_at": "2026-11-03T08:36:00.000Z",
@@ -49,16 +49,16 @@
     "tokens_in": 50211,
     "tokens_out": 7310,
     "transcript_path": "/Users/owner/.claude/projects/x/5f0c8a2e/subagents/e5f6a7b8.jsonl",
-    "work_id": "CER-133"
+    "work_id": "ITEM-133"
   },
   "run": {
     "actor_id": "agent:main",
     "agent_id": null,
-    "branch": "cer-133-dns-retry",
+    "branch": "item-133-dns-retry",
     "cache_read": 0,
     "cache_write": 0,
     "cc_version": null,
-    "cwd": "/Users/owner/Work/acme/.worktrees/cer-133-dns-retry",
+    "cwd": "/Users/owner/Work/acme/.worktrees/item-133-dns-retry",
     "domains": [],
     "end_reason": null,
     "ended_at": null,
@@ -77,10 +77,10 @@
     "tokens_in": 0,
     "tokens_out": 0,
     "transcript_path": null,
-    "work_id": "CER-133"
+    "work_id": "ITEM-133"
   },
   "work": {
-    "id": "CER-133",
+    "id": "ITEM-133",
     "stage": "planned",
     "state": "in_progress",
     "title": "Retry DNS lookups"

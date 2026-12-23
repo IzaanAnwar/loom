@@ -155,7 +155,7 @@ pub fn capture(app: &mut App, input: &Input, signal: &str, error: &str) {
         ops::mistake::record(tx, ctx, m, dedupe.as_deref()).map(|_| ())
     });
     if let Err(e) = done {
-        eprintln!("loom hook: mistake: {}", e.message);
+        crate::errln!("loom hook: mistake: {}", e.message);
     }
 }
 
@@ -181,7 +181,7 @@ pub fn summary_secret(app: &mut App, input: &Input, summary_uuid: &str, kinds: &
         ops::mistake::record(tx, ctx, m, Some(&dedupe)).map(|_| ())
     });
     if let Err(e) = done {
-        eprintln!("loom hook: mistake: {}", e.message);
+        crate::errln!("loom hook: mistake: {}", e.message);
     }
 }
 

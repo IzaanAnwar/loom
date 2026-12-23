@@ -44,13 +44,13 @@ pub enum DecideCmd {
     /// on the board with a Copy button, and it is answered Sent, Done or Not now. A file without sections (and a
     /// task's) is the ask: with <WHAT> <UNBLOCKS> it is the ask, with <WHAT> <ASK> <UNBLOCKS> it follows the ask.
     #[command(after_help = "Examples:
-  loom decide ask \"Retry limit for card payments (CER-12)\" \"How many retries before a card payment fails?\" \\
-    \"CER-12 ships the retry loop\" --situation \"Payments fail on the first network error today\" \\
+  loom decide ask \"Retry limit for card payments (ITEM-12)\" \"How many retries before a card payment fails?\" \\
+    \"ITEM-12 ships the retry loop\" --situation \"Payments fail on the first network error today\" \\
     --option \"3 retries\" --does \"fails after about 10 s\" --option \"5 retries\" --does \"fails after about 30 s\" \\
-    --work CER-12
-  loom decide ask \"Merge app#41 (CER-12)\" \"Approve the screenshots?\" \"the merge\" --kind approval --gate merge \\
-    --situation \"PR open, CI green\" --work CER-12
-  loom decide ask \"Set the DNS record (CER-9)\" --kind task --body-file dns.md --field \"name=_acme\" --work CER-9")]
+    --work ITEM-12
+  loom decide ask \"Merge app#41 (ITEM-12)\" \"Approve the screenshots?\" \"the merge\" --kind approval --gate merge \\
+    --situation \"PR open, CI green\" --work ITEM-12
+  loom decide ask \"Set the DNS record (ITEM-9)\" --kind task --body-file dns.md --field \"name=_acme\" --work ITEM-9")]
     Ask {
         /// What it is and where it comes from: its item, PR or \"from <session>\" (or --work).
         what: Option<String>,
@@ -82,7 +82,7 @@ pub enum DecideCmd {
         /// What the owner is asked for.
         #[arg(long, default_value = "decision")]
         kind: DecisionKind,
-        /// The work item it belongs to (CER-n).
+        /// The work item it belongs to (ITEM-n).
         #[arg(long)]
         work: Option<String>,
         /// A task's body (Markdown), or a decision's labelled sections, read from this file.
@@ -91,8 +91,23 @@ pub enum DecideCmd {
         /// A file shown inside the task on the board (Markdown rendered, images inline); kept as an artefact.
         #[arg(long = "attach")]
         attach: Vec<std::path::PathBuf>,
+        /// Why this is critical: it waits for the owner. An agent's decision or approval says --critical or
+        /// --routine.
+        #[arg(long, conflicts_with = "routine")]
+        critical: Option<String>,
+        /// A code-only kind (naming, structure, style, tests, refactor, perf, docs, design or order): loom answers it
+        /// with its first (recommended) option and lists it by kind in `loom decide digest`, unless its words name
+        /// prod, money, secrets, deletes, access or anything that leaves loom. Any other ask is --critical.
+        #[arg(long, value_name = "KIND")]
+        routine: Option<String>,
         #[command(flatten)]
         shown: Box<ShownArgs>,
+    },
+    /// What loom decided for the owner: agents' non-critical asks answered with their recommended option.
+    Digest {
+        /// How far back: a duration (24h, 7d).
+        #[arg(long, default_value = "24h")]
+        since: String,
     },
     /// Record your check of a task the owner marked done: `--pass` closes it, `--fail` tells the owner on their
     /// desk what you saw, and the task stays answered. Only the asking session checks.
@@ -209,16 +224,20 @@ pub enum DecideCmd {
 
 /// The owner's own terminal answer to a gate asks their proof with loom's words for that gate, so
 /// a command another program typed into a terminal shows what it would pass.
-fn owner_gate_words(app: &mut App, id: &str, verb: &str) -> Result<()> {
+/// Approving a release or prod gate, or dropping one (a drop lets it through), is critical; turning a gate down or
+/// answering it in other words, and any act on a merge or done gate, is ordinary (`owner::Act`).
+fn owner_gate_words(app: &mut App, id: &str, verb: &str, answer: Option<&str>) -> Result<()> {
     let words = app.read(|r, ctx| {
         let d = crate::domain::ops::need_decision(r, id)?;
+        let lets_through = answer.is_none_or(|a| decide::gate_approves(d.kind, &d.options, a));
+        let act = if lets_through { crate::owner::Act::of_gate(d.gate_for) } else { crate::owner::Act::Ordinary };
         match ctx.is_human() && d.gate_for.is_some() {
-            true => proven::gate_words(r, &d, verb).map(Some),
+            true => proven::gate_words(r, &d, verb).map(|w| Some((act, w))),
             false => Ok(None),
         }
     })?;
     match words {
-        Some(w) => crate::owner::prove_act(&w),
+        Some((act, w)) => crate::owner::prove_act(act, &w),
         None => Ok(()),
     }
 }
@@ -268,6 +287,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             work,
             body_file,
             attach,
+            critical,
+            routine,
             shown,
         } => {
             let ShownArgs { fields, verify, before_file, after_file } = *shown;
@@ -288,8 +309,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 does,
                 work: work.clone(),
             };
-            if let Some(path) = body_file {
-                body_into(&mut parts, &read(&path)?, kind);
+            let body = body_file.map(|path| read(&path)).transpose()?;
+            if let Some(text) = &body {
+                body_into(&mut parts, text, kind);
             }
             let incomplete = parts.what.trim().is_empty() || parts.ask.trim().is_empty() || parts.why.trim().is_empty();
             // An agent's missing parts are named one by one (`decide::ask_owner`); anyone else gets the usage.
@@ -327,6 +349,9 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 fields: decide::parse_fields(&fields)?,
                 verify,
                 diff,
+                critical,
+                routine,
+                body,
             };
             let asked = app.write(Source::Cli, |tx, ctx| {
                 let asked = decide::ask_owner(tx, ctx, &input, &extra)?;
@@ -356,6 +381,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     Out::new(&d, hint)
                 }
                 decide::Asked::Refused(_, why) => Err(Error::refused(why)),
+                decide::Asked::Decided(d, line) => Out::new(&d, format!("{}\n{line}", text::decision_line(&d))),
                 decide::Asked::Existing(d, line) => {
                     let text = format!("{}\nNot asked again: {line}.", text::decision_line(&d));
                     Out::new(&d, text)
@@ -384,7 +410,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         DecideCmd::Answer { id, answer, relayed, context, twin } => match (answer, twin) {
             (None, Some(twin)) => {
                 let how = decide::How { relayed, context, head: None };
-                owner_gate_words(app, &id, "answer")?;
+                owner_gate_words(app, &id, "answer", None)?;
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_from_twin(tx, ctx, &id, &twin, &how))?)
             }
             (Some(answer), None) => {
@@ -398,7 +424,8 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                     }
                 })?;
                 if let Some(c) = look {
-                    let p = proven::Proven::by(c.words.clone(), None, &crate::owner::prove_fresh)?;
+                    let ordinary = |w: &str| crate::owner::prove_fresh(crate::owner::Act::Ordinary, w);
+                    let p = proven::Proven::by(c.words.clone(), None, &ordinary)?;
                     return one(app.write(Source::Cli, |tx, ctx| merge::answer_look(tx, ctx, &id, &answer, &c, &p))??);
                 }
                 let how = decide::How { relayed, context, head: None };
@@ -406,15 +433,15 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
                 let ask = app.read(|r, ctx| {
                     let d = crate::domain::ops::need_decision(r, &id)?;
                     match proven::needed(ctx, &d, &answer, &how) {
-                        true => proven::gate_prompt(r, &d).map(Some),
+                        true => proven::gate_prompt(r, &d).map(|p| Some((crate::owner::Act::of_gate(d.gate_for), p))),
                         false => Ok(None),
                     }
                 })?;
-                if let Some((prompt, head)) = ask {
-                    let p = proven::Proven::by(prompt, head, &crate::owner::prove_fresh)?;
+                if let Some((act, (prompt, head))) = ask {
+                    let p = proven::Proven::by(prompt, head, &|w| crate::owner::prove_fresh(act, w))?;
                     return one(app.write(Source::Cli, |tx, ctx| proven::answer(tx, ctx, &id, &answer, &p))??);
                 }
-                owner_gate_words(app, &id, "answer")?;
+                owner_gate_words(app, &id, "answer", Some(&answer))?;
                 one(app.write(Source::Cli, |tx, ctx| decide::answer_with(tx, ctx, &id, &answer, &how))??)
             }
             _ => Err(Error::usage("give the answer, or --from D-m to copy the owner's answer to the same question")),
@@ -454,7 +481,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         }
         DecideCmd::Supersede { id, answer, reason, relayed, context } => {
             let how = decide::How { relayed, context, head: None };
-            owner_gate_words(app, &id, "answer")?;
+            owner_gate_words(app, &id, "answer", Some(&answer))?;
             one(app.write(Source::Cli, |tx, ctx| decide::supersede(tx, ctx, &id, &answer, &reason, &how))?)
         }
         DecideCmd::Conflicts => {
@@ -487,7 +514,7 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
         DecideCmd::Drop { id, reason, relayed, context } => {
             let how = decide::How { relayed, context, head: None };
             // A drop lets a gate through: the owner's check names the gate it drops.
-            owner_gate_words(app, &id, "drop")?;
+            owner_gate_words(app, &id, "drop", None)?;
             one(app.write(Source::Cli, |tx, ctx| decide::drop_with(tx, ctx, &id, reason.as_deref(), &how))?)
         }
         DecideCmd::List { all, work } => {
@@ -495,6 +522,23 @@ pub fn run(app: &mut App, cmd: DecideCmd) -> Result<Out> {
             let q = DecisionQuery { states, work_id: work, ..Default::default() };
             let ds = app.read(|r, _| decide::list(r, &q))?;
             Out::new(&ds, text::lines(&ds, text::decision_line, "No open decisions."))
+        }
+        DecideCmd::Digest { since } => {
+            let since = app.clock.now().minus(parse_duration(&since)?);
+            let all = app.read(|r, _| decide::digest(r, since))?;
+            let (mut lines, mut kind) = (Vec::new(), None);
+            for a in &all {
+                if kind != Some(a.kind.as_str()) {
+                    lines.push(format!("{}:", a.kind));
+                    kind = Some(a.kind.as_str());
+                }
+                lines.push(format!("  {} {} · \"{}\" (asked by {}, {})", a.id, a.what, a.option, a.asked_by, a.at));
+            }
+            let text = match lines.is_empty() {
+                true => "loom decided nothing for you in that time.".to_string(),
+                false => format!("Decided for you (routine, their recommended option), by kind:\n{}", lines.join("\n")),
+            };
+            Out::new(&all, text)
         }
         DecideCmd::Show { id } => {
             let (d, steps, files, brief) = app.read(|r, _| {

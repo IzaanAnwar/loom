@@ -143,7 +143,7 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
             let heads: Vec<String> =
                 prs.iter().filter(|p| p.state == PrState::Merged).filter_map(|p| p.head_sha.clone()).collect();
             if let Some(why) = keeps_work(&dir, &heads) {
-                eprintln!("loom clean: keeps {} ({branch} merged, but {why})", dir.display());
+                crate::errln!("loom clean: keeps {} ({branch} merged, but {why})", dir.display());
                 continue;
             }
             {
@@ -181,7 +181,7 @@ fn plan_with(r: &dyn Reader, ctx: &ops::Ctx, worktrees_too: bool) -> Result<Vec<
             }
             if let Some(why) = in_use(&dir) {
                 if worktrees_too {
-                    eprintln!("loom clean: keeps {} (orphaned, but {why})", dir.display());
+                    crate::errln!("loom clean: keeps {} (orphaned, but {why})", dir.display());
                 }
                 continue;
             }
@@ -261,7 +261,7 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report>
         items.iter_mut().filter(|i| i.kind != UNITS).for_each(remove);
         if items.iter().any(|i| i.kind == UNITS) {
             let freed = cargo::reclaim(app, u64::MAX)?;
-            eprintln!("loom clean: freed {} build units ({})", freed.units.len(), gb(freed.bytes));
+            crate::errln!("loom clean: freed {} build units ({})", freed.units.len(), gb(freed.bytes));
         }
         let after = crate::host::facts(&crate::server::machine::work_dir(&app.cfg)).disk_free_bytes;
         let freed =
@@ -298,7 +298,7 @@ fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
         .collect();
     let unknown: u64 = scans.iter().map(|t| t.scan.owner_unknown).sum();
     if unknown > 0 {
-        eprintln!("loom clean: keeps {} of build units no ledger traces to a worktree (owner unknown)", gb(unknown));
+        crate::errln!("loom clean: keeps {} of build units no ledger traces to a worktree (owner unknown)", gb(unknown));
     }
     items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
     items
@@ -328,7 +328,8 @@ fn builders(build: &Path) -> Vec<PathBuf> {
 /// whose directory is gone, never a main clone's, which has no worktree event. A path with a shell variable left in
 /// it names no real directory.
 fn gone_worktrees(r: &dyn Reader) -> Result<std::collections::BTreeSet<String>> {
-    let q = crate::store::EventQuery { kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()], ..Default::default() };
+    let q =
+        crate::store::EventQuery { kinds: vec![crate::domain::event::ty::WORKTREE_ADDED.into()], ..Default::default() };
     Ok(r.events(&q)?
         .into_iter()
         .filter_map(|e| e.subject)
@@ -404,7 +405,7 @@ pub fn tell_room(app: &mut App, r: &Report) {
     if let Err(e) = app.write(Source::Cli, |tx, ctx| {
         ops::msg::post(tx, &ops::Ctx { session_id: None, run_id: None, ..ctx.clone() }, &p)
     }) {
-        eprintln!("loom: could not tell the room what was freed: {e}");
+        crate::errln!("loom: could not tell the room what was freed: {e}");
     }
 }
 
@@ -415,7 +416,7 @@ pub fn before_heavy(app: &mut App, enough: u64) -> u64 {
     let orphans = match app.read(|r, ctx| plan_with(r, ctx, false)) {
         Ok(items) => items,
         Err(e) => {
-            eprintln!("loom: could not list orphaned build folders: {e}");
+            crate::errln!("loom: could not list orphaned build folders: {e}");
             Vec::new()
         }
     };
@@ -429,11 +430,11 @@ pub fn before_heavy(app: &mut App, enough: u64) -> u64 {
                 items.push(Item { kind: UNITS, what: format!("{} build units", f.units.len()), bytes: f.bytes, why: "provably unused".into(), error: None });
             }
         }
-        Err(e) => eprintln!("loom: could not reclaim build units: {e}"),
+        Err(e) => crate::errln!("loom: could not reclaim build units: {e}"),
     }
     if !items.is_empty() {
         let r = Report { applied: true, items, freed_bytes: freed };
-        eprintln!("loom: the build did not fit; {}", text(&r).lines().last().unwrap_or_default());
+        crate::errln!("loom: the build did not fit; {}", text(&r).lines().last().unwrap_or_default());
         tell_room(app, &r);
     }
     freed

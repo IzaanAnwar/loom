@@ -91,9 +91,19 @@ pub struct Envelope {
     pub to: Address,
     pub kind: TeamKind,
     pub text: String,
-    /// The item it is about (`CER-n`): an id that means the same on both boards once the team board shares it.
+    /// The item it is about (`ITEM-n`): an id that means the same on both boards once the team board shares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
+    /// The label the sender shows `work` with after `loom work rekey` (`OPS-1` for `ITEM-1`), for people to read.
+    /// `work` stays the first id, which every match uses; a laptop that predates labels ignores this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_label: Option<String>,
+    /// What the sender reads in an answer beyond the first shape (`ACCEPTS_ITEM_LABELS`): a status answer carries
+    /// item labels only to a laptop that asked with it, so one that predates them is never sent a field it refuses.
+    /// Read, it keeps only the capabilities this binary reads (`CAPABILITIES`): the hub passes on a question with
+    /// what it can check in the answer, so a capability newer than the hub never brings back a field it refuses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "known_capabilities")]
+    pub accepts: Vec<String>,
     /// The sender's decision that covers it (`D-n`, its id only): "the owner approved this" as a checkable reference
     /// on the sender's board, never the decision's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +119,17 @@ pub struct Envelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_work: Option<crate::contract::SharedId>,
     pub sent_at: Ts,
+}
+
+/// The capability a status question carries when its laptop reads item labels in the answer's rows.
+pub const ACCEPTS_ITEM_LABELS: &str = "item_labels";
+
+/// Every capability this binary reads in an answer.
+pub const CAPABILITIES: &[&str] = &[ACCEPTS_ITEM_LABELS];
+
+fn known_capabilities<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    let named = Vec::<String>::deserialize(d)?;
+    Ok(named.into_iter().filter(|c| CAPABILITIES.contains(&c.as_str())).collect())
 }
 
 /// A team message's text is at most this long, as a room message is.
@@ -129,8 +150,10 @@ impl Envelope {
         // Every header is checked like the text; errors never repeat what was refused.
         let headers = [Some(&self.id), Some(&self.from.person), self.from.session.as_ref(), Some(&self.to.person)]
             .into_iter()
-            .chain([self.to.session.as_ref(), self.work.as_ref(), self.covered_by.as_ref(), self.reply_to.as_ref()])
-            .flatten();
+            .chain([self.to.session.as_ref(), self.work.as_ref(), self.work_label.as_ref()])
+            .chain([self.covered_by.as_ref(), self.reply_to.as_ref()])
+            .flatten()
+            .chain(&self.accepts);
         for h in headers {
             if let Some(what) = crate::domain::mask::credential_in(h) {
                 return Err(Error::refused(format!(
@@ -151,17 +174,24 @@ impl Envelope {
         }
         let shaped = |v: &Option<String>, prefix: &str| {
             v.as_deref().is_none_or(|x| {
-                x.split_once('-').is_some_and(|(p, n)| {
-                    !p.is_empty()
-                        && (prefix.is_empty() || p == prefix)
-                        && p.chars().all(|c| c.is_ascii_alphanumeric())
-                        && !n.is_empty()
-                        && n.chars().all(|c| c.is_ascii_digit())
-                })
+                crate::domain::item_key::id_shaped(x)
+                    && (prefix.is_empty() || x.split_once('-').is_some_and(|(p, _)| p == prefix))
             })
         };
-        if !shaped(&self.work, "") || !shaped(&self.covered_by, "D") {
-            return Err(Error::usage("an envelope's work is an item id (CER-n) and covered_by a decision id (D-n)"));
+        if !shaped(&self.work, "") || !shaped(&self.work_label, "") || !shaped(&self.covered_by, "D") {
+            return Err(Error::usage(
+                "an envelope's work and work_label are item ids (ITEM-n) and covered_by a decision id (D-n), each at \
+                 most 64 characters",
+            ));
+        }
+        if self.work_label.is_some() && self.work.is_none() {
+            return Err(Error::usage("an envelope's work_label is the label of its work"));
+        }
+        let word = |a: &String| {
+            !a.is_empty() && a.len() <= 32 && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        };
+        if self.accepts.len() > 8 || !self.accepts.iter().all(word) {
+            return Err(Error::usage("an envelope's accepts names at most 8 capabilities (snake_case words)"));
         }
         if self.reply_to.as_deref().is_some_and(|r| r.trim().is_empty() || r.len() > 64) {
             return Err(Error::usage("an envelope's reply_to is another envelope's id"));
@@ -267,6 +297,8 @@ mod tests {
             kind: TeamKind::Fyi,
             text: "heads-up: the qa lock is mine until noon".into(),
             work: Some("ENG-12".into()),
+            work_label: None,
+            accepts: vec![],
             covered_by: Some("D-4".into()),
             reply_to: None,
             detail: None,
@@ -303,5 +335,48 @@ mod tests {
         let mut e = env();
         e.work = Some("ENG-12 and more".into());
         assert!(e.check().is_err());
+        let mut e = env();
+        e.work_label = Some("OPS-12 ghp_abcdefghijklmnopqrstuvwxyz012345".into());
+        assert!(e.check().is_err());
+        let mut e = env();
+        e.accepts = vec!["Item Labels".into()];
+        assert!(e.check().is_err());
+        let mut e = env();
+        (e.work_label, e.accepts) = (Some("OPS-12".into()), vec![ACCEPTS_ITEM_LABELS.into()]);
+        e.check().unwrap();
+    }
+
+    /// S27: `accepts` is the one way an answer grows past its first shape, so every reader (a laptop, and the hub
+    /// that checks the answer on its way back) keeps only the capabilities it reads. A capability newer than the hub
+    /// is dropped from the question there, so no answer ever carries a field the hub would refuse.
+    #[test]
+    fn a_reader_keeps_only_the_capabilities_it_reads() {
+        let mut q = serde_json::to_value(Envelope { kind: TeamKind::Status, ..env() }).unwrap();
+        q["accepts"] = serde_json::json!(["later_thing", ACCEPTS_ITEM_LABELS, "Not A Word"]);
+        let read: Envelope = serde_json::from_value(q).unwrap();
+        assert_eq!(read.accepts, vec![ACCEPTS_ITEM_LABELS.to_string()]);
+        read.check().unwrap();
+    }
+
+    /// S27: a status answer has one fixed shape: a field the asker never accepted is refused, never read past.
+    #[test]
+    fn a_status_answer_with_a_field_nobody_asked_for_is_refused() {
+        let answer = |detail: Value| Envelope {
+            kind: TeamKind::Status,
+            reply_to: Some("q".into()),
+            detail: Some(detail),
+            ..env()
+        };
+        answer(serde_json::json!({"items": [{"id": "ITEM-1", "label": "OPS-1", "title": "t", "stage": "building"}]}))
+            .check()
+            .unwrap();
+        for extra in [
+            serde_json::json!({"items": [], "later": true}),
+            serde_json::json!({"items": [{"id": "ITEM-1", "title": "t", "stage": "building", "later": 1}]}),
+            serde_json::json!({"presence": [{"session": "Kaze", "status": "busy", "mood": "fine"}]}),
+            serde_json::json!({"usage": [{"window": "5h", "pct": 1.0, "reset": "soon"}]}),
+        ] {
+            assert!(answer(extra.clone()).check().is_err(), "{extra}");
+        }
     }
 }

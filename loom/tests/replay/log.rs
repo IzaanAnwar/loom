@@ -87,8 +87,8 @@ impl Log {
     pub fn pushed(&mut self, minutes: f64, run: &str, repo: &str, changed: bool) {
         self.push(minutes, ty::GIT_PUSH, "agent:main", |e| {
             e.run_id = Some(run.into());
-            e.subject = Some("cer-1".into());
-            e.data = json!({"repo": repo, "changed": changed, "refs": ["cer-1"]});
+            e.subject = Some("item-1".into());
+            e.data = json!({"repo": repo, "changed": changed, "refs": ["item-1"]});
         });
     }
 

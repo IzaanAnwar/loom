@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(correction("that's wrong, the test still fails"), Some("that's wrong"));
         assert_eq!(correction("hey, you didn't run the tests"), Some("you didn't"));
         assert_eq!(correction("Stop. Wait for the review."), Some("stop"));
-        assert_eq!(correction("now ship CER-12"), None);
+        assert_eq!(correction("now ship ITEM-12"), None);
         assert_eq!(correction("notes on the plan"), None, "a word starting with no is not no");
         assert_eq!(correction("stopwatch numbers look right"), None);
     }

@@ -105,7 +105,7 @@ pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<
     let open = match crate::host::usage::open_files() {
         Ok(open) => open,
         Err(why) => {
-            eprintln!("loom: build folders are not scanned for reclaimable builds: {why}");
+            crate::errln!("loom: build folders are not scanned for reclaimable builds: {why}");
             return Ok(Vec::new());
         }
     };
@@ -164,7 +164,7 @@ fn free_scanned(
     let open = match open_now() {
         Ok(open) => open,
         Err(why) => {
-            eprintln!("loom: nothing is freed: {why}");
+            crate::errln!("loom: nothing is freed: {why}");
             return freed;
         }
     };
@@ -287,7 +287,13 @@ mod tests {
         let me = std::process::id() as i64;
         // Another loom process on this host: its own pid, alive while the test runs (this one's parent).
         let other = i64::from(std::os::unix::process::parent_id());
-        let claim = lock::Claim { domain: "heavy", ttl: Duration::from_secs(600), pid: other, host: &host, command: "cargo test" };
+        let claim = lock::Claim {
+            domain: "heavy",
+            ttl: Duration::from_secs(600),
+            pid: other,
+            host: &host,
+            command: "cargo test",
+        };
         let turn = |db: &mut crate::store::Db| {
             db.write(|tx| {
                 let ctx = caller.resolve(&*tx, &cfg, now, Source::Cli)?;

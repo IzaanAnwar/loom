@@ -10,6 +10,8 @@ Merges PR (merge commit) only when every check passed on a head that contains th
   - The base is compared again just before merging, but only branch protection's "Require branches to be
     up to date before merging" makes that atomic.
   - Refuses a PR another author wrote (exit 4): theirs are read-only here.
+  - Refuses a PR whose net change git can't merge with another session's live reserved files or open PR (exit 5, at
+    once: loom's claims part of the gate names the rival and how to settle it).
   - Refuses a PR another live Claude Code session claims (exit 5): it pushed the branch or created the PR. The
     owner releases the claim with `loom session release pr URL`.
   - Runs `loom sync gh --pr` and `loom gate check --before merge` first and again just before merging, and merges
@@ -206,7 +208,7 @@ gate() {
   [[ "$own" == true ]] || { echo "$repo#$pr was written by $(jq -r '.pr.author_id // "someone else"' <<<"$synced"): read-only here; not merging." >&2; exit 4; }
   # The council's checks read the work item, so a PR without one can't be judged ready.
   [[ -n "$(jq -r '.pr.work_id // empty' <<<"$synced")" ]] || {
-    echo "$repo#$pr has no loom work item, so its checks can't be read; link one (a cer-n-... branch or a 'Work: CER-n' line in the PR body); not merging." >&2
+    echo "$repo#$pr has no loom work item, so its checks can't be read; link one (a item-n-... branch or a 'Work: ITEM-n' line in the PR body); not merging." >&2
     exit 5
   }
   # One read: loom judges exactly the head and base this merge pins, against the checks as this sync read them. Only
@@ -229,6 +231,14 @@ gate() {
       refused="$(jq -r '.refused // empty' <<<"$checked" 2>/dev/null || true)"
       if [[ -n "$refused" ]]; then
         echo "$repo#$pr is not yours to merge: $refused" >&2
+        exit 5
+      fi
+      # A claims conflict (or a change loom can't judge) won't clear by waiting: stop now. A claims check that ran
+      # out of time ("busy") is asked again on the next poll.
+      claims="$(jq -r '.claims.text // empty' <<<"$checked" 2>/dev/null || true)"
+      claims_reason="$(jq -r '.claims.reason // empty' <<<"$checked" 2>/dev/null || true)"
+      if [[ -n "$claims" && "$claims_reason" != "busy" ]]; then
+        echo "$claims" >&2
         exit 5
       fi
       gate_open=true
@@ -368,7 +378,7 @@ while (( $(date +%s) < deadline )); do
   (( behind == 0 )) || continue
   gate
   if $stale_head || $gate_open; then sleep "$poll"; continue; fi
-  # CER-654, the base race: the base can still move between check_behind above and this merge. --match-head-commit
+  # LOOM-654, the base race: the base can still move between check_behind above and this merge. --match-head-commit
   # pins only the PR's head, not its base; GitHub then merges the head into the newer base, unchecked against it.
   # Only branch protection's "Require branches to be up to date before merging" closes that window (GitHub refuses
   # the merge while the PR is behind); without it a base push in these few seconds lands untested beside this PR.

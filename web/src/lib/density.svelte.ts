@@ -1,4 +1,4 @@
-/** CER-574: compact or comfortable rows, kept in this browser (`data-density` on the root; tokens.css reads it). */
+/** LOOM-574: compact or comfortable rows, kept in this browser (`data-density` on the root; tokens.css reads it). */
 export type Density = 'comfortable' | 'compact';
 
 const KEY = 'loom-density';

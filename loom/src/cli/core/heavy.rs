@@ -188,7 +188,7 @@ impl Build {
         let (Some(worktree), Some(target)) = (&self.worktree, held) else { return };
         let crates = super::clean::units::workspace_crates(Path::new(worktree), &self.dir);
         if let Err(e) = super::clean::units::note_built(target, worktree, &crates, since) {
-            eprintln!("loom: could not note the built units in {}: {e}", target.display());
+            crate::errln!("loom: could not note the built units in {}: {e}", target.display());
         }
     }
 
@@ -287,12 +287,12 @@ pub fn hold_target(target: &Path, worktree: &str) -> std::result::Result<Option<
         (Ok(g), Ok(f)) => (g, f),
         // A target loom cannot write to is no folder it can guard; the build will say why it fails.
         (Err(e), _) | (_, Err(e)) => {
-            eprintln!("loom: cannot lock {} for this run: {e}", target.display());
+            crate::errln!("loom: cannot lock {} for this run: {e}", target.display());
             return Ok(None);
         }
     };
     let unguarded = |e: std::io::Error| {
-        eprintln!("loom: cannot lock {} for this run: {e}", target.display());
+        crate::errln!("loom: cannot lock {} for this run: {e}", target.display());
         Ok(None)
     };
     if let Err(e) = gate.lock() {

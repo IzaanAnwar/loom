@@ -67,7 +67,7 @@ pub fn sections(text: &str) -> Vec<Section> {
     out
 }
 
-/// The last two parts of a path: `reports/cer-153-loom-storage.md`, `memory/landing-prod-hold.md`.
+/// The last two parts of a path: `reports/item-153-loom-storage.md`, `memory/landing-prod-hold.md`.
 pub fn short_path(path: &str) -> String {
     let parts: Vec<&str> = path.rsplit('/').take(2).collect();
     parts.into_iter().rev().collect::<Vec<_>>().join("/")
@@ -158,6 +158,6 @@ mod tests {
         let names: Vec<(&str, &str)> = s.iter().map(|s| (s.anchor.as_str(), s.heading.as_str())).collect();
         assert_eq!(names, [("top", ""), ("one", "One"), ("two", "Two"), ("two-1", "Two")]);
         assert_eq!(&md[s[1].start..s[1].end], "# One\nbody\n```\n# not a heading\n```\n");
-        assert_eq!(short_path("/a/b/reports/cer-153.md"), "reports/cer-153.md");
+        assert_eq!(short_path("/a/b/reports/item-153.md"), "reports/item-153.md");
     }
 }

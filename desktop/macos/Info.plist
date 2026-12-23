@@ -16,5 +16,6 @@
         <key>CFBundleURLSchemes</key><array><string>loom</string></array>
     </dict></array>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>Loom opens a terminal tab to continue a session's conversation.</string>
 </dict>
 </plist>
