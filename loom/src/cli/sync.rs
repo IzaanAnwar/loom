@@ -67,6 +67,7 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 pr: None,
                 merged_on_local_proof: None,
                 errors: Vec::new(),
+                read: None,
             };
             return Out::new(&report, "skipped: synced recently");
         }
@@ -89,7 +90,10 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
                 write_back(app)?;
             }
             match all.prs {
-                Some(r) => r,
+                Some(r) => match r.read.as_ref().and_then(|read| read.stopped.clone()) {
+                    Some(why) => return Err(Error::internal(format!("GitHub sync stopped part way: {why}"))),
+                    None => r,
+                },
                 None => return Err(Error::internal(all.health.error.unwrap_or_else(|| "GitHub sync failed".into()))),
             }
         }
@@ -105,6 +109,18 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
         report.awaiting_team,
         report.stale
     );
+    if let Some(read) = &report.read {
+        text.push_str(&format!(
+            "\nread: {} PRs listed, {} read in full, {} GitHub calls costing {} points",
+            read.listed, read.detailed, read.calls, read.cost
+        ));
+        if let Some(left) = read.remaining {
+            text.push_str(&format!(" ({left} left)"));
+        }
+        for n in &read.notes {
+            text.push_str(&format!("\nGitHub: {n}"));
+        }
+    }
     for e in &report.errors {
         text.push_str(&format!("\nGitHub: {e}"));
     }
@@ -113,8 +129,8 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
 
 /// Syncs the one PR at `url` (a full PR URL).
 pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
-    let timeout = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
-    let fetched = gh::sync::fetch_pr(&app.cfg, url, timeout, app.clock.now())?;
+    let (timeout, have) = app.read(|r, ctx| Ok((gh::cmd::timeout(r, ctx.cfg), gh::required::Required::load(r)?)))?;
+    let fetched = gh::sync::fetch_pr(&app.cfg, url, &have, timeout, app.clock.now())?;
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))
 }
 

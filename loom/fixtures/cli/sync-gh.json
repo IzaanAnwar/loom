@@ -34,5 +34,14 @@
     "synced_at": "2026-11-03T12:00:00.000Z",
     "own": true
   },
-  "errors": []
+  "errors": [],
+  "read": {
+    "listed": 41,
+    "detailed": 3,
+    "calls": 2,
+    "cost": 2,
+    "remaining": 4870,
+    "reset_at": "2026-11-03T12:40:00.000Z",
+    "notes": ["GitHub refused 8 PRs in one call as over its resource limits; read again in halves"]
+  }
 }

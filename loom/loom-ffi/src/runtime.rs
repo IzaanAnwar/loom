@@ -453,15 +453,18 @@ fn answer(app: &mut App, args: DecisionAnswerArgs) -> Result<loom::domain::model
 }
 
 fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
-    let repo_ids = |app: &mut App| {
-        app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, Some(&args.value)))?.complete(loom::gh::repo_id)
-    };
+    let edit = settings::Edit::To(Some(&args.value));
+    let repo_ids =
+        |app: &mut App| app.read(|r, ctx| settings::grant_ids(r, ctx.cfg, &args.key, edit))?.complete(loom::gh::repo_id);
     let native = app.read(|r, ctx| {
         require_owner(ctx)?;
         ask_native(r)
     })?;
     let ids = repo_ids(app)?;
-    let confirmation = settings::confirmation(&app.cfg, &args.key, Some(&args.value), &ids)?;
+    // A change that changes nothing asks nobody and writes nothing.
+    let Some(confirmation) = app.read(|r, ctx| settings::confirmation(r, ctx.cfg, &args.key, edit, &ids))? else {
+        return app.read(|r, ctx| settings::unchanged(r, ctx.cfg, &args.key, edit));
+    };
     if native {
         loom::owner::confirm_action(loom::owner::Act::of_key(&args.key), &confirmation.words)?;
     }
@@ -473,9 +476,9 @@ fn set_setting(app: &mut App, args: SettingArgs) -> Result<settings::Setting> {
             true => {
                 let confirmed =
                     settings::Confirmed { confirmation: &confirmation, proven: None, ids_after: &ids_after };
-                settings::set_confirmed(tx, ctx, &args.key, Some(&args.value), None, &confirmed)
+                settings::set_confirmed(tx, ctx, &args.key, edit, None, &confirmed)
             }
-            false => settings::set(tx, ctx, &args.key, Some(&args.value), None),
+            false => settings::change(tx, ctx, &args.key, edit, None),
         }
     })
 }
@@ -677,6 +680,8 @@ mod tests {
         set_setting(&mut app, SettingArgs { key: loom::owner::UNLOCK_FOR.into(), value: "4h".into() }).unwrap();
         assert_eq!(dialogs(), 3, "how the owner is proven");
         let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: String::new() });
+        assert_eq!(dialogs(), 3, "a value that changes nothing asks nobody");
+        let _ = set_setting(&mut app, SettingArgs { key: "merge.agent_repos".into(), value: "*".into() });
         assert_eq!(dialogs(), 4, "who merges");
         let _ = std::fs::remove_dir_all(dir);
     }

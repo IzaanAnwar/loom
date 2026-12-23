@@ -96,14 +96,14 @@ test('helpers: inbox parsing and prompt, run lookup, the Work line', () => {
   expect(inboxPrompt(items)).toMatch(/^The owner acted in loom:\n- D-7 is answered: `loom decide show D-7`\n- ITEM-131 has a new comment: `loom work show ITEM-131`/)
   expect(inboxPrompt(items)).toMatch(/loom decide done <id>/)
   const message = { seq: 520, type: 'msg.received', text: 'M-519 from session "landing": rebasing', decisionId: null, forSubagent: false }
-  expect(inboxPrompt([message])).toBe("1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n "..."`, or say there why you can't.")
+  expect(inboxPrompt([message])).toBe("1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n \"...\"`, or say there why you can't.")
   expect(inboxPrompt([...items, message])).not.toContain('rebasing')
   const board = parseInbox(JSON.stringify([
     { seq: 521, type: 'msg.received', actor_id: 'owner', text: 'M-520 from the owner, via the board (owner): use the new key', data: { msg: 'M-520', via: 'board', from_actor: 'owner' } },
     { seq: 522, type: 'msg.received', actor_id: 'agent:main', text: 'M-521 from "Sora"', data: { msg: 'M-521', via: 'board', from_actor: 'agent:main', from_session: 's2' } },
   ]))
   expect(board.map(i => i.fromOwner)).toEqual([true, false])
-  expect(inboxPrompt(board)).toBe('loom: the owner wrote to you on the board: M-520. Their words are in this turn\'s context; answer on their desk with `loom desk say "..."`.\n2 loom message(s) arrived for this session; the prompt hook put them in this turn\'s context (`loom room read` shows them again).')
+  expect(inboxPrompt(board)).toBe('loom: the owner wrote to you on the board: M-520. Their words are in this turn\'s context; answer on their desk with `loom desk say "..."`.\n2 loom message(s) arrived for this session; the prompt hook put them in this turn\'s context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n "..."`, or say there why you can\'t.')
   const freed = { seq: 9, type: 'capacity.freed', text: 'A builder slot is free and your queued start is next: ITEM-201.', decisionId: null, workId: 'ITEM-201', forSubagent: false, kind: 'fyi', fromSession: null, fromAgent: null }
   expect(inboxPrompt([freed] as never)).toBe('loom: a builder slot is free and your queued start for ITEM-201 is next. Spawn that builder again now.')
   const waits = parseInbox(JSON.stringify([
@@ -211,7 +211,7 @@ const MAIL = [
   { seq: 601, ts: '2026-11-03T11:30:00.000Z', type: 'msg.received', actor_id: 'agent:main', work_id: null, decision_id: null, text: 'M-600 request from "acme-a0": final heads?', data: { kind: 'request' } },
   { seq: 603, ts: '2026-11-03T11:31:00.000Z', type: 'msg.received', actor_id: 'agent:main', work_id: null, decision_id: null, text: 'M-602 from "acme-a0": for the builder', data: { to_agent: 'ag-9' } },
 ]
-const ARRIVED = "1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n "..."`, or say there why you can't."
+const ARRIVED = "1 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n \"...\"`, or say there why you can't."
 
 test('room mail wakes an idle session, waits for a busy one\'s tool call, and never wakes it for a subagent', async ($, on) => {
   const w = world(on)
@@ -273,7 +273,7 @@ test('subagent requests wake at most once per gap; a burst is one wake', async (
   w.state.inbox = [fromSub(721, 'request'), fromSub(723, 'request')]
   await start($)
   await w.clock.advance(1_500)
-  expect(w.submitted).toEqual(["2 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n "..."`, or say there why you can't."])
+  expect(w.submitted).toEqual(["2 loom message(s) arrived for this session; the prompt hook put them in this turn's context (`loom room read` shows them again). Answer each request with `loom room reply --to M-n \"...\"`, or say there why you can't."])
   w.state.inbox = [fromSub(725, 'request')]
   await w.clock.advance(3_000)
   expect(w.submitted.length).toBe(1)
@@ -463,6 +463,19 @@ test('a resume prompt for the session still names a subagent only after its own 
   await w.clock.advance(125_000)
   expect(w.submitted.length).toBe(3)
   expect(w.submitted[2]).toContain('SendMessage to "ag-1"')
+})
+
+test('after a /resume inside the process, an API error from the session it left sends no resume prompt', async ($, on) => {
+  const w = world(on)
+  idle(w)
+  await start($)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 5, isAborted: false, turnId: 't1', reason: 'error' })
+  w.state.slowMs = 600_000
+  await w.clock.advance(1_500)
+  w.state.sid = 'sid-2'
+  await w.clock.advance(120_000)
+  expect(w.submitted).toEqual([])
 })
 
 test('resume attempts never overlap, and none goes in once a turn started meanwhile', async ($, on) => {

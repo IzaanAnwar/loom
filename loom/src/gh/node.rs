@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::clock::Ts;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Response {
     pub data: Option<Data>,
     #[serde(default)]
@@ -14,6 +14,100 @@ pub struct Response {
 #[derive(Debug, Deserialize)]
 pub struct GqlError {
     pub message: String,
+    /// GitHub's error kind, such as `RATE_LIMITED` or `RESOURCE_LIMITS_EXCEEDED`.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// The fields it failed on; the first is the alias.
+    #[serde(default)]
+    pub path: Vec<serde_json::Value>,
+}
+
+impl GqlError {
+    /// The alias the error belongs to, when it names one.
+    pub fn alias(&self) -> Option<&str> {
+        self.path.first().and_then(serde_json::Value::as_str)
+    }
+
+    /// GitHub refused the query as too big for one call.
+    pub fn too_big(&self) -> bool {
+        self.kind.as_deref() == Some("RESOURCE_LIMITS_EXCEEDED")
+            || self.message.contains("Resource limits for this query exceeded")
+    }
+
+    /// GitHub gave up on the query as taking too long.
+    pub fn too_slow(&self) -> bool {
+        self.message.contains(super::prs::TIMEOUT_MESSAGE)
+    }
+
+    /// GitHub's rate limit for this sign-in is spent.
+    pub fn rate_limited(&self) -> bool {
+        matches!(self.kind.as_deref(), Some("RATE_LIMIT" | "RATE_LIMITED"))
+            || self.message.to_ascii_lowercase().contains("rate limit")
+    }
+}
+
+/// An answer whose fields are aliases (`r0`, `p3`), read one by one.
+#[derive(Debug, Deserialize)]
+pub struct Aliased {
+    pub data: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    pub errors: Vec<GqlError>,
+}
+
+/// What a call cost against GitHub's hourly rate limit, and what is left.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimit {
+    pub cost: u32,
+    pub remaining: u32,
+    pub reset_at: Option<Ts>,
+}
+
+/// One PR as the light list reads it: enough to tell whether it changed.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LightPr {
+    pub number: i64,
+    pub url: String,
+    /// OPEN, CLOSED or MERGED.
+    pub state: String,
+    #[serde(default)]
+    pub is_draft: bool,
+    pub updated_at: Option<Ts>,
+    pub head_ref_oid: Option<String>,
+    pub base_ref_name: Option<String>,
+    pub base_ref_oid: Option<String>,
+    pub merged_at: Option<Ts>,
+    pub closed_at: Option<Ts>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageInfo {
+    pub has_next_page: bool,
+    pub end_cursor: Option<String>,
+}
+
+/// One page of a repo's PR list.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LightPage {
+    #[serde(default)]
+    pub page_info: PageInfo,
+    #[serde(default)]
+    pub nodes: Vec<Option<LightPr>>,
+}
+
+/// One repo's answer to the list query: its open and done pages, and its base branches' tips (`b0`, `b1`).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoList {
+    pub name_with_owner: String,
+    pub database_id: Option<i64>,
+    pub open: Option<LightPage>,
+    pub done: Option<LightPage>,
+    #[serde(flatten)]
+    pub refs: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// `open` and `done` answer the sync of every repo; `r0` answers `--pr`.
@@ -124,6 +218,10 @@ pub struct PrNode {
     pub base_ref_oid: Option<String>,
     #[serde(default)]
     pub base_ref: Option<BaseRef>,
+    /// The latest event that starts the PR's workflows again on an unchanged head: a force push, a reopen or a
+    /// draft marked ready.
+    #[serde(default)]
+    pub restarts: Option<Nodes<Restart>>,
     pub author: Option<Login>,
     pub merge_commit: Option<Oid>,
     pub review_decision: Option<String>,
@@ -237,6 +335,15 @@ pub struct FileNode {
     /// ADDED, MODIFIED, DELETED, RENAMED, COPIED or CHANGED; a RENAMED or COPIED path's source isn't listed.
     #[serde(default)]
     pub change_type: Option<String>,
+}
+
+/// A timeline event after which GitHub runs the PR's workflows again: a force push names the head it pushed.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restart {
+    pub created_at: Option<Ts>,
+    #[serde(default)]
+    pub after_commit: Option<Oid>,
 }
 
 /// The PR's base branch, with its protection rule when the token may read it.
