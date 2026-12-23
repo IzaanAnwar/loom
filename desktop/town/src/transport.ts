@@ -42,7 +42,9 @@ interface BridgeWindow {
 
 /** The Mac app: each call is a message to the app's `room` handler, which calls loom's FFI and answers through
  *  `window.loomRoom.reply`; the app calls `window.loomRoom.wake()` when the store changed. */
-export function bridgeTransport(win: Window = window): RoomTransport & { open(session: string): void } {
+export type BridgeCall = <T>(op: string, args: Record<string, unknown>) => Promise<T>;
+
+export function bridgeTransport(win: Window = window): RoomTransport & { open(session: string): void; call: BridgeCall } {
   const w = win as unknown as BridgeWindow;
   const handler = w.webkit?.messageHandlers?.room;
   if (!handler) throw new Error('the room bridge is not available');
@@ -68,6 +70,7 @@ export function bridgeTransport(win: Window = window): RoomTransport & { open(se
       handler.postMessage({ id, op, args });
     });
   return {
+    call,
     snapshot: () => call<Snapshot>('room.snapshot', {}),
     events: (since, limit) => call<Feed>('room.events', limit === undefined ? { since_seq: since } : { since_seq: since, limit }),
     pin: (session, x, z) => call<Pinned>('room.desk.pin', { session, x, z }),

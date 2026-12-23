@@ -1,0 +1,754 @@
+/* The town page, after the designer's prototype: glass bars over the 3D town, DOM labels, a side card. */
+.town {
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  --glass: rgba(255, 255, 255, 0.82);
+  --glassLine: rgba(0, 0, 0, 0.08);
+  --label: #1b1b1d;
+  --secondary: #5c5c63;
+  --tertiary: #6b6b72;
+  --fill: rgba(0, 0, 0, 0.05);
+  --accent: #007aff;
+  --ask: #b4540a;
+  --askBright: #f08a2e;
+  --ok: #23845a;
+  --bad: #c2332b;
+  --working: #1e7f8f;
+  --sky1: #8cc8f0;
+  --sky2: #e8f3f6;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  font: 13px/1.38 var(--font);
+  color: var(--label);
+  -webkit-font-smoothing: antialiased;
+  background: linear-gradient(180deg, var(--sky1) 0%, var(--sky2) 62%, var(--sky2) 100%);
+}
+.town.night {
+  --glass: rgba(28, 30, 38, 0.8);
+  --glassLine: rgba(255, 255, 255, 0.1);
+  --label: #ededf0;
+  --secondary: #adadb5;
+  --tertiary: #8c8c95;
+  --fill: rgba(255, 255, 255, 0.065);
+  --accent: #0a84ff;
+  --ask: #f0a35e;
+  --ok: #5cc491;
+  --bad: #f07b73;
+  --working: #5ac8d8;
+  --sky1: #0b1222;
+  --sky2: #1d2a44;
+}
+.town * {
+  box-sizing: border-box;
+}
+.town button {
+  font: inherit;
+  color: inherit;
+}
+.town .stage-host,
+.town .town-canvas,
+.town .town-labels {
+  position: absolute;
+  inset: 0;
+}
+.town .town-canvas {
+  display: block;
+  touch-action: none;
+}
+.town .town-labels {
+  pointer-events: none;
+}
+.town .glass {
+  background: var(--glass);
+  backdrop-filter: blur(20px) saturate(1.5);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--glassLine);
+  border-radius: 14px;
+}
+.town .btn {
+  border: 0;
+  background: var(--fill);
+  color: var(--label);
+  font: 600 12px var(--font);
+  padding: 6px 11px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.town .btn.primary {
+  background: var(--accent);
+  color: #fff;
+}
+.town .btn.danger {
+  background: var(--bad);
+  color: #fff;
+}
+.town .btn.ghost {
+  background: transparent;
+  color: var(--secondary);
+}
+.town .btn:focus-visible,
+.town [role='treeitem']:focus-visible > .row,
+.town .tag:focus-visible,
+.town .lm:focus-visible,
+.town .district:focus-visible {
+  outline: 2.5px solid var(--accent);
+  outline-offset: 2px;
+}
+.town kbd {
+  font: 600 10.5px var(--font);
+  color: var(--secondary);
+  background: var(--fill);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+.town .muted {
+  color: var(--secondary);
+}
+.town .tert {
+  color: var(--tertiary);
+}
+.town .num {
+  font-variant-numeric: tabular-nums;
+}
+.town .sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* top bar and tools */
+.town .top-bar {
+  position: absolute;
+  left: 16px;
+  top: 14px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+}
+.town .top-bar h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.town .top-bar h1 i {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: conic-gradient(from 210deg, #4a80dd, #2fa7a0, #e15d6a, #c9a13b, #8c67d6, #4a80dd);
+}
+.town .top-bar .sep {
+  width: 1px;
+  height: 16px;
+  background: var(--glassLine);
+}
+.town .wx {
+  font-weight: 600;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--fill);
+}
+.town .wx.storm {
+  background: rgba(194, 51, 43, 0.12);
+  color: var(--bad);
+}
+.town .needpill {
+  border: 0;
+  background: var(--askBright);
+  color: #fff;
+  font: 700 12px var(--font);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.town .tools {
+  position: absolute;
+  right: 16px;
+  top: 14px;
+  z-index: 6;
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+}
+.town .tools .btn {
+  background: transparent;
+}
+.town .tools .btn[aria-pressed='true'] {
+  color: var(--accent);
+  background: rgba(10, 132, 255, 0.12);
+}
+
+/* the view bar */
+.town .view-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 10px 7px 14px;
+  white-space: nowrap;
+}
+.town .zoom {
+  display: flex;
+  gap: 2px;
+  background: var(--fill);
+  border-radius: 9px;
+  padding: 2px;
+}
+.town .zoom button {
+  border: 0;
+  background: transparent;
+  font: 600 12px var(--font);
+  padding: 4px 9px;
+  border-radius: 7px;
+}
+.town .zoom button[aria-pressed='true'] {
+  background: var(--glass);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+}
+
+/* the side card */
+.town .panel {
+  position: absolute;
+  right: 16px;
+  top: 70px;
+  bottom: 70px;
+  width: 360px;
+  z-index: 7;
+  overflow: auto;
+  padding: 18px;
+  transform: translateX(400px);
+  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.town .panel.open {
+  transform: none;
+}
+.town .card .close {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+}
+.town .ph {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.town .av {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: #fff;
+  font: 700 15px/40px var(--font);
+  text-align: center;
+  flex: none;
+}
+.town .ph h2 {
+  margin: 0;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.town .badge {
+  font: 650 10.5px var(--font);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--secondary);
+}
+.town .sub {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.town .link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+}
+.town .now {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--fill);
+  display: flex;
+  gap: 10px;
+}
+.town .now .live {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tertiary);
+  margin-top: 4px;
+  flex: none;
+}
+.town .now .live.busy {
+  background: var(--working);
+  box-shadow: 0 0 0 4px rgba(30, 127, 143, 0.18);
+}
+.town .need-row,
+.town .blocked-row {
+  margin-top: 10px;
+  font-size: 12.5px;
+}
+.town .blocked-row {
+  border: 0;
+  background: rgba(194, 51, 43, 0.08);
+  color: var(--bad);
+  border-radius: 10px;
+  padding: 8px 10px;
+  width: 100%;
+  text-align: left;
+}
+.town .eyebrow {
+  font: 650 11px var(--font);
+  color: var(--tertiary);
+  margin: 16px 0 7px;
+}
+.town .eyebrow span {
+  font-weight: 500;
+}
+.town .helpers {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.town .hp {
+  border: 0;
+  text-align: center;
+  padding: 7px 2px 6px;
+  border-radius: 10px;
+  background: var(--fill);
+  font-size: 11.5px;
+}
+.town .hp .av {
+  width: 26px;
+  height: 26px;
+  margin: 0 auto 3px;
+  font: 700 10.5px/26px var(--font);
+}
+.town .hp b {
+  display: block;
+}
+.town .hp span {
+  color: var(--tertiary);
+  font-size: 10.5px;
+}
+.town .row-acts {
+  display: flex;
+  gap: 6px;
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+.town .law {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  gap: 8px;
+  align-items: start;
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--glassLine);
+  background: none;
+  width: 100%;
+  text-align: left;
+  font-size: 12.5px;
+}
+.town .law i {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+.town .law .d {
+  font-size: 11px;
+  color: var(--tertiary);
+}
+.town .chips {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.town .chip {
+  font: 600 11.5px var(--font);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--fill);
+}
+.town .chip.land {
+  background: rgba(35, 132, 90, 0.13);
+  color: var(--ok);
+}
+.town .clear {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+/* labels in the world */
+.town .district {
+  pointer-events: auto;
+  border: 0;
+  background: none;
+  text-align: center;
+  padding: 0;
+}
+.town .district .name {
+  display: inline-block;
+  font: 800 15px var(--font);
+  color: #fff;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--hue);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22), inset 0 -2px 0 rgba(0, 0, 0, 0.12);
+}
+.town .district .stats {
+  display: table;
+  margin: 3px auto 0;
+  font: 650 11px var(--font);
+  color: #2b2f37;
+  background: rgba(255, 255, 255, 0.88);
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+.town.night .district .stats {
+  color: #e8ecf5;
+  background: rgba(28, 30, 38, 0.85);
+}
+.town .lm {
+  pointer-events: auto;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.93);
+  color: #1b1b1d;
+  border-radius: 999px;
+  padding: 3px 10px 3px 4px;
+  font: 650 12px var(--font);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+}
+.town.night .lm {
+  background: rgba(32, 34, 42, 0.92);
+  color: #ededf0;
+}
+.town .lm .ic,
+.town .chip .ic {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  background: #eef0f3;
+  color: #1b1b1d;
+}
+.town .ic svg {
+  width: 13px;
+  height: 13px;
+}
+.town .lm .v {
+  font-weight: 500;
+  color: #5c5c63;
+}
+.town.night .lm .v {
+  color: #adadb5;
+}
+.town .lm.urgent {
+  background: #f08a2e;
+  color: #fff;
+}
+.town .lm.urgent .v {
+  color: #ffe9d6;
+}
+.town .lm.urgent .ic {
+  background: rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+.town .tag {
+  pointer-events: auto;
+  border: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.95);
+  color: #1b1b1d;
+  border-radius: 999px;
+  padding: 3px 9px 3px 7px;
+  font: 700 12.5px var(--font);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+}
+.town .tag.helper {
+  font: 650 11px var(--font);
+  padding: 2px 8px;
+}
+.town.night .tag {
+  background: rgba(36, 36, 42, 0.95);
+  color: #ededf0;
+}
+.town .tag .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9a9aa2;
+}
+.town .tag .dot.busy {
+  background: #2bb3c4;
+  box-shadow: 0 0 0 3px rgba(43, 179, 196, 0.22);
+}
+.town .tag .dot.dark {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px #9a9aa2;
+}
+.town .tag .v {
+  font: 600 10px var(--font);
+  color: #6b6b72;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.05);
+}
+.town .tag .need {
+  background: #f08a2e;
+  color: #fff;
+  font: 800 10.5px var(--font);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.town .bang {
+  pointer-events: auto;
+  border: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #f08a2e;
+  color: #fff;
+  font: 800 15px/26px var(--font);
+  padding: 0;
+  box-shadow: 0 3px 10px rgba(240, 138, 46, 0.5), 0 0 0 2.5px #fff;
+}
+.town .chip.stops,
+.town .chip.slows {
+  pointer-events: auto;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  border-radius: 10px;
+  padding: 5px 10px 5px 5px;
+  font: 650 12px var(--font);
+  background: #fff;
+  color: #1b1b1d;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22), 0 0 0 2px var(--bc);
+  --bc: #c2332b;
+}
+.town .chip.slows {
+  --bc: #b8860b;
+}
+.town .chip.stops .ic,
+.town .chip.slows .ic {
+  border-radius: 6px;
+  background: var(--bc);
+  color: #fff;
+}
+.town .chip .act {
+  font: 700 11px var(--font);
+  color: var(--bc);
+}
+.town.night .chip.stops,
+.town.night .chip.slows {
+  background: #25272f;
+  color: #ededf0;
+}
+
+/* the tree: hidden from sight in the 3D view (VoiceOver reads it), the list view when shown */
+.town .town-tree {
+  position: absolute;
+  left: 16px;
+  top: 70px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.town .town-tree:focus-within,
+.town.listing .town-tree {
+  width: 380px;
+  height: auto;
+  bottom: 70px;
+  overflow: auto;
+  clip-path: none;
+  z-index: 8;
+  padding: 12px 14px;
+  background: var(--glass);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--glassLine);
+}
+.town .town-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.town .town-tree [role='group'] {
+  padding-left: 16px;
+}
+.town .town-tree [aria-expanded='false'] > [role='group'] {
+  display: none;
+}
+.town .town-tree .row {
+  display: block;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.town .town-tree [aria-level='1'] > .row {
+  font-weight: 750;
+  margin-top: 6px;
+}
+.town .town-tree [role='treeitem']:focus {
+  outline: none;
+}
+.town .town-tree [role='treeitem']:focus > .row {
+  background: rgba(10, 132, 255, 0.12);
+}
+.town .town-tree [role='treeitem']::after {
+  content: attr(aria-label);
+  display: block;
+  padding: 0 8px 4px;
+  font: 500 11px var(--font);
+  color: var(--tertiary);
+}
+.town .town-tree [aria-level='1']::after {
+  display: none;
+}
+.town.listing:not(:has(.town-canvas)) .town-tree {
+  width: auto;
+  right: 16px;
+}
+
+/* toast, errors, command bar, inside */
+.town .toast {
+  position: absolute;
+  left: 50%;
+  top: 70px;
+  transform: translateX(-50%);
+  z-index: 9;
+  padding: 9px 16px;
+  font-weight: 600;
+  display: none;
+  max-width: 70%;
+}
+.town .toast.on {
+  display: block;
+}
+.town .error-slot {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  transform: translateX(-50%);
+  z-index: 10;
+}
+.town .error {
+  padding: 16px 20px;
+  font-weight: 600;
+}
+.town .command {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  background: rgba(0, 0, 0, 0.18);
+}
+.town .palette {
+  position: absolute;
+  left: 50%;
+  top: 18%;
+  transform: translateX(-50%);
+  width: 520px;
+  padding: 10px;
+}
+.town .palette input {
+  width: 100%;
+  font: 600 16px var(--font);
+  border: 0;
+  background: var(--fill);
+  color: var(--label);
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+.town .palette ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.town .palette li {
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+.town .palette li[aria-selected='true'] {
+  background: rgba(10, 132, 255, 0.12);
+}
+.town .inside {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+}
+.town .inside .back {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 20;
+}
+@media (prefers-reduced-motion: reduce) {
+  .town .panel {
+    transition: none;
+  }
+}
+
+/* labels hidden by decluttering, roadblock chips shrunk to their icon, a dark house's moon */
+.town .gone {
+  visibility: hidden !important;
+}
+.town .chip.block.mini {
+  padding: 4px;
+  border-radius: 50%;
+}
+.town .chip.block.mini > span:not(.ic) {
+  display: none;
+}
+.town .chip.block.mini .ic {
+  border-radius: 50%;
+}
+.town .moon {
+  pointer-events: auto;
+  border: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: #3a3f4f;
+  color: #e8ecf5;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3), 0 0 0 2.5px #fff;
+}
+.town .moon .ic {
+  background: none;
+  color: inherit;
+}
+.town .moon svg {
+  width: 16px;
+  height: 16px;
+}

@@ -1,6 +1,6 @@
-// The Room page's office: the 3D office from desktop/office in a web view, so WebGL draws through Metal. Its files come from
-// the app's resources, never a server; its calls go to loom's core through the window's client, as the owner,
-// like every other page's actions.
+// The Room page's town: loom town from desktop/town in a web view, so WebGL draws through Metal; a home's inside is
+// the office. Its files come from the app's resources, never a server; its calls go to loom's core through the
+// window's client, as the owner, like every other page's actions.
 import SwiftUI
 import WebKit
 
@@ -15,8 +15,8 @@ struct RoomOffice: View {
         if OfficeFiles.root.map({ FileManager.default.fileExists(atPath: $0.appending(path: "index.html").path) }) == true {
             OfficeWeb(model: model, night: scheme == .dark, reduced: reduceMotion, wakes: model.refreshCount, open: open)
         } else {
-            ContentUnavailableView("The office isn't in this build", systemImage: "cube.transparent",
-                                   description: Text("Build the app with build.sh, which bundles the office."))
+            ContentUnavailableView("The town isn't in this build", systemImage: "cube.transparent",
+                                   description: Text("Build the app with build.sh, which bundles the town."))
         }
     }
 }
@@ -89,7 +89,7 @@ final class OfficeHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.underPageBackgroundColor = .windowBackgroundColor
-        web.setAccessibilityLabel("The room as an office")
+        web.setAccessibilityLabel("loom town")
         self.web = web
         look = (night, reduced)
         web.load(URLRequest(url: OfficeFiles.page(night: night, reduced: reduced)))

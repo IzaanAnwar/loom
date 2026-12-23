@@ -14,13 +14,13 @@ struct RoomPage: View {
     @State private var follow = 0
     @State private var sendingSecret = false
     @State private var list = RoomDirectory()
-    /// The room as conversations, or as the 3D office.
+    /// The room as conversations, or as loom town (the office is a home's inside).
     @AppStorage("room.view") private var shown = RoomView.conversations
 
     var body: some View {
-        PageFrame(title: "Room", subtitle: shown == .office ? "Office" : name(of: picked)) {
-            Segments(selection: $shown, options: [(.conversations, "Conversations"), (.office, "Office")])
-                .help("The room as conversations, or as an office where you can move desks")
+        PageFrame(title: "Room", subtitle: shown == .office ? "Town" : name(of: picked)) {
+            Segments(selection: $shown, options: [(.conversations, "Conversations"), (.office, "Town")])
+                .help("The room as conversations, or as a town where you can move homes and step inside")
             Button("Send a Secret", systemImage: "lock") { sendingSecret = true }
                 .buttonStyle(.secondary)
                 .help("Send a teammate a password or key, sealed so only they can read it")

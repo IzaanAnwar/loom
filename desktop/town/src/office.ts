@@ -140,6 +140,7 @@ export class Office {
     this.stage.onChange = () => this.invalidate();
     document.addEventListener('visibilitychange', this.onVisibility);
     this.run();
+    this.host.dataset.ready = 'true';
   }
 
   /** Reading and drawing go on while the page is shown, and stop while it is hidden. */

@@ -24,7 +24,7 @@ SOFTWARE.
 
 ## three.js
 
-The desktop apps' 3D office (desktop/office) renders with three.js 0.188.0, bundled into the apps.
+The desktop apps' 3D office (desktop/town) renders with three.js 0.188.0, bundled into the apps.
 
 The MIT License
 

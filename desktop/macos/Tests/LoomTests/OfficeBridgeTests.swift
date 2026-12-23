@@ -2,8 +2,9 @@ import Foundation
 import Testing
 @testable import Loom
 
-/// The Room page's office asks loom for the room through the `room` message handler: only its five operations and
-/// `room.open` go through, each with loom's own argument shape and limits, and the answer goes back as JSON text.
+/// The Room page asks loom for the town and the room through the `room` message handler: only the town's and the
+/// office's operations and `room.open` go through, each with loom's own argument shape and limits, and the answer goes
+/// back as JSON text.
 @Suite struct OfficeBridgeTests {
     typealias Body = [String: Any]
 
@@ -31,7 +32,30 @@ import Testing
     }
 
     @Test func onlyTheDeskOpsWrite() {
-        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold])
+        #expect(OfficeOp.allCases.filter(\.writes) == [.pin, .unpin, .hold, .townPin, .townUnpin])
+    }
+
+    @Test func readsTheTownsOperations() throws {
+        #expect(try call(["id": 1, "op": "town.snapshot"]) == OfficeCall(id: 1, op: .town, args: [:]))
+        let cursor: Body = ["epoch": "e1", "seq": 41, "v": 1]
+        #expect(try call(["id": 2, "op": "town.next", "args": ["cursor": cursor]]).args == ["cursor": ["epoch": "e1", "seq": 41, "v": 1]])
+        #expect(try call(["id": 3, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": -38.25, "z": -14] as Body]).args
+            == ["resident": "s-kai", "district": "loom", "x": -38.25, "z": -14])
+        #expect(try call(["id": 4, "op": "town.unpin", "args": ["resident": "s-kai"]]).op == .townUnpin)
+    }
+
+    @Test func holdsTheTownsShapes() {
+        #expect(refused(["id": 1, "op": "town.snapshot", "args": ["all": true]]) == "town.snapshot: unknown argument all")
+        #expect(refused(["id": 1, "op": "town.next", "args": Body()]) == "town.next: a cursor is needed")
+        #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": -1, "v": 1] as Body]]) != nil)
+        #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "", "seq": 0, "v": 1] as Body]]) != nil)
+        #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 0, "v": 1, "all": true] as Body]]) == "town.next: unknown cursor field all")
+        #expect(refused(["id": 1, "op": "town.next", "args": ["cursor": ["epoch": "e1", "seq": 0.5, "v": 1] as Body]]) != nil)
+        #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "x": 0, "z": 0] as Body]) == "town.pin: a district is needed")
+        #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": 0, "z": 250] as Body]) != nil)
+        #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "district": String(repeating: "d", count: 65), "x": 0, "z": 0] as Body]) != nil)
+        #expect(refused(["id": 1, "op": "town.pin", "args": ["resident": "s-kai", "district": "loom", "x": 0, "z": 0, "session": "Kai"] as Body]) == "town.pin: unknown argument session")
+        #expect(refused(["id": 1, "op": "town.unpin", "args": ["resident": ""]]) == "town.unpin: a resident is needed")
     }
 
     @Test func refusesOtherOperations() {

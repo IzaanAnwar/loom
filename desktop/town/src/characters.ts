@@ -328,6 +328,7 @@ export function setOutline(rig: Rig, mode: '' | 'hover' | 'selected') {
 
 /** Frees the rig's own materials and labels; its geometry is the cache's, released by the caller. */
 export function disposeRig(rig: Rig) {
+  rig.mesh.skeleton.dispose();
   rig.mat.dispose();
   rig.carryMat.dispose();
   rig.root.traverse((o) => {

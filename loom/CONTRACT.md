@@ -38,18 +38,22 @@ shows it as after `work rekey` (left out when never moved, or not an item id of 
 The desktop bridge takes `call(name, args)` and returns a JSON value or a
 structured error. These are the named operations for the first desktop app.
 
-The Room page's office is `desktop/office` (three.js; `pnpm build` makes `dist`, which the app copies into
-`Contents/Resources/Room`) in a `WKWebView`, served under `loom-room://office/` with no network
-(`connect-src 'none'`). It calls loom through the message handler `room` with `{id, op, args}`, where `op` is
-`room.snapshot`, `room.events`, `room.desk.pin`, `room.desk.unpin` or `room.desk.hold` with those operations'
-own arguments and limits, or `room.open {session}` (the app shows that session's conversation); anything else is
-refused. The app calls the operation through `call` as the owner and answers with
-`window.loomRoom.reply({id, ok, value | error})`; when loom changes it calls `window.loomRoom.wake()`, and the page
-reads its feed from its last seq. `window.loomOffice.look(night, reduced)` follows the window's appearance and
-reduce-motion setting. The page carries the same policy as a `<meta>` copy. It keeps no count of its own: the raised
-hand and each desk's action come from `room.snapshot`, read again on a `needs_you` event, after a message to or from
-the owner, and every 30 s. A hidden page reads and draws nothing; a loom without these operations shows "Office needs
-loom's room map"; without WebGL the page shows the list; if the page's process ends the app loads it again.
+The Room page's town is `desktop/town` (loom town in three.js, with the office as a home's inside; `pnpm build`
+makes `dist`, which the app copies into `Contents/Resources/Room`) in a `WKWebView`, served under
+`loom-room://office/` with no network (`connect-src 'none'`). It calls loom through the message handler `room` with
+`{id, op, args}`, where `op` is `town.snapshot {}`, `town.next {cursor: {epoch, seq, v}}`,
+`town.pin {resident, district, x, z}`, `town.unpin {resident}`, `room.snapshot`, `room.events`, `room.desk.pin`,
+`room.desk.unpin` or `room.desk.hold` with those operations' own arguments and limits, or `room.open {session}` (the
+app shows that conversation); anything else, or any other argument, is refused. The app calls the operation through
+`call` as the owner and answers with `window.loomRoom.reply({id, ok, value | error})`; when loom changes it calls
+`window.loomRoom.wake()`. `window.loomOffice.look(night, reduced)` follows the window's appearance and reduce-motion
+setting. The page carries the same policy as a `<meta>` copy. The town keeps one `town.next` in flight and asks
+again only after applying the answer; every number it shows (homes, helpers, who needs you, shipped, in review,
+laws, plaques, disk) is a field loom sent, never counted by the page. The office keeps no count of its own either:
+the raised hand and each desk's action come from `room.snapshot`, read again on a `needs_you` event, after a message
+to or from the owner, and every 30 s. A hidden page reads and draws nothing, and a page at rest draws nothing; a loom without
+the town's operations shows "Town needs loom's town feed" (the office: "Office needs loom's room map"); without
+WebGL the page is the town's list, the same tree VoiceOver reads; if the page's process ends the app loads it again.
 
 | Name | Args | Result |
 |---|---|---|

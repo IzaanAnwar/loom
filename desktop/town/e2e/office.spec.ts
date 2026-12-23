@@ -2,13 +2,13 @@ import { expect, test, type Page } from '@playwright/test';
 
 // Fixed rooms, one frozen frame each: the 6-session room and the 20-session room, light and dark. The frames are
 // saved for review; the checks are what must hold on any GPU (pixel-exact baselines differ between GPUs).
-const OUT = process.env.OFFICE_SHOTS ?? 'test-results/office';
+const OUT = process.env.OFFICE_SHOTS ?? 'shots/office';
 
 async function open(page: Page, fixture: string, theme: string, extra = '') {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(`/harness.html?fixture=${fixture}&theme=${theme}&at=8${extra}`);
+  await page.goto(`/harness.html?page=office&fixture=${fixture}&theme=${theme}&at=8${extra}`);
   await expect(page.locator('.office[data-ready="true"]')).toBeVisible({ timeout: 30_000 });
   return errors;
 }
@@ -123,12 +123,12 @@ test('without WebGL the list shows the room', async ({ page }) => {
 });
 
 test('a loom without the room map says so instead of failing', async ({ page }) => {
-  await page.goto('/harness.html?fixture=six&theme=light&live=1&old=1');
+  await page.goto('/harness.html?page=office&fixture=six&theme=light&live=1&old=1');
   await expect(page.getByRole('alert')).toHaveText("Office needs loom's room map. Update loom to see the office.");
 });
 
 test('a hidden office stops drawing and reading, and catches up when shown', async ({ page }) => {
-  await page.goto('/harness.html?fixture=six&theme=light&live=1');
+  await page.goto('/harness.html?page=office&fixture=six&theme=light&live=1');
   await expect(page.locator('.office[data-ready="true"]')).toBeVisible({ timeout: 30_000 });
   const state = () => page.evaluate(() => ({ drawn: (window as any).officePage.scene3d.drawn as number, calls: (window as any).bridgeCalls as number }));
   const hide = (hidden: boolean) =>
@@ -147,7 +147,7 @@ test('a hidden office stops drawing and reading, and catches up when shown', asy
 
 test('200 helpers come and go and the GPU memory returns to where it was', async ({ page }) => {
   test.setTimeout(180_000);
-  await page.goto('/harness.html?fixture=six&theme=light&live=1');
+  await page.goto('/harness.html?page=office&fixture=six&theme=light&live=1');
   await expect(page.locator('.office[data-ready="true"]')).toBeVisible({ timeout: 30_000 });
   const memory = () =>
     page.evaluate(() => {

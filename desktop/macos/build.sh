@@ -40,9 +40,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Loom" "$app/Contents/MacOS/Loom"
 cp Info.plist "$app/Contents/Info.plist"
 cp Loom.icns "$app/Contents/Resources/Loom.icns"
-# The Room page's office (desktop/office), served from the app's resources.
-(cd "$root/desktop/office" && pnpm install --frozen-lockfile && pnpm build)
+# The Room page's town (desktop/town), served from the app's resources.
+(cd "$root/desktop/town" && pnpm install --frozen-lockfile && pnpm build)
 rm -rf "$app/Contents/Resources/Room"
-cp -R "$root/desktop/office/dist" "$app/Contents/Resources/Room"
+cp -R "$root/desktop/town/dist" "$app/Contents/Resources/Room"
 /usr/bin/codesign --force --sign - "$app"
 printf '%s\n' "$app"

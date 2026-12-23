@@ -1,10 +1,10 @@
-// The Room page's office is a 3D office (desktop/office, a web bundle in the app's resources) in a web view. It asks
-// loom for the room through a message handler named `room`; these are the rules for what it may ask and how the
-// answer goes back. Pure, so the tests read them without a web view.
+// The Room page is loom town (desktop/town, a web bundle in the app's resources) in a web view, with the office as a
+// home's inside. It asks loom for the town and the room through a message handler named `room`; these are the rules
+// for what it may ask and how the answer goes back. Pure, so the tests read them without a web view.
 import Foundation
 
-/// What the office may ask. The first five are loom's own operations, called as the board's routes call them;
-/// `open` asks the app to show a session's conversation.
+/// What the page may ask: loom's own operations for the town and the office, and `open`, which asks the app to show
+/// a session's conversation.
 nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case snapshot = "room.snapshot"
     case events = "room.events"
@@ -12,9 +12,13 @@ nonisolated enum OfficeOp: String, CaseIterable, Sendable {
     case unpin = "room.desk.unpin"
     case hold = "room.desk.hold"
     case open = "room.open"
+    case town = "town.snapshot"
+    case townNext = "town.next"
+    case townPin = "town.pin"
+    case townUnpin = "town.unpin"
 
     /// The owner's writes: the page reads the room again after one.
-    var writes: Bool { self == .pin || self == .unpin || self == .hold }
+    var writes: Bool { [.pin, .unpin, .hold, .townPin, .townUnpin].contains(self) }
 }
 
 /// One call the office made: its id comes back with the answer.
@@ -41,6 +45,7 @@ nonisolated enum OfficeBridge {
     static let holdMax = 600
     static let reach = 200.0
     static let handleMax = 200
+    static let nameMax = 64
 
     /// Reads a message the page posted, `{id, op, args}`, and checks its arguments against the operation's shape.
     static func read(_ body: Any) throws(OfficeRefusal) -> OfficeCall {
@@ -59,9 +64,17 @@ nonisolated enum OfficeBridge {
         func only(_ keys: Set<String>) throws(OfficeRefusal) {
             if let extra = Set(args.keys).subtracting(keys).sorted().first { throw refuse("unknown argument \(extra)") }
         }
-        func session() throws(OfficeRefusal) -> JSON {
-            guard case .string(let s)? = args["session"], !s.isEmpty, s.count <= handleMax else { throw refuse("a session is needed") }
+        func text(_ key: String, max: Int, _ why: String) throws(OfficeRefusal) -> JSON {
+            guard case .string(let s)? = args[key], !s.isEmpty, s.count <= max else { throw refuse(why) }
             return .string(s)
+        }
+        func session() throws(OfficeRefusal) -> JSON { try text("session", max: handleMax, "a session is needed") }
+        func resident() throws(OfficeRefusal) -> JSON { try text("resident", max: handleMax, "a resident is needed") }
+        func place() throws(OfficeRefusal) -> (Double, Double) {
+            guard let x = args["x"]?.finite, let z = args["z"]?.finite, abs(x) <= reach, abs(z) <= reach else {
+                throw refuse("x and z are metres within \(Int(reach)) of the centre")
+            }
+            return (x, z)
         }
         switch op {
         case .snapshot:
@@ -79,9 +92,7 @@ nonisolated enum OfficeBridge {
         case .pin:
             try only(["session", "x", "z"])
             let who = try session()
-            guard let x = args["x"]?.finite, let z = args["z"]?.finite, abs(x) <= reach, abs(z) <= reach else {
-                throw refuse("x and z are metres within \(Int(reach)) of the room's corner")
-            }
+            let (x, z) = try place()
             return OfficeCall(id: id, op: op, args: ["session": who, "x": .number(x), "z": .number(z)])
         case .unpin, .open:
             try only(["session"])
@@ -90,6 +101,26 @@ nonisolated enum OfficeBridge {
             try only(["secs"])
             guard let secs = whole(args["secs"]), (1...holdMax).contains(secs) else { throw refuse("secs is 1 to \(holdMax)") }
             return OfficeCall(id: id, op: op, args: ["secs": .number(Double(secs))])
+        case .town:
+            try only([])
+            return OfficeCall(id: id, op: op, args: [:])
+        case .townNext:
+            try only(["cursor"])
+            guard case .object(let cursor)? = args["cursor"] else { throw refuse("a cursor is needed") }
+            if let extra = Set(cursor.keys).subtracting(["epoch", "seq", "v"]).sorted().first { throw refuse("unknown cursor field \(extra)") }
+            guard case .string(let epoch)? = cursor["epoch"], !epoch.isEmpty, epoch.count <= nameMax,
+                  let seq = whole(cursor["seq"]), seq >= 0, let v = whole(cursor["v"]), v >= 0
+            else { throw refuse("the cursor is {epoch, seq, v} as loom gave it") }
+            return OfficeCall(id: id, op: op, args: ["cursor": ["epoch": .string(epoch), "seq": .number(Double(seq)), "v": .number(Double(v))]])
+        case .townPin:
+            try only(["resident", "district", "x", "z"])
+            let who = try resident()
+            let district = try text("district", max: nameMax, "a district is needed")
+            let (x, z) = try place()
+            return OfficeCall(id: id, op: op, args: ["resident": who, "district": district, "x": .number(x), "z": .number(z)])
+        case .townUnpin:
+            try only(["resident"])
+            return OfficeCall(id: id, op: op, args: ["resident": try resident()])
         }
     }
 

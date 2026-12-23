@@ -120,6 +120,7 @@ export class OfficePage {
       this.failed = e instanceof Error ? e.message : String(e);
       this.list = true;
       this.readForList();
+      this.el.dataset.ready = 'true';
     }
   }
 

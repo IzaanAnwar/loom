@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 
 // The 20-session room live (about 90 people, random traffic three times a second) for OFFICE_PERF_SECS seconds
 // (10 by default): frame times and draw calls from requestAnimationFrame, and in Chrome a trace of the same window
 // for the GPU side.
-const OUT = process.env.OFFICE_SHOTS ?? 'test-results/office';
+const OUT = process.env.OFFICE_SHOTS ?? 'shots/office';
+mkdirSync(OUT, { recursive: true });
 const SECS = Number(process.env.OFFICE_PERF_SECS ?? 10);
 const FRAMES = SECS * 60;
 
@@ -12,7 +13,7 @@ test('perf: 20 roommates hold 60 fps', async ({ page, browser, browserName }) =>
   test.setTimeout((SECS + 60) * 1000);
   const chrome = browserName === 'chromium';
   const name = chrome ? 'office-20' : `office-20-${browserName}`;
-  await page.goto('/harness.html?fixture=twenty&theme=light');
+  await page.goto('/harness.html?page=office&fixture=twenty&theme=light');
   await expect(page.locator('canvas.office-canvas')).toBeVisible();
   // the intro flight (2.4 s) and the first shader compiles are over before the window starts
   await page.waitForFunction(() => performance.now() > 4000 && !!(window as unknown as { __officeStats?: unknown }).__officeStats);
