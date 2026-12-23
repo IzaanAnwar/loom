@@ -1119,7 +1119,7 @@ mod tests {
         assert!(error.message.contains("nothing to change"));
     }
 
-    /// C13 (review r2): the desktop Settings page's "Follow the machine" sends `clear_builders`; the ceiling goes.
+    /// The desktop Settings page's "Follow the machine" sends `clear_builders`; the ceiling goes.
     #[test]
     fn the_builder_ceiling_is_dropped_from_the_desktop() {
         let mut app = scratch("capacity-clear");

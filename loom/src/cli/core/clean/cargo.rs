@@ -1,6 +1,6 @@
-//! Reclaims loom's own build units (`units`) when a heavy run does not fit, and nothing by age (CER-919). The walk runs
-//! under a cleanup lease that heavy admission honors, so no heavy run starts while units go; it runs after the lease's
-//! transaction commits, so no other writer waits on the filesystem.
+//! Reclaims loom's own build units (`units`) and trims shared Cargo folders, only while no heavy run goes. The walk
+//! runs under a cleanup lease that heavy admission honors, so no heavy run starts while units go; it runs after the
+//! lease's transaction commits, so no other writer waits on the filesystem.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -39,15 +39,19 @@ fn lease(r: &dyn Reader) -> crate::error::Result<Option<Cleanup>> {
     Ok(r.meta(CLEANUP_KEY)?.and_then(|v| serde_json::from_str(&v).ok()))
 }
 
-/// Runs `walk` under the cleanup lease, or not at all (None) while another process holds it.
+/// Runs `walk` under the cleanup lease, or not at all (None) while another process holds it or a heavy run holds a
+/// slot: what a running build needs next can't be told from its folder, so nothing is freed under it.
 fn under_lease<T>(app: &mut App, walk: impl FnOnce() -> T) -> crate::error::Result<Option<T>> {
     let (pid, host) = (std::process::id() as i64, super::super::lock::hostname());
     let taken = app.write(Source::Cli, |tx, ctx| {
-        if cleaning(&*tx, ctx.now, pid, &host)?.is_some() {
+        if cleaning(&*tx, ctx.now, pid, &host)?.is_some() || !crate::domain::ops::lock::held(&*tx, "heavy", ctx.now)?.is_empty() {
             return Ok(false);
         }
         let lease = Cleanup { pid, host: host.clone(), until: ctx.now.plus(CLEANUP_TTL) };
-        tx.set_meta(CLEANUP_KEY, &serde_json::to_string(&lease).map_err(|e| crate::error::Error::internal(e.to_string()))?)?;
+        tx.set_meta(
+            CLEANUP_KEY,
+            &serde_json::to_string(&lease).map_err(|e| crate::error::Error::internal(e.to_string()))?,
+        )?;
         Ok(true)
     })?;
     if !taken {
@@ -88,16 +92,26 @@ fn owner_state(r: &dyn Reader, path: &str) -> crate::error::Result<Owner> {
     Ok(if super::branch_done(r, &branch)? { Owner::Merged } else { Owner::Live })
 }
 
-/// One target folder's scan.
+/// One target folder's scan, and whether worktrees share the folder.
 pub(in crate::cli::core) struct TargetScan {
     pub target: PathBuf,
     pub scan: Scan,
+    pub shared: bool,
 }
 
-/// Scans every target folder against one reading of the machine's open files (C8 of review r1: one `lsof` per scan,
-/// not one per folder). Nothing is scanned when the open files can't be listed: nothing is provably unused then.
+/// Whether worktrees share `target`: it is under `root` (loom's shared folders), several worktrees built into it, or
+/// it is inside none of the worktrees that did.
+fn is_shared(target: &Path, root: &Path) -> bool {
+    let builders = super::builders(target);
+    target.starts_with(root) || builders.len() > 1 || builders.iter().any(|b| !target.starts_with(b))
+}
+
+/// Scans every target folder against one reading of the machine's open files (one `lsof` per scan, not one per
+/// folder). Nothing is scanned when the open files can't be listed: nothing is provably unused then.
 pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<TargetScan>> {
     let targets = app.read(|r, ctx| targets(r, ctx.cfg))?;
+    let root = app.read(|r, ctx| Ok(super::expand(&settings::get(r, ctx.cfg, "scheduler.target_root")?)))?;
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
     let worktrees: BTreeSet<String> = targets.iter().flat_map(|t| units::ledger(t).into_values().flatten()).collect();
     let states: BTreeMap<String, Owner> = app.read(|r, _| {
         worktrees.iter().map(|w| Ok((w.clone(), owner_state(r, w)?))).collect::<crate::error::Result<_>>()
@@ -112,55 +126,53 @@ pub(in crate::cli::core) fn scan_all(app: &mut App) -> crate::error::Result<Vec<
     Ok(targets
         .into_iter()
         .map(|target| {
-            let scan = units::scan(&target, &open.under(&target), &|w| states.get(w).copied().unwrap_or(Owner::Live));
-            TargetScan { target, scan }
+            let shared = is_shared(&target, &root);
+            let owner = |w: &str| states.get(w).copied().unwrap_or(Owner::Live);
+            let scan = units::scan(&target, &open.under(&target), &owner, shared);
+            TargetScan { target, scan, shared }
         })
         .collect())
 }
 
-/// What was freed: bytes and the units, and what stays.
+/// What was freed: bytes and the units.
 pub(in crate::cli::core) struct Freed {
     pub bytes: u64,
     pub units: Vec<String>,
-    /// Bytes freed in each target folder.
-    pub by_target: Vec<(String, u64)>,
 }
 
-/// Frees provably unused units, the gone and merged worktrees' first, until `enough` bytes are free (all of them with
-/// `u64::MAX`), and records the scan for `loom capacity`. Nothing while another process cleans.
+impl Freed {
+    fn take(&mut self, target: &Path, (units, bytes): (Vec<String>, u64)) {
+        self.bytes += bytes;
+        self.units.extend(units.into_iter().map(|u| format!("{}/{u}", target.display())));
+    }
+}
+
+/// Frees provably unused units, the gone and merged worktrees' first, then trims each shared folder to
+/// `clean.shared_keep_gb` of its workspace's own outputs, until `enough` bytes are free (all of it with `u64::MAX`),
+/// and records the scan for `loom capacity`. Nothing while another process cleans or a heavy run goes.
 pub(in crate::cli::core) fn reclaim(app: &mut App, enough: u64) -> crate::error::Result<Freed> {
     let scans = scan_all(app)?;
-    let admitted = app.read(|r, ctx| heavy::admitted_by_target(r, ctx.now))?;
-    let held = |target: &Path| {
-        super::super::heavy::target_in_use(target).then(|| {
-            // A holder this read didn't see (admitted since) keeps every unit: the epoch.
-            admitted.get(&target.display().to_string()).copied().map_or(std::time::SystemTime::UNIX_EPOCH, system_time)
-        })
-    };
-    let started = app.clock.now();
-    let walked = under_lease(app, || free_scanned(&scans, enough, &crate::host::usage::open_files, &held))?;
-    let freed = walked.unwrap_or(Freed { bytes: 0, units: Vec::new(), by_target: Vec::new() });
-    app.write(Source::Cli, |tx, ctx| heavy::reclaimed(tx, started, ctx.now, &freed.by_target))?;
+    let cap = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.shared_keep_gb"))?.saturating_mul(1 << 30);
+    let walked = under_lease(app, || free_scanned(&scans, enough, cap, &crate::host::usage::open_files))?;
+    if walked.is_none() {
+        crate::errln!("loom: build units and shared folders are kept: a heavy run or another cleanup is going");
+    }
+    let freed = walked.unwrap_or(Freed { bytes: 0, units: Vec::new() });
     let after = scan_all(app)?;
     record(app, &after)?;
     Ok(freed)
 }
 
-fn system_time(ts: Ts) -> std::time::SystemTime {
-    std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(ts.unix_ms().max(0) as u64)
-}
-
-/// The walk under the cleanup lease. The lease stops new heavy runs, not the ones already going, so what they hold
-/// open is read again here, at delete time (C6 of review r1: the scan's list was read before the lease and can be
-/// stale). In a target a heavy run holds (`held` gives the earliest holder's admission) only older compiler caches go
-/// (review r3, D3).
+/// The walk under the cleanup lease. The lease stops new heavy runs, and none was going when it was taken, but a
+/// Cargo or test run outside loom may be: what is open is read again here, at delete time (the scan's list was read
+/// before the lease and can be stale). A shared folder is trimmed only while nothing holds it (`units::held`).
 fn free_scanned(
     scans: &[TargetScan],
     enough: u64,
+    cap: u64,
     open_now: &dyn Fn() -> Result<crate::host::usage::OpenFiles, String>,
-    held: &dyn Fn(&Path) -> Option<std::time::SystemTime>,
 ) -> Freed {
-    let mut freed = Freed { bytes: 0, units: Vec::new(), by_target: Vec::new() };
+    let mut freed = Freed { bytes: 0, units: Vec::new() };
     let open = match open_now() {
         Ok(open) => open,
         Err(why) => {
@@ -173,10 +185,17 @@ fn free_scanned(
         if left == 0 {
             break;
         }
-        let (units, bytes) = units::free(&t.target, &t.scan.reclaimable, &open.under(&t.target), held(&t.target), left);
-        freed.bytes += bytes;
-        freed.by_target.push((t.target.display().to_string(), bytes));
-        freed.units.extend(units.into_iter().map(|u| format!("{}/{u}", t.target.display())));
+        freed.take(&t.target, units::free(&t.target, &t.scan.reclaimable, &open.under(&t.target), left));
+    }
+    for t in scans.iter().filter(|t| t.shared) {
+        let left = enough.saturating_sub(freed.bytes);
+        if left == 0 {
+            break;
+        }
+        match units::held(&t.target, &open.under(&t.target), super::super::heavy::target_in_use(&t.target)) {
+            Some(why) => crate::errln!("loom: {} is not trimmed: {why}", t.target.display()),
+            None => freed.take(&t.target, units::trim(&t.target, cap, left)),
+        }
     }
     freed
 }
@@ -202,7 +221,7 @@ mod tests {
     use super::*;
     use crate::domain::ops::lock;
 
-    /// C6 (review r1): the scan's open files were read before the cleanup lease; a run already going can open a unit's
+    /// The scan's open files were read before the cleanup lease; a run already going can open a unit's
     /// file after that. What is open is read again under the lease, at delete time, and that unit stays.
     #[test]
     fn open_files_are_read_again_at_delete_time() {
@@ -217,14 +236,14 @@ mod tests {
         let binary = target.join("debug/deps").join(unit);
         std::fs::write(&binary, vec![0u8; 1000]).unwrap();
         std::fs::write(target.join(".loom-units"), format!("debug\t{unit}\t/w/gone\n")).unwrap();
-        let scan = units::scan(&target, &BTreeSet::new(), &|_| Owner::Gone);
+        let scan = units::scan(&target, &BTreeSet::new(), &|_| Owner::Gone, false);
         assert_eq!(scan.reclaimable.len(), 1, "nothing was open when it was scanned");
-        let scans = [TargetScan { target: target.clone(), scan }];
+        let scans = [TargetScan { target: target.clone(), scan, shared: false }];
         let opened_since = || Ok(crate::host::usage::OpenFiles::of([binary.clone()]));
-        let freed = free_scanned(&scans, u64::MAX, &opened_since, &|_| None);
+        let freed = free_scanned(&scans, u64::MAX, u64::MAX, &opened_since);
         assert!(freed.units.is_empty() && binary.exists(), "a test binary opened after the scan stays");
         let nothing_open = || Ok(crate::host::usage::OpenFiles::default());
-        assert_eq!(free_scanned(&scans, u64::MAX, &nothing_open, &|_| None).units.len(), 1);
+        assert_eq!(free_scanned(&scans, u64::MAX, u64::MAX, &nothing_open).units.len(), 1);
         assert!(!binary.exists());
         let _ = std::fs::remove_dir_all(target);
     }
@@ -330,6 +349,35 @@ mod tests {
         let mut db = crate::store::Db::open(&db_path).unwrap();
         assert!(matches!(turn(&mut db), Turn::Lock(Ok(_))), "admitted once the walk ended");
         drop((app, db));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Nothing is freed while a heavy run holds a slot: Cargo finds another worktree's unit Fresh and runs its binary
+    /// without rebuilding, so what a running build starts next can't be told from its folder. Once it ends, the walk
+    /// runs.
+    #[test]
+    fn nothing_is_freed_while_a_heavy_run_holds_a_slot() {
+        let dir = std::env::temp_dir().join(format!("loom-cargo-reclaim-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("loom.db");
+        let cfg = crate::config::Config::parse(crate::config::BUILT_IN, "built-in").unwrap();
+        let now: Ts = "2026-11-25T10:00:00Z".parse().unwrap();
+        let caller = crate::cli::app::Caller { check_ancestors: false, ..Default::default() };
+        let mut app = App {
+            db: crate::store::Db::open(&db_path).unwrap(),
+            cfg: cfg.clone(),
+            clock: Box::new(crate::clock::FixedClock::new(now)),
+            caller: caller.clone(),
+            json: false,
+        };
+        let host = crate::cli::core::lock::hostname();
+        let claim = lock::Claim { domain: "heavy", ttl: Duration::from_secs(600), pid: 4242, host: &host, command: "cargo test" };
+        app.write(Source::Cli, |tx, ctx| lock::acquire_in_turn(tx, ctx, &claim, 0, &|_| true)).unwrap().expect("a slot");
+        assert_eq!(under_lease(&mut app, || ()).unwrap(), None, "held: no walk");
+        app.write(Source::Cli, |tx, ctx| lock::release(tx, ctx, "heavy", 4242, &host, None, None)).unwrap();
+        assert_eq!(under_lease(&mut app, || ()).unwrap(), Some(()), "free: the walk runs");
+        drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

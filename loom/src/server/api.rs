@@ -1633,6 +1633,9 @@ pub struct PoolEdit {
 /// `POST /api/capacity`: the owner changes limits or pools from the Settings page; in force at the next admit.
 pub async fn set_capacity(State(s): State<Shared>, Body(req): Body<CapacityEdit>) -> ApiResult<Json<CapacityView>> {
     use ops::capacity::Change;
+    if req.clear_builders && req.builders.is_some() {
+        return Err(Error::usage("give builders or clear_builders, not both").into());
+    }
     let mut changes = Vec::new();
     changes.extend(req.builders.map(Change::Builders));
     if req.clear_builders {

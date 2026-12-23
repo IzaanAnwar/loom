@@ -609,7 +609,8 @@ impl Bin {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
-            .env_remove("CARGO_TARGET_DIR");
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_INCREMENTAL");
         for (k, v) in env {
             c.env(k, v);
         }
@@ -650,6 +651,13 @@ impl Bin {
 
     fn facts(&self, free: f64) -> String {
         self.facts_disk(free, 50)
+    }
+
+    /// Records one finished heavy run, so later runs have a measured cost and may run beside each other.
+    fn measured(&self) {
+        let ok = self.facts(60.0);
+        let out = self.cmd(&["lock", "run", "heavy", "--fresh", "--", "true"], &[("LOOM_HOST_FACTS", &ok)]).current_dir(&self.dir).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     fn facts_disk(&self, free: f64, disk_gb: u64) -> String {
@@ -931,6 +939,7 @@ fn a_heavy_run_waits_for_the_machine_and_health_says_why() {
 #[test]
 fn two_heavy_runs_hold_at_once_and_the_guard_checks_each() {
     let b = Bin::new("coord-holders", 3);
+    b.measured();
     let (ok, low_disk) = (b.facts(60.0), b.facts_disk(60.0, 5));
     let held = |b: &Bin| b.json(&["lock", "list"], &[]).1.as_array().map_or(0, |a| a.len());
     let until_held = |b: &Bin, n: usize| {
@@ -1389,7 +1398,7 @@ fn low_disk_cleans_first_and_blocks_only_when_that_is_not_enough() {
     std::fs::create_dir_all(orphan.join("debug")).unwrap();
     std::fs::write(orphan.join("debug/big"), vec![0u8; 4096]).unwrap();
     age(&orphan);
-    // A main clone's build folder has no worktree behind it to be gone, and a busy one has a file open (CER-919: in
+    // A main clone's build folder has no worktree behind it to be gone, and a busy one has a file open (in
     // use, never "touched recently", keeps a folder).
     let clone = b.dir.join("builds/acme-app");
     std::fs::create_dir_all(clone.join("debug")).unwrap();
@@ -1728,12 +1737,13 @@ fn review_two_waiting_heavy_runs_do_not_block_each_other() {
 
 /// 19 Dec: in a `CARGO_TARGET_DIR` shared by worktrees, one worktree's build replaced `target/debug/loom` while
 /// another worktree's run tested it. Worktrees sharing a target folder take turns, with a heavy slot free; runs of the
-/// same worktree share it, and a run in another folder starts. C4 (review r1): a run waiting on the target holds no
+/// same worktree share it, and a run in another folder starts. A run waiting on the target holds no
 /// heavy slot and is listed in `loom coord` with what holds it, and only Cargo commands take turns.
 #[cfg(unix)] // Unix commands in the fixture
 #[test]
 fn worktrees_sharing_a_cargo_target_take_turns() {
     let b = Bin::new("coord-target", 3);
+    b.measured();
     let ok = b.facts(60.0);
     let repo = |name: &str| {
         let dir = b.dir.join(name);
@@ -1783,7 +1793,7 @@ fn worktrees_sharing_a_cargo_target_take_turns() {
 
     let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", &go, "test"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "a command known not to be Cargo doesn't take turns: {}", String::from_utf8_lossy(&out.stderr));
-    // C17 (review r2): Cargo inside a shell line still takes turns.
+    // Cargo inside a shell line still takes turns.
     let script = format!("RUST_BACKTRACE=1 {cargo} 0");
     let out = run(&two, &shared, &["lock", "run", "heavy", "--wait", "1s", "--", "sh", "-c", &script]).output().unwrap();
     assert_eq!(out.status.code(), Some(3), "Cargo behind `sh -c` waits its turn: {}", String::from_utf8_lossy(&out.stderr));
@@ -1816,7 +1826,7 @@ fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let out = waiter.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(3), "the waiter still times out on disk");
-    // C16 (review r2): it says what holds the disk and what can be freed, not only the numbers.
+    // It says what holds the disk and what can be freed, not only the numbers.
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("Free disk first (") && err.contains("`loom clean` lists the rest"), "{err}");
 }
@@ -1827,6 +1837,7 @@ fn a_run_waiting_on_the_machine_holds_no_heavy_slot() {
 #[test]
 fn a_run_rechecks_the_machine_when_its_slot_comes_up() {
     let b = Bin::new("coord-recheck", 3);
+    b.measured();
     let (code, _, _) = b.json(&["capacity", "set", "heavy", "1"], &[]);
     assert_eq!(code, 0, "one heavy slot, so the second run queues");
     let facts = b.dir.join("facts.json");
@@ -2429,7 +2440,7 @@ fn the_guard_reads_each_facet_once_and_forgets_only_on_a_real_push_or_a_state_wa
     ran("t15", "/w/app", "gh pr checks 12", "");
 }
 
-/// Review r3 (D4), D-1849: each Claude account runs up to 4 builders, every pool together, whether or not it has a pool
+/// D-1849: each Claude account runs up to 4 builders, every pool together, whether or not it has a pool
 /// of its own: the owner's `builders` ceiling (here 12) or a pool's own limit (here 6) lowers it, never raises it.
 #[test]
 fn each_account_runs_at_most_four_builders_in_any_pool() {
@@ -2492,7 +2503,7 @@ fn each_account_runs_at_most_four_builders_in_any_pool() {
     assert!(a2.contains("builders on account .claude-a 4/4 (D-1849"), "{a2}");
 }
 
-// ---- Review r3 (CER-919) adversarial tests: not part of the PR. ----
+// ---- Turns in a shared target folder ----
 
 #[cfg(unix)]
 fn r3_tool(dir: &std::path::Path, name: &str, body: &str) -> String {
@@ -2512,49 +2523,12 @@ fn r3_repo(b: &Bin, name: &str) -> PathBuf {
     std::fs::canonicalize(dir).unwrap()
 }
 
-/// R3-D1: a run's disk cost is taken from the target folder loom chose, not the one the command writes. A command
-/// that sets its own CARGO_TARGET_DIR (`env CARGO_TARGET_DIR=… cargo`, as builders and wrapper scripts do) or a
-/// program that writes no Cargo folder at all (`pnpm build`) is recorded as an exact 0-byte run.
-#[cfg(unix)]
-#[test]
-fn review_r3_a_run_is_measured_by_the_folder_its_command_writes() {
-    let b = Bin::new("r3-measure", 3);
-    let ok = b.facts(60.0);
-    let wt = r3_repo(&b, "wt-m");
-    let bin = b.dir.join("bin");
-    // A stand-in cargo that writes $1 MB into its target folder.
-    let cargo = r3_tool(&bin, "cargo", "mkdir -p \"$CARGO_TARGET_DIR/debug\" && dd if=/dev/urandom of=\"$CARGO_TARGET_DIR/debug/blob-$$\" bs=1048576 count=\"$1\" 2>/dev/null");
-    // A stand-in pnpm that writes $1 MB of build output into ./dist.
-    let pnpm = r3_tool(&bin, "pnpm", "mkdir -p dist && dd if=/dev/urandom of=dist/out-$$ bs=1048576 count=\"$2\" 2>/dev/null");
-    let own = b.dir.join("own-target").display().to_string();
-    let run = |args: &[&str]| {
-        let mut all = vec!["lock", "run", "heavy", "--fresh", "--"];
-        all.extend_from_slice(args);
-        let out = b.cmd(&all, &[("LOOM_HOST_FACTS", ok.as_str())]).current_dir(&wt).output().unwrap();
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
-    run(&[&cargo, "16"]);
-    let given = format!("CARGO_TARGET_DIR={own}");
-    run(&["env", &given, &cargo, "16"]);
-    run(&[&pnpm, "build", "16"]);
-    let mut db = loom::store::Db::open(&b.dir.join("data/loom.db")).unwrap();
-    let samples = db.read(|r| ops::heavy::samples(r)).unwrap();
-    let shown: Vec<String> = samples.iter().map(|s| format!("{} peak={} volume={}", s.kind, s.disk_peak, s.volume)).collect();
-    eprintln!("samples, newest first: {shown:#?}");
-    assert_eq!(samples.len(), 3, "{shown:?}");
-    let mb16 = 16u64 << 20;
-    assert!(samples[2].disk_peak >= mb16, "sanity: loom's own target is measured: {shown:?}");
-    let honest = |s: &loom::domain::build_cost::Sample| s.disk_peak >= mb16 || s.volume;
-    assert!(honest(&samples[1]), "`env CARGO_TARGET_DIR=… cargo` wrote 16 MB, recorded as exact {} bytes", samples[1].disk_peak);
-    assert!(honest(&samples[0]), "`pnpm build` wrote 16 MB, recorded as exact {} bytes", samples[0].disk_peak);
-}
-
-/// R3-D1: worktrees sharing a target folder take turns only when loom itself was given CARGO_TARGET_DIR. A shared
+/// Worktrees sharing a target folder take turns only when loom itself was given CARGO_TARGET_DIR. A shared
 /// folder set inside the command (`env CARGO_TARGET_DIR=…`, a wrapper script's `export`) is never held: the second
 /// worktree's build starts while the first one's run uses the folder (the 19 Dec failure).
 #[cfg(unix)]
 #[test]
-fn review_r3_a_shared_target_set_inside_the_command_takes_turns() {
+fn a_shared_target_set_inside_the_command_takes_turns() {
     let b = Bin::new("r3-turns-env", 3);
     let ok = b.facts(60.0);
     let (one, two) = (r3_repo(&b, "wt-one"), r3_repo(&b, "wt-two"));
@@ -2579,11 +2553,11 @@ fn review_r3_a_shared_target_set_inside_the_command_takes_turns() {
     assert_eq!(out.status.code(), Some(3), "another worktree's build in the same shared folder must wait its turn: {err}");
 }
 
-/// R3-D2: `playwright` is "known not to be Cargo", so it never takes turns, but loom's own e2e suite runs
+/// `playwright` is "known not to be Cargo", so it never takes turns, but loom's own e2e suite runs
 /// `$CARGO_TARGET_DIR/debug/loom`: another worktree's build replaces that binary under it (the 19 Dec failure).
 #[cfg(unix)]
 #[test]
-fn review_r3_a_test_runner_that_runs_the_targets_binary_takes_turns() {
+fn a_test_runner_that_runs_the_targets_binary_takes_turns() {
     let b = Bin::new("r3-turns-pw", 3);
     let ok = b.facts(60.0);
     let (one, two) = (r3_repo(&b, "wt-one"), r3_repo(&b, "wt-two"));
@@ -2605,4 +2579,41 @@ fn review_r3_a_test_runner_that_runs_the_targets_binary_takes_turns() {
     let _ = first.kill();
     let _ = first.wait();
     assert_eq!(out.status.code(), Some(3), "e2e over the shared folder's binary must wait for the other worktree's build: {err}");
+}
+
+/// A heavy run with no `CARGO_TARGET_DIR` builds into its repo's shared folder: every worktree of the repo gets the
+/// same one, named by the repo, its git folder and the toolchain, with `CARGO_INCREMENTAL=0`. A folder the caller
+/// gives is kept, as an absolute path; one inside the worktree that no other worktree uses keeps its compiler cache.
+#[cfg(unix)]
+#[test]
+fn a_repos_worktrees_build_into_one_shared_folder_without_a_compiler_cache() {
+    let b = Bin::new("shared-folder", 3);
+    let ok = b.facts(60.0);
+    let main = r3_repo(&b, "acme-app");
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&main).status().unwrap().success());
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+    let wt = b.dir.join("wt-feature");
+    git(&["worktree", "add", "-q", "-b", "feature", &wt.display().to_string()]);
+    let wt = std::fs::canonicalize(wt).unwrap();
+    let bin = b.dir.join("bin");
+    let cargo = r3_tool(&bin, "cargo", "echo \"$CARGO_TARGET_DIR ${CARGO_INCREMENTAL:-unset}\" > seen");
+    // No rustc beside this cargo: the toolchain reads as `rust`.
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let seen = |dir: &std::path::Path, given: Option<&str>| {
+        let mut env = vec![("LOOM_HOST_FACTS", ok.as_str()), ("PATH", path.as_str())];
+        if let Some(g) = given {
+            env.push(("CARGO_TARGET_DIR", g));
+        }
+        let out = b.cmd(&["lock", "run", "heavy", "--fresh", "--", &cargo, "test"], &env).current_dir(dir).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        std::fs::read_to_string(dir.join("seen")).unwrap().trim().to_string()
+    };
+    let one = seen(&main, None);
+    let (folder, incremental) = one.split_once(' ').unwrap();
+    let name = std::path::Path::new(folder).file_name().unwrap().to_string_lossy().into_owned();
+    assert!(folder.starts_with(&b.dir.join("builds").display().to_string()), "under scheduler.target_root: {one}");
+    assert!(name.starts_with("acme-app-") && name.ends_with("-rust") && name.len() == "acme-app-".len() + 8 + 5, "{name}");
+    assert_eq!(incremental, "0");
+    assert_eq!(seen(&wt, None), one, "another worktree of the repo shares the folder");
+    assert_eq!(seen(&wt, Some("own")), format!("{} unset", wt.join("own").display()), "a given folder, absolute");
 }

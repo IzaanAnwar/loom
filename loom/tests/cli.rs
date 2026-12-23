@@ -71,7 +71,8 @@ impl Cli {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
-            .env_remove("CARGO_TARGET_DIR");
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_INCREMENTAL");
         c
     }
 
@@ -1796,7 +1797,7 @@ fn db_query_says_when_it_cut_rows_and_db_schema_prints_the_tables() {
 /// A build folder goes once its worktree is gone and nothing has it open, however the worktree was added: new
 /// branch, existing branch, relative path, by a subagent, through a shell variable. Both `loom clean --apply` and the
 /// clean before a heavy run the disk does not admit remove it, and keep the folders of worktrees that still exist.
-/// Never by age (CER-919): a folder written a moment ago goes as soon as its worktree is gone.
+/// Never by age: a folder written a moment ago goes as soon as its worktree is gone.
 #[cfg(unix)] // fake tools as shell scripts on PATH
 #[test]
 fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added() {
@@ -1851,11 +1852,13 @@ fn clean_removes_the_build_folders_of_removed_worktrees_however_they_were_added(
             .cmd(T0, &["lock", "run", "heavy", "--fresh", "--wait", "1s", "--", "sh", "-c", script])
             .current_dir(dir)
             .env("PATH", &path)
+            .env("CARGO_TARGET_DIR", builds.join(dir.file_name().unwrap()))
             .output()
             .unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    // Each form, added from the main checkout and recorded by the hook as a session would; `live` stays.
+    // Each form, added from the main checkout and recorded by the hook as a session would, each building into a folder
+    // of its own under the root (as every worktree did before the shared folder); `live` stays.
     let add = |round: &str| -> Vec<String> {
         let t = trees.display();
         sh(&repo, &format!("git branch {round}-existing"));

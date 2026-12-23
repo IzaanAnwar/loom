@@ -75,11 +75,11 @@ fn a_live_worktrees_superseded_unit_goes_and_its_current_one_stays() {
     let current = t.unit(NEW, "test-lib-loom", 20);
     let dep = t.unit(DEP, "lib-ahash", 5);
     t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a")]);
-    let scan = scan(&t.0, &BTreeSet::new(), &live);
+    let scan = scan(&t.0, &BTreeSet::new(), &live, false);
     assert_eq!(units_of(&scan), vec![OLD]);
     assert_eq!(scan.reclaimable[0].why, format!("superseded by {NEW}"));
     assert_eq!(scan.owner_unknown, 0, "a dependency is no one's to count");
-    let (removed, freed) = free(&t.0, &scan.reclaimable, &BTreeSet::new(), None, u64::MAX);
+    let (removed, freed) = free(&t.0, &scan.reclaimable, &BTreeSet::new(), u64::MAX);
     assert_eq!(removed, vec![format!("debug/{OLD}")]);
     assert!(freed >= 3000, "{freed}");
     assert!(current.iter().all(|f| f.exists()) && dep.iter().all(|f| f.exists()));
@@ -95,10 +95,10 @@ fn a_different_kind_of_the_same_crate_is_not_superseded() {
     t.unit(OLD, "test-lib-loom", 10);
     t.unit(NEW, "test-integration-test-links", 20);
     t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a")]);
-    assert!(scan(&t.0, &BTreeSet::new(), &live).reclaimable.is_empty());
+    assert!(scan(&t.0, &BTreeSet::new(), &live, false).reclaimable.is_empty());
 }
 
-/// C6 (review r1): a crate built with two feature sets (`--features test-fault` and the plain build) has two current
+/// A crate built with two feature sets (`--features test-fault` and the plain build) has two current
 /// units; neither supersedes the other. A newer build of the same features still supersedes the older one.
 #[test]
 fn two_feature_sets_of_one_crate_are_both_current() {
@@ -109,36 +109,16 @@ fn two_feature_sets_of_one_crate_are_both_current() {
     t.unit(NEW, "test-lib-loom", 20);
     t.config(NEW, "test-lib-loom", "[\"test-fault\"]");
     t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a")]);
-    assert!(scan(&t.0, &BTreeSet::new(), &live).reclaimable.is_empty(), "both feature sets are current");
+    assert!(scan(&t.0, &BTreeSet::new(), &live, false).reclaimable.is_empty(), "both feature sets are current");
     t.unit(NEWER, "test-lib-loom", 30);
     t.config(NEWER, "test-lib-loom", "[]");
     t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a"), (NEWER, "/w/a")]);
-    let s = scan(&t.0, &BTreeSet::new(), &live);
+    let s = scan(&t.0, &BTreeSet::new(), &live, false);
     assert_eq!(units_of(&s), vec![OLD], "the plain build's newer unit supersedes its older one: {s:?}");
     assert!(s.reclaimable[0].superseded);
 }
 
-/// C6 (review r1), review r3 (D3): while a heavy run holds the target no unit goes, a superseded one or a gone
-/// worktree's: Cargo finds any unit of the folder Fresh and runs it without rebuilding, so nothing says which the run
-/// starts next. Once the folder is free both go.
-#[test]
-fn no_unit_goes_while_a_run_holds_the_target() {
-    let t = Target::new("in-use");
-    t.unit(OLD, "test-lib-loom", 10);
-    t.unit(NEW, "test-lib-loom", 20);
-    t.unit("loom-5555555555555555", "test-lib-loom", 5);
-    t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a"), ("loom-5555555555555555", "/w/gone")]);
-    let owner = |w: &str| if w == "/w/gone" { Owner::Gone } else { Owner::Live };
-    let s = scan(&t.0, &BTreeSet::new(), &owner);
-    assert_eq!(s.reclaimable.len(), 2, "{s:?}");
-    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), Some(at(100)), u64::MAX);
-    assert!(removed.is_empty(), "held: {removed:?}");
-    assert!(t.0.join("debug/deps").join(OLD).exists() && t.0.join("debug/deps/loom-5555555555555555").exists());
-    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), None, u64::MAX);
-    assert_eq!(removed.len(), 2, "free: {removed:?}");
-}
-
-/// C18 (review r2): Cargo names a path crate's unit by its path in the workspace, so every worktree of a repo builds
+/// Cargo names a path crate's unit by its path in the workspace, so every worktree of a repo builds
 /// the same ids, and a shared target's unit can be several worktrees' own. It goes only when none of them still uses it:
 /// a merged worktree's line doesn't free the unit a live one built last.
 #[test]
@@ -148,34 +128,18 @@ fn a_unit_a_live_worktree_still_uses_stays_whoever_else_listed_it() {
     t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(OLD, "/w/merged"), (NEW, "/w/live"), (NEW, "/w/merged")]);
     let owner = |w: &str| if w == "/w/merged" { Owner::Merged } else { Owner::Live };
-    let s = scan(&t.0, &BTreeSet::new(), &owner);
+    let s = scan(&t.0, &BTreeSet::new(), &owner, false);
     assert_eq!(units_of(&s), vec![OLD], "the live worktree's current unit stays: {s:?}");
     assert_eq!(s.reclaimable[0].why, "its branch merged");
     let l = ledger(&t.0);
     assert_eq!(l[&("debug".to_string(), NEW.to_string())].len(), 2, "both worktrees are kept: {l:?}");
 }
 
-/// C18 (review r2), review r3 (D3): while a heavy run holds the target, no unit goes, built before the holder was
-/// admitted or since: the ledger names the run's units only after it ends, and a binary it built, or reuses Fresh,
-/// and hasn't started yet is open nowhere.
+/// Compiler caches go only all at once: each unit configuration has a folder of its own, so which of a crate's the next
+/// build uses can't be told. Every one goes in a shared folder (its builds use none) or once every worktree the ledger
+/// names is gone or merged, and only while Cargo's lock on the profile is free.
 #[test]
-fn a_unit_built_since_the_holders_admission_stays() {
-    let t = Target::new("held-since");
-    let old = t.unit(OLD, "test-lib-loom", 10);
-    let rebuilt = t.unit(NEW, "test-lib-loom", 20);
-    t.ledger(&[(OLD, "/w/gone"), (NEW, "/w/gone")]);
-    let s = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
-    assert_eq!(s.reclaimable.len(), 2, "{s:?}");
-    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), Some(at(15)), u64::MAX);
-    assert!(removed.is_empty(), "{removed:?}");
-    assert!(rebuilt.iter().chain(&old).all(|f| f.exists()), "the folder is held");
-}
-
-/// C19 (review r2): a profile's `incremental/` folders other than each crate's newest go (a compiler cache nothing runs,
-/// half of a dev target), first, and only while Cargo's lock on the profile is free; all of them go once every worktree
-/// the ledger names is gone or merged.
-#[test]
-fn older_compiler_caches_go_and_each_crates_newest_stays() {
+fn compiler_caches_go_all_at_once_in_a_shared_folder_or_when_every_worktree_is_done() {
     let t = Target::new("incremental");
     t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(NEW, "/w/a")]);
@@ -186,24 +150,25 @@ fn older_compiler_caches_go_and_each_crates_newest_stays() {
         fs::write(session.join("query-cache.bin"), vec![0u8; 4000]).unwrap();
         File::open(inc.join(name)).unwrap().set_modified(at(secs)).unwrap();
     }
-    let s = scan(&t.0, &BTreeSet::new(), &live);
-    assert_eq!(units_of(&s), vec!["incremental/loom-0aaa"], "{s:?}");
-    assert!(s.reclaimable[0].incremental && s.reclaimable[0].bytes >= 4000);
+    let caches = |s: &Scan| {
+        let mut c: Vec<&str> = s.reclaimable.iter().filter(|r| r.incremental).map(|r| r.unit.as_str()).collect();
+        c.sort();
+        c.into_iter().map(str::to_string).collect::<Vec<_>>()
+    };
+    assert!(caches(&scan(&t.0, &BTreeSet::new(), &live, false)).is_empty(), "a live worktree's caches, any of them current");
+    let all = vec!["incremental/loom-0aaa", "incremental/loom-0bbb", "incremental/owner_proof-0ccc"];
+    assert_eq!(caches(&scan(&t.0, &BTreeSet::new(), &|_| Owner::Merged, false)), all);
+    let s = scan(&t.0, &BTreeSet::new(), &live, true);
+    assert_eq!(caches(&s), all, "a shared folder's builds use no cache");
+    assert!(s.reclaimable[0].incremental && s.reclaimable[0].bytes >= 4000, "caches first");
     let cargo = File::options().read(true).write(true).open(t.0.join("debug/.cargo-lock")).unwrap();
     cargo.lock().unwrap();
-    assert_eq!(free(&t.0, &s.reclaimable, &BTreeSet::new(), None, u64::MAX).0.len(), 0, "not while Cargo builds");
+    assert_eq!(free(&t.0, &s.reclaimable, &BTreeSet::new(), u64::MAX).0.len(), 0, "not while Cargo builds");
     cargo.unlock().unwrap();
-    let (kept, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), Some(at(5)), u64::MAX);
-    assert!(kept.is_empty(), "written since the holder's admission: kept");
-    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), Some(at(100)), u64::MAX);
-    assert_eq!(removed, vec!["debug/incremental/loom-0aaa".to_string()]);
-    assert!(!inc.join("loom-0aaa").exists() && inc.join("loom-0bbb").exists());
+    let caches_only: Vec<Reclaimable> = s.reclaimable.iter().filter(|r| r.incremental).cloned().collect();
+    assert_eq!(free(&t.0, &caches_only, &BTreeSet::new(), u64::MAX).0.len(), 3);
+    assert!(!inc.join("loom-0bbb").exists());
     assert_eq!(ledger(&t.0).len(), 1, "a cache is no ledger line");
-    let done = scan(&t.0, &BTreeSet::new(), &|_| Owner::Merged);
-    let mut caches: Vec<&str> = done.reclaimable.iter().filter(|r| r.incremental).map(|r| r.unit.as_str()).collect();
-    caches.sort();
-    assert_eq!(caches, vec!["incremental/loom-0bbb", "incremental/owner_proof-0ccc"]);
-    assert!(done.reclaimable[0].incremental, "caches first");
 }
 
 /// A gone or merged worktree's units all go, its newest too.
@@ -214,7 +179,7 @@ fn a_gone_or_merged_worktrees_units_all_go() {
     t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(OLD, "/w/gone"), (NEW, "/w/merged")]);
     let owner = |w: &str| if w == "/w/gone" { Owner::Gone } else { Owner::Merged };
-    let scan = scan(&t.0, &BTreeSet::new(), &owner);
+    let scan = scan(&t.0, &BTreeSet::new(), &owner, false);
     let mut whys: Vec<&str> = scan.reclaimable.iter().map(|r| r.why.as_str()).collect();
     whys.sort();
     assert_eq!(whys, vec!["its branch merged", "its worktree is gone"]);
@@ -227,10 +192,10 @@ fn a_unit_no_ledger_names_stays_and_is_counted() {
     t.unit(OLD, "test-lib-loom", 10);
     let kept = t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(OLD, "/w/gone")]);
-    let scan = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
+    let scan = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone, false);
     assert_eq!(units_of(&scan), vec![OLD]);
     assert!(scan.owner_unknown >= 3000, "{}", scan.owner_unknown);
-    free(&t.0, &scan.reclaimable, &BTreeSet::new(), None, u64::MAX);
+    free(&t.0, &scan.reclaimable, &BTreeSet::new(), u64::MAX);
     assert!(kept.iter().all(|f| f.exists()));
 }
 
@@ -242,10 +207,10 @@ fn a_unit_with_an_open_file_is_never_removed() {
     let files = t.unit(OLD, "test-lib-loom", 10);
     t.ledger(&[(OLD, "/w/gone")]);
     let open: BTreeSet<PathBuf> = [files[0].clone()].into();
-    let s = scan(&t.0, &open, &|_| Owner::Gone);
+    let s = scan(&t.0, &open, &|_| Owner::Gone, false);
     assert!(s.reclaimable.is_empty() && s.in_use >= 3000, "{s:?}");
-    let listed = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
-    let (removed, _) = free(&t.0, &listed.reclaimable, &open, None, u64::MAX);
+    let listed = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone, false);
+    let (removed, _) = free(&t.0, &listed.reclaimable, &open, u64::MAX);
     assert!(removed.is_empty());
     assert!(files.iter().all(|f| f.exists()));
 }
@@ -261,7 +226,7 @@ fn a_file_this_process_holds_open_is_seen_by_lsof_and_kept() {
     let _held = File::open(target.join("debug/deps").join(OLD)).unwrap();
     let open = crate::host::usage::open_under(&target).expect("lsof runs");
     assert!(open.contains(&target.join("debug/deps").join(OLD)), "{open:?}");
-    let s = scan(&target, &open, &|_| Owner::Gone);
+    let s = scan(&target, &open, &|_| Owner::Gone, false);
     assert!(s.reclaimable.is_empty(), "{s:?}");
     assert!(files.iter().all(|f| f.exists()));
 }
@@ -275,8 +240,8 @@ fn nothing_goes_while_cargo_holds_the_profile() {
     let cargo = File::options().read(true).write(true).open(t.0.join("debug/.cargo-lock")).unwrap();
     cargo.lock().unwrap();
     assert!(building(&t.0));
-    let s = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
-    let (removed, freed) = free(&t.0, &s.reclaimable, &BTreeSet::new(), None, u64::MAX);
+    let s = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone, false);
+    let (removed, freed) = free(&t.0, &s.reclaimable, &BTreeSet::new(), u64::MAX);
     assert_eq!((removed.len(), freed), (0, 0));
     assert!(files.iter().all(|f| f.exists()));
     cargo.unlock().unwrap();
@@ -290,8 +255,8 @@ fn freeing_stops_at_enough() {
     t.unit(OLD, "test-lib-loom", 10);
     t.unit(NEW, "test-lib-loom", 20);
     t.ledger(&[(OLD, "/w/a"), (NEW, "/w/a")]);
-    let s = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone);
-    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), None, 1);
+    let s = scan(&t.0, &BTreeSet::new(), &|_| Owner::Gone, false);
+    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), 1);
     assert_eq!(removed.len(), 1);
 }
 
@@ -321,7 +286,7 @@ fn workspace_crates_come_from_cargo_metadata() {
     assert_eq!(manifests_in(&meta), vec![PathBuf::from("/r/loom/Cargo.toml"), PathBuf::from("/r/loom/owner-proof/Cargo.toml")]);
 }
 
-/// C1 (review r1): two workspaces in one repo, neither at its root, both found; a member of the first isn't asked
+/// Two workspaces in one repo, neither at its root, both found; a member of the first isn't asked
 /// again. A real `git` and a real `cargo metadata`.
 #[test]
 fn every_workspace_in_a_repo_is_found() {
@@ -344,19 +309,68 @@ fn every_workspace_in_a_repo_is_found() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// Review r3 (R3-D5): in a shared target Cargo finds another worktree's unit Fresh (same unit id, the dep-info's
-/// sources no newer than its output) and runs it without rebuilding (checked with a scratch crate in two folders and one
-/// CARGO_TARGET_DIR: `Fresh c`, `Running …/deps/it-<hash>`). The live run then built nothing, so the ledger never names
-/// it, and the unit was built before it was admitted: while it holds the folder and runs its earlier test binaries,
-/// the merged worktree's line frees the binary it is about to run.
+/// A dependency's dep-info, as Cargo writes it for a crate from the registry.
+fn registry_dep(t: &Target, id: &str) {
+    let d = format!("/t/debug/deps/{id}.d: /Users/me/.cargo/registry/src/index.crates.io-1/ahash-0.8.11/src/lib.rs\n");
+    fs::write(t.0.join("debug/deps").join(format!("{id}.d")), d).unwrap();
+}
+
+/// Dates every file of unit `id` and its fingerprint folder `secs` past the epoch.
+fn used_at(t: &Target, id: &str, files: &[PathBuf], secs: u64) {
+    let times = fs::FileTimes::new().set_modified(at(secs)).set_accessed(at(secs));
+    for f in files {
+        File::options().write(true).open(f).unwrap().set_times(times).unwrap();
+    }
+    File::open(t.0.join("debug/.fingerprint").join(id)).unwrap().set_times(times).unwrap();
+}
+
+/// A shared folder keeps its workspace crates' most recently used outputs up to the cap, and the older ones go; a
+/// third-party crate's output never does, old or not, whatever its name.
 #[test]
-fn review_r3_a_unit_a_live_holder_reuses_without_rebuilding_stays() {
-    let t = Target::new("r3-fresh-reuse");
-    let files = t.unit(OLD, "test-lib-loom", 10);
-    t.ledger(&[(OLD, "/w/merged")]);
-    let owner = |w: &str| if w == "/w/merged" { Owner::Merged } else { Owner::Live };
-    let s = scan(&t.0, &BTreeSet::new(), &owner);
-    // /w/live was admitted at 100 and holds the folder; cargo found OLD fresh for it and will run it next.
-    let (removed, _) = free(&t.0, &s.reclaimable, &BTreeSet::new(), Some(at(100)), u64::MAX);
-    assert!(removed.is_empty() && files[0].exists(), "a unit freed under a run that holds the folder: {removed:?}");
+fn a_shared_folder_keeps_its_newest_workspace_outputs_up_to_the_cap() {
+    let t = Target::new("trim");
+    let old = t.unit(OLD, "test-lib-loom", 10);
+    let new = t.unit(NEW, "test-lib-loom", 20);
+    let dep = t.unit(DEP, "lib-ahash", 5);
+    registry_dep(&t, DEP);
+    let named_like_ours = "loom-4444444444444444";
+    let fake = t.unit(named_like_ours, "lib-loom", 1);
+    registry_dep(&t, named_like_ours);
+    used_at(&t, OLD, &old, 10);
+    used_at(&t, NEW, &new, 20);
+    used_at(&t, DEP, &dep, 5);
+    used_at(&t, named_like_ours, &fake, 1);
+    note_crates(&t.0, &["loom".into()]).unwrap();
+    let one: u64 = new.iter().map(|f| bytes(f)).sum::<u64>() + bytes(&t.0.join("debug/.fingerprint").join(NEW));
+    assert_eq!(over_cap(&t.0, one).iter().map(|(u, ..)| u.id.as_str()).collect::<Vec<_>>(), vec![OLD]);
+    let (removed, freed) = trim(&t.0, one, u64::MAX);
+    assert_eq!(removed, vec![format!("debug/{OLD}")]);
+    assert!(freed >= 3000 && !old[0].exists(), "the older output goes");
+    assert!(new.iter().chain(&dep).chain(&fake).all(|f| f.exists()), "the newest one and every dependency stay");
+    assert!(over_cap(&t.0, one).is_empty());
+}
+
+/// A folder no worktree noted its crates in trims nothing: without them nothing can be told the workspace's own.
+#[test]
+fn a_folder_with_no_crates_noted_trims_nothing() {
+    let t = Target::new("trim-unknown");
+    t.unit(OLD, "test-lib-loom", 10);
+    assert!(over_cap(&t.0, 0).is_empty());
+    assert_eq!(trim(&t.0, 0, u64::MAX).0.len(), 0);
+}
+
+/// A trim waits while anything holds the folder: a Cargo build, a heavy run, or another process's open file.
+#[test]
+fn a_held_folder_is_not_trimmed() {
+    let t = Target::new("trim-held");
+    t.unit(OLD, "test-lib-loom", 10);
+    assert_eq!(held(&t.0, &BTreeSet::new(), false), None);
+    assert!(held(&t.0, &BTreeSet::new(), true).is_some_and(|w| w.contains("heavy run")));
+    let open = BTreeSet::from([t.0.join("debug/deps").join(OLD)]);
+    assert!(held(&t.0, &open, false).is_some_and(|w| w.contains("open")));
+    let cargo = File::options().read(true).write(true).open(t.0.join("debug/.cargo-lock")).unwrap();
+    cargo.lock().unwrap();
+    assert!(held(&t.0, &BTreeSet::new(), false).is_some_and(|w| w.contains("Cargo build")));
+    note_crates(&t.0, &["loom".into()]).unwrap();
+    assert!(trim(&t.0, 0, u64::MAX).0.is_empty(), "and the trim itself takes Cargo's lock");
 }

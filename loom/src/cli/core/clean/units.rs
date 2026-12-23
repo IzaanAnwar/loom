@@ -1,12 +1,13 @@
-//! loom's own build units in Cargo target folders: who built each one, and which loom can prove unused (CER-919).
-//! Nothing here goes by age. A unit is Cargo's output for one crate build (`<profile>/.fingerprint/<name>-<hash>` and
-//! every file named `-<hash>` beside it). After each heavy run `lock run heavy` writes which units it built, and for
-//! which worktree, to the folder's ledger; only units of that worktree's own workspace crates are written, so shared
-//! dependencies are never anyone's to free. A unit is reclaimable when its worktree is gone or its branch merged, or
-//! when a newer unit of the same worktree, crate and kind superseded it, and only while no process holds a file of it
-//! open and no Cargo build holds its profile. A unit no ledger names stays, counted as "owner unknown". Every worktree
-//! of a repo builds the same unit ids, so the ledger keeps every worktree that built a unit, and the unit goes only
-//! when none of them still uses it. A profile's older compiler caches (`incremental/`) go too, under the same locks.
+//! loom's own build units in Cargo target folders: who built each one, which loom can prove unused, and which of a
+//! shared folder's are the least recently used. A unit is Cargo's output for one crate build
+//! (`<profile>/.fingerprint/<name>-<hash>` and every file named `-<hash>` beside it). After each heavy run `lock run
+//! heavy` writes which units it built, and for which worktree, to the folder's ledger; only units of that worktree's
+//! own workspace crates are written, so shared dependencies are never anyone's to free. A unit is reclaimable when its
+//! worktree is gone or its branch merged, or when a newer unit of the same worktree, crate and kind superseded it, and
+//! only while no process holds a file of it open and no Cargo build holds its profile. A unit no ledger names stays,
+//! counted as "owner unknown". Every worktree of a repo builds the same unit ids, so the ledger keeps every worktree
+//! that built a unit, and the unit goes only when none of them still uses it. A shared folder is also trimmed: its
+//! workspace crates' units beyond a size cap go, least recently used first; third-party crates' never do.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -16,6 +17,8 @@ use std::time::SystemTime;
 
 /// Inside a target folder: one `<profile>\t<unit>\t<worktree>` line per unit a heavy run built.
 const LEDGER: &str = ".loom-units";
+/// Inside a target folder: the workspace crates of the worktrees that built into it, one a line.
+const CRATES: &str = ".loom-crates";
 /// Cargo's locks on a profile; held, a build is going.
 const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-artifact-lock", ".cargo-build-lock"];
 /// Where Cargo writes a unit's files in a profile.
@@ -31,7 +34,7 @@ pub struct Unit {
     /// The fingerprint's files (`test-lib-loom`, `bin-loom`): what was built.
     pub kinds: Vec<String>,
     /// The fingerprint's features and profile hash: two feature sets of one crate (`--features test-fault` and the
-    /// plain build) are both current builds, so neither supersedes the other (C6 of review r1).
+    /// plain build) are both current builds, so neither supersedes the other.
     pub config: String,
     /// When Cargo last built it (`invoked.timestamp`).
     pub built: SystemTime,
@@ -99,6 +102,11 @@ fn profiles(target: &Path) -> Vec<String> {
     children(target).into_iter().filter(|(p, _)| is_dir(&p.join(".fingerprint"))).map(|(_, n)| n).collect()
 }
 
+/// Whether a Cargo build went into `target` before: a profile with a fingerprint in it.
+pub fn has_build(target: &Path) -> bool {
+    profiles(target).iter().any(|p| !children(&target.join(p).join(".fingerprint")).is_empty())
+}
+
 /// Every unit in a target folder.
 pub fn units(target: &Path) -> Vec<Unit> {
     let mut out = Vec::new();
@@ -151,8 +159,8 @@ fn bytes(p: &Path) -> u64 {
 }
 
 /// The ledger: unit (`<profile>`, `<unit>`) to every worktree that built it. Cargo names a path crate's unit by its
-/// path in the workspace, so every worktree of one repo builds the same unit ids (C18 of review r2), and in a shared
-/// target one unit can be several worktrees' own.
+/// path in the workspace, so every worktree of one repo builds the same unit ids, and in a shared target one unit can
+/// be several worktrees' own.
 pub fn ledger(target: &Path) -> BTreeMap<(String, String), BTreeSet<String>> {
     let text = fs::read_to_string(target.join(LEDGER)).unwrap_or_default();
     let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
@@ -167,8 +175,10 @@ pub fn ledger(target: &Path) -> BTreeMap<(String, String), BTreeSet<String>> {
 }
 
 /// After a heavy run that started at `since`: the units of `worktree`'s own crates (`members`) that it built go into
-/// the ledger. Lines are appended, so two runs ending together don't overwrite each other.
+/// the ledger, and the crates into the folder's list. Lines are appended, so two runs ending together don't overwrite
+/// each other.
 pub fn note_built(target: &Path, worktree: &str, members: &[String], since: SystemTime) -> std::io::Result<usize> {
+    note_crates(target, members)?;
     let members: BTreeSet<String> = members.iter().map(|m| crate_key(m)).collect();
     let built: Vec<Unit> =
         units(target).into_iter().filter(|u| u.built >= since && members.contains(&crate_key(&u.name))).collect();
@@ -181,8 +191,34 @@ pub fn note_built(target: &Path, worktree: &str, members: &[String], since: Syst
     Ok(built.len())
 }
 
+/// Adds `members` to the folder's list of workspace crates, the only ones a trim touches.
+pub fn note_crates(target: &Path, members: &[String]) -> std::io::Result<()> {
+    let known = noted_crates(target);
+    let new: String = members
+        .iter()
+        .map(|m| crate_key(m))
+        .filter(|m| !known.contains(m) && !m.is_empty() && !m.contains(['\n', '/']))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|m| format!("{m}\n"))
+        .collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(target)?;
+    fs::OpenOptions::new().create(true).append(true).open(target.join(CRATES))?.write_all(new.as_bytes())
+}
+
+/// The workspace crates the folder's list and ledger name.
+pub fn noted_crates(target: &Path) -> BTreeSet<String> {
+    let listed = fs::read_to_string(target.join(CRATES)).unwrap_or_default();
+    let mut out: BTreeSet<String> = listed.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    out.extend(ledger(target).keys().filter_map(|(_, u)| split_id(u).map(|(n, _)| crate_key(n))));
+    out
+}
+
 /// The crates of every Cargo workspace in `worktree`: only their units are a worktree's own. A workspace need not sit
-/// at the git root (loom's is in `loom/`, C1 of review r1), and a repo can hold several, so each `Cargo.toml` git
+/// at the git root (loom's is in `loom/`), and a repo can hold several, so each `Cargo.toml` git
 /// tracks is asked (`cargo metadata --manifest-path`), shallowest first, skipping the members of a workspace already
 /// read; `dir`'s nearest manifest is asked too, for a crate git doesn't track yet.
 pub fn workspace_crates(worktree: &Path, dir: &Path) -> Vec<String> {
@@ -263,7 +299,8 @@ fn manifests_in(metadata: &serde_json::Value) -> Vec<PathBuf> {
     packages.iter().filter_map(|p| p["manifest_path"].as_str()).map(|m| fs::canonicalize(m).unwrap_or_else(|_| PathBuf::from(m))).collect()
 }
 
-/// Whether the worktree at `path` built into `target` before (the ledger names it): its next build is warm.
+/// Whether the worktree at `path` built into `target` before (the ledger names it).
+#[cfg(test)]
 pub fn built_before(target: &Path, worktree: &str) -> bool {
     ledger(target).values().any(|w| w.contains(worktree))
 }
@@ -282,9 +319,10 @@ enum Use {
 
 /// What in `target` loom can prove unused. `open` is every path held open under it; `owner` says how a worktree
 /// stands. A unit goes only when no worktree that lists it still uses it: each one is gone, merged, or built a newer
-/// unit of the same crate, kind, features and profile. A worktree's older `incremental/` folders go too (C19 of
-/// review r2): a compiler cache nothing runs, freed only while Cargo's lock on the profile is free.
-pub fn scan(target: &Path, open: &BTreeSet<PathBuf>, owner: &dyn Fn(&str) -> Owner) -> Scan {
+/// unit of the same crate, kind, features and profile. Compiler caches (`incremental/`) go too, freed only while
+/// Cargo's lock on the profile is free: every one in a `shared` folder, whose runs build with `CARGO_INCREMENTAL=0`,
+/// else all once every worktree the ledger names is gone or merged.
+pub fn scan(target: &Path, open: &BTreeSet<PathBuf>, owner: &dyn Fn(&str) -> Owner, shared: bool) -> Scan {
     let ledger = ledger(target);
     let all = units(target);
     let ours: BTreeSet<String> = ledger.keys().filter_map(|(_, u)| split_id(u).map(|(n, _)| crate_key(n))).collect();
@@ -347,49 +385,37 @@ pub fn scan(target: &Path, open: &BTreeSet<PathBuf>, owner: &dyn Fn(&str) -> Own
         });
     }
     let all_done = !states.is_empty() && states.values().all(|s| *s != Owner::Live);
-    scan.reclaimable.extend(incremental(target, open, all_done));
+    if shared || all_done {
+        scan.reclaimable.extend(incremental(target, open, shared));
+    }
     // The compiler's older caches first (nothing runs them), then units of gone or merged worktrees, then superseded.
     scan.reclaimable.sort_by_key(|r| (!r.incremental, r.superseded, std::cmp::Reverse(r.bytes)));
     scan
 }
 
-/// The `incremental/<crate>-<id>` folders of each profile that can go: all but the newest of each crate, or every one
-/// when every worktree the ledger names is gone or merged. rustc clears old sessions only inside one folder, and each
-/// unit configuration gets a folder of its own, so the old ones stay until something frees them.
-fn incremental(target: &Path, open: &BTreeSet<PathBuf>, all_done: bool) -> Vec<Reclaimable> {
+/// Every `incremental/<crate>-<id>` folder of each profile but those open. Each unit configuration has a folder of its
+/// own, so which of a crate's folders the next build uses can't be told: they go only all at once.
+fn incremental(target: &Path, open: &BTreeSet<PathBuf>, shared: bool) -> Vec<Reclaimable> {
     let mut out = Vec::new();
     for profile in profiles(target) {
-        let mut by_crate: BTreeMap<String, Vec<(SystemTime, PathBuf, String)>> = BTreeMap::new();
         for (path, name) in children(&target.join(&profile).join("incremental")) {
-            let Some((krate, _)) = name.rsplit_once('-') else { continue };
-            if !is_dir(&path) {
+            if !is_dir(&path) || open.iter().any(|o| o.starts_with(&path)) {
                 continue;
             }
-            let at = fs::metadata(&path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-            by_crate.entry(krate.to_string()).or_default().push((at, path, name));
-        }
-        for (krate, mut dirs) in by_crate {
-            dirs.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
-            let skip = if all_done { 0 } else { 1 };
-            for (_, path, name) in dirs.into_iter().skip(skip) {
-                if open.iter().any(|o| o.starts_with(&path)) {
-                    continue;
-                }
-                let why = if all_done {
-                    "a compiler cache of worktrees that are gone or merged".to_string()
-                } else {
-                    format!("an older compiler cache of {krate}")
-                };
-                out.push(Reclaimable {
-                    profile: profile.clone(),
-                    unit: format!("incremental/{name}"),
-                    worktree: "compiler cache".into(),
-                    why,
-                    bytes: bytes(&path),
-                    superseded: false,
-                    incremental: true,
-                });
-            }
+            let why = if shared {
+                "a compiler cache in a shared folder, whose builds use none".to_string()
+            } else {
+                "a compiler cache of worktrees that are gone or merged".to_string()
+            };
+            out.push(Reclaimable {
+                profile: profile.clone(),
+                unit: format!("incremental/{name}"),
+                worktree: "compiler cache".into(),
+                why,
+                bytes: bytes(&path),
+                superseded: false,
+                incremental: true,
+            });
         }
     }
     out
@@ -416,23 +442,19 @@ fn lock_profile(profile: &Path) -> Option<Vec<File>> {
 
 /// Whether a Cargo build holds any profile under `target`.
 pub fn building(target: &Path) -> bool {
-    profiles(target).iter().any(|p| lock_profile(&target.join(p)).is_none())
+    profiles(target).iter().any(|p| match lock_profile(&target.join(p)) {
+        // Unlocked at once: a child process forked meanwhile holds the file until it execs, and its lock with it.
+        Some(locks) => !locks.iter().all(|l| l.unlock().is_ok()),
+        None => true,
+    })
 }
 
 /// Removes `items` from `target`, at most until `enough` bytes are freed, each only while its profile's Cargo locks
-/// are free and none of its files is open (`open`, which the caller reads under the cleanup lease, right before);
-/// returns what it removed and the bytes freed. While a heavy run holds the target (`held_since`, the earliest holder's
-/// admission) no unit goes, only older compiler caches untouched since then (review r3, D3): Cargo finds another
-/// worktree's unit Fresh and runs its binary without rebuilding, so neither the ledger nor a build time says what the
-/// run will start next, and lsof sees a binary only once it runs. A gone or merged worktree's units wait until the
-/// folder is free. The ledger loses the removed units' lines.
-pub fn free(
-    target: &Path,
-    items: &[Reclaimable],
-    open: &BTreeSet<PathBuf>,
-    held_since: Option<SystemTime>,
-    enough: u64,
-) -> (Vec<String>, u64) {
+/// are free and none of its files is open (`open`, which the caller reads under the cleanup lease, right before, and
+/// only while no heavy run goes: Cargo finds another worktree's unit Fresh and runs its binary without rebuilding, so
+/// nothing says what a running build starts next); returns what it removed and the bytes freed. The ledger loses the
+/// removed units' lines.
+pub fn free(target: &Path, items: &[Reclaimable], open: &BTreeSet<PathBuf>, enough: u64) -> (Vec<String>, u64) {
     let mut freed = 0;
     let mut removed = Vec::new();
     let mut locks: BTreeMap<String, Option<Vec<File>>> = BTreeMap::new();
@@ -441,20 +463,12 @@ pub fn free(
         if freed >= enough {
             break;
         }
-        if held_since.is_some() && !item.incremental {
-            continue;
-        }
         let held = locks.entry(item.profile.clone()).or_insert_with(|| lock_profile(&target.join(&item.profile)));
         if held.is_none() {
             continue;
         }
         let paths = if item.incremental {
-            let path = target.join(&item.profile).join(&item.unit);
-            let touched = fs::metadata(&path).and_then(|m| m.modified()).ok();
-            if held_since.is_some_and(|since| touched.is_none_or(|t| t >= since)) {
-                continue;
-            }
-            vec![path]
+            vec![target.join(&item.profile).join(&item.unit)]
         } else {
             let Some(unit) = all.iter().find(|u| u.profile == item.profile && u.id == item.unit) else { continue };
             unit_paths(target, unit)
@@ -462,18 +476,118 @@ pub fn free(
         if paths.iter().any(|p| open.iter().any(|o| o.starts_with(p))) {
             continue;
         }
-        for p in &paths {
-            let size = bytes(p);
-            let gone = if is_dir(p) { fs::remove_dir_all(p) } else { fs::remove_file(p) };
-            if gone.is_ok() {
-                freed += size;
-            }
-        }
+        freed += remove_all(&paths);
         removed.push(format!("{}/{}", item.profile, item.unit));
     }
     let units: Vec<String> = removed.iter().filter(|r| !r.contains("/incremental/")).cloned().collect();
     if !units.is_empty() {
         let _ = forget(target, &units);
+    }
+    (removed, freed)
+}
+
+/// Removes each path, a folder with what is in it; the bytes freed.
+fn remove_all(paths: &[PathBuf]) -> u64 {
+    let mut freed = 0;
+    for p in paths {
+        let size = bytes(p);
+        let gone = if is_dir(p) { fs::remove_dir_all(p) } else { fs::remove_file(p) };
+        if gone.is_ok() {
+            freed += size;
+        }
+    }
+    freed
+}
+
+/// When a unit was last built or run: the latest change of any of its files, or the latest read of an executable
+/// one (a test binary run Fresh is used without being written). Other reads don't count: loom reads dep-info and
+/// folders itself.
+fn last_used(paths: &[PathBuf]) -> SystemTime {
+    let at = |p: &PathBuf| {
+        let m = fs::symlink_metadata(p).ok()?;
+        let changed = m.modified().ok()?;
+        Some(if m.is_file() && executable(&m) { changed.max(m.accessed().unwrap_or(changed)) } else { changed })
+    };
+    paths.iter().filter_map(at).max().unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+#[cfg(unix)]
+fn executable(m: &fs::Metadata) -> bool {
+    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn executable(_: &fs::Metadata) -> bool {
+    false
+}
+
+/// Whether a unit is a third-party crate's: its dep-info names sources in Cargo's registry or git checkouts. Such a
+/// unit is never trimmed, whatever its name.
+fn third_party(target: &Path, unit: &Unit) -> bool {
+    let info = fs::read_to_string(target.join(&unit.profile).join("deps").join(format!("{}.d", unit.id)));
+    info.is_ok_and(|t| t.contains("/registry/src/") || t.contains("/git/checkouts/"))
+}
+
+/// Why a folder can't be trimmed now, if it can't: a Cargo build holds a profile, a heavy run holds the folder, or a
+/// process other than this one has a file in it open (`open`) or works in it.
+pub fn held(target: &Path, open: &BTreeSet<PathBuf>, run_holds: bool) -> Option<String> {
+    if building(target) {
+        Some("a Cargo build holds it".into())
+    } else if run_holds {
+        Some("a heavy run holds it".into())
+    } else if !open.is_empty() {
+        Some(format!("{} of its files are open", open.len()))
+    } else {
+        None
+    }
+}
+
+/// A shared folder's workspace-crate units past `cap`: the folder's list and ledger name the crates, a third-party
+/// unit never counts, and they are kept newest use first up to `cap` bytes; every older one is returned, newest first,
+/// with its files and bytes.
+pub fn over_cap(target: &Path, cap: u64) -> Vec<(Unit, Vec<PathBuf>, u64)> {
+    let crates = noted_crates(target);
+    let mut ours: Vec<(SystemTime, Unit, Vec<PathBuf>, u64)> = units(target)
+        .into_iter()
+        .filter(|u| crates.contains(&crate_key(&u.name)) && !third_party(target, u))
+        .map(|u| {
+            let paths = unit_paths(target, &u);
+            let size = paths.iter().map(|p| bytes(p)).sum();
+            (last_used(&paths), u, paths, size)
+        })
+        .collect();
+    ours.sort_by_key(|(used, ..)| std::cmp::Reverse(*used));
+    let mut kept = 0u64;
+    let mut over = false;
+    let mut out = Vec::new();
+    for (_, unit, paths, size) in ours {
+        over = over || kept + size > cap;
+        if over {
+            out.push((unit, paths, size));
+        } else {
+            kept += size;
+        }
+    }
+    out
+}
+
+/// Trims a shared folder to `cap` (`over_cap`), at most until `enough` bytes are freed, each profile only while its
+/// Cargo locks are free. The caller checks `held` first.
+pub fn trim(target: &Path, cap: u64, enough: u64) -> (Vec<String>, u64) {
+    let mut locks: BTreeMap<String, Option<Vec<File>>> = BTreeMap::new();
+    let (mut removed, mut freed) = (Vec::new(), 0u64);
+    for (unit, paths, _) in over_cap(target, cap) {
+        if freed >= enough {
+            break;
+        }
+        if locks.entry(unit.profile.clone()).or_insert_with(|| lock_profile(&target.join(&unit.profile))).is_none() {
+            continue;
+        }
+        freed += remove_all(&paths);
+        removed.push(format!("{}/{}", unit.profile, unit.id));
+    }
+    if !removed.is_empty() {
+        let _ = forget(target, &removed);
     }
     (removed, freed)
 }

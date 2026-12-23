@@ -506,7 +506,7 @@ export interface QaSlot {
   session_name: string | null;
 }
 
-/** CER-919: a heavy run waiting for disk, memory, swap or load, and why. */
+/** A heavy run waiting for disk, memory, swap or load, and why. */
 export interface MachineWait {
   pid: number;
   host: string;
@@ -526,9 +526,9 @@ export interface Coord {
   processes: ProcessView[];
   queue: Waiting[];
   builders: number;
-  /** CER-919: null when no owner ceiling is set and no build was measured yet, so nothing limits builders. */
+  /** Null when no owner ceiling is set and no build was measured yet, so nothing limits builders. */
   builders_limit: number | null;
-  /** CER-919: heavy runs waiting for the machine (they hold no slot), each with the measurement that holds it. */
+  /** Heavy runs waiting for the machine (they hold no slot), each with the measurement that holds it. */
   machine_waits?: MachineWait[];
   typical_builder_secs: number | null;
   /** LOOM-232: who holds the shared QA slot, and for which PR when it is lent. */
@@ -2233,7 +2233,7 @@ export interface CapacityPool {
 
 /** The limits in force (a setting, else loom.toml's default) and the builder pools. */
 export interface CapacityView {
-  /** CER-919: the owner's builder ceiling; null means builders follow the machine's measured room. */
+  /** The owner's builder ceiling; null means builders follow the machine's measured room. */
   builders: number | null;
   builders_default: number | null;
   heavy: number;

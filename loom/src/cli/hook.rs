@@ -229,7 +229,7 @@ pub fn shell_simples(command: &[String]) -> Vec<Vec<String>> {
     shell::expand(&line).into_iter().map(|s| s.words).collect()
 }
 
-/// One simple command of an argv as `lock run heavy` reads it (CER-919): the program's file name (`.exe` dropped, empty
+/// One simple command of an argv as `lock run heavy` reads it: the program's file name (`.exe` dropped, empty
 /// for a bare assignment) and its arguments, read past `env`, assignments, `time`, `nice` and `timeout`; the variables
 /// it assigns (leading `NAME=`, `env NAME=`, `export NAME=`) and the ones it takes away (`env -u`, `unset`); whether it
 /// clears the environment (`env -i`); and whether it is a shell or `eval` whose script loom read, its commands listed

@@ -30,7 +30,7 @@ struct RuntimeSettingsPage: View {
                         .pagePanel()
                         PageHeading(title: "Capacity")
                         VStack(alignment: .leading, spacing: 8) {
-                            // CER-919 review r1 (C12): the stepper only shows while a ceiling is set (1 to 16); the toggle
+                            // The stepper only shows while a ceiling is set (1 to 16); the toggle
                             // drops it, as the board's "Follow the machine" does.
                             Toggle("Follow the machine (no builder ceiling)", isOn: Binding(
                                 get: { builders == 0 },
@@ -74,7 +74,7 @@ struct RuntimeSettingsPage: View {
         .keepsFresh(settings, model, every: 30)
     }
 
-    /// CER-919: no ceiling (0 here) means builders follow the machine's measured room.
+    /// No ceiling (0 here) means builders follow the machine's measured room.
     private func builderLabel(_ capacity: JSON) -> String {
         let now = builders == 0 ? "no ceiling, the machine decides" : "\(builders)"
         let file = capacity["builders_default"].isNull ? "" : " (loom.toml sets \(capacity["builders_default"].text))"

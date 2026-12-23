@@ -256,6 +256,8 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report>
     let scans = cargo::scan_all(app)?;
     cargo::record(app, &scans)?;
     items.extend(unit_items(&scans));
+    let cap = app.read(|r, ctx| settings::count(r, ctx.cfg, "clean.shared_keep_gb"))?;
+    items.extend(trim_items(&scans, cap));
     if apply {
         let before = crate::host::facts(&crate::server::machine::work_dir(&app.cfg)).disk_free_bytes;
         items.iter_mut().filter(|i| i.kind != UNITS).for_each(remove);
@@ -273,6 +275,28 @@ fn clean_with(app: &mut App, apply: bool, worktrees_too: bool) -> Result<Report>
 }
 
 const UNITS: &str = "units";
+
+/// Each shared folder's workspace build outputs past the `cap_gb` it keeps, least recently used first.
+fn trim_items(scans: &[cargo::TargetScan], cap_gb: u64) -> Vec<Item> {
+    scans
+        .iter()
+        .filter(|t| t.shared)
+        .filter_map(|t| {
+            let over = units::over_cap(&t.target, cap_gb.saturating_mul(1 << 30));
+            let bytes: u64 = over.iter().map(|(_, _, b)| b).sum();
+            (bytes > 0).then(|| Item {
+                kind: UNITS,
+                what: format!("shared {}", t.target.display()),
+                bytes,
+                why: format!(
+                    "{} of the workspace's own build outputs past the {cap_gb} GB it keeps, least recently used",
+                    over.len()
+                ),
+                error: None,
+            })
+        })
+        .collect()
+}
 
 /// loom's provably unused build units, one line per worktree and reason.
 fn unit_items(scans: &[cargo::TargetScan]) -> Vec<Item> {
@@ -319,7 +343,7 @@ pub(crate) fn note_builder(build: &Path, worktree: &str) -> std::io::Result<()> 
     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(file)?, "{worktree}")
 }
 
-fn builders(build: &Path) -> Vec<PathBuf> {
+pub(crate) fn builders(build: &Path) -> Vec<PathBuf> {
     let known = std::fs::read_to_string(build.join(BUILT_BY)).unwrap_or_default();
     known.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
 }
@@ -409,10 +433,17 @@ pub fn tell_room(app: &mut App, r: &Report) {
     }
 }
 
-/// Before a heavy run that does not fit: orphaned build folders and provably unused build units go, at most until
-/// `enough` bytes are free, and the room hears it. Worktrees and shared caches never go here. The bytes freed, so the
-/// caller measures again.
-pub fn before_heavy(app: &mut App, enough: u64) -> u64 {
+/// Before a heavy run that does not fit, while no heavy run goes: orphaned build folders, provably unused build
+/// units and shared folders' least recently used outputs past `clean.shared_keep_gb` go, at most until `enough` bytes
+/// are free, and the room hears it. Worktrees and shared caches never go here. `build` notes its workspace's crates in
+/// its shared folder first, so the trim knows them. The bytes freed, so the caller measures again.
+pub fn before_heavy(app: &mut App, enough: u64, build: Option<&super::heavy::Build>) -> u64 {
+    if let Some(b) = build.filter(|b| b.shared)
+        && let (Some(worktree), Some(target)) = (&b.worktree, &b.target)
+        && let Err(e) = units::note_crates(target, &units::workspace_crates(Path::new(worktree), &b.dir))
+    {
+        crate::errln!("loom: could not note the workspace's crates in {}: {e}", target.display());
+    }
     let orphans = match app.read(|r, ctx| plan_with(r, ctx, false)) {
         Ok(items) => items,
         Err(e) => {
@@ -427,7 +458,8 @@ pub fn before_heavy(app: &mut App, enough: u64) -> u64 {
         Ok(f) => {
             freed += f.bytes;
             if f.bytes > 0 {
-                items.push(Item { kind: UNITS, what: format!("{} build units", f.units.len()), bytes: f.bytes, why: "provably unused".into(), error: None });
+                let what = format!("{} build units", f.units.len());
+                items.push(Item { kind: UNITS, what, bytes: f.bytes, why: "unused or past the shared cap".into(), error: None });
             }
         }
         Err(e) => crate::errln!("loom: could not reclaim build units: {e}"),

@@ -95,8 +95,8 @@ fn run_one(
     let text = format!("loom pr prove {}#{}: {}", pr.repo, pr.number, check.argv.join(" "));
     crate::errln!("loom: {}", check.argv.join(" "));
     let started = Instant::now();
-    // The check builds in a fresh export: its kind is the repo's, cold, and only a CARGO_TARGET_DIR the check is given
-    // is a target it could share with anyone.
+    // The check builds in a fresh export with its own target folder, so it is priced as a fresh build of the repo,
+    // never by a shared folder's growth; only a CARGO_TARGET_DIR the check is given is a target it takes turns in.
     let target = env.get("CARGO_TARGET_DIR").filter(|t| !t.is_empty()).map(std::path::PathBuf::from);
     let repo = pr.repo.rsplit('/').next().map(str::to_string);
     let build = crate::cli::core::heavy::Build::new(check.argv.clone(), dir.clone(), Some(export.dir.display().to_string()), target, repo);

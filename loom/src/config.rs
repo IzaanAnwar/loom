@@ -578,7 +578,7 @@ pub struct TodayConfig {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct CapacityConfig {
-    /// The owner's ceiling on shared builders. None (the default): as many as the machine has room for (CER-919).
+    /// The owner's ceiling on shared builders. None (the default): as many as the machine has room for.
     #[serde(default)]
     pub builders: Option<u32>,
     pub review: ReviewLimits,

@@ -12,6 +12,7 @@ pub mod finding;
 pub mod flake;
 pub mod gate;
 pub mod heavy;
+pub mod shared_target;
 pub mod grant;
 pub mod inbox;
 pub mod lanes;

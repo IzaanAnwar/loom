@@ -26,31 +26,12 @@ fn guard() -> GuardConfig {
 }
 
 fn cost(disk_gb: f64, memory_gb: f64) -> BuildCost {
-    BuildCost {
-        kind: "loom cargo test warm".into(),
-        disk_peak: gbs(disk_gb),
-        disk_growth: gbs(disk_gb / 3.0),
-        memory_peak: gbs(memory_gb),
-        basis: Basis::Measured { runs: 5, less_exact: false },
-    }
+    BuildCost { repo: "loom".into(), disk_peak: gbs(disk_gb), memory_peak: gbs(memory_gb), basis: Basis::Repo { runs: 5 } }
 }
 
-/// A run with no target folder (its whole peak stays reserved), whose tree holds `memory_used` GB now.
+/// A running build whose tree holds `memory_used` GB now; its whole disk peak stays reserved until it ends.
 fn running(disk_peak: f64, memory_peak: f64, memory_used: f64) -> Running {
-    let cost = cost(disk_peak, memory_peak);
-    Running { cost, disk_free_start: 0, target: None, target_start: 0, target_size: 0, memory_used: gbs(memory_used) }
-}
-
-/// A run charged by target folder `target`, which was `start` GB when it was admitted and is `size` GB now; free disk
-/// fell since by at least what it wrote (`admitted_at` sets free disk at its admission).
-fn in_target(target: &str, disk_peak: f64, start: f64, size: f64) -> Running {
-    let (target, target_start, target_size) = (Some(target.into()), gbs(start), gbs(size));
-    Running { cost: cost(disk_peak, 1.0), disk_free_start: u64::MAX, target, target_start, target_size, memory_used: 0 }
-}
-
-fn admitted_at(mut run: Running, free_gb: f64) -> Running {
-    run.disk_free_start = gbs(free_gb);
-    run
+    Running { cost: cost(disk_peak, memory_peak), memory_used: gbs(memory_used) }
 }
 
 fn failed(v: &Verdict) -> Vec<&str> {
@@ -68,74 +49,15 @@ fn admission_table() {
     let g = guard();
     let rows: Vec<AdmitRow> = vec![
         ("room for the build's peak above the floor", machine(50.0, 1.0, 12.0), vec![], cost(1.5, 3.3), vec![]),
-        // C16 (review r2): alone or not, a run never starts below the owner's floor; loom reclaims first.
+        // Alone or not, a run never starts below the owner's floor; loom frees disk first.
         ("alone, over the floor now but not after its peak: it waits", machine(50.0, 1.0, 9.0), vec![], cost(1.5, 3.3), vec!["disk"]),
         ("beside another run, the peak must fit above the floor", machine(50.0, 1.0, 10.0), vec![running(1.0, 1.0, 1.0)], cost(1.5, 1.0), vec!["disk"]),
         ("exactly the floor left after the peaks is fine", machine(50.0, 1.0, 10.5), vec![running(1.0, 1.0, 1.0)], cost(1.5, 1.0), vec![]),
-        ("cost unknown: today's rule, the floor on free disk now", machine(50.0, 1.0, 9.0), vec![], BuildCost::unknown("k"), vec![]),
+        ("cost unknown and alone: the floor on free disk now", machine(50.0, 1.0, 9.0), vec![], BuildCost::unknown("k"), vec![]),
         ("cost unknown under the floor", machine(50.0, 1.0, 7.5), vec![], BuildCost::unknown("k"), vec!["disk"]),
+        ("cost unknown beside another run: one at a time", machine(50.0, 1.0, 40.0), vec![running(0.0, 0.0, 0.0)], BuildCost::unknown("k"), vec!["unmeasured"]),
         ("alone under the floor: the owner's limit still holds", machine(50.0, 1.0, 7.5), vec![], cost(1.0, 1.0), vec!["disk"]),
-        ("a running build's remaining peak counts", machine(50.0, 1.0, 10.5), vec![in_target("a", 2.0, 5.0, 5.5)], cost(1.5, 1.0), vec!["disk"]),
-        ("a running build that wrote its peak needs no more", machine(50.0, 1.0, 9.5), vec![in_target("a", 2.0, 5.0, 7.0)], cost(1.5, 1.0), vec![]),
-        (
-            "two runs of one target folder, 3 GB written between them: the growth counts once, 7 GB still to come",
-            machine(80.0, 1.0, 17.0),
-            vec![in_target("a", 5.0, 10.0, 13.0), in_target("a", 5.0, 10.0, 13.0)],
-            cost(4.0, 1.0),
-            vec!["disk"],
-        ),
-        (
-            "the same with a run that fits in the 2 GB left above the floor",
-            machine(80.0, 1.0, 17.0),
-            vec![in_target("a", 5.0, 10.0, 13.0), in_target("a", 5.0, 10.0, 13.0)],
-            cost(2.0, 1.0),
-            vec![],
-        ),
-        (
-            "runs of two folders: each is charged its own folder's growth",
-            machine(80.0, 1.0, 14.0),
-            vec![in_target("a", 4.0, 2.0, 5.0), in_target("b", 4.0, 2.0, 2.0)],
-            cost(1.0, 1.0),
-            vec![],
-        ),
-        // C15/C22 (review r2), the hand-off: A and B shared folder `a`; A wrote 3 GB and ended. B was re-based to the
-        // folder's size then (`stop_running`), so A's bytes are not B's progress and B still needs its whole 5 GB.
-        (
-            "the hand-off: the run that wrote 3 GB ended, the survivor still needs its whole peak",
-            machine(80.0, 1.0, 14.0),
-            vec![in_target("a", 5.0, 13.0, 13.0)],
-            cost(2.0, 1.0),
-            vec!["disk"],
-        ),
-        // C15/C22 (review r2), the outside fill: Docker took 6 GB while a run wrote nothing yet. The fill lowers free
-        // disk now and is not the run's progress: it still needs its 5 GB.
-        ("an outside fill is not a run's progress", machine(80.0, 1.0, 14.0), vec![in_target("a", 5.0, 3.0, 3.0)], cost(2.0, 1.0), vec!["disk"]),
-        // Review r3 (D5): free disk read before a size the sampler published since doesn't show those bytes yet. A run
-        // admitted at 16 GB whose folder grew 3.5 GB is credited only the 2 GB free disk fell: 2 GB still to come, and
-        // 14 - 2 - 4.5 leaves 7.5 GB (needs 8 GB).
-        (
-            "a folder's growth that free disk doesn't show yet is not credited",
-            machine(80.0, 1.0, 14.0),
-            vec![admitted_at(in_target("a", 4.0, 1.0, 4.5), 16.0)],
-            cost(4.5, 1.0),
-            vec!["disk"],
-        ),
-        (
-            "and once free disk shows it, it is",
-            machine(80.0, 1.0, 12.5),
-            vec![admitted_at(in_target("a", 4.0, 1.0, 4.5), 16.0)],
-            cost(4.0, 1.0),
-            vec![],
-        ),
-        // Review r3 (D5): two folders each grew 3 GB, but free disk fell 3 GB since both were admitted: they are credited
-        // 3 GB together, never 6. 8 - 3 = 5 GB still to come, and 17 - 5 - 4.5 leaves 7.5 GB.
-        (
-            "runs of two folders are never credited more than free disk fell",
-            machine(80.0, 1.0, 17.0),
-            vec![admitted_at(in_target("a", 4.0, 2.0, 5.0), 20.0), admitted_at(in_target("b", 4.0, 2.0, 5.0), 20.0)],
-            cost(4.5, 1.0),
-            vec!["disk"],
-        ),
+        ("a running build keeps its whole peak, whatever it wrote", machine(50.0, 1.0, 11.0), vec![running(2.0, 1.0, 1.0)], cost(1.5, 1.0), vec!["disk"]),
         ("free memory must cover the build's memory peak", machine(18.0, 1.0, 20.0), vec![running(0.5, 1.0, 1.0)], cost(1.0, 3.3), vec!["memory_room"]),
         ("and the running builds' remaining memory too", machine(35.0, 1.0, 20.0), vec![running(1.0, 5.0, 2.0)], cost(1.0, 3.3), vec!["memory_room"]),
         ("a run admitted but not started yet counts its whole peak", machine(80.0, 1.0, 12.0), vec![running(2.0, 1.0, 0.0)], cost(2.5, 1.0), vec!["disk"]),
@@ -156,13 +78,13 @@ fn a_refusal_says_the_numbers() {
     let other = [running(0.0, 0.0, 0.0)];
     let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &other, &cost(1.5, 3.3));
     assert!(v.why.contains("free disk 9 GB less 1.5 GB for builds leaves 7.5 GB (needs 8 GB)"), "{}", v.why);
-    assert!(v.why.contains("loom cargo test warm: 1.5 GB disk, 3.3 GB memory (5 runs)"), "{}", v.why);
+    assert!(v.why.contains("loom: 1.5 GB disk, 3.3 GB memory (5 runs)"), "{}", v.why);
     let other = [running(0.0, 0.0, 0.0)];
     let v = admit(&machine(18.0, 1.0, 20.0), &guard(), &other, &cost(1.0, 3.3));
     assert!(v.why.contains("free memory 2.9 GB (builds need 3.3 GB)"), "{}", v.why);
 }
 
-/// C16 (review r2): a run alone on the machine whose measured cost does not fit waits like any other (the owner's floor
+/// A run alone on the machine whose measured cost does not fit waits like any other (the owner's floor
 /// is his), and its refusal names its cost, so the wait says what would let it in.
 #[test]
 fn a_lone_run_that_does_not_fit_waits_and_says_its_cost() {
@@ -200,4 +122,15 @@ fn builder_room_table() {
     assert!(r.why.contains("swap used 7.5 GB (limit 6 GB)"), "{}", r.why);
     let r = builder_room(&machine(80.0, 1.0, 14.0), &g, &[], 0, &cost(1.5, 1.0)).unwrap();
     assert!(r.why.starts_with("6.0 GB disk above the floor, 12.8 GB free memory"), "{}", r.why);
+}
+
+/// Two cold runs with no measurement anywhere never both start: an unknown cost reserves nothing, so the second waits
+/// for the first to end and be measured, at any free disk.
+#[test]
+fn two_unmeasured_runs_never_both_start() {
+    let first = Running { cost: BuildCost::unknown("loom"), memory_used: 0 };
+    let v = admit(&machine(50.0, 1.0, 9.0), &guard(), &[first.clone()], &BuildCost::unknown("loom"));
+    assert!(!v.ok, "a second unmeasured build beside a first is admitted: {v:?}");
+    assert!(v.why.contains("one at a time until one is"), "{}", v.why);
+    assert!(admit(&machine(50.0, 1.0, 9.0), &guard(), &[], &BuildCost::unknown("loom")).ok, "alone it goes");
 }

@@ -17,6 +17,13 @@ use super::proven::{Confirmation, Proven};
 use super::{Ctx, emit, merge};
 use crate::config::Config;
 
+/// Where shared Cargo folders go unless the owner sets `scheduler.target_root`: the user's cache folder, since
+/// everything in it can be rebuilt. It is on the home volume, where the clones are and admission measures free disk,
+/// outside every worktree, so removing one never takes the others' build, and macOS keeps `~/Library/Caches` out of
+/// backups.
+pub const DEFAULT_TARGET_ROOT: &str =
+    if cfg!(target_os = "macos") { "~/Library/Caches/loom/cargo" } else { "~/.cache/loom/cargo" };
+
 pub mod list;
 
 const STORED: &str = "settings";
@@ -231,14 +238,22 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "scheduler.target_root",
         kind: Kind::Text,
-        fallback: "",
-        about: "Each worktree's cargo builds go to <root>/<worktree> unless CARGO_TARGET_DIR is set; empty is off",
+        fallback: DEFAULT_TARGET_ROOT,
+        about: "A repo's worktrees share one cargo build folder per toolchain, <root>/<repo>-<id>-<toolchain>, unless \
+                CARGO_TARGET_DIR is set; empty is off",
     },
     Spec {
         key: "clean.worktrees",
         kind: Kind::Text,
         fallback: "",
         about: "Where builders' worktrees live; `loom clean` removes the merged, unchanged, unclaimed ones",
+    },
+    Spec {
+        key: "clean.shared_keep_gb",
+        kind: Kind::Count,
+        fallback: "2",
+        about: "GB of the workspace's own build outputs a shared cargo folder keeps, most recently used first; the \
+                older ones go before a heavy run the disk does not admit, and in `loom clean --apply`",
     },
     Spec {
         key: "rules.reinject_every",

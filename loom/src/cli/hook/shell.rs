@@ -69,7 +69,7 @@ pub fn commands(line: &str) -> Vec<Vec<String>> {
                 heredocs.push((delim, strip_tabs));
             }
             // A redirect's `&` (`2>&1`, `<&3`, `&>log`) is part of the word, not a command separator: `cargo test 2>&1`
-            // is one command, never `cargo test 2>` and a program named `1` (CER-919).
+            // is one command, never `cargo test 2>` and a program named `1`.
             '&' if in_word && word.ends_with(['>', '<']) || chars.get(i) == Some(&'>') => {
                 in_word = true;
                 word.push('&');
