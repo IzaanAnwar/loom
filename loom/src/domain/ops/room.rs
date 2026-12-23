@@ -110,6 +110,12 @@ pub struct RoomMember {
     /// A session's room mates, the one it hears first first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub near: Vec<String>,
+    /// Its questions for the owner still open, by id: the decisions it waits on and its requests to the owner.
+    #[serde(skip)]
+    pub owner_asks: Vec<String>,
+    /// For a session on the room map: how many questions it and its subagents have open for the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_you: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -329,6 +335,8 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
             action_at: None,
             desk: None,
             near: Vec::new(),
+            owner_asks: Vec::new(),
+            needs_you: None,
         };
         waits.fill(&mut row, &main, session_run.map(|run| run.id.as_str()));
         members.push(row);
@@ -375,6 +383,8 @@ pub fn who(r: &dyn Reader, ctx: &Ctx, messages: bool) -> Result<Room> {
                 action_at: None,
                 desk: None,
                 near: Vec::new(),
+                owner_asks: Vec::new(),
+                needs_you: None,
             };
             waits.fill(&mut row, &m, Some(run.id.as_str()));
             members.push(row);
@@ -452,6 +462,8 @@ struct Waits {
     queued: Vec<(LockWait, usize, usize)>,
     now: Ts,
     fresh: std::time::Duration,
+    /// The owner's id: a request to the owner names it in `to`.
+    owner: String,
 }
 
 impl Waits {
@@ -476,6 +488,7 @@ impl Waits {
             queued: super::lock::queued(r, ctx.now)?,
             now: ctx.now,
             fresh: super::settings::duration(r, ctx.cfg, super::cards::FRESH_KEY)?,
+            owner: ctx.cfg.me.id.clone(),
         })
     }
 
@@ -494,6 +507,7 @@ impl Waits {
             if waits {
                 row.waiting_on.push(format!("{} (owner): {}", d.id, d.what));
                 row.waiting.push(Waiting::Owner(d.id.clone()));
+                row.owner_asks.push(d.id.clone());
             }
         }
         let blocked = row.running.as_ref().is_some_and(|x| awaits_reply(&x.command));
@@ -506,6 +520,9 @@ impl Waits {
             if o.from.as_ref() == Some(m) && current {
                 row.waiting_on.push(format!("reply to {} from {}{status}{}", o.id, o.to_label, due(o.by, self.now)));
                 row.waiting.push(Waiting::Reply(o.id.clone()));
+                if o.to_label == self.owner {
+                    row.owner_asks.push(o.id.clone());
+                }
             }
             if o.to.contains(&m.key()) {
                 row.owes.push(format!("{} from {}{status}{}", o.id, o.from_label, due(o.by, self.now)));

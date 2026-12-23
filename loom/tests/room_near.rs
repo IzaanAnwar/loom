@@ -299,3 +299,17 @@ fn placement_is_stable() {
     assert_eq!(desk(&mut env, "dee").at, dee);
     assert!(gap(&mut env) <= 1.0 + 1e-9);
 }
+
+/// The map's raised hand counts a session's open questions for the owner, and no one else's.
+#[test]
+fn needs_you_counts_open_questions_for_the_owner() {
+    let mut env = room("near-needs-you", 2);
+    let ask = |to: &str| Post { kind: Kind::Request, to: Some(to.into()), text: "may I?".into(), ..Default::default() };
+    post(&mut env, "sa", ask("owner"));
+    post(&mut env, "sa", ask("ben"));
+    let snap = read(&mut env, near::view::snapshot);
+    let of = |h: &str| snap.room.members.iter().find(|m| m.handle == h).unwrap().needs_you;
+    assert_eq!(of("ann"), Some(1), "the request to ben is not the owner's");
+    assert_eq!(of("ben"), None);
+    assert_eq!(snap.owner, env.cfg.me.id);
+}
