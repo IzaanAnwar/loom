@@ -289,16 +289,16 @@ fn repo_grant_confirmation(
     repos: &str,
     ask_github: impl Fn(&str) -> loom::error::Result<i64>,
 ) -> Confirmation {
-    edit_confirmation(env, key, Edit::To(Some(repos)), ask_github).unwrap()
+    edit_confirmation(env, key, Edit::To(Some(repos)), ask_github).unwrap().expect("a change")
 }
 
-/// What the owner confirms to make `edit` to the repo grant `key`.
+/// What the owner confirms to make `edit` to the repo grant `key`; None when nothing changes.
 fn edit_confirmation(
     env: &mut Env,
     key: &str,
     edit: Edit,
     ask_github: impl Fn(&str) -> loom::error::Result<i64>,
-) -> loom::error::Result<Confirmation> {
+) -> loom::error::Result<Option<Confirmation>> {
     let cfg = env.cfg.clone();
     let ids = env.db_read(|r| ops::settings::grant_ids(r, &cfg, key, edit)).complete(ask_github)?;
     env.db.read(|r| ops::settings::confirmation(r, &cfg, key, edit, &ids))
@@ -540,8 +540,13 @@ fn someone_elses_pr_is_refused_in_both_modes() {
     let w = env.work("Invoices");
     sync(&mut env, &w, Pull { author: "teammate-login", ..Pull::default() });
     evidence(&mut env, &w, HEAD, &[]);
+    seen_repos(&mut env);
+    let none = edit_confirmation(&mut env, ops::merge::AGENT_REPOS, Edit::To(Some("")), no_github).unwrap();
+    assert_eq!(none, None, "nothing to change: the owner merges every repo already");
     for mode in ["", "*"] {
-        agents_merge(&mut env, mode);
+        if !mode.is_empty() {
+            agents_merge(&mut env, mode);
+        }
         for who in [human(), session("s1")] {
             let c = check_as(&mut env, &who, PR);
             assert!(!c.ok && c.refused.as_deref().is_some_and(|r| r.contains("read-only here")), "{c:?}");
@@ -1615,6 +1620,7 @@ fn a_check_changed_after_the_owner_allowed_it_proves_nothing() {
     app_check(&mut env, with_env.clone());
     let c = repo_grant_confirmation(&mut env, key, "app", no_github);
     assert!(c.words.contains("with \"RUST_TEST_THREADS\"=\"2\""), "{}", c.words);
+    assert!(c.words.contains("of: acme/acme-app (checks changed): "), "{}", c.words);
     set_repo_grant(&mut env, key, &human(), "app", &c, None, no_github).unwrap();
     let c = check_as(&mut env, &session("s1"), PR);
     assert!(!c.ok && missing(&c).contains("hasn't run on tree"), "a run as the old checks: {c:?}");
@@ -2020,7 +2026,7 @@ fn twenty_repos_are_given_one_at_a_time() {
     env.start_session("s1");
     let key = ops::merge::AGENT_REPOS;
     for (i, repo) in repos(20).iter().enumerate() {
-        let c = edit_confirmation(&mut env, key, Edit::Add(repo), repo_n_id).unwrap();
+        let c = edit_confirmation(&mut env, key, Edit::Add(repo), repo_n_id).unwrap().expect("a change");
         let want = match i {
             0 => format!("Let agents merge ready PRs in {repo} (you merge the rest)"),
             _ => format!("Let agents also merge ready PRs in {repo} ({} repos in all; you merge the rest)", i + 1),
@@ -2066,13 +2072,16 @@ fn a_repo_is_taken_back_with_rm() {
     let mut env = Env::new("merge-setting-rm");
     agents_merge(&mut env, "app,domains");
     let key = ops::merge::AGENT_REPOS;
-    let c = edit_confirmation(&mut env, key, Edit::Remove("domains"), no_github).unwrap();
+    let other = edit_confirmation(&mut env, key, Edit::Remove("acme/acme-app@555"), no_github).unwrap_err();
+    assert!(other.message.contains("acme/acme-app@555 is not in"), "another repo's id: {}", other.message);
+    assert!(edit_confirmation(&mut env, key, Edit::Remove("app@101"), no_github).unwrap().is_some(), "its own id");
+    let c = edit_confirmation(&mut env, key, Edit::Remove("domains"), no_github).unwrap().expect("a change");
     assert_eq!(c.words, "Stop agents merging ready PRs in acme/acme-domains (1 repo left; you merge the rest)");
     edit_repo_grant(&mut env, key, &human(), Edit::Remove("domains"), &c, None, no_github).unwrap();
     assert_eq!(agent_repos(&mut env), format!("acme/acme-app@{APP_ID}"));
     let gone = edit_confirmation(&mut env, key, Edit::Remove("domains"), no_github).unwrap_err();
     assert!(gone.message.contains("acme/acme-domains is not in merge.agent_repos"), "{}", gone.message);
-    let c = edit_confirmation(&mut env, key, Edit::Remove("app"), no_github).unwrap();
+    let c = edit_confirmation(&mut env, key, Edit::Remove("app"), no_github).unwrap().expect("a change");
     assert_eq!(c.words, "Merge every ready PR yourself (agents merge none)");
     edit_repo_grant(&mut env, key, &human(), Edit::Remove("app"), &c, None, no_github).unwrap();
     assert_eq!(agent_repos(&mut env), "");
@@ -2085,7 +2094,7 @@ fn an_add_confirmed_against_another_list_is_refused() {
     env.start_session("s1");
     agents_merge(&mut env, "app");
     let key = ops::merge::AGENT_REPOS;
-    let c = edit_confirmation(&mut env, key, Edit::Add("domains"), no_github).unwrap();
+    let c = edit_confirmation(&mut env, key, Edit::Add("domains"), no_github).unwrap().expect("a change");
     let want = "Let agents also merge ready PRs in acme/acme-domains (2 repos in all; you merge the rest)";
     assert_eq!(c.words, want);
     let replaced = Pr {
@@ -2098,13 +2107,53 @@ fn an_add_confirmed_against_another_list_is_refused() {
     let swap = grant_confirmation(&mut env, "app", no_github);
     assert!(swap.words.contains("acme/acme-app (now another GitHub repo by that name)"), "{}", swap.words);
     set_grant(&mut env, &human(), "app", &swap, None, no_github).unwrap();
-    assert_eq!(edit_confirmation(&mut env, key, Edit::Add("domains"), no_github).unwrap().words, want, "same words");
+    assert_eq!(
+        edit_confirmation(&mut env, key, Edit::Add("domains"), no_github).unwrap().expect("a change").words,
+        want,
+        "same words"
+    );
     let p = confirmed(c.words.clone());
     let err = edit_repo_grant(&mut env, key, &session("s1"), Edit::Add("domains"), &c, Some(&p), no_github);
     assert_eq!(err.unwrap_err().code, ErrorCode::Refused, "the list it was confirmed against is gone");
     assert_eq!(agent_repos(&mut env), "acme/acme-app@999", "nothing was added");
     let other = confirmed("Let agents merge ready PRs in every repo".into());
-    let c = edit_confirmation(&mut env, key, Edit::Add("domains"), no_github).unwrap();
+    let c = edit_confirmation(&mut env, key, Edit::Add("domains"), no_github).unwrap().expect("a change");
     let err = edit_repo_grant(&mut env, key, &session("s1"), Edit::Add("domains"), &c, Some(&other), no_github);
     assert_eq!(err.unwrap_err().code, ErrorCode::Refused, "a proof of other words");
+}
+
+/// A local-proof repo whose name now belongs to another GitHub repo is named so, not as changed checks.
+#[test]
+fn a_local_proof_repo_under_another_github_id_is_named_so() {
+    let mut env = Env::new("merge-local-proof-new-id");
+    local_proof_allowed(&mut env, "app");
+    let replaced = Pr {
+        number: 2,
+        synced_at: env.now(),
+        ..pr_row("https://github.com/acme/acme-app/pull/2", "acme/acme-app", 999)
+    };
+    env.advance(1);
+    env.as_(&human(), |tx, _| tx.upsert_pr(&replaced));
+    let words = repo_grant_confirmation(&mut env, ops::local_proof::LOCAL_PROOF_REPOS, "app", no_github).words;
+    assert!(words.contains("of: acme/acme-app (now another GitHub repo by that name): "), "{words}");
+}
+
+/// A change that changes nothing never asks the owner and writes nothing: adding a held repo, in any letter case, is
+/// refused, and the board saving the grant unchanged leaves it as it is.
+#[test]
+fn a_change_that_changes_nothing_asks_nobody_and_writes_nothing() {
+    let mut env = Env::new("merge-setting-no-change");
+    agents_merge(&mut env, "app");
+    let key = ops::merge::AGENT_REPOS;
+    let q = EventQuery { kinds: vec!["setting.set".into()], ..Default::default() };
+    let written = env.db_read(|r| r.events(&q)).len();
+    for same in ["app", "ACME/ACME-APP"] {
+        assert_eq!(edit_confirmation(&mut env, key, Edit::Add(same), no_github).unwrap(), None, "{same}");
+        let c = Confirmation { words: "anything".into(), identity: "anything".into() };
+        let err = edit_repo_grant(&mut env, key, &human(), Edit::Add(same), &c, None, no_github).unwrap_err();
+        assert!(err.message.contains("nothing to change"), "{same}: {}", err.message);
+    }
+    let board = env.try_as(&human(), Source::Ui, |tx, ctx| ops::settings::set(tx, ctx, key, Some("app"), None));
+    assert_eq!(board.unwrap().value, format!("acme/acme-app@{APP_ID}"), "saved unchanged");
+    assert_eq!(env.db_read(|r| r.events(&q)).len(), written, "nothing written");
 }

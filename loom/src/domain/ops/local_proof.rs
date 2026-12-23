@@ -509,7 +509,7 @@ pub fn stored_grant(cfg: &Config, repos: &str) -> Result<String> {
 /// loom's words for the grant changing from `before` to `after` (both as stored, `stored_grant`): each repo it adds,
 /// or whose checks or GitHub id changed, with its checks, every value exactly; each repo it takes away; how many then.
 pub fn change_words(cfg: &Config, before: &str, after: &str) -> String {
-    let d = list::diff(before, after);
+    let d = list::diff(before, after, list::By::Name);
     if d.count == 0 {
         return "Merge PRs only on green CI (no local proof)".to_string();
     }
@@ -519,7 +519,10 @@ pub fn change_words(cfg: &Config, before: &str, after: &str) -> String {
         format!("{}{note}: {}", super::proven::shown(full), checks.join("; "))
     };
     let mut gained: Vec<String> = d.added.iter().map(|e| checked(e, "")).collect();
-    gained.extend(d.replaced.iter().map(|e| checked(e, " (changed)")));
+    gained.extend(d.replaced.iter().map(|(was, e)| match list::id(was) == list::id(e) {
+        true => checked(e, " (checks changed)"),
+        false => checked(e, &format!(" ({})", super::merge::ANOTHER_REPO)),
+    }));
     let removed: Vec<String> = d.removed.iter().map(|e| super::proven::shown(list::name(e))).collect();
     let allowed = format!(
         "Let PRs merge when GitHub refuses to start their CI, on loom's own passing runs, in a fresh export of the head \

@@ -436,38 +436,54 @@ pub fn set(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<&str>, why: Opti
     change(tx, ctx, key, Edit::To(value), why)
 }
 
-/// The owner makes `edit` to a setting that needs no confirmation; in force at the next read.
+/// The owner makes `edit` to a setting that needs no confirmation; in force at the next read. A repo grant that
+/// would stay as it is (the board saving it unchanged) is left so quietly; any other change to it needs his
+/// confirmation (`set_confirmed`).
 pub fn change(tx: &mut dyn Tx, ctx: &Ctx, key: &str, edit: Edit, why: Option<&str>) -> Result<Setting> {
-    let s = spec(key)?;
+    list_only(spec(key)?, edit)?;
     let ctx = owners_setting(ctx, key, edit)?;
     if needs_confirmation(key) {
+        let mut ids = held_ids(&get(&*tx, ctx.cfg, key)?);
+        ids.extend(merge::synced_repo_ids(&*tx)?);
+        if let (Edit::To(_), Ok(None)) = (edit, pending(&*tx, ctx.cfg, key, edit, &ids)) {
+            return current(&*tx, ctx.cfg, key);
+        }
         return Err(Error::refused(format!(
             "{key} changes only once the owner confirmed the exact repos it names: in a terminal, on the board's \
              Settings, or with his system check for an agent's `loom setting set`, `add` or `rm`"
         )));
     }
-    let stored = match edit {
-        Edit::To(v) => v.map(|v| check(s, v)).transpose()?,
-        Edit::Add(_) | Edit::Remove(_) => Some(list_edited(s, &get(&*tx, ctx.cfg, key)?, edit)?),
-    };
-    write(tx, &ctx, key, stored, why)
+    match pending(&*tx, ctx.cfg, key, edit, &merge::RepoIds::new())? {
+        Some((_, stored)) => write(tx, &ctx, key, stored, why),
+        None => unchanged(&*tx, ctx.cfg, key, edit),
+    }
 }
 
-/// `before` with `edit`'s entries added or removed, for a list setting that names no repos.
-fn list_edited(s: &Spec, before: &str, edit: Edit) -> Result<String> {
-    if s.kind != Kind::List {
-        return Err(Error::usage(format!(
-            "{} holds one value, not a list: `loom setting set {} <value>`",
-            s.key, s.key
-        )));
+/// Entries are added to or removed from a list setting only.
+fn list_only(s: &Spec, edit: Edit) -> Result<()> {
+    match (edit, s.kind) {
+        (Edit::To(_), _) | (_, Kind::List) => Ok(()),
+        _ => Err(Error::usage(format!("{} holds one value, not a list: `loom setting set {} <value>`", s.key, s.key))),
     }
+}
+
+/// An edit that changes nothing: a whole value leaves the setting as it is, with nothing written and nobody asked;
+/// an entry added or removed is refused.
+pub fn unchanged(r: &dyn Reader, cfg: &Config, key: &str, edit: Edit) -> Result<Setting> {
     match edit {
-        Edit::Add(v) => Ok(list::with(before, &check(s, v)?, false)),
-        Edit::Remove(v) => {
-            list::without(s.key, before, &list::entries(v).into_iter().map(String::from).collect::<Vec<_>>())
-        }
-        Edit::To(v) => Ok(v.map(|v| check(s, v)).transpose()?.unwrap_or_default()),
+        Edit::To(_) => current(r, cfg, key),
+        Edit::Add(_) | Edit::Remove(_) => Err(Error::usage(format!("{key} already holds that: nothing to change"))),
     }
+}
+
+fn current(r: &dyn Reader, cfg: &Config, key: &str) -> Result<Setting> {
+    Ok(list(r, cfg)?.into_iter().find(|x| x.key == key).expect("a known key"))
+}
+
+/// GitHub's ids for the repos a stored grant names.
+fn held_ids(stored: &str) -> merge::RepoIds {
+    let ids = list::entries(stored).into_iter().filter_map(|e| Some((list::name(e), list::id(e)?.parse().ok()?)));
+    ids.map(|(name, id)| (name.to_ascii_lowercase(), id)).collect()
 }
 
 /// Settings the owner confirms before they change: who merges and which repos merge on local proof, whose words name
@@ -478,8 +494,15 @@ pub fn needs_confirmation(key: &str) -> bool {
 
 /// What the owner confirms before `edit` changes `key`: loom's words for the change against the value in force (each
 /// repo added or taken away, whole), and as its identity the value as it will be stored, with GitHub's ids (`ids`).
-pub fn confirmation(r: &dyn Reader, cfg: &Config, key: &str, edit: Edit, ids: &merge::RepoIds) -> Result<Confirmation> {
-    Ok(confirmed_change(r, cfg, key, edit, ids)?.0)
+/// None when nothing changes, so the owner is never asked to confirm nothing.
+pub fn confirmation(
+    r: &dyn Reader,
+    cfg: &Config,
+    key: &str,
+    edit: Edit,
+    ids: &merge::RepoIds,
+) -> Result<Option<Confirmation>> {
+    Ok(confirmed_change(r, cfg, key, edit, ids)?.map(|(c, _)| c))
 }
 
 /// The confirmation for `edit` (`confirmation`) and the value it stores (None: back to the default).
@@ -489,9 +512,8 @@ fn confirmed_change(
     key: &str,
     edit: Edit,
     ids: &merge::RepoIds,
-) -> Result<(Confirmation, Option<String>)> {
-    let before = get(r, cfg, key)?;
-    let after = edited(cfg, key, &before, edit, ids)?;
+) -> Result<Option<(Confirmation, Option<String>)>> {
+    let Some((before, after)) = pending(r, cfg, key, edit, ids)? else { return Ok(None) };
     let stored = after.clone().unwrap_or_default();
     let words = match key {
         super::local_proof::LOCAL_PROOF_REPOS => super::local_proof::change_words(cfg, &before, &stored),
@@ -507,12 +529,41 @@ fn confirmed_change(
             super::proven::WORDS_MAX
         )));
     }
-    Ok((Confirmation { words, identity: stored }, after))
+    Ok(Some((Confirmation { words, identity: stored }, after)))
+}
+
+/// What `edit` makes of `key` against the value in force: that value, and what `key` stores then (None: back to the
+/// default). None when a list setting would hold the same entries.
+fn pending(
+    r: &dyn Reader,
+    cfg: &Config,
+    key: &str,
+    edit: Edit,
+    ids: &merge::RepoIds,
+) -> Result<Option<(String, Option<String>)>> {
+    let before = get(r, cfg, key)?;
+    let after = edited(cfg, key, &before, edit, ids)?;
+    let same = list::diff(&before, after.as_deref().unwrap_or_default(), entries_by(key)).is_empty();
+    Ok(match spec(key)?.kind == Kind::List && same {
+        true => None,
+        false => Some((before, after)),
+    })
+}
+
+/// How a list setting knows its entries: a repo grant by repo name, any other whole.
+fn entries_by(key: &str) -> list::By {
+    match needs_confirmation(key) {
+        true => list::By::Name,
+        false => list::By::Whole,
+    }
 }
 
 /// What `key` stores once `edit` changes `before`: a whole value as `stored_form` makes it, or `before` with the
-/// entries added (each in place of the entry of its name) or removed. None: back to the default.
+/// entries added (each in place of a different one under its key) or removed. None: back to the default.
 fn edited(cfg: &Config, key: &str, before: &str, edit: Edit, ids: &merge::RepoIds) -> Result<Option<String>> {
+    let s = spec(key)?;
+    list_only(s, edit)?;
+    let grant = needs_confirmation(key);
     let all_repos = || {
         Error::usage(format!(
             "{key} gives agents every repo (*): `loom setting set {key} <repos>` names only the ones they merge"
@@ -523,24 +574,36 @@ fn edited(cfg: &Config, key: &str, before: &str, edit: Edit, ids: &merge::RepoId
         Edit::To(Some(v)) => stored_form(cfg, key, v, ids).map(Some),
         Edit::Add(v) => {
             let added = stored_form(cfg, key, v, ids)?;
-            match (before.trim(), added.as_str()) {
-                (_, "*") => Ok(Some(added)),
-                ("*", _) => Err(all_repos()),
-                _ if needs_confirmation(key) => Ok(Some(list::with(before, &added, true))),
-                _ => Ok(Some(list::with(before, &added, false))),
+            match (grant, before.trim(), added.as_str()) {
+                (true, _, "*") => Ok(Some(added)),
+                (true, "*", _) => Err(all_repos()),
+                _ => Ok(Some(list::with(before, &added, entries_by(key), grant))),
             }
         }
         Edit::Remove(v) => {
-            let names = match needs_confirmation(key) {
-                true => merge::repo_names(cfg, &check(spec(key)?, v)?)?,
-                false => list::entries(v).into_iter().map(String::from).collect(),
-            };
-            if before.trim() == "*" && names.iter().any(|n| n != "*") {
+            let gone = taken_away(cfg, key, &check(s, v)?)?;
+            if grant && before.trim() == "*" && gone.iter().any(|g| g != "*") {
                 return Err(all_repos());
             }
-            list::without(key, before, &names).map(Some)
+            list::without(key, before, &gone, entries_by(key)).map(Some)
         }
     }
+}
+
+/// The entries `value` takes away from `key`: for a repo grant each repo's canonical `owner/name`, with the `@id` it
+/// was named with, or `*`; for any other list each entry.
+fn taken_away(cfg: &Config, key: &str, value: &str) -> Result<Vec<String>> {
+    let entries = list::entries(value).into_iter();
+    if !needs_confirmation(key) {
+        return Ok(entries.map(String::from).collect());
+    }
+    entries
+        .map(|e| match (e, list::id(e)) {
+            ("*", _) => Ok("*".to_string()),
+            (_, None) => merge::repo_name(cfg, e),
+            (_, Some(id)) => Ok(format!("{}@{id}", merge::repo_name(cfg, list::name(e))?)),
+        })
+        .collect()
 }
 
 /// The ids loom has for the repos `edit` names, the rest to ask GitHub (`merge::GrantIds::complete`); none for a
@@ -574,7 +637,9 @@ pub fn set_confirmed(
     spec(key)?;
     let mut ids = confirmed.ids_after.clone();
     ids.extend(merge::synced_repo_ids(&*tx)?);
-    let (now, stored) = confirmed_change(&*tx, ctx.cfg, key, edit, &ids)?;
+    let Some((now, stored)) = confirmed_change(&*tx, ctx.cfg, key, edit, &ids)? else {
+        return unchanged(&*tx, ctx.cfg, key, edit);
+    };
     let ctx = match ctx.is_human() {
         true => owners_setting(ctx, key, edit)?,
         false => ctx.clone(),
@@ -639,7 +704,7 @@ fn write(tx: &mut dyn Tx, ctx: &Ctx, key: &str, value: Option<String>, why: Opti
         data["why"] = json!(w);
     }
     emit(tx, ctx, ctx.event(ty::SETTING_SET).subject(key).data(data))?;
-    Ok(list(&*tx, ctx.cfg)?.into_iter().find(|x| x.key == key).expect("a known key"))
+    current(&*tx, ctx.cfg, key)
 }
 
 /// Every setting with its value and provenance.

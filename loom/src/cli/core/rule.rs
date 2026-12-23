@@ -167,7 +167,10 @@ fn change_setting(app: &mut App, key: &str, edit: settings::Edit, why: Option<&s
     }
     let agent = app.read(|_, ctx| Ok(ctx.actor.kind == ActorKind::Agent))?;
     let ids = repo_ids(app, key, edit)?;
-    let confirmation = app.read(|r, ctx| settings::confirmation(r, ctx.cfg, key, edit, &ids))?;
+    let Some(confirmation) = app.read(|r, ctx| settings::confirmation(r, ctx.cfg, key, edit, &ids))? else {
+        let s = app.read(|r, ctx| settings::unchanged(r, ctx.cfg, key, edit))?;
+        return Out::new(&s, setting_line(&s));
+    };
     let act = crate::owner::Act::of_key(key);
     let proven = match agent {
         true => Some(proven::Proven::by(confirmation.words.clone(), None, &|w| crate::owner::prove_fresh(act, w))?),

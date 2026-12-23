@@ -546,7 +546,7 @@ impl Proving {
         let key = ops::local_proof::LOCAL_PROOF_REPOS;
         let ids = ops::merge::RepoIds::from([("acme/acme-app".into(), 101)]);
         let edit = ops::settings::Edit::To(Some("acme/acme-app"));
-        let c = db.read(|r| ops::settings::confirmation(r, &cfg, key, edit, &ids)).unwrap();
+        let c = db.read(|r| ops::settings::confirmation(r, &cfg, key, edit, &ids)).unwrap().expect("a change");
         db.write(|tx| {
             tx.upsert_pr(&pr)?;
             let ctx = loom::cli::app::Caller::default().resolve(&*tx, &cfg, T0.parse().unwrap(), Source::Ui)?;

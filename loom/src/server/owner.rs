@@ -113,7 +113,8 @@ pub struct SettingEdit {
 }
 
 /// What the board must show the owner, and send back once he confirmed, before he saves `value` for `key`; null for
-/// a setting that needs none. GitHub gives the id of a repo loom synced no PR of.
+/// a setting that needs none, or a value that changes nothing (saved as it is, nothing is written). GitHub gives the
+/// id of a repo loom synced no PR of.
 pub async fn setting_confirmation(
     State(s): State<Shared>,
     Path(key): Path<String>,
@@ -128,7 +129,7 @@ pub async fn setting_confirmation(
             ops::settings::confirmation(r, ctx.cfg, &key, ops::settings::Edit::To(req.value.as_deref()), &ids)
         })
         .await?;
-    Ok(Json(Some(confirmation)))
+    Ok(Json(confirmation))
 }
 
 pub async fn set_setting(

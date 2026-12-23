@@ -4,7 +4,10 @@ mod common;
 
 use std::process::Output;
 
-use common::{T0, temp_dir};
+use common::{Env, T0, session, temp_dir};
+use loom::domain::model::Source;
+use loom::domain::ops::settings::{self, Edit};
+use loom::error::ErrorCode;
 use loom::store::{Db, Store};
 use serde_json::{Value, json};
 
@@ -94,5 +97,18 @@ fn a_plain_list_changes_entry_by_entry() {
     let v = cli.ok(&["setting", "rm", "cockpit.distinct_words", "qa", "dev"]);
     assert_eq!(v["value"], "prod,production,staging,preprod,uat");
     assert_eq!(cli.run(&["setting", "rm", "cockpit.distinct_words", "nope"]).status.code(), Some(2));
+    let v = cli.ok(&["setting", "add", "cockpit.distinct_words", "prod@x"]);
+    assert_eq!(v["value"], "prod,production,staging,preprod,uat,prod@x", "a plain entry is known whole");
     assert_eq!(cli.run(&["setting", "add", "room.page", "3"]).status.code(), Some(2), "not a list");
+}
+
+/// Entries go only into a list: adding one to another setting is refused as such, before any check of who asks.
+#[test]
+fn an_entry_for_a_setting_that_is_no_list_is_refused_first() {
+    let mut env = Env::new("setting-list-not-a-list");
+    env.start_session("s1");
+    let added =
+        env.try_as(&session("s1"), Source::Cli, |tx, ctx| settings::change(tx, ctx, "room.page", Edit::Add("3"), None));
+    let err = added.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage, "{}", err.message);
 }

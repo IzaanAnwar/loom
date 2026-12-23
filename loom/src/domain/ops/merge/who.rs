@@ -120,14 +120,16 @@ pub fn canonical_repos(cfg: &Config, value: &str, ids: &RepoIds) -> Result<Strin
     Ok(out.join(","))
 }
 
-/// The repos `value` names, each as its canonical `owner/name`, and `*` as itself: what a removal takes away.
-pub fn repo_names(cfg: &Config, value: &str) -> Result<Vec<String>> {
-    let mut names = granted_repos(cfg, value)?;
-    if value.split(',').any(|x| x.trim() == "*") {
-        names.push("*".into());
+/// The canonical `owner/name` of the one repo `name` names (a key, a name or `owner/name`).
+pub fn repo_name(cfg: &Config, name: &str) -> Result<String> {
+    match granted_repos(cfg, name)?.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(Error::usage(format!("{name} names no one repo: name it as owner/name or its [gh.repos] key"))),
     }
-    Ok(names)
 }
+
+/// How the owner's words mark a repo whose name now belongs to another GitHub repo.
+pub const ANOTHER_REPO: &str = "now another GitHub repo by that name";
 
 /// "1 repo", "3 repos".
 pub fn repo_count(n: usize) -> String {
@@ -144,7 +146,7 @@ pub fn change_words(before: &str, after: &str) -> String {
     if after == "*" {
         return "Let agents merge ready PRs in every repo".to_string();
     }
-    let d = list::diff(before, after);
+    let d = list::diff(before, after, list::By::Name);
     let shown = |entries: &[&str]| entries.iter().map(|e| proven::shown(list::name(e))).collect::<Vec<_>>().join(", ");
     if d.count == 0 {
         return "Merge every ready PR yourself (agents merge none)".to_string();
@@ -160,9 +162,7 @@ pub fn change_words(before: &str, after: &str) -> String {
         _ => {}
     }
     let mut gained: Vec<String> = d.added.iter().map(|e| proven::shown(list::name(e))).collect();
-    gained.extend(
-        d.replaced.iter().map(|e| format!("{} (now another GitHub repo by that name)", proven::shown(list::name(e)))),
-    );
+    gained.extend(d.replaced.iter().map(|(_, e)| format!("{} ({ANOTHER_REPO})", proven::shown(list::name(e)))));
     let (gained, removed, n) = (gained.join(", "), shown(&d.removed), repo_count(d.count));
     match (gained.is_empty(), removed.is_empty()) {
         (false, false) => format!(
