@@ -76,7 +76,7 @@ first; nothing is written when it is declined. Each dialog is recorded as an `ow
 | Page | Operations |
 |---|---|
 | Now, Home, Decisions | `now.get`, `home.get`, `cards.list`, `board.get`, `decision.list {state?}`, `decision.get {id}`, `decision.card {id}`, `decision.done {id}`, `decision.drop {id}`, `decision.explain {id, note?}`, `decision.supersede {id, answer, reason}`, `plan.approve {id, decision}`, `presence.set {away_for?}` |
-| Room | `room.who`, `room.channels`, `room.stream {channel?, before?, notices}`, `room.read {channel, upto?}`, `room.message {id}`, `room.post {to?, teammate?, text, work?, reply_to?, kind?, by?}` (`teammate`: `to` is a teammate the hub lists; refused unless `[team]` has them; `to: "work:<ID>"`, or no `to` with `work`, reaches the item's sessions, as `room say --work`), `room.threads {hours?}`, `room.thread {id}` (as `GET /api/room/threads/:work`, with `reaches`), `room.digest {hours?}`, `room.search {q, work?}`, `room.owner`, `room.snapshot` (`Snapshot`, the `Room` as `room who` fills it with desks and runtimes, plus `spots` as `room desk spots`, `away` (pinned desks of sessions not in the room: {handle, desk, seen_at}, left out when none), `pairs` as `room near` and `seq`, the newest event's; additive: `owner`, the owner's id as events' `who` and `to` name the owner, and each session's `needs_you`, the owner's open decisions it or its subagents asked plus their requests to the owner still unanswered, counted once each and left out at 0), `room.events {since_seq, limit?}` (`Feed` {events, next_seq, reset?, presence}: the `msg.sent`, `run.started`, `run.ended`, `run.lost`, `session.started`, `session.ended`, `session.named` and `room.desk_*` events after `since_seq`, oldest first, at most 500, each `RoomEvent` {seq, at, kind, who?, to?, id?, msg_kind?, text? (a message's first 80 characters, likely secrets withheld), desk?, swapped? (a pin's displaced desk), why? (`new`, `nearer`, `lapsed`)}; `presence` is each desk's session {handle, status, since?} now; read again from `next_seq`; `reset` when `since_seq` was past the newest event, so the app reads the snapshot again), `room.desk.pin {session, x, z}`, `room.desk.unpin {session}`, `room.desk.hold {secs}` (as `room desk`, the owner's), `secret.send {to, label, value}`, `secret.waiting`, `secret.open {id}` |
+| Room | `room.who`, `room.channels`, `room.stream {channel?, before?, notices}`, `room.read {channel, upto?}`, `room.message {id}`, `room.post {to?, teammate?, text, work?, reply_to?, kind?, by?}` (`teammate`: `to` is a teammate the hub lists; refused unless `[team]` has them; `to: "work:<ID>"`, or no `to` with `work`, reaches the item's sessions, as `room say --work`), `room.threads {hours?}`, `room.thread {id}` (as `GET /api/room/threads/:work`, with `reaches`), `room.digest {hours?}`, `room.search {q, work?}`, `room.owner`, `room.snapshot` (`Snapshot`, the `Room` as `room who` fills it with desks and runtimes, plus `spots` as `room desk spots`, `away` (pinned desks of sessions not in the room: {handle, desk, seen_at}, left out when none), `pairs` as `room near` and `seq`, the newest event's; additive: `owner`, the owner's id as events' `who` and `to` name the owner, and each session's `needs_you`, the owner's open decisions any run of the session asked or joined, ended subagents included, plus its live members' requests to the owner not yet answered (no freshness window), one question counted once (a request `--covered-by` a decision is that decision) and left out at 0), `room.events {since_seq, limit?}` (`Feed` {events, next_seq, reset?, presence}: the `msg.sent`, `run.started`, `run.ended`, `run.lost`, `session.started`, `session.ended`, `session.named` and `room.desk_*` events after `since_seq`, and `needs_you` (a decision for the owner asked, joined, answered or closed: `id` the decision, `who` the session whose hand may change; a cue to read `room.snapshot` again, never a count), oldest first, at most 500, each `RoomEvent` {seq, at, kind, who?, to?, id?, msg_kind?, text? (a message's first 80 characters, likely secrets withheld), desk?, swapped? (a pin's displaced desk), why? (`new`, `nearer`, `lapsed`)}; `presence` is each desk's session {handle, status, since?} now; read again from `next_seq`; `reset` when `since_seq` was past the newest event, so the app reads the snapshot again), `room.desk.pin {session, x, z}`, `room.desk.unpin {session}`, `room.desk.hold {secs}` (as `room desk`, the owner's), `secret.send {to, label, value}`, `secret.waiting`, `secret.open {id}` |
 | Agents, runs, team | `agents.list`, `run.get {id}`, `session.get {id}`, `session.message {id, text}`, `session.name {id, name}`, `coord.get`, `team.get`, `capacity.get`, `claim.release {kind, target}`, `area.release {repo, glob?}` |
 | Item page | `work.get {id}`, `work.why {id}`, `work.comment {id, body_md, mirror}`, `work.handoff.set {id, body_md}`, `work.plan {id, horizon, rank?}`, `work.plan.live {id}`, `work.plan.report {id}`, `work.burnup {id}`, `work.pr.link {id, pr}`, `work.pr.dismiss {id, pr, reason?}` |
 | Roadmap and plans | `roadmap.get {done_since?}`, `roadmap.seen {seq}`, `roadmap.promote {id}`, `epics.list`, `planned.get`, `planned.issue {issue, horizon?}`, `planned.park {refs}`, `overview.get`, `progress.get {weeks?}`, `flow.get {weeks?}` |
@@ -156,6 +156,247 @@ stays listed and swept however old. The pre-bash guard refuses `sleep`, CI watch
 nothing pushed, no `gh` write of its own and no CI or head wait of its fired since (`cli/hook/poll.rs`, from the
 run's Bash calls since its last such fire, read on the session's wait fires alone, and everyone's pushes that moved a
 ref), names the wait instead, and records `poll.refused`.
+
+## The town (desktop)
+
+The Room page of the desktop app draws loom as a town. The town is a projection of the event log plus a little owner
+state: every number on it is loom's, read again on each delta, and the page only draws. It is reduced in the app's
+core (`domain::town`, held by the desktop runtime), never in an agent's hook, and only while the page reads it; a
+closed or hidden page costs nothing. No town operation calls a model, writes an inbox item or wakes an agent, except
+`town.say`, the owner's own message (`tests/town_zero_tokens.rs`).
+
+### Operations
+
+| Operation | Arguments | Result |
+|---|---|---|
+| `town.snapshot` | `{}` | `TownSnapshot` |
+| `town.next` | `{cursor}` | `TownDelta`: the ops after `cursor`, empty when nothing changed |
+| `town.pin` | `{resident, district, x, z}` | `{op: "lot", ...}`: the owner pins a session's home; snapped to the nearest lot |
+| `town.unpin` | `{resident}` | `{op: "lot", ...}` |
+| `town.hold` | `{secs}` | as `room.desk.hold`: loom moves no home while the owner drags (0 releases) |
+| `town.route` | `{to}` | `RoutePlan`: how a letter to `to` would travel and what it costs; a pure read |
+| `town.say` | `{to, text, reply_to?, choice?}` | `{letter: LetterView, plan: RoutePlan}`: the owner's letter, as `room.post` |
+| `town.receipts` | `{letter}` | `[LetterView]`: one per recipient |
+| `town.plaque` | `{resident}` | `PlaqueDetail`: a retired resident's record |
+| `town.laws` | `{}` | `[LawView]`, revoked ones included |
+| `town.law.make` | `{kind, from?}` | `LawView`: a critical act (the owner's proof every time); `from` the decisions it answers |
+| `town.law.revoke` | `{law}` | `LawView` |
+| `town.yard` | `{}` | `[PlotView]` |
+
+`town.next` answers at once: the core serves every page from one worker, so it never parks a call. The page keeps
+one call in flight and asks again only after it applied the last answer, on the host's change wake (`changes.poll`)
+or at most once a second while visible, and stops asking while hidden. A page that asks slowly gets fewer, larger
+deltas, never a queue. The page treats `cursor` as opaque and sends back the last one it got.
+
+A clear on a roadblock names an existing operation (`Clear.op`, `Clear.args`); the page calls that operation, under
+its own rules and act class. The town adds no power of its own.
+
+### Types
+
+```ts
+type TownCursor = { epoch: string; seq: number; tick: number; v: number };
+// epoch: this database and its rebuild generation; another one means resync. seq: the newest event folded in.
+// tick: the core's op counter. v: the protocol version (1).
+
+type TownSnapshot = {
+  cursor: TownCursor;
+  clock: string;                 // the owner's local time as loom reads it ("Thu 24 Dec · 10:30")
+  summary: Summary;
+  districts: DistrictView[];
+  residents: ResidentView[];     // the living and the parked; the retired are plaques
+  blocks: BlockView[];
+  letters: LetterView[];         // letters not yet confirmed or answered: on doorsteps and benches
+  plaques: PlaqueView[];         // the newest 200
+  hall: HallView;
+  yard: PlotView[];
+};
+
+type TownDelta = {
+  cursor: TownCursor;
+  ops: TownOp[];
+  resync?: TownSnapshot;         // the cursor's epoch changed or it fell behind the core's ring: start again
+  dropped?: { cues: number };    // cues coalesced away under load ("+14 messages")
+};
+
+type TownOp =
+  | { op: 'res+'; r: ResidentView }                       // born, resumed, or came into view
+  | { op: 'res~'; id: string; f: Partial<ResidentView> }  // fields that changed, merged field by field
+  | { op: 'res-'; id: string; why: 'retired' | 'gone' }   // retired (a plaque follows) or out of view
+  | { op: 'lot'; id: string; district: string; x: number; z: number; pinned: boolean }
+  | { op: 'dist'; d: DistrictView }
+  | { op: 'dist-'; id: string }
+  | { op: 'blk+'; b: BlockView }
+  | { op: 'blk~'; id: string; f: Partial<BlockView> }
+  | { op: 'blk-'; id: string; why: 'cleared' | 'resolved' }
+  | { op: 'mail'; m: LetterView }                         // a letter's state changed
+  | { op: 'sum'; s: Partial<Summary> }
+  | { op: 'plaque'; p: PlaqueView }
+  | { op: 'hall'; h: HallView }
+  | { op: 'yard'; p: PlotView }
+  | { op: 'cue'; c: Cue };                                // acted out once, never state
+
+type Cue =                       // perishable: a cue older than 5 s when read is dropped and counted
+  | { k: 'talk'; from: string; to: string; id: string; kind: string; text: string } // ≤ 80 chars, masked
+  | { k: 'ring'; from: string; id: string; text: string }                          // a letter to everyone
+  | { k: 'arrive' | 'leave'; who: string }
+  | { k: 'shipped'; who: string; pr: string }
+  | { k: 'cleared'; block: string; by: string };
+
+type ResidentKind = 'owner' | 'session' | 'helper' | 'teammate' | 'guest';
+type ResidentStatus = 'busy' | 'idle' | 'resting' | 'waiting' | 'limited' | 'dark' | 'parked';
+
+type ResidentView = {
+  id: string;                    // "r_" + ULID, minted once with the name
+  kind: ResidentKind;
+  name: string;                  // the given name, unique among the living ("Mika")
+  full_name: string;             // never reused ("Mika Okafor"); a session's is its name
+  handle: string;                // the address messages use: "Haru", "Haru/builder-22" (kept forever as an alias)
+  role?: string;                 // builder | reviewer | research | qa | designer | explore | agent
+  runtime?: string;              // claude | codex
+  parent?: string;               // a helper's session, by resident id
+  district: string;              // a DistrictView id; a helper's is its session's
+  lot?: { x: number; z: number; pinned: boolean };  // a session's home, world metres, snapped to a lot
+  seat?: number;                 // a helper's bench at its session's workshop, 0 up, by arrival
+  status: ResidentStatus;
+  since?: string;
+  action?: string;               // its last tool call in plain words
+  action_at?: string;
+  work?: string;                 // the item it works on
+  needs_you?: number;            // a session's open questions for the owner, its helpers' included; loom's count
+  letters?: number;              // letters for it not yet confirmed
+  block?: string;                // the roadblock that stops it, by id
+  look_seed: number;             // hash of full_name: hair, accessory, colours
+};
+
+type DistrictView = {
+  id: string;                    // the repo key ("loom")
+  name: string;
+  hue: string;                   // "#rrggbb", fixed per id
+  x: number; z: number;          // its centre, placed by loom; the owner may pin it
+  pinned: boolean;
+  lots: number;                  // homes its street has room for
+  shipped: number;               // items in prod in the last 30 days: a floor each
+  review: number;                // items in review: a crate each
+  landed: number;                // items that reached prod since the owner was last here
+};
+
+type BlockKind = 'ask' | 'gate' | 'disk' | 'slot' | 'lock' | 'ci' | 'hold' | 'limit' | 'reach';
+type BlockView = {
+  id: string;                    // stable from its cause: "disk", "slot:builders", "lock:heavy", "ask:D-12", ...
+  kind: BlockKind;
+  title: string;                 // loom's words ("Builders wait for disk · 3.2 GB free · 2 waiting")
+  stops: string[];               // resident ids it stops now
+  holder?: string;               // who holds the resource, by resident id
+  caused_by?: string;            // the block its holder is in: a chain to the root
+  root: string;                  // the chain's root block id (itself when none)
+  since: string;
+  severity: 'stops' | 'slows';
+  blast: { residents: number; resident_minutes: number };  // this block and everything it causes downstream
+  district?: string;             // where its barrier stands; none means the town gate
+  facts: number[];               // event seqs that prove it
+  clears: Clear[];               // the root's clear first
+};
+
+type Clear = {
+  label: string;
+  op: string;                    // an existing desktop operation
+  args: Record<string, unknown>;
+  act: 'ordinary' | 'prod' | 'merge' | 'money' | 'secret' | 'delete' | 'grant' | 'owner_identity';
+  proof: boolean;                // Touch ID will be asked
+  who: 'owner' | 'holder' | 'anyone';
+  effect?: string;
+};
+
+type LetterState = 'queued' | 'offered' | 'confirmed' | 'answered' | 'held' | 'parked' | 'proxied' | 'returned';
+type LetterView = {
+  id: string;                    // M-n
+  to: string;                    // the recipient, by resident id
+  from: string;                  // resident id, or "owner"
+  state: LetterState;
+  at: string;                    // when it reached this state
+  via?: string;                  // "after its Edit call", "through Haru", "at its next prompt"
+  text: string;                  // ≤ 80 chars, masked
+};
+
+type RoutePlan = {
+  to: string;                    // resident id
+  path: LetterState[];           // the states it will pass
+  wakes: string[];               // residents it would wake (a turn each)
+  turns: number;                 // model turns the send costs
+  note: string;                  // "at its next tool call"; "Codex sessions read mail at their next prompt"
+  choices?: { id: 'resume_parent' | 'doorstep' | 'holder' | 'plaque'; label: string; wakes: string[]; turns: number }[];
+};
+
+type PlaqueView = {
+  id: string;                    // the resident id
+  name: string; full_name: string;
+  role?: string;
+  of?: string;                   // its session's name
+  from: string; to: string;      // born, retired
+  prs: number;                   // PRs merged from its runs
+  items: number;                 // items done that its runs worked on
+  built: string;                 // loom's line from those facts ("LOOM-919 disk floors · 3 PRs merged")
+};
+type PlaqueDetail = PlaqueView & {
+  runs: { id: string; work?: string; started: string; ended?: string; outcome?: string }[];
+  merged: { url: string; title: string; at: string }[];
+  done: { id: string; title: string; at: string }[];
+  letters: LetterView[];         // mail left on the plaque
+};
+
+type HallView = {
+  laws: LawView[];               // standing laws only
+  throttle: { on: boolean; until?: string };
+  builders: { live: number; limit: number; queued: number };
+  yard: { slots: number; used: number; budget_pct: number; spent_pct: number; push: boolean };
+};
+
+type LawView = {
+  id: string;                    // L-n
+  kind: string;                  // the kind of ask it grants: "config:gh.repos"
+  label: string;                 // loom's words for it
+  made_at: string;
+  uses: number;                  // receipts so far
+  last_used?: string;
+  revoked_at?: string;
+};
+
+type PlotView = {
+  id: string;                    // Y-n
+  repo: string; branch: string;  // "yard/<name>/<slug>", local only
+  by: string;                    // resident id
+  opened_at: string; expires_at: string;
+  state: 'open' | 'capped' | 'archived' | 'promoted';
+  work?: string;                 // the item it was promoted to
+};
+
+type Summary = {
+  homes: number; helpers: number;
+  need_you: number;              // the door's count: open owner questions, each once; the same number as the door
+  letters: number;               // letters not yet confirmed
+  laws: number; plaques: number; yard: number;
+  disk_free_gb?: number;
+  everyone?: { from: string; text: string; at: string };  // the last letter to everyone
+};
+```
+
+### Coalescing and freshness
+
+- `res~` patches to one resident merge field by field, the last write winning; `blk~` likewise.
+- Cues keep at most one `talk` per sender and three `ring`s; the rest count in `dropped`.
+- A cursor more than 4096 ops behind, or from another epoch, gets `resync`.
+- `needs_you` and `summary.need_you` are recounted by loom from the open decisions and requests whenever the log
+  moves; the page never adds or subtracts.
+
+### Names
+
+A resident's name is a fact: `resident.named` (subject the resident id; data `{kind, name, full_name, handle, role?,
+parent?, session_id, agent_id?}`, dedupe `resident.named:<agent_id | session_id>`) is minted once, inside the
+SubagentStart write, from a fixed pool of given and family names. The given name is unique among the living,
+case-insensitively, and is not handed out again until 72 h after its last holder retired; a full name is never used
+twice. A resumed subagent keeps its agent id, so it keeps its name; a re-fired start mints nothing. A session's
+resident takes the session's name. `msg::resolve` reads a name, `<session>/<name>`, the full name, and the old handle
+(`Haru/builder-22`), which stays an alias forever. The SubagentStart line names the helper instead of its handle.
 
 ## Files and ownership
 
