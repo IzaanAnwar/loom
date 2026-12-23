@@ -124,6 +124,13 @@ pub struct PrNode {
     pub base_ref_oid: Option<String>,
     #[serde(default)]
     pub base_ref: Option<BaseRef>,
+    /// The PR's repository as the viewer may act on it.
+    #[serde(default)]
+    pub base_repository: Option<ViewerRepo>,
+    /// The latest event that starts the PR's workflows again on an unchanged head: a force push, a reopen or a
+    /// draft marked ready.
+    #[serde(default)]
+    pub restarts: Option<Nodes<Restart>>,
     pub author: Option<Login>,
     pub merge_commit: Option<Oid>,
     pub review_decision: Option<String>,
@@ -237,6 +244,22 @@ pub struct FileNode {
     /// ADDED, MODIFIED, DELETED, RENAMED, COPIED or CHANGED; a RENAMED or COPIED path's source isn't listed.
     #[serde(default)]
     pub change_type: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerRepo {
+    /// ADMIN, MAINTAIN, WRITE, TRIAGE or READ.
+    pub viewer_permission: Option<String>,
+}
+
+/// A timeline event after which GitHub runs the PR's workflows again: a force push names the head it pushed.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restart {
+    pub created_at: Option<Ts>,
+    #[serde(default)]
+    pub after_commit: Option<Oid>,
 }
 
 /// The PR's base branch, with its protection rule when the token may read it.

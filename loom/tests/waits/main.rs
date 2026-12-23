@@ -301,6 +301,7 @@ fn a_ci_wait_held_on_a_missing_required_check_ends_as_held() {
     let found = settle(&mut env, "s1", &w.id, &fake).found.unwrap();
     assert_eq!(found.outcome, "held");
     assert!(found.detail.contains("required checks not reported yet: e2e"), "{}", found.detail);
+    assert!(found.detail.contains("arm `loom wait ci` again"), "a held wait isn't final: {}", found.detail);
 }
 
 /// A cancelled CI run ends a CI wait as cancelled, never as a failure or a pass.

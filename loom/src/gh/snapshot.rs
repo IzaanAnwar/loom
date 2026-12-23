@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::ci::{self, CiTiming};
+use super::ci::{self, CiFacts};
 use super::node::{CheckBranch, CheckContext, CheckWorkflowRun, PrNode};
 use crate::clock::Ts;
 use crate::domain::model::*;
@@ -50,6 +50,8 @@ pub struct CiRun {
     pub checks: Vec<(String, bool)>,
     /// When the last check finished.
     pub at: Option<Ts>,
+    /// Why the head is red when no check names it (a workflow that failed before running a job).
+    pub reason: Option<String>,
 }
 
 /// A submitted GitHub review by someone other than the author.
@@ -69,7 +71,7 @@ pub struct Who<'a> {
     pub stale_before: Option<Ts>,
 }
 
-pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, timing: CiTiming) -> Snapshot {
+pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, facts: CiFacts) -> Snapshot {
     let login = n.author.as_ref().map(|a| a.login.clone());
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let own = login.as_deref().is_some_and(|a| who.self_logins.iter().any(|s| same(a, s)));
@@ -102,7 +104,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, timing: CiTiming) -> 
     };
     let commit = n.commits.iter().next().map(|c| &c.commit);
     let rollup = commit.and_then(|c| c.status_check_rollup.as_ref());
-    let ci::Verdict { state: ci, contexts, hold: ci_hold, blocked: ci_blocked } = ci::verdict(n, commit, now, timing);
+    let ci::Verdict { state: ci, contexts, hold: ci_hold, blocked: ci_blocked } = ci::verdict(n, commit, now, facts);
     let checks: Vec<Value> = contexts.iter().map(|c| check_json(c)).collect();
     let failed_checks = contexts
         .iter()
@@ -160,7 +162,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, timing: CiTiming) -> 
         more_checks: rollup.is_some_and(|r| r.truncated()),
         ci_hold,
         ci_blocked,
-        head_seen_at: timing.head_seen,
+        head_seen_at: facts.head_seen,
         unrelated_check_urls: rollup
             .into_iter()
             .flat_map(|r| r.contexts.checks.iter())
@@ -222,6 +224,7 @@ pub fn snapshot(repo: &str, n: &PrNode, who: Who, now: Ts, timing: CiTiming) -> 
                 failed: checks.iter().filter(|(_, ok)| !*ok).map(|(n, _)| n.clone()).collect(),
                 checks,
                 at: contexts.iter().filter_map(|c| c.completed_at.or(c.created_at)).max(),
+                reason: pr.detail.ci_hold.clone().filter(|_| ci == CiState::Failure),
             })
         }
         _ => None,
@@ -412,16 +415,35 @@ mod tests {
         assert_eq!(job(json!([]))["not_started"], Value::Null);
     }
 
+    /// A head red from a workflow that never ran a job says why in its `pr.ci` run, as no check names it.
+    #[test]
+    fn a_run_red_without_a_failed_check_says_why() {
+        let lint = json!({"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
+            "completedAt": "2026-11-04T11:30:00Z"});
+        let broken = json!({"status": "COMPLETED", "conclusion": "STARTUP_FAILURE", "app": {"slug": "github-actions"}});
+        let commit = json!({"oid": "6e0167e", "checkSuites": {"nodes": [broken]},
+            "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": [lint]}}});
+        let node = json!({"number": 1, "title": "t", "url": "https://github.com/o/r/pull/1", "state": "OPEN",
+            "isDraft": false, "createdAt": "2026-11-04T11:00:00Z", "headRefName": "b", "headRefOid": "6e0167e",
+            "commits": {"nodes": [{"commit": commit}]}});
+        let node: PrNode = serde_json::from_value(node).unwrap();
+        let who = Who { self_logins: &[], author_id: None, work_id: None, stale_before: None };
+        let at = "2026-11-04T12:00:00Z".parse().unwrap();
+        let run = snapshot("o/r", &node, who, at, CiFacts::default()).ci_run.unwrap();
+        assert!(!run.ok && run.failed.is_empty(), "{run:?}");
+        assert!(run.reason.as_deref().is_some_and(|r| r.contains("failed before running a job")), "{run:?}");
+    }
+
     #[test]
     fn open_and_merged_prs_keep_their_changed_files() {
         let repos: Value = serde_json::from_str(include_str!("../../fixtures/gh/graphql-repos.json")).unwrap();
         let mut node = repos.pointer("/data/open/nodes/0").unwrap().clone();
         let now: Ts = "2026-11-04T12:00:00Z".parse().unwrap();
         let who = || Who { self_logins: &[], author_id: None, work_id: None, stale_before: None };
-        let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now, CiTiming::default());
+        let open = snapshot("r", &serde_json::from_value(node.clone()).unwrap(), who(), now, CiFacts::default());
         assert_eq!(open.pr.detail.files.len(), 2, "the council reads an open PR's paths (migration numbers)");
         node["state"] = "MERGED".into();
-        let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now, CiTiming::default());
+        let merged = snapshot("r", &serde_json::from_value(node).unwrap(), who(), now, CiFacts::default());
         assert_eq!(merged.pr.detail.files, vec!["internal/dnssec/rollover.go", "migrations/0042_ds.sql"]);
         assert_eq!(merged.pr.detail.changed_files, Some(2));
     }
@@ -441,7 +463,7 @@ mod tests {
         let logins = vec!["owner-work".to_string(), "ownerpersonal".to_string()];
         let who = Who { self_logins: &logins, author_id: None, work_id: None, stale_before: None };
         let at = "2026-11-04T12:00:00Z".parse().unwrap();
-        let snap = snapshot("r", &serde_json::from_value(node).unwrap(), who, at, CiTiming::default());
+        let snap = snapshot("r", &serde_json::from_value(node).unwrap(), who, at, CiFacts::default());
         assert!(snap.own, "a PR written under an alias is the owner's own");
     }
 

@@ -181,12 +181,14 @@ async fn jira_leased(db: &DbHandle) -> Result<(), String> {
 pub async fn settle_waits(db: &DbHandle) -> Result<(), String> {
     let read = db.read(|r, ctx| {
         let triggers: Vec<_> = ops::wait::unsettled(r, None)?.into_iter().map(|w| w.trigger).collect();
-        Ok((ops::wait::pr_targets(r)?, triggers, ctx.cfg.clone(), cmd::timeout(r, ctx.cfg)))
+        let have = crate::gh::required::Required::load(r)?;
+        Ok((ops::wait::pr_targets(r)?, triggers, ctx.cfg.clone(), cmd::timeout(r, ctx.cfg), have))
     });
-    let (prs, triggers, cfg, timeout) = read.await.map_err(|e| e.message)?;
+    let (prs, triggers, cfg, timeout, have) = read.await.map_err(|e| e.message)?;
     for pr in prs {
-        let (cfg, at) = (cfg.clone(), now(db).await?);
-        let fetched = tokio::task::spawn_blocking(move || crate::gh::sync::fetch_pr(&cfg, &pr, timeout, at))
+        let (cfg, have, at) = (cfg.clone(), have.clone(), now(db).await?);
+        let fetched =
+            tokio::task::spawn_blocking(move || crate::gh::sync::fetch_pr(&cfg, &pr, &have, timeout, at))
             .await
             .map_err(|e| e.to_string())?;
         match fetched {

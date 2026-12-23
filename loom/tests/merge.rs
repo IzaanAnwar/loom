@@ -81,6 +81,8 @@ struct Pull<'a> {
     author: &'a str,
     /// `main` requires branches to be up to date (None: GitHub didn't say).
     strict: Option<bool>,
+    /// When the PR was last reopened or marked ready; empty: never.
+    restarted: &'a str,
 }
 
 impl Pull<'static> {
@@ -102,6 +104,7 @@ impl Pull<'static> {
         state: "OPEN",
         author: "owner-login",
         strict: None,
+        restarted: "",
     };
 }
 
@@ -132,7 +135,11 @@ fn sync(env: &mut Env, work: &str, p: Pull) -> loom::gh::SyncReport {
             let refused = p.refused.iter().enumerate().map(ran("job", "COMPLETED", Some("FAILURE"), 0, BILLING));
             let stepless = p.stepless.iter().enumerate().map(ran("none", "COMPLETED", Some("FAILURE"), 0, ""));
             let cancelled = p.cancelled.iter().enumerate().map(ran("stop", "COMPLETED", Some("CANCELLED"), 1, ""));
-            let nodes: Vec<_> = failed.chain(running).chain(refused).chain(stepless).chain(cancelled).collect();
+            // A green head shows a check of its own, as GitHub's rollup always does.
+            let passed =
+                (state == "SUCCESS").then(|| job("build", "COMPLETED", Some("SUCCESS"), 4, check_link("ok", 0), ""));
+            let checks = failed.chain(running).chain(refused).chain(stepless).chain(cancelled);
+            let nodes: Vec<_> = passed.into_iter().chain(checks).collect();
             json!({"state": state, "contexts": {"nodes": nodes, "pageInfo": {"hasNextPage": false}}})
         }
     };
@@ -163,6 +170,7 @@ fn sync(env: &mut Env, work: &str, p: Pull) -> loom::gh::SyncReport {
         "reviewRequests": {"nodes": []}, "closingIssuesReferences": {"nodes": []},
         "files": {"nodes": files},
         "baseRef": {"branchProtectionRule": p.strict.map(|s| json!({"requiresStrictStatusChecks": s}))},
+        "restarts": {"nodes": if p.restarted.is_empty() { json!([]) } else { json!([{"createdAt": p.restarted}]) }},
         "updatedAt": at, "changedFiles": p.files.len()
     });
     let resp: Response = serde_json::from_value(json!({"data": {"open": {"nodes": [node]}}})).unwrap();
@@ -1707,6 +1715,27 @@ fn a_cancelled_run_reads_as_cancelled_at_the_gate() {
     sync(&mut env, &w, Pull { rollup: "FAILURE", cancelled: &["deploy"], failed: &["test"], ..Pull::default() });
     let missing = check_as(&mut env, &human(), PR).ready.unwrap().missing.join("\n");
     assert!(missing.contains("checks failed on 1234567: test, deploy"), "{missing}");
+}
+
+/// A reopen, or a draft marked ready, starts the PR's workflows again on the same head: its green CI waits out the
+/// settle window from then, as for a new head.
+#[test]
+fn a_reopened_pr_waits_out_the_settle_again() {
+    let mut env = Env::new("merge-reopened");
+    env.start_session("s1");
+    let w = env.work("Invoices");
+    let held = |env: &mut Env| env.db_read(|r| r.pr(PR)).unwrap().detail.ci_hold;
+    sync(&mut env, &w, Pull::default());
+    assert_eq!(held(&mut env), None, "opened long ago");
+    // Each sync runs a minute on: reopened ten seconds before it.
+    let reopened = env.now().plus(std::time::Duration::from_secs(50)).to_string();
+    sync(&mut env, &w, Pull { restarted: &reopened, ..Pull::default() });
+    let hold = held(&mut env).unwrap_or_default();
+    assert!(hold.contains("restarted moments ago"), "{hold}");
+    let missing = check_as(&mut env, &human(), PR).ready.unwrap().missing.join("\n");
+    assert!(missing.contains("restarted moments ago"), "{missing}");
+    sync(&mut env, &w, Pull { restarted: &reopened, ..Pull::default() });
+    assert_eq!(held(&mut env), None, "past the settle");
 }
 
 /// A pushed head with no checks yet is dated at the sync that saw it, and the gate says its checks haven't started.

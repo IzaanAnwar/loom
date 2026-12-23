@@ -83,6 +83,8 @@ pub trait GitHost: Send + Sync {
     fn pr_files(&self, repo: &str, number: i64, deadline: Duration) -> std::result::Result<PrFiles, String>;
     /// GitHub's id for a repo (`owner/name`).
     fn repo_id(&self, repo: &str, deadline: Duration) -> std::result::Result<i64, String>;
+    /// A branch as GitHub's REST API shows it (`protected`, and `protection` with its required checks).
+    fn branch(&self, repo: &str, branch: &str, deadline: Duration) -> std::result::Result<Value, String>;
     /// Starts a `workflow_dispatch` workflow on `git_ref`.
     fn dispatch(
         &self,
@@ -307,6 +309,17 @@ impl GitHost for GitHub {
         found.get("id").and_then(Value::as_i64).ok_or_else(|| format!("GitHub gave no id for {repo}"))
     }
 
+    fn branch(&self, repo: &str, branch: &str, deadline: Duration) -> std::result::Result<Value, String> {
+        if !branch.split('/').all(safe_word) {
+            return Err(format!("loom won't ask GitHub about the branch name {branch:?}"));
+        }
+        let path = format!("repos/{repo}/branches/{branch}");
+        match self {
+            GitHub::Api(a) => a.rest(Method::GET, &path, None, deadline),
+            GitHub::Cli(_) => serde_json::from_str(&self.gh(&["api", &path], None, deadline)?).map_err(|e| e.to_string()),
+        }
+    }
+
     fn dispatch(
         &self,
         repo: &str,
@@ -354,6 +367,9 @@ impl GitHost for Isolated {
         Err(ISOLATED.into())
     }
     fn repo_id(&self, _: &str, _: Duration) -> std::result::Result<i64, String> {
+        Err(ISOLATED.into())
+    }
+    fn branch(&self, _: &str, _: &str, _: Duration) -> std::result::Result<Value, String> {
         Err(ISOLATED.into())
     }
     fn graphql(&self, _: &str, _: Duration) -> std::result::Result<Vec<u8>, String> {

@@ -60,6 +60,7 @@ fn fetched(env: &Env, prs: Result<&str, &str>) -> pipeline::Fetched {
         threads: vec![],
         contained: vec![],
         releases: vec![],
+        required: vec![],
     }
 }
 
@@ -175,6 +176,7 @@ fn sync_head(env: &mut Env, head: &str) -> pipeline::SyncAll {
         threads: vec![],
         contained,
         releases: vec![],
+        required: vec![],
     };
     env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap()
 }
@@ -460,6 +462,7 @@ fn sync_answer(env: &mut Env, p: &pipeline::Plan, resp: &str) -> pipeline::SyncA
         threads: vec![],
         contained,
         releases: vec![],
+        required: vec![],
     };
     let p = p.clone();
     env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap()
@@ -704,6 +707,7 @@ fn sync_pages(
         threads: vec![],
         contained: vec![],
         releases,
+        required: vec![],
     };
     (f, p.clone())
 }

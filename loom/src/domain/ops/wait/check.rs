@@ -126,7 +126,8 @@ fn held(p: &Pr, checks: &[Value], w: &Wait, now: Ts) -> Option<Happened> {
     let hold = p.detail.ci_hold.as_deref().filter(|_| p.detail.ci_blocked)?;
     let at = checks.iter().filter_map(completed_at).max().unwrap_or(w.armed_at).max(w.armed_at).plus(HELD_AFTER);
     let head = short(p.head_sha.as_deref().unwrap_or_default());
-    (now >= at).then(|| Happened::new("held", format!("CI held on {head}: {hold}"), at)).flatten()
+    let detail = format!("CI held on {head}: {hold}; arm `loom wait ci` again if a slow check is expected");
+    (now >= at).then(|| Happened::new("held", detail, at)).flatten()
 }
 
 /// When a stored check finished.

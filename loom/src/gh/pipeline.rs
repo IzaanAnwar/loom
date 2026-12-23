@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{SyncReport, client, cmd, lineage, prod_tag, sync, thread};
+use super::{SyncReport, client, cmd, lineage, prod_tag, required, sync, thread};
 use crate::clock::Ts;
 use crate::config::Config;
 use crate::domain::event::ty;
@@ -242,6 +242,8 @@ pub struct Plan {
     /// Where the clones are, and whose open PRs open gates, for `sync::prefetch` before the transaction.
     pub clones: super::GhConfig,
     pub self_logins: Vec<String>,
+    /// The base branches' required checks read over REST so far, so `fetch` asks only for missing or stale ones.
+    pub required: required::Required,
 }
 
 #[derive(Clone, Debug)]
@@ -365,6 +367,7 @@ pub fn plan(r: &dyn Reader, cfg: &Config, now: Ts) -> Result<Plan> {
         gh_timeout,
         clones: cfg.gh.clone(),
         self_logins: cfg.me.logins(),
+        required: required::Required::load(r)?,
     })
 }
 
@@ -514,6 +517,8 @@ pub struct Fetched {
     pub contained: Vec<(String, String, std::result::Result<Vec<String>, String>)>,
     /// Each new prod tag whose deploy passed (`key=tag`), and the range read for it.
     pub releases: Vec<(String, std::result::Result<prod_tag::Detected, String>)>,
+    /// The base branches' required checks newly read over REST, for the open PRs whose rule GraphQL hides.
+    pub required: Vec<(required::Branch, required::Read)>,
 }
 
 pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
@@ -522,6 +527,10 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
     let renames = match &prs {
         Ok(resp) => sync::prefetch(&plan.clones, &plan.self_logins, resp, at),
         Err(_) => Default::default(),
+    };
+    let required = match &prs {
+        Ok(resp) => required::read(&required::wanted(resp, &plan.required, at), at, t),
+        Err(_) => Vec::new(),
     };
     let lineage = plan.lineage_query.as_deref().map(|q| lineage::run(q, t).map_err(|e| e.message));
     let tags = plan
@@ -539,7 +548,7 @@ pub fn fetch(plan: &Plan, at: Ts) -> Fetched {
         Some(Ok(resp)) => (contained(plan, resp, at), prod_releases(plan, resp, at, &more)),
         _ => (Vec::new(), Vec::new()),
     };
-    Fetched { at, prs, renames, lineage, tags, threads, contained, releases }
+    Fetched { at, prs, renames, lineage, tags, threads, contained, releases, required }
 }
 
 /// Pages read past the first for one prod tag ask, at most.
@@ -719,6 +728,7 @@ pub fn apply(tx: &mut dyn Tx, caller: &Ctx, plan: &Plan, f: Fetched) -> Result<S
     ops::people::reconcile(tx, caller.cfg)?;
     match &f.prs {
         Ok(resp) => {
+            required::Required::load(&*tx)?.store(tx, &f.required, f.at)?;
             let report = sync::apply(tx, caller, resp, &f.renames, f.at, None)?;
             health.warnings.extend(report.errors.iter().map(|e| format!("GitHub: {e}")));
             out.prs = Some(report);

@@ -113,8 +113,8 @@ pub fn run(app: &mut App, cmd: SyncCmd) -> Result<Out> {
 
 /// Syncs the one PR at `url` (a full PR URL).
 pub fn sync_pr(app: &mut App, url: &str) -> Result<SyncReport> {
-    let timeout = app.read(|r, ctx| Ok(gh::cmd::timeout(r, ctx.cfg)))?;
-    let fetched = gh::sync::fetch_pr(&app.cfg, url, timeout, app.clock.now())?;
+    let (timeout, have) = app.read(|r, ctx| Ok((gh::cmd::timeout(r, ctx.cfg), gh::required::Required::load(r)?)))?;
+    let fetched = gh::sync::fetch_pr(&app.cfg, url, &have, timeout, app.clock.now())?;
     app.write(Source::Sync, |tx, ctx| gh::sync::apply_pr(tx, ctx, &fetched))
 }
 
