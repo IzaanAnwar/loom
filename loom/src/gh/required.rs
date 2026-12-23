@@ -46,10 +46,10 @@ impl Read {
         (self.tried_at.unwrap_or(self.at), self.error.is_some())
     }
 
-    /// This read after `next`: a failed attempt keeps a list that named checks, as the checks it names still hold.
+    /// This read after `next`: a failed attempt keeps the last good list, empty or not, as what it said still holds.
     fn then(self, next: Read) -> Read {
         match self.checks {
-            Some(checks) if next.checks.is_none() && !checks.is_empty() => {
+            Some(checks) if next.checks.is_none() => {
                 Read { at: self.at, checks: Some(checks), error: next.error, tried_at: Some(next.at) }
             }
             _ => next,
@@ -281,7 +281,8 @@ mod tests {
             Some(&["lint3".to_string()][..])
         );
         let none = one(found(good, &[])).with(&timeout, failed);
-        assert!(none.checks("o/r", "main", failed).is_none(), "an empty list gives way to unknown");
+        let kept_empty = none.checks("o/r", "main", failed).map(|c| c.names.is_empty());
+        assert_eq!(kept_empty, Some(true), "an empty list is kept through a failure too");
     }
 
     /// A read is dated by GitHub's clock when it answers with a `Date`, as the head's checks are, so a skewed local
