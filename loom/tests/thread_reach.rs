@@ -543,3 +543,41 @@ fn every_event_people_reads_is_a_join() {
         }
     }
 }
+
+/// A stale session that comes back through a heartbeat or an inbox poll gets its item's waiting mail.
+#[test]
+fn a_session_coming_back_through_a_poll_gets_its_items_waiting_mail() {
+    for (n, poll) in ["heartbeat", "inbox"].into_iter().enumerate() {
+        let mut env = Env::new(&format!("reach-poll-{n}"));
+        env.start_session("s-p");
+        let x = env.work("Invoices");
+        let run = env.builder("s-p", &x).unwrap();
+        env.advance(13 * 60);
+        let sent = post(&mut env, &human(), Some(&format!("work:{x}")), None, "stop before you push");
+        assert!(sent.recipients.is_empty(), "{sent:?}");
+        env.as_(&session("s-p"), |tx, ctx| match poll {
+            "heartbeat" => ops::run::heartbeat(tx, ctx, &run.id),
+            _ => ops::inbox::list(tx, ctx, "s-p").map(drop),
+        });
+        assert!(got(&mut env, "s-p", &sent.id), "{poll}");
+    }
+}
+
+/// An ended session's polls do no item-mail work: being seen doesn't make it live.
+#[cfg(feature = "test-fault")]
+#[test]
+fn an_ended_sessions_polls_do_no_item_mail_work() {
+    let mut env = Env::new("reach-ended-polls");
+    env.start_session("s-e");
+    let x = env.work("Invoices");
+    let run = env.builder("s-e", &x).unwrap();
+    env.as_(&session("s-e"), |tx, ctx| ops::session::end(tx, ctx, "s-e", "exit", None));
+    post(&mut env, &human(), Some(&format!("work:{x}")), None, "for whoever is on it");
+    let reads = env.as_(&session("s-e"), |tx, ctx| {
+        let before = ops::item_reach::people_reads();
+        ops::run::heartbeat(tx, ctx, &run.id)?;
+        ops::inbox::list(tx, ctx, "s-e")?;
+        Ok(ops::item_reach::people_reads() - before)
+    });
+    assert_eq!(reads, 0);
+}

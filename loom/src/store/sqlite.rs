@@ -13,20 +13,6 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BEGIN_ATTEMPTS: u32 = 12;
 /// Distinct statements a connection keeps prepared (rusqlite's default is 16; one board read runs about 60).
 const STATEMENT_CACHE: usize = 256;
-
-/// Whether mail is held under a name range, read through `mailbox_name`.
-const MAIL_HELD_UNDER: &str = "SELECT EXISTS (SELECT 1 FROM mailbox WHERE name >= ?1 AND name < ?2)";
-/// Drops a name range's mail held before a time, found through `mailbox_name`.
-const DROP_MAIL_BEFORE: &str = "DELETE FROM mailbox WHERE name >= ?1 AND name < ?2 AND held_at < ?3";
-
-/// The names starting with `prefix`, as a range an index can search: [prefix, prefix with its last character + 1).
-fn name_range(prefix: &str) -> (String, String) {
-    let mut end: Vec<char> = prefix.chars().collect();
-    if let Some(last) = end.pop() {
-        end.push(char::from_u32(last as u32 + 1).unwrap_or(char::MAX));
-    }
-    (prefix.to_string(), end.into_iter().collect())
-}
 /// How much of the database file a server connection maps (`map_for_reads`); the rest is read as before.
 const MMAP_BYTES: i64 = 1 << 30;
 /// Meta key set when a migration needs the log replayed (`ops::rebuild`), cleared by the replay.
@@ -1681,6 +1667,20 @@ impl SqliteTx<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether mail is held under a name range, read through `mailbox_name`.
+const MAIL_HELD_UNDER: &str = "SELECT EXISTS (SELECT 1 FROM mailbox WHERE name >= ?1 AND name < ?2)";
+/// Drops a name range's mail held before a time, found through `mailbox_name`.
+const DROP_MAIL_BEFORE: &str = "DELETE FROM mailbox WHERE name >= ?1 AND name < ?2 AND held_at < ?3";
+
+/// The names starting with `prefix`, as a range an index can search: [prefix, prefix with its last character + 1).
+fn name_range(prefix: &str) -> (String, String) {
+    let mut end: Vec<char> = prefix.chars().collect();
+    if let Some(last) = end.pop() {
+        end.push(char::from_u32(last as u32 + 1).unwrap_or(char::MAX));
+    }
+    (prefix.to_string(), end.into_iter().collect())
 }
 
 impl Reader for SqliteTx<'_> {

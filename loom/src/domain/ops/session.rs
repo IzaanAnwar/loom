@@ -81,9 +81,7 @@ pub fn start(
         }
     };
     run::sweep(tx, ctx)?;
-    if back {
-        super::item_reach::on_revived(tx, ctx, id)?;
-    }
+    revive_if_back(tx, ctx, id, back)?;
     Ok((tx.session(id)?.expect("just written"), session_run))
 }
 
@@ -91,15 +89,20 @@ pub fn start(
 pub fn touch(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<()> {
     let back = coming_back(&*tx, ctx, id)?;
     tx.touch_session(id, ctx.now)?;
-    if back {
+    revive_if_back(tx, ctx, id, back)
+}
+
+/// Whether a known session is out of the claim window or ended before it is seen now.
+fn coming_back(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<bool> {
+    Ok(r.session(id)?.is_some() && super::claim::session_live(r, id, ctx.now)?.is_none())
+}
+
+/// Hands a session its items' waiting mail when being seen made it live again; an ended one stays ended.
+fn revive_if_back(tx: &mut dyn Tx, ctx: &Ctx, id: &str, back: bool) -> Result<()> {
+    if back && super::claim::session_live(&*tx, id, ctx.now)?.is_some() {
         super::item_reach::on_revived(tx, ctx, id)?;
     }
     Ok(())
-}
-
-/// Whether a known session is out of the claim window or ended, so being seen now brings it back.
-fn coming_back(r: &dyn Reader, ctx: &Ctx, id: &str) -> Result<bool> {
-    Ok(r.session(id)?.is_some() && super::claim::session_live(r, id, ctx.now)?.is_none())
 }
 
 /// `session.ended`: the session run completes and its other live runs become interrupted.
@@ -146,7 +149,9 @@ pub fn rest(tx: &mut dyn Tx, ctx: &Ctx, id: &str) -> Result<Session> {
 /// for the hook's PR guard. Owner-only and proven at the terminal (D-648), never under full access; `None` clears it.
 pub fn work_as(tx: &mut dyn Tx, ctx: &Ctx, id: &str, login: Option<&str>) -> Result<()> {
     if !ctx.is_human() {
-        return Err(Error::refused("only the owner sets a session to work as a teammate; ask with `loom decide ask`"));
+        return Err(Error::refused(
+            "only the owner sets a session to work as a teammate; ask with `loom decide ask`",
+        ));
     }
     ctx.prove_owner()?;
     tx.session(id)?.ok_or_else(|| Error::not_found("session", id))?;
