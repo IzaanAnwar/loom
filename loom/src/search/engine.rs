@@ -81,6 +81,9 @@ pub struct Request {
     pub semantic: Option<Semantic>,
     /// As the owner types: the words only, without the meaning leg or the search for their own messages.
     pub quick: bool,
+    /// When nothing matches and a spelling nearby does, search that instead and name the typed words in
+    /// `corrected_from`.
+    pub correct: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -166,6 +169,9 @@ pub struct Results {
     pub groups: Vec<GroupOut>,
     pub total: usize,
     pub suggestion: Option<String>,
+    /// The words as typed, when they matched nothing and `query` is the spelling searched instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corrected_from: Option<String>,
     /// The chip to remove when filters left nothing.
     pub relax: Option<Chip>,
     pub index: Index,
@@ -318,6 +324,44 @@ fn jump_target(db: &SearchDb, id: &str, cfg: &Config) -> Result<Option<(String, 
 }
 
 pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
+    let first = search_once(db, cfg, req)?;
+    let respelled = match &first.suggestion {
+        Some(s) if req.correct && first.total == 0 => respell(&req.q, &first.parsed.terms, s),
+        _ => None,
+    };
+    let Some(q) = respelled else { return Ok(first) };
+    let mut again = search_once(db, cfg, &Request { q, ..req.clone() })?;
+    if again.total == 0 {
+        return Ok(first);
+    }
+    again.corrected_from = Some(req.q.clone());
+    again.suggestion = None;
+    Ok(again)
+}
+
+/// The query as typed with each corrected word swapped in; its filters and quotes stay as they were.
+fn respell(q: &str, terms: &[String], suggestion: &str) -> Option<String> {
+    let fixed: Vec<&str> = suggestion.split(' ').collect();
+    if fixed.len() != terms.len() {
+        return None;
+    }
+    let swaps: HashMap<&str, &str> =
+        terms.iter().map(String::as_str).zip(fixed).filter(|(typed, to)| typed != to).collect();
+    let mut changed = false;
+    let words: Vec<String> = q
+        .split_whitespace()
+        .map(|w| match swaps.get(text::fold(w).as_str()) {
+            Some(to) if !w.contains(':') && !w.contains('"') => {
+                changed = true;
+                to.to_string()
+            }
+            _ => w.to_string(),
+        })
+        .collect();
+    changed.then(|| words.join(" "))
+}
+
+fn search_once(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
     let now = req.now.unwrap_or_else(|| Ts::from_unix_ms(0));
     let names = names(db, cfg)?;
     let parsed = query::parse(&req.q, now, &names);
@@ -549,7 +593,7 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
             .filter(|w| !w.is_empty())
             .map(str::to_string)
             .collect();
-        let mut said = search(db, cfg, &prompts)?.results;
+        let mut said = search_once(db, cfg, &prompts)?.results;
         said.retain(|r| r.kind == Kind::Prompt && in_order(&typed, &text::fold(&format!("{} {}", r.title, r.snippet))));
         said.sort_by(|a, b| b.at.cmp(&a.at));
         if !said.is_empty() {
@@ -579,6 +623,7 @@ pub fn search(db: &SearchDb, cfg: &Config, req: &Request) -> Result<Results> {
         groups,
         total,
         suggestion,
+        corrected_from: None,
         relax,
         index: index_status(db, now, semantic)?,
     })

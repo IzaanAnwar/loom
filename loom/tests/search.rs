@@ -873,6 +873,42 @@ fn the_quick_pass_is_words_only() {
     assert!(full.results.iter().any(|x| x.why == "phrase"), "{:?}", ids(&full));
 }
 
+/// The kinds each name the app sends stands for, as the app's filters read them from the same file.
+#[test]
+fn the_apps_kind_names_expand_as_the_engine_does() {
+    let names: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("../fixtures/contract/search-kinds.json")).unwrap();
+    for (name, kinds) in names {
+        let engine: Vec<String> =
+            loom::search::query::kinds_for(&name).iter().map(|k| k.as_str().to_string()).collect();
+        assert_eq!(engine, kinds, "{name}");
+    }
+}
+
+/// Words that match nothing are searched as the spelling nearby, in the same call; the typed words stay named and
+/// their filters kept; `exact` searches them as typed.
+#[test]
+fn a_typo_is_searched_as_the_spelling_nearby() {
+    let mut fx = fixture("search-correct");
+    for n in 0..32 {
+        fx.env.work(&format!("Session notes {n}: resume where it stopped"));
+    }
+    index(&fx, fx.env.now());
+    let run = |q: &str, correct: bool| {
+        let req = Request { q: q.into(), limit: 20, now: Some(fx.env.now()), correct, ..Default::default() };
+        engine::search(&reader(&fx), &fx.env.cfg, &req).unwrap()
+    };
+    let fixed = run("sesion resme", true);
+    assert_eq!(fixed.corrected_from.as_deref(), Some("sesion resme"));
+    assert_eq!(fixed.query, "session resume");
+    assert!(fixed.total > 0 && fixed.suggestion.is_none(), "{:?}", ids(&fixed));
+    let filtered = run("sesion type:pr", true);
+    assert_eq!(filtered.total, 0, "the filter is kept, so nothing matches: {:?}", ids(&filtered));
+    let typed = run("sesion resme", false);
+    assert_eq!((typed.total, typed.corrected_from), (0, None));
+    assert_eq!(typed.suggestion.as_deref(), Some("session resume"), "offered, not searched");
+}
+
 /// The quick pass ranks chunks holding every word (a comment's chunk carries its item's title); a row whose words
 /// sit in two bodies comes with the full pass.
 #[test]

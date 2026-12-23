@@ -322,6 +322,9 @@ pub struct SearchArgs {
     pub quick: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// The words as typed: no search of a spelling nearby when they match nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
 }
 
 /// `search.preview`: one search doc's text, by its id (a prompt, an answer, a report or a doc section).

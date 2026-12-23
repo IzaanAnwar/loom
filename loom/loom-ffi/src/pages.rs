@@ -775,7 +775,10 @@ fn doc_view(app: &mut App, path: &str) -> Result<Value> {
 fn search(app: &mut App, a: SearchArgs) -> Result<Value> {
     use loom::search::{engine, fresh};
     let path = app.db.path().to_path_buf();
-    fresh::catch_up_quietly(&path, &app.cfg);
+    // Only the full pass catches up: the as-you-type pass never waits for the index's writer turn.
+    if !a.quick {
+        fresh::catch_up_quietly(&path, &app.cfg);
+    }
     let request = engine::Request {
         q: a.q,
         kinds: a.kinds,
@@ -784,6 +787,7 @@ fn search(app: &mut App, a: SearchArgs) -> Result<Value> {
         embed: (!a.quick).then(|| fresh::local_embed(fresh::embedder(&path))),
         semantic: a.quick.then(|| fresh::embedder(&path).status()),
         quick: a.quick,
+        correct: !a.exact,
         ..Default::default()
     };
     let db = loom::store::search::SearchDb::open(&path, true)?;
@@ -1014,15 +1018,31 @@ mod tests {
             })
             .unwrap();
         let key = format!("work:{}", created.work.id);
-        for quick in [true, false] {
-            let found = dispatch(&mut app, Operation::SearchQuery, json!({"q": "quokka resume", "quick": quick}))
-                .unwrap()
-                .unwrap();
+        // A second holder of the word makes it common enough to be the spelling a typo is searched as.
+        app.write(Source::Ui, |tx, ctx| {
+            let input = loom::domain::input::WorkCreate {
+                title: "Quokka count".into(),
+                kind: Some(loom::domain::model::WorkType::Feature),
+                ..Default::default()
+            };
+            ops::work::create(tx, ctx, &input)
+        })
+        .unwrap();
+        let ask = |app: &mut App, args: Value| dispatch(app, Operation::SearchQuery, args).unwrap().unwrap();
+        // The as-you-type pass never takes the writer's turn: it reads the index as it stands.
+        let early = ask(&mut app, json!({"q": "quokka resume", "quick": true}));
+        assert_ne!(early["index"]["behind"], 0, "the quick pass left the catch-up to the full one: {}", early["index"]);
+        for quick in [false, true] {
+            let found = ask(&mut app, json!({"q": "quokka resume", "quick": quick}));
             assert_eq!(found["top"]["id"], key, "quick {quick}: {found}");
             assert_eq!(found["index"]["behind"], 0, "caught up: {}", found["index"]);
             // The meaning leg is the app's own model: without its files it says so, never that a server is missing.
             assert_ne!(found["index"]["semantic"], "no_serve", "{}", found["index"]);
         }
+        let fixed = ask(&mut app, json!({"q": "quokkka resume", "quick": true}));
+        assert_eq!((&fixed["corrected_from"], &fixed["top"]["id"]), (&json!("quokkka resume"), &json!(key)), "{fixed}");
+        let typed = ask(&mut app, json!({"q": "quokkka resume", "quick": true, "exact": true}));
+        assert_eq!((&typed["total"], &typed["suggestion"]), (&json!(0), &json!("quokka resume")), "{typed}");
         let only_prs =
             dispatch(&mut app, Operation::SearchQuery, json!({"q": "quokka", "kinds": ["pr"]})).unwrap().unwrap();
         assert_eq!(only_prs["total"], 0, "a kind filter keeps that kind only: {only_prs}");
