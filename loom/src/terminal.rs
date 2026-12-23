@@ -1,7 +1,9 @@
-//! Opens a shell line in a new terminal tab (Ghostty, Terminal or iTerm on macOS). The line is typed into the
+//! Opens a shell line in a new terminal tab (Ghostty, Terminal or iTerm on macOS) through the terminal's own
+//! AppleScript, and nothing else: never a second app instance, never another terminal. The line is typed into the
 //! person's own shell, so the tab stays open in that folder when the program exits. Values reach AppleScript only
 //! as `argv` items; the line must already be shell-quoted.
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -56,12 +58,35 @@ pub fn choose(setting: &str, term_program: Option<&str>, installed: &dyn Fn(Term
     Ok([Terminal::Ghostty, Terminal::Iterm].into_iter().find(|t| installed(*t)).unwrap_or(Terminal::Terminal))
 }
 
-/// Whether the terminal's app is in /Applications or ~/Applications.
+/// Whether the terminal's app is installed.
 pub fn installed(t: Terminal) -> bool {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    std::iter::once(std::path::PathBuf::from("/Applications"))
-        .chain(home.map(|h| h.join("Applications")))
-        .any(|d| d.join(t.app()).is_dir())
+    app_bundle(t).is_some()
+}
+
+/// The terminal's app bundle: /Applications, ~/Applications, or the system's Utilities folder.
+fn app_bundle(t: Terminal) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    [Some(PathBuf::from("/Applications")), home.map(|h| h.join("Applications"))]
+        .into_iter()
+        .flatten()
+        .chain([PathBuf::from("/System/Applications/Utilities")])
+        .map(|d| d.join(t.app()))
+        .find(|a| a.is_dir())
+}
+
+/// Why `app` can't take loom's AppleScript, when its Info.plist shows it has no scripting dictionary; `None` when
+/// it has one or the plist can't be read as XML (the script then reports for itself).
+pub fn unscriptable(app: &Path) -> Option<String> {
+    let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).ok()?;
+    let named = plist
+        .split_once("<key>OSAScriptingDefinition</key>")
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix("<string>"))
+        .and_then(|rest| rest.split_once("</string>"))
+        .map(|(name, _)| name.trim().to_string());
+    match named {
+        Some(name) if app.join("Contents/Resources").join(&name).is_file() => None,
+        _ => Some(format!("{} has no AppleScript dictionary", app.display())),
+    }
 }
 
 /// A new tab in Ghostty's front window, or a new window, typing the line into its shell.
@@ -104,38 +129,14 @@ const ITERM: &str = r#"on run argv
 	end tell
 end run"#;
 
-/// The commands that open `line` in `t`, each tried only when the one before failed.
-pub fn commands(t: Terminal, dir: &str, line: &str) -> Vec<(String, Vec<String>)> {
+/// The one command that opens `line` in `t`: its AppleScript, with the folder and line as arguments.
+pub fn command(t: Terminal, dir: &str, line: &str) -> (String, Vec<String>) {
     let script = match t {
         Terminal::Ghostty => GHOSTTY,
         Terminal::Terminal => APPLE_TERMINAL,
         Terminal::Iterm => ITERM,
     };
-    let osascript = ("osascript".to_string(), vec!["-e".into(), script.into(), "--".into(), dir.into(), line.into()]);
-    let mut out = vec![osascript];
-    if t == Terminal::Ghostty {
-        // Without Automation permission: a new Ghostty window running the line in a login shell.
-        let shell = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/zsh".into());
-        let keep = format!("{line}; exec {} -l", crate::domain::ops::home::shell_quote(&shell));
-        out.push((
-            "open".into(),
-            vec![
-                "-na".into(),
-                "Ghostty.app".into(),
-                "--args".into(),
-                format!("--working-directory={dir}"),
-                "-e".into(),
-                shell,
-                "-l".into(),
-                "-i".into(),
-                "-c".into(),
-                keep,
-            ],
-        ));
-        // Without Ghostty: Terminal.
-        out.push(("osascript".into(), vec!["-e".into(), APPLE_TERMINAL.into(), "--".into(), dir.into(), line.into()]));
-    }
-    out
+    ("osascript".to_string(), vec!["-e".into(), script.into(), "--".into(), dir.into(), line.into()])
 }
 
 /// Refuses a folder that isn't an existing absolute directory, and control characters a terminal would act on.
@@ -149,21 +150,36 @@ pub fn check(dir: &str, line: &str) -> Result<()> {
     Ok(())
 }
 
-/// Opens `line` in a new tab of `t`, starting in `dir`.
-pub fn open(t: Terminal, dir: &str, line: &str) -> Result<()> {
+/// Opens `line` in a new tab of `t`, starting in `dir`. `Ok(Err(why))`: no tab opened and nothing else ran, so
+/// the person pastes the line themselves.
+pub fn open(t: Terminal, dir: &str, line: &str) -> Result<std::result::Result<(), String>> {
     check(dir, line)?;
     if !cfg!(target_os = "macos") {
-        return Err(Error::usage(format!("opening a terminal is macOS only for now; run it yourself: {line}")));
+        return Ok(Err("loom opens terminal tabs on macOS only".into()));
     }
-    let mut last = String::new();
-    for (program, args) in commands(t, dir, line) {
-        match Command::new(&program).args(&args).output() {
-            Ok(out) if out.status.success() => return Ok(()),
-            Ok(out) => last = String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            Err(e) => last = e.to_string(),
-        }
+    let Some(app) = app_bundle(t) else {
+        return Ok(Err(format!("{} isn't installed", t.app())));
+    };
+    Ok(open_with(t, dir, line, &app, &mut |program, args| match Command::new(program).args(args).output() {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    }))
+}
+
+/// Runs `t`'s one opener through `run` unless `app` shows it can't take the script; never a second one.
+pub fn open_with(
+    t: Terminal,
+    dir: &str,
+    line: &str,
+    app: &Path,
+    run: &mut dyn FnMut(&str, &[String]) -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    if let Some(why) = unscriptable(app) {
+        return Err(why);
     }
-    Err(Error::internal(format!("couldn't open {}: {last}", t.name())))
+    let (program, args) = command(t, dir, line);
+    run(&program, &args).map_err(|e| format!("{} didn't open a tab: {e}", t.name()))
 }
 
 #[cfg(test)]
@@ -187,8 +203,7 @@ mod tests {
     fn values_reach_the_script_only_as_arguments() {
         let line = r#"cd '/w/a "b" $(id)' && claude --resume 'x'"#;
         for t in [Terminal::Ghostty, Terminal::Terminal, Terminal::Iterm] {
-            let cmds = commands(t, "/w/a \"b\" $(id)", line);
-            let (program, args) = &cmds[0];
+            let (program, args) = &command(t, "/w/a \"b\" $(id)", line);
             assert_eq!(program, "osascript");
             assert_eq!(args.len(), 5);
             assert!(!args[1].contains("$(id)"), "the script holds no value");
@@ -196,10 +211,6 @@ mod tests {
             assert_eq!(args[3], "/w/a \"b\" $(id)");
             assert_eq!(args[4], line);
         }
-        let ghostty = commands(Terminal::Ghostty, "/w", "codex resume 'x'");
-        assert_eq!(ghostty.len(), 3, "Ghostty falls back to a new window without AppleScript, then to Terminal");
-        assert!(ghostty[1].1.last().unwrap().starts_with("codex resume 'x'; exec "));
-        assert_eq!(ghostty[2].1[2], "--");
     }
 
     /// A folder that is an option or holds control characters is refused before any terminal runs.
@@ -212,5 +223,52 @@ mod tests {
         assert!(check("/w\u{3}touch PWNED\n", "claude").is_err());
         assert!(check(dir, "cd /w && claude\u{3}touch PWNED").is_err());
         assert!(check("/no/such/folder", "claude").is_err());
+    }
+
+    /// A fake app bundle whose Info.plist names `sdef`, written only when `ships` is true.
+    fn app(name: &str, sdef: Option<&str>, ships: bool) -> PathBuf {
+        let app = std::env::temp_dir().join(format!("loom-terminal-{name}-{}", std::process::id())).join("T.app");
+        let _ = std::fs::remove_dir_all(&app);
+        std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+        let key =
+            sdef.map(|s| format!("<key>OSAScriptingDefinition</key>\n\t<string>{s}</string>")).unwrap_or_default();
+        let plist = format!("<?xml version=\"1.0\"?>\n<plist><dict>\n\t{key}\n</dict></plist>\n");
+        std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+        if let (Some(s), true) = (sdef, ships) {
+            std::fs::write(app.join("Contents/Resources").join(s), "<dictionary/>").unwrap();
+        }
+        app
+    }
+
+    /// One click runs exactly one command, the terminal's own AppleScript; a failed one runs nothing after it.
+    #[test]
+    fn one_opener_runs_and_a_failure_runs_no_other() {
+        let scriptable = app("scriptable", Some("Ghostty.sdef"), true);
+        for (t, answer) in [(Terminal::Ghostty, Ok(())), (Terminal::Iterm, Err("-1743 not allowed".to_string()))] {
+            let mut ran = Vec::new();
+            let got = open_with(t, "/w", "claude --resume x", &scriptable, &mut |p, a| {
+                ran.push((p.to_string(), a.to_vec()));
+                answer.clone()
+            });
+            assert_eq!(ran, vec![command(t, "/w", "claude --resume x")], "{t:?}");
+            assert_eq!(got.is_ok(), answer.is_ok());
+        }
+        let _ = std::fs::remove_dir_all(scriptable.parent().unwrap());
+    }
+
+    /// A terminal whose plist names no dictionary, or names one it doesn't ship, runs nothing at all.
+    #[test]
+    fn a_terminal_without_a_dictionary_runs_nothing() {
+        for (name, sdef, ships) in [("none", None, false), ("missing", Some("Ghostty.sdef"), false)] {
+            let bundle = app(name, sdef, ships);
+            let mut ran = 0;
+            let got = open_with(Terminal::Ghostty, "/w", "claude", &bundle, &mut |_, _| {
+                ran += 1;
+                Ok(())
+            });
+            assert_eq!(ran, 0, "{name}");
+            assert!(got.unwrap_err().contains("no AppleScript dictionary"), "{name}");
+            let _ = std::fs::remove_dir_all(bundle.parent().unwrap());
+        }
     }
 }
