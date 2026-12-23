@@ -368,9 +368,6 @@ pub fn owners_own(sentence: &str) -> bool {
 
 /// `text`'s words in lower case, apostrophes kept inside, one space apart and one at each end.
 fn padded(text: &str) -> String {
-    if words.is_empty() {
-        return false;
-    }
     let lower = text.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     let words: Vec<&str> = lower
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
@@ -454,6 +451,9 @@ fn stem(w: &str) -> String {
 /// one; a claim with no subject word is about nothing.
 pub fn about(claim: &str, text: &str) -> bool {
     let words = content_words(claim);
+    if words.is_empty() {
+        return false;
+    }
     let lower = text.to_lowercase();
     let theirs = content_words(text);
     let named = words.iter().filter(|w| theirs.contains(*w) || (w.len() >= 5 && lower.contains(w.as_str()))).count();
