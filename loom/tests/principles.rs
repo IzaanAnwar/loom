@@ -483,8 +483,8 @@ fn a_stop_with_no_claim_records_nothing() {
     let before = env.db_read(|r| r.events(&EventQuery::default())).len();
     let missing = env.dir.join("gone.jsonl");
     stop_in(&env, None, "All 42 tests pass and the PR is open.", false, Some(&missing));
-    let kinds: Vec<String> =
-        env.db_read(|r| r.events(&EventQuery::default())).iter().skip(before).map(|e| e.kind.clone()).collect();
+    let after = env.db_read(|r| r.events(&EventQuery::default()));
+    let kinds: Vec<String> = after[before..].iter().map(|e| e.kind.clone()).collect();
     assert!(kinds.iter().all(|k| !k.starts_with("limit.")), "{kinds:?}");
 }
 
