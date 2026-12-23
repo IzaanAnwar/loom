@@ -998,16 +998,15 @@ fn each_base_only_merge_head_carries_the_review_in_one_process() {
 #[test]
 fn a_single_pr_read_never_moves_the_closed_pr_search_past_a_close() {
     let mut env = Env::new("lineage-done-window");
-    sync(&mut env, Ok(REPOS));
+    let p = plan(&mut env);
+    let f = read_in_full(fetched(&env, Ok(REPOS)));
+    env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap();
     let searched = env.now();
     env.advance(30);
     let read = Pr { state: PrState::Open, work_id: None, synced_at: env.now(), ..merged_pr("", env.now()) };
     env.as_(&human(), |tx, _| tx.upsert_pr(&read));
     env.advance(1);
-    let from = searched.minus(pipeline::OVERLAP).to_string();
-    let from = from.split('.').next().unwrap();
-    let q = plan(&mut env).prs_query;
-    assert!(q.contains(&format!("updated:>={from}Z")), "{q}");
+    assert_eq!(done_since(&mut env), searched.minus(pipeline::OVERLAP));
 }
 
 /// The next search starts from when the last one was asked, not from when its answer was written down.
@@ -1016,12 +1015,23 @@ fn the_closed_pr_search_starts_from_when_the_last_search_was_asked() {
     let mut env = Env::new("lineage-asked-at");
     let mut p = plan(&mut env);
     p.lineage.commits = vec![("acme/acme-app".into(), SHA.into())];
-    let f = fetched(&env, Ok(REPOS));
+    let f = read_in_full(fetched(&env, Ok(REPOS)));
     let asked = env.now();
     env.advance(20);
     env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, &p, f)).unwrap();
-    let from = asked.minus(pipeline::OVERLAP).to_string();
-    let from = from.split('.').next().unwrap();
-    let q = plan(&mut env).prs_query;
-    assert!(q.contains(&format!("updated:>={from}Z")), "{q}");
+    assert_eq!(done_since(&mut env), asked.minus(pipeline::OVERLAP));
+}
+
+/// `f` with acme/acme-app's PRs read in full, as a repo's own list read marks it.
+fn read_in_full(mut f: pipeline::Fetched) -> pipeline::Fetched {
+    if let Ok(got) = f.prs.as_mut() {
+        got.repos.insert("acme/acme-app".into(), Default::default());
+    }
+    f
+}
+
+/// Where the next sync's closed-PR list for acme/acme-app starts.
+fn done_since(env: &mut Env) -> Ts {
+    let p = plan(env);
+    p.prs.repos.iter().find(|r| r.repo == "acme/acme-app").map(|r| r.done_since).unwrap()
 }

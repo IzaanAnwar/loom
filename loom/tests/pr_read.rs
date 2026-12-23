@@ -62,6 +62,7 @@ fn apply_got(env: &mut Env, p: &pipeline::Plan, got: prs::Got) -> pipeline::Sync
         threads: vec![],
         contained: vec![],
         releases: vec![],
+        required: vec![],
     };
     env.try_as(&human(), Source::Sync, |tx, ctx| pipeline::apply(tx, ctx, p, f)).unwrap()
 }
